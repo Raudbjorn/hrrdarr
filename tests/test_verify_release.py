@@ -29,6 +29,21 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             runner.native_register(ledger.replace("| scn.008 |", "| omitted |"))
 
+    def test_missing_ignored_and_failed_scenario_checks_are_distinct(self) -> None:
+        self.assertEqual(set(runner.SCENARIOS), {f"scn.{n:03}" for n in range(1, 9)})
+        cases = runner.SCENARIOS["scn.001"]
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "rust.log"
+            log.write_text(
+                f"test {cases[0]} ... ok\n"
+                f"test {cases[1]} ... ignored, opt in\n"
+                f"test {cases[2]} ... FAILED\n"
+                "test unrelated ... ok\n"
+            )
+            rows = runner.observations(log)["scenarios"]
+        self.assertEqual(list(rows["scn.001"].values())[:4], ["ok", "ignored", "FAILED", "missing"])
+        self.assertEqual(set(rows["scn.008"].values()), {"missing"})
+
     def test_collects_failed_ignored_and_omitted_operations(self) -> None:
         clients = [
             {
@@ -46,7 +61,22 @@ class ReportTests(unittest.TestCase):
                 "siblingFeed": 401,
             },
         ]
+        # A count without its binding and sibling-denial evidence is insufficient.
+        self.assertFalse(runner.complete_inventory(clients))
+        for client in clients:
+            client.update(
+                bindings=[f"GET /api/v3/test/{n}" for n in range(client["mounted"])],
+                siblingDenied=client["mounted"],
+                base=["api", "ping"],
+                siblingBase=[401, 401],
+            )
         self.assertTrue(runner.complete_inventory(clients))
+        clients[0]["siblingBase"][0] = 200
+        self.assertFalse(runner.complete_inventory(clients))
+        clients[0]["siblingBase"][0] = 401
+        clients[1]["siblingDenied"] -= 1
+        self.assertFalse(runner.complete_inventory(clients))
+        clients[1]["siblingDenied"] += 1
         self.assertFalse(runner.complete_inventory(clients[:1]))
         clients[1]["feed"] = 404
         self.assertFalse(runner.complete_inventory(clients))

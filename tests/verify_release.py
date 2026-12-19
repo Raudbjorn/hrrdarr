@@ -23,6 +23,85 @@ RUST_RESULTS = re.compile(
 TARGET = "hrrdarr"
 # December ledger at efae14d. Additions remain visible, losses require review.
 NATIVE_FLOOR = {"TV": 272, "Movie": 276}
+# Selected assertions in the full suite. Missing, renamed and ignored cases
+# must stay distinguishable from a passing test in another target.
+SCENARIOS = {
+    "scn.001": [
+        "schema_migrations::fresh_relations_enforce_domain_ownership_and_catalog_membership",
+        "schema_migrations::prototype_upgrade_preserves_data_backups_restore_and_rerun_is_noop",
+        "schema_migrations::each_migration_ddl_and_writes_rollback_on_failure",
+        "snapshot_import::slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgrade",
+        "snapshot_import::both_snapshot_adapters_reconcile_without_data_loss_or_secret_disclosure",
+    ],
+    "scn.002": [
+        "system::parse::diagnostic_parse_preserves_media_and_rejects_ambiguous_queries",
+        "release_decisions::tv_numbering_corpus_keeps_scene_identity_pack_policy_and_movie_ownership_separate",
+        "release_decisions::anime_scene_absolute_falls_back_to_plain_column_at_decision_time",
+        "release_decisions::movie_remakes_require_consistent_ids_and_years_in_both_search_contexts",
+        "release_decisions::edition_phrase_in_movie_title_prefers_the_longest_matching_identity",
+        "release_decisions::both_domain_decisions_and_real_search_consumer",
+        "release_decisions::selected_full_delay_uses_domain_revision_and_highest_allowed_quality",
+        "search_commands::pack_release_links_its_episodes_and_is_submitted_once",
+        "search_commands::wrong_category_and_movie_remake_never_reach_download_client",
+    ],
+    "scn.003": [
+        "search_commands::v3_releases::interactive_offer_and_replay_are_scoped_to_the_requested_library",
+        "search_commands::v3_releases::release_push_replays_one_background_receipt_per_domain",
+        "rss_commands::rss_grabs_both_domains_and_replay_does_not_duplicate_submissions",
+        "search_commands::automatic_and_interactive_search_preserve_context_targets_and_replay",
+        "search_commands::custom_format_ranking_and_changed_offer_policy_reach_real_client_boundary",
+        "blocklist_commands::domain_clear_is_explicit_durable_atomic_and_shares_existing_worker",
+        "nzbget_automation::nzbget_failed_par_replays_once_and_imports_distinct_alternates",
+        "sabnzbd_automation::failed_history_replays_once_and_only_authorized_domain_replaces",
+    ],
+    "scn.004": [
+        "rss_commands::interruptions::killed_worker_owns_preparation_and_reconciles_both_sides_of_add",
+        "download_processing::real_add_rss_owned_completed_downloads_import_both_domains_once",
+        "commands_api::durable_refresh_preserves_domains_retries_cancellation_schedules_and_restart",
+        "nzbget_automation::lost_append_response_is_reconciled_without_a_second_submission",
+        "sabnzbd_automation::lost_addurl_response_is_reconciled_without_a_second_submission",
+    ],
+    "scn.005": [
+        "import::tests::recycle_upgrades_retire_originals_after_commit",
+        "import::tests::same_path_replacements_preserve_originals_and_recover",
+        "rename_commands::case_only_rename_and_movie_files_with_folder_rename",
+        "import_api::initial_import_http_both_domains_modes_and_preservation",
+        "import::tests::restart_recovers_publication_commit_and_cleanup_without_losing_sources",
+        "rename_commands::rename_files_moves_media_and_sidecars_commits_db_and_event_then_is_idempotent",
+        "rename_commands::library_moves_cross_device_copy_preserves_recovery_original",
+        "recycle_bin::tests::cross_device_recycle_copies_verifies_and_removes_source_after_commit",
+        "upgrade_recycle::scan_upgrades_recycle_each_original_once_in_both_domains_and_expire_by_cleanup",
+        "file_deletion::recycle_both_domains_with_colliding_ids_keeps_bytes_layout_and_history",
+        "system::library::published_files_are_hidden_until_native_import_recovery_commits",
+    ],
+    "scn.006": [
+        "library_api::movie_discovery_scopes_snapshots_and_commits_only_current_batches",
+        "collection_adoption::transactional_adoption_defaults_intent_and_fenced_refresh",
+        "import_lists_api::custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitoring",
+        "import_lists_api::movie_list_applies_availability_monitoring_and_exclusions_by_domain",
+        "import_lists_search::list_searches_execute_for_both_domains_and_keep_background_policy_after_restart",
+        "catalog::discovery::discovery_ids_and_cleanup_consent_survive_reopening_both_mounts",
+    ],
+    "scn.007": [
+        "calendar_api::tv_window_monitoring_specials_tags_and_invalid_dates",
+        "calendar_api::movie_release_types_are_separate_all_day_entries",
+        "wanted_api::missing_and_cutoff_lists_classify_both_domains_without_writes",
+        "library_api::saved_filters_are_complete_scoped_and_checked_before_pagination",
+        "activity::sonarr_activity_reads",
+        "activity::radarr_activity_reads",
+    ],
+    "scn.008": [
+        "sonarr_operation_inventory",
+        "radarr_operation_inventory",
+        "backup_restore::uploaded_backup_restores_into_an_isolated_binary_instance_on_restart",
+        "application_credentials::rotated_application_keys_remain_separate_across_restart_and_revoke",
+        "filesystem_api::native_lookup_classification_and_both_media_inventories_use_only_scratch_paths",
+        "runtime_logging::runtime_provider_and_background_diagnostics_exclude_secret_values",
+        "system_updates::authenticated_checks_verify_both_artifacts_and_recover_without_installing",
+        "system::backups::sonarr_restore_by_id_requires_operator_and_restores_both_libraries",
+        "system::backups::radarr_restore_by_form_requires_operator_and_restores_both_libraries",
+    ],
+}
 # Each group has its own log and exit status. Release builds cannot use the
 # metadata fixture, so exercise them separately from the two debug journeys.
 INSTALLED = [
@@ -41,18 +120,25 @@ INSTALLED = [
 RELEASE = [
     ("format", "cargo fmt --check"),
     ("check", "cargo check --locked --all-targets"),
+    ("clippy", "cargo clippy --locked --all-targets -- -D clippy::correctness"),
     ("generated-and-svelte", "npm --prefix frontend run check"),
     ("frontend", "npm --prefix frontend test"),
     ("smoke", "npm --prefix frontend run browser:smoke"),
     ("rust", "cargo test --locked --no-fail-fast"),
+    ("calendar-activity", "node frontend/tests/run-ui-fixture.mjs scn007"),
+    ("library-editor", "node frontend/tests/run-ui-fixture.mjs library-editor"),
+    ("library-filters", "node frontend/tests/run-ui-fixture.mjs library-filters"),
+    ("workspace-filters", "node frontend/tests/run-ui-fixture.mjs workspace-filters"),
     ("release", "cargo build --locked --release --bin hrrdarr"),
     ("release-session", "npm --prefix frontend run browser:installed"),
     ("release-navigation", "node frontend/tests/installed-navigation-browser.mjs"),
+    ("release-cleanup", "node frontend/tests/import-list-cleanup-browser.mjs"),
+    ("release-updates", "node frontend/tests/system-updates-browser.mjs"),
 ]
 
 
 def installed_profile(name: str) -> str | None:
-    if name in {"release-session", "release-navigation"}:
+    if name.startswith("release-"):
         return "release"
     if name in {"session", "navigation", "manual-tv", "manual-movie"}:
         return "debug"
@@ -95,6 +181,7 @@ def run(
 
 def observations(path: Path) -> dict:
     result: dict = {}
+    cases = {case: "missing" for tests in SCENARIOS.values() for case in tests}
     with path.open(encoding="utf8", errors="replace") as source:
         for raw in source:
             line = raw.strip()
@@ -103,8 +190,12 @@ def observations(path: Path) -> dict:
                     ("passed", "failed", "ignored"), match.groups()
                 ):
                     result[label] = result.get(label, 0) + int(count)
-            elif line.startswith("test ") and " ... ignored" in line:
-                result.setdefault("ignored_tests", []).append(line.split(" ...")[0][5:])
+            elif match := re.match(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b", line):
+                case, status = match.groups()
+                if case in cases:
+                    cases[case] = status
+                if status == "ignored":
+                    result.setdefault("ignored_tests", []).append(case)
             elif match := re.fullmatch(
                 r"ℹ (pass|fail|skipped|cancelled|todo) (\d+)", line
             ):
@@ -117,6 +208,11 @@ def observations(path: Path) -> dict:
                 result.setdefault("clients", []).append(
                     json.loads(line.removeprefix(INVENTORY))
                 )
+    if path.name == "rust.log":
+        result["scenarios"] = {
+            key: {case: cases[case] for case in tests}
+            for key, tests in SCENARIOS.items()
+        }
     return result
 
 
@@ -126,7 +222,13 @@ def complete_inventory(rows: list[dict]) -> bool:
         and {row["application"]: row["mounted"] for row in rows}
         == {"Sonarr": 226, "Radarr": 228}
         and all(
-            not row["missing"] and row["feed"] == 200 and row.get("siblingFeed") == 401
+            not row["missing"]
+            and len(set(row.get("bindings", []))) == row["mounted"]
+            and row.get("siblingDenied") == row["mounted"]
+            and row.get("base") == ["api", "ping"]
+            and row.get("siblingBase") == [401, 401]
+            and row["feed"] == 200
+            and row.get("siblingFeed") == 401
             for row in rows
         )
     )
@@ -179,23 +281,32 @@ def verify(mode: str, destination: Path) -> int:
             "The verification runner must match the revision being tested."
         )
     destination.mkdir(mode=0o700)
+    ledger = capture("git", "show", revision + ":docs/parity-ledger.md")
     report = {
         "revision": revision,
         "mode": mode,
         "platform": platform.platform(),
+        "rust_test_threads": os.environ.get("RUST_TEST_THREADS", "default"),
         "python": platform.python_version(),
         "started_utc": time.strftime("%FT%TZ", time.gmtime()),
         "tools": {
             tool: capture(tool, "--version")
             for tool in ("rustc", "cargo", "node", "npm")
         },
-        "native_ledger": native_register(
-            capture("git", "show", revision + ":docs/parity-ledger.md")
-        ),
+        "native_ledger": native_register(ledger),
         "steps": {},
         "artifacts": {},
         "parity": "unverified",
     }
+    scratch = Path(tempfile.gettempdir())
+    shm = Path("/dev/shm")
+    report["devices"] = {
+        "temporary": scratch.stat().st_dev,
+        "shm": shm.stat().st_dev if shm.is_dir() else None,
+    }
+    report["cross_device_available"] = (
+        shm.is_dir() and scratch.stat().st_dev != shm.stat().st_dev
+    )
     report["tools"]["ffprobe"] = capture("ffprobe", "-version").splitlines()[0]
     report["native_gap"] = any(
         status != "Verified"
@@ -245,6 +356,13 @@ def verify(mode: str, destination: Path) -> int:
         )
         subprocess.run(["tar", "-xf", archive], cwd=work, check=True, timeout=120)
         archive.unlink()
+        # Preserve the exact row evidence beside the observations, including blocked work.
+        ledger_path = destination / "parity-ledger.md"
+        ledger_path.write_bytes((work / "docs/parity-ledger.md").read_bytes())
+        report["artifacts"]["ledger"] = digest(ledger_path)
+        report["artifacts"]["migrations"] = {
+            p.name: digest(p) for p in sorted((work / "migrations").glob("*.sql"))
+        }
         target = work / "target"
         env["CARGO_TARGET_DIR"] = str(target)
         for name, command in INSTALLED + (RELEASE if mode == "full" else []):
@@ -277,6 +395,12 @@ def verify(mode: str, destination: Path) -> int:
                     for p in sorted(dist.rglob("*"))
                     if p.is_file()
                 }
+            if name == "rust":
+                failed |= any(
+                    status != "ok"
+                    for cases in row["scenarios"].values()
+                    for status in cases.values()
+                )
             if name in {"session", "release-session"}:
                 inventory_gap |= not complete_inventory(row.get("clients", []))
             if name in {"manual-tv", "manual-movie"}:
@@ -299,9 +423,9 @@ def verify(mode: str, destination: Path) -> int:
     if failed:
         print("One or more checks failed. Inspect the private report and logs.")
         return 1
-    if inventory_gap or report["native_gap"]:
+    if inventory_gap or report["native_gap"] or not report["cross_device_available"]:
         print(
-            "Coverage remains incomplete. Inspect report.json for native and application gaps."
+            "Coverage remains incomplete. Inspect report.json for native, filesystem and application gaps."
         )
         if mode == "full":
             return 2
