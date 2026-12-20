@@ -182,10 +182,11 @@ async fn anilist_airing_filters_keep_only_ticked_airing_statuses() {
             .map(|r| r[0].as_str().unwrap().to_owned())
             .collect()
     };
-    // Defaults: finished and airing shows; a show without an airing status is not filtered.
+    // Defaults: finished and airing shows. As in the reference, a show without an airing status
+    // is not imported.
     assert_eq!(
         titles(snapshot(&h, "anilist", "tv", json!({"username": "alice"})).await),
-        ["Finished Show", "Airing Show", "Unknown Status Show"]
+        ["Finished Show", "Airing Show"]
     );
     let picked = json!({"username": "alice", "airing_finished": false, "airing_releasing": true,
         "airing_not_yet_released": true, "airing_cancelled": true, "airing_hiatus": true});
@@ -195,15 +196,15 @@ async fn anilist_airing_filters_keep_only_ticked_airing_statuses() {
             "Airing Show",
             "Future Show",
             "Cancelled Show",
-            "Paused Show",
-            "Unknown Status Show"
+            "Paused Show"
         ]
     );
     // Turning every airing status off is rejected rather than saved as a list that is always empty.
     let none = json!({"username": "alice", "airing_finished": false, "airing_releasing": false});
     let (status, body) = create_status(&h, named(&h, "anilist", "tv", none, json!({}))).await;
     assert_eq!(status, 400, "{body}");
-    // A list saved before the airing filters existed keeps importing every airing status.
+    // A list saved before the airing filters existed keeps importing every entry, including the
+    // one without an airing status.
     let mut legacy = named(&h, "anilist", "tv", json!({"username": "alice"}), json!({}));
     legacy["enable_automatic_add"] = json!(false);
     let id = h.create(legacy).await;

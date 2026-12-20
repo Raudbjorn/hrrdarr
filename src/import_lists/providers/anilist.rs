@@ -3,9 +3,9 @@
 //! `POST https://graphql.anilist.co` with a `MediaListCollection(userName, type: ANIME, ...)` query;
 //! no authentication (public profiles only). `status` selects one list status, `all`, or `multiple`
 //! (every `import_*` status ticked, sent as `status_in`). Entries are additionally filtered by the
-//! show's airing status (`airing_*`); an entry whose airing status is absent is kept, one the user
-//! did not tick is skipped. Lists saved before the airing filters existed carry none of the keys and
-//! keep every airing status. The English title is preferred over the romaji one;
+//! show's airing status (`airing_*`): as in the reference, only ticked statuses are imported, so an
+//! entry without an airing status is skipped. Lists saved before the airing filters existed carry
+//! none of the keys and keep every entry. The English title is preferred over the romaji one;
 //! `startDate.year` is the year. Movies and music formats are skipped (a TV list). A GraphQL `errors`
 //! array, or a null collection (unknown or private user), is `rejected`; a response of the wrong
 //! shape is `invalid_response`. Items carry no TVDB id, so the sync resolves them by exact title and
@@ -160,17 +160,26 @@ fn list_statuses(list: &ListRuntime) -> Result<Option<Vec<&'static str>>, FetchE
     }
 }
 
-/// AniList airing statuses the list imports. A key absent from the stored settings (a list saved
-/// before the filter existed) imports that status, preserving its behaviour.
-pub fn airing(settings: &BTreeMap<String, SettingValue>) -> BTreeSet<&'static str> {
-    AIRING
+/// AniList airing statuses the list imports, or `None` for a list saved before the airing filters
+/// existed (it carries none of their keys): such a list keeps importing every entry, as it did.
+/// A single absent key takes its default.
+pub fn airing(settings: &BTreeMap<String, SettingValue>) -> Option<BTreeSet<&'static str>> {
+    if AIRING
         .iter()
-        .filter(|(name, _, _)| match settings.get(*name) {
-            None => true,
-            Some(value) => *value == SettingValue::Bool(true),
-        })
-        .map(|(_, status, _)| *status)
-        .collect()
+        .all(|(name, _, _)| !settings.contains_key(*name))
+    {
+        return None;
+    }
+    Some(
+        AIRING
+            .iter()
+            .filter(|(name, _, default)| match settings.get(*name) {
+                None => *default,
+                Some(value) => *value == SettingValue::Bool(true),
+            })
+            .map(|(_, status, _)| *status)
+            .collect(),
+    )
 }
 
 /// The request body for a user and the list statuses (`None`: all).
@@ -194,8 +203,13 @@ pub fn request_body(username: &str, statuses: Option<&[&str]>) -> Value {
     }
 }
 
-/// Entries of the requested list statuses (`None`: any) whose show has an imported airing status.
-pub fn parse(document: &Value, statuses: Option<&[&str]>, airing: &BTreeSet<&str>) -> Fetched {
+/// Entries of the requested list statuses (`None`: any) whose show has an imported airing status
+/// (`None`: no airing filter, for lists saved before it existed).
+pub fn parse(
+    document: &Value,
+    statuses: Option<&[&str]>,
+    airing: Option<&BTreeSet<&str>>,
+) -> Fetched {
     let root = document.as_object().ok_or(FetchError::InvalidResponse)?;
     match root.get("errors") {
         None | Some(Value::Null) => {}
@@ -257,13 +271,6 @@ pub fn parse(document: &Value, statuses: Option<&[&str]>, airing: &BTreeSet<&str
                 Some(Value::String(_)) => {}
                 Some(_) => return Err(FetchError::InvalidResponse),
             }
-            match media.get("status") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(status)) if airing.contains(status.as_str()) => {}
-                // Not a ticked airing status (including one this version does not know).
-                Some(Value::String(_)) => continue,
-                Some(_) => return Err(FetchError::InvalidResponse),
-            }
             let (english, romaji) = match media.get("title") {
                 Some(Value::Object(t)) => (title_of(t.get("english")), title_of(t.get("romaji"))),
                 None | Some(Value::Null) => (String::new(), String::new()),
@@ -274,6 +281,16 @@ pub fn parse(document: &Value, statuses: Option<&[&str]>, airing: &BTreeSet<&str
                 Some(Value::Object(date)) => year_of(date.get("year"))?,
                 Some(_) => return Err(FetchError::InvalidResponse),
             };
+            // Checked after the entry's shape, so a malformed entry fails rather than being skipped.
+            match (media.get("status"), airing) {
+                (None | Some(Value::Null) | Some(Value::String(_)), None) => {}
+                (Some(Value::String(status)), Some(airing)) if airing.contains(status.as_str()) => {
+                }
+                // No airing status, or not a ticked one (including one this version does not
+                // know): the reference imports only ticked statuses.
+                (None | Some(Value::Null) | Some(Value::String(_)), Some(_)) => continue,
+                (Some(_), _) => return Err(FetchError::InvalidResponse),
+            }
             items.push(ListItem {
                 tvdb_id: None,
                 tmdb_id: None,
@@ -290,10 +307,13 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let username = list.need_text("username")?;
     let statuses = list_statuses(list)?;
     let airing = airing(&list.settings);
-    if airing.is_empty() {
+    if airing.as_ref().is_some_and(BTreeSet::is_empty) {
         return Err(FetchError::InvalidSettings);
     }
     let body = request_body(username, statuses.as_deref());
     let document = post_json(transport, ORIGIN.to_owned(), &[], body).await?;
-    finish(list.media, parse(&document, statuses.as_deref(), &airing)?)
+    finish(
+        list.media,
+        parse(&document, statuses.as_deref(), airing.as_ref())?,
+    )
 }
