@@ -104,7 +104,8 @@ fn validate(values: &HostValues, stored: bool, probe: bool) -> Valid<HostConfig>
         return Err("invalid_update_channel");
     }
     if !values.proxy.is_empty() {
-        crate::health::deployment::proxy_url(&values.proxy, probe)?;
+        // Validate every origin, but only an effective proxy needs a live probe setting.
+        crate::health::deployment::proxy_url(&values.proxy, stored || probe)?;
     }
     Ok(parsed)
 }
@@ -392,4 +393,25 @@ async fn dispatch(State(config): State<Arc<HostValues>>, mut req: Request, next:
         eprintln!("event=http_response status={}", status.as_u16());
     }
     response
+}
+
+#[test]
+fn disabling_a_stored_proxy_allows_removing_the_health_endpoint() {
+    let mut choices = Choices::new(None, None, None);
+    let mut stored = HostValues {
+        proxy: "http://127.0.0.1:8118".to_owned(),
+        ..Default::default()
+    };
+    assert!(choices.view(1, stored.clone()).is_err());
+    choices.env.insert("proxy", String::new());
+    let disabled = choices.view(1, stored.clone()).unwrap();
+    assert!(disabled.effective.proxy.is_empty());
+    assert!(matches!(
+        disabled.sources.proxy,
+        HostSettingSource::Environment
+    ));
+    assert_eq!(disabled.stored.proxy, stored.proxy);
+    // Shadowed values still have to be valid origins without credentials.
+    stored.proxy = "https://user@proxy.invalid".into();
+    assert!(choices.view(1, stored).is_err());
 }

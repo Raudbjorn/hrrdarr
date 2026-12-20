@@ -149,7 +149,8 @@ and restart before reconnecting the proxy.
 exactly `revision` and a complete `stored` object with eight string fields.
 An empty stored string clears that choice. Environment overrides for TLS,
 log level and update channel require an explicit value from the table.
-An empty `HRRDARR_PROXY` disables the health proxy. Use the signed-in administrator
+An empty `HRRDARR_PROXY` disables a stored proxy even when the deployment
+also removes `HRRDARR_HEALTH_URL`. Use the signed-in administrator
 session and CSRF proof for both requests, plus an approved Origin on PUT.
 A native API key alone receives 403. The routes require administrator identity.
 The server rejects partial or invalid objects with 400. The update compares the
