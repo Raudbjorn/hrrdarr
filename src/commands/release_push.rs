@@ -61,9 +61,9 @@ impl PushRelease {
             || self.languages.len() > 16
             || self.languages.iter().any(|s| {
                 !text_ok(s, 40)
-                    || !s
-                        .chars()
-                        .all(|ch| ch.is_alphabetic() || matches!(ch, ' ' | '-'))
+                    // Regional catalog names can contain parentheses.
+                    || (crate::languages::language_id(media, s).is_none()
+                        && !s.chars().all(|ch| ch.is_alphabetic() || matches!(ch, ' ' | '-')))
             })
             || !text_ok(&self.download_url, 4096)
         {
@@ -185,6 +185,7 @@ pub(crate) async fn submit(
     if !valid || request_id.is_nil() {
         return Err(bad());
     }
+    let from_wire = wire_digest.is_some();
     let hash = if let Some(digest) = wire_digest {
         digest
     } else {
@@ -242,6 +243,10 @@ pub(crate) async fn submit(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
+        // A V3 name may have changed owners since the initial digest lookup.
+        if from_wire && let Some(receipt) = replay_wire(&tx, &hash).await? {
+            return Ok((StatusCode::OK, bounded(receipt)?));
+        }
         if let Some(receipt) = replay(&tx, request_id, &hash).await? {
             return Ok((StatusCode::OK, bounded(receipt)?));
         }
@@ -275,6 +280,23 @@ pub(crate) async fn submit(
         Ok((StatusCode::ACCEPTED, bounded(public_candidate(&tx,id).await?)?))
     }.await;
     finish(tx, outcome).await
+}
+
+pub(crate) async fn replay_wire(c: &Connection, hash: &str) -> Result<Option<RssCandidate>> {
+    let mut rows = c
+        .query(
+            "SELECT candidate_id FROM release_push_receipts WHERE request_digest=? LIMIT 2",
+            [hash],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?;
+    if rows.next().await?.is_some() {
+        return Err(Error(StatusCode::CONFLICT, "release_push_conflict"));
+    }
+    Ok(Some(public_candidate(c, id).await?))
 }
 
 pub(crate) async fn replay(

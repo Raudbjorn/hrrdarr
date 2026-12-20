@@ -5,7 +5,7 @@ use crate::{
 };
 use axum::extract::{Path, State};
 
-fn language_item((id, name): (i32, &str)) -> Value {
+pub(super) fn language_item((id, name): (i32, &str)) -> Value {
     json!({"id":id,"name":name,"nameLower":name.to_lowercase()})
 }
 pub(super) async fn languages(State(app): State<Application>) -> Json<Value> {

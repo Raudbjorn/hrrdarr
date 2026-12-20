@@ -33,6 +33,7 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     let db = Arc::new(Database::open_local(dir.0.join("db")).await?);
     db.connect().await?.execute_batch("INSERT INTO tags(id,media_type,label)VALUES(1,'tv','a'),(2,'movies','b'),(3,'tv','c'),(4,'movies','d');INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);").await?;
     let router = Router::new()
+        .merge(hrrdarr::release_profiles::router(db.clone()))
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db, MediaDomain::Movies));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -41,8 +42,9 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     } else {
         ("radarr", "sonarr", 2)
     };
-    let api = format!("http://{}/{own}/api/v3", socket.local_addr()?);
-    let other = format!("http://{}/{foreign}/api/v3", socket.local_addr()?);
+    let base = format!("http://{}", socket.local_addr()?);
+    let api = format!("{base}/{own}/api/v3");
+    let other = format!("{base}/{foreign}/api/v3");
     let _server = Server(tokio::spawn(async move {
         axum::serve(socket, router).await.unwrap()
     }));
@@ -54,6 +56,7 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     let sizes = format!("{api}/qualitydefinition");
     let mut size = read("qualitydefinition/1").await;
     let original = get(&client, format!("{other}/qualitydefinition/1"), 200).await;
+    get(&client, format!("{sizes}/9999"), 404).await;
     size["title"] = json!("Edited quality");
     let saved = send(client.put(format!("{sizes}/1")), size.clone(), 202).await;
     assert_eq!(saved["title"], "Edited quality");
@@ -123,6 +126,12 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     .await;
     send(client.delete(format!("{delays}/{id}")), Value::Null, 200).await;
     get(&client, format!("{delays}/{id}"), 404).await;
+    send(
+        client.put(format!("{delays}/reorder/{id}")),
+        Value::Null,
+        404,
+    )
+    .await;
     assert_eq!(read(&details).await["delayProfileIds"], json!([]));
 
     let releases = format!("{api}/releaseprofile");
@@ -131,6 +140,13 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     release["indexerId"] = json!(0);
     if tv {
         release["excludedTags"] = json!([tag + 2]);
+        release["airDateRestriction"] = json!(true);
+        release["airDateGracePeriod"] = json!(3);
+        release["allowSeasonPackWithoutAllEpisodesAired"] = json!(true);
+    } else {
+        let mut pack = release.clone();
+        pack["allowSeasonPackWithoutAllEpisodesAired"] = json!(true);
+        send(client.post(&releases), pack, 400).await;
     }
     let mut created = send(client.post(&releases), release, 201).await;
     let id = created["id"].as_i64().unwrap();
@@ -150,6 +166,14 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     };
     assert_eq!(read(&details).await[assignment], json!([id]));
     if tv {
+        let native = format!("{base}/api/v1/tv/release-profiles/{id}");
+        let saved = get(&client, native, 200).await;
+        assert_eq!(saved["profile"]["air_date_restriction"], true);
+        assert_eq!(saved["profile"]["air_date_grace_period_days"], 3);
+        assert_eq!(
+            saved["profile"]["allow_season_pack_without_all_episodes_aired"],
+            true
+        );
         let excluded = read(&format!("tag/detail/{}", tag + 2)).await;
         assert_eq!(excluded["excludedReleaseProfileIds"], json!([id]));
         assert_eq!(excluded["restrictionIds"], json!([]));
@@ -161,6 +185,7 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     )
     .await;
     send(client.delete(format!("{releases}/{id}")), Value::Null, 200).await;
+    get(&client, format!("{releases}/{id}"), 404).await;
     assert_eq!(read("releaseprofile").await, json!([]));
     assert_eq!(read(&details).await[assignment], json!([]));
     Ok(())

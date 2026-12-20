@@ -60,6 +60,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     let db = Arc::new(Database::open_local(sandbox.0.join("instance.db")).await?);
     let conn = db.connect().await?;
     let router = Router::new()
+        .merge(hrrdarr::quality_profiles::router(db.clone()))
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -212,14 +213,31 @@ async fn check(tv: bool) -> Result<(), Error> {
     let key = saved["id"].as_i64().unwrap();
     let path = format!("{profiles}/{key}");
     let wrong = format!("{foreign}/qualityprofile/{key}");
+    response(&client, &wrong, 404).await;
     write(client.put(&wrong), saved.clone(), 404).await;
     assert_eq!(client.delete(&wrong).send().await?.status(), 404);
     let mut changed = saved.clone();
     changed["name"] = json!("Renamed");
     changed["upgradeAllowed"] = json!(true);
+    // Language 26 is Hindi in Radarr and Arabic in Sonarr. Only movies accept a profile language.
+    let mut invalid = changed.clone();
+    invalid["language"] = json!({"id": if tv { 26 } else { -3 }});
+    write(client.put(&path), invalid, 400).await;
+    if !tv {
+        assert_eq!(saved["language"]["id"], -2);
+        changed["language"] = json!({"id": 26});
+    }
     let updated = write(client.put(&path), changed.clone(), 202).await;
     assert_eq!(updated["name"], "Renamed");
     assert_eq!(updated["upgradeAllowed"], true);
+    if !tv {
+        assert_eq!(updated["language"]["name"], "Hindi");
+        let native = format!("{base}/api/v1/movies/quality-profiles/{key}");
+        assert_eq!(
+            response(&client, &native, 200).await["policy"]["language_id"],
+            26
+        );
+    }
     let mut bad = updated.clone();
     bad["cutoff"] = json!(9999);
     write(client.put(&path), bad, 400).await;

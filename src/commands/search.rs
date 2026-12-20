@@ -3,7 +3,7 @@ use super::*;
 pub(crate) mod groups;
 use crate::{
     db::MediaTarget,
-    providers::{RefreshClient, indexer},
+    providers::{ClientSelection, RefreshClient, indexer},
     search::{Disposition, ReleaseDecision, SearchContext},
 };
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
@@ -1405,7 +1405,7 @@ pub(crate) async fn results(
     let outcome=async{read(&tx,id).await?;let total=tx.query("SELECT count(*) FROM search_results WHERE command_id=?",[id.to_string()]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?;let mut rows=tx.query("SELECT id,command_id,metadata_json,decision_json,expires_at,selected_candidate_id FROM search_results WHERE command_id=? ORDER BY ordinal,id LIMIT ? OFFSET ?",params![id.to_string(),i64::from(q.limit),i64::from(q.offset)]).await?;let mut items=Vec::new();while let Some(r)=rows.next().await?{items.push(result_row(r)?)}bounded(ApiPage{items,total,limit:q.limit,offset:q.offset})}.await;
     finish(tx, outcome).await
 }
-pub(crate) async fn grab(
+async fn grab(
     State(s): State<Context>,
     Path(id): Path<String>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
@@ -1413,7 +1413,14 @@ pub(crate) async fn grab(
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
     q.map_err(|_| bad())?;
     let _ = body.map_err(|_| bad())?;
-    let id = uuid(id)?;
+    grab_with_client(s, uuid(id)?, None).await
+}
+
+pub(crate) async fn grab_with_client(
+    s: Context,
+    id: Uuid,
+    selection: Option<ClientSelection>,
+) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
     let c = connection(&s.db).await?;
     let mut operation = crate::search::operation_evidence()
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
@@ -1443,8 +1450,32 @@ pub(crate) async fn grab(
         if command.mode != SearchMode::Interactive {
             return Err(conflict());
         }
-        let candidate = select(&tx, &s.client, &command, id, &mut operation).await?;
-        bounded(rss::public_candidate(&tx, candidate).await?)
+        let mut source = command.source;
+        if let Some(intent) = selection {
+            if source.selection_kind != rss::SelectionKind::Default {
+                return Err(conflict());
+            }
+            source = rss::RssTargetInput {
+                media_type: source.media_type,
+                indexer_id: source.indexer_id,
+                indexer_revision: source.indexer_revision,
+                client_selection: Some(intent),
+                client_id: None,
+                client_revision: None,
+            }
+            .normalize()?;
+        }
+        let id = select(&tx, &s.client, &command, source, id, &mut operation).await?;
+        let candidate = rss::public_candidate(&tx, id).await?;
+        // Replays may observe a later provider revision, but cannot change the selected client.
+        if selection.is_some()
+            && (candidate.source.selection_kind != source.selection_kind
+                || source.selection_kind == rss::SelectionKind::Explicit
+                    && candidate.source.client_id != source.client_id)
+        {
+            return Err(conflict());
+        }
+        bounded(candidate)
     }
     .await;
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
@@ -1454,6 +1485,7 @@ async fn select(
     c: &Connection,
     client: &RefreshClient,
     command: &SearchCommand,
+    source: rss::RssTarget,
     id: Uuid,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<Uuid> {
@@ -1482,7 +1514,7 @@ async fn select(
     {
         return Err(conflict());
     }
-    if !rss::valid_target(c, command.source, command.mode.operation()).await? {
+    if !rss::valid_target(c, source, command.mode.operation()).await? {
         return Err(Error(StatusCode::CONFLICT, "provider_changed"));
     }
     check_identity(c, command).await?;
@@ -1511,7 +1543,7 @@ async fn select(
     );
     let mut bytes = indexer::encode_private(release)
         .map_err(|_| Error(StatusCode::CONFLICT, "invalid_release"))?;
-    let sealed = client.seal_release(&rss::payload_context(candidate_id, command.source), &bytes);
+    let sealed = client.seal_release(&rss::payload_context(candidate_id, source), &bytes);
     bytes.fill(0);
     let sealed = sealed.map_err(|e| Error(StatusCode::CONFLICT, e.code))?;
     let (series, movie, episodes) = match decision.target.ok_or_else(bad)? {
@@ -1524,7 +1556,7 @@ async fn select(
     let timestamp = now()?;
     expire_payloads(c).await?;
     rss::check_dispatch_capacity(c, sealed.len() as i64 - payload.len() as i64).await?;
-    c.execute("INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending','[]',?,?,?)",params![candidate_id.to_string(),id.to_string(),domain(command.source.media_type),command.source.indexer_id.to_string(),command.source.indexer_revision,command.source.client_id.map(|v|v.to_string()),command.source.client_revision,fingerprint,title,sealed,series,movie,timestamp,timestamp,command.source.selection_kind.text()]).await?;
+    c.execute("INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending','[]',?,?,?)",params![candidate_id.to_string(),id.to_string(),domain(source.media_type),source.indexer_id.to_string(),source.indexer_revision,source.client_id.map(|v|v.to_string()),source.client_revision,fingerprint,title,sealed,series,movie,timestamp,timestamp,source.selection_kind.text()]).await?;
     c.execute(
         "INSERT INTO search_release_identities(candidate_id,digest) VALUES(?,?)",
         params![candidate_id.to_string(), stable_digest],
@@ -1672,7 +1704,7 @@ async fn publish(
  }
  tx.execute("UPDATE search_commands SET fetched=?,fetch_complete=1 WHERE id=?",params![count,command.id.to_string()]).await?;
  if command.mode==SearchMode::Automatic {
- if let Some((_,_,id))=best{select(&tx,client,command,id, &mut operation).await?;}else{tx.execute("UPDATE search_commands SET status='failed',completed_at=?,error_code='no_eligible_release' WHERE id=?",params![timestamp,command.id.to_string()]).await?;return Ok(())}
+ if let Some((_,_,id))=best{select(&tx,client,command,command.source,id, &mut operation).await?;}else{tx.execute("UPDATE search_commands SET status='failed',completed_at=?,error_code='no_eligible_release' WHERE id=?",params![timestamp,command.id.to_string()]).await?;return Ok(())}
  }
  tx.execute("UPDATE search_commands SET status='succeeded',completed_at=?,error_code=NULL WHERE id=?",params![timestamp,command.id.to_string()]).await?;Ok(())
  }.await;

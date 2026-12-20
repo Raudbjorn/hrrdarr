@@ -6,7 +6,6 @@ use crate::{
         RssTargetInput,
         push::{self, PushRelease, ReleasePushInput},
     },
-    providers::administration::ProviderSelectionItem,
     search::ReleaseTarget,
 };
 
@@ -14,7 +13,17 @@ use crate::{
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::v3) struct Input {
     guid: String,
+    #[serde(default)]
     indexer_id: i32,
+    // Omitted additions must preserve the digest of already committed requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    indexer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_client: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    languages: Option<Vec<Language>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_client_id: Option<i32>,
     protocol: Option<String>,
     episode_id: Option<i32>,
     episode_ids: Option<Vec<i32>>,
@@ -26,6 +35,42 @@ pub(in crate::v3) struct Input {
     download_url: Option<String>,
     magnet_url: Option<String>,
     seeders: Option<u32>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Language {
+    id: i32,
+    name: Option<String>,
+    name_lower: Option<String>,
+}
+
+async fn named(app: &Application, kind: ProviderKind, name: &str, id: i32) -> Result<i32> {
+    if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(bad());
+    }
+    let c = app.db.connect().await?;
+    let mut rows = c
+        .query(
+            "SELECT p.id FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+         JOIN provider_implementations i ON i.implementation=p.implementation
+         WHERE s.media_type=? AND i.kind=? AND p.name=? COLLATE NOCASE LIMIT 2",
+            params![app.media(), kind.database(), name],
+        )
+        .await?;
+    let raw = rows.next().await?.ok_or_else(missing)?.get::<String>(0)?;
+    if rows.next().await?.is_some() {
+        return Err(conflict());
+    }
+    let provider = Uuid::parse_str(&raw).map_err(|_| unavailable())?;
+    if id != 0 {
+        issued(&c, app, id, provider).await?;
+        return Ok(id);
+    }
+    ids::resolve(app, ids::Resource::Provider, &[ids::digest(&provider)?])
+        .await?
+        .pop()
+        .ok_or_else(missing)
 }
 
 async fn target(app: &Application, body: &Input) -> Result<ReleaseTarget> {
@@ -63,40 +108,6 @@ async fn target(app: &Application, body: &Input) -> Result<ReleaseTarget> {
     })
 }
 
-// Resolve only previously issued provider IDs on the selected mount.
-// Background pushes do not require interactive searches to be enabled.
-async fn source_for_push(app: &Application, indexer: i32) -> Result<ProviderSelectionItem> {
-    let c = app.db.connect().await?;
-    let mut rows = c
-        .query(
-            "SELECT p.id, p.revision, w.identity_hash FROM v3_wire_ids w
-         JOIN provider_scopes s ON s.media_type=w.media_type
-         JOIN providers p ON p.id=s.provider_id
-         JOIN provider_implementations i ON i.implementation=p.implementation
-         WHERE w.id=? AND w.media_type=? AND w.resource='provider'
-         AND i.kind='indexer' LIMIT ?",
-            params![indexer, app.media(), (MAX_PROVIDERS + 1) as i64],
-        )
-        .await?;
-    let mut found = None;
-    for n in 0..=MAX_PROVIDERS {
-        let Some(row) = rows.next().await? else {
-            break;
-        };
-        if n == MAX_PROVIDERS {
-            return Err(unavailable());
-        }
-        let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
-        if ids::digest(&id)? == row.get::<String>(2)? {
-            found = Some(ProviderSelectionItem {
-                id,
-                revision: row.get(1)?,
-            });
-        }
-    }
-    found.ok_or_else(missing)
-}
-
 pub(in crate::v3) async fn receive(
     State(app): State<Application>,
     client: Option<Extension<RefreshClient>>,
@@ -111,15 +122,61 @@ pub(in crate::v3) async fn receive(
             StatusCode::BAD_REQUEST
         })
     })?;
-    // A committed push belongs to its captured source even after a rename or scope edit.
-    let id = request_id(&("v3-release-push", app.media(), body.indexer_id, &body.guid))?;
     let digest = ids::digest(&("v3-release-push", app.media(), &body))?;
     let c = app.db.connect().await?;
+    let indexer = if body.indexer_id != 0 {
+        body.indexer_id
+    } else {
+        if let Some(candidate) = push::replay_wire(&c, &digest)
+            .await
+            .map_err(command_error)?
+        {
+            return response(&app, &candidate).await;
+        }
+        named(
+            &app,
+            ProviderKind::Indexer,
+            body.indexer.as_deref().ok_or_else(bad)?,
+            0,
+        )
+        .await?
+    };
+    let id = request_id(&("v3-release-push", app.media(), indexer, &body.guid))?;
     if let Some(candidate) = push::replay(&c, id, &digest).await.map_err(command_error)? {
-        return decision(body.indexer_id, candidate);
+        return Ok(Json(json!([receipt(&app, indexer, &candidate)?])));
     }
     let target = target(&app, &body).await?;
-    let source = source_for_push(&app, body.indexer_id).await?;
+    let source = transport::reference(&app, ProviderKind::Indexer, indexer).await?;
+    if let Some(name) = &body.indexer {
+        named(&app, ProviderKind::Indexer, name, indexer).await?;
+    }
+    let client_id = match &body.download_client {
+        Some(name) => Some(
+            named(
+                &app,
+                ProviderKind::DownloadClient,
+                name,
+                body.download_client_id.unwrap_or(0),
+            )
+            .await?,
+        ),
+        None => body.download_client_id,
+    };
+    let choices = crate::languages::language_choices(app.domain);
+    let mut languages = Vec::new();
+    for language in body.languages.unwrap_or_default() {
+        let (_, name) = choices
+            .iter()
+            .find(|(id, _)| *id == language.id && *id > 0)
+            .ok_or_else(bad)?;
+        if language
+            .name
+            .is_some_and(|label| !label.eq_ignore_ascii_case(name))
+        {
+            return Err(bad());
+        }
+        languages.push((*name).to_owned());
+    }
     // The earlier V3 draft keyed pushes by provider UUID. Never resubmit an old effect.
     let previous = request_id(&("v3-release-push", app.media(), source.id, &body.guid))?;
     if c.query(
@@ -158,13 +215,17 @@ pub(in crate::v3) async fn receive(
         (Some(url), None) | (None, Some(url)) => url,
         _ => return Err(bad()),
     };
+    let selection = client_selection(&app, client_id).await?;
+    if let (Some(name), Some(id)) = (&body.download_client, client_id) {
+        named(&app, ProviderKind::DownloadClient, name, id).await?;
+    }
     let input = ReleasePushInput {
         request_id: id,
         source: RssTargetInput {
             media_type: app.domain,
             indexer_id: source.id,
             indexer_revision: source.revision,
-            client_selection: Some(ClientSelection::Default {}),
+            client_selection: Some(selection),
             client_id: None,
             client_revision: None,
         },
@@ -177,20 +238,25 @@ pub(in crate::v3) async fn receive(
             category,
             download_url,
             seeders: body.seeders,
-            languages: vec![],
+            languages,
         },
     };
     let State(state) = context(&app, client)?;
     let (_, Json(candidate)) = push::submit(state.db, state.client, input, Some(digest))
         .await
         .map_err(command_error)?;
-    decision(body.indexer_id, candidate)
+    response(&app, &candidate).await
 }
 
-fn decision(indexer_id: i32, candidate: crate::commands::rss::RssCandidate) -> Result {
-    // Both controllers return a list of decisions, including a single push.
-    Ok(Json(
-        json!([{"indexerId":indexer_id, "title":candidate.title,
-        "rejected":candidate.status=="rejected", "rejections":candidate.reasons}]),
-    ))
+async fn response(app: &Application, candidate: &commands::rss::RssCandidate) -> Result {
+    // A replay belongs to the original source even after its name is reassigned.
+    let indexer = ids::resolve(
+        app,
+        ids::Resource::Provider,
+        &[ids::digest(&candidate.source.indexer_id)?],
+    )
+    .await?
+    .pop()
+    .ok_or_else(missing)?;
+    Ok(Json(json!([receipt(app, indexer, candidate)?])))
 }

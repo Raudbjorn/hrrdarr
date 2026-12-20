@@ -1881,6 +1881,12 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let undo = match name.as_str() {
             "indexer_release_options" => "DROP TABLE indexer_release_options; DROP TABLE indexer_options; ALTER TABLE series DROP COLUMN imdb_id;",
             "client_controls" => "DROP TRIGGER client_control_after_import; DROP TABLE client_controls; DROP TABLE download_scope_options;",
+            "interactive_client" => {
+                // Restore the admission guard from before interactive client selection.
+                let previous = include_str!("../../migrations/0111_release_push.sql");
+                &previous[previous.find("DROP TRIGGER rss_candidate_admit;").unwrap()
+                    ..previous.find("CREATE TRIGGER release_push_episode").unwrap()]
+            }
             "client_identity_facts" => {
                 let selection = include_str!("../../migrations/0052_download_client_selection.sql");
                 let start = selection.find("CREATE TRIGGER rss_identity_closed").unwrap();
