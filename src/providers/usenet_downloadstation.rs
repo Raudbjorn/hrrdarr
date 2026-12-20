@@ -361,13 +361,22 @@ pub async fn control(
         else {
             return Err(QbitError::NotFound);
         };
-        wire.delete_nzb(&id).await?;
-        // A task that survives the delete was not removed; never report success.
-        if jobs_inner(&mut wire, &info, settings, domain, None)
+        match wire.delete_nzb(&id).await {
+            // An unreadable or unexpected reply arrives after dispatch: the delete may
+            // have run, so only the listing below can say what happened.
+            Ok(()) | Err(QbitError::InvalidResponse | QbitError::MutationUnknown) => {}
+            // An unsafe id (never sent) or an explicit DSM refusal code is definite.
+            Err(error) => return Err(error),
+        }
+        // Verify by the addressed DSM id across every row, not the owned-task filter: a
+        // task that survives but was moved or re-marked would drop out of that filter
+        // and read as removed. Never report success while the id is still listed.
+        if wire
+            .task_rows(true)
             .await
             .map_err(|_| QbitError::MutationUnknown)?
             .iter()
-            .any(|(job, _)| job.item.hash == expected)
+            .any(|row| row["id"].as_str() == Some(id.as_str()))
         {
             return Err(QbitError::MutationUnknown);
         }

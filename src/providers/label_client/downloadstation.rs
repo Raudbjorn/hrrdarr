@@ -43,6 +43,16 @@ fn task_error(code: i64) -> QbitError {
         QbitError::InvalidResponse
     }
 }
+/// Maps an explicit error code DSM returns for `delete`: the task was named and refused,
+/// a definite outcome. Only an unreadable reply stays `InvalidResponse`, which the caller
+/// must verify, because the delete may have run before the reply went wrong.
+fn delete_error(code: i64) -> QbitError {
+    if code == NO_SUCH_TASK {
+        QbitError::NotFound
+    } else {
+        QbitError::Rejected
+    }
+}
 /// Maps a non-session error code of File Station's `CreateFolder`. Everything else (illegal
 /// name or path, read-only or full volume, 1100/1101 creation failures) is an unusable reply.
 fn folder_error(code: i64) -> QbitError {
@@ -367,13 +377,18 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         if !safe_segment(id) {
             return Err(QbitError::InvalidRequest);
         }
+        let (path, version) = self.task_endpoint();
         let data = self
-            .task_call(
+            .call_mapped(
+                path,
+                TASK_API,
+                version,
                 "delete",
                 &[
                     ("id", id.to_owned()),
                     ("force_complete", "false".to_owned()),
                 ],
+                delete_error,
             )
             .await?;
         let Some([result]) = data.as_array().map(Vec::as_slice) else {
