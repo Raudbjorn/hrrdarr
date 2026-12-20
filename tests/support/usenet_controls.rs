@@ -88,6 +88,59 @@ async fn cleanup_after_import(app: &App) {
     assert_eq!(count(&app.db, "SELECT count(*) FROM import_history").await, 2);
 }
 
+// Exercise the real queue-control endpoint for the DSM and NzbVortex fixtures after
+// import: removal must be authorized, scoped to the owned receipt, and confirmed once.
+async fn usenet_control_cleanup(app: &App, vortex: bool) {
+    let client = app.sab["id"].as_str().unwrap();
+    let driver = commands::start_driven_with_metadata(
+        app.db.clone(),
+        app.client.clone(),
+        app.metadata.clone(),
+    )
+    .await
+    .unwrap();
+    for (index, media) in ["tv", "movies"].into_iter().enumerate() {
+        let path = format!("/api/v1/queue?provider_id={client}&media_type={media}");
+        let (code, page) = request(&app.base, "GET", &path, Value::Null).await;
+        assert_eq!(code, 200, "{page}");
+        let item = &page["items"][0];
+        let receipt = item["receipt_id"].as_str().unwrap();
+        assert_eq!(item["processing"], "imported", "{page}");
+        let actions = item["client_actions"].as_array().unwrap();
+        assert!(actions.iter().any(|a| a == "remove_keep"), "{page}");
+        // DSM offers keep-data removal only; NzbVortex also offers delete-data.
+        assert_eq!(actions.iter().any(|a| a == "remove_delete"), vortex, "{page}");
+        let action = if vortex && media == "tv" {
+            "remove_delete"
+        } else {
+            "remove_keep"
+        };
+        let route = format!("/api/v1/queue/{receipt}/control");
+        let input = json!({
+            "target":{"provider_id":client,"media_type":media},
+            "provider_revision":app.sab["revision"],"command_id":page["command_id"],
+            "action":action
+        });
+        let mut foreign = input.clone();
+        foreign["target"]["media_type"] = json!(if media == "tv" { "movies" } else { "tv" });
+        let (code, v) = request(&app.base, "POST", &route, foreign).await;
+        assert!((400..500).contains(&code), "{v}");
+        let (code, v) = request(&app.base, "POST", &route, input).await;
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["status"], "pending");
+        let confirmed = "SELECT count(*) FROM client_controls WHERE status='confirmed'";
+        for _ in 0..32 {
+            driver.step().await.unwrap();
+            if count(&app.db, confirmed).await == (index + 1) as i64 {
+                break;
+            }
+        }
+        assert_eq!(count(&app.db, confirmed).await, (index + 1) as i64);
+    }
+    assert_eq!(app.state.removals.lock().unwrap().len(), 2);
+    drop(driver);
+}
+
 async fn restart_before_reconciliation(app: &App) {
     let base = &app.base;
     app.state.lose_add_response.store(true, Ordering::SeqCst);
