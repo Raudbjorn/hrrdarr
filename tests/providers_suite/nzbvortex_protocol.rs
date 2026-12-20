@@ -8,7 +8,7 @@ use hrrdarr::{
         Credentials, ProviderSettings,
         http::{HttpClient, HttpError},
         nzbvortex as vortex,
-        qbittorrent::{DownloadStatus, QbitError},
+        qbittorrent::{Control, DownloadStatus, QbitError},
         sabnzbd,
     },
 };
@@ -147,9 +147,24 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
             Err(QbitError::ScopeConflict)
         ));
         data.lock().unwrap()["nzbs"] = json!([task]);
-        vortex::remove(&op, &cfg, creds, &target, hash, delete)
-            .await
-            .unwrap();
+        // Non-removal control actions are refused without touching the client.
+        assert!(matches!(
+            vortex::control(&op, &cfg, creds, &target, hash, Control::Pause).await,
+            Err(QbitError::UnsupportedFeature)
+        ));
+        // The dispatch wrapper delegates removal to the same owned cancel path.
+        vortex::control(
+            &op,
+            &cfg,
+            creds,
+            &target,
+            hash,
+            Control::Remove {
+                delete_files: delete,
+            },
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(
         data.lock().unwrap()["removals"],
