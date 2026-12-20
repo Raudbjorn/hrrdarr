@@ -260,27 +260,27 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 
 | Implementation | Domains | Source |
 | --- | --- | --- |
-| `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. |
+| `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. TV items without a TVDB id resolve by TMDb, then IMDb, through the catalog, never by title; ids that disagree stay unresolved. Items are keyed by their external id, so same-titled entries stay distinct. Six-hour minimum. |
 | `radarr_custom` | movies | A JSON movie list with a positive numeric TMDb `id` on every entry. Conflicting IDs or TV rows reject the feed. Twelve-hour minimum. |
-| `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. DTDs are refused; size, nesting and node counts are bounded. |
-| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist, user list and `smart_list`. Smart Lists require a lowercase slug, an authorized list or static token, and a 12-hour minimum interval. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
+| `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. Movie lists may use an IMDb list (`ls…`) or watchlist (`ur…`) preset, which builds the `rss.imdb.com` URL and takes each IMDb id from the item title or link only; TV-titled items are skipped. DTDs are refused; size, nesting and node counts are bounded. Six-hour minimum for TV, twelve hours for movies (Radarr `RSSImport`). |
+| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, `recommended`, `boxoffice` (movies), user watchlist (with sort), watched history (TV: all, in progress or completed), collection, user list and `smart_list`. Watched and recommended take a weekly, monthly or all-time period; charts take years, rating, genre and (movies) certification filters, and TV user and named lists take years, rating and genres. Invalid combinations are refused on save and before each fetch. A full page that brings no new title fails the fetch. Smart Lists require a lowercase slug and an authorized list or static token. Every list polls at most every 12 hours. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
 | `tmdb_tv_list` | TV | Choose exactly one public or account list ID. Mixed lists skip movies. Six-hour minimum. |
 | `tmdb_tv_discover` | TV | Filter by rolling air dates, genres, language, votes and networks. Six-hour minimum. |
 | `tmdb_tv_person`, `tmdb_movie_person` | TV or movies | Select cast or crew departments for a given person. Six-hour TV minimum and twelve-hour movie minimum. |
 | `tmdb_tv_account` | TV | TMDb v4 account favorites (0), rated (1), recommendations (2), watchlist (3). Six-hour minimum. |
 | `tmdb_movie_user` | movies | TMDb v4 user watchlist (1), recommendations (2), rated (3), favorites (4). Twelve-hour minimum. |
-| `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. v4 read token as bearer; at most 500 items (20 per page, 25 requests). |
-| `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. |
+| `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. Charts take minimum rating and votes, a US certification, genre include/exclude and original language; any filter switches to `/3/discover/movie` with rating or popularity sorting and three-month release windows for now playing and upcoming. Discover pages must echo their page number with stable totals; empty or repeated pages fail. v4 read token as bearer; at most 500 items (20 per page, 25 requests). Twelve-hour minimum. |
+| `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. Twelve-hour minimum. |
 | `couchpotato` | movies | Peer origin, port, optional URL base and encrypted API key. Only active by default. Done and seeding releases are excluded. 30 minute minimum. |
 | `imdb_hosted` | movies | Radarr metadata charts (popular, top250) or public user watchlist (ur ID), 12 hour minimum. |
 | `stevenlu_hosted` | movies | Radarr metadata standard chart or IMDb, Metacritic or Rotten Tomatoes scores. 5 through 8, scaled to tens for the latter two. 12 hour minimum. |
-| `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. |
+| `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. 24-hour minimum. |
 | `plex_rss` | TV, movies | Private Plex watchlist RSS URL in `secrets.url`, six-hour minimum. Every item requires one GUID. Movies use TMDb or IMDb and TV uses TVDB or IMDb. TV TMDb-only entries stay unresolved without a TVDB mapping. Invalid or mixed-domain GUIDs fail the fetch and preserve the previous snapshot. |
 | `plex` | TV, movies | The account watchlist (`X-Plex-Token` header, paged by container start/size); GUIDs `tvdb://`, `tmdb://`, `imdb://`. |
 | `mal` | TV | A user's anime list by status (`X-MAL-CLIENT-ID`); title and start year only — MAL ids are not mapped to TVDB ids, so items resolve by exact title. |
-| `anilist` | TV | A public user's anime list (GraphQL, no auth); movies/music formats skipped; resolved by exact title. |
+| `anilist` | TV | A public user's anime list (GraphQL, no auth). Several list statuses combine in one query and each entry is rechecked; airing filters (finished, releasing, not yet released, cancelled, hiatus) default as upstream, and entries without an airing status are dropped. Movies/music formats skipped; resolved by exact title, and an ambiguous title stays unresolved. Twelve-hour minimum. |
 | `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token); TVDB/TMDb ids carried. |
-| `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. |
+| `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. A Sonarr list may copy each series' per-season monitoring from the source (`sync_season_monitoring`, read when the series is added; a source series with no seasons falls back to the list monitor). |
 
 TV lists from TMDb keep the source TMDb ID and look up the TVDB ID for each title.
 A missing TVDB match leaves the title unresolved. If separate shows have the same
@@ -538,7 +538,7 @@ are exercised in the browser only through Custom.
   chunked ones. A request with more than 256 automatic-search indexers in its domain waits as
   `search_on_add_target_limit`.
 * The remaining work includes external recommendations, trending and popular feeds,
-  per-season monitoring copied from a source Sonarr, "tag existing items", list
+  "tag existing items", list
   physical cleanup and per-run confirmation of whole-library changes, snapshot import of
   existing lists/exclusions and a Sonarr-V3-wire-compatible
   route. Folder names do not use the naming templates.
