@@ -54,7 +54,13 @@ const SCHEDULE_ANCHOR: &str = "scheduled_sync_at=CASE WHEN (SELECT origin FROM i
 
 /// Seconds after its recurring clock that a list is due. Unknown implementations or settings
 /// fall back to the stored interval; such a list cannot fetch and fails visibly instead.
-pub fn due_after(implementation: &str, settings_json: &str, interval: i64, failing: bool) -> i64 {
+pub fn due_after(
+    implementation: &str,
+    media: MediaDomain,
+    settings_json: &str,
+    interval: i64,
+    failing: bool,
+) -> i64 {
     let minimum = super::catalog::find(implementation)
         .and_then(|imp| {
             let settings = serde_json::from_str(settings_json).ok()?;
@@ -62,6 +68,7 @@ pub fn due_after(implementation: &str, settings_json: &str, interval: i64, faili
                 &imp,
                 &(imp.fields)(),
                 &settings,
+                media,
             ))
         })
         .unwrap_or(0)
@@ -226,13 +233,17 @@ impl Engine {
             .query(
                 // A list whose last run ended `interrupted` waits for an explicit Sync now or
                 // resume: rescheduling it would restart the crash loop that ended the run.
-                "SELECT id,implementation,settings_json,interval_minutes,coalesce(scheduled_sync_at,last_sync_at,0),last_error IS NOT NULL FROM import_lists l WHERE enabled=1 AND coalesce(last_error,'')!=?1 AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running'))",
+                "SELECT id,implementation,settings_json,interval_minutes,coalesce(scheduled_sync_at,last_sync_at,0),last_error IS NOT NULL,media_type FROM import_lists l WHERE enabled=1 AND coalesce(last_error,'')!=?1 AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running'))",
                 params![INTERRUPTED],
             )
             .await?;
         while let Some(r) = rows.next().await? {
+            let Ok(media) = MediaDomain::parse(&r.get::<String>(6)?) else {
+                continue;
+            };
             let wait = due_after(
                 &r.get::<String>(1)?,
+                media,
                 &r.get::<String>(2)?,
                 r.get::<i64>(3)?,
                 r.get::<i64>(5)? == 1,

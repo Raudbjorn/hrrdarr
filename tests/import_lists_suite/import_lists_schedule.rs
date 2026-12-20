@@ -133,14 +133,63 @@ async fn the_provider_minimum_applies_at_schedule_time_and_to_failure_retries() 
 async fn the_minimum_follows_the_settings_that_raise_it() {
     // Trakt Smart Lists carry their own 12 h minimum on an option. The scheduler reads the
     // list's current settings, so a short stored interval cannot bypass the option minimum.
-    use hrrdarr::import_lists::sync::due_after;
+    use hrrdarr::{api::MediaDomain::*, import_lists::sync::due_after};
     let smart = json!({"list_type":"smart_list","smart_list_id":"seven"}).to_string();
     let named = json!({"list_type":"user_list","username":"a","list_slug":"b"}).to_string();
-    assert_eq!(due_after("trakt", &smart, 60, false), 720 * 60);
-    assert!(due_after("trakt", &named, 60, false) < 720 * 60);
+    assert_eq!(due_after("trakt", Tv, &smart, 60, false), 720 * 60);
+    assert!(due_after("trakt", Tv, &named, 60, false) < 720 * 60);
     // Unknown implementations or unreadable settings keep the stored interval.
-    assert_eq!(due_after("nonexistent", "{}", 60, false), 3600);
-    assert_eq!(due_after("custom", "not json", 400, false), 400 * 60);
+    assert_eq!(due_after("nonexistent", Tv, "{}", 60, false), 3600);
+    assert_eq!(
+        due_after("custom", Movies, "not json", 400, false),
+        400 * 60
+    );
     // Failure retries: capped at 30 minutes, but never below the minimum.
-    assert_eq!(due_after("trakt", &smart, 1440, true), 720 * 60);
+    assert_eq!(due_after("trakt", Tv, &smart, 1440, true), 720 * 60);
+}
+
+#[tokio::test]
+async fn rss_movie_lists_poll_no_faster_than_radarr_allows() {
+    // One RSS implementation serves both domains: Radarr's RSSImport floor is 12 h, Sonarr's
+    // RssImportBase 6 h. The minimum follows the list's domain, on save and when scheduling.
+    use hrrdarr::{api::MediaDomain::*, import_lists::sync::due_after};
+    assert_eq!(due_after("rss", Movies, "{}", 60, false), 720 * 60);
+    assert!(due_after("rss", Tv, "{}", 60, false) < 720 * 60);
+    assert_eq!(due_after("rss", Movies, "{}", 1440, true), 720 * 60);
+
+    let h = Harness::new().await;
+    let feed = |media: &str, interval: i64| {
+        let mut input = h.input(
+            &format!("Feed {media} {interval}"),
+            "rss",
+            media,
+            json!({"url": "https://example.com/feed.xml"}),
+        );
+        input["interval_minutes"] = json!(interval);
+        if media == "movies" {
+            input["monitor"] = json!("none");
+        }
+        input
+    };
+    let (status, body) = h
+        .call("POST", "/api/v1/importlist", feed("movies", 360))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("720"), "{body}");
+    h.create(feed("movies", 720)).await;
+    h.create(feed("tv", 360)).await;
+
+    let (_, schema) = h
+        .call("GET", "/api/v1/importlist/schema", serde_json::Value::Null)
+        .await;
+    let rss = schema["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["implementation"] == "rss")
+        .unwrap();
+    assert_eq!(
+        rss["domain_min_interval_minutes"],
+        json!([{"media_type":"movies","minutes":720}])
+    );
 }

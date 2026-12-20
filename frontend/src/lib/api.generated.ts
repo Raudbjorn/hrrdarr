@@ -586,6 +586,8 @@ season_folder?: boolean, interval_minutes?: number, tags?: ImportListTagChange, 
 
 export type ImportListCollection = { items: Array<ImportList>, };
 
+export type ImportListDomainMinimum = { media_type: MediaDomain, minutes: number, };
+
 export type ImportListExclusion = { id: number, media_type: MediaDomain, external_id: number, title: string, year: number | null, created_at: number, };
 
 export type ImportListExclusionBulkDelete = { ids: Array<number>, };
@@ -610,7 +612,11 @@ option_minimum_minutes?: { [key in string]: number }, min: number | null, max: n
 
 export type ImportListFieldKind = "text" | "url" | "number" | "boolean" | "select";
 
-export type ImportListImplementation = { implementation: string, label: string, description: string, domains: Array<MediaDomain>, default_interval_minutes: number, min_interval_minutes: number, fields: Array<ImportListField>,
+export type ImportListImplementation = { implementation: string, label: string, description: string, domains: Array<MediaDomain>, default_interval_minutes: number, min_interval_minutes: number,
+/**
+ * Domains whose minimum exceeds `min_interval_minutes`; empty for most implementations.
+ */
+domain_min_interval_minutes: Array<ImportListDomainMinimum>, fields: Array<ImportListField>,
 /**
  * `device` when a saved list can be connected through the service's device authorization.
  */

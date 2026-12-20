@@ -46,7 +46,7 @@
   const linkable=(url:string)=>/^https?:\/\//i.test(url);
   const selectedLists=$derived(lists.filter(l=>selected.includes(l.id)));
   const bulkDomain=$derived.by(()=>{const d=new Set(selectedLists.map(l=>l.media_type));return d.size===1?[...d][0]:null;});
-  const listMinimum=(l:ImportList)=>{const s=schema.find(x=>x.implementation===l.implementation);return s?minimumInterval(s,l):5;};
+  const listMinimum=(l:ImportList)=>{const s=schema.find(x=>x.implementation===l.implementation);return s?minimumInterval(s,l.settings,l.media_type):5;};
   function toggleSelected(id:string,on:boolean){selected=on?[...selected,id]:selected.filter(x=>x!==id);if(!selected.length)bulkOpen=false;}
   function bulkFinished(message:string){bulkOpen=false;selected=[];notice=message;void load();}
   $effect(()=>{
@@ -678,7 +678,7 @@
             <label>{f.label}<select aria-label={f.label} value={String(draft.settings[f.name]??"")} onchange={e=>{
                 if(!draft||!impl)return;
                 draft.settings[f.name]=e.currentTarget.value;
-                const minimum=minimumInterval(impl,draft);
+                const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
               }}>{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
@@ -714,8 +714,8 @@
           {/if}
           <label class="inline"><input type="checkbox" bind:checked={draft.enableAutomaticAdd}/> Enable automatic add</label>
           <label class="inline"><input type="checkbox" bind:checked={draft.searchOnAdd}/> Search on add</label>
-          <label>Sync interval (minutes, at least {minimumInterval(impl,draft)})
-            <input type="number" min={minimumInterval(impl,draft)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
+          <label>Sync interval (minutes, at least {minimumInterval(impl,draft.settings,draft.media)})
+            <input type="number" min={minimumInterval(impl,draft.settings,draft.media)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
           </label>
           <div role="group" aria-label="Tags">
             <small>Tags applied to added {draft.media==='tv'?'series':'movies'}</small>

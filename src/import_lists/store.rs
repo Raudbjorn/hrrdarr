@@ -131,14 +131,20 @@ fn validate_setting(field: &Field, value: &SettingValue) -> Result<()> {
     }
 }
 
-/// The shortest interval a list with these settings may poll at: the provider minimum,
-/// raised by any option that carries its own (Trakt Smart Lists, for example). Saving and
-/// scheduling both use it, so a stored interval below a minimum raised later never polls early.
+/// The shortest interval a list with these settings may poll at: the provider minimum, raised
+/// by its domain (RSS movie lists) and by any option that carries its own (Trakt Smart Lists,
+/// for example). Saving and scheduling both use it, so a stored interval below a minimum raised
+/// later never polls early.
 pub(crate) fn minimum_interval(
     implementation: &super::providers::Implementation,
     fields: &[Field],
     settings: &BTreeMap<String, SettingValue>,
+    media: MediaDomain,
 ) -> i64 {
+    let base = super::catalog::domain_minimum(implementation.name, media)
+        .map_or(implementation.min_interval_minutes, |m| {
+            m.max(implementation.min_interval_minutes)
+        });
     fields
         .iter()
         .filter_map(|field| {
@@ -152,7 +158,7 @@ pub(crate) fn minimum_interval(
                 .copied()
                 .map(i64::from)
         })
-        .fold(implementation.min_interval_minutes, i64::max)
+        .fold(base, i64::max)
 }
 
 /// `stored_secrets` are the secret names already configured (empty on create).
@@ -285,7 +291,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             None => {}
         }
     }
-    let minimum = minimum_interval(&implementation, &fields, &settings);
+    let minimum = minimum_interval(&implementation, &fields, &settings, media);
     let interval = input
         .interval_minutes
         .unwrap_or(implementation.default_interval_minutes.max(minimum));
