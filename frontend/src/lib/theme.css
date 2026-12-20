@@ -1,0 +1,28 @@
+/* Keep native controls, focus indicators and status text legible in the dark theme. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --panel: #192632;
+  --line: #495d6f;
+  --ink: #e6eef5;
+  --muted: #bdccd9;
+  --link: #a3d1ff;
+}
+html[data-theme="dark"] body { background: #101a24; color: var(--ink) }
+html[data-theme="dark"] #app :is(nav, aside, article, section, fieldset, table, th, td, details, form, .workspace, .empty, .panel, .card, .cover, .surface, .receipt, .confirm, .skip) {
+  background-color: var(--panel);
+  color: var(--ink);
+  border-color: var(--line);
+}
+html[data-theme="dark"] #app .entry { background-color: #223648; color: var(--ink) }
+html[data-theme="dark"] #app td.outside { background-color: #101a24 }
+html[data-theme="dark"] #app td.today { box-shadow: inset 0 0 0 2px #86c9ff }
+html[data-theme="dark"] #app :is(h1,h2,h3,h4,legend,summary,th,td,strong,label,dd,dt) { color: var(--ink); border-color: var(--line) }
+html[data-theme="dark"] #app :is(small,.muted,.help) { color: var(--muted) }
+html[data-theme="dark"] #app a { color: var(--link) }
+html[data-theme="dark"] #app :is(button,input,textarea,select) { background-color: #223648; border-color: #71889b; color: var(--ink) }
+html[data-theme="dark"] #app :is(button:not(:disabled):hover, a:hover, td[aria-selected="true"], a[aria-current],button[aria-pressed="true"],button.primary) {
+  background-color: #285782;
+  color: white;
+}
+html[data-theme="dark"] #app :is(.error,[role="alert"]) { color: #ffbfb5; background-color: #44292a }
+html[data-theme="dark"] #app :focus-visible { outline: 3px solid #86c9ff; outline-offset: 2px }

@@ -235,6 +235,18 @@
   let qualityCatalogVersions = $state({tv:0,movies:0});
   let profileWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), qualityWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
   let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
+  const display = $derived(preferences?.[domain].display);
+  $effect(() => {
+    const theme = display?.theme;
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      if (theme === 'dark' || (theme === 'system' && media.matches)) document.documentElement.dataset.theme = 'dark';
+      else delete document.documentElement.dataset.theme;
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => { media.removeEventListener('change', apply); delete document.documentElement.dataset.theme; };
+  });
   let layout=$state<LibraryLayout>('table');
   let savedFilter=$state<LibrarySavedFilter|null>(null);
   let filter=$state(''), sort=$state<'title'|'year'|'added'>('title'), descending=$state(false);
@@ -260,16 +272,16 @@
   let conflictingItem=$state<LibraryItem|null>(null), searchAddedId:number|null=null;
   let moveEditor = $state<ReturnType<typeof LibraryMoves>>();
   let moveWriting = $state(false);
-  function moveSelection(ids:number[]){
-    const items=page?.items.filter(item=>ids.includes(item.id))??[];
+  function moveSelection(ids:number[], owners:LibraryItem[]=page?.items ?? []){
+    const items=owners.filter(item=>item.media_type===domain && ids.includes(item.id));
     if(items.length===ids.length)moveEditor?.choose(items);
   }
   let tagEditor = $state<ReturnType<typeof LibraryTagsPanel>>();
-  async function editSelectionTags(ids:number[]) {
+  async function editSelectionTags(ids:number[], owners:LibraryItem[]) {
     const scope=domain;
     tagsOpen=true;
     await tick();
-    if (domain===scope) await tagEditor?.useSelection(ids);
+    if (domain===scope) await tagEditor?.useSelection(ids, owners);
   }
   let selectedEpisodes = $state<number[]>([]);
   let manualOpen=$state(false), scanOpen=$state(false), tagsOpen=$state(false);
@@ -361,11 +373,14 @@
   }
   let refreshingTitles = $state(false), stopRefresh = $state(false);
   let refreshProgress = $state(''), refreshError = $state('');
-  async function refreshTitles(ids: number[]) {
+  async function refreshTitles(ids: number[], owners: LibraryItem[] = page?.items ?? []) {
     if (libraryLocked || refreshingTitles || !ids.length) return;
     const scope = domain;
-    const titles = page?.items.filter(item => ids.includes(item.id)) ?? [];
-    if (!titles.length) return;
+    const titles = owners.filter(item => item.media_type === scope && ids.includes(item.id));
+    if (titles.length !== ids.length || new Set(titles.map(t => t.id)).size !== ids.length) {
+      refreshError = 'Selection changed. Reload the library before refreshing titles.';
+      return;
+    }
     refreshingTitles = true;
     stopRefresh = false;
     refreshError = '';
@@ -389,12 +404,12 @@
     refreshProgress = `${accepted} of ${titles.length} ${scope === 'tv' ? 'TV' : 'movie'} metadata refresh requests confirmed. Open a title to check command status.`;
     refreshingTitles = false;
   }
-  async function monitorTitles(ids:number[], patch:LibraryPatch | LibraryUpdate[]) {
+  async function monitorTitles(ids:number[], patch:LibraryPatch | LibraryUpdate[], owners:LibraryItem[]=page?.items ?? []) {
     const seasonEdit=Array.isArray(patch);
     if (seasonEdit && domain!=='tv') return false;
     const settingsEdit=seasonEdit || Object.keys(patch).some(key=>key!=='monitored');
     if (libraryLocked || !ids.length || !page || (settingsEdit && (settingsDirty || seasonDirty || detailLoading)) ||
-        !ids.every(id=>page?.items.some(item=>item.id===id && item.media_type===domain))) return false;
+        !ids.every(id=>owners.some(item=>item.id===id && item.media_type===domain))) return false;
     ++importReadEpoch;
     const scope=domain;
     saving=true; error=''; notice=''; bulkError='';
@@ -645,7 +660,7 @@
   {/if}
 </header>
 <div class="shell">
-<WorkspaceNav {route} {domain} {importHref} />
+<WorkspaceNav {route} {domain} {importHref} language={display?.language} />
 <main id="library" tabindex="-1" bind:this={content}>
   {#if route.kind==='receipt'}
     <h1>Download receipt</h1>
@@ -656,11 +671,11 @@
   {#if view === 'settings-index'}<SettingsIndex />{/if}
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
   {#if view === 'rss'}<RssPanel />{/if}
-  {#if view === 'calendar'}<CalendarPanel {colorImpairedDomains} />{/if}
+  {#if view === 'calendar'}<CalendarPanel {colorImpairedDomains} {preferences} onsettings={openDelay} />{/if}
   {#if visited.ui}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
   {#if view === 'discover'}<MovieDiscovery />{/if}
-  {#if view === 'metadatasource'}<TvMetadataSource />{/if}
+  {#if visited.metadatasource}<div hidden={view!=='metadatasource'}><TvMetadataSource /></div>{/if}
   {#if view === 'collections'}<CollectionsPanel />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}
@@ -794,7 +809,7 @@
       </div>{/if}
     </article>
     {#key domain}
-      <LibraryList {domain} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+      <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
         {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
         onselect={id=>transition(libraryHash(domain,id))} />
     {/key}

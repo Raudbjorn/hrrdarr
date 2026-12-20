@@ -60,6 +60,7 @@ impl Harness {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = commands::router(db.clone())
             .merge(hrrdarr::import::router(db.clone()))
+            .merge(hrrdarr::calendar::router(db.clone()))
             .merge(health::router(db.clone()))
             .merge(completed_download_handling::router(db.clone()));
         let server = Server(tokio::spawn(async move {
@@ -496,6 +497,93 @@ async fn recheck(h: &Harness, domain: &str) -> Value {
     })
     .await
     .expect("owned Health worker must publish a fresh path observation")
+}
+
+#[tokio::test]
+async fn calendar_queue_requires_a_current_claim_for_each_visible_pack_or_movie_target() {
+    // Publish each observation through a successful refresh command. The schema checks
+    // the client revision, media scope and item count when binding the snapshot.
+    async fn observe(c: &libsql::Connection, client: &str, media: &str, title: &str, hash: &str) {
+        let id = Uuid::new_v4().to_string();
+        c.execute(
+            "INSERT INTO commands(id,provider_id,media_type,provider_revision,next_attempt_at,created_at)
+             SELECT ?,id,?,revision,100,100 FROM providers WHERE id=?",
+            libsql::params![id.as_str(), media, client],
+        ).await.unwrap();
+        c.execute(
+            "UPDATE commands SET status='running',attempts=1,started_at=100 WHERE id=?",
+            [id.as_str()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "UPDATE commands SET status='succeeded',completed_at=100,items_observed=1 WHERE id=?",
+            [id.as_str()],
+        )
+        .await
+        .unwrap();
+        let items = json!([{
+            "domain":media, "category":media, "name":title, "hash":hash,
+            "status":"downloading", "progress":0.5, "size_bytes":30, "remaining_bytes":15,
+            "download_bytes_per_second":5, "upload_bytes_per_second":0, "eta_seconds":3,
+            "ratio":0, "completed":false
+        }]);
+        let written = c.execute(
+            "INSERT INTO download_refresh_snapshots(provider_id,media_type,provider_revision,observed_at,command_id,items_json)
+             SELECT provider_id,media_type,provider_revision,completed_at,id,? FROM commands WHERE id=?
+             ON CONFLICT(provider_id,media_type) DO UPDATE SET
+             provider_revision=excluded.provider_revision,observed_at=excluded.observed_at,
+             command_id=excluded.command_id,items_json=excluded.items_json",
+            libsql::params![items.to_string(), id.as_str()],
+        ).await.unwrap();
+        assert_eq!(written, 1);
+    }
+    async fn check(h: &Harness, media: &str, expected: &[i64]) {
+        let route =
+            format!("/api/v1/{media}/calendar?start=2026-09-24&end=2026-09-26&unmonitored=true");
+        let (status, page) = h.call("GET", &route, Value::Null).await;
+        assert_eq!(status, 200, "{page}");
+        // Both episodes or both movie release dates must be visible even in negative cases.
+        assert_eq!(page["total"], 2, "{page}");
+        assert_eq!(page["queued_ids"], json!(expected), "{page}");
+    }
+
+    let h = Harness::new().await;
+    let p = providers(&h).await;
+    let c = h.db.connect().await.unwrap();
+    c.execute_batch(
+        "UPDATE episodes SET air_date_utc=air_date||'T10:00:00Z';
+         UPDATE movie_metadata SET in_cinemas='2026-09-24 00:00:00',digital_release='2026-09-25 00:00:00' WHERE id=1;",
+    ).await.unwrap();
+    let pack = "Harbor.S01E01E02.1080p.WEB-DL";
+    let film = "Harbor.2020.1080p.WEB-DL";
+    let (_, tv_hash) = receipt(&h, &p, "tv", pack, &[1, 2], 'a').await;
+    let (_, movie_hash) = receipt(&h, &p, "movies", film, &[], 'b').await;
+    let unclaimed = "c".repeat(40);
+
+    // An identically named download without a claim must not inherit the other
+    // domain's badge, even though episode 1 and movie 1 share a numeric ID.
+    observe(&c, &p.client, "tv", pack, &tv_hash).await;
+    observe(&c, &p.client, "movies", film, &unclaimed).await;
+    check(&h, "tv", &[1, 2]).await;
+    check(&h, "movies", &[]).await;
+    observe(&c, &p.client, "movies", film, &movie_hash).await;
+    observe(&c, &p.client, "tv", pack, &unclaimed).await;
+    check(&h, "tv", &[]).await;
+    check(&h, "movies", &[1]).await;
+
+    // A provider edit clears snapshots. Republish both matching hashes under the new
+    // revision to prove the old receipts cannot authorize either new observation.
+    c.execute(
+        "UPDATE providers SET revision=revision+1 WHERE id=?",
+        [p.client.as_str()],
+    )
+    .await
+    .unwrap();
+    observe(&c, &p.client, "tv", pack, &tv_hash).await;
+    observe(&c, &p.client, "movies", film, &movie_hash).await;
+    check(&h, "tv", &[]).await;
+    check(&h, "movies", &[]).await;
 }
 
 #[tokio::test]

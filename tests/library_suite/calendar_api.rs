@@ -690,6 +690,30 @@ async fn ical_feeds_are_valid_stable_and_fail_closed() {
         ),
     )
     .await;
+    let (status, _, premieres) = fetch(
+        &app.base,
+        "/feed/v1/calendar/tv.ics?premieres_only=true&all_day=true",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_wire_format(&premieres);
+    let starts = format!("DTSTART;VALUE=DATE:{}", tomorrow.replace('-', ""));
+    assert_eq!(vevents(&premieres).len(), 2);
+    assert_eq!(premieres.matches(&starts).count(), 2);
+    assert!(!premieres.contains("episode-2@hrrdarr") && !premieres.contains("DURATION:"));
+    let window = format!("start={tomorrow}&end={}&premieres_only=true", ymd(2));
+    let openers = ok(&app.base, &format!("/api/v1/tv/calendar?{window}")).await;
+    assert_eq!(events(&openers), ["episode-1", "episode-3"]);
+    assert_eq!(openers["active_search_ids"], serde_json::json!([]));
+    assert_eq!(openers["queued_ids"], serde_json::json!([]));
+    for path in [
+        format!("/api/v1/movies/calendar?{window}"),
+        format!("/api/v1/tv/calendar?{window}&all_day=true"),
+        "/feed/v1/calendar/movies.ics?all_day=true".into(),
+        "/feed/v1/calendar/tv.ics?all_day=maybe".into(),
+    ] {
+        assert_eq!(fetch(&app.base, &path).await.0, 400, "{path}");
+    }
     let (status, kind, tv) = fetch(&app.base, "/feed/v1/calendar/tv.ics").await;
     assert_eq!(
         (status, kind.as_str()),
@@ -817,6 +841,45 @@ async fn ical_feeds_are_valid_stable_and_fail_closed() {
     .await
     .2;
     assert!(vevents(&today_only).is_empty());
+
+    // Tags and specials use the same selection for the visible window and UTC all-day feed.
+    exec(
+        &app.db,
+        &format!(
+            "INSERT INTO tags(id,media_type,label) VALUES(1,'tv','harbor');
+         INSERT INTO series_tags(series_id,tag_id) VALUES(1,1);
+         INSERT INTO seasons(series_id,number) VALUES(1,0);
+         INSERT INTO episodes(id,series_id,season,number,title,air_date_utc)
+          VALUES(5,1,0,1,'Special','{tomorrow} 12:00:00');"
+        ),
+    )
+    .await;
+    for (specials, expected) in [(true, vec![2, 5, 1]), (false, vec![2, 1])] {
+        let filter = format!("tags=1&specials={specials}");
+        let path = format!(
+            "/api/v1/tv/calendar?start={tomorrow}&end={}&{filter}",
+            ymd(4)
+        );
+        let page = ok(&app.base, &path).await;
+        assert_eq!(
+            events(&page),
+            expected
+                .iter()
+                .map(|id| format!("episode-{id}"))
+                .collect::<Vec<_>>()
+        );
+        let (status, _, ics) = fetch(
+            &app.base,
+            &format!("/feed/v1/calendar/tv.ics?all_day=true&{filter}"),
+        )
+        .await;
+        assert_eq!(status, 200, "{ics}");
+        assert_eq!(vevents(&ics).len(), expected.len());
+        assert_eq!(ics.matches("DTSTART;VALUE=DATE:").count(), expected.len());
+        for id in expected {
+            assert!(ics.contains(&format!("UID:episode-{id}@hrrdarr")));
+        }
+    }
 
     // An invalid stored date anywhere under the filters refuses the whole feed.
     exec(

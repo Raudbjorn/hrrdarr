@@ -516,6 +516,23 @@ pub(super) async fn claim(c: &Connection, id: Uuid, timestamp: i64) -> Result<Me
     c.execute("UPDATE metadata_refresh_commands SET status='running',attempts=attempts+1,started_at=?,error_code=NULL WHERE id=?",params![timestamp,id.to_string()]).await?;
     read(c, id).await
 }
+
+/// Retire affected in-flight reads in the same transaction as the language change.
+/// Comparing just the final language in publish() misses a change and reversal.
+/// Queued and waiting attempts select the new language when the worker starts them.
+pub(crate) async fn invalidate_tv_language(c: &Connection, series_id: Option<i64>) -> Result<()> {
+    c.execute(
+        "UPDATE metadata_refresh_commands
+         SET status='failed',completed_at=?1,error_code='target_changed'
+         WHERE media_type='tv' AND status='running'
+           AND (series_id=?2 OR (?2 IS NULL AND NOT EXISTS (
+             SELECT 1 FROM tv_series_languages l WHERE l.series_id=metadata_refresh_commands.series_id
+           )))",
+        params![now()?, series_id],
+    ).await?;
+    Ok(())
+}
+
 struct Failure {
     actual_not_found: bool,
     code: &'static str,

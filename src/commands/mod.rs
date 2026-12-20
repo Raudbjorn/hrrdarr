@@ -286,11 +286,24 @@ pub struct RefreshSchedule {
     pub last_run_at: Option<i64>,
     pub error_code: Option<String>,
 }
+#[derive(Clone, Copy, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueSort {
+    Name,
+    Progress,
+    Status,
+}
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct QueueQuery {
     pub provider_id: Uuid,
     pub media_type: MediaDomain,
+    #[ts(optional)]
+    pub q: Option<String>,
+    #[ts(optional)]
+    pub sort: Option<QueueSort>,
+    #[ts(optional)]
+    pub descending: Option<bool>,
     #[serde(default = "default_limit")]
     #[ts(as = "Option<u16>", optional)]
     pub limit: u16,
@@ -693,12 +706,32 @@ async fn write_schedule(
     finish(tx, result).await
 }
 
+fn queue_status(item: &crate::providers::qbittorrent::DownloadItem) -> &'static str {
+    use crate::providers::qbittorrent::DownloadStatus::*;
+    match item.status {
+        Queued => "queued",
+        Downloading => "downloading",
+        Paused => "paused",
+        Completed => "completed",
+        Failed => "failed",
+        Warning => "warning",
+        Stalled => "stalled",
+        Unknown => "unknown",
+    }
+}
+
 async fn queue(
     State(db): State<Arc<Database>>,
     q: std::result::Result<Query<QueueQuery>, QueryRejection>,
 ) -> Result<Json<QueueSnapshot>> {
     let q = q.map_err(|_| bad())?.0;
-    if !(1..=100).contains(&q.limit) || q.offset > 1000 {
+    if !(1..=100).contains(&q.limit)
+        || q.offset > 1000
+        || (q.descending.is_some() && q.sort.is_none())
+        || q.q.as_ref().is_some_and(|s| {
+            s.trim().is_empty() || s.chars().count() > 120 || s.chars().any(char::is_control)
+        })
+    {
         return Err(bad());
     }
     let c = connection(&db).await?;
@@ -710,13 +743,39 @@ async fn queue(
             "command_response_limit",
         ));
     }
-    let downloads: Vec<crate::providers::qbittorrent::DownloadItem> = serde_json::from_str(&bytes)
-        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
+    let mut downloads: Vec<crate::providers::qbittorrent::DownloadItem> =
+        serde_json::from_str(&bytes)
+            .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
     if downloads.len() > 1000 {
         return Err(Error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "command_response_limit",
         ));
+    }
+    // The complete bounded client snapshot determines the count and sort order.
+    // Resolve receipts only for the requested page. Legacy callers retain client order.
+    if let Some(term) = q.q {
+        let term = term.trim().to_lowercase();
+        downloads.retain(|item| {
+            item.name.to_lowercase().contains(&term)
+                || item.category.to_lowercase().contains(&term)
+                || queue_status(item).contains(&term)
+        });
+    }
+    if let Some(sort) = q.sort {
+        downloads.sort_by(|a, b| {
+            let order = match sort {
+                QueueSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                QueueSort::Progress => a.progress.total_cmp(&b.progress),
+                QueueSort::Status => queue_status(a).cmp(queue_status(b)),
+            };
+            let order = if q.descending.unwrap_or(false) {
+                order.reverse()
+            } else {
+                order
+            };
+            order.then_with(|| a.hash.cmp(&b.hash))
+        });
     }
     let total = downloads.len() as u16;
     let provider_revision: i64 = row.get(0)?;

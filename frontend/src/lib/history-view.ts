@@ -1,4 +1,4 @@
-import type { ApiPage, HistoryEvent, HistoryQuery, MediaDomain, MediaTarget, FileQuality } from './api.generated';
+import type { ApiPage, HistoryEvent, HistoryOrigin, HistoryQuery, MediaDomain, MediaTarget, FileQuality, SourceHistoryEventType } from './api.generated';
 
 export const HISTORY_DEFAULT_LIMIT = 50;
 export const HISTORY_MAX_LIMIT = 100;
@@ -10,9 +10,12 @@ export type HistoryForm = {
   mediaType: '' | MediaDomain;
   episodeId: string; movieId: string; seriesId: string; season: string;
   from: string; to: string; limit: string; offset: string;
+  origin: HistoryOrigin | ''; sourceEvent: SourceHistoryEventType | '';
+  qualityId: string; languageId: string; order:'newest'|'oldest';
 };
 export const emptyHistoryForm = (): HistoryForm => ({
   mediaType: '', episodeId: '', movieId: '', seriesId: '', season: '', from: '', to: '', limit: '', offset: '',
+  origin:'', sourceEvent:'', qualityId:'', languageId:'', order:'newest',
 });
 
 export type HistoryQueryResult = { ok: true; query: HistoryQuery; search: string } | { ok: false; errors: string[] };
@@ -78,6 +81,22 @@ export function buildHistoryQuery(form: HistoryForm): HistoryQueryResult {
   if (movieSelector && form.mediaType === 'tv') errors.push('Movie ID cannot be combined with media type TV.');
   if (tvSelector && form.mediaType === 'movies') errors.push('Episode ID, Series ID and Season cannot be combined with media type Movies.');
 
+  if(!['','native_import','native_deletion','source_snapshot'].includes(form.origin))
+    errors.push('Choose an event origin from the list.');
+  if(form.sourceEvent && !Object.hasOwn(SOURCE_EVENT_LABELS,form.sourceEvent))
+    errors.push('Choose a recorded event from the list.');
+  if(!['newest','oldest'].includes(form.order)) errors.push('Choose a chronological order.');
+  if(form.origin && form.origin!=='source_snapshot' && (form.sourceEvent || text(form.qualityId) || text(form.languageId)))
+    errors.push('Recorded event, quality and language apply only to source snapshots.');
+  for(const [label,field,key] of [['Quality',form.qualityId,'quality_id'],['Language',form.languageId,'language_id']] as const){
+    if(!text(field))continue;
+    const parsed=integer(field,0,SAFE_MAX);
+    if(parsed===null)errors.push(label+' ID must be a whole number, zero or greater.');
+    else query[key]=parsed;
+  }
+  if(form.origin)query.origin=form.origin;
+  if(form.sourceEvent)query.source_event=form.sourceEvent;
+  if(form.order==='oldest')query.oldest_first=true;
   const bounds: { seconds: number; nanos: number }[] = [];
   for (const [label, key] of [['From', 'from'], ['To', 'to']] as const) {
     const raw = text(form[key]);
@@ -104,6 +123,21 @@ export function buildHistoryQuery(form: HistoryForm): HistoryQueryResult {
   query.limit = limit as number;
   query.offset = offset as number;
   return { ok: true, query, search: historySearch(query) };
+}
+
+/** Rebuild the form from an allowlist. Paging state and event data are never restored. */
+export function savedHistoryView(raw:unknown, media:HistoryForm['mediaType']):HistoryForm|null {
+  if(!raw || typeof raw!=='object')return null;
+  const fields=raw as Record<string,unknown>;
+  const form=emptyHistoryForm();
+  for(const key of Object.keys(form)){
+    if(key==='offset')continue;
+    const value=fields[key];
+    if(typeof value!=='string' || value.length>100)return null;
+    Object.assign(form,{[key]:value});
+  }
+  form.offset='0';
+  return form.mediaType===media && buildHistoryQuery(form).ok ? form : null;
 }
 
 /** URLSearchParams encodes `+` in timezone offsets as %2B. */

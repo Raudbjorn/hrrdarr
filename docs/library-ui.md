@@ -271,6 +271,24 @@ movies. Add up to 32 title filters to each library and select **Save UI
 settings**. In Library, choose a saved filter or clear it to show all titles.
 Explicit links take precedence over the starting library.
 
+Open **Display and Calendar** under each library to choose English or Icelandic
+navigation, theme, visible table columns, locale, date and time format, time
+zone and Calendar defaults. Browser-saved Calendar options take precedence.
+Older clients that omit the display block keep its last saved values.
+
+Library and Statistics share server filters. Wanted and Activity store named
+filters in this browser, scoped by view and media. Reopening a filter starts
+on the first page. Selecting all matches reads one complete bounded result
+(up to 200 library titles or 100 Wanted targets). If the displayed page or
+total has changed, reload the list before selecting again.
+
+A TV series can inherit the metadata language or override it. Preview a draft
+with `GET /api/v1/tv/metadata-source/{series_id}/folder` using `revision` and
+`language`. The preview fetches a translated title and renders the configured
+folder template without editing the series or moving files. A missing template
+returns a null folder. A concurrent selection or naming change invalidates the
+preview. Changing the effective language retires affected in-flight refreshes.
+
 Preferences are shared server-wide. GET and PUT `/api/v1/config/ui` read
 and replace the current preferences. The initial revision is zero. A stale
 revision returns 409. Reload before saving after a conflict or an uncertain

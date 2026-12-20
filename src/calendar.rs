@@ -99,7 +99,9 @@ fn feed_incomplete() -> Error {
 }
 
 /// Movie release kinds; each is a separate calendar entry, never merged with the others.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, ts_rs::TS)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MovieReleaseType {
     InCinemas,
@@ -160,6 +162,7 @@ pub struct CalendarQuery {
     unmonitored: Option<bool>,
     tags: Option<String>,
     specials: Option<bool>,
+    premieres_only: Option<bool>,
     release_types: Option<String>,
 }
 /// Feed query: the window is UTC dates `[today - past_days, today + future_days]`.
@@ -169,9 +172,11 @@ pub struct CalendarQuery {
 pub struct CalendarFeedQuery {
     past_days: Option<u16>,
     future_days: Option<u16>,
+    all_day: Option<bool>,
     unmonitored: Option<bool>,
     tags: Option<String>,
     specials: Option<bool>,
+    premieres_only: Option<bool>,
     release_types: Option<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -197,6 +202,8 @@ pub struct CalendarPage<T> {
     pub release_types: Vec<MovieReleaseType>,
     pub tags: Vec<i64>,
     pub items: Vec<T>,
+    pub active_search_ids: Vec<i64>,
+    pub queued_ids: Vec<i64>,
     pub total: u32,
     pub limit: u32,
     pub evaluated_at: i64,
@@ -285,6 +292,7 @@ struct Selector {
     include_unmonitored: bool,
     include_specials: bool,
     premieres_only: bool,
+    all_day: bool,
     tags: BTreeSet<i64>,
     release_types: BTreeSet<MovieReleaseType>,
 }
@@ -427,6 +435,7 @@ fn selector(media: MediaDomain) -> Selector {
         include_unmonitored: false,
         include_specials: true,
         premieres_only: false,
+        all_day: false,
         tags: BTreeSet::new(),
         release_types: MovieReleaseType::ALL.into_iter().collect(),
     }
@@ -437,6 +446,7 @@ fn apply(selector: &mut Selector, key: &str, value: &str) -> Result<bool> {
         (_, "unmonitored") => selector.include_unmonitored = flag(value)?,
         (_, "tags") => selector.tags = tags(value)?,
         (MediaDomain::Tv, "specials") => selector.include_specials = flag(value)?,
+        (MediaDomain::Tv, "premieres_only") => selector.premieres_only = flag(value)?,
         (MediaDomain::Movies, "release_types") => selector.release_types = release_types(value)?,
         _ => return Ok(false),
     }
@@ -474,6 +484,7 @@ fn parse_feed_query(raw: Option<&str>, media: MediaDomain, now: i64) -> Result<(
     let (mut past, mut future) = (DEFAULT_PAST_DAYS, DEFAULT_FUTURE_DAYS);
     for (key, value) in pairs(raw)? {
         match key.as_str() {
+            "all_day" if media == MediaDomain::Tv => out.all_day = flag(&value)?,
             "past_days" | "future_days" => {
                 let days = digits(&value, 3)
                     .filter(|d| *d < MAX_WINDOW_DAYS)
@@ -881,13 +892,63 @@ async fn select_movies(
     })
 }
 
-fn page<T>(
+// Only current, hash-claimed client observations belong on the Calendar. A TV pack
+// can cover several episodes, and multiple movie release dates share one movie ID.
+async fn page<T>(
+    c: &Connection,
     selector: &Selector,
     window: &Window,
     now: i64,
     selection: Selection<T>,
-) -> CalendarPage<T> {
-    CalendarPage {
+    target: impl Fn(&T) -> &MediaTarget,
+) -> Result<CalendarPage<T>> {
+    let mut active_search_ids = Vec::new();
+    let mut queued_ids = Vec::new();
+    if !selection.items.is_empty() {
+        let ids: Vec<_> = selection
+            .items
+            .iter()
+            .map(|item| id_of(target(item)))
+            .collect();
+        let (media, request, owner) = match selector.media {
+            MediaDomain::Tv => ("tv", "requested_episode_id", "e.episode_id"),
+            MediaDomain::Movies => ("movies", "requested_movie_id", "r.movie_id"),
+        };
+        let sql = format!("WITH visible AS (SELECT value AS id FROM json_each(?2))
+            SELECT 0, {request} FROM search_commands
+            WHERE media_type=?1 AND status IN ('queued','running','retry_wait')
+            AND {request} IN (SELECT id FROM visible)
+            UNION
+            SELECT 1, {owner} FROM download_refresh_snapshots s
+            JOIN providers p ON p.id=s.provider_id AND p.enabled=1 AND p.revision=s.provider_revision
+            JOIN provider_scopes sc ON sc.provider_id=p.id AND sc.media_type=s.media_type
+            CROSS JOIN json_each(s.items_json) j
+            JOIN rss_candidates r ON r.client_id=s.provider_id AND r.client_revision=s.provider_revision
+             AND r.media_type=s.media_type AND r.status='observed' AND r.observed_hash=json_extract(j.value,'$.hash')
+            JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id
+            LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+            WHERE s.media_type=?1 AND json_extract(j.value,'$.domain')=?1
+              AND {owner} IN (SELECT id FROM visible) ORDER BY 1,2");
+        let mut rows = c
+            .query(
+                &sql,
+                libsql::params![
+                    media,
+                    serde_json::to_string(&ids).map_err(|_| state_invalid())?
+                ],
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            if row.get::<i64>(0)? == 0 {
+                active_search_ids.push(row.get(1)?);
+            } else {
+                queued_ids.push(row.get(1)?);
+            }
+        }
+    }
+    Ok(CalendarPage {
+        active_search_ids,
+        queued_ids,
         media_type: selector.media,
         start: rfc3339(&window.start),
         end: rfc3339(&window.end),
@@ -905,7 +966,7 @@ fn page<T>(
         limit: MAX_ENTRIES as u32,
         evaluated_at: now,
         diagnostics: selection.diagnostics,
-    }
+    })
 }
 /// Runs `read` inside one read-only transaction and always releases the snapshot.
 async fn read_only<T>(
@@ -970,18 +1031,28 @@ async fn list(
     let now = clock()?;
     let body = read_only(&db, async |c: &Connection| {
         match media {
-            MediaDomain::Tv => serde_json::to_vec(&page(
-                &selector,
-                &window,
-                now,
-                select_tv(c, &selector, &window, MAX_ENTRIES).await?,
-            )),
-            MediaDomain::Movies => serde_json::to_vec(&page(
-                &selector,
-                &window,
-                now,
-                select_movies(c, &selector, &window, MAX_ENTRIES).await?,
-            )),
+            MediaDomain::Tv => serde_json::to_vec(
+                &page(
+                    c,
+                    &selector,
+                    &window,
+                    now,
+                    select_tv(c, &selector, &window, MAX_ENTRIES).await?,
+                    |entry| &entry.target,
+                )
+                .await?,
+            ),
+            MediaDomain::Movies => serde_json::to_vec(
+                &page(
+                    c,
+                    &selector,
+                    &window,
+                    now,
+                    select_movies(c, &selector, &window, MAX_ENTRIES).await?,
+                    |entry| &entry.target,
+                )
+                .await?,
+            ),
         }
         .map_err(|_| state_invalid())
     })
@@ -1004,15 +1075,20 @@ fn episode_summary(entry: &TvCalendarEntry) -> String {
         ),
     }
 }
-fn tv_events(items: &[TvCalendarEntry]) -> Result<Vec<ical::Event>> {
+fn tv_events(items: &[TvCalendarEntry], all_day: bool) -> Result<Vec<ical::Event>> {
     items
         .iter()
         .map(|entry| {
+            let start = stored_instant(&entry.starts_at).ok_or_else(state_invalid)?;
             Ok(ical::Event {
                 uid: format!("{}@hrrdarr", entry.event_id),
-                when: ical::When::Timed {
-                    start: stored_instant(&entry.starts_at).ok_or_else(state_invalid)?,
-                    minutes: entry.runtime_minutes,
+                when: if all_day {
+                    ical::When::AllDay(start.date_naive())
+                } else {
+                    ical::When::Timed {
+                        start,
+                        minutes: entry.runtime_minutes,
+                    }
                 },
                 summary: episode_summary(entry),
                 description: entry.overview.clone(),
@@ -1060,7 +1136,10 @@ async fn feed(
         Ok(match media {
             MediaDomain::Tv => {
                 let s = select_tv(c, &selector, &window, MAX_FEED_ENTRIES).await?;
-                (tv_events(&s.items)?, s.diagnostics.invalid_dates)
+                (
+                    tv_events(&s.items, selector.all_day)?,
+                    s.diagnostics.invalid_dates,
+                )
             }
             MediaDomain::Movies => {
                 let s = select_movies(c, &selector, &window, MAX_FEED_ENTRIES).await?;

@@ -1,22 +1,31 @@
 <script lang="ts">
-  // Calendar: read-only month/week/agenda views over the native TV and movie calendar APIs.
-  // Nothing here writes or searches. Responses for a superseded range or filter are ignored,
-  // and polling never overlaps a running read.
+  // Polling reads calendar data only. Release search always requires an explicit action.
   import { onMount, tick } from 'svelte';
-  import type { Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
+  import type { LibraryPreferences, Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
   import { downloadFile, installedFiles, listCalendar, listTags } from './api';
-  import { libraryHash } from './routes';
+  import ReleaseSearchPanel from './ReleaseSearchPanel.svelte';
+  import { hashFor, libraryHash } from './routes';
   import {
-    POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, readCalendarDefaults, feedPath, focusInRange,
+    calendarClock, POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, readCalendarDefaults, feedPath, focusInRange,
     groupByDate, inRange, localDateOf, moveDate, movieItem, movieQuery, rangeFor, rangeTitle, step, tvItem, tvQuery, webcalUrl, weeksOf,
     type CalendarItem, type CalendarOptions, type CalendarScope, type CalendarStatus, type CalendarView, type LocalDate,
   } from './calendar-view';
 
-  const { colorImpairedDomains = [] }: { colorImpairedDomains?: MediaDomain[] } = $props();
+  const { colorImpairedDomains = [], preferences, onsettings }: {
+    colorImpairedDomains?: MediaDomain[]; preferences: LibraryPreferences | null; onsettings: (domain:MediaDomain)=>void;
+  } = $props();
+  const tvDisplay = $derived(preferences?.tv.display);
+  const movieDisplay = $derived(preferences?.movies.display);
+  const tvClock = $derived(tvDisplay && calendarClock(tvDisplay));
+  const movieClock = $derived(movieDisplay && calendarClock(movieDisplay));
   const MONTH_CELL_ENTRIES = 4;
   const preferenceKey = 'hrrdarr.calendar.v1';
   let preferenceError = $state(''), preferenceNotice = $state('');
   function restoreDefaults() {
+    options = {...defaultOptions(), unmonitored: tvDisplay?.unmonitored ?? false,
+      moviesUnmonitored: movieDisplay?.unmonitored ?? false, specials: tvDisplay?.specials ?? true,
+      premieresOnly: tvDisplay?.premieres_only ?? false, allDay: tvDisplay?.all_day ?? false,
+      releaseTypes: movieDisplay?.release_types ?? [...RELEASE_TYPES]};
     try {
       const raw = localStorage.getItem(preferenceKey);
       if (raw === null) return;
@@ -27,7 +36,8 @@
       }
       mode = saved.mode;
       scope = saved.scope;
-      options = {...defaultOptions(),unmonitored:saved.unmonitored,specials:saved.specials,releaseTypes:saved.releaseTypes};
+      options = {...options, unmonitored:saved.unmonitored, moviesUnmonitored:saved.moviesUnmonitored ?? saved.unmonitored,
+        specials:saved.specials, releaseTypes:saved.releaseTypes, premieresOnly:saved.premieresOnly ?? false, allDay:saved.allDay ?? false};
     } catch {preferenceError = 'Browser storage unavailable. Calendar defaults are in use.';}
   }
   function saveDefaults(remove=false) {
@@ -35,8 +45,8 @@
     try {
       if (remove) localStorage.removeItem(preferenceKey);
       else {
-        const {specials,unmonitored,releaseTypes} = options;
-        localStorage.setItem(preferenceKey,JSON.stringify({mode,scope,specials,unmonitored,releaseTypes}));
+        const {specials,unmonitored,moviesUnmonitored,releaseTypes,premieresOnly,allDay} = options;
+        localStorage.setItem(preferenceKey,JSON.stringify({mode,scope,specials,unmonitored,moviesUnmonitored,releaseTypes,premieresOnly,allDay}));
       }
       preferenceNotice = remove ? 'Saved options removed. Defaults apply on your next visit.' : 'Calendar options saved in this browser.';
     } catch {preferenceError = 'Could not update calendar options in this browser.';}
@@ -66,7 +76,11 @@
   let readVersion = 0, alive = true, pageQuery = '';
 
   const range = $derived(rangeFor(mode, anchor));
-  const title = $derived(rangeTitle(mode, anchor));
+  const clock = $derived(scope==='movies' ? movieClock : tvClock);
+  const calendarDay = (at:Date) => clock?.civil(at) ?? localDateOf(at);
+  const label = (date:LocalDate) => clock?.label(date) ?? dateLabel(date);
+  const title = $derived(!clock ? rangeTitle(mode, anchor) : mode==='week' ?
+    label(range.first)+' – '+label(weeksOf(range)[0][6]) : clock.month(anchor));
   const unit = $derived(mode === 'week' ? 'week' : 'month');
   const showsTv = $derived(scope !== 'movies'), showsMovies = $derived(scope !== 'tv');
   const noReleaseTypes = $derived(showsMovies && options.releaseTypes.length === 0);
@@ -92,9 +106,16 @@
     setOption({tags:{...options.tags,[domain]:checked ? [...tags,id] : tags.filter(tag => tag !== id)}});
   }
   const items = $derived<CalendarItem[]>([
-    ...(showsTv && tvPage ? tvPage.items.map((entry) => tvItem(entry, clockMs)) : []),
-    ...(showsMovies && moviePage ? moviePage.items.map((entry) => movieItem(entry, today)) : []),
+    ...(showsTv && tvPage ? tvPage.items.map((entry) => tvItem(entry, clockMs, tvClock)) : []),
+    ...(showsMovies && moviePage ? moviePage.items.map((entry) => movieItem(entry, movieClock?.civil(new Date(clockMs)) ?? localDateOf(new Date(clockMs)))) : []),
   ].filter(item => !term || (item.title + ' ' + item.detail).toLocaleLowerCase().includes(term)));
+  let searchKey = $state('');
+  let panel = $state<HTMLElement>(), opener: HTMLButtonElement | undefined;
+  const selectedSearch = $derived(items.find(item => item.key === searchKey));
+  async function openSearch(key:string, button: HTMLButtonElement) {
+    opener = button; searchKey = key;
+    await tick(); panel?.focus();
+  }
   const groups = $derived(groupByDate(items, range));
   const weeks = $derived(mode === 'agenda' ? [] : weeksOf(range));
   const visibleCount = $derived([...groups.values()].reduce((total, day) => total + day.length, 0));
@@ -122,11 +143,11 @@
     }
     loading = true;
     const [tv, movies] = await Promise.all([
-      wantTv ? listCalendar<TvCalendarEntry>('tv', tvQuery(r, opts)) : Promise.resolve(null),
+      wantTv ? listCalendar<TvCalendarEntry>('tv', tvQuery(r, opts, tvClock)) : Promise.resolve(null),
       mq ? listCalendar<MovieCalendarEntry>('movies', mq) : Promise.resolve(null),
     ]);
     if (!alive || version !== readVersion) return;
-    loading = false; loadedOnce = true; clockMs = Date.now(); today = localDateOf(new Date(clockMs));
+    loading = false; loadedOnce = true; clockMs = Date.now(); today = calendarDay(new Date(clockMs));
     if (tv) {
       if (!tv.ok) { tvError = tv.error; tvPage = null; }
       else if (tv.data.media_type !== 'tv') { tvError = 'Unexpected calendar response.'; tvPage = null; }
@@ -146,7 +167,7 @@
     anchor = step(mode, anchor, direction); focusDate = anchor; selectedDate = null; void load();
   }
   function goToday() {
-    today = localDateOf(new Date()); anchor = today; focusDate = today; selectedDate = null; void load();
+    today = calendarDay(new Date()); anchor = today; focusDate = today; selectedDate = null; void load();
   }
   function changeView(next: CalendarView) {
     if (next === mode) return;
@@ -160,7 +181,9 @@
   }
   function changeScope(next: CalendarScope) {
     if (next === scope) return;
-    scope = next; tvError = ''; movieError = ''; void load();
+    const followingToday = anchor === today;
+    scope = next; tvError = ''; movieError = ''; searchKey = '';
+    if (followingToday) goToday(); else void load();
   }
   function setOption(patch: Partial<CalendarOptions>) {
     options = { ...options, ...patch }; void load();
@@ -188,23 +211,36 @@
   const statusMark: Record<CalendarStatus, string> = { downloaded: '✓', missing: '!', airing: '●', unaired: '○', upcoming: '○', unmonitored: '–' };
 
   onMount(() => {
-    alive = true; restoreDefaults(); void load();
+    alive = true; restoreDefaults(); goToday();
     const timer = setInterval(() => { if (!loading && document.visibilityState === 'visible') void load(); }, POLL_INTERVAL_MS);
     return () => { alive = false; ++readVersion; clearInterval(timer); };
   });
 </script>
 
 {#snippet entry(item: CalendarItem, compact: boolean, link=false)}
+  {@const activity = item.domain === 'tv' ? tvPage : moviePage}
+  {@const queued = activity?.queued_ids?.includes(item.targetId)}
+  {@const searching = activity?.active_search_ids?.includes(item.targetId)}
   <li class:enhanced={colorImpairedDomains.includes(item.domain)} class={`entry ${item.domain} ${item.releaseType ? `type-${item.releaseType}` : ''} status-${item.status}`}>
     <span class="when">{item.time ?? 'All day'}</span>
     <span class="name">{#if link}<a href={libraryHash(item.domain,item.libraryId)}>{item.title}</a>{:else}{item.title}{/if}</span>
     <span class="detail">{item.detail}{#if item.marker} · <strong>{item.marker}</strong>{/if}</span>
     <span class="status"><span aria-hidden="true">{statusMark[item.status]}</span> <span class:sr-only={compact && !colorImpairedDomains.includes(item.domain)}>{item.statusLabel}</span></span>
+    {#if queued || searching}
+      <a class="queue" href={hashFor('activity')}>{queued?'In download queue':'Search in progress'}</a>
+    {/if}
+    {#if link}
+      <button class="search" type="button" aria-label={`Search releases for ${item.title} · ${item.detail}`}
+        onclick={e=>openSearch(item.key,e.currentTarget)}>Search releases</button>
+    {/if}
   </li>
 {/snippet}
 
 <section class="calendar" aria-labelledby="calendar-heading">
   <h1 id="calendar-heading">Calendar</h1>
+  {#if (showsTv && tvClock?.fallback) || (showsMovies && movieClock?.fallback)}
+    <p role="alert">This browser does not recognize a saved time zone. Calendar uses UTC for that library. You can change the zone in UI settings.</p>
+  {/if}
   <div class="toolbar">
     <div role="group" aria-label="Calendar navigation">
       <button disabled={loading} onclick={() => go(-1)}>Previous {unit}</button>
@@ -218,7 +254,14 @@
 
   <form class="filters" aria-label="Calendar filters" onsubmit={(event) => event.preventDefault()}>
     <label class="calendar-search">Search visible titles<input type="search" maxlength="120" bind:value={search} /></label>
-    <label class="check"><input type="checkbox" checked={options.unmonitored} onchange={(e) => setOption({ unmonitored: e.currentTarget.checked })} /> Include unmonitored</label>
+    <label class="check"><input type="checkbox"
+      checked={scope === 'movies' ? options.moviesUnmonitored : options.unmonitored}
+      indeterminate={scope === 'both' && options.unmonitored !== options.moviesUnmonitored}
+      onchange={e=>setOption({...(showsTv ? {unmonitored:e.currentTarget.checked}:{}), ...(showsMovies ? {moviesUnmonitored:e.currentTarget.checked}:{})})}/> Include unmonitored</label>
+    {#if showsTv}
+      <label class="check"><input type="checkbox" checked={options.premieresOnly} onchange={e=>setOption({premieresOnly:e.currentTarget.checked})}/> Season premieres only</label>
+      <label class="check"><input type="checkbox" checked={options.allDay} onchange={e=>setOption({allDay:e.currentTarget.checked})}/> All-day TV feed (UTC)</label>
+    {/if}
     {#if showsTv}<label class="check"><input type="checkbox" checked={options.specials} onchange={(e) => setOption({ specials: e.currentTarget.checked })} /> Include specials</label>{/if}
     {#if showsMovies}
       <fieldset><legend>Movie release types</legend>
@@ -247,7 +290,7 @@
 
   <details class="preferences">
     <summary>Calendar preferences</summary>
-    <p>Remember this view, media, monitoring, specials and release types in this browser. Dates, title searches and tags reset on the next visit.</p>
+    <p>Remember the view, media, monitoring, specials, premieres, TV feed and release types in this browser. Dates, title searches and tags reset on the next visit.</p>
     <div class="actions"><button onclick={()=>saveDefaults()}>Save calendar options</button>
       <button onclick={()=>saveDefaults(true)}>Remove saved options</button></div>
     {#if preferenceNotice}<p role="status">{preferenceNotice}</p>{/if}
@@ -257,12 +300,21 @@
   <section class="legend" aria-labelledby="calendar-legend-heading">
     <h2 id="calendar-legend-heading">Legend</h2>
     <ul>
-      <li><span class="swatch tv" aria-hidden="true"></span>TV episode (local air time)</li>
+      <li><span class="swatch tv" aria-hidden="true"></span>TV episode ({tvDisplay && tvDisplay.time_zone!=='local' ? tvDisplay.time_zone : 'local air time'})</li>
       {#each RELEASE_TYPES as type (type)}<li><span class={`swatch type-${type}`} aria-hidden="true"></span>Movie: {RELEASE_LABELS[type]} (all day)</li>{/each}
       {#each Object.entries(STATUS_LABELS) as [status, label] (status)}<li><span class="mark" aria-hidden="true">{statusMark[status as CalendarStatus]}</span>{label}</li>{/each}
     </ul>
   </section>
 
+  {#if selectedSearch}
+    <section aria-labelledby="calendar-search-heading" tabindex="-1" bind:this={panel}>
+      <h2 id="calendar-search-heading">{selectedSearch.title} · {selectedSearch.detail}</h2>
+      <button onclick={()=>{searchKey='';opener?.focus();}}>Close release search</button>
+      {#key selectedSearch.key}
+        <ReleaseSearchPanel target={{media_type:selectedSearch.domain==='tv'?'episode':'movie',id:selectedSearch.targetId}} {onsettings} />
+      {/key}
+    </section>
+  {/if}
   {#if loading}<p role="status">Loading calendar…</p>{/if}
   {#each errors as message (message)}<p role="alert" class="error">{message}</p>{/each}
   {#if errors.length}<button disabled={loading} onclick={() => load()}>Retry loading calendar</button>{/if}
@@ -274,8 +326,8 @@
     <section class="agenda" aria-label="Agenda" aria-busy={loading}>
       {#each [...groups.entries()] as [date, dayItems] (date)}
         <section aria-labelledby={`agenda-${date}`}>
-          <h3 id={`agenda-${date}`}>{dateLabel(date)}{date === today ? ' (today)' : ''}</h3>
-          <ul aria-label={`Entries for ${dateLabel(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
+          <h3 id={`agenda-${date}`}>{label(date)}{date === today ? ' (today)' : ''}</h3>
+          <ul aria-label={`Entries for ${label(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
         </section>
       {/each}
     </section>
@@ -283,7 +335,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scroll region needs keyboard access independently of the grid's day navigation.) -->
     <div class="grid-scroll" role="region" aria-label="Calendar grid" tabindex="0">
       <table role="grid" aria-labelledby="calendar-range" aria-describedby="calendar-keys" aria-busy={loading} bind:this={grid}>
-        <thead><tr>{#each WEEKDAYS as name (name)}<th scope="col" abbr={name}>{name.slice(0, 3)}</th>{/each}</tr></thead>
+        <thead><tr>{#each clock?.weekdays ?? WEEKDAYS as name (name)}<th scope="col" abbr={name}>{name.slice(0, 3)}</th>{/each}</tr></thead>
         <tbody>
           {#each weeks as week (week[0])}
             <tr>
@@ -291,7 +343,7 @@
                 {@const dayItems = groups.get(date) ?? []}
                 <td role="gridcell" aria-selected={selectedDate === date} class:outside={mode === 'month' && date.slice(0, 7) !== anchor.slice(0, 7)} class:today={date === today}>
                   <button class="day" type="button" data-date={date} tabindex={date === focusDate ? 0 : -1} aria-current={date === today ? 'date' : undefined}
-                    aria-label={`${dateLabel(date)}${date === today ? ' (today)' : ''}: ${countLabel(dayItems.length)}`}
+                    aria-label={`${label(date)}${date === today ? ' (today)' : ''}: ${countLabel(dayItems.length)}`}
                     onclick={() => selectDay(date)} onkeydown={(event) => dayKey(event, date)} onfocus={() => { focusDate = date; }}>{Number(date.slice(8))}{#if dayItems.length}<span class="day-count" aria-hidden="true">{dayItems.length}</span>{/if}</button>
                   {#if dayItems.length}
                     <ul>{#each (mode === 'month' ? dayItems.slice(0, MONTH_CELL_ENTRIES) : dayItems) as item (item.key)}{@render entry(item, mode === 'month')}{/each}</ul>
@@ -310,8 +362,8 @@
   {#if selectedDate && mode !== 'agenda'}
     {@const dayItems = groups.get(selectedDate) ?? []}
     <section class="details" aria-labelledby="calendar-day-heading">
-      <h2 id="calendar-day-heading">{dateLabel(selectedDate)}</h2>
-      {#if dayItems.length}<ul aria-label={`Entries for ${dateLabel(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
+      <h2 id="calendar-day-heading">{label(selectedDate)}</h2>
+      {#if dayItems.length}<ul aria-label={`Entries for ${label(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
       {:else}<p>Nothing scheduled on this day.</p>{/if}
       <button type="button" onclick={() => { const date = selectedDate; selectedDate = null; if (date) focusDay(date); }}>Close day details</button>
     </section>
@@ -360,6 +412,7 @@
   .mark{display:inline-block;min-width:1rem;text-align:center;font-weight:700}
   .preferences summary{padding:.6rem 0;cursor:pointer}
   .entry a{color:#164f95}
+  .search,.queue{grid-column:1/-1;justify-self:start;max-width:100%;margin:.25rem 0}
   .day-count{display:none}
   .grid-scroll{position:relative;overflow-x:auto;container-type:inline-size}
   table{border-collapse:collapse;width:100%;table-layout:fixed;min-width:640px}

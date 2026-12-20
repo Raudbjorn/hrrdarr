@@ -352,14 +352,9 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
     }
     let mut q = HistoryQuery {
         media_type: Some(app.domain),
-        episode_id: None,
-        series_id: None,
-        season: None,
-        movie_id: None,
-        from: None,
-        to: None,
         limit: page.limit,
         offset: page.offset,
+        ..HistoryQuery::default()
     };
     match action {
         "since" => q.from = Some(args.take("date").ok_or_else(bad)?),

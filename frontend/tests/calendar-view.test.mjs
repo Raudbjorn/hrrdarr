@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+	calendarClock,
 	addDays,
 	addMonths,
 	daysBetween,
@@ -421,4 +422,29 @@ test("episode numbering markers, explicit finales and library destinations stay 
   const tv = tvItem({...episode,series_id:42,target:{media_type:"episode",id:7}},0);
   const film = movieItem({...movie,target:{media_type:"movie",id:7}},"2026-11-01");
   assert.deepEqual([tv.libraryId,tv.targetId,film.libraryId],[42,7,7]);
+});
+
+test('a selected zone uses both DST offsets while movie dates stay literal', () => {
+  const clock=calendarClock({locale:'en-US',time_zone:'America/New_York',date_style:'short',time_style:'twelve'});
+  assert.equal(clock.midnight('2026-11-01'),'2026-11-01T00:00:00-04:00');
+  assert.equal(clock.midnight('2026-11-02'),'2026-11-02T00:00:00-05:00');
+  const instant=new Date('2026-11-01T02:30:00Z');
+  assert.equal(clock.civil(instant),'2026-10-31');
+  assert.match(clock.time(instant),/10:30.*PM/);
+  assert.equal(clock.label('2026-11-01'),'11/1/26');
+  const range={first:'2026-11-01',end:'2026-11-02'};
+  const options={...defaultOptions(),moviesUnmonitored:true,premieresOnly:true,allDay:true};
+  assert.equal(new URLSearchParams(tvQuery(range,options,clock)).get('start'),clock.midnight(range.first));
+  assert.equal(movieQuery(range,options),'start=2026-11-01&end=2026-11-02&unmonitored=true');
+  assert.equal(new URLSearchParams(tvQuery(range,options)).has('unmonitored'),false);
+  assert.ok(feedPath('tv',options).endsWith('premieres_only=true&all_day=true'));
+  assert.ok(!feedPath('movies',options).includes('all_day'));
+});
+
+test('a zone missing from this browser falls back to UTC without changing the saved choice', () => {
+  const display = {locale:'en-GB',time_zone:'Unknown/Future',date_style:'short',time_style:'twelve'};
+  const clock = calendarClock(display);
+  assert.equal(clock.fallback,true);
+  assert.equal(clock.midnight('2026-11-01'),'2026-11-01T00:00:00+00:00');
+  assert.equal(display.time_zone,'Unknown/Future');
 });

@@ -13,11 +13,14 @@
     return Array.isArray(rows) && rows.length===owners.length &&
       owners.every(id=>rows.some(item=>item?.id===id && item.media_type===media && Array.isArray(item.tag_ids)));
   }
+  // Keep checked titles from other pages visible and editable after their scoped readback.
+  const choices=$derived([...items, ...readback.filter(row=>targets.includes(row.id) &&
+    row.media_type===domain && !items.some(item=>item.id===row.id))]);
   let panel: HTMLElement;
-  export async function useSelection(owners: number[]) {
+  export async function useSelection(owners: number[], source: LibraryItem[]) {
     panel.focus();
     if (busy || loading || uncertain || relatedWrite!=='idle') return;
-    if (!owners.length || owners.length>25 || owners.some(id=>!items.some(item=>item.id===id && item.media_type===domain))) {
+    if (!owners.length || owners.length>25 || new Set(owners).size!==owners.length || owners.some(id=>!source.some(item=>item.id===id && item.media_type===domain))) {
       error='The library selection changed. Select titles again.';
       return;
     }
@@ -28,7 +31,7 @@
   async function reload(){
     if(busy||relatedWrite!=='idle')return;const token=++epoch, media=domain, revision=catalogVersion, ownerIds=[...targets];loading=true;error='';
     const result=await listTags(media);
-    // At most one library page (25 targets) is read, preserving drafts until all reads succeed.
+    // At most 25 selected targets are read, preserving drafts until all reads succeed.
     const owners=result.ok?await Promise.all(ownerIds.map(id=>getLibrary(media,id))):[];
     if(token!==epoch||media!==domain)return;loading=false;
     if(!result.ok){error=result.error;return;}const failure=owners.find(result=>!result.ok);if(failure&&!failure.ok){error=failure.error;return;}
@@ -57,7 +60,7 @@
   const labels=(item:LibraryItem)=>item.tag_ids.map(id=>catalog.find(tag=>tag.id===id)?.label??`Unknown tag ${id}`).join(', ')||'No tags';
 </script>
 <section bind:this={panel} tabindex="-1" aria-label="Library tags">
-  <h2>Library tags</h2><p>Choose owners from this library page, then add, remove or replace their tags. Other library settings are preserved.</p>
+  <h2>Library tags</h2><p>Choose up to 25 titles or use a selection from the library, then add, remove or replace their tags. Other library settings are preserved.</p>
   {#if error}<p role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
   {#if uncertain}<p role="alert">Assignment outcome unknown. Reload tags and assignments before another write.</p>{/if}
   {#if stale}<p role="alert">Tag catalog changed. Reload tags and review your selection before applying.</p>{/if}
@@ -66,7 +69,7 @@
   {#if loading}<p role="status">Loading tags and assignments…</p>{/if}{#if busy}<p role="status">Saving tag assignments…</p>{/if}
   <fieldset disabled={blocked}><legend>Library owners</legend>
     {#if selected}<button type="button" onclick={()=>{targets=[selected!.id];readback=[selected!];}}>Use selected library item</button>{/if}
-    {#each items as item(item.id)}<label><input type="checkbox" disabled={targets.length>=25&&!targets.includes(item.id)} value={item.id} bind:group={targets} />{item.title} ({item.id})</label>{/each}
+    {#each choices as item(item.id)}<label><input type="checkbox" disabled={targets.length>=25&&!targets.includes(item.id)} value={item.id} bind:group={targets} />{item.title} ({item.id})</label>{/each}
     <p>{targets.length} selected</p><button type="button" onclick={()=>{targets=[];readback=[];}}>Clear owner selection</button>
   </fieldset>
   <form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!loaded}><legend>Tag assignment</legend><label>Tag action<select bind:value={mode}><option value="add">Add tags</option><option value="remove">Remove tags</option><option value="replace">Replace all tags</option></select></label>

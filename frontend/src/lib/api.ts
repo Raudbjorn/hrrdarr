@@ -1,6 +1,7 @@
 import type { ClientControlAction, ClientControlInput, ClientControlResult } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
+import { validDisplay } from './display.ts';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome } from './api.generated';
@@ -236,6 +237,7 @@ function uiSettingsResult(result: Result<UiSettings>): Result<UiSettings> {
       (domains !== undefined && (!Array.isArray(domains) || domains.length > 2 ||
         new Set(domains).size !== domains.length || !domains.every(d => d === 'tv' || d === 'movies'))) || !Number.isSafeInteger(result.data.revision) || result.data.revision < 0 ||
       !['tv','movies'].includes(library.default_domain) ||
+      !validDisplay(library.tv?.display,'tv') || !validDisplay(library.movies?.display,'movies') ||
       ![library.tv,library.movies].every(view => view && [10,25,50,100].includes(view.limit) &&
         ['table','posters'].includes(view.layout) && ['title','year','added'].includes(view.sort) &&
         typeof view.descending === 'boolean' && Array.isArray(view.filters) && view.filters.length <= 32 &&
@@ -285,7 +287,12 @@ export function discoverMovies({q,sort='title',offset=0,limit=25}:DiscoveryQuery
 }
 export const applyDiscovery=(input:DiscoveryBatch)=>
   request<DiscoveryResult>('/api/v1/movies/discover',input,'POST',true);
-export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'> = {}) {
+type LibraryFilter = Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'>;
+export const listLibrary = (domain: MediaDomain, offset = 0, filter: LibraryFilter = {}) =>
+  libraryPage(collection(domain),offset,filter);
+export const listSeriesStatistics = (offset = 0, filter: LibraryFilter = {}) =>
+  libraryPage('/api/v1/tv/statistics/series',offset,filter);
+function libraryPage(path:string, offset:number, filter:LibraryFilter) {
   const params = new URLSearchParams({limit:String(filter.limit ?? 25),offset:String(offset)});
   if (filter.q) params.set('q',filter.q);
   if (filter.saved_filter!==undefined) params.set('saved_filter',String(filter.saved_filter));
@@ -293,7 +300,7 @@ export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<Librar
   if (filter.sort) params.set('sort',filter.sort);
   if (filter.descending) params.set('descending','true');
   if (filter.path) params.set('path',filter.path);
-  return request<LibraryPage>(`${collection(domain)}?${params}`, undefined, undefined, true);
+  return request<LibraryPage>(`${path}?${params}`, undefined, undefined, true);
 }
 export function libraryTotals(domain:MediaDomain, {q,saved_filter,filter_revision}: LibraryTotalsQuery) {
   const params=new URLSearchParams();
@@ -354,7 +361,8 @@ export const reconcileManualImports = (operationIds: string[]) => validManualImp
   : Promise.resolve<Result<ManualImportReconciliation[]>>({ok: false, error: 'Choose 1–100 distinct operation IDs.'});
 
 export const listProviders = (offset = 0) => request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}`, undefined, undefined, true);
-export const listQueueClients = (offset: number) => request<ApiPage<Provider>>(`/api/v1/providers?enabled_clients=true&limit=4&offset=${offset}`, undefined, undefined, true);
+export const listQueueClients = (offset: number, media?:MediaDomain) =>
+  request<ApiPage<Provider>>(`/api/v1/providers?enabled_clients=true&limit=4&offset=${offset}${media?'&media_type='+media:''}`, undefined, undefined, true);
 export const getProviderSchema = (media: MediaDomain, kind: ProviderKind) => request<ProviderSchema>(`/api/v1/providers/schema?${new URLSearchParams({media_type: media, kind})}`, undefined, undefined, true);
 async function indexerOptions(media: MediaDomain, input?: IndexerOptions): Promise<Result<IndexerOptions>> {
   const result = await request<IndexerOptions>(`/api/v1/${media}/config/indexer`, input, input ? 'PUT' : undefined, true);
@@ -461,7 +469,14 @@ export const deleteCommand = (id: string) => validOperation(id) ? request<void>(
 export const listRefreshSchedules = () => request<RefreshSchedule[]>('/api/v1/download-refresh/schedules', undefined, undefined, true);
 export const saveRefreshSchedule = (input: RefreshScheduleInput) => validOperation(input.target.provider_id) && validId(input.provider_revision) && (input.revision === null || validId(input.revision)) ? request<RefreshSchedule>('/api/v1/download-refresh/schedules', input, 'PUT', true) : invalidProvider<RefreshSchedule>();
 export const deleteRefreshSchedule = (input: RefreshScheduleDelete) => validOperation(input.target.provider_id) && validId(input.revision) ? request<void>('/api/v1/download-refresh/schedules', input, 'DELETE', true) : invalidProvider<void>();
-export const getQueueSnapshot = (target: RefreshTarget, offset = 0) => validOperation(target.provider_id) ? request<QueueSnapshot>(`/api/v1/queue?${new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)})}`, undefined, undefined, true) : invalidProvider<QueueSnapshot>();
+export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> = {}) {
+  if(!validOperation(target.provider_id))return invalidProvider<QueueSnapshot>();
+  const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)});
+  if(filter.q)params.set('q',filter.q);
+  if(filter.sort)params.set('sort',filter.sort);
+  if(filter.descending!==undefined)params.set('descending',String(filter.descending));
+  return request<QueueSnapshot>(`/api/v1/queue?${params}`, undefined, undefined, true);
+}
 
 export const clientControlActions: readonly ClientControlAction[] = ['pause', 'resume', 'mark_imported', 'remove_keep', 'remove_delete'];
 export function validControlSource(receipt: string | null, source: Pick<QueueSnapshot, 'target' | 'provider_revision' | 'command_id'>) {
@@ -1116,6 +1131,11 @@ export const logPath=(stream:DiagnosticLog)=>`/api/v1/system/logs/${stream}/${st
 export const readLog=(stream:DiagnosticLog)=>send<string>(logPath(stream),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
 export const clearDiagnostics=(stream:DiagnosticLog|'events',body:LogClear)=>
   request<void>(stream==='events'?'/api/v1/system/events':`/api/v1/system/logs/${stream}`,body,'DELETE',true);
+
+export function tvFolderPreview(id: number, input: TvMetadataUpdate) {
+  const q = new URLSearchParams({revision:String(input.revision), language:input.language});
+  return validId(id) ? request<import('./api.generated').TvFolderPreview>('/api/v1/tv/metadata-source/'+id+'/folder?'+q, undefined, undefined, true) : invalid<import('./api.generated').TvFolderPreview>();
+}
 
 export function tvMetadataSource(id: number | null, update?: TvMetadataUpdate) {
   const path = '/api/v1/tv/metadata-source' + (id === null ? '' : '/' + id);

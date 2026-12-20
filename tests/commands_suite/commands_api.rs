@@ -122,6 +122,13 @@ async fn remote(
                 .into_owned()
                 .collect();
         let category = args.get("category").unwrap();
+        if uri.path().starts_with("/scoped-queue/") {
+            let rows = [(3,"Match",0.2),(2,"Other",0.7),(1,"Match",0.8)].map(|(hash,name,progress)|json!({
+                "hash":format!("{hash:040x}"),"category":category,"name":name,"state":"downloading",
+                "progress":progress,"size":100,"amount_left":50,"dlspeed":1,"upspeed":0,"ratio":0.0
+            }));
+            return axum::Json(rows).into_response();
+        }
         // Deliberately identical hash and title across domain categories: neither is a library ID.
         return axum::Json(json!([{"hash":"1111111111111111111111111111111111111111","category":category,"name":"Unassociated 2024","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":1,"upspeed":0,"ratio":0.0}])).into_response();
     }
@@ -283,6 +290,80 @@ async fn enable_observation(base: &str, provider: &Value, media: &str) {
 async fn stop(task: JoinHandle<()>) {
     task.abort();
     let _ = task.await;
+}
+
+#[tokio::test]
+async fn queue_filters_and_sorts_the_complete_snapshot_before_paging() {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(Arc::new(Remote::default())),
+    )
+    .await;
+    let (app, client) = providers::router_with_refresh(db.clone(), None);
+    let (base, server) = serve(app.merge(commands::router(db.clone()))).await;
+    let scope = |category| json!({"category":category,"imported_category":null,"recent_priority":0,"older_priority":1});
+    let (code,provider)=request(&base,"POST","/api/v1/providers",json!({
+        "name":"shared","enabled":true,"priority":1,"credentials":null,
+        "settings":{"implementation":"qbittorrent","endpoint":format!("{endpoint}/scoped-queue/"),
+                    "tv":scope("tv"),"movies":scope("movies")}
+    })).await;
+    assert_eq!(code, 201, "{provider}");
+    suppress_observation(&base, &provider).await;
+    let driver = commands::start_driven(db, client).await.unwrap();
+    for (media, other) in [("tv", "movies"), ("movies", "tv")] {
+        let job = submit_high(&base, &provider, media).await;
+        assert!(Box::pin(driver.step()).await.unwrap());
+        let queue = format!(
+            "/api/v1/queue?provider_id={}&media_type={media}&limit=1",
+            provider["id"].as_str().unwrap()
+        );
+        for (query, hash) in [
+            ("q=mAtCh&sort=name&descending=true&offset=1", 3),
+            ("q=match&sort=name", 1),
+            ("q=Match&sort=progress", 3),
+            ("q=Match&sort=progress&descending=true", 1),
+        ] {
+            let (code, result) =
+                request(&base, "GET", &format!("{queue}&{query}"), Value::Null).await;
+            assert_eq!(code, 200, "{result}");
+            assert_eq!(result["command_id"], job["id"]);
+            assert_eq!(result["total"], 2);
+            assert_eq!(result["items"][0]["download"]["domain"], media);
+            assert_eq!(
+                result["items"][0]["download"]["hash"],
+                format!("{hash:040x}")
+            );
+        }
+        for (query, count) in [(other, 0), (media, 3), ("downloading", 3)] {
+            let (_, result) = request(
+                &base,
+                "GET",
+                &format!("{queue}&sort=status&q={query}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(result["total"], count);
+        }
+        for bad in [
+            "q=%20",
+            "q=%00",
+            "sort=missing",
+            "descending=true",
+            "sort=name&sort=progress",
+        ] {
+            assert_eq!(
+                request(&base, "GET", &format!("{queue}&{bad}"), Value::Null)
+                    .await
+                    .0,
+                400
+            );
+        }
+    }
+    stop(server).await;
+    stop(upstream).await;
 }
 
 #[tokio::test]

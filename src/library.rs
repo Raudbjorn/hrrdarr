@@ -1,6 +1,8 @@
 //! Paths are declarations unless a selected catalog add explicitly names a local root.
 pub(crate) mod covers;
 pub mod discovery;
+mod display;
+pub(crate) use display::ui_language;
 mod filters;
 pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
 mod folder;
@@ -437,7 +439,8 @@ pub fn router(db: Arc<Database>) -> Router {
             put(filters::save).delete(filters::remove),
         )
         .route("/api/v1/tv/statistics", get(statistics))
-        .route("/api/v1/tv/series", get(list).post(create))
+        .route("/api/v1/tv/statistics/series", get(list::<true>))
+        .route("/api/v1/tv/series", get(list::<false>).post(create))
         .route("/api/v1/tv/series/bulk", put(bulk).delete(removal::handle))
         .route("/api/v1/tv/series/editor", put(editor))
         .route(
@@ -468,7 +471,7 @@ pub fn router(db: Arc<Database>) -> Router {
             get(discovery::page).post(discovery::change),
         )
         .route("/api/v1/movies/statistics", get(statistics))
-        .route("/api/v1/movies", get(list).post(create))
+        .route("/api/v1/movies", get(list::<false>).post(create))
         .route("/api/v1/movies/bulk", put(bulk).delete(removal::handle))
         .route("/api/v1/movies/editor", put(editor))
         .route(
@@ -495,6 +498,9 @@ enum LibraryLayout {
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 struct LibraryView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    display: Option<display::LibraryDisplay>,
     layout: LibraryLayout,
     limit: u16,
     sort: LibrarySort,
@@ -504,6 +510,7 @@ struct LibraryView {
 impl Default for LibraryView {
     fn default() -> Self {
         Self {
+            display: None,
             layout: LibraryLayout::Table,
             limit: 25,
             sort: LibrarySort::Title,
@@ -521,7 +528,10 @@ struct LibraryPreferences {
 }
 impl LibraryPreferences {
     fn validate(&self) -> Result<()> {
-        for view in [&self.tv, &self.movies] {
+        for (domain, view) in [(Domain::Tv, &self.tv), (Domain::Movies, &self.movies)] {
+            if let Some(display) = &view.display {
+                display.validate(domain)?;
+            }
             if !matches!(view.limit, 10 | 25 | 50 | 100) {
                 return Err(bad("Choose 10, 25, 50 or 100 titles per page"));
             }
@@ -670,13 +680,11 @@ async fn save_ui_settings(
     if !(0..9_007_199_254_740_991).contains(&settings.revision) {
         return Err(bad("Invalid settings revision"));
     }
-    let json =
-        serde_json::to_string(&settings.library).map_err(|_| bad("Invalid library preferences"))?;
     let c = ctx.db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let result = write_ui_settings(&tx, settings, json).await;
+    let result = write_ui_settings(&tx, settings).await;
     match result {
         Ok(updated) => {
             tx.commit().await?;
@@ -703,11 +711,16 @@ pub(crate) async fn advance_ui_revision(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-async fn write_ui_settings(
-    c: &Connection,
-    settings: UiSettings,
-    json: String,
-) -> Result<UiSettings> {
+async fn write_ui_settings(c: &Connection, mut settings: UiSettings) -> Result<UiSettings> {
+    // Older editors omit display settings. Merge only inside the revision-checked write.
+    let library = &mut settings.library;
+    if settings.revision != 0 && (library.tv.display.is_none() || library.movies.display.is_none())
+    {
+        let old = read_ui_settings(c).await?.library;
+        library.tv.display = library.tv.display.take().or(old.tv.display);
+        library.movies.display = library.movies.display.take().or(old.movies.display);
+    }
+    let json = serde_json::to_string(library).map_err(|_| bad("Invalid library preferences"))?;
     let changed = if settings.revision == 0 {
         c.execute(
             "INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?)
@@ -834,6 +847,7 @@ pub struct LibraryTotals {
     tags: Vec<LibraryBreakdown>,
     statuses: Vec<LibraryBreakdown>,
     series_types: Vec<LibraryBreakdown>,
+    roots: Vec<LibraryBreakdown>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -866,6 +880,21 @@ fn title_filter(domain: Domain, parameter: usize) -> String {
         ),
     }
 }
+
+// Walk the title's strict ancestors, probing the (media_type, path) index
+// per component instead of scanning every configured root for each title.
+// Titles in nested roots contribute only to the deepest match. Configured
+// roots have at most 4096 bytes, so the first 4096 characters after the
+// leading slash include every possible root boundary even for long imports.
+const STATISTICS_ROOT: &str = "WITH RECURSIVE parents(prefix,tail) AS (
+    SELECT '',substr(t.path,2,4096) WHERE substr(t.path,1,1)='/'
+    UNION ALL
+    SELECT prefix||'/'||substr(tail,1,instr(tail,'/')-1),substr(tail,instr(tail,'/')+1)
+    FROM parents WHERE instr(tail,'/')>0
+)
+SELECT f.id FROM parents CROSS JOIN root_folders f
+WHERE f.media_type=?2 AND f.path=parents.prefix
+ORDER BY length(f.path) DESC LIMIT 1";
 
 async fn statistics(
     State(ctx): State<Context>,
@@ -936,7 +965,8 @@ async fn statistics(
     const MAX_GROUPS: usize = 4096;
     let sql = format!(
         "WITH owners AS (
-            SELECT r.id,r.monitored,s.quality_profile_id,{status} status,{series_type} series_type FROM {table} r {join}
+            SELECT r.id,r.monitored,s.quality_profile_id,{status} status,{series_type} series_type,
+                   {STORED_PATH} AS path FROM {table} r {join}
             LEFT JOIN library_settings s ON s.{owner}=r.id AND s.media_type=?2
             WHERE {filter}
         ), active AS (
@@ -945,7 +975,7 @@ async fn statistics(
             LEFT JOIN file_metadata meta ON meta.{key}=f.id AND meta.media_type=?2
             WHERE {active}
         ), per_title AS (
-            SELECT o.id,o.monitored,o.quality_profile_id,o.status,o.series_type,count(a.owner) AS files,
+            SELECT o.id,o.path,o.monitored,o.quality_profile_id,o.status,o.series_type,count(a.owner) AS files,
                    CASE WHEN count(a.owner)=count(a.size) THEN coalesce(sum(a.size),0) END AS bytes
             FROM owners o LEFT JOIN active a ON a.owner=o.id GROUP BY o.id
         )
@@ -964,6 +994,9 @@ async fn statistics(
         SELECT 'tag',g.id,g.label,count(*),sum(t.files),{size},NULL FROM per_title t
             LEFT JOIN {tags} x ON x.{owner}=t.id
             LEFT JOIN tags g ON g.id=x.tag_id AND g.media_type=?2 GROUP BY g.id
+        UNION ALL
+        SELECT 'root',root.id,root.path,count(*),sum(t.files),{size},NULL FROM per_title t
+            LEFT JOIN root_folders root ON root.id=({STATISTICS_ROOT}) GROUP BY root.id
         UNION ALL
         SELECT 'status',NULL,t.status,count(*),sum(t.files),{size},NULL FROM per_title t GROUP BY t.status
         UNION ALL
@@ -999,6 +1032,7 @@ async fn statistics(
         tags: Vec::new(),
         statuses: Vec::new(),
         series_types: Vec::new(),
+        roots: Vec::new(),
     };
     while let Some(row) = rows.next().await? {
         if result.profiles.len()
@@ -1006,6 +1040,7 @@ async fn statistics(
             + result.tags.len()
             + result.statuses.len()
             + result.series_types.len()
+            + result.roots.len()
             >= MAX_GROUPS
         {
             return Err(Error(
@@ -1020,6 +1055,7 @@ async fn statistics(
             "tag" => &mut result.tags,
             "status" => &mut result.statuses,
             "type" => &mut result.series_types,
+            "root" => &mut result.roots,
             _ => return Err(bad("Invalid statistics group")),
         };
         groups.push(LibraryBreakdown {
@@ -1036,7 +1072,8 @@ async fn statistics(
     Ok(Json(result))
 }
 
-async fn list(
+// A Statistics-only saved view must never feed the editable library collection.
+async fn list<const STATISTICS: bool>(
     State(ctx): State<Context>,
     q: std::result::Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<LibraryPage>> {
@@ -1111,7 +1148,7 @@ async fn list(
         ctx.domain,
         q.saved_filter,
         q.filter_revision,
-        false,
+        STATISTICS,
         &mut filter,
         &mut values,
     )
@@ -2141,6 +2178,10 @@ pub fn metadata_router(db: Arc<Database>, client: Arc<crate::metadata::MetadataC
             client: client.clone(),
             domain: Domain::Tv,
         })
+        .merge(crate::metadata::tv_source::folder_router(
+            db.clone(),
+            client.clone(),
+        ))
         .merge(
             Router::new()
                 .route(

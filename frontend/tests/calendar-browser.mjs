@@ -108,6 +108,15 @@ try{
  const second=await details.getByRole('listitem').allInnerTexts();
  assert.equal(second.length,1,second.join('\n'));
  assert.ok(second[0].includes('Calendar second')&&second[0].includes('Downloaded')&&second[0].includes(localTime(`${dates.d2}T20:00:00Z`)),second[0]);
+ assert.ok(second[0].includes('Season finale'),second[0]);
+ const releases=details.getByRole('button',{name:/Search releases for Calendar Harbor .*Calendar second/});
+ await releases.press('Enter');
+ const releasePanel=cal.getByRole('region',{name:'Release search',exact:true});
+ // The empty state also contains the Manage providers link.
+ await releasePanel.getByText(/^No providers configured\./).waitFor();
+ assert.ok(await releasePanel.getByRole('button',{name:'Find releases'}).isDisabled());
+ await cal.getByRole('button',{name:'Close release search'}).click();
+ assert.ok(await releases.evaluate(button=>button===document.activeElement));
  await details.getByRole('button',{name:'Close day details',exact:true}).click();
  await until(()=>page.evaluate(()=>document.activeElement?.getAttribute('data-date')),d=>d===dates.d2,'Focus returns to the day');
  await page.keyboard.press('ArrowLeft');await page.keyboard.press('ArrowLeft');
@@ -162,6 +171,30 @@ try{
  assert.ok(tvFeed.includes(`DTSTART:${dates.d1.replaceAll('-','')}T023000Z`)&&tvFeed.includes('DURATION:PT45M'));
  assert.ok(tvFeed.includes('SUMMARY:Calendar Harbor - 1x01 - Calendar pilot'));
  assert.equal(await cal.getByRole('link',{name:'Subscribe to TV feed',exact:true}).getAttribute('href'),tvFeedLink.replace(/^http:/,'webcal:'));
+
+ const tag=await api('post','/api/v1/tv/tags',{label:'harbor'},201);
+ await api('put','/api/v1/tv/series/editor',{ids:[seed.series.harbor],patch:{tags:{mode:'add',ids:[tag.id]}}});
+ await cal.locator('summary').filter({hasText:'TV tags'}).press('Enter');
+ const tagged=cal.getByRole('checkbox',{name:'harbor',exact:true});
+ await tagged.check();await busy();
+ await cal.getByLabel('Include specials').uncheck();await busy();
+ await cal.getByLabel('Season premieres only').check();await busy();
+ await cal.getByLabel('All-day TV feed (UTC)').check();await busy();
+ const premieresLink=new URL(await cal.getByLabel('TV feed link',{exact:true}).inputValue());
+ assert.equal(premieresLink.searchParams.get('premieres_only'),'true');
+ assert.equal(premieresLink.searchParams.get('all_day'),'true');
+ assert.equal(premieresLink.searchParams.get('tags'),String(tag.id));
+ assert.equal(premieresLink.searchParams.get('specials'),'false');
+ assert.equal(new URL(await cal.getByLabel('Movies feed link',{exact:true}).inputValue()).searchParams.has('tags'),false);
+ const premieres=await feedText(premieresLink.pathname+premieresLink.search);
+ assert.deepEqual(uids(premieres),[`episode-${episodes.pilot}@hrrdarr`]);
+ assert.ok(premieres.includes(`DTSTART;VALUE=DATE:${dates.d1.replaceAll('-','')}`));
+ assert.ok((await cellText(today)).includes('Season opener by number'));
+ assert.equal(await cal.locator('li.entry.tv').filter({hasText:'Calendar second'}).count(),0);
+ await cal.getByLabel('Season premieres only').uncheck();await busy();
+ await cal.getByLabel('All-day TV feed (UTC)').uncheck();await busy();
+ await cal.getByLabel('Include specials').check();await busy();
+ await tagged.uncheck();await busy();
 
  // Scope switch: each domain alone.
  await cal.getByRole('navigation',{name:'Calendar media'}).getByRole('button',{name:'TV',exact:true}).click();

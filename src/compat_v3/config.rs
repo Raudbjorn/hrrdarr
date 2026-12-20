@@ -134,19 +134,34 @@ pub(super) fn no_arguments(RawQuery(query): RawQuery) -> Result<()> {
     Ok(())
 }
 
-async fn locale(query: RawQuery) -> Result {
-    no_arguments(query)?;
-    // frontend/index.html declares the sole installed UI language.
-    Ok(Json(json!({"identifier":"en"})))
+async fn ui_language_id(c: &libsql::Connection, domain: MediaDomain) -> Result<i32> {
+    let code = crate::library::ui_language(c, domain)
+        .await
+        .map_err(|_| unavailable())?;
+    crate::languages::iso_language_id(domain, code).ok_or_else(unavailable)
 }
-async fn localization(path: Option<Path<String>>, query: RawQuery) -> Result {
+
+async fn language(app: &Application) -> Result<&'static str> {
+    let c = app.db.connect().await?;
+    crate::library::ui_language(&c, app.domain)
+        .await
+        .map_err(|_| unavailable())
+}
+
+async fn locale(State(app): State<Application>, query: RawQuery) -> Result {
+    no_arguments(query)?;
+    Ok(Json(json!({"identifier":language(&app).await?})))
+}
+async fn localization(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    query: RawQuery,
+) -> Result {
     no_arguments(query)?;
     if let Some(Path(raw)) = path {
         parse_id(&raw)?;
     }
-    // English application labels, independently maintained here. The
-    // frontend does not ship alternate locale bundles.
-    Ok(Json(json!({"id":0,"strings":{
+    let mut strings = json!({
         "Activity":"Activity","Add":"Add","Apply":"Apply","Backup":"Backup",
         "Calendar":"Calendar","Cancel":"Cancel","Close":"Close","Delete":"Delete",
         "DownloadClients":"Download clients","Edit":"Edit","Enabled":"Enabled",
@@ -157,7 +172,21 @@ async fn localization(path: Option<Path<String>>, query: RawQuery) -> Result {
         "Quality":"Quality","Queue":"Queue","Refresh":"Refresh","RootFolders":"Root folders",
         "Save":"Save","Search":"Search","Series":"Series","Settings":"Settings",
         "System":"System","Tags":"Tags","Tasks":"Tasks","Title":"Title","Wanted":"Wanted"
-    }})))
+    });
+    if language(&app).await? == "is" {
+        let labels: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../../frontend/src/lib/is.json"))
+                .map_err(|_| unavailable())?;
+        for label in strings
+            .as_object_mut()
+            .ok_or_else(unavailable)?
+            .values_mut()
+        {
+            let english = label.as_str().ok_or_else(unavailable)?;
+            *label = json!(labels.get(english).ok_or_else(unavailable)?);
+        }
+    }
+    Ok(Json(json!({"id":0,"strings":strings})))
 }
 
 // The retired Sonarr facade accepts changes without allocating an entity,
@@ -306,7 +335,7 @@ async fn settings(
                 .await?
                 .ok_or_else(unavailable)?
                 .get::<i64>(0)?;
-            json!({"id":1,"uiLanguage":1,"enableColorImpairedMode":mode==1})
+            json!({"id":1,"uiLanguage":ui_language_id(&tx, app.domain).await?,"enableColorImpairedMode":mode==1})
         }
         Section::Lists => {
             // Per-list consent has no global representation. While a grant

@@ -106,14 +106,9 @@ async fn episodes(
     selected
         .items
         .retain(|e| stored_instant(&e.starts_at).is_some_and(|start| start <= end));
-    let mut events = tv_events(&selected.items)?;
+    let mut events = tv_events(&selected.items, options.all_day)?;
     for (event, episode) in events.iter_mut().zip(&selected.items) {
         event.uid = format!("NzbDrone_episode_{}", id_of(&episode.target));
-        if options.all_day
-            && let ical::When::Timed { start, .. } = event.when
-        {
-            event.when = ical::When::AllDay(start.date_naive());
-        }
     }
     Ok(events)
 }

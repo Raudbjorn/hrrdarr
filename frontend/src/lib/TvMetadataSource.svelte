@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { listLibrary, tvMetadataSource } from './api';
-  import type { LibraryPage, TvMetadataSource } from './api.generated';
+  import { listLibrary, tvFolderPreview, tvMetadataSource } from './api';
+  import type { LibraryPage, TvFolderPreview, TvMetadataSource } from './api.generated';
 
   let source = $state<TvMetadataSource | null>(null);
   let selected = $state<number | null>(null);
@@ -13,24 +13,77 @@
   let draft = $state('');
   let term = $state('');
   let searchError = $state('');
+  let stale = $state(false);
+  let preview = $state<TvFolderPreview | null>(null);
+  let previewBusy = $state(false);
+  let previewError = $state('');
+  let previewGeneration = 0;
   const saved = $derived(source?.series_id === null ? source.default_language : source?.override_language ?? 'inherit');
+  const dirty = $derived(!!source && language !== saved);
+  const effective = $derived(language === 'inherit' ? source?.default_language : language);
+
+  function discardChanges() {
+    return !dirty || window.confirm('Discard the unsaved TV language choice?');
+  }
+
+  function clearPreview() {
+    ++previewGeneration;
+    preview = null;
+    previewError = '';
+    previewBusy = false;
+  }
+
+  async function previewFolder() {
+    if (busy || stale || previewBusy || !source || selected === null || source.series_id !== selected) return;
+    clearPreview();
+    const generation = previewGeneration;
+    previewBusy = true;
+    const result = await tvFolderPreview(selected, { revision: source.revision, language });
+    // A second selection can return to the first value while the original read is pending.
+    if (generation !== previewGeneration) return;
+    previewBusy = false;
+    if (!result.ok) {
+      stale = result.status === 409;
+      previewError = result.error;
+      return;
+    }
+    if (result.data.series_id !== selected || result.data.revision !== source.revision || result.data.language !== effective) {
+      previewError = 'Unexpected TV folder preview. Reload settings and try again.';
+      return;
+    }
+    preview = result.data;
+  }
 
   async function load(save = false) {
+    clearPreview();
     busy = true;
     error = notice = '';
     const result = await tvMetadataSource(selected, save && source ? { revision: source.revision, language } : undefined);
     busy = false;
     if (!result.ok || result.data.series_id !== selected) {
-      source = null;
+      if (!save) source = null;
+      stale = save && (result.ok || !result.status || result.status >= 500 || result.status === 409);
       error = result.ok ? 'Unexpected TV settings response.' : result.error;
       return;
     }
+    stale = false;
     source = result.data;
     language = source.series_id === null ? source.default_language : source.override_language ?? 'inherit';
     if (save) notice = 'Language saved. Changes apply on the next lookup or refresh.';
   }
 
-  async function search(offset = 0) {
+  function changeSeries() {
+    if (source && !discardChanges()) {
+      selected = source.series_id;
+      return;
+    }
+    void load();
+  }
+
+  async function search(offset = 0, query = term) {
+    if (selected !== null && !discardChanges()) return;
+    term = query;
+    clearPreview();
     busy = true;
     searchError = '';
     const result = await listLibrary('tv', offset, { q: term, limit: 25 });
@@ -46,13 +99,14 @@
   onMount(() => { void load().then(() => search()); });
 </script>
 
+<svelte:window onbeforeunload={event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } }} />
 <section aria-label="TV metadata source">
   <h1>TV metadata source</h1>
   <h2>TV metadata language</h2>
   <p>Choose a default for TV searches and refreshes. Individual series can use another language. This leaves the original language and media files unchanged.</p>
   <fieldset disabled={busy}>
     <legend>Find a series</legend>
-    <form onsubmit={event => { event.preventDefault(); term = draft.trim(); void search(); }}>
+    <form onsubmit={event => { event.preventDefault(); void search(0, draft.trim()); }}>
       <label>Series title <input type="search" maxlength="128" bind:value={draft} /></label>
       <button>Search series</button>
     </form>
@@ -66,7 +120,7 @@
       {/if}
     {/if}
     <label>Apply to
-      <select bind:value={selected} onchange={() => queueMicrotask(() => load())}>
+      <select bind:value={selected} onchange={() => queueMicrotask(changeSeries)}>
         <option value={null}>TV default</option>
         {#each series?.items ?? [] as item (item.id)}
           <option value={item.id}>{item.title} {item.year ?? ''} (#{item.id})</option>
@@ -79,19 +133,43 @@
   {#if source && source.series_id === selected}
     <p>Source: {source.source}. Current language: {source.languages.find(item => item.code === source?.effective_language)?.name ?? source.effective_language}.</p>
     <label>Metadata language
-      <select bind:value={language} disabled={busy}>
+      <select bind:value={language} disabled={busy || stale} onchange={() => { clearPreview(); notice = ''; }}>
         {#if selected !== null}<option value="inherit">Use TV default ({source.default_language})</option>{/if}
         {#each source.languages as item (item.code)}<option value={item.code}>{item.name}</option>{/each}
       </select>
     </label>
-    <button disabled={busy || language === saved} onclick={() => load(true)}>Save language</button>
+    <button disabled={busy || stale || !dirty} onclick={() => load(true)}>Save language</button>
   {/if}
-  <button disabled={busy} onclick={() => load()}>Reload settings</button>
+  <button disabled={busy} onclick={() => { if (discardChanges()) void load(); }}>Reload settings</button>
+  {#if stale}<p>Reload settings before saving or previewing again.</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
+  {#if source && source.series_id === selected}
+    <h2>Series folder preview</h2>
+    {#if selected === null}
+      <p>Choose a series above to preview its folder name in another language.</p>
+    {:else}
+      <p>Use the selected language and your saved TV naming format. This preview leaves your library and settings unchanged.</p>
+      <button disabled={busy || previewBusy || stale} onclick={previewFolder}>Preview series folder</button>
+      {#if previewBusy}<p role="status">Looking up the translated title…</p>{/if}
+      {#if previewError}<p role="alert">{previewError}</p>{/if}
+      {#if preview}
+        <div role="status" class="preview">
+          <p>Title ({preview.language}) <bdi>{preview.title}</bdi></p>
+          {#if preview.folder}
+            <p>Folder <code><bdi>{preview.folder}</bdi></code></p>
+          {:else}
+            <p>Set a series folder format in <a href="#/settings/naming">Naming</a> to preview the folder name.</p>
+          {/if}
+        </div>
+      {/if}
+    {/if}
+  {/if}
 </section>
 
 <style>
   fieldset { min-width: 0; margin-block: 1rem; }
   form, label { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-block: .5rem; }
   select, input { max-width: 100%; }
+  .preview { overflow-wrap: anywhere; }
+  .preview code { white-space: pre-wrap; }
 </style>

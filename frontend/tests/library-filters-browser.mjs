@@ -12,14 +12,29 @@ try {
   page.on('pageerror',e=>errors.push(e.message));
   const defaults={layout:'table',sort:'title',descending:false,limit:25,filters:[]};
   let stale=false, conflict=false, tagsOffline=false;
-  const writes=[];
+  const writes=[], bulk=[], tagEdits=[];
+  let incomplete=false, oversized=false;
+  const title=(media_type,id)=>({id,media_type,title:media_type+' match '+id,settings:{},statistics:{file_count:0,size_on_disk:0}});
   await page.route('**/api/**',async route=>{
     const url=new URL(route.request().url());
     const path=url.pathname;
     if(path==='/api/v1/config/ui')return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:defaults,movies:defaults}}});
+    if(path.endsWith('/editor') && route.request().method()==='PUT'){
+      const input=route.request().postDataJSON();
+      const domain=path.split('/')[3];
+      if(input.patch.tags){
+        tagEdits.push({domain,...input});
+        return route.fulfill({json:input.ids.map(id=>({...title(domain,id),tag_ids:input.patch.tags.ids}))});
+      }
+      bulk.push({domain,...input});
+      return route.fulfill({json:input.ids.map(id=>({...title(domain,id),monitored:input.patch.monitored}))});
+    }
+    const owner=/^\/api\/v1\/(tv\/series|movies)\/(\d+)$/.exec(path);
+    if(owner)return route.fulfill({json:{...title(owner[1]==='movies'?'movies':'tv',Number(owner[2])),tag_ids:[]}});
     if(path.endsWith('/tags')){
       if(tagsOffline)return route.fulfill({status:503,json:{error:{message:'Tags offline.'}}});
-      return route.fulfill({json:[{id:8,label:'one'},{id:9,label:'two'}]});
+      const media_type=path.split('/')[3];
+      return route.fulfill({json:[{id:8,label:'one',media_type},{id:9,label:'two',media_type}]});
     }
     if(path.endsWith('/quality-profiles')){
       const offset=Number(url.searchParams.get('offset'));
@@ -43,7 +58,9 @@ try {
       const view=path.includes('/tv/')?'series':'movie';
       return route.fulfill({json:[
         {id:1,label:'Watching',view,revision:'a'.repeat(64),criteria:['Monitored'],unsupported:null},
-        {id:2,label:'Future',view,revision:'b'.repeat(64),criteria:[],unsupported:'Unsupported comparison.'}
+        {id:2,label:'Future',view,revision:'b'.repeat(64),criteria:[],unsupported:'Unsupported comparison.'},
+        {id:4,label:'Paged',view,revision:'e'.repeat(64),criteria:['Title contains match'],unsupported:null},
+        {id:5,label:'Wrong list',view:'history',revision:'f'.repeat(64),criteria:[],unsupported:'Other list.'}
       ]});
     }
     if(['/api/v1/tv/series','/api/v1/movies'].includes(path)){
@@ -51,6 +68,12 @@ try {
       const params=Object.fromEntries(url.searchParams);
       requests.push({media_type,...params});
       if(params.saved_filter && stale)return route.fulfill({status:409,json:{error:{message:'Saved filter changed.'}}});
+      if(params.saved_filter==='4'){
+        const total=oversized?201:28,limit=Number(params.limit),offset=Number(params.offset);
+        const items=Array.from({length:total},(_,i)=>title(media_type,i+1)).slice(offset,offset+limit);
+        if(incomplete && limit===200)items.pop();
+        return route.fulfill({json:{items,total,offset,limit}});
+      }
       const items=params.saved_filter?[]:[{id:1,media_type,title:media_type+' title',settings:{},statistics:{file_count:0,size_on_disk:0}}];
       return route.fulfill({json:{items,total:items.length,limit:25,offset:0}});
     }
@@ -63,6 +86,50 @@ try {
     await page.getByText(/Future .*Unsupported comparison/).waitFor();
     const dropdown=page.getByRole('combobox',{name:'List filter'});
     assert.equal(await dropdown.locator('option[value="2"]').isDisabled(),true);
+    assert.equal(await dropdown.locator('option[value="5"]').count(),0);
+    await dropdown.selectOption('4');
+    const action=name=>page.getByRole('button',{name,exact:true});
+    await action('Apply list filter').click();
+    await page.getByText('28 matches',{exact:true}).waitFor();
+    await action('Next library page').click();
+    await page.getByLabel('Select '+domain+' match 28',{exact:true}).waitFor();
+    await action('Apply list filter').click();
+    await page.getByLabel('Select '+domain+' match 1',{exact:true}).waitFor();
+    assert.equal(requests.at(-1).offset,'0');
+    incomplete=true;
+    await action('Select all 28 matches').click();
+    await page.getByText(/result changed or was incomplete/).waitFor();
+    assert.equal(await action('Monitor selected').count(),0);
+    incomplete=false;
+    await action('Select all 28 matches').press('Enter');
+    await page.getByText('28 selected across all pages').waitFor();
+    assert.deepEqual(requests.at(-1),{media_type:domain,saved_filter:'4',filter_revision:'e'.repeat(64),
+      sort:'title',limit:'200',offset:'0'});
+    await action('Next library page').click();
+    const lastMatch=page.getByLabel('Select '+domain+' match 28',{exact:true});
+    await lastMatch.waitFor();
+    assert.equal(await lastMatch.isChecked(),true);
+    // The tag editor accepts 25 titles, all on the previous page in this selection.
+    const tail=[26,27,28].map(id=>page.getByLabel('Select '+domain+' match '+id,{exact:true}));
+    for(const box of tail)await box.uncheck();
+    await action('Edit tags for selection').click();
+    const tags=page.getByRole('region',{name:'Library tags',exact:true});
+    await tags.getByText(/Current assignments loaded/).waitFor();
+    assert.equal(await tags.getByRole('checkbox',{checked:true}).count(),25);
+    await tags.getByLabel('one',{exact:true}).check();
+    await action('Apply tags').click();
+    await tags.getByText('Tags saved for 25 library items.').waitFor();
+    assert.deepEqual(tagEdits.at(-1),{domain,ids:Array.from({length:25},(_,i)=>i+1),patch:{tags:{mode:'add',ids:[8]}}});
+    await page.getByText('Edit library tags',{exact:true}).click();
+    for(const box of tail)await box.check();
+    await action('Monitor selected').click();
+    await page.getByText('Updated monitoring for 28 selected titles.').waitFor();
+    assert.deepEqual(bulk.at(-1),{domain,ids:Array.from({length:28},(_,i)=>i+1),patch:{monitored:true}});
+    oversized=true;
+    await action('Refresh library').click();
+    await page.getByText(/Bulk edits accept up to 200 titles/).waitFor();
+    assert.equal(await action('Select all 201 matches').count(),0);
+    oversized=false;
     await dropdown.selectOption('1');
     await page.getByRole('button',{name:'Apply list filter'}).click();
     await page.getByText('0 matches',{exact:true}).waitFor();
@@ -133,5 +200,6 @@ try {
     await page.getByText('List filter deleted.').waitFor();
     assert.deepEqual(writes.at(-1),{method:'DELETE',path:path+'/3',revision:'d'.repeat(64),payload:null});
   }
+  assert.equal(bulk.length,2);
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}

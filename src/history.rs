@@ -41,7 +41,14 @@ fn bad() -> Error {
 fn storage() -> Error {
     Error(StatusCode::INTERNAL_SERVER_ERROR, "history_storage_error")
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryOrigin {
+    NativeImport,
+    NativeDeletion,
+    SourceSnapshot,
+}
+#[derive(Default, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct HistoryQuery {
@@ -52,6 +59,11 @@ pub struct HistoryQuery {
     pub season: Option<i64>,
     pub from: Option<String>,
     pub to: Option<String>,
+    pub origin: Option<HistoryOrigin>,
+    pub source_event: Option<SourceHistoryEventType>,
+    pub quality_id: Option<i64>,
+    pub language_id: Option<i64>,
+    pub oldest_first: Option<bool>,
     #[serde(default = "page_size")]
     #[ts(as = "Option<u16>", optional)]
     pub limit: u16,
@@ -206,7 +218,14 @@ fn filter(q: &HistoryQuery) -> Result<(String, Vec<Value>)> {
         .into_iter()
         .flatten()
         .any(|v| !(1..=MAX_INTEGER).contains(&v))
-        || q.season.is_some_and(|v| !(0..=MAX_INTEGER).contains(&v))
+        || [q.season, q.quality_id, q.language_id]
+            .into_iter()
+            .flatten()
+            .any(|v| !(0..=MAX_INTEGER).contains(&v))
+        || (q
+            .origin
+            .is_some_and(|origin| origin != HistoryOrigin::SourceSnapshot)
+            && (q.source_event.is_some() || q.quality_id.is_some() || q.language_id.is_some()))
     {
         return Err(bad());
     }
@@ -509,19 +528,84 @@ fn et_source(predicate: &str, event_types: Option<&[i64]>) -> String {
         None => predicate.to_string(),
     }
 }
-// Bound compact identities before combining origins; fetching paths/metadata before LIMIT
-// made SQLite materialize and sort the entire historical payload in the measured union plan.
-pub(crate) fn page_sql(predicate: &str, receipts: bool, event_types: Option<&[i64]>) -> String {
-    let source_predicate = et_source(
+// Apply the same predicates to the count and each compact identity scan. Source-only
+// facts never match native events where those facts were not recorded.
+fn branch_predicates(
+    predicate: &str,
+    event_types: Option<&[i64]>,
+    q: &HistoryQuery,
+) -> (String, String, String) {
+    let mut source_predicate = et_source(
         &predicate.replace("h.imported_at", "h.occurred_at"),
         event_types,
     );
-    let deletion_predicate = et_fixed(
+    let mut deletion_predicate = et_fixed(
         &predicate.replace("h.imported_at", "h.deleted_at"),
         event_types,
         ET_DELETED,
     );
-    let import_predicate = et_fixed(predicate, event_types, ET_IMPORTED);
+    let mut import_predicate = et_fixed(predicate, event_types, ET_IMPORTED);
+    let constrain = |sql: &mut String, clause: &str| {
+        sql.push_str(if sql.is_empty() { " WHERE " } else { " AND " });
+        sql.push_str(clause);
+    };
+    let source_only = q.origin == Some(HistoryOrigin::SourceSnapshot)
+        || q.source_event.is_some()
+        || q.quality_id.is_some()
+        || q.language_id.is_some();
+    if source_only || q.origin == Some(HistoryOrigin::NativeDeletion) {
+        constrain(&mut import_predicate, "0");
+    }
+    if source_only || q.origin == Some(HistoryOrigin::NativeImport) {
+        constrain(&mut deletion_predicate, "0");
+    }
+    if q.origin.is_some_and(|v| v != HistoryOrigin::SourceSnapshot) {
+        constrain(&mut source_predicate, "0");
+    }
+    if let Some(event) = &q.source_event {
+        use SourceHistoryEventType::*;
+        let value = match event {
+            Grabbed => "grabbed",
+            SeriesFolderImported => "series_folder_imported",
+            DownloadFolderImported => "download_folder_imported",
+            DownloadFailed => "download_failed",
+            FileDeleted => "file_deleted",
+            FileRenamed => "file_renamed",
+            DownloadIgnored => "download_ignored",
+            MovieFolderImported => "movie_folder_imported",
+        };
+        constrain(&mut source_predicate, &format!("h.event_type='{value}'"));
+    }
+    if let Some(id) = q.quality_id {
+        constrain(&mut source_predicate, &format!("h.quality_id={id}"));
+    }
+    if let Some(id) = q.language_id {
+        constrain(
+            &mut source_predicate,
+            &format!("EXISTS (SELECT 1 FROM json_each(h.languages_json) WHERE value={id})"),
+        );
+    }
+    (import_predicate, deletion_predicate, source_predicate)
+}
+#[cfg(test)]
+pub(crate) fn page_sql(predicate: &str, receipts: bool, event_types: Option<&[i64]>) -> String {
+    ordered_page_sql(predicate, receipts, event_types, &HistoryQuery::default())
+}
+// Bound compact identities before combining origins; fetching paths/metadata before LIMIT
+// made SQLite materialize and sort the entire historical payload in the measured union plan.
+fn ordered_page_sql(
+    predicate: &str,
+    receipts: bool,
+    event_types: Option<&[i64]>,
+    q: &HistoryQuery,
+) -> String {
+    let (import_predicate, deletion_predicate, source_predicate) =
+        branch_predicates(predicate, event_types, q);
+    let direction = if q.oldest_first.unwrap_or(false) {
+        "ASC"
+    } else {
+        "DESC"
+    };
     let (
         receipt_ctes,
         extra,
@@ -582,16 +666,16 @@ pub(crate) fn page_sql(predicate: &str, receipts: bool, event_types: Option<&[i6
     };
     format!("WITH native_keys AS (
         SELECT h.operation_id AS native_id,h.imported_at AS event_at FROM import_history h {import_predicate}
-        ORDER BY h.imported_at DESC,h.operation_id DESC LIMIT ?
+        ORDER BY h.imported_at {direction},h.operation_id DESC LIMIT ?
     ), deletion_keys AS (
         SELECT h.id AS native_id,h.deleted_at AS event_at FROM file_deletion_history h {deletion_predicate}
-        ORDER BY h.deleted_at DESC,h.id DESC LIMIT ?
+        ORDER BY h.deleted_at {direction},h.id DESC LIMIT ?
     ), recycle_keys AS (
         SELECT h.id AS native_id,h.deleted_at AS event_at FROM upgrade_recycle_history h {deletion_predicate}
-        ORDER BY h.deleted_at DESC,h.id DESC LIMIT ?
+        ORDER BY h.deleted_at {direction},h.id DESC LIMIT ?
     ), source_keys AS (
         SELECT h.application,h.fingerprint,h.source_id,h.occurred_at AS event_at FROM snapshot_history_events h {source_predicate}
-        ORDER BY h.occurred_at DESC,h.application ASC,h.fingerprint ASC,h.source_id DESC LIMIT ?
+        ORDER BY h.occurred_at {direction},h.application ASC,h.fingerprint ASC,h.source_id DESC LIMIT ?
     ){receipt_ctes}, selected AS (
         SELECT * FROM (
             SELECT 0 AS origin_rank,native_id,event_at,NULL AS application,NULL AS fingerprint,NULL AS source_id{extra} FROM native_keys
@@ -601,7 +685,7 @@ pub(crate) fn page_sql(predicate: &str, receipts: bool, event_types: Option<&[i6
             SELECT 2,native_id,event_at,NULL,NULL,NULL{extra} FROM deletion_keys
             UNION ALL
             SELECT 3,native_id,event_at,NULL,NULL,NULL{extra} FROM recycle_keys{receipt_union}
-        ) ORDER BY event_at DESC,origin_rank ASC,native_id DESC{extra_order},application ASC,fingerprint ASC,source_id DESC LIMIT ? OFFSET ?
+        ) ORDER BY event_at {direction},origin_rank ASC,native_id DESC{extra_order},application ASC,fingerprint ASC,source_id DESC LIMIT ? OFFSET ?
     ) SELECT COALESCE(n.operation_id,d.id,u.id),COALESCE(n.media_type,e.media_type,d.media_type,u.media_type{receipt_media}),COALESCE(n.episode_id,e.episode_id,d.episode_id,u.episode_id{receipt_episode}),COALESCE(n.movie_id,e.movie_id,d.movie_id,u.movie_id{receipt_movie}),
         n.episode_file_id,n.movie_file_id,n.source,n.destination,n.size,n.sha256,s.event_at,s.origin_rank,
         e.application,e.fingerprint,e.source_id,e.event_type,e.source_event_type,e.source_title,e.download_id,e.quality_id,e.quality_revision_json,e.languages_json,
@@ -611,19 +695,16 @@ pub(crate) fn page_sql(predicate: &str, receipts: bool, event_types: Option<&[i6
     LEFT JOIN snapshot_history_events e ON s.origin_rank=1 AND e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
     LEFT JOIN file_deletion_history d ON s.origin_rank=2 AND d.id=s.native_id
     LEFT JOIN upgrade_recycle_history u ON s.origin_rank=3 AND u.id=s.native_id{receipt_joins}
-    ORDER BY s.event_at DESC,s.origin_rank ASC,s.native_id DESC{extra_order},s.application ASC,s.fingerprint ASC,s.source_id DESC")
+    ORDER BY s.event_at {direction},s.origin_rank ASC,s.native_id DESC{extra_order},s.application ASC,s.fingerprint ASC,s.source_id DESC")
 }
-fn count_sql(predicate: &str, receipts: bool, event_types: Option<&[i64]>) -> String {
-    let source_predicate = et_source(
-        &predicate.replace("h.imported_at", "h.occurred_at"),
-        event_types,
-    );
-    let deletion_predicate = et_fixed(
-        &predicate.replace("h.imported_at", "h.deleted_at"),
-        event_types,
-        ET_DELETED,
-    );
-    let import_predicate = et_fixed(predicate, event_types, ET_IMPORTED);
+fn count_sql(
+    predicate: &str,
+    receipts: bool,
+    event_types: Option<&[i64]>,
+    q: &HistoryQuery,
+) -> String {
+    let (import_predicate, deletion_predicate, source_predicate) =
+        branch_predicates(predicate, event_types, q);
     let base = format!(
         "SELECT (SELECT count(*) FROM import_history h {import_predicate}) + (SELECT count(*) FROM snapshot_history_events h {source_predicate}) + (SELECT count(*) FROM file_deletion_history h {deletion_predicate}) + (SELECT count(*) FROM upgrade_recycle_history h {deletion_predicate})"
     );
@@ -699,7 +780,10 @@ async fn read(
                 count_values.extend(values.iter().chain(values.iter()).cloned());
             }
             let total = tx
-                .query(&count_sql(&predicate, receipts, event_types), count_values)
+                .query(
+                    &count_sql(&predicate, receipts, event_types, &q),
+                    count_values,
+                )
                 .await?
                 .next()
                 .await?
@@ -719,7 +803,10 @@ async fn read(
             page_values.push(Value::Integer(i64::from(q.limit)));
             page_values.push(Value::Integer(i64::from(q.offset)));
             let mut rows = tx
-                .query(&page_sql(&predicate, receipts, event_types), page_values)
+                .query(
+                    &ordered_page_sql(&predicate, receipts, event_types, &q),
+                    page_values,
+                )
                 .await?;
             let mut items = Vec::new();
             while let Some(row) = rows.next().await? {
