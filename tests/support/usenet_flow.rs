@@ -621,6 +621,9 @@ async fn usenet_flow(client: UsenetFixture) {
         cleanup_after_import(&app).await;
         return;
     }
+    if client == UsenetFixture::Dsm || client == UsenetFixture::Vortex {
+        usenet_control_cleanup(&app, client == UsenetFixture::Vortex).await;
+    }
     // Restarting the worker observes again without resubmitting either job.
     let restarted =
         commands::start_with_metadata(app.db.clone(), app.client.clone(), app.metadata.clone())
@@ -776,6 +779,17 @@ fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {
             assert_eq!(path, "/webapi/entry.cgi");
             ok(json!({"folders":[{"path":format!("{}/{}",form["folder_path"],form["name"])}]}))
         }
+        "delete" => {
+            assert_eq!(path, "/webapi/DownloadStation/task.cgi");
+            assert_eq!(form["force_complete"], "false");
+            let id = form["id"].clone();
+            let mut history = s.history.lock().unwrap();
+            let before = history.len();
+            history.retain(|t| t["id"].as_str() != Some(id.as_str()));
+            assert_eq!(before - history.len(), 1, "delete must remove exactly the addressed task");
+            s.removals.lock().unwrap().push(id.clone());
+            ok(json!([{"id":id,"error":0}]))
+        }
         "logout" => ok(json!({})),
         m => panic!("unexpected DSM method {m}"),
     }
@@ -843,6 +857,27 @@ fn vortex_request(s: &Remote, path: &str, q: &HashMap<String, String>, body: &[u
                 return StatusCode::BAD_GATEWAY.into_response();
             }
             ok(json!({"add_uuid":uuid,"result":"ok"}))
+        }
+        p if p.starts_with("nzb/")
+            && (p.ends_with("/cancel") || p.ends_with("/cancelDelete")) =>
+        {
+            let id: i64 = p.split('/').nth(1).unwrap().parse().unwrap();
+            let delete_data = p.ends_with("/cancelDelete");
+            let mut history = s.history.lock().unwrap();
+            let pos = history
+                .iter()
+                .position(|t| t["id"].as_i64() == Some(id))
+                .expect("cancel must address an owned task");
+            let row = history.remove(pos);
+            s.removals.lock().unwrap().push(id.to_string());
+            drop(history);
+            if delete_data {
+                let job = row["nzbFilename"].as_str().unwrap().strip_suffix(".nzb").unwrap();
+                let media = row["groupName"].as_str().unwrap();
+                let local = s.local_roots.lock().unwrap()[media].join(job);
+                let _ = std::fs::remove_dir_all(local);
+            }
+            ok(json!({"result":"ok"}))
         }
         _ => panic!("unexpected fixture request"),
     }

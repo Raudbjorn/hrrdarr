@@ -11,7 +11,7 @@ use super::{
         },
     },
     qbittorrent::{
-        AddOutcome, ClientStatus, ClientStatusSnapshot, DownloadDiagnostic, DownloadItem,
+        AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
         DownloadPage, DownloadQuery, DownloadStatus, QbitError, Reconciliation, RootSource,
         SubmissionIdentity, digest_hex, endpoint_locality, target_domain, validate_remote_path,
     },
@@ -57,6 +57,22 @@ async fn jobs(
     domain: MediaDomain,
     expected: Option<&str>,
 ) -> Result<Vec<UsenetJob>> {
+    Ok(jobs_inner(wire, info, settings, domain, expected)
+        .await?
+        .into_iter()
+        .map(|(job, _)| job)
+        .collect())
+}
+
+// Like `jobs`, but also returns the DSM task id so a scoped removal can address
+// the exact task that ownership matching selected.
+async fn jobs_inner(
+    wire: &mut DownloadStationWire<'_, '_>,
+    info: &WireInfo,
+    settings: &ProviderSettings,
+    domain: MediaDomain,
+    expected: Option<&str>,
+) -> Result<Vec<(UsenetJob, String)>> {
     let configured = sabnzbd::scope(settings, domain)?;
     let directory = root(info, &configured.category)?;
     let mut seen = BTreeSet::new();
@@ -155,7 +171,7 @@ async fn jobs(
             seeding_seconds: None,
             completed,
         };
-        results.push(UsenetJob { item, storage });
+        results.push((UsenetJob { item, storage }, id.to_owned()));
         if results.len() > MAX_ITEMS {
             return Err(HttpError::ResponseTooLarge.into());
         }
@@ -307,6 +323,59 @@ pub async fn reconcile(
             None => Reconciliation::NotObserved,
         },
     )
+}
+
+/// Scoped removal of one NZB task. Ownership is re-established by the submitted
+/// marker and exact destination before the DSM id is addressed, so a torrent or a
+/// moved/duplicate task on the same host can never be removed in its place. Only
+/// keep-data removal is offered; deleting the output or pausing/resuming an NZB
+/// task is refused (the torrent adapter likewise refuses data deletion).
+pub async fn control(
+    op: &HttpOperation<'_>,
+    settings: &ProviderSettings,
+    credentials: Option<&Credentials>,
+    target: &MediaTarget,
+    expected: &str,
+    action: Control,
+) -> Result<()> {
+    let domain = target_domain(target)?;
+    sabnzbd::scope(settings, domain)?;
+    if !sabnzbd::hex_token(expected) {
+        return Err(QbitError::InvalidRequest);
+    }
+    let Control::Remove { delete_files } = action else {
+        return Err(QbitError::UnsupportedFeature);
+    };
+    if delete_files {
+        return Err(QbitError::UnsupportedFeature);
+    }
+    let mut wire = wire(op, settings, credentials)?;
+    let result = async {
+        let info = wire.open_session().await?;
+        // `expected` is the receipt hash, not the filename marker: list the owned
+        // tasks and select the one whose derived hash matches, then address its id.
+        let Some((_, id)) = jobs_inner(&mut wire, &info, settings, domain, None)
+            .await?
+            .into_iter()
+            .find(|(job, _)| job.item.hash == expected)
+        else {
+            return Err(QbitError::NotFound);
+        };
+        wire.delete_nzb(&id).await?;
+        // A task that survives the delete was not removed; never report success.
+        if jobs_inner(&mut wire, &info, settings, domain, None)
+            .await
+            .map_err(|_| QbitError::MutationUnknown)?
+            .iter()
+            .any(|(job, _)| job.item.hash == expected)
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(())
+    }
+    .await;
+    wire.finish().await;
+    result
 }
 
 pub(super) async fn submit_inner(

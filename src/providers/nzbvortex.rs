@@ -5,7 +5,7 @@ use super::{
     Credentials, ProviderSettings, UsenetPriority, UsenetScope,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{
-        AddOutcome, ClientStatusSnapshot, DownloadDiagnostic, DownloadItem, DownloadPage,
+        AddOutcome, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem, DownloadPage,
         DownloadQuery, DownloadStatus, QbitError, Reconciliation, SubmissionIdentity, digest_hex,
         endpoint_locality, target_domain, validate_remote_path,
     },
@@ -540,6 +540,22 @@ pub(super) async fn submit_inner(
     Ok(AddOutcome::Observed {
         hash: identifier(row)?,
     })
+}
+
+/// Queue control for an NZB receipt. Only removal is offered; pause/resume and
+/// the torrent-only actions are refused rather than silently downgraded.
+pub async fn control(
+    op: &HttpOperation<'_>,
+    settings: &ProviderSettings,
+    credentials: Option<&Credentials>,
+    target: &MediaTarget,
+    expected: &str,
+    action: Control,
+) -> Result<()> {
+    let Control::Remove { delete_files } = action else {
+        return Err(QbitError::UnsupportedFeature);
+    };
+    remove(op, settings, credentials, target, expected, delete_files).await
 }
 
 /// The caller owns durable removal intent. Never replay an ambiguous cancel.

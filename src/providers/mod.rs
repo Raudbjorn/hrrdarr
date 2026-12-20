@@ -227,6 +227,20 @@ impl RefreshClient {
             ProviderSettings::Nzbget { .. } => {
                 nzbget::control(&op, settings, credentials, target, expected, action).await
             }
+            ProviderSettings::NzbVortex { .. } => {
+                nzbvortex::control(&op, settings, credentials, target, expected, action).await
+            }
+            ProviderSettings::UsenetDownloadStation { .. } => {
+                usenet_downloadstation::control(
+                    &op,
+                    settings,
+                    credentials,
+                    target,
+                    expected,
+                    action,
+                )
+                .await
+            }
             settings if settings.is_label_torrent() => {
                 label_client::control(&op, settings, credentials, target, expected, action).await
             }
