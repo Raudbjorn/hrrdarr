@@ -529,16 +529,20 @@ secrets_configured: Array<string>, last_sync_at: number | null, last_success_at:
 
 export type ImportListAuthorization = { list_id: string,
 /**
- * `device` when the implementation offers device authorization, otherwise null.
+ * `device`, `pin` or `redirect` (see the schema's `authorization`), otherwise null.
  */
 method: string | null, state: ImportListAuthorizationState,
 /**
  * Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
  * `refresh_interrupted` or `credentials_unreadable`.
  */
-reason: string | null, connected_at: number | null, refreshed_at: number | null, expires_at: number | null,
+reason: string | null, connected_at: number | null, refreshed_at: number | null,
 /**
- * The token is refreshed by the first sync after this time.
+ * Null for grants that do not expire (Plex, Simkl).
+ */
+expires_at: number | null,
+/**
+ * The token is refreshed by the first sync after this time; null when it is never refreshed.
  */
 refresh_after: number | null, session: ImportListAuthorizationSession | null,
 /**
@@ -548,7 +552,8 @@ server_time: number, };
 
 export type ImportListAuthorizationSession = { status: ImportListAuthorizationSessionStatus,
 /**
- * Code the user enters at `verification_url`.
+ * Code the user enters at `verification_url` (`device`), the PIN the sign-in page shows
+ * (`pin`), or the placeholder `browser` (`redirect`: there is no code).
  */
 user_code: string, verification_url: string,
 /**
@@ -596,7 +601,9 @@ export type ImportListFieldKind = "text" | "url" | "number" | "boolean" | "selec
 
 export type ImportListImplementation = { implementation: string, label: string, description: string, domains: Array<MediaDomain>, default_interval_minutes: number, min_interval_minutes: number, fields: Array<ImportListField>,
 /**
- * `device` when a saved list can be connected through the service's device authorization.
+ * How a saved list connects to an account: `device` (enter a code on the service's site:
+ * Trakt, Simkl), `pin` (sign in on a page that carries the code: plex.tv) or `redirect`
+ * (approve, then the service redirects back: MyAnimeList); null without a grant flow.
  */
 authorization: string | null, };
 

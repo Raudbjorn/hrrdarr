@@ -1,7 +1,8 @@
 //! HTTP surface: `/api/v1/importlist` (Sonarr "Import Lists" / Radarr "Lists", domain-qualified),
 //! `/exclusions`, `/schema`, `/test`, `/sync` and per-list `/{id}/sync`, `/runs`, `/items`,
 //! `/{id}/runs/{run_id}/resume` for a run that stopped after repeated interruptions, and
-//! `/authorization` (device authorization status, start, poll, cancel and disconnect).
+//! `/authorization` (account grant status, start, poll, cancel and disconnect) and
+//! `/authorization/complete` (the MyAnimeList redirect's `state` and `code`, relayed by the UI).
 use super::{
     catalog,
     error::{ApiError, Result},
@@ -42,6 +43,10 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/v1/importlist", get(list).post(create))
         .route("/api/v1/importlist/tmdb/request", post(tmdb_request))
         .route("/api/v1/importlist/tmdb/complete", post(tmdb_complete))
+        .route(
+            "/api/v1/importlist/authorization/complete",
+            post(authorization_complete),
+        )
         .route("/api/v1/importlist/schema", get(schema))
         .route("/api/v1/importlist/test", post(test_draft))
         .route("/api/v1/importlist/sync", post(sync_all))
@@ -237,6 +242,27 @@ async fn test_draft(
     Ok(Json(run_test(&e, &runtime).await?))
 }
 
+/// The redirect's answer, relayed by the settings UI: MyAnimeList sends the browser back without
+/// this server's session cookie (it is `SameSite=Strict`), so the page the user returns to posts the
+/// `state` and `code` here from the authenticated UI. The state alone selects the list.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorizationAnswer {
+    state: String,
+    code: String,
+}
+async fn authorization_complete(
+    State(e): S,
+    input: std::result::Result<Json<AuthorizationAnswer>, JsonRejection>,
+) -> Result<impl axum::response::IntoResponse> {
+    let answer = body(input)?;
+    let status =
+        super::authorization::complete(&e.store, &e.transport, &answer.state, &answer.code).await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(status),
+    ))
+}
 async fn authorization_status(State(e): S, Path(id): Path<String>) -> Result<Json<Authorization>> {
     Ok(Json(super::authorization::status(&e.store, &id).await?))
 }

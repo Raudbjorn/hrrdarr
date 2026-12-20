@@ -51,7 +51,7 @@ pub fn schemas() -> Vec<ImplementationSchema> {
             default_interval_minutes: i.default_interval_minutes,
             min_interval_minutes: i.min_interval_minutes,
             fields: (i.fields)(),
-            authorization: super::authorization::supported(i.name).then_some("device"),
+            authorization: super::authorization::method(i.name),
         })
         .collect()
 }
