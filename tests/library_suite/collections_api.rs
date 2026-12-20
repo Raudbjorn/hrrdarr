@@ -1727,3 +1727,481 @@ async fn monitoring_waits_for_fresh_released_members() -> Result<(), Error> {
     h.finish().await;
     Ok(())
 }
+
+// ---- Collection and movie detail (#122): facts, progress, artwork routes and exclusions ----
+
+/// Serves the import-list exclusion API and the movie facts route beside the harness API.
+async fn detail_api(h: &H) -> (String, tokio::task::JoinHandle<()>) {
+    server(
+        hrrdarr::import_lists::router(
+            h.db.clone(),
+            None,
+            hrrdarr::import_lists::Deps::production(h.client.clone()),
+        )
+        .merge(hrrdarr::movie_facts::router(h.db.clone())),
+    )
+    .await
+}
+async fn call_at(h: &H, base: &str, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let mut r = h.http.request(
+        reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+        format!("{base}{path}"),
+    );
+    if let Some(b) = body {
+        r = r
+            .header("content-type", "application/json")
+            .body(b.to_string());
+    }
+    let resp = r.send().await.unwrap();
+    let status = resp.status().as_u16();
+    let bytes = resp.bytes().await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+async fn refresh_collections(h: &H) -> Value {
+    let (s, cmd) = h
+        .call(
+            "POST",
+            "/api/v1/movies/collections/refresh-commands",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, 202, "{cmd}");
+    let path = format!(
+        "/api/v1/movies/collections/refresh-commands/{}",
+        cmd["id"].as_str().unwrap()
+    );
+    for _ in 0..200 {
+        let (_, v) = h.call("GET", &path, None).await;
+        if v["status"] == "succeeded" || v["status"] == "failed" {
+            return v;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("collection refresh did not settle");
+}
+fn detail_member<'a>(detail: &'a Value, tmdb: i64) -> &'a Value {
+    detail["movies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tmdb_id"] == tmdb)
+        .unwrap()
+}
+/// Rows any read or exclusion edit must leave untouched: no additions, searches or commands.
+async fn side_effects(h: &H) -> [i64; 5] {
+    [
+        h.scalar("SELECT count(*) FROM movies").await,
+        h.scalar("SELECT count(*) FROM search_commands").await,
+        h.scalar("SELECT count(*) FROM collection_search_requests")
+            .await,
+        h.scalar("SELECT count(*) FROM collection_refresh_commands")
+            .await,
+        h.scalar("SELECT count(*) FROM movie_collection_members")
+            .await,
+    ]
+}
+async fn revision(h: &H, id: i64) -> i64 {
+    h.scalar(&format!(
+        "SELECT metadata_revision FROM movie_collections WHERE id={id}"
+    ))
+    .await
+}
+fn arc_graph(overview: &str, tmdb_votes: i64) -> Value {
+    json!({"tmdbId":950,"name":"Arc","overview":"Five films","parts":[
+        {"tmdbId":201,"title":"Arc One","year":2001,"digitalRelease":"2018-01-01T00:00:00Z",
+         "originalTitle":"Arco Uno","overview":overview,
+         "certifications":[{"country":"US","certification":"PG"},{"country":"GB","certification":"12A"}],
+         "movieRatings":{"tmdb":{"count":tmdb_votes,"value":7.5,"type":"user"},"imdb":{"count":2000,"value":7.9,"type":"user"},"rottenTomatoes":null},
+         "translations":[{"title":"Boginn eitt","language":"is","overview":"Fyrst"},{"title":"Arc One","language":"en"}]},
+        {"tmdbId":202,"title":"Arc Two","year":2003,"digitalRelease":"2018-01-01T00:00:00Z"},
+        {"tmdbId":203,"title":"Arc Three","year":2005,"digitalRelease":"2018-01-01T00:00:00Z"},
+        {"tmdbId":204,"title":"Arc Four","year":2030},
+        {"tmdbId":205,"title":"Arc Five","year":2009,"digitalRelease":"2018-01-01T00:00:00Z","ratings":[{"count":3,"value":6.0}]}]})
+}
+
+#[tokio::test]
+async fn detail_exposes_member_facts_progress_artwork_and_an_exclusion_round_trip()
+-> Result<(), Error> {
+    let h = harness().await?;
+    let (extra, extra_task) = detail_api(&h).await;
+    let arc = json!({"tmdbId":950,"name":"Arc"});
+    {
+        let mut p = h.peer.lock().unwrap();
+        let mut one = film(201, "Arc One", 2001, arc.clone());
+        one["originalTitle"] = json!("Arco Uno");
+        one["overview"] = json!("The first arc.");
+        one["certifications"] = json!([{"country":"GB","certification":"12A"}]);
+        one["movieRatings"] = json!({"tmdb":{"count":10,"value":7.5,"type":"user"}});
+        one["translations"] = json!([{"title":"Boginn eitt","language":"is"}]);
+        p["movie"]["201"] = one;
+        p["movie"]["202"] = film(202, "Arc Two", 2003, arc.clone());
+        p["collection"]["950"] = arc_graph("First", 10);
+    }
+    // GB certification and the Icelandic movies interface drive certification and translations.
+    let (_, mut ui) = h.call("GET", "/api/v1/config/ui", None).await;
+    ui["certification_country"] = json!("gb");
+    ui["library"]["movies"]["display"] = json!({"language":"is","locale":"is-IS","time_zone":"UTC",
+        "date_style":"short","time_style":"twenty_four","theme":"dark","columns":[],"unmonitored":true,
+        "release_types":["digital"]});
+    let (s, ui) = h.call("PUT", "/api/v1/config/ui", Some(ui)).await;
+    assert_eq!(s, 200, "{ui}");
+    for (tmdb, title) in [(201, "Arc One (2001)"), (202, "Arc Two (2003)")] {
+        let (s, added) = h
+            .call(
+                "POST",
+                "/api/v1/movies/lookup",
+                Some(json!({"tmdb_id":tmdb,"path":format!("/library/movies/{title}")})),
+            )
+            .await;
+        assert_eq!(s, 201, "{added}");
+    }
+    let one = h
+        .scalar("SELECT m.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=201")
+        .await;
+    h.db.connect()
+        .await?
+        .execute(
+            "INSERT INTO movie_files(movie_id,path) VALUES(?,'/library/movies/Arc One (2001)/a.mkv')",
+            [one],
+        )
+        .await?;
+    let (s, excluded) = call_at(
+        &h,
+        &extra,
+        "POST",
+        "/api/v1/importlist/exclusions",
+        Some(json!({"media_type":"movies","external_id":203,"title":"Arc Three","year":2005})),
+    )
+    .await;
+    assert_eq!(s, 201, "{excluded}");
+    let settled = refresh_collections(&h).await;
+    assert_eq!(settled["status"], "succeeded", "{settled}");
+
+    let id = h
+        .scalar("SELECT id FROM movie_collections WHERE tmdb_id=950")
+        .await;
+    let path = format!("/api/v1/movies/collections/{id}");
+    let before = side_effects(&h).await;
+    let (s, detail) = h.call("GET", &path, None).await;
+    assert_eq!(s, 200, "{detail}");
+    assert_eq!(
+        detail["progress"],
+        json!({"total":5,"in_library":2,"monitored":2,"downloaded":1,"no_file":1,"excluded":1,
+            "announced":1,"available":1,"unknown":0})
+    );
+    // Existing counters keep their meaning.
+    assert_eq!(
+        (
+            &detail["movie_count"],
+            &detail["library_movie_count"],
+            &detail["missing_movie_count"]
+        ),
+        (&json!(5), &json!(2), &json!(3))
+    );
+    assert_eq!(detail["poster"], "/api/v1/artwork/collection/950/poster");
+    assert_eq!(detail["fanart"], "/api/v1/artwork/collection/950/fanart");
+    let first = detail_member(&detail, 201);
+    assert_eq!(
+        (&first["state"], &first["has_file"], &first["exclusion"]),
+        (&json!("downloaded"), &json!(true), &Value::Null)
+    );
+    assert_eq!(first["original_title"], "Arco Uno");
+    assert_eq!(first["translated_title"], "Boginn eitt");
+    assert_eq!(first["overview"], "First");
+    assert_eq!(first["certification"], "12A");
+    assert_eq!(first["poster"], "/api/v1/artwork/movie/201/poster");
+    assert_eq!(
+        first["ratings"],
+        json!([{"source":"imdb","value":7.9,"votes":2000,"rating_type":"user"},
+            {"source":"tmdb","value":7.5,"votes":10,"rating_type":"user"}])
+    );
+    assert_eq!(detail_member(&detail, 202)["state"], "no_file");
+    assert_eq!(detail_member(&detail, 202)["has_file"], false);
+    let third = detail_member(&detail, 203);
+    assert_eq!(third["state"], "excluded");
+    assert_eq!(
+        third["exclusion"],
+        json!({"list_exclusion_id":excluded["id"],"imported":false})
+    );
+    let fourth = detail_member(&detail, 204);
+    assert_eq!(
+        (
+            &fourth["state"],
+            &fourth["release_status"],
+            &fourth["ratings"]
+        ),
+        (&json!("announced"), &json!("announced"), &json!([]))
+    );
+    assert_eq!(fourth["translated_title"], Value::Null);
+    // The legacy rating list stands in for a missing keyed TMDb rating.
+    assert_eq!(
+        detail_member(&detail, 205)["ratings"],
+        json!([{"source":"tmdb","value":6.0,"votes":3,"rating_type":null}])
+    );
+    assert_eq!(detail_member(&detail, 205)["state"], "available");
+    let (_, page) = h.call("GET", "/api/v1/movies/collections", None).await;
+    assert_eq!(page["items"][0]["progress"], detail["progress"]);
+    assert_eq!(page["items"][0]["movies"], json!([]));
+
+    // Movie detail facts come from the movie refresh, not the collection graph.
+    let (s, facts) = call_at(
+        &h,
+        &extra,
+        "GET",
+        &format!("/api/v1/movies/{one}/facts"),
+        None,
+    )
+    .await;
+    assert_eq!(s, 200, "{facts}");
+    assert_eq!(
+        (
+            &facts["original_title"],
+            &facts["translated_title"],
+            &facts["language"]
+        ),
+        (&json!("Arco Uno"), &json!("Boginn eitt"), &json!("is"))
+    );
+    assert_eq!(facts["overview"], "The first arc.");
+    assert_eq!(facts["certification"], "12A");
+    assert_eq!(
+        facts["ratings"],
+        json!([{"source":"tmdb","value":7.5,"votes":10,"rating_type":"user"}])
+    );
+    assert_eq!(facts["poster"], "/api/v1/artwork/movie/201/poster");
+    assert_eq!(
+        call_at(&h, &extra, "GET", "/api/v1/movies/999999/facts", None)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        call_at(
+            &h,
+            &extra,
+            "GET",
+            &format!("/api/v1/movies/{one}/facts?x=1"),
+            None
+        )
+        .await
+        .0,
+        400
+    );
+
+    // Exclusion editor round trip through the existing import-list exclusion API.
+    let (s, added) = call_at(
+        &h,
+        &extra,
+        "POST",
+        "/api/v1/importlist/exclusions",
+        Some(json!({"media_type":"movies","external_id":204,"title":"Arc Four","year":2030})),
+    )
+    .await;
+    assert_eq!(s, 201, "{added}");
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(detail_member(&detail, 204)["state"], "excluded");
+    assert_eq!(
+        detail_member(&detail, 204)["exclusion"]["list_exclusion_id"],
+        added["id"]
+    );
+    assert_eq!(
+        (
+            &detail["progress"]["excluded"],
+            &detail["progress"]["announced"]
+        ),
+        (&json!(2), &json!(0))
+    );
+    for removed in [&added, &excluded] {
+        let (s, _) = call_at(
+            &h,
+            &extra,
+            "DELETE",
+            &format!("/api/v1/importlist/exclusions/{}", removed["id"]),
+            None,
+        )
+        .await;
+        assert_eq!(s, 204);
+    }
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(detail_member(&detail, 204)["state"], "announced");
+    assert_eq!(detail_member(&detail, 203)["state"], "available");
+    assert_eq!(detail_member(&detail, 203)["exclusion"], Value::Null);
+    assert_eq!(detail["progress"]["excluded"], 0);
+    // An imported (snapshot) exclusion is reported read-only.
+    h.db.connect()
+        .await?
+        .execute(
+            "INSERT INTO movie_import_exclusions(tmdb_id,title,year) VALUES(205,'Arc Five',2009)",
+            (),
+        )
+        .await?;
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(
+        detail_member(&detail, 205)["exclusion"],
+        json!({"list_exclusion_id":null,"imported":true})
+    );
+    // Reads and exclusion edits neither add movies, search, queue refreshes nor duplicate members.
+    assert_eq!(side_effects(&h).await, before);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM (SELECT metadata_id FROM movie_collection_members GROUP BY metadata_id HAVING count(*)>1)")
+            .await,
+        0
+    );
+    extra_task.abort();
+    h.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn member_facts_follow_the_graph_revision_and_an_interrupted_refresh_keeps_the_old_set()
+-> Result<(), Error> {
+    let h = harness().await?;
+    let arc = json!({"tmdbId":950,"name":"Arc"});
+    {
+        let mut p = h.peer.lock().unwrap();
+        p["movie"]["201"] = film(201, "Arc One", 2001, arc);
+        p["collection"]["950"] = arc_graph("First", 10);
+    }
+    let (s, added) = h
+        .call(
+            "POST",
+            "/api/v1/movies/lookup",
+            Some(json!({"tmdb_id":201,"path":"/library/movies/Arc One (2001)"})),
+        )
+        .await;
+    assert_eq!(s, 201, "{added}");
+    assert_eq!(refresh_collections(&h).await["status"], "succeeded");
+    let id = h
+        .scalar("SELECT id FROM movie_collections WHERE tmdb_id=950")
+        .await;
+    let path = format!("/api/v1/movies/collections/{id}");
+    let first = revision(&h, id).await;
+    assert_eq!(
+        detail_member(&h.call("GET", &path, None).await.1, 201)["certification"],
+        "PG"
+    );
+
+    // A newer graph replaces every member's facts at the next revision.
+    h.peer.lock().unwrap()["collection"]["950"] = arc_graph("First, revised", 11);
+    assert_eq!(refresh_collections(&h).await["status"], "succeeded");
+    let second = revision(&h, id).await;
+    assert_eq!(second, first + 1);
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(detail_member(&detail, 201)["overview"], "First, revised");
+    assert_eq!(detail_member(&detail, 201)["ratings"][1]["votes"], 11);
+    assert_eq!(
+        h.scalar(&format!("SELECT count(*) FROM movie_collection_members WHERE collection_id={id} AND metadata_revision!={second}"))
+            .await,
+        0
+    );
+    // A graph without a fact clears it rather than keeping a stale value from an older graph.
+    {
+        let mut p = h.peer.lock().unwrap();
+        let parts = p["collection"]["950"]["parts"].as_array_mut().unwrap();
+        for key in ["overview", "originalTitle", "movieRatings", "translations"] {
+            parts[0].as_object_mut().unwrap().remove(key);
+        }
+    }
+    assert_eq!(refresh_collections(&h).await["status"], "succeeded");
+    let (_, detail) = h.call("GET", &path, None).await;
+    let cleared = detail_member(&detail, 201);
+    assert_eq!(
+        (
+            &cleared["overview"],
+            &cleared["original_title"],
+            &cleared["ratings"],
+            &cleared["translated_title"]
+        ),
+        (&Value::Null, &Value::Null, &json!([]), &Value::Null)
+    );
+    let third = revision(&h, id).await;
+    assert_eq!(third, second + 1);
+
+    // Storage fences: member facts cannot be rewritten at a stale revision, and malformed
+    // rating or translation JSON is refused by the element triggers.
+    let c = h.db.connect().await?;
+    let stale = c
+        .execute(
+            &format!("UPDATE movie_collection_members SET overview='forged',metadata_revision={second} WHERE collection_id={id}"),
+            (),
+        )
+        .await;
+    assert!(
+        stale
+            .unwrap_err()
+            .to_string()
+            .contains("collection_member_revision")
+    );
+    for (column, value, code) in [
+        (
+            "ratings_json",
+            r#"[{"source":"TMDB","value":1,"votes":1}]"#,
+            "movie_ratings",
+        ),
+        (
+            "ratings_json",
+            r#"[{"source":"tmdb","value":101,"votes":1}]"#,
+            "movie_ratings",
+        ),
+        (
+            "ratings_json",
+            r#"[{"source":"tmdb","value":1,"votes":1},{"source":"tmdb","value":2,"votes":1}]"#,
+            "movie_ratings",
+        ),
+        (
+            "translations_json",
+            r#"[{"language":"is","title":"a","x":1}]"#,
+            "movie_translations",
+        ),
+        (
+            "translations_json",
+            r#"[{"language":"IS","title":"a"}]"#,
+            "movie_translations",
+        ),
+    ] {
+        for table in ["movie_collection_members", "movie_metadata"] {
+            let err = c
+                .execute(&format!("UPDATE {table} SET {column}=?"), [value])
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains(code),
+                "{table} {column} {value}: {err}"
+            );
+        }
+    }
+    c.execute(
+        "UPDATE movie_metadata SET ratings_json='[{\"source\":\"rotten_tomatoes\",\"value\":91,\"votes\":0,\"type\":\"critic\"}]',translations_json='[{\"language\":\"pt-br\",\"title\":\"T\"}]' WHERE tmdb_id=201",
+        (),
+    )
+    .await?;
+
+    // An interrupted graph application rolls back: no member carries facts from the new graph.
+    c.execute_batch(
+        "CREATE TRIGGER test_interrupt_member BEFORE INSERT ON movie_collection_members
+         WHEN NEW.metadata_id=(SELECT id FROM movie_metadata WHERE tmdb_id=205)
+         BEGIN SELECT RAISE(ABORT,'injected'); END;",
+    )
+    .await?;
+    h.peer.lock().unwrap()["collection"]["950"] = arc_graph("Interrupted", 99);
+    refresh_collections(&h).await;
+    assert_eq!(revision(&h, id).await, third);
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(detail_member(&detail, 201)["overview"], Value::Null);
+    assert_eq!(detail["movies"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM movie_collection_members WHERE overview='Interrupted' OR ratings_json LIKE '%99%'")
+            .await,
+        0
+    );
+    c.execute_batch("DROP TRIGGER test_interrupt_member;")
+        .await?;
+    assert_eq!(refresh_collections(&h).await["status"], "succeeded");
+    assert_eq!(revision(&h, id).await, third + 1);
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(detail_member(&detail, 201)["overview"], "Interrupted");
+    h.finish().await;
+    Ok(())
+}
