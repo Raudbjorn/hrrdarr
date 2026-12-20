@@ -123,3 +123,127 @@ async fn scoped_nzb_identity_never_adopts_moved_or_duplicate_tasks() {
     ));
     server.abort();
 }
+
+#[tokio::test]
+async fn scoped_nzb_removal_deletes_only_the_owned_task() {
+    use hrrdarr::providers::qbittorrent::Control;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let provider = Uuid::new_v4();
+    let settings = config(&endpoint, "movies");
+    let prepared = sabnzbd::prepare(
+        provider,
+        &settings,
+        MediaTarget::Episode(1),
+        format!("{endpoint}/item.nzb"),
+        "Show",
+        false,
+    )
+    .unwrap();
+    let identity = prepared.identity();
+    let token = &identity.hashes()[0];
+    let uri = format!("Show.hrrdarr-{token}.nzb");
+    let destination = format!("remote/tv/{token}");
+    let nzb = json!({"id":"n-1","type":"NZB","title":"Show","size":"8","status":"downloading","additional":{"detail":{"destination":destination,"uri":uri},"transfer":{"size_downloaded":"4"}}});
+    let torrent_hash = "1".repeat(40);
+    let torrent = json!({"id":"t-1","type":"bt","title":"Show","status":"downloading","additional":{"detail":{"destination":format!("remote/tv/{torrent_hash}"),"uri":format!("magnet:?xt=urn:btih:{torrent_hash}")}}});
+    let state = Arc::new(Mutex::new(json!({"total":2,"tasks":[nzb,torrent]})));
+    let shared = state.clone();
+    let router = Router::new().fallback(post(move |body: Bytes| {
+        let shared = shared.clone();
+        async move {
+            let form: std::collections::HashMap<_, _> =
+                url::form_urlencoded::parse(&body).into_owned().collect();
+            if form["method"] != "login" {
+                assert_eq!(form["_sid"], "test_sid")
+            }
+            let data = match form["method"].as_str() {
+                "login" => json!({"sid":"test_sid"}),
+                "query" => json!({"SYNO.DownloadStation.Task":{"minVersion":1,"maxVersion":2,"path":"DownloadStation/task.cgi"}}),
+                "getinfo" => json!({"version_string":"DSM mock"}),
+                "getconfig" => json!({"default_destination":"remote"}),
+                "list" => shared.lock().unwrap().clone(),
+                "delete" => {
+                    let id = form["id"].clone();
+                    let mut s = shared.lock().unwrap();
+                    let before = s["tasks"].as_array().unwrap().len();
+                    s["tasks"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|t| t["id"].as_str() != Some(id.as_str()));
+                    let after = s["tasks"].as_array().unwrap().len();
+                    assert_eq!(before - after, 1, "delete must remove exactly the addressed task");
+                    s["total"] = json!(after);
+                    json!([{"id":id,"error":0}])
+                }
+                "logout" => json!({}),
+                _ => panic!("unexpected method {}", form["method"]),
+            };
+            Json(json!({"success":true,"data":data}))
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let credentials = Credentials::UsernamePassword {
+        username: "fixture".into(),
+        password: "owned-secret".into(),
+    };
+    let creds = Some(&credentials);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(provider).unwrap();
+    let target = MediaTarget::Episode(1);
+    // The receipt hash is the one the adapter derives for the owned NZB task.
+    let items = dsm::refresh_pages(&op, &settings, creds, MediaDomain::Tv)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    let hash = items[0].hash.clone();
+    // Data deletion and pause/resume are refused, never silently downgraded.
+    assert!(matches!(
+        dsm::control(
+            &op,
+            &settings,
+            creds,
+            &target,
+            &hash,
+            Control::Remove { delete_files: true }
+        )
+        .await,
+        Err(QbitError::UnsupportedFeature)
+    ));
+    assert!(matches!(
+        dsm::control(&op, &settings, creds, &target, &hash, Control::Pause).await,
+        Err(QbitError::UnsupportedFeature)
+    ));
+    // The owned NZB task is removed; the torrent on the same host survives.
+    dsm::control(
+        &op,
+        &settings,
+        creds,
+        &target,
+        &hash,
+        Control::Remove {
+            delete_files: false,
+        },
+    )
+    .await
+    .unwrap();
+    let remaining = state.lock().unwrap()["tasks"].as_array().unwrap().clone();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], "t-1");
+    // A second removal of the same receipt finds nothing.
+    assert!(matches!(
+        dsm::control(
+            &op,
+            &settings,
+            creds,
+            &target,
+            &hash,
+            Control::Remove {
+                delete_files: false
+            }
+        )
+        .await,
+        Err(QbitError::NotFound)
+    ));
+    server.abort();
+}

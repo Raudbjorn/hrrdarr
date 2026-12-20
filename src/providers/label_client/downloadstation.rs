@@ -360,6 +360,30 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         }
         Ok(std::mem::take(rows))
     }
+    /// Remove one NZB task by its exact DSM id, keeping the downloaded data. The
+    /// caller has already established ownership by submitted name and destination;
+    /// the id here must be the one that listing returned, never a guessed value.
+    pub(crate) async fn delete_nzb(&self, id: &str) -> Result<()> {
+        if !safe_segment(id) {
+            return Err(QbitError::InvalidRequest);
+        }
+        let data = self
+            .task_call(
+                "delete",
+                &[
+                    ("id", id.to_owned()),
+                    ("force_complete", "false".to_owned()),
+                ],
+            )
+            .await?;
+        let Some([result]) = data.as_array().map(Vec::as_slice) else {
+            return Err(QbitError::MutationUnknown);
+        };
+        if result["id"].as_str() != Some(id) || result["error"].as_i64() != Some(0) {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(())
+    }
     async fn tasks(&mut self) -> Result<Vec<(String, RawTorrent)>> {
         let rows = self.task_rows(true).await?;
         let mut out = Vec::new();

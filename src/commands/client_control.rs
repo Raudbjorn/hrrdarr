@@ -86,7 +86,7 @@ impl Owner {
         let kind = self.implementation.as_str();
         // Each client owns its own control surface: Tribler can only forget a download,
         // and the peers that cannot delete remote data refuse that action.
-        const REMOVABLE: [&str; 15] = [
+        const REMOVABLE: [&str; 17] = [
             "qbittorrent",
             "transmission",
             "vuze",
@@ -102,6 +102,8 @@ impl Owner {
             "freebox",
             "hadouken",
             "tribler",
+            "nzbvortex",
+            "usenetdownloadstation",
         ];
         const PAUSABLE: [&str; 14] = [
             "qbittorrent",
@@ -147,8 +149,10 @@ impl Owner {
             if !(failed && kind == "nzbget") {
                 actions.push(RemoveKeep);
             }
-            if !matches!(kind, "aria2" | "downloadstation" | "rtorrent")
-                && (failed || !matches!(kind, "nzbget" | "sabnzbd"))
+            if !matches!(
+                kind,
+                "aria2" | "downloadstation" | "rtorrent" | "usenetdownloadstation"
+            ) && (failed || !matches!(kind, "nzbget" | "sabnzbd"))
             {
                 actions.push(RemoveDelete);
             }
