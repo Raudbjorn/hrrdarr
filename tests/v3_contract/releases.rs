@@ -197,7 +197,12 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         let mut invalid = body.clone();
         invalid["languages"] = json!([{"id":1,"name":"French"}]);
         assert_eq!(request(&wire, "POST", &path, invalid).await.0, 400);
-        body["languages"] = json!([{"id":1,"name":"English"}]);
+        // The V3 IDs differ, and the native push must accept both regional labels.
+        body["languages"] = json!([
+            {"id":1,"name":"English"},
+            {"id":if tv {33} else {30}},
+            {"id":if tv {34} else {37},"name":"Spanish (Latino)"}
+        ]);
         body["downloadClient"] = json!("OwNeD");
         let mut invalid = body.clone();
         invalid["downloadClient"] = json!("unknown");

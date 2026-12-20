@@ -61,9 +61,9 @@ impl PushRelease {
             || self.languages.len() > 16
             || self.languages.iter().any(|s| {
                 !text_ok(s, 40)
-                    || !s
-                        .chars()
-                        .all(|ch| ch.is_alphabetic() || matches!(ch, ' ' | '-'))
+                    // Regional catalog names can contain parentheses.
+                    || (crate::languages::language_id(media, s).is_none()
+                        && !s.chars().all(|ch| ch.is_alphabetic() || matches!(ch, ' ' | '-')))
             })
             || !text_ok(&self.download_url, 4096)
         {
