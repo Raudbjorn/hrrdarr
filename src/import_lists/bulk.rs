@@ -173,24 +173,35 @@ pub async fn edit(store: &Store, edit: &BulkEdit) -> Result<Vec<ImportList>> {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    // The response is read inside the transaction, so it is exactly what this batch committed:
+    // a later delete or edit by another request cannot turn an applied batch into an error or
+    // replace the values it returns.
     let outcome = async {
         for target in &edit.lists {
             let input = edit.apply(current(&tx, target).await?, target.revision)?;
             store.update_in(&tx, target.id.to_string(), &input).await?;
         }
-        Ok::<_, ApiError>(())
+        let mut updated = Vec::with_capacity(edit.lists.len());
+        for target in &edit.lists {
+            updated.push(
+                store::read(&tx, &target.id.to_string())
+                    .await?
+                    .ok_or_else(ApiError::not_found)?,
+            );
+        }
+        Ok::<_, ApiError>(updated)
     }
     .await;
-    if let Err(error) = outcome {
-        tx.rollback().await?;
-        return Err(error);
+    match outcome {
+        Ok(updated) => {
+            tx.commit().await?;
+            Ok(updated)
+        }
+        Err(error) => {
+            tx.rollback().await?;
+            Err(error)
+        }
     }
-    tx.commit().await?;
-    let mut updated = Vec::with_capacity(edit.lists.len());
-    for target in &edit.lists {
-        updated.push(store.get(&target.id.to_string()).await?);
-    }
-    Ok(updated)
 }
 
 /// Removes every named list atomically, each at the revision the caller last read.
