@@ -63,6 +63,19 @@ pub struct Validated {
 
 /// An unchanged credential may only be reused with the account or peer it
 /// was saved for. Apply the same rule to an unsaved test and a committed edit.
+/// An edit keeps a list that was saved before a provider gained defaulted filters behaving as it
+/// was saved: defaults `validate` filled in for filters the edit does not choose are dropped again.
+/// New lists, and edits that submit the filters, keep them.
+fn keep_legacy_settings(
+    draft: &mut Validated,
+    submitted: &BTreeMap<String, SettingValue>,
+    previous: &BTreeMap<String, SettingValue>,
+) {
+    if draft.implementation == "anilist" {
+        super::providers::anilist::keep_legacy_airing(previous, submitted, &mut draft.settings);
+    }
+}
+
 fn check_credential_binding(
     draft: &Validated,
     previous: &BTreeMap<String, SettingValue>,
@@ -531,10 +544,11 @@ impl Store {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let v = validate(input, &stored)?;
+        let mut v = validate(input, &stored)?;
         let previous = serde_json::from_str(&previous_settings)
             .map_err(|_| ApiError::invalid("Invalid stored list settings"))?;
         check_credential_binding(&v, &previous)?;
+        keep_legacy_settings(&mut v, &input.settings, &previous);
         let existing = match (&blob, v.secret_changes.is_empty()) {
             (_, true) => None,
             (Some(blob), false) => Some(self.open(&id, &implementation, blob)?),
@@ -687,9 +701,10 @@ impl Store {
             }
             None => (BTreeMap::new(), BTreeSet::new(), Uuid::nil(), None),
         };
-        let v = validate(input, &stored)?;
+        let mut v = validate(input, &stored)?;
         if let Some(previous) = previous {
             check_credential_binding(&v, &previous)?;
+            keep_legacy_settings(&mut v, &input.settings, &previous);
         }
         for (name, change) in &v.secret_changes {
             match change {

@@ -136,6 +136,24 @@ pub fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), &'stati
     Ok(())
 }
 
+/// A list saved before the airing filters existed has none of their keys and imports every entry.
+/// An edit that submits none of them either (a bulk edit, or any edit that leaves the filters
+/// alone) drops the defaults validation filled in, so the list stays unfiltered; submitting any
+/// airing key opts the list into filtering.
+pub fn keep_legacy_airing(
+    previous: &BTreeMap<String, SettingValue>,
+    submitted: &BTreeMap<String, SettingValue>,
+    settings: &mut BTreeMap<String, SettingValue>,
+) {
+    let unset =
+        |map: &BTreeMap<String, SettingValue>| AIRING.iter().all(|(n, _, _)| !map.contains_key(*n));
+    if unset(previous) && unset(submitted) {
+        for (name, _, _) in AIRING {
+            settings.remove(*name);
+        }
+    }
+}
+
 /// Which list statuses to request: `None` is every status.
 fn list_statuses(list: &ListRuntime) -> Result<Option<Vec<&'static str>>, FetchError> {
     match list.text("status").unwrap_or("current") {

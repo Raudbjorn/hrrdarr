@@ -228,6 +228,74 @@ async fn anilist_airing_filters_keep_only_ticked_airing_statuses() {
 }
 
 #[tokio::test]
+async fn anilist_legacy_lists_stay_unfiltered_across_unrelated_edits() {
+    let h = Harness::new().await;
+    h.feed.json(
+        "/",
+        collection(vec![
+            entry("CURRENT", "Finished Show", json!(2001), json!("FINISHED")),
+            entry(
+                "CURRENT",
+                "Future Show",
+                json!(2003),
+                json!("NOT_YET_RELEASED"),
+            ),
+            entry("CURRENT", "Unknown Status Show", json!(2006), Value::Null),
+        ]),
+    );
+    let mut input = named(&h, "anilist", "tv", json!({"username": "alice"}), json!({}));
+    input["enable_automatic_add"] = json!(false);
+    let id = h.create(input.clone()).await;
+    // Saved before the airing filters existed: none of their keys.
+    h.sql(&format!(
+        "UPDATE import_lists SET settings_json='{{\"username\":\"alice\",\"status\":\"current\"}}' WHERE id='{id}'"
+    ))
+    .await;
+    let airing_keys = format!(
+        "SELECT count(*) FROM import_lists WHERE id='{id}' AND settings_json LIKE '%airing_%'"
+    );
+    let revision = |list: Value| list["revision"].as_i64().unwrap();
+    let path = format!("/api/v1/importlist/{id}");
+    // A bulk edit of an unrelated field re-validates the stored settings without narrowing them.
+    let rev = revision(h.call("GET", &path, Value::Null).await.1);
+    let (status, body) = h
+        .call(
+            "PUT",
+            "/api/v1/importlist/bulk",
+            json!({"lists": [{"id": id, "revision": rev}], "search_on_add": true}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["items"][0]["search_on_add"], true);
+    assert_eq!(h.count(&airing_keys).await, 0, "{body}");
+    assert_eq!(h.sync(&id).await["items_fetched"], 3);
+    // So does an ordinary edit that leaves the airing filters out.
+    let rev = revision(h.call("GET", &path, Value::Null).await.1);
+    let mut renamed = input.clone();
+    renamed["name"] = json!(format!("renamed-{id}"));
+    renamed["settings"] = json!({"username": "alice", "status": "current"});
+    renamed["revision"] = json!(rev);
+    let (status, body) = h.call("PUT", &path, renamed.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(h.count(&airing_keys).await, 0, "{body}");
+    assert_eq!(h.sync(&id).await["items_fetched"], 3);
+    // Choosing an airing filter opts the list in; unchosen filters take their defaults.
+    let mut chosen = renamed;
+    chosen["settings"]["airing_finished"] = json!(true);
+    chosen["revision"] = json!(revision(h.call("GET", &path, Value::Null).await.1));
+    let (status, body) = h.call("PUT", &path, chosen).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (
+            body["settings"]["airing_releasing"].clone(),
+            body["settings"]["airing_not_yet_released"].clone()
+        ),
+        (json!(true), json!(false))
+    );
+    assert_eq!(h.sync(&id).await["items_fetched"], 1);
+}
+
+#[tokio::test]
 async fn anilist_ambiguous_titles_stay_unresolved_and_are_never_guessed() {
     let h = Harness::new().await;
     // Two catalog series share a title; only the year tells them apart.
