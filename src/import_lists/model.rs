@@ -173,11 +173,20 @@ pub struct ImplementationSchema {
     pub domains: Vec<MediaDomain>,
     pub default_interval_minutes: i64,
     pub min_interval_minutes: i64,
+    /// Domains whose minimum exceeds `min_interval_minutes`; empty for most implementations.
+    pub domain_min_interval_minutes: Vec<DomainMinimum>,
     pub fields: Vec<Field>,
     /// How a saved list connects to an account: `device` (enter a code on the service's site:
     /// Trakt, Simkl), `pin` (sign in on a page that carries the code: plex.tv) or `redirect`
     /// (approve, then the service redirects back: MyAnimeList); null without a grant flow.
     pub authorization: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "ImportListDomainMinimum")]
+pub struct DomainMinimum {
+    pub media_type: MediaDomain,
+    pub minutes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]

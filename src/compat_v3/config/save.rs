@@ -50,7 +50,7 @@ pub(super) async fn host(
     let Json(mut values) = body.map_err(|e| Failure(e.status()))?;
     unchanged(&mut values, "id", 1i32)?;
     unchanged(&mut values, "instanceName", "hrrdarr".to_owned())?;
-    unchanged(&mut values, "urlBase", app.prefix().to_owned())?;
+    unchanged(&mut values, "urlBase", app.prefix())?;
     unchanged(&mut values, "authenticationMethod", "external".to_owned())?;
     if !values.contains_key("backupInterval") && !values.contains_key("backupRetention") {
         return Err(invalid());

@@ -1,7 +1,9 @@
 mod import_lists_api;
+mod import_lists_bulk;
 mod import_lists_grants;
 mod import_lists_providers_a;
 mod import_lists_providers_b;
+mod import_lists_providers_c;
 mod import_lists_schedule;
 mod import_lists_search;
 #[path = "../import_lists_support/mod.rs"]

@@ -3,6 +3,7 @@
 //! catalog add path. See `docs/import-lists.md` for the contract and its limits.
 pub mod api;
 pub mod authorization;
+pub mod bulk;
 pub mod catalog;
 pub mod cleanup;
 pub mod error;

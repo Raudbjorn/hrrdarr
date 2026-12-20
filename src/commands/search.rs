@@ -1582,8 +1582,28 @@ pub(super) async fn expire_payloads(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn expire_offers(
+    c: &Connection,
+    at: i64,
+    media: Option<&str>,
+    limit: i64,
+) -> Result<u64> {
+    Ok(c.execute(
+        "DELETE FROM search_results WHERE id IN (
+        SELECT r.id FROM search_results r JOIN search_commands s ON s.id=r.command_id
+        WHERE r.selected_candidate_id IS NULL AND r.expires_at<=min(?1,unixepoch())
+          AND (?2 IS NULL OR s.media_type=?2) AND s.status IN ('succeeded','failed','cancelled')
+        ORDER BY r.expires_at,r.id LIMIT ?3)",
+        params![at, media, limit],
+    )
+    .await?)
+}
+
 pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Result<()> {
-    c.execute("DELETE FROM search_results WHERE id IN (SELECT s.id FROM search_results s JOIN search_commands c ON c.id=s.command_id WHERE s.selected_candidate_id IS NULL AND s.expires_at<=? AND c.status IN ('succeeded','failed','cancelled') ORDER BY s.expires_at,s.id LIMIT 1024)",[timestamp]).await?;
+    // Recovery also runs before every claim. Only startup and the cache job own expiry.
+    if code == "interrupted" {
+        expire_offers(c, timestamp, None, 1024).await?;
+    }
     c.execute("UPDATE search_commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'",params![timestamp,timestamp,code]).await?;
     Ok(())
 }

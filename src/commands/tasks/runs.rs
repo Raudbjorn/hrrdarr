@@ -9,14 +9,18 @@ pub(super) async fn read(
     id: Option<Uuid>,
 ) -> Result<Option<SystemTaskRun>> {
     let (source, target, summary) = match key {
-        "releases" => return Ok(checks.as_ref().and_then(|v|v.task_run(id))),
+        "diagnostic" => return diagnostic::read(c,id).await,
+        "releases" if checks.as_ref().is_some_and(|checker|checker.enabled()) => ("release_check_runs r","1","r.detail"),
+        "lists" => ("import_list_cycles r","1","r.detail"),
         "health" => ("health_commands r", "1",
             "coalesce(error_code,printf('%d checks',(SELECT count(*) FROM health_command_checks WHERE command_id=r.id)))"),
         "backup" => ("backup_commands r", "1",
             "coalesce(error_code,CASE WHEN size_bytes IS NOT NULL THEN printf('%d bytes, %d pruned',size_bytes,pruned) ELSE backup_type END)"),
         "collections" => ("collection_refresh_commands r","1",
             "coalesce(error_code,printf('%d checked, %d failed, %d movies added, %d searches requested',collections_checked,collections_failed,movies_added,searches_pending))"),
-        "housekeeping"|"metadata-tv"|"metadata-movies" => ("system_task_passes r","task=?2","detail"),
+        _ if housekeeping::is_task(key)=> ("system_task_passes r",
+            "(task=?2 OR (?2='housekeeping' AND ?1 IS NOT NULL AND task='trim-commands' AND legacy=1))","detail"),
+        "metadata-tv"|"metadata-movies" => ("system_task_passes r","task=?2","detail"),
         _ if key.starts_with("scene-") => ("system_task_passes r","task=?2","detail"),
         _ if key.starts_with("recycle-") => ("recycle_bin_cleanup_commands r","r.media_type=substr(?2,9)",
             "coalesce(error_code,printf('%d files removed, %d skipped, %d failed',files_removed,entries_skipped,entries_failed))"),
@@ -41,8 +45,19 @@ pub(super) async fn read(
     } else {
         "?1 IS NULL"
     };
+    let priority = match key {
+        "backup" | "collections" => "0",
+        _ if key.starts_with("list-") => "r.origin='manual'",
+        _ => "r.priority",
+    };
+    // A pre-upgrade housekeeping link may follow an old trim pass. Only the new owner can cancel it.
+    let owned = if housekeeping::is_task(key) {
+        "r.task=?2"
+    } else {
+        "1"
+    };
     let sql = format!(
-        "SELECT r.id,r.status,r.started_at,r.completed_at,{summary}
+        "SELECT r.id,r.status,r.started_at,r.completed_at,{summary},{priority},{owned}
         FROM {source} WHERE {predicate} AND ?2 IS NOT NULL AND {target}
         ORDER BY r.completed_at IS NULL DESC,r.rowid DESC LIMIT 1"
     );
@@ -57,7 +72,11 @@ pub(super) async fn read(
     let status = CommandStatus::parse(&row.get::<String>(1)?)?;
     let cancellable = match key.split_once('-').map_or(key, |v| v.0) {
         "rss" | "downloads" | "health" | "metadata" => row.get::<Option<i64>>(3)?.is_none(),
-        "backup" | "housekeeping" | "scene" | "collections" => {
+        _ if housekeeping::is_task(key) => {
+            row.get::<i64>(6)? == 1
+                && matches!(status, CommandStatus::Queued | CommandStatus::Running)
+        }
+        "backup" | "scene" | "collections" => {
             matches!(status, CommandStatus::Queued)
         }
         "recycle" => matches!(status, CommandStatus::Queued | CommandStatus::RetryWait),
@@ -67,6 +86,12 @@ pub(super) async fn read(
     Ok(Some(SystemTaskRun {
         id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
         status,
+        priority: if row.get::<i64>(5)? == 1 {
+            CommandPriority::High
+        } else {
+            CommandPriority::Normal
+        },
+        progress: (key == "lists").then_some(100),
         started_at: row.get(2)?,
         completed_at: row.get(3)?,
         detail: row.get(4)?,
@@ -83,10 +108,16 @@ pub(super) async fn start(
     let key = task.key.as_str();
     let priority = CommandPriority::High;
     match key {
+        "diagnostic" => diagnostic::enqueue(c, priority, at).await,
         "releases" => checks
             .as_ref()
-            .and_then(|checker| checker.request(true))
+            .ok_or_else(conflict)?
+            .reserve(c, true, at)
+            .await?
             .ok_or_else(conflict),
+        "lists" => sync::Engine::cycle_in(c, at)
+            .await
+            .map_err(|e| Error(e.status, e.code)),
         "backup" => Ok(backup::enqueue(c, "manual", at).await?.id),
         "collections" => Ok(collection_refresh::enqueue(c, "manual", at).await?.id),
         "health" => {
@@ -107,7 +138,8 @@ pub(super) async fn start(
                     .0,
             )
         }
-        _ if key == "housekeeping" || key.starts_with("scene-") => {
+        _ if housekeeping::is_task(key) => housekeeping::enqueue(c, key, at).await,
+        _ if key.starts_with("scene-") => {
             if let Some(series) = key.strip_prefix("scene-")
                 && c.execute(
                     "UPDATE scene_refresh_schedules SET next_run_at=?
@@ -181,6 +213,8 @@ pub(super) async fn start(
 
 pub(super) async fn cancel(c: &Connection, key: &str, id: Uuid, at: i64) -> Result<()> {
     match key {
+        "diagnostic" => diagnostic::cancel(c, id, at).await?,
+        _ if housekeeping::is_task(key) => housekeeping::cancel(c, key, id, at).await?,
         "health" => {
             health::cancel(c, id, at).await?;
         }
@@ -200,7 +234,6 @@ pub(super) async fn cancel(c: &Connection, key: &str, id: Uuid, at: i64) -> Resu
             let table = match key {
                 "backup" => "backup_commands",
                 "collections" => "collection_refresh_commands",
-                "housekeeping" => "system_task_passes",
                 _ if key.starts_with("scene-") => {
                     // Undo only the manual advance. Preserve the worker's natural deadline.
                     c.execute("UPDATE scene_refresh_schedules SET next_run_at=(SELECT next_run_at FROM system_task_passes WHERE id=?)

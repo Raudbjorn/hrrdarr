@@ -131,14 +131,20 @@ fn validate_setting(field: &Field, value: &SettingValue) -> Result<()> {
     }
 }
 
-/// The shortest interval a list with these settings may poll at: the provider minimum,
-/// raised by any option that carries its own (Trakt Smart Lists, for example). Saving and
-/// scheduling both use it, so a stored interval below a minimum raised later never polls early.
+/// The shortest interval a list with these settings may poll at: the provider minimum, raised
+/// by its domain (RSS movie lists) and by any option that carries its own (Trakt Smart Lists,
+/// for example). Saving and scheduling both use it, so a stored interval below a minimum raised
+/// later never polls early.
 pub(crate) fn minimum_interval(
     implementation: &super::providers::Implementation,
     fields: &[Field],
     settings: &BTreeMap<String, SettingValue>,
+    media: MediaDomain,
 ) -> i64 {
+    let base = super::catalog::domain_minimum(implementation.name, media)
+        .map_or(implementation.min_interval_minutes, |m| {
+            m.max(implementation.min_interval_minutes)
+        });
     fields
         .iter()
         .filter_map(|field| {
@@ -152,7 +158,7 @@ pub(crate) fn minimum_interval(
                 .copied()
                 .map(i64::from)
         })
-        .fold(implementation.min_interval_minutes, i64::max)
+        .fold(base, i64::max)
 }
 
 /// `stored_secrets` are the secret names already configured (empty on create).
@@ -285,7 +291,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             None => {}
         }
     }
-    let minimum = minimum_interval(&implementation, &fields, &settings);
+    let minimum = minimum_interval(&implementation, &fields, &settings, media);
     let interval = input
         .interval_minutes
         .unwrap_or(implementation.default_interval_minutes.max(minimum));
@@ -301,9 +307,12 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             "Use popular, top250 or an IMDb ur user ID",
         ));
     }
-    if implementation.name == "trakt" {
-        super::providers::trakt::validate(&settings).map_err(ApiError::invalid)?;
+    match implementation.name {
+        "trakt" => super::providers::trakt::validate(media, &settings),
+        "tmdb" => super::providers::tmdb::validate(&settings),
+        _ => Ok(()),
     }
+    .map_err(ApiError::invalid)?;
     super::providers::tmdb_scoped::validate(implementation.name, &settings)
         .map_err(ApiError::invalid)?;
     let secret_changes: BTreeMap<String, Option<String>> = input
@@ -857,4 +866,53 @@ pub async fn read(c: &Connection, id: &str) -> Result<Option<ImportList>> {
         list.tag_ids.push(row.get::<i64>(0)?);
     }
     Ok(Some(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import_lists::providers::{Implementation, field, text_default};
+
+    fn synthetic_fields() -> Vec<Field> {
+        vec![
+            field("mode", "Mode", FieldKind::Select, "")
+                .options(&["fast", "slow"])
+                .option_minimum("slow", 720)
+                .with_default(text_default("fast")),
+        ]
+    }
+
+    /// Catalog minimums no longer show an option raising the floor (Trakt's base equals its
+    /// Smart List option), so a synthetic implementation pins that rule here.
+    #[test]
+    fn a_selected_option_raises_the_provider_minimum() {
+        let implementation = Implementation {
+            name: "synthetic-option-minimum",
+            label: "Synthetic",
+            description: "",
+            domains: &[MediaDomain::Tv],
+            default_interval_minutes: 15,
+            min_interval_minutes: 15,
+            fields: synthetic_fields,
+            available: true,
+        };
+        let fields = synthetic_fields();
+        let with = |mode: Option<&str>| {
+            let settings: BTreeMap<String, SettingValue> = mode
+                .map(|m| ("mode".to_owned(), SettingValue::Text(m.to_owned())))
+                .into_iter()
+                .collect();
+            minimum_interval(&implementation, &fields, &settings, MediaDomain::Tv)
+        };
+        assert_eq!(with(None), 15);
+        assert_eq!(with(Some("fast")), 15);
+        assert_eq!(with(Some("slow")), 720);
+        // Another field's value never borrows the option's minimum.
+        let other: BTreeMap<String, SettingValue> =
+            [("other".to_owned(), SettingValue::Text("slow".to_owned()))].into();
+        assert_eq!(
+            minimum_interval(&implementation, &fields, &other, MediaDomain::Tv),
+            15
+        );
+    }
 }

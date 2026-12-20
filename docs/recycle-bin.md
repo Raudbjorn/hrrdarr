@@ -184,7 +184,8 @@ completed imports.
 
 `POST /api/v1/recycle-bin/cleanup-commands` with `{"target":{"media_type":...},"priority":...}`
 enqueues a manual cleanup; the worker also enqueues an `automatic` one per domain when
-`next_cleanup_at` is due, the path is set and `cleanup_days > 0`, then advances it by one day.
+`next_cleanup_at` is due, the path is set and `cleanup_days > 0`. A started manual or automatic
+cleanup moves the same policy revision forward one day from completion. A full queue leaves it due.
 `GET` lists (filter `media_type`, `limit`, `offset`), `GET /{id}` reads and `POST /{id}/cancel`
 cancels queued or retry-waiting work. One active cleanup per domain; the table shares the 1024 active command pool
 and is pruned by housekeeping.

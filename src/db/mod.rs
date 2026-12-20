@@ -229,6 +229,7 @@ pub struct Database {
     permit_id: u64,
     // Deployment-only diagnostic for the host serving this instance. No host
     // configuration, authentication details or listener addresses are persisted.
+    pub(crate) url_base: std::sync::OnceLock<String>,
     pub(crate) unfiltered_host: std::sync::atomic::AtomicBool,
     pub(crate) deployment: std::sync::OnceLock<std::sync::Arc<crate::health::deployment::Settings>>,
     pub(crate) update_available: std::sync::atomic::AtomicBool,
@@ -272,6 +273,7 @@ impl Database {
             _owner: Some(owner),
             backup: None,
             permit_id: next_permit_id(),
+            url_base: Default::default(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
             update_available: Default::default(),
@@ -305,6 +307,7 @@ impl Database {
             _owner: None,
             backup: None,
             permit_id: next_permit_id(),
+            url_base: Default::default(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
             update_available: Default::default(),

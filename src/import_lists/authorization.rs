@@ -1218,7 +1218,7 @@ mod tests {
 
     #[test]
     fn grant_implementations_match_their_providers_and_the_database_trigger() {
-        let trigger = include_str!("../../migrations/0156_import_list_account_grants.sql");
+        let trigger = include_str!("../../migrations/0163_import_list_account_grants.sql");
         for name in DEVICE_IMPLEMENTATIONS {
             let provider = Provider::of(name).unwrap();
             assert!(trigger.contains(&format!("'{name}'")), "{name}");

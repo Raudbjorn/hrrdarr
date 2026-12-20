@@ -574,11 +574,39 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0154_system_task_passes.sql"),
     ),
     (
+        "host_preferences",
+        include_str!("../../migrations/0155_host_preferences.sql"),
+    ),
+    (
+        "maintenance_schedules",
+        include_str!("../../migrations/0156_maintenance_schedules.sql"),
+    ),
+    (
+        "diagnostic_commands",
+        include_str!("../../migrations/0157_diagnostic_commands.sql"),
+    ),
+    (
+        "import_list_cycle",
+        include_str!("../../migrations/0158_import_list_cycle.sql"),
+    ),
+    (
+        "command_deadlines",
+        include_str!("../../migrations/0159_command_deadlines.sql"),
+    ),
+    (
+        "release_check_runs",
+        include_str!("../../migrations/0160_release_check_runs.sql"),
+    ),
+    (
+        "episode_file_history_indexes",
+        include_str!("../../migrations/0161_episode_file_history_indexes.sql"),
+    ),
+    (
         "import_list_schedule_anchor",
-        include_str!("../../migrations/0155_import_list_schedule_anchor.sql"),
+        include_str!("../../migrations/0162_import_list_schedule_anchor.sql"),
     ),
     (
         "import_list_account_grants",
-        include_str!("../../migrations/0156_import_list_account_grants.sql"),
+        include_str!("../../migrations/0163_import_list_account_grants.sql"),
     ),
 ];

@@ -2,11 +2,13 @@
 //!
 //! Items carry only the IMDb id and title (extra keys are ignored); the sync resolves them through
 //! the metadata catalog. A present but malformed `imdb_id` fails the fetch; an entry with neither a
-//! valid IMDb id nor a title is skipped.
+//! valid IMDb id nor a title is skipped. Like Radarr's StevenLu list, it polls at most once a day.
 use super::*;
 use crate::import_lists::model::ListItem;
 
 const DEFAULT_LINK: &str = "https://s3.amazonaws.com/popular-movies/movies.json";
+/// The published list changes daily; Radarr polls it at most every 24 hours.
+const MIN_INTERVAL_MINUTES: i64 = 24 * 60;
 
 pub fn implementation() -> Implementation {
     Implementation {
@@ -14,8 +16,8 @@ pub fn implementation() -> Implementation {
         label: "StevenLu popular movies",
         description: "The community-curated popular movies list published by StevenLu (IMDb ids).",
         domains: &[MediaDomain::Movies],
-        default_interval_minutes: 1440,
-        min_interval_minutes: 60,
+        default_interval_minutes: MIN_INTERVAL_MINUTES,
+        min_interval_minutes: MIN_INTERVAL_MINUTES,
         fields: fields,
         available: true,
     }

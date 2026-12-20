@@ -76,7 +76,7 @@ async function exercise(page, origin) {
   const path = '/recycle-tv';
   const running = {
     id: randomUUID(), status: 'running', started_at: 1800000000, completed_at: null,
-    detail: 'Checking eligible files', cancellable: true,
+    detail: 'Checking eligible files', priority: 'high', progress: 25, cancellable: true,
   };
   const newer = { ...running, id: randomUUID(), detail: 'Another scheduled run' };
   const task = {
@@ -136,6 +136,8 @@ async function exercise(page, origin) {
   await button('Run now').click();
   await tracked.getByText(/Reconnecting/).waitFor();
   await details.getByText(newer.id).waitFor();
+  await details.getByText('high', { exact: true }).waitFor();
+  assert.equal(await details.getByRole('progressbar', { name: 'Command progress' }).getAttribute('value'), '25');
   assert.equal(await button('Run now').count(), 0);
   connection = 'expired';
   await page.reload();
