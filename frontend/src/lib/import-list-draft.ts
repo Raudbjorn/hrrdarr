@@ -407,3 +407,9 @@ export function redirectAnswer(input: string): { state: string; code: string } |
   if (!/^[0-9a-f]{64}$/i.test(state) || !/^[\x21-\x7e]{1,2048}$/.test(code)) return null;
   return { state, code };
 }
+
+/** Whether a fresh page load carries a MyAnimeList answer that the import lists should complete.
+ * MyAnimeList redirects without a fragment, so the answer lands on the app root; a page already
+ * routed elsewhere is left alone. */
+export const landsAuthorizationAnswer = (search: string, hash: string): boolean =>
+  (hash === '' || hash === '#' || hash === '#/') && redirectAnswer(search) !== null;

@@ -3,7 +3,8 @@
 // PIN is approved with POST /api/fixture/plex, as a user signing in on plex.tv would. Checks a Plex
 // list saved without a token, plex.tv sign-in by keyboard (link, PIN, live status), approval picked
 // up by polling, a sync with the issued token, a 390 px pending layout, cancel keeping the grant,
-// disconnect, and that no token reaches the page.
+// disconnect, that no token reaches the page, and that a MyAnimeList answer landing on the app
+// root opens the import lists and is completed once.
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import { screenshotDir } from './screenshots.mjs';
@@ -135,6 +136,25 @@ try{
  assert.equal((await syncNow(/^Failed: The list settings are incomplete or invalid/)).error_code,'invalid_settings');
  assert.ok((await api('get','/api/v1/tv/series?limit=100')).items.some(s=>s.tvdb_id===202),'library data survives a disconnect');
  await noLeaks('disconnected');
+
+ // A MyAnimeList redirect lands on the app root (its redirect URL cannot carry a fragment). The
+ // app opens the import lists, whose panel posts the answer once and drops it from the address.
+ // This state names no list here, so the completion is refused and the refusal is shown.
+ const completions=[];
+ page.on('request',r=>{if(new URL(r.url()).pathname==='/api/v1/importlist/authorization/complete')completions.push({method:r.method(),body:r.postData()});});
+ const STATE='0123456789abcdef0123456789abcdef'+'fedcba9876543210fedcba9876543210';
+ await page.goto(`${origin}/?code=fixture-mal-code&state=${STATE}`);
+ await panel.waitFor();
+ await panel.getByRole('alert').getByText('This authorization answer is not valid, has expired or was already used. Start again.').waitFor();
+ assert.deepEqual(completions,[{method:'POST',body:JSON.stringify({state:STATE,code:'fixture-mal-code'})}]);
+ const landed=new URL(page.url());
+ assert.equal(landed.search,'','the answer is removed from the address');
+ assert.equal(landed.hash,'#/settings/lists');
+ assert.ok(!(await page.content()).includes('fixture-mal-code'),'the answer is not rendered');
+ await page.reload();
+ await panel.waitFor();
+ await page.waitForTimeout(500);
+ assert.equal(completions.length,1,'the answer is never posted again');
  assert.deepEqual(errors,[]);
- console.log('Plex sign-in browser passed: tokenless save, keyboard sign-in with plex.tv link and PIN, approval picked up by polling, sync with the issued token, 390px pending layout, cancel keeps the grant, disconnect, no token in the page.');
+ console.log('Plex sign-in browser passed: tokenless save, keyboard sign-in with plex.tv link and PIN, approval picked up by polling, sync with the issued token, 390px pending layout, cancel keeps the grant, disconnect, no token in the page, MyAnimeList answer on the app root completed once from the import lists.');
 }catch(error){await page.screenshot({path:join(artifacts,'plex-failure.png'),fullPage:true}).catch(()=>{});throw error;}finally{await browser.close();}

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {describeAuthorization,describeSession,describeError,grantLabel,redirectAnswer,completionInSection,SESSION_ERRORS} from '../src/lib/import-list-draft.ts';
+import {describeAuthorization,describeSession,describeError,grantLabel,redirectAnswer,completionInSection,landsAuthorizationAnswer,SESSION_ERRORS} from '../src/lib/import-list-draft.ts';
 import {completeImportListAuthorization} from '../src/lib/api.ts';
 
 const ID='0b6c0d7e-6a2e-4f5b-9d3c-1a2b3c4d5e6f';
@@ -106,4 +106,16 @@ test('an uncertain completion failure rereads the list authorization and never r
   assert.match(body,/\{authError=r\.error;if\(uncertainFailure\(r\)\)await rereadAuth\(id\);\}/);
   // The answer is single use: one request per submission, never retried.
   assert.equal((body.match(/completeImportListAuthorization\(/g)??[]).length,1);
+});
+
+test('a MyAnimeList answer on a fresh page at the app root opens the import lists',()=>{
+  const search=`?code=c1&state=${STATE}`;
+  for(const hash of ['','#','#/'])assert.equal(landsAuthorizationAnswer(search,hash),true,hash);
+  // A page routed elsewhere, or a query that is not our answer, is left alone.
+  assert.equal(landsAuthorizationAnswer(search,'#/activity'),false);
+  assert.equal(landsAuthorizationAnswer('?code=c1&state=short',''),false);
+  assert.equal(landsAuthorizationAnswer(`?state=${STATE}`,''),false);
+  assert.equal(landsAuthorizationAnswer('',''),false);
+  const app=readFileSync(new URL('../src/App.svelte',import.meta.url),'utf8');
+  assert.match(app,/if \(landsAuthorizationAnswer\(location\.search, location\.hash\)\) history\.replaceState\(history\.state,'',location\.pathname\+location\.search\+hashFor\('import-lists'\)\);\s*applyHash\(\);/);
 });
