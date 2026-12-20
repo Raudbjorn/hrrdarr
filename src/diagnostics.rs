@@ -17,7 +17,7 @@ use libsql::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write, sync::Arc};
 
-const VERSION: &str = concat!(
+pub(crate) const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
     env!("CARGO_PKG_VERSION_MINOR"),
@@ -476,8 +476,13 @@ async fn log_read(
 }
 async fn status(
     State(db): State<Arc<Database>>,
+    checker: Option<axum::Extension<Arc<releases::Checker>>>,
+    control: Option<axum::Extension<crate::lifecycle::Control>>,
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
     raw: RawQuery,
 ) -> Result<Json<UpdateStatus>, Error> {
     no_query(raw)?;
-    Ok(Json(updates(&db).await?))
+    let mut status = updates(&db).await?;
+    status.installable = operator.is_some() && releases::installable(checker, control).await;
+    Ok(Json(status))
 }

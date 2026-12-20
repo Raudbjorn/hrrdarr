@@ -739,6 +739,8 @@ export type IndexerSearch = { "kind": "rss", media_type: MediaDomain, offset?: n
 
 export type IndexerTest = { capabilities: Capabilities, domains: Array<MediaDomain>, };
 
+export type InstallationState = "pending" | "failed" | "restored" | "installed";
+
 export type InterfaceLanguage = "en" | "is";
 
 export type KeyApplication = "native" | "sonarr" | "radarr";
@@ -1251,9 +1253,11 @@ export type ReleaseCheck = { checked_at: number, manual: boolean, result: Releas
 
 export type ReleaseCheckResult = { "state": "available", version: string, } | { "state": "current" } | { "state": "failed", reason: string, };
 
-export type ReleaseChecks = { channel: string | null, target: string, unsupported: string | null, checking: boolean, history: Array<ReleaseCheck>, };
+export type ReleaseChecks = { channel: string | null, target: string, unsupported: string | null, checking: boolean, history: Array<ReleaseCheck>, install_unavailable: string | null, installations: Array<ReleaseInstallation>, };
 
 export type ReleaseDecision = { target: ReleaseTarget | null, disposition: Disposition, reasons: Array<string>, not_before: number | null, quality_id: number | null, parsed: ParsedRelease | null, custom_formats: Score | null, };
+
+export type ReleaseInstallation = { version: string, previous_version: string, at: number, state: InstallationState, message: string, };
 
 export type ReleaseMetadata = { title: string | null, size_bytes: number | null, published_at: string, categories: Array<number>, seeders: number | null, leechers: number | null, peers: number | null, languages: Array<string>, };
 

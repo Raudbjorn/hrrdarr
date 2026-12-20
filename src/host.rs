@@ -207,7 +207,7 @@ impl HostConfig {
         }
         // Only an authenticated operator may request a local release check.
         let app = if auth.is_some() {
-            app.merge(crate::diagnostics::releases::router(&db))
+            crate::diagnostics::releases::mount(app, &db)
         } else {
             app
         };

@@ -1,31 +1,27 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {EventPage,LogCatalog,UpdateStatus} from './api.generated';
-  import {downloadFile,installedFiles,systemEvents,diagnosticLog,readLog,logPath,clearDiagnostics,updateStatus} from './api';
+  import type {EventPage,LogCatalog} from './api.generated';
+  import {downloadFile,installedFiles,systemEvents,diagnosticLog,readLog,logPath,clearDiagnostics} from './api';
   import {hashFor} from './routes';
   import UpdateChecks from './UpdateChecks.svelte';
 
   let {view}:{view:'events'|'logs'|'update-logs'|'updates'}=$props();
   const stream=$derived(view==='update-logs'?'update':'application');
   const heading=$derived(view==='events'?'System events':view==='updates'?'Updates':view==='logs'?'Application logs':'Update logs');
-  let page=$state<EventPage|null>(null), log=$state<LogCatalog|null>(null), status=$state<UpdateStatus|null>(null);
+  let page=$state<EventPage|null>(null), log=$state<LogCatalog|null>(null);
   let level=$state(''), scope=$state(''), ascending=$state(false);
   let loading=$state(false), saving=$state(false), message=$state(''), error=$state('');
   let content=$state('');
   const busy=$derived(loading||saving);
   const stamp=(seconds:number)=>new Date(seconds*1000).toLocaleString();
   async function refresh(offset=0){
-    if(busy)return;
+    if(busy||view==='updates')return;
     loading=true;
     content=error='';
-    page=null;log=null;status=null;
+    page=null;log=null;
     if(view==='events'){
       const result=await systemEvents({level,scope,ascending,offset});
       if(result.ok)page=result.data;
-      else error=result.error;
-    }else if(view==='updates'){
-      const result=await updateStatus();
-      if(result.ok)status=result.data;
       else error=result.error;
     }else{
       const result=await diagnosticLog(stream);
@@ -80,7 +76,9 @@
       </select></label>
       <button disabled={busy} aria-pressed={ascending} onclick={()=>{ascending=!ascending;void refresh();}}>Oldest first</button>
     {/if}
-    <button disabled={busy} onclick={()=>{message='';void refresh();}}>Refresh {heading.toLowerCase()}</button>
+    {#if view!=='updates'}
+      <button disabled={busy} onclick={()=>{message='';void refresh();}}>Refresh {heading.toLowerCase()}</button>
+    {/if}
     {#if page?.through && !scope && !level}
       <button disabled={busy} onclick={clear}>Clear all events</button>
     {:else if log?.through}
@@ -109,20 +107,10 @@
       {/if}
     {/if}
   {:else if view==='updates'}
-    {#if status}
-      <h2>Running hrrdarr {status.version}</h2>
-      <p>Updates are managed by the operator. In-app installation is unavailable. Use your deployment process to install a release or roll back.</p>
-      <UpdateChecks />
-      <a href={hashFor('update-logs')}>View update logs</a>
-      <h2>Observed at startup</h2>
-      <p>These timestamps show when a version started. Installation dates are unknown.</p>
-      {#if status.observations.length}
-        <ul>{#each status.observations as item}<li>{stamp(item.observed_at)} · hrrdarr {item.version}</li>{/each}</ul>
-      {:else}<p>No recorded startup versions.</p>{/if}
-    {/if}
+    <UpdateChecks />
   {:else}
     {#if stream==='update'}
-      <p>Version observations from the last 64 starts. External package manager logs are unavailable.</p>
+      <p>Review version changes here and installation outcomes under Updates. External package manager logs are unavailable.</p>
       <div class="controls">
         <a href={hashFor('updates')}>View recent release checks</a>
         <a href={hashFor('logs')}>View application logs</a>

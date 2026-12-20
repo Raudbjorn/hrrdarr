@@ -1,11 +1,14 @@
-//! Read-only local release checks. No URL, filename, key or channel is accepted
-//! from a request. A positive check confers no authority to install anything.
+//! Local release checks and explicit, version-bound installation requests.
+//! Only the operator's deployment configuration can select the source or key.
+mod stage;
+mod web;
 use super::{Error, VERSION, invalid, no_query};
+use crate::lifecycle::{Control, ReleaseInstallation};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, RawQuery, State, rejection::JsonRejection},
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
 };
 use ring::{digest, signature};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
@@ -19,6 +22,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::watch;
+pub use web::with_web_ui;
+use web::{validate_web, vite_asset};
 
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const HISTORY: usize = 32;
@@ -37,6 +42,8 @@ pub struct ReleaseChecks {
     unsupported: Option<&'static str>,
     checking: bool,
     history: Vec<ReleaseCheck>,
+    install_unavailable: Option<&'static str>,
+    installations: Vec<ReleaseInstallation>,
 }
 
 #[derive(Clone, Serialize, ts_rs::TS)]
@@ -44,6 +51,8 @@ struct ReleaseCheck {
     checked_at: i64,
     manual: bool,
     result: ReleaseCheckResult,
+    #[serde(skip)]
+    manifest: Option<Arc<Manifest>>,
 }
 
 #[derive(Clone, Serialize, ts_rs::TS)]
@@ -54,7 +63,7 @@ enum ReleaseCheckResult {
     Failed { reason: &'static str },
 }
 
-struct Source {
+pub(crate) struct Source {
     directory: PathBuf,
     database: PathBuf,
     channel: String,
@@ -120,11 +129,10 @@ impl Source {
         Ok(dir.into())
     }
 
-    fn verify(&self) -> Checked<ReleaseCheckResult> {
-        let dir = self.open_directory()?;
-        let input = read_small(&dir, "manifest.json", MANIFEST_LIMIT)
+    fn manifest(&self, dir: &File) -> Checked<Manifest> {
+        let input = read_small(dir, "manifest.json", MANIFEST_LIMIT)
             .ok_or("Cannot read a bounded release manifest.")?;
-        let sig = read_small(&dir, "manifest.sig", 64).ok_or(BAD_SIGNATURE)?;
+        let sig = read_small(dir, "manifest.sig", 64).ok_or(BAD_SIGNATURE)?;
         signature::UnparsedPublicKey::new(&signature::ED25519, self.key)
             .verify(&input, &sig)
             .map_err(|_| BAD_SIGNATURE)?;
@@ -149,23 +157,50 @@ impl Source {
         if version < running {
             return Err("Downgrade rejected.");
         }
+        Ok(manifest)
+    }
+
+    fn verify(&self) -> Checked<Manifest> {
+        let dir = self.open_directory()?;
+        let manifest = self.manifest(&dir)?;
         if !matches_digest(&dir, "hrrdarr", &manifest.binary_sha256) {
             return Err("Binary missing, unsafe or digest mismatch.");
         }
         if !matches_digest(&dir, "web.tar.gz", &manifest.web_sha256) {
             return Err("Browser bundle missing, unsafe or digest mismatch.");
         }
-        Ok(if version == running {
-            ReleaseCheckResult::Current
-        } else {
-            ReleaseCheckResult::Available {
-                version: manifest.version,
-            }
-        })
+        Ok(manifest)
+    }
+
+    pub(crate) fn separate(&self, app: &Path) -> Checked<()> {
+        if app.starts_with(&self.directory) || self.directory.starts_with(app) {
+            return Err(BAD_DIRECTORY);
+        }
+        self.open_directory().map(|_| ())
     }
 }
 
-#[derive(Deserialize)]
+pub(crate) struct Package {
+    source: Arc<Source>,
+    manifest: Arc<Manifest>,
+}
+
+impl Package {
+    pub(crate) fn version(&self) -> &str {
+        &self.manifest.version
+    }
+
+    pub(crate) fn stage(&self, app: &Path, destination: &Path) -> Checked<()> {
+        self.source.separate(app)?;
+        let dir = self.source.open_directory()?;
+        if self.source.manifest(&dir)? != *self.manifest || self.version() == VERSION {
+            return Err("The checked release has changed.");
+        }
+        self.source.stage(destination, &self.manifest)
+    }
+}
+
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     product: String,
@@ -188,7 +223,7 @@ fn hex32(value: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn numeric(value: &str) -> Option<[u64; 3]> {
+pub(crate) fn numeric(value: &str) -> Option<[u64; 3]> {
     let mut parts = value.split('.');
     let mut out = [0; 3];
     for part in &mut out {
@@ -253,7 +288,7 @@ fn matches_digest(dir: &File, name: &str, expected: &str) -> bool {
     }
 }
 
-struct Checker {
+pub(super) struct Checker {
     source: Option<Arc<Source>>,
     report: watch::Sender<ReleaseChecks>,
     db: std::sync::Weak<crate::db::Database>,
@@ -267,6 +302,10 @@ impl Checker {
             unsupported: config.as_ref().err().copied(),
             checking: false,
             history: Vec::new(),
+            installations: Vec::new(),
+            install_unavailable: Some(
+                "Installation requires --supervise, an installed loopback UI and separate application and data directories owned by the service.",
+            ),
         });
         let checker = Arc::new(Self {
             source: config.ok().map(Arc::new),
@@ -309,10 +348,19 @@ impl Checker {
         }
         let checker = self.clone();
         tokio::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || source.verify())
+            let (result, manifest) = match tokio::task::spawn_blocking(move || source.verify())
                 .await
                 .unwrap_or(Err("Release check interrupted."))
-                .unwrap_or_else(|reason| ReleaseCheckResult::Failed { reason });
+            {
+                Ok(manifest) if manifest.version == VERSION => (ReleaseCheckResult::Current, None),
+                Ok(manifest) => (
+                    ReleaseCheckResult::Available {
+                        version: manifest.version.clone(),
+                    },
+                    Some(Arc::new(manifest)),
+                ),
+                Err(reason) => (ReleaseCheckResult::Failed { reason }, None),
+            };
             let state = match result {
                 ReleaseCheckResult::Current => "current",
                 ReleaseCheckResult::Available { .. } => "available",
@@ -337,6 +385,7 @@ impl Checker {
                         checked_at: chrono::Utc::now().timestamp(),
                         manual,
                         result,
+                        manifest,
                     },
                 );
                 report.history.truncate(HISTORY);
@@ -346,26 +395,150 @@ impl Checker {
     }
 }
 
-pub(crate) fn router(database: &Arc<crate::db::Database>) -> Router {
-    Router::new()
+pub(crate) fn mount(app: Router, database: &Arc<crate::db::Database>) -> Router {
+    let checker = Checker::start(
+        Source::configured(database.local_path()),
+        Arc::downgrade(database),
+    );
+    let routes = Router::new()
         .route("/api/v1/system/updates/check", get(read).post(check))
+        .route("/api/v1/system/updates/install", post(install))
         .layer(DefaultBodyLimit::max(1024))
-        .with_state(Checker::start(
-            Source::configured(database.local_path()),
-            Arc::downgrade(database),
-        ))
+        .with_state(checker.clone());
+    app.merge(routes).layer(Extension(checker))
+}
+
+pub(super) async fn installable(
+    checker: Option<Extension<Arc<Checker>>>,
+    control: Option<Extension<Control>>,
+) -> bool {
+    let (Some(Extension(checker)), Some(Extension(control))) = (checker, control) else {
+        return false;
+    };
+    {
+        let report = checker.report.borrow();
+        if report.checking || report.history.first().is_none_or(|c| c.manifest.is_none()) {
+            return false;
+        }
+    }
+    let (Some(source), Some(launcher)) = (checker.source.clone(), control.launcher()) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || launcher.available(&source).is_ok())
+        .await
+        .unwrap_or(false)
+}
+
+async fn report(
+    checker: &Checker,
+    control: Option<Extension<Control>>,
+) -> Result<ReleaseChecks, Error> {
+    let mut report = checker.report.borrow().clone();
+    if let Some(Extension(control)) = control
+        && let Some(launcher) = control.launcher()
+    {
+        let source = checker.source.clone();
+        let (history, unavailable) = tokio::task::spawn_blocking(move || {
+            let history = launcher.history()?;
+            let unavailable = source
+                .as_ref()
+                .and_then(|source| launcher.available(source).err());
+            Ok::<_, std::io::Error>((history, unavailable))
+        })
+        .await
+        .map_err(|_| super::unavailable())?
+        .map_err(|_| super::unavailable())?;
+        report.installations = history;
+        report.install_unavailable = report.unsupported.or(unavailable);
+    }
+    Ok(report)
+}
+
+fn refusal(status: StatusCode) -> (StatusCode, Json<crate::api::ApiErrorEnvelope>) {
+    let (code, message) = match status {
+        StatusCode::FORBIDDEN => (
+            "operator_required",
+            "Sign in as an administrator to install an update.",
+        ),
+        StatusCode::BAD_REQUEST => (
+            "invalid_update_request",
+            "Confirm only the checked release version.",
+        ),
+        StatusCode::CONFLICT => (
+            "release_unavailable",
+            "Check the release, launcher, folder permissions and pending restores before retrying.",
+        ),
+        _ => (
+            "installation_unavailable",
+            "Cannot start installation. Check the supervisor and refresh update status.",
+        ),
+    };
+    (
+        status,
+        Json(crate::api::ApiErrorEnvelope::new(code, message)),
+    )
+}
+
+async fn install(
+    State(checker): State<Arc<Checker>>,
+    operator: Option<Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
+    control: Option<Extension<Control>>,
+    raw: RawQuery,
+    body: Result<Json<serde_json::Map<String, serde_json::Value>>, JsonRejection>,
+) -> Result<(StatusCode, Json<bool>), (StatusCode, Json<crate::api::ApiErrorEnvelope>)> {
+    if operator.is_none() {
+        return Err(refusal(StatusCode::FORBIDDEN));
+    }
+    let bad = || refusal(StatusCode::BAD_REQUEST);
+    no_query(raw).map_err(|_| bad())?;
+    let input = body.map_err(|_| bad())?.0;
+    let version = input
+        .get("version")
+        .and_then(|v| v.as_str())
+        .filter(|v| input.len() == 1 && numeric(v).is_some())
+        .ok_or_else(bad)?;
+    let conflict = || refusal(StatusCode::CONFLICT);
+    let control = control.ok_or_else(conflict)?.0;
+    let source = checker.source.clone().ok_or_else(conflict)?;
+    let db = checker
+        .db
+        .upgrade()
+        .ok_or_else(|| refusal(StatusCode::SERVICE_UNAVAILABLE))?;
+    control
+        .check_target(&db, source.clone())
+        .await
+        .map_err(|_| conflict())?;
+    let manifest = {
+        let report = checker.report.borrow();
+        if report.checking {
+            return Err(conflict());
+        }
+        report
+            .history
+            .first()
+            .and_then(|check| check.manifest.clone())
+            .filter(|m| m.version == version)
+            .ok_or_else(conflict)?
+    };
+    let status = control.install(Package { source, manifest }).await;
+    if !status.is_success() {
+        return Err(refusal(status));
+    }
+    Ok((StatusCode::ACCEPTED, Json(true)))
 }
 
 async fn read(
     State(checker): State<Arc<Checker>>,
+    control: Option<Extension<Control>>,
     raw: RawQuery,
 ) -> Result<Json<ReleaseChecks>, Error> {
     no_query(raw)?;
-    Ok(Json(checker.report.borrow().clone()))
+    Ok(Json(report(&checker, control).await?))
 }
 
 async fn check(
     State(checker): State<Arc<Checker>>,
+    control: Option<Extension<Control>>,
     raw: RawQuery,
     body: Result<Json<serde_json::Map<String, serde_json::Value>>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ReleaseChecks>), Error> {
@@ -374,10 +547,10 @@ async fn check(
         return Err(invalid());
     }
     if checker.source.is_none() {
-        return Ok((StatusCode::OK, Json(checker.report.borrow().clone())));
+        return Ok((StatusCode::OK, Json(report(&checker, control).await?)));
     }
     checker.request(true);
-    Ok((StatusCode::ACCEPTED, Json(checker.report.borrow().clone())))
+    Ok((StatusCode::ACCEPTED, Json(report(&checker, control).await?)))
 }
 
 #[cfg(test)]

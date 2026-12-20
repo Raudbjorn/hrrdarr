@@ -30,7 +30,7 @@ The UI uses dependency-free hash routing (`#/...`), implemented by the pure tabl
 | `#/system/events` | System events |
 | `#/system/logs/files` | Application logs |
 | `#/system/logs/files/update` | Startup version log |
-| `#/system/updates` | [Version history and signed local release checks](system-diagnostics.md#signed-local-release-checks) |
+| `#/system/updates` | [Signed release checks, installation and recovery](system-diagnostics.md#signed-local-release-checks) |
 | `#/system/backup` | Backup: list, create, download, delete, restore, policy; see `docs/backup.md` |
 | `#/system/rss` | RSS |
 | `#/add/import` | Import existing library |
