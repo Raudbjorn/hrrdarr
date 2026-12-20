@@ -18,6 +18,7 @@ mod library_refresh;
 mod media_file_api;
 mod movie_catalog;
 mod movie_credits;
+mod movie_discovery_sources;
 mod movie_rename_previews;
 mod series_runtime_schema;
 mod tags;
