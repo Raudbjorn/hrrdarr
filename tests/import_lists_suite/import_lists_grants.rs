@@ -71,6 +71,12 @@ struct FakeState {
     refresh_presented: Vec<String>,
     /// When set, list reads answer this status (a partial outage).
     list_status: Option<u16>,
+    /// When set, the next MAL list read reports its arrival on the first channel, waits for the
+    /// second and is then refused (401): a grant can be replaced while the read is in flight.
+    list_gate: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
     seen: Vec<Seen>,
 }
 
@@ -151,6 +157,26 @@ async fn handle(
         url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
             .into_owned()
             .collect();
+    // Taken and recorded under a short lock: the guard is never held across the wait.
+    let gate = (uri.path() == "/v2/users/@me/animelist")
+        .then(|| {
+            fake.with(|s| {
+                let gate = s.list_gate.take()?;
+                s.seen.push(Seen {
+                    method: method.to_string(),
+                    target: target.clone(),
+                    headers: headers.clone(),
+                    body: body.clone(),
+                });
+                Some(gate)
+            })
+        })
+        .flatten();
+    if let Some((arrived, release)) = gate {
+        let _ = arrived.send(());
+        let _ = release.await;
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let mut s = fake.0.lock().unwrap();
     s.seen.push(Seen {
         method: method.to_string(),
@@ -1237,6 +1263,64 @@ async fn mal_rejects_a_grant_for_another_account_and_expired_answers() {
         input["settings"]["redirect_uri"] = json!(good);
         let (code, body) = h.call("POST", "/api/v1/importlist", input).await;
         assert_eq!(code, 201, "{good}: {body}");
+    }
+    assert_no_leaks(&h, &fake, &id).await;
+}
+
+/// A list read refused while the grant is replaced is retried only with a grant for the account
+/// the list (or draft) names: a replacement for another account is never used for it.
+#[tokio::test]
+async fn a_retry_after_a_rejected_read_rechecks_the_granted_account() {
+    let (h, fake) = setup().await;
+    // The saved list names no account, so a grant for any account is accepted for it.
+    let id = h.create(mal_list(&h, None, 0)).await;
+    assert_eq!(
+        mal_connect(&h, &fake, &id, "alice").await["state"],
+        "connected"
+    );
+    let mut draft = mal_list(&h, Some("alice"), 0);
+    draft.as_object_mut().unwrap().remove("secrets");
+    let test = json!({"existing_id": id, "draft": draft});
+    // A replacement for the same account (names are case-insensitive) is used; then one for
+    // another account is not.
+    for (replacement, expected) in [
+        ("Alice", json!({"item_count": 4, "error": null})),
+        (
+            "bob",
+            json!({"item_count": null, "error": "invalid_settings"}),
+        ),
+    ] {
+        let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        fake.with(|s| s.list_gate = Some((arrived_tx, release_rx)));
+        fake.clear();
+        let ((code, body), ()) = tokio::join!(
+            h.call("POST", "/api/v1/importlist/test", test.clone()),
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+                    .await
+                    .expect("the draft reads the list with the saved grant")
+                    .unwrap();
+                // While alice's read is in flight the grant is replaced.
+                assert_eq!(
+                    mal_connect(&h, &fake, &id, replacement).await["state"],
+                    "connected"
+                );
+                release.send(()).unwrap();
+            }
+        );
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(
+            json!({"item_count": body["item_count"], "error": body["error"]}),
+            expected,
+            "replacement {replacement}: {body}"
+        );
+        let reads = fake.seen("/v2/users/@me/animelist");
+        assert_eq!(
+            reads.len(),
+            if replacement == "bob" { 1 } else { 2 },
+            "bob's grant is never presented for alice's draft"
+        );
     }
     assert_no_leaks(&h, &fake, &id).await;
 }

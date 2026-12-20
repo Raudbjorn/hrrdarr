@@ -421,6 +421,10 @@ pub async fn fetch(
     }
     match access(store, transport, runtime, provider, Some(current.revision)).await? {
         Ok(fresh) if fresh.revision != current.revision => {
+            // The grant may have been replaced meanwhile: the retry is held to the same account.
+            if !same_account(named, fresh.account.as_deref()) {
+                return Ok(Err(FetchError::InvalidSettings));
+            }
             Ok(catalog::fetch(transport, &with_token(runtime, provider, &fresh.token)).await)
         }
         Ok(_) => Ok(first),
