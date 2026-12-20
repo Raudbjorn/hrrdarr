@@ -1143,21 +1143,21 @@ async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_c
     );
     // Not due again until the interval elapses.
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-3500")
+    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-3500,scheduled_sync_at=scheduled_sync_at-3500")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-200")
+    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-200,scheduled_sync_at=scheduled_sync_at-200")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
     h.engine.drain().await.unwrap();
     // After a failure the list is retried sooner than its (long) interval, but not immediately.
     h.feed.set("/s.json", 400, "text/plain", "no");
-    h.sql("UPDATE import_lists SET interval_minutes=1440,last_sync_at=0")
+    h.sql("UPDATE import_lists SET interval_minutes=1440,last_sync_at=0,scheduled_sync_at=0")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
     h.engine.drain().await.unwrap();
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-1900")
+    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-1900,scheduled_sync_at=scheduled_sync_at-1900")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
 }
@@ -1617,7 +1617,8 @@ async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_li
     // Terminal means terminal: no reclaim, and the scheduler does not restart the crash loop even
     // when the list is due, while the healthy list keeps being scheduled.
     assert_eq!(h.restarted().tick(4).await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=0").await;
+    h.sql("UPDATE import_lists SET last_sync_at=0,scheduled_sync_at=0")
+        .await;
     assert_eq!(h.restarted().tick(4).await.unwrap(), 1);
     assert_eq!(
         h.count("SELECT count(*) FROM import_list_runs WHERE list_id IN (SELECT id FROM import_lists WHERE name='Crash')").await,

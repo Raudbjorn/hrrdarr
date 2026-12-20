@@ -328,6 +328,41 @@ pub(super) async fn restore_upload(
     Ok(Json(json!({"restartRequired":staged.restart_required})))
 }
 
+/// Reports each import list's cadence as the scheduler applies it: the stored interval raised
+/// to the provider minimum for the list's settings, from its recurring clock (which a targeted
+/// manual sync does not move). A row without a known next slot keeps none.
+async fn import_list_cadence(
+    c: &libsql::Connection,
+    items: &mut [Value],
+    lists: &[Option<String>],
+) -> Result<()> {
+    for (item, id) in items.iter_mut().zip(lists) {
+        let Some(id) = id else { continue };
+        let mut rows = c
+            .query(
+                "SELECT implementation,settings_json,interval_minutes,coalesce(scheduled_sync_at,last_sync_at) FROM import_lists WHERE id=?",
+                [id.as_str()],
+            )
+            .await?;
+        let Some(r) = rows.next().await? else {
+            continue;
+        };
+        let seconds = crate::import_lists::sync::due_after(
+            &r.get::<String>(0)?,
+            &r.get::<String>(1)?,
+            r.get::<i64>(2)?,
+            false,
+        );
+        item["interval"] = json!(wire_id((seconds + 59) / 60)?);
+        if item.get("nextExecution").is_some()
+            && let Some(anchor) = r.get::<Option<i64>>(3)?
+        {
+            item["nextExecution"] = json!(instant(anchor.saturating_add(seconds))?);
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn tasks(
     State(app): State<Application>,
     path: Option<Path<String>>,
@@ -357,7 +392,7 @@ pub(super) async fn tasks(
             FROM recycle_bin_settings WHERE media_type=?1 AND path IS NOT NULL AND cleanup_days>0 AND ?2
         UNION ALL SELECT 'ImportListSync',l.id,l.interval_minutes*60,
             CASE WHEN l.last_error IS NULL AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running'))
-                THEN l.last_sync_at+l.interval_minutes*60 END,NULL,l.last_sync_at
+                THEN coalesce(l.scheduled_sync_at,l.last_sync_at)+l.interval_minutes*60 END,NULL,l.last_sync_at
             FROM import_lists l WHERE l.media_type=?1 AND l.enabled=1 AND coalesce(l.last_error,'')!=?5
         ORDER BY 1,2 LIMIT ?3";
     let mut rows = c
@@ -375,13 +410,15 @@ pub(super) async fn tasks(
         .await?;
     let mut items = vec![];
     let mut keys = vec![];
+    let mut lists = vec![];
     while let Some(r) = rows.next().await? {
         if items.len() >= MAX_SYSTEM_ROWS {
             return Err(unavailable());
         }
         let task: String = r.get(0)?;
         let key: String = r.get(1)?;
-        keys.push(ids::digest(&("system/task", &task, key))?);
+        keys.push(ids::digest(&("system/task", &task, &key))?);
+        lists.push((task == "ImportListSync").then_some(key));
         let label = match task.as_str() {
             "Backup" => "Backup",
             "RefreshSeries" => "Refresh Series",
@@ -409,6 +446,7 @@ pub(super) async fn tasks(
         items.push(item);
     }
     drop(rows);
+    import_list_cadence(&c, &mut items, &lists).await?;
     let mapped = ids::resolve(&app, ids::Resource::Command, &keys).await?;
     for (item, id) in items.iter_mut().zip(mapped) {
         item["id"] = json!(id);

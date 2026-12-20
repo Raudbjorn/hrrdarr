@@ -131,6 +131,30 @@ fn validate_setting(field: &Field, value: &SettingValue) -> Result<()> {
     }
 }
 
+/// The shortest interval a list with these settings may poll at: the provider minimum,
+/// raised by any option that carries its own (Trakt Smart Lists, for example). Saving and
+/// scheduling both use it, so a stored interval below a minimum raised later never polls early.
+pub(crate) fn minimum_interval(
+    implementation: &super::providers::Implementation,
+    fields: &[Field],
+    settings: &BTreeMap<String, SettingValue>,
+) -> i64 {
+    fields
+        .iter()
+        .filter_map(|field| {
+            let SettingValue::Text(option) = settings.get(field.name)? else {
+                return None;
+            };
+            field
+                .option_minimum_minutes
+                .as_ref()?
+                .get(option)
+                .copied()
+                .map(i64::from)
+        })
+        .fold(implementation.min_interval_minutes, i64::max)
+}
+
 /// `stored_secrets` are the secret names already configured (empty on create).
 pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> Result<Validated> {
     let name = input.name.as_str();
@@ -261,20 +285,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             None => {}
         }
     }
-    let minimum = fields
-        .iter()
-        .filter_map(|field| {
-            let SettingValue::Text(option) = settings.get(field.name)? else {
-                return None;
-            };
-            field
-                .option_minimum_minutes
-                .as_ref()?
-                .get(option)
-                .copied()
-                .map(i64::from)
-        })
-        .fold(implementation.min_interval_minutes, i64::max);
+    let minimum = minimum_interval(&implementation, &fields, &settings);
     let interval = input
         .interval_minutes
         .unwrap_or(implementation.default_interval_minutes.max(minimum));

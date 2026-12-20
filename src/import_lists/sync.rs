@@ -49,6 +49,30 @@ const BACKOFF_BASE_SECONDS: i64 = 60;
 const FAILED_RETRY_SECONDS: i64 = 3600;
 const UNRESOLVED_RETRY_SECONDS: i64 = 86_400;
 pub(crate) const FAILURE_RESYNC_CAP_SECONDS: i64 = 1800;
+/// Advances the recurring clock (`?1` = now) only when run `?3` was scheduled.
+const SCHEDULE_ANCHOR: &str = "scheduled_sync_at=CASE WHEN (SELECT origin FROM import_list_runs WHERE id=?3)='scheduled' THEN ?1 ELSE scheduled_sync_at END";
+
+/// Seconds after its recurring clock that a list is due. Unknown implementations or settings
+/// fall back to the stored interval; such a list cannot fetch and fails visibly instead.
+pub fn due_after(implementation: &str, settings_json: &str, interval: i64, failing: bool) -> i64 {
+    let minimum = super::catalog::find(implementation)
+        .and_then(|imp| {
+            let settings = serde_json::from_str(settings_json).ok()?;
+            Some(super::store::minimum_interval(
+                &imp,
+                &(imp.fields)(),
+                &settings,
+            ))
+        })
+        .unwrap_or(0)
+        .saturating_mul(60);
+    let interval = interval.saturating_mul(60).max(minimum);
+    if failing {
+        interval.min(FAILURE_RESYNC_CAP_SECONDS.max(minimum))
+    } else {
+        interval
+    }
+}
 
 #[derive(Clone)]
 pub struct Engine {
@@ -187,26 +211,41 @@ impl Engine {
     }
 
     /// Queues scheduled runs for lists whose interval has elapsed.
+    ///
+    /// The recurring clock is `scheduled_sync_at`, which only scheduled runs advance: a
+    /// targeted manual sync of one list neither delays nor brings forward its next poll. A
+    /// list that has never had a scheduled run starts its clock at its last sync. The wait is
+    /// the stored interval raised to the provider minimum for the list's current settings
+    /// (a minimum raised after the list was saved still applies), and a list in error retries
+    /// after [`FAILURE_RESYNC_CAP_SECONDS`], never sooner than that provider minimum.
     pub async fn schedule_due(&self) -> Result<usize> {
         let c = self.store.db.connect().await?;
         let t = now();
-        let mut due = Vec::new();
+        let mut candidates = Vec::new();
         let mut rows = c
             .query(
                 // A list whose last run ended `interrupted` waits for an explicit Sync now or
                 // resume: rescheduling it would restart the crash loop that ended the run.
-                &format!(
-                    "SELECT id FROM import_lists l WHERE enabled=1 AND coalesce(last_error,'')!=?2 AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running')) AND coalesce(last_sync_at,0)+(CASE WHEN last_error IS NULL THEN interval_minutes*60 ELSE min(interval_minutes*60,{FAILURE_RESYNC_CAP_SECONDS}) END)<=?1 ORDER BY coalesce(last_sync_at,0),id LIMIT 16"
-                ),
-                params![t, INTERRUPTED],
+                "SELECT id,implementation,settings_json,interval_minutes,coalesce(scheduled_sync_at,last_sync_at,0),last_error IS NOT NULL FROM import_lists l WHERE enabled=1 AND coalesce(last_error,'')!=?1 AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running'))",
+                params![INTERRUPTED],
             )
             .await?;
         while let Some(r) = rows.next().await? {
-            due.push(r.get::<String>(0)?);
+            let wait = due_after(
+                &r.get::<String>(1)?,
+                &r.get::<String>(2)?,
+                r.get::<i64>(3)?,
+                r.get::<i64>(5)? == 1,
+            );
+            let anchor = r.get::<i64>(4)?;
+            if anchor.saturating_add(wait) <= t {
+                candidates.push((anchor, r.get::<String>(0)?));
+            }
         }
         drop(rows);
+        candidates.sort();
         let mut queued = 0;
-        for id in due {
+        for (_, id) in candidates.into_iter().take(16) {
             if let Ok((_, true)) = self.enqueue(&id, "scheduled").await {
                 queued += 1;
             }
@@ -962,8 +1001,8 @@ async fn finish_attempt(
             )
             .await?;
             tx.execute(
-                "UPDATE import_lists SET last_sync_at=?,last_success_at=?,last_error=NULL WHERE id=?",
-                params![t, t, list_id],
+                &format!("UPDATE import_lists SET last_sync_at=?1,last_success_at=?1,last_error=NULL,{SCHEDULE_ANCHOR} WHERE id=?2"),
+                params![t, list_id, run_id],
             )
             .await?;
         }
@@ -974,8 +1013,8 @@ async fn finish_attempt(
             )
             .await?;
             tx.execute(
-                "UPDATE import_lists SET last_sync_at=?,last_error=? WHERE id=?",
-                params![t, code, list_id],
+                &format!("UPDATE import_lists SET last_sync_at=?1,last_error=?4,{SCHEDULE_ANCHOR} WHERE id=?2"),
+                params![t, list_id, run_id, code],
             )
             .await?;
         }

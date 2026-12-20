@@ -573,4 +573,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "system_task_passes",
         include_str!("../../migrations/0154_system_task_passes.sql"),
     ),
+    (
+        "import_list_schedule_anchor",
+        include_str!("../../migrations/0155_import_list_schedule_anchor.sql"),
+    ),
 ];
