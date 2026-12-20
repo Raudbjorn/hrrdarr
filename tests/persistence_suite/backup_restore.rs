@@ -1887,6 +1887,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            // 0164 adds discovery tables and replaces the 0093 collection search admission guard,
+            // which is restored verbatim below.
+            "movie_discovery_feed" => {
+                "DROP TRIGGER collection_search_requests_insert; \
+                 DROP TABLE movie_discovery_additions; \
+                 DROP TABLE discovery_refresh_commands; \
+                 DROP TABLE movie_discovery_candidates; \
+                 DROP TABLE movie_discovery_feed; \
+                 DROP TABLE movie_recommendations;"
+            }
             // 0163 only replaces the two implementation guards; the 0096 versions are restored
             // verbatim below.
             "import_list_account_grants" => {
@@ -2402,6 +2412,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 let end = start + source[start..].find("\nEND;").unwrap() + 5;
                 c.execute_batch(&source[start..end]).await?;
             }
+        }
+        if name == "movie_discovery_feed" {
+            let source = include_str!("../../migrations/0093_collection_search.sql");
+            let start = source
+                .find("CREATE TRIGGER collection_search_requests_insert ")
+                .expect("0093 defines the guard");
+            let end = start + source[start..].find("\nEND;").expect("the guard ends") + 5;
+            c.execute_batch(&source[start..end]).await?;
         }
         if name == "import_list_account_grants" {
             // Restore the Trakt-only guards exactly as 0096 created them (one-line bodies).

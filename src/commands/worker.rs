@@ -259,6 +259,7 @@ async fn recover(db: &Database, code: &str) -> Result<()> {
     downloaded_scan::recover(&c, timestamp, code).await?;
     recycle_cleanup::recover(&c, timestamp, code).await?;
     collection_refresh::recover(&c, timestamp, code).await?;
+    discovery_refresh::recover(&c, timestamp, code).await?;
     rename::recover(&c, timestamp, code).await?;
     backup::recover(&c, timestamp, code).await?;
     crate::health::recover(&c, timestamp, code).await?;
@@ -319,6 +320,7 @@ enum Claimed {
         crate::import::DeletionGuard,
     ),
     CollectionRefresh(collection_refresh::CollectionRefreshCommand),
+    DiscoveryRefresh(discovery_refresh::DiscoveryRefreshCommand),
     Rename(rename::RenameCommand),
     Backup(backup::BackupCommand),
 }
@@ -349,13 +351,15 @@ async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
             CASE WHEN origin='automatic' AND manual_bypass=0 AND priority=1 THEN created_at-{MIN_DOWNLOAD_REFRESH_SECONDS} ELSE created_at END created_at
             FROM commands WHERE name='refresh_downloads' AND status IN ('queued','retry_wait') AND next_attempt_at<=? AND (origin!='automatic' OR manual_bypass=1 OR NOT EXISTS(SELECT 1 FROM download_client_status b WHERE b.provider_id=commands.provider_id AND b.media_type=commands.media_type AND b.config_revision=commands.provider_revision AND b.disabled_until>?)) UNION ALL SELECT id,1 kind,priority,created_at FROM metadata_refresh_commands WHERE name IN ('refresh_series','refresh_movie') AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,2 kind,priority,created_at FROM blocklist_clear_commands WHERE name='clear_blocklist' AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,3 kind,priority,created_at FROM rss_commands WHERE name='rss_sync' AND status IN ('queued','retry_wait','running') AND next_attempt_at<=? UNION ALL SELECT id,4 kind,0 priority,created_at FROM rss_candidates WHERE status IN ('pending','prepared','reconciling') AND (not_before IS NULL OR not_before<=?) AND (command_id IS NULL OR NOT EXISTS(SELECT 1 FROM rss_commands c WHERE c.id=rss_candidates.command_id AND c.status IN ('queued','running','retry_wait'))) UNION ALL SELECT candidate_id id,5 kind,0 priority,created_at FROM download_processing WHERE ((status='queued' AND NOT {reserved} AND NOT EXISTS(SELECT 1 FROM rescan_commands r JOIN rss_candidates c ON c.id=download_processing.candidate_id WHERE r.status IN ('queued','running','retry_wait') AND ((c.media_type='tv' AND r.media_type='tv' AND r.series_id=c.series_id) OR (c.media_type='movies' AND r.media_type='movies' AND r.movie_id=c.movie_id)))) OR (status='importing' AND (error_code IS NULL OR resume_requested=1))) AND next_attempt_at<=? UNION ALL SELECT id,6 kind,priority,created_at FROM search_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,7 kind,priority,created_at FROM manual_import_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? AND NOT EXISTS(SELECT 1 FROM manual_import_commands r WHERE r.status='running') AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.id=manual_import_commands.operation_id AND EXISTS(SELECT 1 FROM rescan_commands r WHERE r.status IN ('queued','running','retry_wait') AND ((o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=r.series_id)) OR (o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id)))) UNION ALL SELECT id,8 kind,priority,created_at FROM quality_reset_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,9 kind,priority,created_at FROM rescan_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? AND NOT EXISTS(SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND ((rescan_commands.media_type='tv' AND o.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=rescan_commands.series_id)) OR (rescan_commands.media_type='movies' AND o.media_type='movie' AND o.movie_id=rescan_commands.movie_id))) AND NOT EXISTS(SELECT 1 FROM download_processing dp JOIN rss_candidates r ON r.id=dp.candidate_id WHERE dp.status IN ('checking','importing') AND ((rescan_commands.media_type='tv' AND r.media_type='tv' AND r.series_id=rescan_commands.series_id) OR (rescan_commands.media_type='movies' AND r.media_type='movies' AND r.movie_id=rescan_commands.movie_id))) UNION ALL SELECT id,10 kind,priority,created_at FROM health_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,11 kind,priority,ready_order_at created_at FROM downloaded_scan_commands WHERE (status IN ('queued','retry_wait') OR status='running') AND next_attempt_at<=? UNION ALL SELECT id,12 kind,priority,created_at FROM recycle_bin_cleanup_commands WHERE name='clean_up_recycle_bin' AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,13 kind,priority,created_at FROM rename_commands WHERE name IN ('rename_files','rename_series','rename_movie','rename_series_folder','rename_movie_folder') AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,14 kind,CASE WHEN origin='manual' THEN 0 ELSE -1 END priority,next_attempt_at created_at FROM collection_refresh_commands WHERE name='refresh_collections' AND status='queued' AND next_attempt_at<=?
         UNION ALL SELECT revision,15 kind,-1 priority,next_run_at created_at FROM scene_refresh_schedules WHERE running=0 AND next_run_at<=?
-        UNION ALL SELECT id,16 kind,priority,created_at FROM diagnostic_commands WHERE status='queued' AND name='diagnostic') ORDER BY priority DESC,created_at,id LIMIT 1",reserved=processing::SCAN_RESERVED),params![timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp]).await?.next().await?;
+        UNION ALL SELECT id,16 kind,priority,created_at FROM diagnostic_commands WHERE status='queued' AND name='diagnostic'
+        UNION ALL SELECT id,17 kind,CASE WHEN origin='manual' THEN 0 ELSE -1 END priority,created_at FROM discovery_refresh_commands WHERE name='refresh_discovery' AND status='queued' AND next_attempt_at<=?) ORDER BY priority DESC,created_at,id LIMIT 1",reserved=processing::SCAN_RESERVED),params![timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp]).await?.next().await?;
         let Some(row)=row else{return Ok(None)};
         let id=Uuid::parse_str(&row.get::<String>(0)?).map_err(|_|bad())?;
         // Sliced scans re-enter by ready_order_at so other due work interleaves.
         // A refresh competes in the shared ordering like any other command: automatic runs rank below
         // every normal command, manual ones with them, and a continuation is ordered by when it
         // became ready so it yields between slices instead of monopolising the single worker.
+        if row.get::<i64>(1)?==17 {return Ok(Some(Claimed::DiscoveryRefresh(discovery_refresh::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==16 {diagnostic::claim(&tx,id,timestamp).await?;return Ok(Some(Claimed::Diagnostic))}
         if row.get::<i64>(1)?==15 {return Ok(Some(Claimed::Scene(scene_refresh::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==14 {return Ok(Some(Claimed::CollectionRefresh(collection_refresh::claim(&tx,id,timestamp).await?)))}
@@ -527,6 +531,9 @@ async fn run_claimed(
         }
         Claimed::CollectionRefresh(command) => {
             return collection_refresh::run(db, metadata_client, command).await;
+        }
+        Claimed::DiscoveryRefresh(command) => {
+            return discovery_refresh::run(db, metadata_client, command).await;
         }
         Claimed::Rename(command) => return rename::run(db, command).await,
         Claimed::Backup(command) => return backup::run(db, command).await,
