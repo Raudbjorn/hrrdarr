@@ -228,6 +228,14 @@ pub(crate) async fn movie_facts(
         Some(credits) => credits_replace(c, id, credits, replace).await?,
         None => false,
     };
+    // Artwork is provider-owned: a supplied image list replaces recorded sources even on adoption,
+    // and does not count as a changed catalog fact.
+    if let (Some(images), Some(owner)) = (
+        &detail.images,
+        crate::artwork::ArtworkOwner::movie(detail.tmdb_id),
+    ) {
+        crate::artwork::record_sources(c, owner, images).await?;
+    }
     if changed {
         values.push(id.into());
         c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,certification=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
@@ -328,6 +336,7 @@ async fn credits_replace(
     if !replace && !prior.is_empty() {
         return Err(Error::Conflict);
     }
+    record_headshots(c, credits).await?;
     for key in prior.keys().filter(|key| !desired.contains_key(*key)) {
         c.execute(
             "DELETE FROM movie_credits WHERE metadata_id=? AND credit_tmdb_id=?",
@@ -355,6 +364,33 @@ async fn credits_replace(
         }
     }
     Ok(true)
+}
+
+/// One headshot per person, first credit wins. A credit without a headshot leaves the person's
+/// recorded source alone, since another movie may still supply it.
+async fn record_headshots(
+    c: &Connection,
+    credits: &[crate::metadata::CreditDetails],
+) -> Result<()> {
+    use crate::artwork::{ArtworkOwner, CoverType};
+    let mut people = BTreeMap::new();
+    for credit in credits {
+        if let Some(image) = credit
+            .images
+            .iter()
+            .find(|image| CoverType::parse(&image.cover_type) == Some(CoverType::Headshot))
+        {
+            people
+                .entry(credit.person_tmdb_id)
+                .or_insert_with(|| image.url.clone());
+        }
+    }
+    for (person, url) in people {
+        if let Some(owner) = ArtworkOwner::person(person) {
+            crate::artwork::record_sources(c, owner, &[(CoverType::Headshot, url)]).await?;
+        }
+    }
+    Ok(())
 }
 
 fn set_json(values: &Option<Vec<String>>) -> Result<Value> {
@@ -439,6 +475,12 @@ pub(crate) async fn series_facts(
     if changed {
         values.push(id.into());
         c.execute("UPDATE series SET original_language=?,network=?,original_country=?,status=?,genres_json=?,runtime=?,imdb_id=? WHERE id=?",values).await?;
+    }
+    if let (Some(images), Some(owner)) = (
+        &detail.images,
+        crate::artwork::ArtworkOwner::series(detail.tvdb_id),
+    ) {
+        crate::artwork::record_sources(c, owner, images).await?;
     }
     Ok(changed)
 }

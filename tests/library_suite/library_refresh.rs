@@ -69,6 +69,7 @@ fn series() -> SeriesDetails {
             episode(506, 2, 0, "Other zero"),
             episode(507, 0, 1, "Special"),
         ],
+        images: None, // Reasoning: new SeriesDetails field; None preserves recorded artwork sources.
     }
 }
 fn movie() -> MovieDetails {
@@ -91,6 +92,7 @@ fn movie() -> MovieDetails {
         alternative_titles: None,
         collection: Default::default(),
         credits: None, // Reasoning: new MovieDetails field; None preserves stored credits, keeping this fixture's prior semantics.
+        images: None, // Reasoning: new MovieDetails field; None preserves recorded artwork sources.
     }
 }
 async fn apply(

@@ -124,6 +124,11 @@ pub struct SeriesDetails {
     pub imdb_id: Option<String>,
     pub seasons: Vec<i64>,
     pub episodes: Vec<EpisodeDetails>,
+    /// Provider artwork for the artwork registry; never part of an API document. `None` is
+    /// absent from the source document and preserves recorded sources.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct EpisodeDetails {
@@ -163,6 +168,11 @@ pub struct MovieDetails {
     // Absent preserves stored membership; Clear (wire null) removes it; Present sets it.
     #[serde(default)]
     pub collection: CollectionAssociation,
+    /// Provider artwork for the artwork registry; never part of an API document. `None` is
+    /// absent from the source document and preserves recorded sources.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
 }
 pub use collections::CollectionSummary as CollectionRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -678,6 +688,7 @@ struct Show {
     imdb_id: Option<String>,
     seasons: Option<Vec<Season>>,
     episodes: Option<Vec<Episode>>,
+    images: Option<Vec<WireCreditImage>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -767,6 +778,7 @@ impl Show {
         });
         let genres = canonical_set(self.genres.take())?;
         let runtime = self.runtime;
+        let images = title_images(self.images.take());
         let summary = self.summary()?;
         SeriesDetails {
             runtime,
@@ -781,6 +793,7 @@ impl Show {
             imdb_id: summary.imdb_id,
             seasons: season_ids,
             episodes: details,
+            images,
         }
         .validated()
     }
@@ -812,6 +825,7 @@ struct Movie {
     original_language: Option<String>,
     alternative_titles: Option<Vec<AlternativeTitle>>,
     credits: Option<WireCredits>,
+    images: Option<Vec<WireCreditImage>>,
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -837,6 +851,21 @@ struct WireCreditImage {
     cover_type: String,
     url: String,
 }
+/// Recognized cover types only; URLs are admitted by the artwork registry when recorded.
+/// The first `MAX_TITLE_IMAGES` wire entries are considered, so a large list cannot grow work.
+fn title_images(
+    images: Option<Vec<WireCreditImage>>,
+) -> Option<Vec<(crate::artwork::CoverType, String)>> {
+    images.map(|images| {
+        crate::artwork::CoverType::sources(
+            images
+                .iter()
+                .take(MAX_TITLE_IMAGES)
+                .map(|image| (image.cover_type.as_str(), image.url.as_str())),
+        )
+    })
+}
+const MAX_TITLE_IMAGES: usize = 64;
 #[derive(Deserialize)]
 struct AlternativeTitle {
     title: String,
@@ -991,6 +1020,7 @@ impl Movie {
             alternative_titles,
             credits: credits.map(validate_credits).transpose()?,
             collection,
+            images: title_images(self.images),
         })
     }
 }
