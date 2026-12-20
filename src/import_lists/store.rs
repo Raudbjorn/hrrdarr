@@ -301,9 +301,12 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             "Use popular, top250 or an IMDb ur user ID",
         ));
     }
-    if implementation.name == "trakt" {
-        super::providers::trakt::validate(&settings).map_err(ApiError::invalid)?;
+    match implementation.name {
+        "trakt" => super::providers::trakt::validate(media, &settings),
+        "tmdb" => super::providers::tmdb::validate(&settings),
+        _ => Ok(()),
     }
+    .map_err(ApiError::invalid)?;
     super::providers::tmdb_scoped::validate(implementation.name, &settings)
         .map_err(ApiError::invalid)?;
     let secret_changes: BTreeMap<String, Option<String>> = input

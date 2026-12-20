@@ -137,7 +137,9 @@ async fn the_minimum_follows_the_settings_that_raise_it() {
     let smart = json!({"list_type":"smart_list","smart_list_id":"seven"}).to_string();
     let named = json!({"list_type":"user_list","username":"a","list_slug":"b"}).to_string();
     assert_eq!(due_after("trakt", &smart, 60, false), 720 * 60);
-    assert!(due_after("trakt", &named, 60, false) < 720 * 60);
+    // Reasoning: #121 raised every Trakt list to the upstream 12 h minimum, so a named list now
+    // shares the Smart List floor instead of polling sooner.
+    assert_eq!(due_after("trakt", &named, 60, false), 720 * 60);
     // Unknown implementations or unreadable settings keep the stored interval.
     assert_eq!(due_after("nonexistent", "{}", 60, false), 3600);
     assert_eq!(due_after("custom", "not json", 400, false), 400 * 60);
