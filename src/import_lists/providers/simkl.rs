@@ -72,6 +72,14 @@ fn fields() -> Vec<Field> {
     ]
 }
 
+/// Anime films carry no identity but their TMDb id: like Radarr, a movie list of the anime catalog
+/// never resolves one by IMDb id or title, so a film without a TMDb id stays unresolved.
+pub fn needs_tmdb(list: &ListRuntime) -> bool {
+    list.implementation == "simkl"
+        && list.media == MediaDomain::Movies
+        && list.text("catalog") == Some("anime")
+}
+
 pub fn parse(media: MediaDomain, document: &Value) -> Fetched {
     parse_catalog(media, false, document)
 }

@@ -310,6 +310,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
     match implementation.name {
         "trakt" => super::providers::trakt::validate(media, &settings),
         "tmdb" => super::providers::tmdb::validate(&settings),
+        "mal" => super::providers::mal::validate(&settings),
         _ => Ok(()),
     }
     .map_err(ApiError::invalid)?;

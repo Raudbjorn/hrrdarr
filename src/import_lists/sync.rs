@@ -653,6 +653,11 @@ impl Engine {
                 return Outcome::Unresolved;
             }
             MediaDomain::Tv => item.tvdb_id,
+            MediaDomain::Movies
+                if item.tmdb_id.is_none() && super::providers::simkl::needs_tmdb(runtime) =>
+            {
+                return Outcome::Unresolved;
+            }
             MediaDomain::Movies => item.tmdb_id,
         };
         let external = match external {

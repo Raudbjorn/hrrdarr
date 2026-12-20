@@ -86,6 +86,18 @@ fn fields() -> Vec<Field> {
     ]
 }
 
+/// Save-time checks: a redirect URL, when given, is an absolute http(s) URL without user info or
+/// fragment, as MAL registers it. It is never fetched here, so no outbound address policy applies.
+pub fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), &'static str> {
+    match settings.get("redirect_uri") {
+        None => Ok(()),
+        Some(SettingValue::Text(uri)) if uri.is_empty() || mal_auth::redirect_ok(uri) => Ok(()),
+        Some(_) => Err(
+            "Redirect URL must be an absolute http(s) URL without user name, password or fragment",
+        ),
+    }
+}
+
 /// The request URL for one page. The user name is percent-encoded as a single path segment.
 pub fn page_url(
     username: &str,

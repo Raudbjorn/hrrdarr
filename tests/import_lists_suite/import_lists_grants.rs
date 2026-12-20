@@ -279,6 +279,9 @@ async fn handle(
                     show("Tmdb Only Series", "tv", json!({"tmdb": "9399"})),
                     show("Twin Title", "ona", json!({"mal": "7"})),
                     show("Anime Film", "movie", json!({"tmdb": "5301", "imdb": "tt0005301"})),
+                    // A film without a TMDb id: Radarr skips it; here it stays unresolved even
+                    // though its IMDb id and title would match a catalogue movie.
+                    show("Film Without Tmdb", "movie", json!({"imdb": "tt0005302"})),
                     show("Music Clip", "music video", json!({"tvdb": "1399", "tmdb": "5399"})),
                     show("Unknown Kind", "", json!({"tvdb": "1398"})),
                     json!({"show": {"title": "Untyped", "ids": {"tvdb": "1397"}}}),
@@ -813,23 +816,56 @@ async fn simkl_pin_authorizes_and_reads_shows_movies_and_disambiguated_anime() {
         0
     );
 
-    // A movie list of the anime catalog keeps only films, with their TMDb ids.
-    let movies = h
-        .create(list(
-            &h,
-            "simkl",
-            "movies",
-            json!({"catalog": "anime"}),
-            secrets.clone(),
-        ))
-        .await;
+    // A movie list of the anime catalog keeps only films. A film is added by its TMDb id; one
+    // without a TMDb id stays unresolved, with no IMDb or title fallback.
+    h.meta
+        .movie(5301, "Anime Film", Some(2015), Some("tt0005301"));
+    h.meta
+        .movie(5302, "Film Without Tmdb", Some(2015), Some("tt0005302"));
+    let mut films = list(
+        &h,
+        "simkl",
+        "movies",
+        json!({"catalog": "anime"}),
+        secrets.clone(),
+    );
+    films["enable_automatic_add"] = json!(true);
+    let movies = h.create(films).await;
     start(&h, &movies).await;
     fake.with(|s| s.simkl_script.push_back(Answer::Approve));
     assert_eq!(poll(&h, &movies).await["state"], "connected");
-    assert_eq!(h.sync(&movies).await["status"], "succeeded");
+    let run = h.sync(&movies).await;
     assert_eq!(
-        item_titles(&h, &movies).await,
-        vec![json!(["Anime Film", null, 5301, "tt0005301"])]
+        (
+            run["status"].clone(),
+            run["added"].clone(),
+            run["unresolved"].clone()
+        ),
+        (json!("succeeded"), json!(1), json!(1)),
+        "{run}"
+    );
+    let unresolved = h.items(&movies, "unresolved").await;
+    assert_eq!(
+        (
+            unresolved.len(),
+            unresolved[0]["title"].clone(),
+            unresolved[0]["imdb_id"].clone()
+        ),
+        (1, json!("Film Without Tmdb"), json!("tt0005302"))
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM movies").await,
+        1,
+        "only the film with a TMDb id is added"
+    );
+    assert!(
+        !h.meta
+            .lookups
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("5302") || l.contains("Film Without")),
+        "no IMDb or title lookup for a film without a TMDb id"
     );
     // The standard catalogs are unchanged.
     let shows = h.create(list(&h, "simkl", "tv", json!({}), secrets)).await;
@@ -1178,12 +1214,30 @@ async fn mal_rejects_a_grant_for_another_account_and_expired_answers() {
         (json!("connected"), json!("code_rejected"))
     );
     assert_eq!(credentials(&h, &id).await, grant);
-    // A redirect URL MAL could never have registered cannot start a grant.
-    let mut bad = mal_list(&h, None, 0);
-    bad["settings"]["redirect_uri"] = json!("not a url");
-    let bad = h.create(bad).await;
-    let (code, body) = h.call("POST", &auth_path(&bad), Value::Null).await;
-    assert_eq!(code, 400, "{body}");
+    // The redirect URL is validated on save: absolute http(s), no user info or fragment. It is
+    // never fetched by this server, so loopback and private addresses are accepted.
+    for (bad, why) in [
+        ("not a url", "relative"),
+        ("ftp://hrrdarr.example/", "scheme"),
+        ("https://user:pw@hrrdarr.example/", "user info"),
+        ("https://hrrdarr.example/#settings", "fragment"),
+        ("/api/v1/importlist", "relative path"),
+    ] {
+        let mut input = mal_list(&h, None, 0);
+        input["settings"]["redirect_uri"] = json!(bad);
+        let (code, body) = h.call("POST", "/api/v1/importlist", input).await;
+        assert_eq!(code, 400, "{why}: {body}");
+    }
+    for good in [
+        "http://127.0.0.1:8989/",
+        "http://192.168.1.10/hrrdarr/",
+        REDIRECT,
+    ] {
+        let mut input = mal_list(&h, None, 0);
+        input["settings"]["redirect_uri"] = json!(good);
+        let (code, body) = h.call("POST", "/api/v1/importlist", input).await;
+        assert_eq!(code, 201, "{good}: {body}");
+    }
     assert_no_leaks(&h, &fake, &id).await;
 }
 
