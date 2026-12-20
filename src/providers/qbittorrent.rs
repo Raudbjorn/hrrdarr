@@ -1586,17 +1586,37 @@ pub async fn details(
     })
 }
 /// Private protocol facts: no serialization/debugging of remote filesystem paths.
+#[derive(Clone)]
 pub struct ClientStatus {
     pub domain: MediaDomain,
     pub remote_root: String,
     pub root_source: RootSource,
     pub locality: EndpointLocality,
     pub removes_completed_downloads: bool,
+    pub(crate) sorting_applies: Option<bool>,
 }
+/// A client can report retention and sorting even when its path is unusable.
+/// Expose these settings without inventing an output path for import callers.
+#[derive(Clone, Copy)]
+pub(crate) struct StatusWithoutOutput {
+    pub locality: EndpointLocality,
+    pub removes_completed_downloads: bool,
+    pub sorting_applies: Option<bool>,
+}
+impl StatusWithoutOutput {
+    pub fn new(locality: EndpointLocality, removes_completed_downloads: bool) -> Self {
+        Self {
+            locality,
+            removes_completed_downloads,
+            sorting_applies: Some(false),
+        }
+    }
+}
+#[derive(Clone)]
 pub(crate) enum ClientStatusSnapshot {
     Status(ClientStatus),
-    OutputMissing(EndpointLocality),
-    OutputInvalid(EndpointLocality),
+    OutputMissing(StatusWithoutOutput),
+    OutputInvalid(StatusWithoutOutput),
 }
 impl ClientStatusSnapshot {
     fn into_status(self) -> Result<ClientStatus> {
@@ -1736,20 +1756,22 @@ fn status_from_preferences(
     }
     // Unrelated malformed protocol fields must not become a path diagnosis.
     let removes_completed_downloads = removes_completed_downloads(version, preferences)?;
+    let partial = StatusWithoutOutput::new(locality, removes_completed_downloads);
     match preferences.get("save_path") {
-        None | Some(Value::Null) => return Ok(ClientStatusSnapshot::OutputMissing(locality)),
+        None | Some(Value::Null) => return Ok(ClientStatusSnapshot::OutputMissing(partial)),
         Some(Value::String(value)) if value.is_empty() => {
-            return Ok(ClientStatusSnapshot::OutputMissing(locality));
+            return Ok(ClientStatusSnapshot::OutputMissing(partial));
         }
         _ => {}
     }
     let Ok(default) = text(preferences, "save_path", 4096) else {
-        return Ok(ClientStatusSnapshot::OutputInvalid(locality));
+        return Ok(ClientStatusSnapshot::OutputInvalid(partial));
     };
     let Ok((remote_root, root_source)) = remote_root(&default, category) else {
-        return Ok(ClientStatusSnapshot::OutputInvalid(locality));
+        return Ok(ClientStatusSnapshot::OutputInvalid(partial));
     };
     Ok(ClientStatusSnapshot::Status(ClientStatus {
+        sorting_applies: Some(false),
         domain,
         remote_root,
         root_source,
@@ -3648,13 +3670,29 @@ mod tests {
                 prefs["save_path"] = value;
                 assert!(matches!(
                     decode(&prefs, None).unwrap(),
-                    ClientStatusSnapshot::OutputMissing(EndpointLocality::Unknown)
+                    // Reasoning: missing output retains independently observed client settings.
+                    ClientStatusSnapshot::OutputMissing(StatusWithoutOutput {
+                        locality: EndpointLocality::Unknown,
+                        removes_completed_downloads: false,
+                        sorting_applies: Some(false)
+                    })
                 ));
                 assert!(matches!(
                     decode(&prefs, None).unwrap().into_status(),
                     Err(QbitError::InvalidResponse)
                 ));
             }
+            let mut retention_only = valid.clone();
+            retention_only["save_path"] = Value::Null;
+            retention_only["max_ratio_enabled"] = Value::Bool(true);
+            retention_only["max_ratio_act"] = serde_json::json!(1);
+            assert!(matches!(
+                decode(&retention_only, None).unwrap(),
+                ClientStatusSnapshot::OutputMissing(StatusWithoutOutput {
+                    removes_completed_downloads: true,
+                    ..
+                })
+            ));
             let mut absent = valid.clone();
             absent.as_object_mut().unwrap().remove("save_path");
             assert!(matches!(

@@ -31,7 +31,7 @@ use uuid::Uuid;
 mod oidc;
 
 #[derive(Clone, Default)]
-pub(super) struct SignIn {
+pub(crate) struct SignIn {
     pub(super) basic: bool,
     oidc: Option<oidc::Config>,
 }
@@ -46,6 +46,14 @@ impl std::fmt::Debug for SignIn {
 }
 
 impl SignIn {
+    pub(crate) async fn discovery_failed(&self) -> bool {
+        let Some(config) = self.oidc.clone() else {
+            return false;
+        };
+        let provider = oidc::Provider::new(config);
+        !provider.healthy().await
+    }
+
     pub(super) fn from_env() -> Result<Self, &'static str> {
         let basic = match super::environment_value("HRRDARR_BASIC_LOGIN")?.as_deref() {
             None | Some("false") => false,
@@ -112,6 +120,7 @@ struct Service {
 #[derive(Clone)]
 pub struct Auth(Arc<Service>);
 
+pub(crate) const TOKEN_CHARS: usize = 2 * uuid::fmt::Simple::LENGTH;
 fn token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }

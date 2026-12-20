@@ -124,6 +124,21 @@ impl Provider {
         }
     }
 
+    async fn discover(&self) -> Result<CoreProviderMetadata, Response> {
+        CoreProviderMetadata::discover_async(self.config.issuer.clone(), &|req| {
+            Self::send(self.config.http.clone(), req)
+        })
+        .await
+        .map_err(|_| unavailable())
+    }
+
+    pub(super) async fn healthy(&self) -> bool {
+        self.discover()
+            .await
+            .and_then(|metadata| self.client(metadata))
+            .is_ok()
+    }
+
     pub(super) async fn clear(&self) {
         self.pending.lock().await.clear();
     }
@@ -326,11 +341,7 @@ pub(super) async fn start(
     let _permit = auth.begin().await?;
     let generation = *auth.0.credentials.read().await;
     owner(&auth).await?;
-    let metadata = CoreProviderMetadata::discover_async(provider.config.issuer.clone(), &|req| {
-        Provider::send(provider.config.http.clone(), req)
-    })
-    .await
-    .map_err(|_| unavailable())?;
+    let metadata = provider.discover().await?;
     provider.authorize(metadata, generation).await
 }
 

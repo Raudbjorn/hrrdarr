@@ -538,7 +538,7 @@ pub(crate) async fn apply_patch(tx: &Connection, id: i64, p: &Patch) -> Result<(
     if p.monitored == Some(true) {
         add_missing(tx, id, None).await?;
     }
-    crate::health::library_roots_changed(tx)
+    crate::health::collection_roots_changed(tx)
         .await
         .map_err(|e| Error(e.0, e.1, "Collection root health invalidation failed"))?;
     Ok(())
@@ -787,11 +787,10 @@ pub(crate) async fn apply_graph(
         .await?;
     }
     let added = add_missing(c, id, refresh_command).await?;
-    if added.0 > 0 {
-        crate::health::library_roots_changed(c)
-            .await
-            .map_err(|e| Error(e.0, e.1, "Collection root health invalidation failed"))?;
-    }
+    // The collection title in the root diagnostic can change even without new members.
+    crate::health::collection_roots_changed(c)
+        .await
+        .map_err(|e| Error(e.0, e.1, "Collection root health invalidation failed"))?;
     Ok(added)
 }
 

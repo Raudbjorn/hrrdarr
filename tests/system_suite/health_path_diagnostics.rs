@@ -66,17 +66,33 @@ async fn call(
     value
 }
 async fn check(client: &reqwest::Client, base: &str, domain: &str) -> Value {
-    let value = call(
-        client,
-        base,
-        "GET",
-        // 0129 moves remote_path_mapping across the first page boundary. Request an
-        // overlapping window so the check and its issue share a single snapshot.
-        &format!("/api/v1/health?scope={domain}&offset=8"),
-        None,
-        200,
-    )
-    .await;
+    // Reasoning: health keys cross page boundaries as the registry grows.
+    // Use the page containing the requested check for both state and issue.
+    let mut offset = 0;
+    let value = loop {
+        let page = call(
+            client,
+            base,
+            "GET",
+            &format!("/api/v1/health?scope={domain}&offset={offset}"),
+            None,
+            200,
+        )
+        .await;
+        if page["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["identity"]["check_key"] == "remote_path_mapping")
+        {
+            break page;
+        }
+        offset += page["limit"].as_u64().unwrap();
+        assert!(
+            offset < page["total"].as_u64().unwrap(),
+            "remote_path_mapping must be registered"
+        );
+    };
     let mut check = value["checks"]
         .as_array()
         .unwrap()

@@ -59,11 +59,9 @@ async fn removed_health_fresh_library_mutations_are_scoped_and_transactional() -
     assert_eq!(version(&c).await?, crate::db::latest_schema_version());
     assert_eq!(scalar(&c,"SELECT count(*) FROM health_checks WHERE check_key='removed_metadata' AND startup=1 AND scheduled=1 AND generation=0 AND pending_reasons=0 AND due_at IS NULL AND observed_generation IS NULL AND severity IS NULL").await?,2);
     assert_eq!(rows(&c,"SELECT scope,compatibility_type FROM health_checks WHERE check_key='removed_metadata' ORDER BY scope").await?,vec![vec![Value::Text("movies".into()),Value::Text("RemovedMovieCheck".into())],vec![Value::Text("tv".into()),Value::Text("RemovedSeriesCheck".into())]]);
-    let siblings = rows(
-        &c,
-        "SELECT * FROM health_checks WHERE check_key!='removed_metadata' ORDER BY scope,check_key",
-    )
-    .await?;
+    const SIBLINGS: &str = "SELECT * FROM health_checks WHERE check_key NOT IN
+        ('removed_metadata','root_folder','import_list_root','mount_read_only') ORDER BY scope,check_key";
+    let siblings = rows(&c, SIBLINGS).await?;
     mutate(&c,"INSERT INTO series(id,tvdb_id,title,path,status,monitored)VALUES(1,101,'TV','/fixture/tv','deleted',0)",1,0).await?;
     mutate(
         &c,
@@ -222,7 +220,11 @@ async fn removed_health_fresh_library_mutations_are_scoped_and_transactional() -
     )
     .await?;
     mutate(&c, "DELETE FROM series WHERE id=3", 0, 0).await?;
-    assert_eq!(rows(&c,"SELECT * FROM health_checks WHERE check_key!='removed_metadata' ORDER BY scope,check_key").await?,siblings);
+    // 0153 tracks insert, move and delete for each domain plus the second TV insert/delete.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks WHERE check_key IN
+        ('root_folder','import_list_root','mount_read_only') AND pending_reasons=8 AND due_at IS NOT NULL
+        AND generation=CASE scope WHEN 'tv' THEN 5 WHEN 'movies' THEN 3 END").await?, 6);
+    assert_eq!(rows(&c, SIBLINGS).await?, siblings);
     integrity(&c).await?;
     Ok(())
 }
@@ -379,7 +381,7 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
     // Reasoning: preserve predecessor (version<=45) health rows; exclude later registrations,
     // including the two 0053 path diagnostics and two 0060 recycle_bin identities covered by their migration tests.
     // Reasoning: 0080 and 0127 register root, mount and discovery checks after this predecessor; they are excluded like other later registrations.
-    out.push(rows(c,"SELECT * FROM health_checks WHERE check_key NOT IN ('removed_metadata','indexer_search','indexer_rss','indexer_download_client','indexer_status','indexer_failures','download_client_backoff','remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all','notification_status','import_list_status','ptp_old_settings','movie_folder_naming','app_data_location','allowed_hosts') ORDER BY scope,check_key").await?);
+    out.push(rows(c,"SELECT * FROM health_checks WHERE check_key NOT IN ('removed_metadata','indexer_search','indexer_rss','indexer_download_client','indexer_status','indexer_failures','download_client_backoff','remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all','notification_status','import_list_status','ptp_old_settings','movie_folder_naming','app_data_location','allowed_hosts','api_key','download_client_automatic_removal','download_client_sorting','package_message','update','proxy','system_time','oidc','sqlite_version','release_branch','password_reset_token') ORDER BY scope,check_key").await?);
     out.push(
         rows(
             c,

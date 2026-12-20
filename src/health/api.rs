@@ -147,6 +147,7 @@ pub fn router(db: Arc<Database>) -> Router {
         .route("/api/v1/health/commands/{id}", get(detail))
         .route("/api/v1/health/commands/{id}/cancel", post(cancel))
         .route("/api/v1/health/transitions", get(transitions))
+        .route("/api/v1/health/events", get(events))
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::middleware::from_fn(deadline))
         .with_state(db)
@@ -347,7 +348,75 @@ async fn transitions(
     State(db): State<Arc<Database>>,
     query: std::result::Result<Query<Cursor>, QueryRejection>,
 ) -> Result<Json<HealthTransitions>> {
+    transition_page(&db, query.map_err(|_| bad())?.0).await
+}
+
+// A short lease bounds the time before host authentication is checked again.
+// Pull pages only when the socket is ready. No task or DB transaction spans frames.
+async fn events(
+    State(db): State<Arc<Database>>,
+    query: std::result::Result<Query<Cursor>, QueryRejection>,
+) -> Result<Response> {
+    use axum::response::{Sse, sse::Event};
+    use tokio::time::{Duration, Instant};
+    static STREAMS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
     let q = query.map_err(|_| bad())?.0;
+    let permit = STREAMS
+        .try_acquire()
+        .map_err(|_| Error(StatusCode::TOO_MANY_REQUESTS, "health_stream_limit"))?;
+    let limit = q.limit;
+    let first = transition_page(&db, q).await?.0;
+    let end = Instant::now() + Duration::from_secs(30);
+    let pages = futures_util::stream::unfold(
+        (db, permit, Some(first), 0),
+        move |(db, permit, first, cursor)| async move {
+            let mut page = if let Some(page) = first {
+                page
+            } else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if Instant::now() >= end {
+                    return None;
+                }
+                let read = transition_page(
+                    &db,
+                    Cursor {
+                        after_sequence: cursor,
+                        limit,
+                    },
+                );
+                tokio::time::timeout_at(end.min(Instant::now() + Duration::from_secs(4)), read)
+                    .await
+                    .ok()?
+                    .ok()?
+                    .0
+            };
+            if page.next_cursor > page.latest_sequence.unwrap_or_default() {
+                // A restored database can be behind the last event the browser received.
+                page.gap = true;
+                page.next_cursor = page.latest_sequence.unwrap_or_default();
+            }
+            let next = page.next_cursor;
+            let event = Event::default()
+                .event("transitions")
+                .id(next.to_string())
+                .json_data(page);
+            Some((event, (db, permit, None, next)))
+        },
+    );
+    Ok((
+        [
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (
+                axum::http::HeaderName::from_static("x-accel-buffering"),
+                "no",
+            ),
+        ],
+        Sse::new(pages),
+    )
+        .into_response())
+}
+
+async fn transition_page(db: &Database, q: Cursor) -> Result<Json<HealthTransitions>> {
     if !(1..=16).contains(&q.limit) || !(0..=MAX_INTEGER).contains(&q.after_sequence) {
         return Err(bad());
     }

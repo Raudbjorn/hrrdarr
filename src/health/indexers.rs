@@ -22,7 +22,15 @@ pub(super) async fn evaluate_status(
     };
     let c = db.connect().await.map_err(|_| "storage_error")?;
     let row = c.query(
-        "SELECT count(*),COALESCE(sum(CASE WHEN b.disabled_until>?2 AND ((?2-b.initial_failure_at>=?3)=?4) THEN 1 ELSE 0 END),0) FROM providers p JOIN provider_scopes s ON s.provider_id=p.id LEFT JOIN indexer_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision WHERE p.enabled=1 AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=?1 AND (s.enable_rss=1 OR s.enable_automatic_search=1 OR s.enable_interactive_search=1)",
+        // Both age ranges include the six-hour instant. A live RSS-only feed
+        // contributes to the denominator even when it has no backoff record.
+        "SELECT count(*),count(CASE WHEN b.disabled_until>?2 AND
+          (CASE WHEN ?4 THEN ?2-b.initial_failure_at>=?3 ELSE ?2-b.initial_failure_at<=?3 END)
+          THEN 1 END)
+         FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+         LEFT JOIN indexer_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision
+         WHERE p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='indexer')
+           AND s.media_type=?1 AND (s.enable_rss=1 OR s.enable_automatic_search=1 OR s.enable_interactive_search=1)",
         params![media,timestamp,PERSISTENT_FAILURE_SECONDS,persistent],
     ).await.map_err(|_| "storage_error")?.next().await.map_err(|_| "storage_error")?.ok_or("check_failed")?;
     let total: i64 = row.get(0).map_err(|_| "storage_error")?;
@@ -73,7 +81,7 @@ const COUNTS: &str = "SELECT count(*),COALESCE(sum(s.enable_rss),0),COALESCE(sum
     count(CASE WHEN s.enable_automatic_search=1 AND b.disabled_until>?2 THEN 1 END)
     FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
     LEFT JOIN indexer_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision
-    WHERE p.enabled=1 AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=?1";
+    WHERE p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='indexer') AND s.media_type=?1";
 
 pub(super) async fn evaluate(
     db: &Database,
@@ -125,16 +133,15 @@ pub(super) async fn evaluate_at(
     }
     let app = if sonarr { "sonarr" } else { "radarr" };
     let (severity, reason, message, anchor) = match identity.check_key.as_str() {
-        // The search key reports the most severe gap only; RSS reports separately, and only
-        // when some indexer is enabled so a fully absent configuration is not double-reported.
+        // Search reports the first configuration gap. RSS has its own independent check.
         "indexer_search" if total == 0 => (
-            HealthSeverity::Error,
+            HealthSeverity::Warning,
             "indexers_none_enabled",
-            "No indexer is enabled for this library; no search or RSS release source is available.",
+            "No indexer is enabled for this library. Enable an indexer for automatic search.",
             "indexers-are-unavailable",
         ),
         "indexer_search" if automatic == 0 => (
-            HealthSeverity::Error,
+            HealthSeverity::Warning,
             "indexer_automatic_search_unavailable",
             "No enabled indexer has automatic search enabled; background searches will find no releases.",
             "no-indexers-available-with-automatic-search-enabled",
@@ -145,8 +152,8 @@ pub(super) async fn evaluate_at(
             "No enabled indexer has interactive search enabled; manual searches will find no releases.",
             "no-indexers-available-with-interactive-search-enabled",
         ),
-        "indexer_rss" if total > 0 && rss == 0 => (
-            HealthSeverity::Warning,
+        "indexer_rss" if rss == 0 => (
+            HealthSeverity::Error,
             "indexer_rss_unavailable",
             "No enabled indexer has RSS sync enabled; new releases will not be grabbed from feeds.",
             "no-indexers-available-with-rss-sync-enabled",

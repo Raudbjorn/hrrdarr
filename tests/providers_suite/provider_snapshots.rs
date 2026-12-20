@@ -513,11 +513,16 @@ async fn indexer_client_snapshots_remap_both_domains_and_preserve_unknown_intent
             serde_json::to_value(&preview.unsupported)?,
             serde_json::to_value(&report.unsupported)?
         );
-        // One marker for each affected class key, not once per imported indexer.
-        // Reasoning: 0053 adds one client path key (5 indexer + 5 client = 10), and 0080 adds
-        // library-root health checks (tv/root_folder, movies/root_folder,
-        // movies/collection_root_folder = +3) invalidated when a snapshot imports library items.
-        // 0127 adds Jackett for the imported domain and list-root checks for both libraries.
+        // 0153 marks six indexer, seven client and three owner-path checks, all in the imported domain.
+        // No root declarations or collection edits in this fixture should dirty the other library.
+        assert_eq!(
+            scalar(
+                &c,
+                &format!("SELECT sum(generation) FROM health_checks WHERE scope='{label}'")
+            )
+            .await,
+            16
+        );
         assert_eq!(
             scalar(&c, "SELECT sum(generation) FROM health_checks").await,
             before + 16

@@ -1,19 +1,21 @@
 // Independent expectations from registered health migrations. 0127 adds Jackett,
 // import roots and movie Slack URLs. 0129 adds both outage predicates. Both
 // scopes exceed one page. 0136 adds two readiness checks per domain and two
-// movie-only settings checks (TV 20, movies 24). Never infer expected membership
-// from the same response being tested.
+// movie-only settings checks. 0153 adds eight common, one TV and two movie
+// checks (TV 29, movies 34). Keep this inventory independent of API responses.
 import assert from 'node:assert/strict';
 
 const common = [
-  'allowed_hosts','app_data_location',
+  'allowed_hosts','api_key','app_data_location','download_client_automatic_removal',
+  'download_client_sorting','oidc','package_message','proxy','system_time','update',
   'completed_download_handling','download_client_backoff','download_client_communication',
   'download_client_root_folder','import_list_root','import_list_status','indexer_download_client',
   'indexer_failures','indexer_rss','indexer_search','indexer_status','jackett_all','mount_read_only',
   'notification_status','recycle_bin','remote_path_mapping','removed_metadata','root_folder',
 ];
 export const identities = ['movies','tv'].flatMap(domain=>common.map(key=>domain+':'+key))
-  .concat('movies:collection_root_folder','movies:movie_folder_naming','movies:ptp_old_settings','movies:slack_url').sort();
+  .concat('movies:collection_root_folder','movies:movie_folder_naming','movies:ptp_old_settings','movies:slack_url',
+    'movies:release_branch','movies:sqlite_version','tv:password_reset_token').sort();
 const keyOf = value => value.scope+':'+value.check_key;
 const expected = scope => identities.filter(value=>scope==='all'||value.startsWith(scope+':'));
 export const identity = check => keyOf(check.identity);
@@ -59,6 +61,22 @@ export async function assertIssue(row,issue) {
   await details.getByText(issue.reason,{exact:true}).waitFor();
   await details.getByText(identity(issue),{exact:true}).waitFor();
   await details.locator('summary').press('Enter');
+}
+// New startup checks can move a later restoration beyond the first 16 rows.
+// Traverse the retained journal (1024 events) through its actual UI controls.
+export async function assertTransition(health,kind,domain,key) {
+  const region=health.getByRole('region',{name:'Health diagnostic transitions'});
+  const target=region.getByText(new RegExp(kind+' — '+domain+':'+key+',')).first();
+  const oldest=region.getByRole('button',{name:'Oldest retained events',exact:true});
+  const next=region.getByRole('button',{name:'Newer events',exact:true});
+  if(await oldest.isEnabled())await oldest.click();
+  for(let n=0;n<64;n++){
+    await region.getByText(/^Oldest retained:/).waitFor();
+    if(await target.isVisible())return;
+    if(!await next.isEnabled())break;
+    await next.click();
+  }
+  assert.fail('Missing retained '+kind+' transition for '+domain+':'+key);
 }
 // Read the actual UI pages independently of HTTP inventory assertions. Issues
 // sort ahead of healthy checks within each page, so compare sorted names.

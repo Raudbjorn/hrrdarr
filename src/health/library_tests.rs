@@ -281,22 +281,43 @@ async fn collection_root_is_a_separate_movies_identity() {
          INSERT INTO series(id,title,path) VALUES(1,'Series One','{lib}/Series');
          INSERT INTO movie_metadata(id,title) VALUES(1,'Film One');
          INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{movies}/One');
-         INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,10,'Saga A'),(2,11,'Saga B'),(3,12,'Unrooted');
-         INSERT INTO movie_collection_settings(collection_id,root_folder_id) VALUES(1,2),(2,2);",
+         INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,10,'Saga A'),(2,11,'Saga B'),(3,12,'Unrooted'),(4,13,'Unset');
+         INSERT INTO movie_collection_settings(collection_id,root_folder_id) VALUES(1,2),(2,2),(4,NULL);",
         movies = text(&movies),
         saga = text(&saga),
         lib = text(&lib)
     ))
     .await
     .unwrap();
-    for (scope, key) in [
-        (HealthScope::Tv, "root_folder"),
-        (HealthScope::Movies, "root_folder"),
-        (HealthScope::Movies, "collection_root_folder"),
-    ] {
-        assert!(roots(&db, scope, key).await.is_none(), "{key}");
-    }
+    // Every catalogued collection participates. Absent settings and an explicit
+    // null assignment form one group even when the collections are unmonitored.
+    let issue = roots(&db, HealthScope::Movies, "collection_root_folder")
+        .await
+        .unwrap();
+    assert_eq!(issue.severity, HealthSeverity::Error);
+    assert_eq!(issue.reason, "collection_root_folder_invalid");
+    assert!(
+        issue
+            .message
+            .contains("2 collections, e.g. Unrooted, Unset")
+    );
     std::fs::remove_dir(&saga).unwrap();
+    let issue = roots(&db, HealthScope::Movies, "collection_root_folder")
+        .await
+        .unwrap();
+    assert_eq!(issue.reason, "collection_root_folder_multiple_missing");
+    assert!(issue.message.contains("2 collections, e.g. Saga A, Saga B"));
+    assert!(
+        issue
+            .message
+            .contains("2 collections, e.g. Unrooted, Unset")
+    );
+    c.execute_batch(
+        "INSERT INTO movie_collection_settings(collection_id,root_folder_id) VALUES(3,1);
+         UPDATE movie_collection_settings SET root_folder_id=1,settings_revision=settings_revision+1 WHERE collection_id=4;",
+    )
+    .await
+    .unwrap();
     let issue = roots(&db, HealthScope::Movies, "collection_root_folder")
         .await
         .unwrap();
@@ -573,7 +594,7 @@ async fn library_root_issue_publishes_and_restores_through_the_engine() {
     let cmd = take(&c, admit(&c, HealthScope::All, 100).await, 100).await;
     // Reasoning: 0077 registers root_folder (both), collection_root_folder (movies) and
     // mount_read_only (both); with the 24 earlier identities every registry member is selected.
-    assert_eq!(cmd.members.len(), 44); // Reasoning: 0136 adds six readiness checks.
+    assert_eq!(cmd.members.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
     let results = outcomes(&db, &cmd, source.clone()).await;
     publish_outcomes(&c, &cmd, results, 101).await.unwrap();
     assert!(matches!(
@@ -602,7 +623,18 @@ async fn root_folder_mutations_mark_library_root_checks() {
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await
         .unwrap();
-    library_roots_changed(&tx).await.unwrap();
+    library_roots_changed(&tx, MediaDomain::Tv).await.unwrap();
+    assert_eq!(
+        count(
+            &tx,
+            "SELECT count(*) FROM health_checks WHERE scope='movies' AND generation>0"
+        )
+        .await,
+        0
+    );
+    library_roots_changed(&tx, MediaDomain::Movies)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(count(&c, "SELECT count(*) FROM health_checks WHERE pending_reasons=8 AND generation=1 AND check_key IN ('root_folder','collection_root_folder')").await, 3);
     assert_eq!(
@@ -614,5 +646,13 @@ async fn root_folder_mutations_mark_library_root_checks() {
         5 // 0127 marks both list root checks on root changes.
     );
     // Marking outside the authoritative transaction is refused.
-    assert!(library_roots_changed(&c).await.is_err());
+    assert!(library_roots_changed(&c, MediaDomain::Tv).await.is_err());
+    let tx = c.transaction().await.unwrap();
+    collection_roots_changed(&tx).await.unwrap();
+    assert_eq!(count(&tx, "SELECT count(*) FROM health_checks WHERE generation=2 AND check_key='collection_root_folder'").await, 1);
+    assert_eq!(
+        count(&tx, "SELECT sum(generation) FROM health_checks").await,
+        6
+    );
+    tx.rollback().await.unwrap();
 }

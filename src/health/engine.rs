@@ -149,12 +149,7 @@ pub(super) async fn manual(
         })
     }
 }
-pub(crate) async fn sweep(c: &Connection, timestamp: i64) -> Result<()> {
-    let life = lifecycle(c).await?;
-    // A router without an acquired worker owner must not pretend migration time was startup.
-    if life.started_at == 0 {
-        return Ok(());
-    }
+async fn expire_dependencies(c: &Connection, timestamp: i64) -> Result<()> {
     // Deletion invalidates the affected identity transactionally, once per expired row.
     c.execute(
         "DELETE FROM import_list_outages WHERE disabled_until<=?",
@@ -168,6 +163,18 @@ pub(crate) async fn sweep(c: &Connection, timestamp: i64) -> Result<()> {
     .await?;
     indexer_status_expiry(c, timestamp).await?;
     client_backoff_expiry(c, timestamp).await?;
+    // Expiring a recovery token must not remove the credential or repeatedly queue a failed probe.
+    c.execute("UPDATE health_checks SET generation=generation+1,pending_reasons=8,due_at=0 WHERE scope='tv' AND check_key='password_reset_token' AND severity>0 AND pending_reasons=0 AND last_error IS NULL AND generation<9007199254740991 AND EXISTS(SELECT 1 FROM administrator_reset WHERE expires_at<=?)",[timestamp]).await?;
+    Ok(())
+}
+
+pub(crate) async fn sweep(c: &Connection, timestamp: i64) -> Result<()> {
+    let life = lifecycle(c).await?;
+    // A router without an acquired worker owner must not pretend migration time was startup.
+    if life.started_at == 0 {
+        return Ok(());
+    }
+    expire_dependencies(c, timestamp).await?;
     let scheduled = if life.next_scheduled_at <= timestamp {
         selection(c, HealthScope::All, "scheduled=1").await?
     } else {
@@ -415,7 +422,7 @@ async fn publish_deferred(
     let outcome = async {
         if !still_running(&tx, cmd).await? { return Ok(()); }
         // A retry delay can expire while other members await network probes.
-        client_backoff_expiry(&tx, timestamp).await?;
+        expire_dependencies(&tx, timestamp).await?;
         // A changed input invalidates this whole attempt, including completed observations.
         let stale = tx.query("SELECT 1 FROM health_command_checks m JOIN health_checks h ON h.scope=m.scope AND h.check_key=m.check_key WHERE m.command_id=? AND (m.captured_generation IS NULL OR m.captured_generation!=h.generation) LIMIT 1", [cmd.id.to_string()]).await?.next().await?.is_some();
         if stale { return fail(&tx,cmd,timestamp,"stale_inputs").await; }
@@ -423,6 +430,8 @@ async fn publish_deferred(
         for (member, result) in cmd.members.iter().zip(results.iter_mut()) {
             if member.identity.check_key == "download_client_backoff" {
                 *result = client_backoff::evaluate(&tx, &member.identity, timestamp).await;
+            } else if member.identity.check_key == "password_reset_token" {
+                *result = deployment::reset(&tx, &member.identity, timestamp).await;
             }
         }
         let error = results.iter().find_map(|v| v.as_ref().err().copied()).map(stored_code);
@@ -519,8 +528,10 @@ async fn run_with_deadline(
     let until = tokio::time::Instant::now() + deadline;
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let probes = client.for_health_attempt();
+    let host = deployment::Probes::default();
     for index in order {
-        let probe = evaluate(db, client, &cmd.members[index]);
+        let probe = evaluate(db, &probes, &cmd.members[index], &host);
         tokio::pin!(probe);
         let outcome = loop {
             tokio::select! {
@@ -542,6 +553,7 @@ async fn evaluate(
     db: &Database,
     client: &crate::providers::RefreshClient,
     member: &HealthMember,
+    host: &deployment::Probes,
 ) -> (CheckOutcome, Option<u32>) {
     if member.identity.check_key == "download_client_communication" {
         let domain = match member.identity.scope {
@@ -564,12 +576,13 @@ async fn evaluate(
             Err((code, cooldown)) => (Err(code), cooldown),
         };
     }
-    (evaluate_check(db, client, member).await, None)
+    (evaluate_check(db, client, member, host).await, None)
 }
 async fn evaluate_check(
     db: &Database,
     client: &crate::providers::RefreshClient,
     member: &HealthMember,
+    host: &deployment::Probes,
 ) -> CheckOutcome {
     let domain = match member.identity.scope {
         HealthScope::Tv => MediaDomain::Tv,
@@ -577,6 +590,18 @@ async fn evaluate_check(
         _ => return Err("check_failed"),
     };
     match member.identity.check_key.as_str() {
+        "download_client_automatic_removal" | "download_client_sorting" => {
+            detectors::client_setting(db, client, &member.identity).await
+        }
+        "api_key"
+        | "package_message"
+        | "update"
+        | "proxy"
+        | "system_time"
+        | "oidc"
+        | "release_branch"
+        | "sqlite_version"
+        | "password_reset_token" => host.evaluate(db, &member.identity).await,
         "download_client_backoff" => {
             let c = db.connect().await.map_err(|_| "storage_error")?;
             client_backoff::evaluate(&c, &member.identity, now().map_err(|_| "check_failed")?).await

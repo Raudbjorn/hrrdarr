@@ -844,12 +844,17 @@ pub(crate) async fn client_status_snapshot_with<W: Wire>(
     let mut info = wire.connect().await?;
     info.default_dir = wire.output_root(info.default_dir, configured);
     if info.default_dir.is_empty() {
-        return Ok(ClientStatusSnapshot::OutputMissing(locality));
+        return Ok(ClientStatusSnapshot::OutputMissing(
+            super::qbittorrent::StatusWithoutOutput::new(locality, false),
+        ));
     }
     if validate_remote_path(&info.default_dir).is_err() || !rooted(&info.default_dir) {
-        return Ok(ClientStatusSnapshot::OutputInvalid(locality));
+        return Ok(ClientStatusSnapshot::OutputInvalid(
+            super::qbittorrent::StatusWithoutOutput::new(locality, false),
+        ));
     }
     Ok(ClientStatusSnapshot::Status(ClientStatus {
+        sorting_applies: Some(false),
         domain,
         remote_root: info.default_dir.trim_end_matches(['/', '\\']).to_owned(),
         root_source: RootSource::Default,

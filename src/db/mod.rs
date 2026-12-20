@@ -230,6 +230,8 @@ pub struct Database {
     // Deployment-only diagnostic for the host serving this instance. No host
     // configuration, authentication details or listener addresses are persisted.
     pub(crate) unfiltered_host: std::sync::atomic::AtomicBool,
+    pub(crate) deployment: std::sync::OnceLock<std::sync::Arc<crate::health::deployment::Settings>>,
+    pub(crate) update_available: std::sync::atomic::AtomicBool,
     // Local database file; absent for remote storage.
     path: Option<PathBuf>,
 }
@@ -271,6 +273,8 @@ impl Database {
             backup: None,
             permit_id: next_permit_id(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
+            deployment: Default::default(),
+            update_available: Default::default(),
             path: Some(path.clone()),
         };
         let conn = db.connect().await?;
@@ -302,6 +306,8 @@ impl Database {
             backup: None,
             permit_id: next_permit_id(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
+            deployment: Default::default(),
+            update_available: Default::default(),
             path: None,
         };
         migrate(db.connect().await?, None).await?;

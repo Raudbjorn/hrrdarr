@@ -2,6 +2,7 @@
 import { identities, identity, readHealth, checkAdmission, assertIssue, assertCoverage } from './health-inventory.mjs';
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
+import {checkHealthRecovery} from './health-recovery.mjs';
 import {join} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
 const { launchChromium } = await import('./playwright.mjs');
@@ -36,6 +37,8 @@ const save=async enabled=>{await idle(activity);await master.getByLabel('Enable 
 const dismiss=async()=>{const buttons=health.getByRole('button',{name:/Dismiss request .* tracking/});const count=await buttons.count();assert.ok(count<=8);for(let n=0;n<count;n++)await buttons.first().click();assert.equal(await buttons.count(),0);};
 try{
  await page.goto(origin);await openHealth();let fresh=await current();assert.equal(fresh.issues.some(issue=>issue.identity.scope==='tv'&&issue.reason.startsWith('cdh_undefined')),true);assert.equal(issueFor(fresh,'movies','completed_download_handling'),undefined);await health.getByLabel('Health scope').selectOption('all');await idle(health);await refresh();
+ // This connection uses the real native event endpoint before any overlays.
+ await health.getByText('Live health updates connected.',{exact:true}).waitFor();
  // The same check key can appear on different pages for both domains.
  // An operator must see both issues together without submitting a new batch.
  const allIssues=health.getByLabel('Show issues and failed checks across all pages');
@@ -95,7 +98,7 @@ try{
  const diagnostics=communication.locator('summary');
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor();
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor({state:'hidden'});
- // The combined registry spans three API pages. Tracking requires every requested generation.
+ // With 63 registered checks the combined registry spans four API pages. Tracking requires every requested generation.
  await run('movies');await current();await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();
  // First lazy Activity mount, both domains, equal-true explicit save and observed issue/restore.
  for(const domain of ['movies','tv']){
@@ -131,8 +134,12 @@ try{
  const failed=await until(fullHealth,snapshot=>!snapshot.active_command&&['tv','movies'].every(domain=>issueFor(snapshot,domain,'download_client_communication')?.reason==='download_client_communication_failed'),'Both scoped item-list failures were not published');
  // Every registered identity must settle, including the five checks added in 0127.
  assert.equal(failed.summary.total,identities.length);assert.deepEqual(failed.checks.map(identity).sort(),identities);for(const domain of ['tv','movies']){assert.equal(failed.checks.find(check=>identity(check)===`${domain}:completed_download_handling`).evaluation,'current');assert.equal(issueFor(failed,domain,'completed_download_handling'),undefined);}assert.equal(failed.summary.current,identities.length);assert.equal(failed.summary.failed,0);// Reasoning: both absent-indexer errors remain alongside the two communication errors.
- // Reasoning: since 0053 each domain also reports remote_path_mapping path_output_local_unavailable, because the mock client advertises a save path that does not exist locally.
- assert.equal(failed.summary.non_ok,6);
+ // The absent indexer causes separate search and RSS issues in addition to the item and path failures.
+ assert.equal(failed.summary.non_ok,8);
+ for(const domain of ['tv','movies']){
+   assert.equal(issueFor(failed,domain,'indexer_search')?.severity,'warning');
+   assert.equal(issueFor(failed,domain,'indexer_rss')?.severity,'error');
+ }
  for(const domain of ['tv','movies']){
   const issue=issueFor(failed,domain,'download_client_communication');assert.equal(issue.severity,'error');assert.equal(issue.compatibility_type,'DownloadClientCheck');assert.equal(failed.checks.find(check=>identity(check)===`${domain}:download_client_communication`).evaluation,'current');
   assert.equal(issue.message,`Unable to retrieve items from download client Health browser client (${provider.id}). Review its connection, authentication and protocol settings.`);assert.equal(issue.message.includes('PRIVATE_FIXTURE'),false);assert.equal(issue.message.includes(remote),false);
@@ -188,9 +195,18 @@ try{
  const base=await get('/api/v1/health?scope=movies');let overlay=structuredClone(base);const healthPattern='**/api/v1/health?*';
  await page.route(healthPattern,route=>new URL(route.request().url()).searchParams.get('scope')==='all'?route.continue():route.fulfill({json:overlay}));
  overlay.lifecycle.epoch='00000000-0000-4000-8000-000000000001';await refresh();await health.getByText('Not yet verified — requested checks are pending, stale, failed, or not yet observed.',{exact:true}).waitFor();overlay=structuredClone(base);await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();await dismiss();
- overlay.summary={total:6,current:1,never_run:2,stale:3,failed:2,non_ok:2};overlay.total=6;overlay.active_command=null;overlay.lifecycle.schedule_error='health_invariant';overlay.lifecycle.grace_phase='pending';overlay.lifecycle.grace_due_at=1;
+ overlay.summary={total:6,current:1,never_run:2,stale:3,failed:2,non_ok:3};overlay.total=6;overlay.active_command=null;overlay.lifecycle.schedule_error='health_invariant';overlay.lifecycle.grace_phase='pending';overlay.lifecycle.grace_due_at=1;
  overlay.checks=['never_run','pending','running','stale','failed','current'].map((evaluation,n)=>({...base.checks[0],identity:{scope:n%2?'tv':'movies',check_key:`render_${n}`},evaluation,checked_at:n<3?null:base.checks[0].checked_at,observed_generation:n<3?null:base.checks[0].observed_generation,last_error:n===4?'owned_failed_probe':null}));overlay.coverage.identities=overlay.checks.map(check=>check.identity);overlay.issues=[{...base.issues[0],identity:overlay.checks[4].identity,severity:'warning',reason:'retained',message:'<script>unsafe</script> retained warning',wiki_url:'javascript:alert(1)',compatibility_type:'fixture'}];
+ // Even a cached Error from a stale check must follow a current Warning.
+ overlay.issues.push(
+   {...overlay.issues[0],identity:overlay.checks[3].identity,severity:'error',message:'Older cached error'},
+   {...overlay.issues[0],identity:overlay.checks[5].identity,message:'Current warning'}
+ );
  await refresh();await health.getByText('Scheduler error: health_invariant',{exact:true}).waitFor();for(const evaluation of ['never_run','pending','running','stale','failed','current'])await health.getByRole('heading',{name:new RegExp(`— ${evaluation.replaceAll('_',' ')}$`)}).waitFor();assert.equal(await health.getByRole('link',{name:'Check help'}).count(),0);assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);await health.getByText('warning: <script>unsafe</script> retained warning',{exact:true}).waitFor();
+ const ordered=await coverage.getByRole('article').allTextContents();
+ assert.match(ordered[0],/owned_failed_probe/);
+ assert.match(ordered[1],/Current warning/);
+ assert.match(ordered[2],/Older cached error/);
  // Empty page cannot hide nonzero scoped summary; zero system registry is never green.
  overlay.checks=[];overlay.issues=[];await refresh();await health.getByText('No checks on this page. Scoped summary above covers all registered checks.',{exact:true}).waitFor();assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);
  overlay.summary={total:0,current:0,never_run:0,stale:0,failed:0,non_ok:0};overlay.total=0;overlay.coverage.identities=[];await health.getByLabel('Health scope').selectOption('system');await idle(health);await health.getByText('No registered checks in this scope.',{exact:true}).waitFor();assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);
@@ -240,4 +256,5 @@ try{
  await allIssues.check();await idle(health);await refresh();const rootRow=health.getByRole('article',{name:'TV · root folder',exact:true});await assertIssue(rootRow,rootIssue);
  assert.equal(await rootRow.getByRole('link',{name:'Check help'}).getAttribute('href'),'https://wiki.servarr.com/sonarr/system#missing-root-folder');assert.deepEqual(errors,[]);
  console.log('PASS actual API: hc.034 missing TV root folder Error rendered with message and help link; hc.035 mount check healthy for an absent folder');
+ await checkHealthRecovery(browser,origin);
 }catch(error){console.error('PAGESTATE', (await page.locator('body').innerText()).slice(0,10000));console.error('PAGEERRORS',errors);throw error;}finally{for(const release of held)release();await page.unrouteAll({behavior:'wait'});await browser.close();}

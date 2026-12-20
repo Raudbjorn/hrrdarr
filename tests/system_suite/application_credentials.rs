@@ -61,7 +61,7 @@ impl Fixture {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
-        let app = backup::router(db.clone());
+        let app = backup::router(db.clone()).merge(hrrdarr::health::router(db.clone()));
         let protected = host
             .for_installed_ui()
             .apply_with_identity(app, bound, db.clone())
@@ -159,6 +159,98 @@ const TARGETS: [(&str, &str); 3] = [
     ("sonarr", "/sonarr/api/v3/system/status"),
     ("radarr", "/radarr/api/v3/system/status"),
 ];
+
+#[tokio::test]
+async fn health_stream_reauthenticates_and_recovers_an_ahead_cursor() {
+    let root =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-stream-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("library.db");
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(Some(&path)).await;
+    let stream = "/api/v1/health/events?after_sequence=42";
+    assert_eq!(server.get(stream).send().await.unwrap().status(), 401);
+    assert_eq!(
+        server
+            .get(stream)
+            .header(COOKIE, &admin.cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    for app in ["sonarr", "radarr"] {
+        let key = server.issue(&admin, app, 0).await;
+        assert_eq!(
+            server
+                .get(stream)
+                .header("x-api-key", key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    let authorized = |url: &str| {
+        server
+            .get(url)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+    };
+    assert_eq!(
+        authorized("/api/v1/health/events?after_sequence=-1")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let mut response = authorized(stream).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    assert!(
+        response.headers()[CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+    let mut frame = Vec::new();
+    while !frame.ends_with(b"\n\n") {
+        frame.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+        assert!(frame.len() < 2048);
+    }
+    let frame = String::from_utf8(frame).unwrap();
+    assert!(
+        frame.contains("event: transitions") && frame.contains("id: 0"),
+        "{frame}"
+    );
+    let page: Value = serde_json::from_str(
+        frame
+            .lines()
+            .find_map(|s| s.strip_prefix("data: "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page["gap"], true);
+    assert_eq!(page["next_cursor"], 0);
+    assert_eq!(page["items"], json!([]));
+    drop(response);
+    assert!(
+        server
+            .post("/api/v1/auth/logout", json!({}))
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(authorized(stream).send().await.unwrap().status(), 401);
+    server.shutdown().await;
+}
 
 #[tokio::test]
 async fn rotated_application_keys_remain_separate_across_restart_and_revoke() {

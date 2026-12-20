@@ -237,6 +237,12 @@ async fn scoped_items_remote_failures_and_cached_cooldown_are_distinct() {
             .0,
         200
     );
+    // hc.017 still makes the read even when automatic polling is suppressed.
+    // The same remote errors must therefore be observed for blocked TV and unblocked movies.
+    let c = db.connect().await.unwrap();
+    c.execute("INSERT INTO download_client_status(provider_id,media_type,config_revision,escalation_level,initial_failure_at,last_failure_at,disabled_until,next_health_at)
+               SELECT id,'tv',revision,1,1,1,unixepoch()+3600,unixepoch()+3600 FROM providers WHERE id=?", [id.as_str()]).await.unwrap();
+    drop(c);
     // Mode 13: a 404 from the item-list route is a rejected remote route, not unevaluated.
     for mode in [0, 7, 1, 2, 4, 13] {
         p.mode.store(mode, Ordering::SeqCst);
@@ -375,6 +381,19 @@ async fn current_revision_fences_success_and_failure_and_cancellation_releases_l
     api_task.stop().await;
     peer_task.stop().await;
 }
+// Reasoning: every current-backoff change invalidates all observations whose
+// enabled set excludes blocked clients. CDH and item communication still probe them.
+fn depends_on_client_backoff(key: &str) -> bool {
+    matches!(
+        key,
+        "download_client_backoff"
+            | "download_client_root_folder"
+            | "remote_path_mapping"
+            | "download_client_automatic_removal"
+            | "download_client_sorting"
+    )
+}
+
 #[tokio::test]
 async fn provider_test_markers_deduplicate_normalized_outcomes_and_rollback_atomically() {
     let (_scratch, db, api, api_task, _client, p, endpoint, peer_task) = fixture().await;
@@ -412,12 +431,10 @@ async fn provider_test_markers_deduplicate_normalized_outcomes_and_rollback_atom
     assert_eq!(request(&api, "POST", &test_path, Value::Null).await.0, 502);
     let failed = generations(&db).await;
     for (old, new) in first.iter().zip(&failed) {
-        // Reasoning: 0051 persists the first failure and invalidates its scoped backoff check as well.
-        if matches!(
-            old.1.as_str(),
-            "download_client_communication" | "download_client_backoff"
-        ) {
-            assert_eq!(new.2, old.2 + 1);
+        let relevant =
+            old.1 == "download_client_communication" || depends_on_client_backoff(&old.1);
+        assert_eq!(new.2, old.2 + i64::from(relevant), "{}", old.1);
+        if relevant {
             assert!(new.3 <= old.3);
         }
     }
@@ -435,7 +452,8 @@ async fn provider_test_markers_deduplicate_normalized_outcomes_and_rollback_atom
     let repeated_failures = failure_times().await;
     let repeated = generations(&db).await;
     let mut expected = failed.clone();
-    // Reasoning: repeated Test failures keep communication deduplicated, while 0051 records a new failure timestamp per scope.
+    // Repeated failures deduplicate communication. Changed timestamps still
+    // invalidate the scoped backoff consumers without postponing work.
     for (scope, previous) in first_failures {
         let changed = repeated_failures
             .iter()
@@ -443,20 +461,12 @@ async fn provider_test_markers_deduplicate_normalized_outcomes_and_rollback_atom
             .unwrap()
             .1
             != previous;
-        let before = expected
-            .iter_mut()
-            .find(|row| row.0 == scope && row.1 == "download_client_backoff")
-            .unwrap();
-        before.2 += i64::from(changed);
-        if changed {
-            assert!(
-                repeated
-                    .iter()
-                    .find(|row| row.0 == scope && row.1 == "download_client_backoff")
-                    .unwrap()
-                    .3
-                    <= before.3
-            );
+        for (before, after) in expected.iter_mut().zip(&repeated) {
+            if before.0 == scope && depends_on_client_backoff(&before.1) && changed {
+                before.2 += 1;
+                assert!(after.3 <= before.3);
+                before.3 = after.3;
+            }
         }
     }
     assert_eq!(repeated, expected);
@@ -545,7 +555,7 @@ async fn unreadable_credentials_invalid_configuration_and_provider_bound_are_une
     }
     assert_eq!(
         after, expected,
-        "only the two scoped backoff checks may change"
+        "only the scoped indexer backoff consumers may change"
     );
     assert_eq!(
         evaluate_communication(&db, &client, MediaDomain::Tv)
@@ -689,12 +699,10 @@ async fn identical_tests_do_not_invalidate_blocked_probe_but_changed_outcomes_do
             assert_eq!(
                 new.2,
                 old.2
-                    // Reasoning: this first failed Test also creates scoped client backoff history.
-                    + if matches!(old.1.as_str(), "download_client_communication" | "download_client_backoff") {
-                        1
-                    } else {
-                        0
-                    }
+                    + i64::from(
+                        old.1 == "download_client_communication"
+                            || depends_on_client_backoff(&old.1)
+                    )
             );
         }
         p.release.notify_one();

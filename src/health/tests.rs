@@ -814,7 +814,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
     for attempt in 1..=3 {
         let cmd = take(&c, id, 110 + attempt * 10).await;
         // Reasoning: registry now contains nine checks per domain (0050 adds indexer_status/indexer_failures); retry must retain all eighteen.
-        assert_eq!(cmd.members.len(), 44); // Reasoning: 0136 adds six readiness checks.
+        assert_eq!(cmd.members.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
         assert_eq!(i64::from(cmd.attempts), attempt);
         publish_outcomes(&c, &cmd, mixed(&cmd, attempt != 2), 111 + attempt * 10)
             .await
@@ -828,7 +828,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
                 "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
             )
             .await,
-            if attempt < 3 { 44 } else { 0 } // Reasoning: 0136 adds six readiness checks.
+            if attempt < 3 { 63 } else { 0 } // Reasoning: 0153 adds 19 deployment and client checks.
         );
         assert_eq!(
             lifecycle(&c).await.unwrap().last_batch_completed_at,
@@ -881,7 +881,7 @@ async fn communication_partial_grace_exhaustion_preserves_other_reasons_and_late
             "SELECT count(*) FROM health_checks WHERE pending_reasons=1"
         )
         .await,
-        44 // Reasoning: 0136 adds six readiness checks.
+        63 // Reasoning: 0153 adds 19 deployment and client checks.
     );
     tick(&c, 1032).await;
     let ordinary = take(&c, active(&c).await.unwrap().unwrap().id, 1032).await;
@@ -944,7 +944,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
     let id = admit(&c, HealthScope::All, 100).await;
     let cmd = take(&c, id, 100).await;
     // Reasoning: the full registry now has twenty members (0051 adds one client backoff check per domain), so every member needs an outcome.
-    publish(&c, &cmd, Ok(vec![None; 44]), 101).await.unwrap(); // Reasoning: 0136 adds six readiness checks.
+    publish(&c, &cmd, Ok(vec![None; 63]), 101).await.unwrap(); // Reasoning: 0153 adds 19 deployment and client checks.
     for at in 200..212 {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -998,7 +998,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
             "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
         )
         .await,
-        44 // Reasoning: 0136 adds six readiness checks.
+        63 // Reasoning: 0153 adds 19 deployment and client checks.
     );
 }
 
@@ -1120,12 +1120,15 @@ async fn communication_aggregate_deadline_retains_completed_results_and_releases
     let (_, client) = crate::providers::router_with_refresh(db.clone(), None);
     let id = admit(&c, HealthScope::Tv, 101).await;
     let cmd = take(&c, id, 101).await;
-    // Reasoning: the aggregate deadline must outlast the checks that complete before the blocked
-    // one, or a starved host expires it before the probe is entered (observed under the parallel
-    // suite). The blocked request never answers, so the run still ends at the deadline.
-    let work = run_with_deadline(&db, &client, cmd, Duration::from_secs(10));
+    // Shared status probes now finish once at their own timeout. Expire the aggregate clock
+    // while the request is pending so the later fixture is demonstrably unvisited.
+    let deadline = Duration::from_secs(30);
+    let work = run_with_deadline(&db, &client, cmd, deadline);
     tokio::pin!(work);
     tokio::select! {r=&mut work=>panic!("did not reach blocked CDH: {}",r.is_ok()),_=entered.notified()=>{}}
+    tokio::time::pause();
+    tokio::time::advance(deadline).await;
+    tokio::time::resume();
     work.await.unwrap();
     assert_eq!(
         read(&c, id).await.unwrap().error_code.as_deref(),
@@ -1192,7 +1195,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
             "SELECT count(*) FROM health_checks WHERE scope='tv' AND pending_reasons>0"
         )
         .await,
-        20 // Reasoning: 0136 adds two TV deployment checks.
+        29 // Reasoning: 0153 adds nine TV checks.
     );
     assert_eq!(
         count(
@@ -1213,7 +1216,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
     tick(&c, 106).await;
     let next = active(&c).await.unwrap().unwrap();
     assert_ne!(next.id, id);
-    assert_eq!(next.members.len(), 20); // Reasoning: 0136 adds two TV deployment checks.
+    assert_eq!(next.members.len(), 29); // Reasoning: 0153 adds nine TV checks.
     assert!(
         next.members
             .iter()
@@ -1451,9 +1454,19 @@ async fn removed_metadata_scheduled_dispatch_and_invalid_identity_preserve_prior
         let mut results = Vec::new();
         for member in &cmd.members {
             if timestamp == 21700 {
-                assert_ne!(member.captured_reasons.unwrap() & SCHEDULED, 0);
+                // SQLite joins the overdue startup grace recheck, but never the six-hour schedule.
+                let reasons = member.captured_reasons.unwrap();
+                assert_eq!(
+                    reasons & SCHEDULED != 0,
+                    member.identity.check_key != "sqlite_version"
+                );
+                assert_ne!(reasons & GRACE, 0);
             }
-            results.push(evaluate(&db, &client, member).await.0);
+            results.push(
+                evaluate(&db, &client, member, &deployment::Probes::default())
+                    .await
+                    .0,
+            );
         }
         publish_outcomes(&c, &cmd, results, timestamp + 1)
             .await
@@ -1510,7 +1523,7 @@ async fn indexer_marker_state(c: &Connection) -> Vec<(String, String, i64, i64, 
 async fn indexer_configuration_marker_is_scoped_transactional_and_debounced() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 44); // Reasoning: 0136 adds six readiness checks.
+    assert_eq!(initial.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(indexer_configuration_changed(&c, media).await.is_err());
     }
@@ -1582,7 +1595,7 @@ async fn indexer_configuration_exhaustion_preflights_all_keys_and_rolls_back_aut
             .await
             .unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 44); // Reasoning: 0136 adds six readiness checks.
+        assert_eq!(before.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -1617,20 +1630,22 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
                 .map(|v| (v.severity, v.reason, v.compatibility_type))
         }
     };
-    // Nothing configured: search reports the single none-enabled Error; RSS does not duplicate it.
+    // Search absence warns even when nothing is configured. RSS absence independently errors.
     for scope in [HealthScope::Tv, HealthScope::Movies] {
         let (severity, reason_text, _) = reason(scope, "indexer_search").await.unwrap();
-        assert_eq!(severity, HealthSeverity::Error);
+        assert_eq!(severity, HealthSeverity::Warning);
         assert_eq!(reason_text, "indexers_none_enabled");
-        assert!(reason(scope, "indexer_rss").await.is_none());
+        let (severity, reason_text, _) = reason(scope, "indexer_rss").await.unwrap();
+        assert_eq!(severity, HealthSeverity::Error);
+        assert_eq!(reason_text, "indexer_rss_unavailable");
     }
     // A TV-only indexer with every operation off, a disabled indexer and a client never make Movies eligible.
     c.execute_batch("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','torznab','A',1,1,1,1,'http://127.0.0.1:1/'),('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','newznab','B',0,1,1,1,'http://127.0.0.1:1/'),('cccccccc-cccc-4ccc-8ccc-cccccccccccc','qbittorrent','C',1,1,1,1,'http://127.0.0.1:1/');
         INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year,enable_rss,enable_automatic_search,enable_interactive_search) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','torznab','tv','[5000]','[]',0,NULL,0,0,0);").await.unwrap();
-    assert_eq!(
-        reason(HealthScope::Tv, "indexer_search").await.unwrap().1,
-        "indexer_automatic_search_unavailable"
-    );
+    // Automatic takes precedence over the simultaneous interactive gap.
+    let (severity, reason_text, _) = reason(HealthScope::Tv, "indexer_search").await.unwrap();
+    assert_eq!(severity, HealthSeverity::Warning);
+    assert_eq!(reason_text, "indexer_automatic_search_unavailable");
     assert_eq!(
         reason(HealthScope::Tv, "indexer_rss").await.unwrap().1,
         "indexer_rss_unavailable"
@@ -1677,6 +1692,25 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
             .await
             .is_err()
     );
+    // The API path is part of the saved endpoint. A Torznab aggregate only
+    // matters while some operation can use this exact domain scope.
+    let db = std::sync::Arc::new(db);
+    let (_, client) = crate::providers::router_with_refresh(db.clone(), None);
+    c.execute("UPDATE providers SET endpoint='https://example.invalid/prefix/Torznab/All/API',revision=revision+1 WHERE name='A'", ()).await.unwrap();
+    let jackett = id(HealthScope::Tv, "jackett_all");
+    assert!(
+        discovery::evaluate(&db, &client, &jackett)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    c.execute("UPDATE provider_scopes SET enable_automatic_search=0,enable_interactive_search=0,enable_rss=0 WHERE media_type='tv'", ()).await.unwrap();
+    assert!(
+        discovery::evaluate(&db, &client, &jackett)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 // Binding marker tests retain all eighteen migration seeds (Reasoning: 0050 raises the
@@ -1685,7 +1719,7 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
 async fn indexer_client_marker_scoped_transaction_and_rollback() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 44); // Reasoning: 0136 adds six readiness checks.
+    assert_eq!(initial.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(
             indexer_client_configuration_changed(&c, media)
@@ -1797,7 +1831,7 @@ async fn indexer_client_marker_exhaustion_rolls_back_binding_authority() {
         .unwrap();
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,generation,compatibility_type) VALUES(?,'indexer_download_client',1,1,?,'IndexerDownloadClientCheck')",params![scope,MAX_INTEGER]).await.unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 44); // Reasoning: 0136 adds six readiness checks.
+        assert_eq!(before.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -1883,8 +1917,18 @@ async fn indexer_backoff_health_distinguishes_recent_persistent_and_expired_both
                 .unwrap()
                 .is_none()
         );
-        assert!(
+        // Both comparisons are inclusive. A single blocked source triggers both
+        // errors at six hours, and only the persistent error one second later.
+        assert_eq!(
             indexers::evaluate_status(&db, &recent, 21700)
+                .await
+                .unwrap()
+                .unwrap()
+                .severity,
+            HealthSeverity::Error
+        );
+        assert!(
+            indexers::evaluate_status(&db, &recent, 21701)
                 .await
                 .unwrap()
                 .is_none()
@@ -1904,12 +1948,12 @@ async fn indexer_backoff_health_distinguishes_recent_persistent_and_expired_both
         );
     }
     let second = backoff_provider(&c).await;
-    // Mixed ages are separate warnings; one category does not claim every indexer failed.
+    // Immediately after the overlap, neither age category includes every indexer.
     for (scope, media) in [(HealthScope::Tv, "tv"), (HealthScope::Movies, "movies")] {
         backoff_fact(&c, &second, media, 21699, 30000).await;
         for persistent in [false, true] {
             assert_eq!(
-                indexers::evaluate_status(&db, &backoff_identity(scope, persistent), 21700)
+                indexers::evaluate_status(&db, &backoff_identity(scope, persistent), 21701)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1931,11 +1975,23 @@ async fn indexer_backoff_health_distinguishes_recent_persistent_and_expired_both
             HealthSeverity::Error
         );
         assert!(
-            indexers::evaluate_status(&db, &backoff_identity(scope, false), 21700)
+            indexers::evaluate_status(&db, &backoff_identity(scope, false), 21701)
                 .await
                 .unwrap()
                 .is_none()
         );
+    }
+    // A healthy RSS feed counts toward the enabled set despite its lack of search.
+    let feed = Uuid::new_v4().to_string();
+    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'torrentrss','Active feed',1,1,1,1,'https://example.invalid/feed')", [feed.as_str()]).await.unwrap();
+    for scope in [HealthScope::Tv, HealthScope::Movies] {
+        c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,enable_rss,enable_automatic_search,enable_interactive_search) VALUES(?,'torrentrss',?,1,0,0)", params![feed.as_str(),scope.text()]).await.unwrap();
+        let issue = indexers::evaluate_status(&db, &backoff_identity(scope, true), 21701)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(issue.severity, HealthSeverity::Warning);
+        assert!(issue.message.starts_with("1 of 2"));
     }
     c.execute(
         "UPDATE providers SET enabled=0,revision=revision+1 WHERE id=?",
@@ -2040,11 +2096,21 @@ async fn indexer_backoff_boundaries_invalidate_once_and_restore_after_cancel_res
     tx.rollback().await.unwrap();
     assert_eq!(indexer_marker_state(&c).await, before);
     tick(&c, 21700).await;
+    // Recheck once at the end of the inclusive overlap, then only at retry expiry.
+    assert_eq!(
+        count(&c, "SELECT min(next_health_at) FROM indexer_status").await,
+        21701
+    );
+    let overlap = indexer_marker_state(&c).await;
+    tick(&c, 21700).await;
+    assert_eq!(indexer_marker_state(&c).await, overlap);
+    tick(&c, 21701).await;
     assert_eq!(
         count(&c, "SELECT min(next_health_at) FROM indexer_status").await,
         30000
     );
     let marked = indexer_marker_state(&c).await;
+    assert_ne!(marked, overlap);
     tick(&c, 21701).await;
     assert_eq!(indexer_marker_state(&c).await, marked);
     // Cancelled health work must not consume the remaining expiry timer.
@@ -2250,7 +2316,8 @@ async fn client_backoff_health_counts_domains_enabled_clients_and_exact_expiry()
 async fn client_backoff_expiry_rejects_stale_publication_and_survives_rollback() {
     let (_scratch, _db, c) = fixture_all().await;
     c.execute(
-        "DELETE FROM health_checks WHERE check_key!='download_client_backoff'",
+        // All five unblocked-status consumers must be invalidated in each domain.
+        "DELETE FROM health_checks WHERE check_key NOT IN ('download_client_backoff','download_client_root_folder','remote_path_mapping','download_client_automatic_removal','download_client_sorting')",
         (),
     )
     .await
@@ -2260,14 +2327,8 @@ async fn client_backoff_expiry_rejects_stale_publication_and_survives_rollback()
     init(&c, 100).await;
     let id = admit(&c, HealthScope::All, 100).await;
     let cmd = take(&c, id, 100).await;
-    let mut results = Vec::new();
-    for member in &cmd.members {
-        results.push(
-            client_backoff::evaluate(&c, &member.identity, 199)
-                .await
-                .unwrap(),
-        );
-    }
+    let results = vec![None; cmd.members.len()];
+    assert_eq!(results.len(), 10);
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await
@@ -2309,14 +2370,16 @@ async fn client_backoff_expiry_rejects_stale_publication_and_survives_rollback()
     );
     let next = admit(&c, HealthScope::All, 201).await;
     let cmd = take(&c, next, 201).await;
-    publish(&c, &cmd, Ok(vec![None, None]), 201).await.unwrap();
+    publish(&c, &cmd, Ok(vec![None; cmd.members.len()]), 201)
+        .await
+        .unwrap();
     assert_eq!(
         count(
             &c,
             "SELECT count(*) FROM health_checks WHERE severity=0 AND checked_at=201"
         )
         .await,
-        2
+        10
     );
 }
 #[tokio::test]
@@ -3104,7 +3167,23 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
 #[tokio::test]
 async fn outage_status_distinguishes_retry_partial_total_and_expiry_per_domain() {
     use crate::import_lists::{providers::FetchError, sync::fail_or_retry};
+    async fn observe(c: &Connection, at: i64) -> (HealthCommand, Vec<Option<HealthIssue>>) {
+        let id = admit(c, HealthScope::All, at).await;
+        let cmd = take(c, id, at).await;
+        let mut observations = Vec::new();
+        for member in &cmd.members {
+            observations.push(discovery::status(c, &member.identity, at).await.unwrap());
+        }
+        assert_eq!(observations.len(), 4);
+        (cmd, observations)
+    }
     let (_scratch, _db, c) = fixture_all().await;
+    c.execute(
+        "DELETE FROM health_checks WHERE check_key NOT IN ('notification_status','import_list_status')",
+        (),
+    )
+    .await
+    .unwrap();
     init(&c, 100).await;
     for scope in [HealthScope::Tv, HealthScope::Movies] {
         let media = scope.text();
@@ -3174,16 +3253,134 @@ async fn outage_status_distinguishes_retry_partial_total_and_expiry_per_domain()
                     HealthSeverity::Error
                 );
             }
+            if n == 1 {
+                // A revised destination or list must not inherit an existing block.
+                c.execute(
+                    "UPDATE notifications SET revision=revision+1 WHERE id=?",
+                    [id.as_str()],
+                )
+                .await
+                .unwrap();
+                c.execute(
+                    "UPDATE import_lists SET revision=revision+1 WHERE id=?",
+                    [id.as_str()],
+                )
+                .await
+                .unwrap();
+                for key in [&check, &notify] {
+                    let issue = discovery::status(&c, key, 100).await.unwrap().unwrap();
+                    assert_eq!(issue.severity, HealthSeverity::Warning);
+                    assert!(issue.message.starts_with("1 of 2"));
+                }
+                // An upgrade option without its import trigger is inactive. Only
+                // movies count a list that syncs membership without adding items.
+                c.execute(
+                    "UPDATE notification_scopes SET on_add=0,on_upgrade=1 WHERE notification_id=?",
+                    [id.as_str()],
+                )
+                .await
+                .unwrap();
+                c.execute(
+                    "UPDATE import_lists SET enable_automatic_add=0,revision=revision+1 WHERE id=?",
+                    [id.as_str()],
+                )
+                .await
+                .unwrap();
+                let notification = discovery::status(&c, &notify, 100).await.unwrap().unwrap();
+                assert_eq!(notification.severity, HealthSeverity::Error);
+                let list = discovery::status(&c, &check, 100).await.unwrap().unwrap();
+                assert_eq!(
+                    list.severity,
+                    if scope == HealthScope::Tv {
+                        HealthSeverity::Error
+                    } else {
+                        HealthSeverity::Warning
+                    }
+                );
+                c.execute(
+                    "UPDATE import_lists SET enabled=0,revision=revision+1 WHERE id=?",
+                    [id.as_str()],
+                )
+                .await
+                .unwrap();
+                let list = discovery::status(&c, &check, 100).await.unwrap().unwrap();
+                assert_eq!(list.severity, HealthSeverity::Error);
+            }
         }
         assert!(discovery::status(&c, &notify, 200).await.unwrap().is_none());
+        // Compare at the recorded deadline, independent of fixture execution speed.
+        let until = count(
+            &c,
+            &format!("SELECT disabled_until FROM import_list_outages WHERE media_type='{media}'"),
+        )
+        .await;
         assert!(
-            discovery::status(&c, &check, now().unwrap() + 1801)
+            discovery::status(&c, &check, until - 1)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            discovery::status(&c, &check, until)
                 .await
                 .unwrap()
                 .is_none()
         );
     }
-    tick(&c, now().unwrap() + 1801).await;
+    // Changing a deadline while a probe runs must invalidate each affected
+    // observation. An unchanged repeat must not emit another issue event.
+    let (cmd, results) = observe(&c, 100).await;
+    publish(&c, &cmd, Ok(results), 100).await.unwrap();
+    let (cmd, results) = observe(&c, 101).await;
+    let generation = count(&c, "SELECT sum(generation) FROM health_checks").await;
+    c.execute_batch(
+        "UPDATE notification_outages SET disabled_until=204;
+         UPDATE import_list_outages SET disabled_until=205;",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        count(&c, "SELECT sum(generation) FROM health_checks").await,
+        generation + 4
+    );
+    publish(&c, &cmd, Ok(results), 102).await.unwrap();
+    assert_eq!(
+        read(&c, cmd.id).await.unwrap().error_code.as_deref(),
+        Some("stale_inputs")
+    );
+    let (cmd, results) = observe(&c, 103).await;
+    publish(&c, &cmd, Ok(results), 103).await.unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_transitions WHERE kind='issue'"
+        )
+        .await,
+        4
+    );
+    // Notification expiry crosses publication, list expiry crosses a sweep.
+    // Neither stale result can replace the four current issues before recovery.
+    let (cmd, results) = observe(&c, 203).await;
+    publish(&c, &cmd, Ok(results), 204).await.unwrap();
+    assert_eq!(
+        read(&c, cmd.id).await.unwrap().error_code.as_deref(),
+        Some("stale_inputs")
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM health_checks WHERE severity=3").await,
+        4
+    );
+    tick(&c, 205).await;
+    let (cmd, results) = observe(&c, 206).await;
+    publish(&c, &cmd, Ok(results), 206).await.unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_transitions WHERE kind='restored'"
+        )
+        .await,
+        4
+    );
     assert_eq!(
         count(&c, "SELECT count(*) FROM notification_outages").await,
         0
@@ -3355,4 +3552,166 @@ async fn edited_list_does_not_inherit_outage_failures() {
         count(&c, "SELECT count(*) FROM import_list_outages").await,
         0
     );
+}
+
+#[tokio::test]
+async fn deployment_invalidation_expiry_scheduling_and_recovery() {
+    let (_scratch, db, c) = fixture_all().await;
+    c.execute("DELETE FROM health_checks WHERE check_key NOT IN ('update','api_key','password_reset_token','sqlite_version')",()).await.unwrap();
+    c.execute_batch(
+        "INSERT INTO administrator VALUES(1,NULL,'operator','$argon2id$test');
+                     INSERT INTO administrator_reset VALUES(1,lower(hex(zeroblob(32))),200);",
+    )
+    .await
+    .unwrap();
+    let reset = HealthIdentity {
+        scope: HealthScope::Tv,
+        check_key: "password_reset_token".into(),
+    };
+    assert_eq!(
+        deployment::reset(&c, &reset, 199)
+            .await
+            .unwrap()
+            .unwrap()
+            .severity,
+        HealthSeverity::Notice
+    );
+    let other = HealthIdentity {
+        scope: HealthScope::Movies,
+        ..reset.clone()
+    };
+    assert!(deployment::reset(&c, &other, 199).await.is_err());
+    init(&c, 100).await;
+    let cmd = take(&c, admit(&c, HealthScope::All, 100).await, 100).await;
+    assert_eq!(cmd.members.len(), 6);
+    deployment::release_checked(&db, true).await.unwrap();
+    let generations = count(
+        &c,
+        "SELECT sum(generation) FROM health_checks WHERE check_key='update'",
+    )
+    .await;
+    deployment::release_checked(&db, true).await.unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT sum(generation) FROM health_checks WHERE check_key='update'"
+        )
+        .await,
+        generations
+    );
+    publish(&c, &cmd, Ok(vec![None; 6]), 101).await.unwrap();
+    assert_eq!(
+        read(&c, cmd.id).await.unwrap().error_code.as_deref(),
+        Some("stale_inputs")
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE severity IS NOT NULL"
+        )
+        .await,
+        0
+    );
+    deployment::release_checked(&db, false).await.unwrap();
+    let cmd = take(&c, admit(&c, HealthScope::All, 150).await, 150).await;
+    publish(&c, &cmd, Ok(vec![None; 6]), 151).await.unwrap();
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE severity=1 AND scope='tv' AND check_key='password_reset_token'").await,1);
+    tick(&c, 199).await;
+    assert!(active(&c).await.unwrap().is_none());
+    tick(&c, 200).await;
+    let command = active(&c).await.unwrap().unwrap();
+    assert_eq!(command.members.len(), 1);
+    assert_eq!(command.members[0].identity, reset);
+    let cmd = take(&c, command.id, 200).await;
+    publish(&c, &cmd, Ok(vec![None]), 200).await.unwrap();
+    assert_eq!(count(&c,"SELECT count(*) FROM health_transitions WHERE kind='restored' AND check_key='password_reset_token'").await,1);
+    c.execute("UPDATE application_credentials SET revision=1,key_digest=lower(hex(zeroblob(32))) WHERE application='sonarr'",()).await.unwrap();
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='api_key' AND pending_reasons=8").await,1);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE scope='movies' AND pending_reasons<>0"
+        )
+        .await,
+        0
+    );
+    c.execute(
+        "UPDATE health_lifecycle SET grace_phase='expired',last_batch_completed_at=1000",
+        (),
+    )
+    .await
+    .unwrap();
+    tick(&c, 21700).await;
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE pending_reasons&2<>0"
+        )
+        .await,
+        5
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT pending_reasons FROM health_checks WHERE check_key='sqlite_version'"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn owner_moves_deletions_and_import_results_recheck_only_applicable_paths() {
+    let (_scratch, _db, c) = fixture_all().await;
+    c.execute_batch(
+        "INSERT INTO series(id,title,path) VALUES(1,'Pilot','/tv/Pilot');
+        INSERT INTO movie_metadata(id,title) VALUES(1,'Film');
+        INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/Film');",
+    )
+    .await
+    .unwrap();
+    for (table, scope, media) in [
+        ("series", "tv", MediaDomain::Tv),
+        ("movies", "movies", MediaDomain::Movies),
+    ] {
+        let before = count(
+            &c,
+            &format!("SELECT sum(generation) FROM health_checks WHERE scope<>'{scope}'"),
+        )
+        .await;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        tx.execute(
+            &format!("UPDATE {table} SET path='/changed/1' WHERE id=1"),
+            (),
+        )
+        .await
+        .unwrap();
+        tx.execute(&format!("DELETE FROM {table} WHERE id=1"), ())
+            .await
+            .unwrap();
+        assert_eq!(count(&tx,&format!("SELECT count(*) FROM health_checks WHERE scope='{scope}' AND check_key IN ('root_folder','import_list_root','mount_read_only') AND generation=3 AND pending_reasons=8")).await,3);
+        tx.execute("UPDATE health_checks SET pending_reasons=0,due_at=NULL,observed_generation=generation,observed_epoch=(SELECT epoch FROM health_lifecycle),checked_at=1,severity=0 WHERE scope=?",[scope]).await.unwrap();
+        tx.execute("UPDATE health_checks SET severity=3,reason='probe',message='probe',wiki_url='https://example.invalid' WHERE scope=? AND check_key='recycle_bin'",[scope]).await.unwrap();
+        path_diagnostics_changed(&tx, media, PathDiagnosticChange::Failure)
+            .await
+            .unwrap();
+        assert_eq!(count(&tx,&format!("SELECT count(*) FROM health_checks WHERE scope='{scope}' AND pending_reasons=8 AND check_key IN ('root_folder','import_list_root')")).await,2);
+        assert_eq!(count(&tx,&format!("SELECT pending_reasons FROM health_checks WHERE scope='{scope}' AND check_key='recycle_bin'")).await,0);
+        path_diagnostics_changed(&tx, media, PathDiagnosticChange::Completion)
+            .await
+            .unwrap();
+        assert_eq!(count(&tx,&format!("SELECT pending_reasons FROM health_checks WHERE scope='{scope}' AND check_key='recycle_bin'")).await,8);
+        assert_eq!(
+            count(
+                &tx,
+                &format!("SELECT sum(generation) FROM health_checks WHERE scope<>'{scope}'")
+            )
+            .await,
+            before
+        );
+        tx.rollback().await.unwrap();
+    }
 }

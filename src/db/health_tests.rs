@@ -292,10 +292,10 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         (),
     )
     .await?;
-    // Reasoning: 0136 brings the registry to twenty TV identities; every admission retains generation1.
+    // Reasoning: 0153 brings the registry to 29 TV identities; every admission retains generation1.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        20 // Reasoning: 0136 adds two TV deployment checks.
+        29 // Reasoning: 0153 adds nine TV checks.
     );
     assert_eq!(
         scalar(
@@ -303,7 +303,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_command_checks WHERE admitted_generation=1"
         )
         .await?,
-        20, // Reasoning: 0136 adds two TV deployment checks.
+        29, // Reasoning: 0153 adds nine TV checks.
         "later dirty generation is not cancellation ownership"
     );
     c.execute(
@@ -466,7 +466,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_checks WHERE scope='movies' AND severity=0"
         )
         .await?,
-        24 // Reasoning: 0136 adds four movie readiness checks.
+        34 // Reasoning: 0153 adds ten movie checks.
     );
     assert!(
         c.execute(
@@ -477,8 +477,8 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         .is_err(),
         "byte ceiling, not scalar count"
     );
-    // Reasoning: 0136 brings the registry to 44 rows, leaving 84 slots within the 128 cap.
-    for i in 0..84 {
+    // Reasoning: 0153 brings the registry to 63 rows, leaving 65 slots within the 128 cap.
+    for i in 0..65 {
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system',?,0,0,'FutureCheck')",[format!("check_{i}")]).await?;
     }
     assert!(c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system','overflow',0,0,'FutureCheck')",()).await.is_err());
@@ -497,7 +497,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        2560 // Reasoning: 0136 gives twenty TV identities per retained command (128 * 20).
+        3712 // Reasoning: 0153 gives 29 TV identities per retained command (128 * 29).
     );
     // Migration43 requires explicit attempt provenance on all new diagnostic events.
     let event_command = uuid::Uuid::new_v4().to_string();
@@ -781,7 +781,7 @@ async fn health_communication_upgrade_rollback_reopen_and_attempt_identity() -> 
         assert_eq!(version(&c).await?, crate::db::latest_schema_version());
         assert_eq!(rows(&c, "health_transitions").await?, before);
         assert_eq!(rows(&c, "sqlite_sequence").await?, sequence);
-        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 44); // Reasoning: 0136 adds six readiness checks.
+        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 63); // Reasoning: 0153 adds 19 deployment and client checks.
     }
     Ok(())
 }

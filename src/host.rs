@@ -80,6 +80,7 @@ pub struct HostSettings {
 #[derive(Clone, Debug)]
 pub struct HostConfig {
     sign_in: auth::SignIn,
+    deployment: Option<Arc<crate::health::deployment::Settings>>,
     bind: SocketAddr,
     installed_ui: bool,
     bind_source: HostSettingSource,
@@ -100,6 +101,9 @@ impl HostConfig {
             networks.as_deref(),
         )?;
         config.sign_in = auth::SignIn::from_env()?;
+        config.deployment = Some(Arc::new(crate::health::deployment::Settings::from_env(
+            config.sign_in.clone(),
+        )?));
         Ok(config)
     }
 
@@ -138,6 +142,7 @@ impl HostConfig {
         }
         Ok(Self {
             sign_in: auth::SignIn::default(),
+            deployment: None,
             bind: bind_address,
             installed_ui: false,
             bind_source: if bind.is_some() {
@@ -195,9 +200,14 @@ impl HostConfig {
             std::mem::take(&mut self.sign_in),
         )
         .await?;
+        if let Some(settings) = self.deployment.take() {
+            db.deployment
+                .set(settings)
+                .map_err(|_| "deployment already initialized")?;
+        }
         // Only an authenticated operator may request a local release check.
         let app = if auth.is_some() {
-            app.merge(crate::diagnostics::releases::router(db.local_path()))
+            app.merge(crate::diagnostics::releases::router(&db))
         } else {
             app
         };
@@ -270,7 +280,7 @@ impl HostConfig {
 }
 
 /// Never substitute defaults for an explicitly supplied non-Unicode deployment value.
-fn environment_value(name: &str) -> Result<Option<String>, &'static str> {
+pub(crate) fn environment_value(name: &str) -> Result<Option<String>, &'static str> {
     match std::env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),

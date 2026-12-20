@@ -256,10 +256,11 @@ fn matches_digest(dir: &File, name: &str, expected: &str) -> bool {
 struct Checker {
     source: Option<Arc<Source>>,
     report: watch::Sender<ReleaseChecks>,
+    db: std::sync::Weak<crate::db::Database>,
 }
 
 impl Checker {
-    fn start(config: Checked<Source>) -> Arc<Self> {
+    fn start(config: Checked<Source>, db: std::sync::Weak<crate::db::Database>) -> Arc<Self> {
         let report = watch::Sender::new(ReleaseChecks {
             channel: config.as_ref().ok().map(|source| source.channel.clone()),
             target: platform(),
@@ -269,6 +270,7 @@ impl Checker {
         });
         let checker = Arc::new(Self {
             source: config.ok().map(Arc::new),
+            db,
             report,
         });
         if checker.source.is_some() {
@@ -316,6 +318,17 @@ impl Checker {
                 ReleaseCheckResult::Available { .. } => "available",
                 ReleaseCheckResult::Failed { .. } => "failed",
             };
+            if let Some(db) = checker.db.upgrade()
+                && !matches!(result, ReleaseCheckResult::Failed { .. })
+                && crate::health::deployment::release_checked(
+                    &db,
+                    matches!(result, ReleaseCheckResult::Available { .. }),
+                )
+                .await
+                .is_err()
+            {
+                eprintln!("event=release_health_invalidation_failed");
+            }
             checker.report.send_modify(|report| {
                 report.checking = false;
                 report.history.insert(
@@ -333,11 +346,14 @@ impl Checker {
     }
 }
 
-pub(crate) fn router(database: Option<&Path>) -> Router {
+pub(crate) fn router(database: &Arc<crate::db::Database>) -> Router {
     Router::new()
         .route("/api/v1/system/updates/check", get(read).post(check))
         .layer(DefaultBodyLimit::max(1024))
-        .with_state(Checker::start(Source::configured(database)))
+        .with_state(Checker::start(
+            Source::configured(database.local_path()),
+            Arc::downgrade(database),
+        ))
 }
 
 async fn read(
@@ -382,7 +398,7 @@ mod tests {
     async fn scheduled_checks_repeat_after_six_hours_and_share_the_manual_slot() {
         // A deliberately unusable directory makes every attempt terminate
         // without reading a package, including the periodic retry.
-        let checker = Checker::start(Ok(invalid_source()));
+        let checker = Checker::start(Ok(invalid_source()), std::sync::Weak::new());
         let mut updates = checker.report.subscribe();
         updates.wait_for(|s| s.history.len() == 1).await.unwrap();
         advance(INTERVAL - Duration::from_secs(1)).await;

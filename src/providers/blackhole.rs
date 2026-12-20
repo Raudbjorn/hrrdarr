@@ -232,6 +232,7 @@ pub(super) async fn status(
     let paths = folder(settings, domain)?;
     let dirs = blocking(move || paths.open(Uuid::nil())).await?;
     Ok(ClientStatusSnapshot::Status(ClientStatus {
+        sorting_applies: Some(false),
         domain,
         remote_root: dirs.paths.watch,
         root_source: RootSource::Category,

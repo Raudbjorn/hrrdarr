@@ -18,6 +18,7 @@ use subtle::ConstantTimeEq;
 use ts_rs::TS;
 
 const KEY_BYTES: usize = 16;
+pub(crate) const ISSUED_KEY_CHARS: usize = 2 * KEY_BYTES;
 const DB_TIMEOUT: Duration = Duration::from_secs(5);
 const KEY_HEADER: &str = "x-api-key";
 const MAX_REVISION: i64 = 9_007_199_254_740_991;

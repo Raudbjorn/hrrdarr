@@ -565,4 +565,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "retired_resource_ids",
         include_str!("../../migrations/0152_retired_resource_ids.sql"),
     ),
+    (
+        "domain_health",
+        include_str!("../../migrations/0153_domain_health.sql"),
+    ),
 ];

@@ -1018,9 +1018,8 @@ async fn until_removed_health(base: &str, media: &str, has_issue: bool) -> Value
         let (code, value) = request(
             base,
             "GET",
-            // 0129 moves removed_metadata across the first page boundary. Request an
-            // overlapping window so the check and its issue share a single snapshot.
-            &format!("/api/v1/health?scope={media}&offset=8"),
+            // 0153 places removed_metadata and its issue on the second page in both domains.
+            &format!("/api/v1/health?scope={media}&offset=16"),
             Value::Null,
         )
         .await;
