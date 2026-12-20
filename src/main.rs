@@ -268,7 +268,10 @@ async fn run() -> Result<(), ProcessFailure> {
         eprintln!("event=diagnostics_startup_record_failed");
     }
     let dispatcher = notification_dispatcher(&state)?;
-    let (app, refresh) = router_parts(state.clone(), dispatcher.clone());
+    // One artwork service for native and V3 routes, so they share single-flight downloads.
+    let artwork = hrrdarr::artwork::Service::new(state.db.clone())
+        .map_err(|e| ProcessFailure::at("artwork_transport", e))?;
+    let (app, refresh) = router_parts(state.clone(), dispatcher.clone(), artwork.clone());
     let listener = tokio::net::TcpListener::bind(host.bind_address())
         .await
         .map_err(|e| ProcessFailure::at("listener_bind", e))?;
@@ -309,6 +312,7 @@ async fn run() -> Result<(), ProcessFailure> {
         .layer(axum::Extension(state.metadata.clone()))
         // Both V3 release mounts share the native provider client and operation limits.
         .layer(axum::Extension(refresh.clone()))
+        .layer(axum::Extension(artwork))
         .layer(axum::Extension(dispatcher));
     control
         .ready(&state.db, &app, bound, &trial_host)
@@ -394,7 +398,9 @@ async fn run() -> Result<(), ProcessFailure> {
 #[cfg(test)]
 fn router(state: Arc<AppState>) -> Router {
     let dispatcher = notification_dispatcher(&state).unwrap_or_else(|_| panic!("test transport"));
-    router_parts(state, dispatcher).0
+    let artwork = hrrdarr::artwork::Service::new(state.db.clone())
+        .unwrap_or_else(|_| panic!("test artwork transport"));
+    router_parts(state, dispatcher, artwork).0
 }
 
 fn notification_dispatcher(
@@ -419,6 +425,7 @@ fn notification_dispatcher(
 fn router_parts(
     state: Arc<AppState>,
     dispatcher: Arc<hrrdarr::notifications::dispatcher::Dispatcher>,
+    artwork: Arc<hrrdarr::artwork::Service>,
 ) -> (Router, hrrdarr::providers::RefreshClient) {
     let (providers, refresh) =
         hrrdarr::providers::router_with_refresh(state.db.clone(), state.provider_key.clone());
@@ -449,6 +456,7 @@ fn router_parts(
         .merge(hrrdarr::media_files::router(state.db.clone()))
         .merge(hrrdarr::metadata_consumers::router(state.db.clone()))
         .merge(hrrdarr::credits::router(state.db.clone()))
+        .merge(hrrdarr::artwork::router(artwork))
         .merge(hrrdarr::library::router(state.db.clone()))
         .merge(hrrdarr::library::metadata_router(
             state.db.clone(),

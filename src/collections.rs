@@ -725,6 +725,18 @@ pub(crate) async fn apply_graph(
         params![graph.title.clone(), graph.overview.clone(), id],
     )
     .await?;
+    // Provider artwork is recorded, never exposed here; a refresh is its invalidation point.
+    if let (Some(images), Some(owner)) = (
+        &graph.images,
+        crate::artwork::ArtworkOwner::collection(graph.tmdb_id),
+    ) {
+        crate::artwork::record_sources(
+            c,
+            owner,
+            &crate::metadata::collections::artwork_sources(images),
+        )
+        .await?;
+    }
     // Replace the complete graph atomically, freeing capacity before admitting new members.
     c.execute(
         "DELETE FROM movie_collection_members WHERE collection_id=?",
@@ -733,6 +745,17 @@ pub(crate) async fn apply_graph(
     .await?;
     for member in &graph.movies {
         let part = &member.movie;
+        if let (Some(images), Some(owner)) = (
+            &member.images,
+            crate::artwork::ArtworkOwner::movie(part.tmdb_id),
+        ) {
+            crate::artwork::record_sources(
+                c,
+                owner,
+                &crate::metadata::collections::artwork_sources(images),
+            )
+            .await?;
+        }
         let existing = c
             .query(
                 "SELECT id FROM movie_metadata WHERE tmdb_id=?",

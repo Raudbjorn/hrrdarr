@@ -1887,6 +1887,12 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            // 0165 adds two tables with their indexes and one index on movie_credits; its
+            // backfill only writes rows into the new tables.
+            "artwork_cache" => {
+                "DROP INDEX movie_credits_person; DROP TABLE artwork_cache; \
+                 DROP TABLE artwork_sources;"
+            }
             // 0163 only replaces the two implementation guards; the 0096 versions are restored
             // verbatim below.
             "import_list_account_grants" => {

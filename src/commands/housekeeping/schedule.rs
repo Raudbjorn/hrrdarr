@@ -218,6 +218,10 @@ pub(crate) async fn worker_tick(db: &Database, policy: &Policy, at: i64) -> Resu
         // it, including when the system clock steps backwards during a pass.
         let completed = at.saturating_add(started.elapsed().as_secs() as i64);
         complete(&c, &pass, at, completed, result).await?;
+        // File removal stays outside the pass's transactions; a failure retries next pass.
+        if let Err(e) = crate::artwork::purge_retired(db, crate::artwork::PURGE_BATCH).await {
+            eprintln!("event=artwork_cache_purge_failed level=ERROR error={e}");
+        }
     }
     Ok(())
 }

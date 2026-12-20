@@ -1,0 +1,16 @@
+// Paths for the shared artwork route. A path names a provider identity and a cover type only;
+// the server chooses local title-folder artwork or its validated cache of the provider image.
+export type ArtworkKind = 'movie' | 'series' | 'collection' | 'person';
+export type TitleCover = 'poster' | 'fanart' | 'banner' | 'logo' | 'clearlogo' | 'landscape';
+
+const TITLE_COVERS: readonly string[] = ['poster', 'fanart', 'banner', 'logo', 'clearlogo', 'landscape'];
+
+/** `null` for an unsafe identity or a cover the kind cannot have; people have only headshots. */
+export function artworkPath(kind: 'person', id: number | null | undefined, cover?: 'headshot'): string | null;
+export function artworkPath(kind: Exclude<ArtworkKind, 'person'>, id: number | null | undefined, cover: TitleCover): string | null;
+export function artworkPath(kind: ArtworkKind, id: number | null | undefined, cover: string = 'headshot'): string | null {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return null;
+  const valid = kind === 'person' ? cover === 'headshot'
+    : ['movie', 'series', 'collection'].includes(kind) && TITLE_COVERS.includes(cover);
+  return valid ? `/api/v1/artwork/${kind}/${id}/${cover}` : null;
+}

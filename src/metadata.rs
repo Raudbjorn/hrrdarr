@@ -124,6 +124,11 @@ pub struct SeriesDetails {
     pub imdb_id: Option<String>,
     pub seasons: Vec<i64>,
     pub episodes: Vec<EpisodeDetails>,
+    /// Provider artwork for the artwork registry; never part of an API document. `None` is
+    /// absent from the source document and preserves recorded sources.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct EpisodeDetails {
@@ -163,6 +168,11 @@ pub struct MovieDetails {
     // Absent preserves stored membership; Clear (wire null) removes it; Present sets it.
     #[serde(default)]
     pub collection: CollectionAssociation,
+    /// Provider artwork for the artwork registry; never part of an API document. `None` is
+    /// absent from the source document and preserves recorded sources.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
 }
 pub use collections::CollectionSummary as CollectionRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -678,6 +688,8 @@ struct Show {
     imdb_id: Option<String>,
     seasons: Option<Vec<Season>>,
     episodes: Option<Vec<Episode>>,
+    // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
+    images: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -767,6 +779,7 @@ impl Show {
         });
         let genres = canonical_set(self.genres.take())?;
         let runtime = self.runtime;
+        let images = title_images(self.images.take());
         let summary = self.summary()?;
         SeriesDetails {
             runtime,
@@ -781,6 +794,7 @@ impl Show {
             imdb_id: summary.imdb_id,
             seasons: season_ids,
             episodes: details,
+            images,
         }
         .validated()
     }
@@ -812,6 +826,8 @@ struct Movie {
     original_language: Option<String>,
     alternative_titles: Option<Vec<AlternativeTitle>>,
     credits: Option<WireCredits>,
+    // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
+    images: Option<serde_json::Value>,
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -837,6 +853,26 @@ struct WireCreditImage {
     cover_type: String,
     url: String,
 }
+/// `[{coverType,url}]` entries with a recognized cover type; URLs are admitted by the artwork
+/// registry when recorded. A list (even empty) replaces recorded sources; anything that is not
+/// a list (absent, null, another shape) is treated as absent. Only the first
+/// `MAX_TITLE_IMAGES` entries are considered, and malformed entries are skipped.
+fn title_images(
+    images: Option<serde_json::Value>,
+) -> Option<Vec<(crate::artwork::CoverType, String)>> {
+    let serde_json::Value::Array(images) = images? else {
+        return None;
+    };
+    Some(crate::artwork::CoverType::sources(
+        images.iter().take(MAX_TITLE_IMAGES).filter_map(|image| {
+            Some((
+                image.get("coverType")?.as_str()?,
+                image.get("url")?.as_str()?,
+            ))
+        }),
+    ))
+}
+const MAX_TITLE_IMAGES: usize = 64;
 #[derive(Deserialize)]
 struct AlternativeTitle {
     title: String,
@@ -991,6 +1027,7 @@ impl Movie {
             alternative_titles,
             credits: credits.map(validate_credits).transpose()?,
             collection,
+            images: title_images(self.images),
         })
     }
 }
@@ -1219,6 +1256,44 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn title_images_never_fail_the_document() {
+        use crate::artwork::CoverType;
+        let movie = |images: serde_json::Value| {
+            serde_json::from_value::<Movie>(
+                serde_json::json!({"tmdbId":9,"title":"Fixture","images":images}),
+            )
+            .unwrap()
+            .details()
+            .unwrap()
+            .images
+        };
+        assert_eq!(
+            movie(serde_json::json!([
+                {"coverType":"Poster","url":"https://image.tmdb.org/t/p/original/a.jpg"},
+                {"coverType":"screenshot","url":"https://image.tmdb.org/s.jpg"},
+                {"coverType":"fanart"},
+                {"coverType":"fanart","url":7},
+                "not an object",
+                {"coverType":"Fanart","url":"https://image.tmdb.org/t/p/original/f.jpg","remoteUrl":"x"}
+            ])),
+            Some(vec![
+                (
+                    CoverType::Poster,
+                    "https://image.tmdb.org/t/p/original/a.jpg".into()
+                ),
+                (
+                    CoverType::Fanart,
+                    "https://image.tmdb.org/t/p/original/f.jpg".into()
+                ),
+            ])
+        );
+        // An explicit list (even empty) replaces sources; anything else preserves them.
+        assert_eq!(movie(serde_json::json!([])), Some(vec![]));
+        for absent in [serde_json::Value::Null, serde_json::json!({"poster":"x"})] {
+            assert_eq!(movie(absent), None);
+        }
+    }
     use axum::{
         Router,
         extract::{Path, Query},

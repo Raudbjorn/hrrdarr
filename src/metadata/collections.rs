@@ -55,11 +55,21 @@ impl std::fmt::Debug for CollectionImage {
     }
 }
 impl CollectionImage {
-    /// Source metadata only. Consumers must independently validate origin before fetching.
-    #[cfg(test)]
+    /// Source metadata only. Consumers must independently validate origin before fetching;
+    /// the artwork registry admits it against its host allowlist.
     pub(crate) fn source_url(&self) -> &str {
         &self.source_url
     }
+}
+/// Recordable artwork sources for a collection or member image list.
+pub(crate) fn artwork_sources(
+    images: &[CollectionImage],
+) -> Vec<(crate::artwork::CoverType, String)> {
+    crate::artwork::CoverType::sources(
+        images
+            .iter()
+            .map(|image| (image.cover_type.as_str(), image.source_url())),
+    )
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

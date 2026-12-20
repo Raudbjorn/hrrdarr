@@ -21,6 +21,35 @@ CREATE TABLE application_credentials (
    revision>0 AND typeof(key_digest)='text' AND length(key_digest)=64
    AND length(CAST(key_digest AS BLOB))=64 AND key_digest NOT GLOB '*[^0-9a-f]*'))
 ) WITHOUT ROWID;
+CREATE TABLE artwork_cache (
+ id INTEGER PRIMARY KEY,
+ domain TEXT NOT NULL CHECK(domain IN('movie','series','collection','person')),
+ owner_id INTEGER NOT NULL CHECK(owner_id BETWEEN 1 AND 9007199254740991),
+ cover_type TEXT NOT NULL CHECK(cover_type IN('poster','fanart','banner','logo','clearlogo','landscape','headshot')),
+ source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 9 AND 2048 AND instr(source_url,char(0))=0),
+ file_name TEXT NOT NULL UNIQUE CHECK(length(file_name)=32 AND file_name NOT GLOB '*[^0-9a-f]*'),
+ content_sha256 TEXT NOT NULL CHECK(length(content_sha256)=64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
+ byte_length INTEGER NOT NULL CHECK(byte_length BETWEEN 1 AND 8388608),
+ mime TEXT NOT NULL CHECK(mime IN('image/jpeg','image/png','image/gif','image/webp')),
+ fetched_at INTEGER NOT NULL CHECK(fetched_at>=0),
+ validated_at INTEGER NOT NULL CHECK(validated_at>=0),
+ etag TEXT CHECK(etag IS NULL OR (length(CAST(etag AS BLOB)) BETWEEN 1 AND 256 AND instr(etag,char(0))=0)),
+ last_modified TEXT CHECK(last_modified IS NULL OR (length(CAST(last_modified AS BLOB)) BETWEEN 1 AND 64 AND instr(last_modified,char(0))=0)),
+ stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN(0,1)),
+ retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN(0,1))
+) STRICT;
+CREATE TABLE artwork_sources (
+ id INTEGER PRIMARY KEY,
+ domain TEXT NOT NULL CHECK(domain IN('movie','series','collection','person')),
+ owner_id INTEGER NOT NULL CHECK(owner_id BETWEEN 1 AND 9007199254740991),
+ cover_type TEXT NOT NULL CHECK(cover_type IN('poster','fanart','banner','logo','clearlogo','landscape','headshot')),
+ remote_url TEXT NOT NULL CHECK(length(CAST(remote_url AS BLOB)) BETWEEN 9 AND 2048 AND substr(remote_url,1,8)='https://' AND instr(remote_url,char(0))=0),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision BETWEEN 1 AND 9007199254740991),
+ observed_at INTEGER NOT NULL CHECK(observed_at>=0),
+ UNIQUE(domain,owner_id,cover_type),
+ -- People have only headshots; titles and collections never do.
+ CHECK((domain='person')=(cover_type='headshot'))
+) STRICT;
 CREATE TABLE autotagging_rule_tags (
  rule_id INTEGER NOT NULL,
  media_type TEXT NOT NULL,
@@ -2425,6 +2454,9 @@ CREATE TABLE wanted_tv_scopes (
  season INTEGER CHECK(season BETWEEN 0 AND 65535),
  kind TEXT NOT NULL CHECK(kind IN ('missing','cutoff'))
 ) STRICT;
+CREATE UNIQUE INDEX artwork_cache_live ON artwork_cache(domain,owner_id,cover_type) WHERE retired=0;
+CREATE INDEX artwork_cache_retired ON artwork_cache(id) WHERE retired=1;
+CREATE INDEX artwork_sources_observed ON artwork_sources(observed_at,id);
 CREATE INDEX autotagging_rule_tags_tag ON autotagging_rule_tags(tag_id,rule_id);
 CREATE UNIQUE INDEX backup_commands_active ON backup_commands((1)) WHERE status IN ('queued','running');
 CREATE INDEX backup_commands_history ON backup_commands(created_at,id);
@@ -2529,6 +2561,7 @@ CREATE INDEX metadata_refresh_ready ON metadata_refresh_commands(status,next_att
 CREATE INDEX movie_collection_members_metadata ON movie_collection_members(metadata_id);
 CREATE INDEX movie_collection_tags_tag ON movie_collection_tags(tag_id,collection_id);
 CREATE INDEX movie_credits_page ON movie_credits(metadata_id,credit_type,credit_order,id);
+CREATE INDEX movie_credits_person ON movie_credits(person_tmdb_id);
 CREATE INDEX movie_tags_tag ON movie_tags(tag_id,movie_id);
 CREATE INDEX notification_deliveries_due ON notification_deliveries(state,next_attempt_at);
 CREATE INDEX notification_events_pending ON notification_events(fanned_out,sequence);

@@ -1,4 +1,5 @@
 pub(crate) static IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+mod artwork_cache;
 mod autotagging_api;
 mod autotagging_metadata_schema;
 mod blocklist_api;

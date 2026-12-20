@@ -1,11 +1,25 @@
-//! Serve existing local artwork companions only. The request never supplies
-//! a directory or provider URL, and lookup cannot trigger a download.
+//! Serve local artwork companions, then the validated remote artwork cache when the process
+//! supplies one. The request never supplies a directory or provider URL.
 use super::*;
 use crate::root_folders::{BUDGET, OBSERVERS};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use std::{fs::File, io::Read, path::Path as DiskPath};
 
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+/// Widths of the resized variants the pinned clients request (`poster-500.jpg`). No image
+/// library is available, so these names serve the original bytes.
+const RESIZED_WIDTHS: [&str; 6] = ["35", "70", "180", "250", "360", "500"];
+
+/// `poster-500.jpg` names the same artwork as `poster.jpg`.
+fn original_name(filename: &str) -> String {
+    if let Some((stem, ext)) = filename.rsplit_once('.')
+        && let Some((cover, width)) = stem.rsplit_once('-')
+        && RESIZED_WIDTHS.contains(&width)
+    {
+        return format!("{cover}.{ext}");
+    }
+    filename.to_owned()
+}
 
 fn kind(filename: &str) -> Result<&'static str> {
     let (stem, ext) = filename.rsplit_once('.').ok_or_else(missing)?;
@@ -79,10 +93,48 @@ fn read_file(folder: &str, filename: &str, mime: &str) -> Result<Vec<u8>> {
 pub(super) async fn read(
     State(app): State<Application>,
     Path((raw, filename)): Path<(String, String)>,
+    artwork: Option<axum::Extension<Arc<crate::artwork::Service>>>,
+    headers: axum::http::HeaderMap,
     query: RawQuery,
 ) -> Result<Response> {
     Selectors::new(query)?.finish()?;
     let id = positive(&raw)?;
+    let filename = original_name(&filename);
+    match (local(&app, id, &filename).await, artwork) {
+        (Err(Failure(StatusCode::NOT_FOUND)), Some(axum::Extension(service))) => {
+            remote(&app, &service, id, &filename, &headers).await
+        }
+        (result, _) => result,
+    }
+}
+
+// A title without a local companion falls back to its provider artwork, never another title's.
+async fn remote(
+    app: &Application,
+    service: &crate::artwork::Service,
+    id: i32,
+    filename: &str,
+    headers: &axum::http::HeaderMap,
+) -> Result<Response> {
+    let cover = filename
+        .rsplit_once('.')
+        .and_then(|(stem, _)| crate::artwork::CoverType::parse(stem))
+        .filter(|cover| *cover != crate::artwork::CoverType::Headshot)
+        .ok_or_else(missing)?;
+    let owner = service
+        .library_owner(app.domain, i64::from(id))
+        .await
+        .map_err(|f| Failure(f.status()))?
+        .ok_or_else(missing)?;
+    service
+        .remote(owner, cover)
+        .await
+        .map(|image| image.respond(headers))
+        .map_err(|f| Failure(f.status()))
+}
+
+async fn local(app: &Application, id: i32, filename: &str) -> Result<Response> {
+    let filename = filename.to_owned();
     let mime = kind(&filename)?;
     if !app.db.permits_local_imports() {
         return Err(unavailable());
