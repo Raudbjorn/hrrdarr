@@ -1,4 +1,6 @@
-//! Metadata refresh and TV searches share a domain-scoped V3 command namespace.
+//! Native command families share a domain-scoped V3 command namespace.
+mod batch;
+mod rescan;
 mod search;
 use super::*;
 use crate::commands::{
@@ -17,38 +19,80 @@ fn timestamp(seconds: i64) -> Result<String> {
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .ok_or_else(unavailable)
 }
-fn resource(id: i32, command: &MetadataCommand) -> Result<Value> {
-    let (name, label, body) = match command.target {
-        Target::Tv { series_id } => (
-            "RefreshSeries",
-            "Refresh Series",
-            json!({"name":"RefreshSeries","seriesIds":[wire_id(series_id)?]}),
-        ),
-        Target::Movies { movie_id } => (
-            "RefreshMovie",
-            "Refresh Movie",
-            json!({"name":"RefreshMovie","movieIds":[wire_id(movie_id)?]}),
-        ),
-    };
-    let (status, result) = match command.status {
+fn status_result(status: CommandStatus) -> (&'static str, &'static str) {
+    match status {
         CommandStatus::Queued | CommandStatus::RetryWait => ("queued", "unknown"),
         CommandStatus::Running => ("started", "unknown"),
         CommandStatus::Succeeded => ("completed", "successful"),
         CommandStatus::Failed => ("failed", "unsuccessful"),
         CommandStatus::Cancelled => ("cancelled", "unknown"),
-    };
-    let mut row = json!({"id":id,"name":name,"commandName":label,"body":body,"status":status,"result":result,"priority":command.priority,"queued":timestamp(command.created_at)?});
-    if let Some(start) = command.started_at {
+    }
+}
+
+fn progress(
+    row: &mut Value,
+    started: Option<i64>,
+    ended: Option<i64>,
+    error: Option<&str>,
+) -> Result<()> {
+    if let Some(start) = started {
         row["started"] = json!(timestamp(start)?);
     }
-    if let Some(end) = command.completed_at {
+    if let Some(end) = ended {
         row["ended"] = json!(timestamp(end)?);
     }
-    if let Some(error) = &command.error_code {
+    if let Some(error) = error {
         row["message"] = json!(error);
     }
+    Ok(())
+}
+
+fn refresh_fields(app: &Application) -> (&'static str, &'static str, &'static str) {
+    if app.is_tv() {
+        ("RefreshSeries", "Refresh Series", "seriesIds")
+    } else {
+        ("RefreshMovie", "Refresh Movie", "movieIds")
+    }
+}
+
+fn refresh(
+    app: &Application,
+    id: i32,
+    owners: &[i32],
+    state: CommandStatus,
+    priority: CommandPriority,
+    created: i64,
+) -> Result<Value> {
+    let (name, label, key) = refresh_fields(app);
+    let (status, result) = status_result(state);
+    Ok(
+        json!({"id":id,"name":name,"commandName":label,"body":{"name":name,key:owners},
+        "status":status,"result":result,"priority":priority,"queued":timestamp(created)?}),
+    )
+}
+
+fn resource(app: &Application, id: i32, command: &MetadataCommand) -> Result<Value> {
+    let target = match command.target {
+        Target::Tv { series_id } => series_id,
+        Target::Movies { movie_id } => movie_id,
+    };
+    let mut row = refresh(
+        app,
+        id,
+        &[wire_id(target)?],
+        command.status,
+        command.priority,
+        command.created_at,
+    )?;
+    progress(
+        &mut row,
+        command.started_at,
+        command.completed_at,
+        command.error_code.as_deref(),
+    )?;
     Ok(row)
 }
+
 pub(in crate::v3) async fn start(
     State(app): State<Application>,
     raw: RawQuery,
@@ -64,27 +108,9 @@ pub(in crate::v3) async fn start(
     {
         return Err(invalid());
     }
-    if app.is_tv()
-        && let Some(name) = fields.get("name").and_then(Value::as_str)
-    {
-        let season = name.eq_ignore_ascii_case("SeasonSearch");
-        if season || name.eq_ignore_ascii_case("SeriesSearch") {
-            fields.remove("name");
-            return search::start(&app, fields, season, client).await;
-        }
-    }
-    let (name, key) = if app.is_tv() {
-        ("RefreshSeries", "seriesIds")
-    } else {
-        ("RefreshMovie", "movieIds")
-    };
-    if !fields
-        .remove("name")
-        .and_then(|v| v.as_str().map(|s| s.eq_ignore_ascii_case(name)))
-        .unwrap_or(false)
-    {
+    let Value::String(name) = fields.remove("name").ok_or_else(invalid)? else {
         return Err(invalid());
-    }
+    };
     // The V3 resource echoes its target in a nested body. Accept the same
     // shape for resubmission, but never combine two sets of selectors.
     if let Some(nested) = fields.remove("body") {
@@ -95,45 +121,47 @@ pub(in crate::v3) async fn start(
             return Err(invalid());
         };
         if let Some(inner) = body.remove("name")
-            && !inner.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name))
+            && !inner
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(&name))
         {
             return Err(invalid());
         }
         fields = body;
     }
-    let id = if app.is_tv() && fields.contains_key("seriesId") {
-        id_field(fields.remove("seriesId").ok_or_else(invalid)?)?
+    if app.is_tv() {
+        let season = name.eq_ignore_ascii_case("SeasonSearch");
+        if season || name.eq_ignore_ascii_case("SeriesSearch") {
+            return search::start(&app, fields, season, client).await;
+        }
+    }
+    if name.eq_ignore_ascii_case(if app.is_tv() {
+        "RescanSeries"
     } else {
-        let selected = id_list(fields.remove(key).ok_or_else(invalid)?)?;
-        let [id] = selected.as_slice() else {
-            return Err(invalid());
-        };
-        *id
-    };
-    if !fields.is_empty() {
+        "RescanMovie"
+    }) {
+        return rescan::start(&app, fields).await;
+    }
+    let (expected, _, key) = refresh_fields(&app);
+    if !name.eq_ignore_ascii_case(expected) {
         return Err(invalid());
     }
-    let target = if app.is_tv() {
-        Target::Tv { series_id: id }
+    let owners = if app.is_tv() && fields.contains_key("seriesId") {
+        vec![id_field(fields.remove("seriesId").ok_or_else(invalid)?)?]
     } else {
-        Target::Movies { movie_id: id }
+        id_list(fields.remove(key).ok_or_else(invalid)?)?
     };
+    if !fields.is_empty()
+        || owners.is_empty()
+        || owners.iter().collect::<BTreeSet<_>>().len() != owners.len()
+    {
+        return Err(invalid());
+    }
     let c = commands::connection(&app.db).await.map_err(failure)?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let cmd = metadata::enqueue(
-        &tx,
-        target,
-        CommandPriority::Normal,
-        commands::now().map_err(failure)?,
-    )
-    .await
-    .map_err(failure)?;
-    let keys = [ids::digest(&cmd.id)?];
-    let assigned = ids::resolve_in(&tx, &app, Resource::Command, &keys).await?;
-    let id = *assigned.first().ok_or_else(unavailable)?;
-    let row = resource(id, &cmd)?;
+    let (id, row) = batch::admit(&tx, &app, &owners).await?;
     let location = format!("{}/api/v3/command/{id}", app.prefix());
     tx.commit().await?;
     Ok((StatusCode::CREATED, [(LOCATION, location)], Json(row)))
@@ -155,11 +183,25 @@ pub(in crate::v3) async fn list(State(app): State<Application>, raw: RawQuery) -
             .collect::<Result<Vec<_>>>()?;
         let assigned = ids::resolve(&app, Resource::Command, &keys).await?;
         for (cmd, id) in batch.iter().zip(assigned) {
-            items.push((cmd.status, cmd.priority, cmd.created_at, resource(id, cmd)?));
+            items.push((
+                cmd.status,
+                cmd.priority,
+                cmd.created_at,
+                resource(&app, id, cmd)?,
+            ));
         }
     }
+    for group in batch::read(&c, &app, None).await? {
+        items.push((
+            group.status,
+            CommandPriority::Normal,
+            group.created,
+            group.resource(&app)?,
+        ));
+    }
+    rescan::append(&c, &app, &mut items).await?;
     search::append(&c, &app, &mut items).await?;
-    // Order both command families together, with active work first.
+    // Order all command families together, with active work first.
     items.sort_by_key(|(status, priority, created, _)| {
         let group = match status {
             CommandStatus::Running => 0,
@@ -212,11 +254,17 @@ pub(in crate::v3) async fn one(
     Selectors::new(raw)?.finish()?;
     let id = positive(&key)?;
     let c = commands::connection(&app.db).await.map_err(failure)?;
+    if let Some(group) = batch::read(&c, &app, Some(id)).await?.pop() {
+        return Ok(Json(group.resource(&app)?));
+    }
+    if let Some(cmd) = rescan::lookup(&c, &app, id).await? {
+        return Ok(Json(rescan::resource(id, &cmd)?));
+    }
     if let Some(group) = search::lookup(&c, &app, id).await? {
         return Ok(Json(search::resource(id, &group)?));
     }
     let cmd = lookup(&c, &app, id).await?;
-    Ok(Json(resource(id, &cmd)?))
+    Ok(Json(resource(&app, id, &cmd)?))
 }
 
 pub(in crate::v3) async fn cancel(
@@ -230,15 +278,24 @@ pub(in crate::v3) async fn cancel(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    if let Some(group) = search::lookup(&tx, &app, id).await? {
+    if batch::read(&tx, &app, Some(id)).await?.pop().is_some() {
+        tx.execute(
+            "UPDATE metadata_refresh_commands SET status='cancelled',completed_at=?,error_code=NULL
+             WHERE completed_at IS NULL AND media_type=? AND id IN
+               (SELECT command_id FROM v3_refresh_members WHERE wire_id=?)",
+            params![commands::now().map_err(failure)?, app.media(), id],
+        )
+        .await?;
+    } else if let Some(cmd) = rescan::lookup(&tx, &app, id).await? {
+        rescan::cancel(&tx, &app, &cmd).await?;
+    } else if let Some(group) = search::lookup(&tx, &app, id).await? {
         commands::search::groups::cancel_in(&tx, group.id)
             .await
             .map_err(failure)?;
-        tx.commit().await?;
-        return Ok(StatusCode::OK);
+    } else {
+        let cmd = lookup(&tx, &app, id).await?;
+        let _cancelled = metadata::cancel_in(&tx, cmd.id).await.map_err(failure)?;
     }
-    let cmd = lookup(&tx, &app, id).await?;
-    let _cancelled = metadata::cancel_in(&tx, cmd.id).await.map_err(failure)?;
     tx.commit().await?;
     Ok(StatusCode::OK)
 }

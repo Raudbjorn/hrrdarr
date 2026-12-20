@@ -213,6 +213,7 @@ pub(crate) async fn events(
     db: &Database,
     q: EventQuery,
     include_system: bool,
+    sort_key: &str,
 ) -> Result<EventPage, Error> {
     let limit = q.limit.unwrap_or(50);
     let offset = q.offset.unwrap_or(0);
@@ -222,10 +223,13 @@ pub(crate) async fn events(
     {
         return Err(invalid());
     }
-    let order = if q.ascending.unwrap_or(false) {
-        "ASC"
-    } else {
-        "DESC"
+    // Events can share a timestamp. Break ties before slicing a page.
+    let order = match (sort_key, q.ascending.unwrap_or(false)) {
+        ("time", true) => "recorded_at ASC, id ASC",
+        ("time", false) => "recorded_at DESC, id DESC",
+        ("id", true) => "id ASC",
+        ("id", false) => "id DESC",
+        _ => return Err(invalid()),
     };
     let c = db.connect().await?;
     let tx = c.transaction().await?;
@@ -250,7 +254,21 @@ pub(crate) async fn events(
         .await?
         .ok_or_else(unavailable)?
         .get(0)?;
-    let mut rows=tx.query(&format!("SELECT id,recorded_at,scope,source,state,level,list_missing_count FROM system_events WHERE {FILTER} ORDER BY id {order} LIMIT ?4 OFFSET ?5"),params![q.scope,i64::from(include_system),q.level,i64::from(limit),i64::from(offset)]).await?;
+    let mut rows = tx
+        .query(
+            &format!(
+                "SELECT id,recorded_at,scope,source,state,level,list_missing_count
+            FROM system_events WHERE {FILTER} ORDER BY {order} LIMIT ?4 OFFSET ?5"
+            ),
+            params![
+                q.scope,
+                i64::from(include_system),
+                q.level,
+                i64::from(limit),
+                i64::from(offset)
+            ],
+        )
+        .await?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().await? {
         items.push(event(&row)?)
@@ -406,7 +424,9 @@ async fn event_page(
     State(db): State<Arc<Database>>,
     q: Result<Query<EventQuery>, QueryRejection>,
 ) -> Result<Json<EventPage>, Error> {
-    Ok(Json(events(&db, q.map_err(|_| invalid())?.0, false).await?))
+    Ok(Json(
+        events(&db, q.map_err(|_| invalid())?.0, false, "id").await?,
+    ))
 }
 type ClearBody = Result<Json<LogClear>, JsonRejection>;
 async fn clear_events(

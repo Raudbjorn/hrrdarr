@@ -5,9 +5,11 @@ mod backups;
 mod commands;
 mod extras;
 mod library;
+mod logs;
 #[path = "library/parse.rs"]
 mod parse;
 mod removal;
+mod rescan;
 use axum::Router;
 use hrrdarr::{
     api::MediaDomain,

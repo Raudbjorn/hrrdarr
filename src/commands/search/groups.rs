@@ -29,6 +29,12 @@ pub(crate) struct Group {
     indexer_id: Uuid,
     indexer_revision: i64,
     pub created_at: i64,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub started_at: Option<i64>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub completed_at: Option<i64>,
     pub status: CommandStatus,
     pub total: u32,
     pub completed: u32,
@@ -87,8 +93,10 @@ fn skipped(json: &str) -> Result<Vec<Skipped>> {
 
 pub(crate) async fn summaries(c: &Connection, id: Option<Uuid>) -> Result<Vec<Group>> {
     let mut rows=c.query("SELECT g.id,g.series_id,g.season,g.indexer_id,g.indexer_revision,g.created_at,
-        count(*),sum(m.status='succeeded'),sum(m.status='failed'),sum(m.status='cancelled'),sum(m.status='running'),g.request_id,g.skipped_json
+        count(*),sum(m.status='succeeded'),sum(m.status='failed'),sum(m.status='cancelled'),sum(m.status='running'),g.request_id,g.skipped_json,
+        min(c.started_at),CASE WHEN count(c.completed_at)=count(*) THEN max(c.completed_at) END
         FROM tv_search_groups g JOIN tv_search_members m ON g.id=m.group_id
+        LEFT JOIN search_commands c ON c.id=m.command_id AND c.media_type='tv'
         WHERE ?1 IS NULL OR g.id=?1 GROUP BY g.id ORDER BY g.created_at DESC,g.id LIMIT ?2",
         params![id.map(|v|v.to_string()),MAX_GROUPS+1]).await?;
     let mut result = Vec::new();
@@ -123,6 +131,8 @@ pub(crate) async fn summaries(c: &Connection, id: Option<Uuid>) -> Result<Vec<Gr
             indexer_id: uuid(r.get(3)?)?,
             indexer_revision: r.get(4)?,
             created_at: r.get(5)?,
+            started_at: r.get(13)?,
+            completed_at: r.get(14)?,
             status,
             total,
             completed,

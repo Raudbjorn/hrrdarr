@@ -1881,6 +1881,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let undo = match name.as_str() {
             "indexer_release_options" => "DROP TABLE indexer_release_options; DROP TABLE indexer_options; ALTER TABLE series DROP COLUMN imdb_id;",
             "client_controls" => "DROP TRIGGER client_control_after_import; DROP TABLE client_controls; DROP TABLE download_scope_options;",
+            "v3_refresh_batches" => "DROP TRIGGER v3_refresh_member_removed;
+                DROP TRIGGER v3_refresh_member_status; DROP TABLE v3_refresh_members;",
             "interactive_client" => {
                 // Restore the admission guard from before interactive client selection.
                 let previous = include_str!("../../migrations/0111_release_push.sql");

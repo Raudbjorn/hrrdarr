@@ -553,4 +553,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "interactive_client",
         include_str!("../../migrations/0149_interactive_client.sql"),
     ),
+    (
+        "v3_refresh_batches",
+        include_str!("../../migrations/0150_v3_refresh_batches.sql"),
+    ),
 ];

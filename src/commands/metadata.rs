@@ -85,7 +85,7 @@ impl MetadataCommand {
 }
 const COLUMNS: &str = "id,name,media_type,series_id,movie_id,external_id,metadata_id,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,records_updated";
 // Used only with the concrete command table, never ambiguous library integer IDs.
-const CURRENT: &str = "((media_type='tv' AND EXISTS(SELECT 1 FROM series s WHERE s.id=metadata_refresh_commands.series_id AND s.tvdb_id=metadata_refresh_commands.external_id)) OR (media_type='movies' AND EXISTS(SELECT 1 FROM movies m JOIN movie_metadata mm ON mm.id=m.metadata_id WHERE m.id=metadata_refresh_commands.movie_id AND m.metadata_id=metadata_refresh_commands.metadata_id AND mm.tmdb_id=metadata_refresh_commands.external_id)))";
+pub(crate) const CURRENT: &str = "((media_type='tv' AND EXISTS(SELECT 1 FROM series s WHERE s.id=metadata_refresh_commands.series_id AND s.tvdb_id=metadata_refresh_commands.external_id)) OR (media_type='movies' AND EXISTS(SELECT 1 FROM movies m JOIN movie_metadata mm ON mm.id=m.metadata_id WHERE m.id=metadata_refresh_commands.movie_id AND m.metadata_id=metadata_refresh_commands.metadata_id AND mm.tmdb_id=metadata_refresh_commands.external_id)))";
 fn row(r: libsql::Row) -> Result<MetadataCommand> {
     let target = match r.get::<String>(2)?.as_str() {
         "tv" => MetadataRefreshTarget::Tv {
@@ -129,6 +129,7 @@ pub(crate) async fn scoped_commands(c: &Connection, media: &str) -> Result<Vec<M
                 "SELECT {COLUMNS} FROM metadata_refresh_commands
                   WHERE media_type=?
                     AND NOT EXISTS(SELECT 1 FROM library_refresh_children WHERE command_id=metadata_refresh_commands.id)
+                    AND NOT EXISTS(SELECT 1 FROM v3_refresh_members WHERE command_id=metadata_refresh_commands.id)
                   ORDER BY created_at DESC,id LIMIT ?"
             ),
             params![media, MAX_COMMANDS + 1],

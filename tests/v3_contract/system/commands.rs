@@ -3,6 +3,11 @@ use super::*;
 use hrrdarr::host::HostConfig;
 use std::net::SocketAddr;
 
+const REFRESH: [(&str, &str, &str, &str); 2] = [
+    ("sonarr", "RefreshSeries", "seriesIds", "tv"),
+    ("radarr", "RefreshMovie", "movieIds", "movies"),
+];
+
 pub(super) async fn installed(db: Arc<Database>) -> Result<(String, Listener), Error> {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = socket.local_addr()?;
@@ -107,6 +112,35 @@ pub(super) async fn operator_headers(
     Ok(operator)
 }
 
+async fn submit_refresh(
+    client: &reqwest::Client,
+    origin: &str,
+    app: &str,
+    body: &Value,
+) -> Result<Value, Error> {
+    let path = format!("/{app}/api/v3/command");
+    let submitted = client
+        .post(format!("{origin}{path}"))
+        .header("content-type", "application/json")
+        .body(json!({"name":body["name"],"priority":"high","body":body}).to_string())
+        .send()
+        .await?;
+    assert_eq!(submitted.status(), 201);
+    let location = submitted.headers()["location"].to_str()?.to_string();
+    let started: Value = serde_json::from_slice(&submitted.bytes().await?)?;
+    let id = started["id"].as_i64().unwrap();
+    assert!(id > 0);
+    assert_eq!(location, format!("{path}/{id}"));
+    // Refresh priority is controller-selected even when the client requests high.
+    assert_eq!(started["priority"], "normal");
+    assert_eq!(started["status"], "queued");
+    assert_eq!(started["result"], "unknown");
+    assert_eq!(started["body"], *body);
+    assert!(started["queued"].as_str().unwrap().ends_with('Z'));
+    assert!(started.get("ended").is_none());
+    Ok(started)
+}
+
 #[tokio::test]
 async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_target()
 -> Result<(), Error> {
@@ -115,35 +149,31 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
     std::fs::create_dir(&scratch.0)?;
     let path = scratch.0.join("instance.db");
     let db = Arc::new(Database::open_local(&path).await?);
-    db.connect()
-        .await?
-        .execute_batch(
-            "
+    let c = db.connect().await?;
+    c.execute_batch(
+        "
         INSERT INTO series(id,tvdb_id,title,path) VALUES(7,777,'TV','/tv/TV');
         INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(81,777,'Film');
         INSERT INTO movies(id,metadata_id,path) VALUES(7,81,'/films/Film');",
-        )
-        .await?;
+    )
+    .await?;
     let (origin, mut server) = installed(db).await?;
     let http = clients(&scratch.0, &origin).await?;
     let mut ids = Vec::new();
-    let applications = [
-        ("sonarr", "RefreshSeries", "seriesIds"),
-        ("radarr", "RefreshMovie", "movieIds"),
-    ];
-    for (index, (app, name, key)) in applications.iter().enumerate() {
+    for (index, (app, name, key, media)) in REFRESH.into_iter().enumerate() {
         let client = &http[index];
         let api = format!("{origin}/{app}/api/v3");
         let collection = format!("{api}/command");
         let foreign = &http[1 - index];
-        let flat = json!({"name":name,*key:[7]});
+        let flat = json!({"name":name,key:[7]});
         for invalid in [
             json!({"name":name}),
-            json!({"name":name,*key:[7,8]}),
-            json!({"name":name,*key:[7],"priority":"unsupported"}),
-            json!({"name":name,*key:[7],"body":{*key:[7]}}),
-            json!({"name":name,"body":{"name":applications[1-index].1,*key:[7]}}),
-            json!({"name":applications[1-index].1,*key:[7]}),
+            // Distinct IDs now form a batch. Duplicate owners remain malformed.
+            json!({"name":name,key:[7,7]}),
+            json!({"name":name,key:[7],"priority":"unsupported"}),
+            json!({"name":name,key:[7],"body":{key:[7]}}),
+            json!({"name":name,"body":{"name":REFRESH[1-index].1,key:[7]}}),
+            json!({"name":REFRESH[1-index].1,key:[7]}),
         ] {
             write(client.post(&collection), invalid, 400).await;
         }
@@ -167,10 +197,27 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
         );
         write(
             client.post(&collection),
-            json!({"name":name,*key:[1234]}),
+            json!({"name":name,key:[1234]}),
             409,
         )
         .await;
+        // A missing second owner must roll back admission of the first.
+        write(
+            client.post(&collection),
+            json!({"name":name,key:[7,8]}),
+            409,
+        )
+        .await;
+        assert!(
+            c.query(
+                "SELECT 1 FROM metadata_refresh_commands WHERE media_type=?",
+                [media]
+            )
+            .await?
+            .next()
+            .await?
+            .is_none()
+        );
         assert_eq!(response(client, &collection, 200).await, json!([]));
         let graph = client
             .get(format!("{api}/system/routes"))
@@ -182,26 +229,9 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
             assert!(graph.contains(&format!("{method} /{app}/api/v3/command")));
         }
         assert!(graph.contains(&format!("DELETE /{app}/api/v3/command/{{id}}")));
-        let submitted = client
-            .post(&collection)
-            .header("content-type", "application/json")
-            .body(json!({"name":name,"priority":"high","body":flat}).to_string())
-            .send()
-            .await?;
-        assert_eq!(submitted.status(), 201);
-        let location = submitted.headers()["location"].to_str()?.to_string();
-        let started: Value = serde_json::from_slice(&submitted.bytes().await?)?;
+        let started = submit_refresh(client, &origin, app, &flat).await?;
         let id = started["id"].as_i64().unwrap();
-        assert!(id > 0);
         ids.push(id);
-        assert_eq!(location, format!("/{app}/api/v3/command/{id}"));
-        // Refresh priority is controller-selected even when the client requests high.
-        assert_eq!(started["priority"], "normal");
-        assert_eq!(started["status"], "queued");
-        assert_eq!(started["result"], "unknown");
-        assert_eq!(started["body"], flat);
-        assert!(started["queued"].as_str().unwrap().ends_with('Z'));
-        assert!(started.get("ended").is_none());
         let replay = if index == 0 {
             json!({"name":name,"seriesId":7})
         } else {
@@ -210,11 +240,12 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
         assert_eq!(write(client.post(&collection), replay, 201).await, started);
         assert_eq!(response(client, &collection, 200).await, json!([started]));
         assert_eq!(
-            response(client, &format!("{origin}{location}"), 200).await,
+            response(client, &format!("{collection}/{id}"), 200).await,
             started
         );
     }
     assert_ne!(ids[0], ids[1]);
+    drop(c);
     server.0.abort();
     let _ = (&mut server.0).await;
 
@@ -222,7 +253,7 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
     // same clients. No scheduler runs, so the queue cannot race admission.
     let db = Arc::new(Database::open_local(&path).await?);
     let (next, _server) = installed(db.clone()).await?;
-    for (index, (app, _, _)) in applications.iter().enumerate() {
+    for (index, (app, _, _, _)) in REFRESH.into_iter().enumerate() {
         let client = &http[index];
         let root = format!("{next}/{app}/api/v3/command");
         let wrong = format!("{root}/{}", ids[1 - index]);
@@ -253,15 +284,14 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
 
     // Drive valid native transitions in the fixture. The independent
     // metadata_commands tests exercise the actual worker and mock providers.
-    for (index, (app, name, key)) in applications.iter().enumerate() {
+    for (index, (app, name, key, media)) in REFRESH.into_iter().enumerate() {
         let client = &http[index];
         let url = format!("{next}/{app}/api/v3/command");
-        let media = if index == 0 { "tv" } else { "movies" };
         for (outcome, status, result) in [
             ("succeeded", "completed", "successful"),
             ("failed", "failed", "unsuccessful"),
         ] {
-            let queued = write(client.post(&url), json!({"name":name,*key:[7]}), 201).await;
+            let queued = write(client.post(&url), json!({"name":name,key:[7]}), 201).await;
             assert_eq!(queued["priority"], "normal");
             let detail = format!("{url}/{}", queued["id"]);
             assert_eq!(c.execute(
@@ -298,6 +328,186 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
                 .iter()
                 .any(|row| row["id"] == ids[index] && row["status"] == "cancelled")
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_refresh_replays_and_cancels_as_one_scoped_command_after_reopen() -> Result<(), Error>
+{
+    let scratch = Sandbox(std::env::temp_dir().join(format!("v3-bulk-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0)?;
+    let path = scratch.0.join("instance.db");
+    let db = Arc::new(Database::open_local(&path).await?);
+    let c = db.connect().await?;
+    c.execute_batch(
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<200)
+         INSERT INTO series(id,tvdb_id,title,path)
+             SELECT i,i,'Series ' || i,'/tv/' || i FROM ids;
+         INSERT INTO movie_metadata(id,tmdb_id,title) SELECT id+200,id,'Movie ' || id FROM series;
+         INSERT INTO movies(id,metadata_id,path) SELECT id,id+200,'/movies/' || id FROM series;",
+    )
+    .await?;
+    let (origin, mut server) = installed(db).await?;
+    let http = clients(&scratch.0, &origin).await?;
+    let mut batches = Vec::new();
+    for (index, (app, name, key, media)) in REFRESH.into_iter().enumerate() {
+        let client = &http[index];
+        let url = format!("{origin}/{app}/api/v3/command");
+        let foreign_key = REFRESH[1 - index].2;
+        for invalid in [
+            json!({"name":name,foreign_key:[9,7]}),
+            json!({"name":name,key:[]}),
+            json!({"name":name,key:[7,0]}),
+            json!({"name":name,key:[7,-1]}),
+            json!({"name":name,key:[7,"9"]}),
+            json!({"name":name,key:(1..=201).collect::<Vec<_>>()}),
+        ] {
+            write(client.post(&url), invalid, 400).await;
+        }
+        let body = json!({"name":name,key:[9,7,11]});
+        let queued = submit_refresh(client, &origin, app, &body).await?;
+        assert_eq!(write(client.post(&url), body.clone(), 201).await, queued);
+        // Reused local IDs must not replay work captured for a different catalog title.
+        let (table, column, target) = if media == "tv" {
+            ("series", "tvdb_id", 7)
+        } else {
+            ("movie_metadata", "tmdb_id", 207)
+        };
+        let change = format!("UPDATE {table} SET {column}=? WHERE id={target}");
+        c.execute(&change, [999]).await?;
+        write(client.post(&url), body, 409).await;
+        c.execute(&change, [7]).await?;
+        // Neither a singleton nor another batch can take over an active member.
+        for overlap in [json!([7]), json!([8, 7])] {
+            write(client.post(&url), json!({"name":name,key:overlap}), 409).await;
+        }
+        assert_eq!(response(client, &url, 200).await, json!([queued]));
+        // Leave one completed member across the restart with two still queued.
+        assert_eq!(c.execute(
+            "UPDATE metadata_refresh_commands SET status='running',started_at=created_at,attempts=1
+             WHERE media_type=? AND coalesce(series_id,movie_id)=9 AND status='queued'",
+            [media],
+        ).await?, 1);
+        assert_eq!(
+            c.execute(
+                "UPDATE metadata_refresh_commands SET status='succeeded',completed_at=started_at
+             WHERE media_type=? AND status='running'",
+                [media],
+            )
+            .await?,
+            1
+        );
+        batches.push(queued);
+    }
+    assert_ne!(batches[0]["id"], batches[1]["id"]);
+    drop(c);
+    server.0.abort();
+    let _ = (&mut server.0).await;
+
+    let db = Arc::new(Database::open_local(&path).await?);
+    let c = db.connect().await?;
+    let (next, _server) = installed(db).await?;
+    for (index, (app, name, key, media)) in REFRESH.into_iter().enumerate() {
+        let client = &http[index];
+        let url = format!("{next}/{app}/api/v3/command");
+        let wrong = format!("{url}/{}", batches[1 - index]["id"]);
+        response(client, &wrong, 404).await;
+        assert_eq!(client.delete(wrong).send().await?.status(), 404);
+        let batch = &batches[index];
+        let detail = format!("{url}/{}", batch["id"]);
+        assert_eq!(c.execute(
+            "UPDATE metadata_refresh_commands SET status='running',started_at=created_at,attempts=1
+             WHERE media_type=? AND coalesce(series_id,movie_id)=7 AND status='queued'", [media],
+        ).await?, 1);
+        let active = response(client, &detail, 200).await;
+        assert_eq!(active["status"], "started");
+        assert_eq!(active["result"], "unknown");
+        assert_eq!(active["body"], batch["body"]);
+        assert_eq!(active["started"], batch["queued"]);
+        assert!(active.get("ended").is_none());
+        assert_eq!(
+            write(client.post(&url), batch["body"].clone(), 201).await,
+            active
+        );
+        assert_eq!(client.delete(&detail).send().await?.status(), 200);
+        let cancelled = response(client, &detail, 200).await;
+        assert_eq!(cancelled["status"], "cancelled");
+        assert_eq!(cancelled["result"], "unknown");
+        assert_eq!(cancelled["body"], batch["body"]);
+        assert!(cancelled["ended"].is_string());
+        assert_eq!(response(client, &url, 200).await, json!([cancelled]));
+        let mut rows = c
+            .query(
+                "SELECT coalesce(series_id,movie_id),status FROM metadata_refresh_commands
+             WHERE media_type=? ORDER BY 1",
+                [media],
+            )
+            .await?;
+        for (id, status) in [(7, "cancelled"), (9, "succeeded"), (11, "cancelled")] {
+            let row = rows.next().await?.unwrap();
+            assert_eq!(row.get::<i64>(0)?, id);
+            assert_eq!(row.get::<String>(1)?, status);
+        }
+        assert!(rows.next().await?.is_none());
+        drop(rows);
+        // Native history prunes individual members. The public body stays whole until the last goes.
+        assert_eq!(
+            c.execute(
+                "DELETE FROM metadata_refresh_commands WHERE media_type=? AND status='succeeded'",
+                [media]
+            )
+            .await?,
+            1
+        );
+        assert_eq!(response(client, &detail, 200).await, cancelled);
+
+        // The maximum-size request is also a fresh command after cancellation.
+        let all = json!({"name":name,key:(1..=200).collect::<Vec<_>>()});
+        let queued = write(client.post(&url), all.clone(), 201).await;
+        assert_ne!(queued["id"], batch["id"]);
+        assert_eq!(queued["body"], all);
+        assert_eq!(c.execute(
+            "UPDATE metadata_refresh_commands SET status='running',started_at=created_at+1,attempts=1
+             WHERE media_type=? AND status='queued'", [media],
+        ).await?, 200);
+        assert_eq!(
+            c.execute(
+                "UPDATE metadata_refresh_commands SET completed_at=started_at+1,
+             status=CASE WHEN movie_id=7 THEN 'failed' ELSE 'succeeded' END,
+             error_code=CASE WHEN movie_id=7 THEN 'target_changed' END
+             WHERE media_type=? AND status='running'",
+                [media],
+            )
+            .await?,
+            200
+        );
+        let ended = response(client, &format!("{url}/{}", queued["id"]), 200).await;
+        if media == "tv" {
+            assert_eq!(ended["status"], "completed");
+            assert_eq!(ended["result"], "successful");
+        } else {
+            assert_eq!(ended["status"], "failed");
+            assert_eq!(ended["result"], "unsuccessful");
+        }
+        assert!(ended["started"].as_str().unwrap() < ended["ended"].as_str().unwrap());
+        assert_eq!(response(client, &url, 200).await, json!([ended, cancelled]));
+        let singleton = submit_refresh(client, &next, app, &json!({"name":name,key:[7]})).await?;
+        write(client.post(&url), json!({"name":name,key:[8,7]}), 409).await;
+        assert_eq!(
+            response(client, &url, 200).await,
+            json!([singleton, ended, cancelled])
+        );
+        assert_eq!(
+            c.execute(
+                "DELETE FROM metadata_refresh_commands WHERE media_type=? AND status='cancelled'",
+                [media]
+            )
+            .await?,
+            2
+        );
+        response(client, &detail, 404).await;
+        assert_eq!(response(client, &url, 200).await, json!([singleton, ended]));
     }
     Ok(())
 }
@@ -343,5 +553,80 @@ async fn refresh_history_at_native_capacity_includes_every_wire_id() -> Result<(
         response(&http[1], &format!("{origin}/radarr/api/v3/command"), 200).await,
         json!([])
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_refresh_settles_through_the_native_worker_on_both_mounts() -> Result<(), Error> {
+    use hrrdarr::{commands, metadata::MetadataClient, providers};
+    let scratch = Sandbox(std::env::temp_dir().join(format!("v3-worker-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0)?;
+    let db = Arc::new(Database::open_local(scratch.0.join("instance.db")).await?);
+    let c = db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'A','/tv/A'),(2,102,'B','/tv/B');
+         INSERT INTO library_settings(media_type,series_id,monitor_new_items) VALUES('tv',1,'all'),('tv',2,'none');
+         INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,101,'A'),(2,102,'B');
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/A'),(2,2,'/movies/B');",
+    )
+    .await?;
+    let (origin, _server) = installed(db.clone()).await?;
+    let http = clients(&scratch.0, &origin).await?;
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/", peer.local_addr()?);
+    let catalog = Router::new().fallback(|uri: axum::http::Uri| async move {
+        let id = uri
+            .path()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        axum::Json(if uri.path().starts_with("/shows/") {
+            json!({"tvdbId":id,"title":format!("Series {id}"),"firstAired":"2020-01-01",
+            "status":"continuing","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":id+1000,
+            "seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":"2020-01-01"}]})
+        } else {
+            json!({"tmdbId":id,"title":format!("Film {id}"),"year":2020})
+        })
+    });
+    let _peer = Listener(tokio::spawn(async move {
+        axum::serve(peer, catalog).await.unwrap()
+    }));
+    let (_, client) = providers::router_with_refresh(db.clone(), None);
+    let worker = commands::start_driven_with_metadata(
+        db,
+        client,
+        Arc::new(MetadataClient::with_origins(&url, &url).unwrap()),
+    )
+    .await
+    .unwrap();
+    // Keep unrelated startup work out of the four explicitly driven worker turns.
+    c.execute_batch("UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
+        UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
+        UPDATE health_checks SET due_at=unixepoch()+86400 WHERE due_at IS NOT NULL;").await?;
+    for (index, (app, name, key, _)) in REFRESH.into_iter().enumerate() {
+        let client = &http[index];
+        let queued = submit_refresh(client, &origin, app, &json!({"name":name,key:[1,2]})).await?;
+        let detail = format!("{origin}/{app}/api/v3/command/{}", queued["id"]);
+        assert!(worker.step().await.unwrap());
+        assert_eq!(response(client, &detail, 200).await["status"], "started");
+        assert!(worker.step().await.unwrap());
+        let done = response(client, &detail, 200).await;
+        assert_eq!(done["result"], "successful", "{done}");
+        assert_eq!(done["body"], queued["body"]);
+        assert!(done["started"].is_string() && done["ended"].is_string());
+    }
+    for (table, title) in [("series", "Series"), ("movie_metadata", "Film")] {
+        let mut rows = c
+            .query(&format!("SELECT title FROM {table} ORDER BY id"), ())
+            .await?;
+        for id in [101, 102] {
+            assert_eq!(
+                rows.next().await?.unwrap().get::<String>(0)?,
+                format!("{title} {id}")
+            );
+        }
+    }
     Ok(())
 }
