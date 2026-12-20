@@ -564,6 +564,74 @@ async fn sync_with(h: &Harness, engine: &import_lists::sync::Engine, id: &str) -
     runs["items"][0].clone()
 }
 
+async fn imdb_item_title(h: &Harness, id: &str) -> String {
+    h.items(id, "added")
+        .await
+        .iter()
+        .find(|i| i["key"] == "imdb:tt0800002")
+        .map(|i| i["title"].as_str().unwrap().to_owned())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn custom_tv_items_with_one_title_and_different_ids_stay_distinct() {
+    let h = Harness::new().await;
+    let catalog = Catalog::default();
+    catalog.show(901, "Same Name", 2001, Some(9001), None);
+    catalog.show(902, "Same Name", 2002, Some(9002), None);
+    let engine = engine_with(&h, &catalog).await;
+    // Two different shows a list names identically: only their ids tell them apart.
+    h.feed.json(
+        "/twins.json",
+        json!([
+            {"tmdb_id": 9001, "title": "Same Name"},
+            {"tmdb_id": 9002, "title": "Same Name"},
+            {"imdb_id": "tt0900003", "title": "Same Name"},
+            {"title": "Same Name"}
+        ]),
+    );
+    let id = h
+        .create(named(
+            &h,
+            "custom",
+            "tv",
+            json!({"url": format!("{}/twins.json", h.feed_base)}),
+            json!({}),
+        ))
+        .await;
+    let run = sync_with(&h, &engine, &id).await;
+    assert_eq!(
+        (
+            run["items_fetched"].as_i64(),
+            run["added"].as_i64(),
+            run["unresolved"].as_i64()
+        ),
+        (Some(4), Some(2), Some(2)),
+        "{run}"
+    );
+    let keys: Vec<String> = h
+        .items(&id, "added")
+        .await
+        .iter()
+        .chain(h.items(&id, "unresolved").await.iter())
+        .map(|i| i["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "tmdb-tv:9001",
+            "tmdb-tv:9002",
+            "imdb:tt0900003",
+            "title:samename:"
+        ]
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (901,902)")
+            .await,
+        2
+    );
+}
+
 #[tokio::test]
 async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
     let h = Harness::new().await;
@@ -650,6 +718,8 @@ async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
         .map(|i| i["title"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(unresolved, ["Conflict", "Title Twin"]);
+    // The list item itself also takes the catalog title in place of its IMDb-id placeholder.
+    assert_eq!(imdb_item_title(&h, &id).await, "Mapped By Imdb");
     // TMDb is asked first, then IMDb; a TVDB id needs no mapping; no title search is made.
     let terms = catalog.terms();
     assert_eq!(
@@ -672,6 +742,11 @@ async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
         "{again}"
     );
     assert_eq!(h.count("SELECT count(*) FROM series").await, 4);
+    assert_eq!(
+        imdb_item_title(&h, &id).await,
+        "Mapped By Imdb",
+        "a refetch keeps the resolved title"
+    );
     // Custom lists refresh at most every 6 hours.
     let mut fast = named(
         &h,
@@ -769,7 +844,7 @@ async fn rss_imdb_presets_build_imdb_urls_and_take_each_id_from_the_item_link() 
 }
 
 #[tokio::test]
-async fn rss_presets_and_tv_minimum_are_validated() {
+async fn rss_presets_and_movie_minimum_are_validated() {
     let h = Harness::new().await;
     let url = format!("{}/feed.xml", h.feed_base);
     for (media, settings, expected) in [
@@ -815,16 +890,23 @@ async fn rss_presets_and_tv_minimum_are_validated() {
             create_status(&h, named(&h, "rss", media, settings.clone(), json!({}))).await;
         assert_eq!(status, expected, "{media} {settings}: {body}");
     }
-    // TV RSS lists keep the 6 hour minimum; the movie-domain 12 hours is tested on integration.
-    let mut fast = named(&h, "rss", "tv", json!({"url": url}), json!({}));
-    fast["interval_minutes"] = json!(359);
-    assert_eq!(create_status(&h, fast.clone()).await.0, 400);
-    fast["interval_minutes"] = json!(360);
-    let (status, created) = create_status(&h, fast).await;
-    assert_eq!(
-        (status, created["interval_minutes"].clone()),
-        (201, json!(360))
-    );
+    // One implementation, two domain minimums: 6 hours for TV, 12 hours for movies.
+    for (media, minimum) in [("tv", 360), ("movies", 720)] {
+        let mut fast = named(&h, "rss", media, json!({"url": url}), json!({}));
+        fast["interval_minutes"] = json!(minimum - 1);
+        assert_eq!(create_status(&h, fast.clone()).await.0, 400, "{media}");
+        fast["interval_minutes"] = json!(minimum);
+        let (status, created) = create_status(&h, fast.clone()).await;
+        assert_eq!(
+            (status, created["interval_minutes"].clone()),
+            (201, json!(minimum)),
+            "{media}"
+        );
+        // Without an interval the list starts at its domain's minimum.
+        let default = named(&h, "rss", media, json!({"url": url}), json!({}));
+        let (_, created) = create_status(&h, default).await;
+        assert_eq!(created["interval_minutes"], minimum, "{media}");
+    }
     // A generic movie feed also skips entries titled as television.
     h.feed.set(
         "/feed.xml",

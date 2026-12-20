@@ -373,7 +373,8 @@ pub fn finish(media: MediaDomain, items: Vec<ListItem>) -> Fetched {
 }
 
 /// Canonical identity of an item inside its list. A TV list prefers the TVDB id and a movie list the
-/// TMDb id; ids that belong to the other domain are not an identity for this one.
+/// TMDb id, then the IMDb id; a TV item's TMDb (TV) id comes next. The title is the identity only
+/// of an item without any external id, so two same-titled items with different ids stay distinct.
 pub fn item_key(media: MediaDomain, item: &ListItem) -> String {
     let primary = match media {
         MediaDomain::Tv => item.tvdb_id.map(|id| format!("tvdb:{id}")),
@@ -381,6 +382,10 @@ pub fn item_key(media: MediaDomain, item: &ListItem) -> String {
     };
     primary
         .or_else(|| item.imdb_id.as_ref().map(|id| format!("imdb:{id}")))
+        .or_else(|| match media {
+            MediaDomain::Tv => item.tmdb_id.map(|id| format!("tmdb-tv:{id}")),
+            MediaDomain::Movies => None,
+        })
         .unwrap_or_else(|| {
             let title: String = item
                 .title

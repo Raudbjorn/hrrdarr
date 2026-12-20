@@ -615,7 +615,7 @@ impl Engine {
                 }
             }
             let outcome = self
-                .process_item(&list, &runtime, &target, run_id, &item)
+                .process_item(&list, &runtime, &target, run_id, &mut item)
                 .await;
             settle(&c, run_id, list_id, &item, &outcome).await?;
         }
@@ -638,7 +638,7 @@ impl Engine {
         runtime: &ListRuntime,
         target: &AddTarget,
         run_id: &str,
-        item: &PendingItem,
+        item: &mut PendingItem,
     ) -> Outcome {
         let media = list.media_type;
         // The catalog's name for an item identified by a mapped id; the list's may be a placeholder.
@@ -662,6 +662,10 @@ impl Engine {
             {
                 match self.resolve_tv_ids(item).await {
                     Ok(Some(found)) => {
+                        // A titleless item's IMDb id stood in for its title; record the real one.
+                        if item.imdb_id.as_deref() == Some(item.title.as_str()) {
+                            item.title.clone_from(&found.title);
+                        }
                         catalog_name = Some((found.title, found.year));
                         Some(found.external_id)
                     }
@@ -1074,8 +1078,10 @@ async fn persist_snapshot(
                 };
                 let next = if keep { state.as_str() } else { "pending" };
                 tx.execute(
-                    "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=?,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
-                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
+                    // A titleless item's placeholder (its IMDb id) never replaces the catalog
+                    // title recorded when it was resolved.
+                    "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=CASE WHEN ?=? THEN title ELSE ? END,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
+                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.imdb_id.clone(), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
                 )
                 .await?;
             }
@@ -1117,8 +1123,8 @@ async fn settle(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     tx.execute(
-        "UPDATE import_list_items SET state=?,error_code=?,library_id=?,tvdb_id=?,updated_at=? WHERE list_id=? AND key=?",
-        params![state,error,library,item.tvdb_id,now(),list_id,item.key.clone()],
+        "UPDATE import_list_items SET state=?,error_code=?,library_id=?,tvdb_id=?,title=?,updated_at=? WHERE list_id=? AND key=?",
+        params![state,error,library,item.tvdb_id,item.title.clone(),now(),list_id,item.key.clone()],
     )
     .await?;
     // A settled item is never redone, so it restores the interruption budget in the same commit.
