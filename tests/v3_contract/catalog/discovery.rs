@@ -303,8 +303,13 @@ async fn discovery_ids_and_cleanup_consent_survive_reopening_both_mounts() -> Re
         assert_eq!(sonarr.post(&wrong).send().await?.status(), 404);
         let wire = format!("{origin}/radarr/api/v3/importlist/movie");
         let items = response(&radarr, &wire, 200).await;
-        assert_eq!(items.as_array().unwrap().len(), 1);
+        // Reasoning (#122): the excluded title (98) is listed and marked, as in the reference,
+        // rather than hidden.
+        assert_eq!(items.as_array().unwrap().len(), 2);
         assert_eq!(items[0]["tmdbId"], 8);
+        assert_eq!(items[0]["isExcluded"], false);
+        assert_eq!(items[1]["tmdbId"], 98);
+        assert_eq!(items[1]["isExcluded"], true);
         assert_eq!(
             items[0]["lists"],
             json!([expected["radarr/importlist"][0]["id"]])
@@ -317,7 +322,10 @@ async fn discovery_ids_and_cleanup_consent_survive_reopening_both_mounts() -> Re
             let added = write(radarr.post(&wire), json!([item]), 200).await;
             let native = format!("{origin}/api/v1/movies/{}", added[0]["id"]);
             assert_eq!(response(&radarr, &native, 200).await["tmdb_id"], 8);
-            assert_eq!(response(&radarr, &wire, 200).await, json!([]));
+            // Reasoning (#122): the added title stays listed, marked as existing.
+            let after = response(&radarr, &wire, 200).await;
+            assert_eq!(after[0]["tmdbId"], 8);
+            assert_eq!(after[0]["isExisting"], true);
         }
         server.0.abort();
         let _ = (&mut server.0).await;

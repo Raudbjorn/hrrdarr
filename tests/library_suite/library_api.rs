@@ -1102,11 +1102,14 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     let (status, items) = request(addr, "GET", wire, "").await;
     assert_eq!(status, 200, "{items}");
     assert_eq!(items[0]["lists"].as_array().unwrap().len(), 2);
+    // Reasoning (#122): remote sources now come from the feed snapshot. Without one they add
+    // nothing, so a request for them returns the list candidates (and queues a refresh) instead
+    // of the former 400.
     assert_eq!(
         request(addr, "GET", &format!("{wire}?includeTrending=true"), "")
             .await
-            .0,
-        400
+            .1,
+        items
     );
     // Every list ID is stable and the false switches still mean local-only.
     assert_eq!(
@@ -1123,8 +1126,7 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
         items
     );
     for query in [
-        "includeRecommendations=true",
-        "includePopular=true",
+        "includePopular=yes",
         "unknown=x",
         "includeTrending=false&includeTrending=false",
     ] {
@@ -1152,9 +1154,11 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     assert_eq!(empty["items"], json!([]));
     let one = json!({"tmdb_id":1,"title":"First","year":2000});
     let two = json!({"tmdb_id":2,"title":"Second","year":2020});
-    let mut add = json!({"action":"add","root_folder_id":1,"quality_profile_id":2,"monitored":true,"minimum_availability":"announced","movies":[one,two]});
+    // Reasoning (#122): batches name the feed revision they were selected from; 0 is "no remote
+    // snapshot yet", which is the state of this fixture.
+    let mut add = json!({"action":"add","revision":0,"root_folder_id":1,"quality_profile_id":2,"monitored":true,"minimum_availability":"announced","movies":[one,two]});
     for movies in [json!([]), json!([one, one]), json!(vec![one.clone(); 26])] {
-        let invalid = json!({"action":"exclude","movies":movies});
+        let invalid = json!({"action":"exclude","revision":0,"movies":movies});
         assert_eq!(
             request(addr, "POST", feed, &invalid.to_string()).await.0,
             400
@@ -1166,7 +1170,7 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
         (),
     )
     .await?;
-    let changed = json!({"action":"exclude","movies":[one,two]});
+    let changed = json!({"action":"exclude","revision":0,"movies":[one,two]});
     assert_eq!(
         request(addr, "POST", feed, &changed.to_string()).await.0,
         409
@@ -1190,7 +1194,7 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     .await?;
     assert_eq!(request(addr, "POST", feed, &add.to_string()).await.0, 409);
     assert_eq!(request(addr, "GET", feed, "").await.1["total"], 2);
-    let exclude = json!({"action":"exclude","movies":[two]});
+    let exclude = json!({"action":"exclude","revision":0,"movies":[two]});
     assert_eq!(
         request(addr, "POST", feed, &exclude.to_string()).await.1["excluded"],
         json!([2])
@@ -1204,7 +1208,15 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     assert_eq!(item["path"], "/films/First (2000)");
     assert_eq!(item["imdb_id"], "tt0000001");
     assert_eq!(item["settings"]["minimum_availability"], "announced");
-    assert_eq!(request(addr, "GET", wire, "").await.1, json!([]));
+    // Reasoning (#122): like the reference, V3 marks library and excluded titles instead of
+    // hiding them; the native feed above still hides both.
+    let marked = request(addr, "GET", wire, "").await.1;
+    assert_eq!(marked.as_array().unwrap().len(), 2, "{marked}");
+    assert_eq!(marked[0]["tmdbId"], 1);
+    assert_eq!(marked[0]["isExisting"], true);
+    assert_eq!(marked[1]["tmdbId"], 2);
+    assert_eq!(marked[1]["isExcluded"], true);
+    assert_eq!(request(addr, "GET", feed, "").await.1["total"], 0);
     c.execute("INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,imdb_id,updated_at) VALUES('00000000-0000-0000-0000-000000000001','tmdb:4',4,4,'Fourth',2004,'tt0000004',1)",()).await?;
     c.execute(
         "INSERT INTO tags(id,media_type,label) VALUES(1,'tv','shared'),(2,'movies','shared')",

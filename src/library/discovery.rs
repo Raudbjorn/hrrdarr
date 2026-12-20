@@ -1,12 +1,20 @@
-//! Read enabled movie list snapshots without contacting a provider. The live
-//! membership and exclusion checks also run under the writer lock on selection.
+//! Movie discovery over enabled import-list snapshots and the remote feed snapshot (trending,
+//! popular and recommendations; see `commands::discovery_refresh`). Reads never contact a
+//! provider. Candidates are deduplicated by TMDB identity across every source: list membership is
+//! unioned and source flags are OR-ed. Membership, exclusion, the feed revision and every add
+//! default are checked again under the writer lock when a selection is applied.
 use super::*;
 use crate::{
     api::ApiPage,
+    commands::discovery_refresh::{self, DiscoveryRefreshCommand},
     import_lists::{exclusions, model::ExclusionInput, sync::folder_name},
 };
 
 const MAX_BATCH: usize = 25;
+const DEFAULT_LIMIT: u16 = 25;
+const MAX_LIMIT: u16 = 100;
+/// Unpaged compatibility reads refuse to truncate beyond this many candidates.
+const MAX_UNPAGED: u16 = 1000;
 #[derive(Serialize, ts_rs::TS)]
 pub struct DiscoveryMovie {
     pub tmdb_id: i64,
@@ -15,9 +23,21 @@ pub struct DiscoveryMovie {
     pub imdb_id: Option<String>,
     pub folder: String,
     pub list_count: usize,
+    /// Remote sources that currently offer this movie, from the feed snapshot.
+    pub trending: bool,
+    pub popular: bool,
+    pub recommended: bool,
+    /// Library movies that recommended it when the feed was refreshed.
+    pub recommended_by: i64,
     #[serde(skip)]
     #[ts(skip)]
     pub(crate) lists: Vec<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) existing: bool,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) excluded: bool,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +45,8 @@ enum DiscoverySort {
     Title,
     Newest,
     Lists,
+    /// Best position in any remote source, then recommendation strength.
+    Rank,
 }
 #[derive(Default, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +56,52 @@ pub struct DiscoveryQuery {
     sort: Option<DiscoverySort>,
     offset: Option<u32>,
     limit: Option<u16>,
+    /// Source filters; each defaults to true. A candidate appears when any selected source
+    /// offers it.
+    lists: Option<bool>,
+    trending: Option<bool>,
+    popular: Option<bool>,
+    recommended: Option<bool>,
+    /// The feed revision of the first page. A later page of a different revision is refused so a
+    /// refresh cannot silently shift rows between pages.
+    revision: Option<i64>,
+}
+/// Which sources contribute candidates.
+#[derive(Clone, Copy)]
+pub(crate) struct Sources {
+    pub lists: bool,
+    pub trending: bool,
+    pub popular: bool,
+    pub recommended: bool,
+}
+impl Sources {
+    const ALL: Self = Self {
+        lists: true,
+        trending: true,
+        popular: true,
+        recommended: true,
+    };
+}
+/// Freshness of the remote feed snapshot. Revision 0 means no refresh has completed.
+#[derive(Serialize, ts_rs::TS)]
+pub struct DiscoveryFeed {
+    pub revision: i64,
+    pub refreshed_at: Option<i64>,
+    pub trending_at: Option<i64>,
+    pub popular_at: Option<i64>,
+    pub recommendations_at: Option<i64>,
+    /// No snapshot, or the last refresh is older than a day.
+    pub stale: bool,
+    /// The queued or running refresh, if any.
+    pub refresh: Option<DiscoveryRefreshCommand>,
+}
+#[derive(Serialize, ts_rs::TS)]
+pub struct DiscoveryPage {
+    pub items: Vec<DiscoveryMovie>,
+    pub total: i64,
+    pub limit: u16,
+    pub offset: u32,
+    pub feed: DiscoveryFeed,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -47,45 +115,72 @@ pub struct DiscoverySelection {
 pub enum DiscoveryBatch {
     Add {
         movies: Vec<DiscoverySelection>,
+        /// Feed revision the selection was made from.
+        revision: i64,
         root_folder_id: i64,
         quality_profile_id: i64,
         minimum_availability: Availability,
         monitored: bool,
+        #[serde(default)]
+        #[ts(as = "Option<Vec<i64>>", optional)]
+        tags: Vec<i64>,
+        /// Queue one background search per movie added by this batch. Requires `monitored`.
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        search_on_add: bool,
     },
     Exclude {
         movies: Vec<DiscoverySelection>,
+        revision: i64,
     },
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct DiscoveryResult {
     pub added: Vec<i64>,
     pub excluded: Vec<i64>,
+    /// Added movies that received a durable search-on-add intent in the same commit.
+    pub searches: Vec<i64>,
 }
 
-// A single deterministic list row supplies the title, year and IMDb ID together when
-// the local catalog does not already know this TMDB identity.
-const FEED:&str="WITH grouped AS (
- SELECT i.tmdb_id, min(i.list_id||i.key) AS source, group_concat(DISTINCT i.list_id) AS lists, count(DISTINCT i.list_id) AS sources
+// Every source contributes identities; facts come from the catalog when it knows the movie, then
+// from a single deterministic list row, then from the feed snapshot.
+const FEED: &str = "WITH listed AS (
+ SELECT i.tmdb_id, min(i.list_id||i.key) AS source, group_concat(DISTINCT i.list_id) AS lists, count(DISTINCT i.list_id) AS list_count
  FROM import_lists l JOIN import_list_items i ON i.list_id=l.id
  WHERE l.media_type='movies' AND l.enabled=1 AND i.tmdb_id IS NOT NULL
  AND (?1 IS NULL OR i.tmdb_id IN (SELECT value FROM json_each(?1)))
  GROUP BY i.tmdb_id
+), remote AS (
+ SELECT * FROM movie_discovery_candidates f WHERE ?1 IS NULL OR f.tmdb_id IN (SELECT value FROM json_each(?1))
+), ids AS (
+ SELECT tmdb_id FROM listed WHERE ?2
+ UNION SELECT tmdb_id FROM remote WHERE (?3 AND trending_rank IS NOT NULL) OR (?4 AND popular_rank IS NOT NULL) OR (?5 AND recommendation_rank IS NOT NULL)
 ), candidates AS (
- SELECT g.tmdb_id, coalesce(d.title,i.title) AS title,
- CASE WHEN d.id IS NULL THEN i.year ELSE d.year END AS year,
- CASE WHEN d.id IS NULL THEN i.imdb_id ELSE d.imdb_id END AS imdb_id, g.lists, g.sources
- FROM grouped g
- JOIN import_list_items i ON i.list_id=substr(g.source,1,36) AND i.key=substr(g.source,37)
- LEFT JOIN movie_metadata d ON d.tmdb_id=g.tmdb_id
- WHERE NOT EXISTS (SELECT 1 FROM movies m WHERE m.metadata_id=d.id)
- AND NOT EXISTS (SELECT 1 FROM import_list_exclusions e WHERE e.media_type='movies' AND e.external_id=g.tmdb_id)
+ SELECT x.tmdb_id, coalesce(d.title,i.title,f.title) AS title,
+ CASE WHEN d.id IS NOT NULL THEN d.year WHEN i.list_id IS NOT NULL THEN i.year ELSE f.year END AS year,
+ CASE WHEN d.id IS NOT NULL THEN d.imdb_id WHEN i.list_id IS NOT NULL THEN i.imdb_id ELSE f.imdb_id END AS imdb_id,
+ coalesce(g.lists,'') AS lists, coalesce(g.list_count,0) AS list_count,
+ f.trending_rank IS NOT NULL AS trending, f.popular_rank IS NOT NULL AS popular,
+ f.recommendation_rank IS NOT NULL AS recommended, coalesce(f.recommended_by,0) AS recommended_by,
+ CASE WHEN f.tmdb_id IS NOT NULL THEN min(coalesce(f.trending_rank,1000),coalesce(f.popular_rank,1000),coalesce(f.recommendation_rank,1000)) END AS best_rank,
+ EXISTS(SELECT 1 FROM movies m WHERE m.metadata_id=d.id) AS existing,
+ EXISTS(SELECT 1 FROM import_list_exclusions e WHERE e.media_type='movies' AND e.external_id=x.tmdb_id) AS excluded
+ FROM ids x
+ LEFT JOIN listed g ON g.tmdb_id=x.tmdb_id
+ LEFT JOIN import_list_items i ON i.list_id=substr(g.source,1,36) AND i.key=substr(g.source,37)
+ LEFT JOIN remote f ON f.tmdb_id=x.tmdb_id
+ LEFT JOIN movie_metadata d ON d.tmdb_id=x.tmdb_id
 )";
 
+/// Library and excluded titles are hidden unless `known` asks for them (compatibility feeds mark
+/// them instead, as the reference does).
 async fn query(
     c: &Connection,
     q: DiscoveryQuery,
+    sources: Sources,
     ids: Option<&[i64]>,
     limit: u16,
+    known: bool,
 ) -> Result<ApiPage<DiscoveryMovie>> {
     if let Some(term) = q.q.as_deref() {
         title(Some(term))?;
@@ -94,19 +189,34 @@ async fn query(
     let order = match q.sort.unwrap_or(DiscoverySort::Title) {
         DiscoverySort::Title => "lower(title),tmdb_id",
         DiscoverySort::Newest => "year DESC NULLS LAST,lower(title),tmdb_id",
-        DiscoverySort::Lists => "sources DESC,lower(title),tmdb_id",
+        DiscoverySort::Lists => "list_count DESC,lower(title),tmdb_id",
+        DiscoverySort::Rank => {
+            "best_rank NULLS LAST,recommended_by DESC,list_count DESC,lower(title),tmdb_id"
+        }
     };
     let selected = ids
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| bad("Invalid movie selection"))?;
-    let sql=format!("{FEED}, filtered AS (SELECT * FROM candidates WHERE ?2 IS NULL OR instr(lower(title),lower(?2))>0),
- page AS (SELECT *,row_number() OVER (ORDER BY {order}) AS position FROM filtered ORDER BY {order} LIMIT ?3 OFFSET ?4)
- SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists FROM (SELECT count(*) AS n FROM filtered) totals LEFT JOIN page p ON true ORDER BY p.position");
+    let sql=format!("{FEED}, filtered AS (SELECT * FROM candidates WHERE (?6 OR (existing=0 AND excluded=0)) AND (?7 IS NULL OR instr(lower(title),lower(?7))>0)),
+ page AS (SELECT *,row_number() OVER (ORDER BY {order}) AS position FROM filtered ORDER BY {order} LIMIT ?8 OFFSET ?9)
+ SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists,p.trending,p.popular,p.recommended,p.recommended_by,p.existing,p.excluded
+ FROM (SELECT count(*) AS n FROM filtered) totals LEFT JOIN page p ON true ORDER BY p.position");
+    let flag = |value: bool| i64::from(value);
     let mut rows = c
         .query(
             &sql,
-            params![selected, q.q, i64::from(limit), i64::from(offset)],
+            params![
+                selected,
+                flag(sources.lists),
+                flag(sources.trending),
+                flag(sources.popular),
+                flag(sources.recommended),
+                flag(known),
+                q.q,
+                i64::from(limit),
+                i64::from(offset)
+            ],
         )
         .await?;
     let mut items = Vec::new();
@@ -121,6 +231,7 @@ async fn query(
         let lists: Vec<_> = row
             .get::<String>(5)?
             .split(',')
+            .filter(|list| !list.is_empty())
             .map(str::to_owned)
             .collect();
         items.push(DiscoveryMovie {
@@ -131,6 +242,12 @@ async fn query(
             imdb_id: row.get(4)?,
             list_count: lists.len(),
             lists,
+            trending: row.get::<i64>(6)? != 0,
+            popular: row.get::<i64>(7)? != 0,
+            recommended: row.get::<i64>(8)? != 0,
+            recommended_by: row.get(9)?,
+            existing: row.get::<i64>(10)? != 0,
+            excluded: row.get::<i64>(11)? != 0,
         });
     }
     let page = ApiPage {
@@ -142,19 +259,115 @@ async fn query(
     budget(&page)?;
     Ok(page)
 }
+/// The committed feed revision; 0 before the first refresh.
+async fn revision(c: &Connection) -> Result<i64> {
+    Ok(c.query(
+        "SELECT coalesce((SELECT revision FROM movie_discovery_feed WHERE id=1),0)",
+        (),
+    )
+    .await?
+    .next()
+    .await?
+    .ok_or_else(missing)?
+    .get(0)?)
+}
+async fn feed(c: &Connection) -> Result<DiscoveryFeed> {
+    let now = chrono::Utc::now().timestamp();
+    let row = c
+        .query(
+            "SELECT revision,refreshed_at,trending_at,popular_at,recommendations_at FROM movie_discovery_feed WHERE id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?;
+    let refresh = discovery_refresh::active(c)
+        .await
+        .map_err(|e| Error(e.0, e.1, "Discovery refresh state is unavailable"))?;
+    let Some(row) = row else {
+        return Ok(DiscoveryFeed {
+            revision: 0,
+            refreshed_at: None,
+            trending_at: None,
+            popular_at: None,
+            recommendations_at: None,
+            stale: true,
+            refresh,
+        });
+    };
+    let refreshed_at: i64 = row.get(1)?;
+    Ok(DiscoveryFeed {
+        revision: row.get(0)?,
+        refreshed_at: Some(refreshed_at),
+        trending_at: row.get(2)?,
+        popular_at: row.get(3)?,
+        recommendations_at: row.get(4)?,
+        stale: now - refreshed_at >= discovery_refresh::STALE_SECONDS,
+        refresh,
+    })
+}
+fn feed_changed() -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        "discovery_feed_changed",
+        "Discovery suggestions were refreshed. Reload from the first page.",
+    )
+}
 pub(super) async fn page(
     State(ctx): State<Context>,
     q: std::result::Result<Query<DiscoveryQuery>, QueryRejection>,
-) -> Result<Json<ApiPage<DiscoveryMovie>>> {
+) -> Result<Json<DiscoveryPage>> {
     let Query(q) = q.map_err(|_| bad("Invalid discovery query"))?;
-    let limit = q.limit.unwrap_or(25);
-    if !(1..=100).contains(&limit) {
+    let limit = q.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit) {
         return Err(bad("Limit must be 1 to 100"));
     }
-    Ok(Json(query(&ctx.db.connect().await?, q, None, limit).await?))
+    if q.revision.is_some_and(|revision| revision < 0) {
+        return Err(bad("Revision must not be negative"));
+    }
+    let sources = Sources {
+        lists: q.lists.unwrap_or(true),
+        trending: q.trending.unwrap_or(true),
+        popular: q.popular.unwrap_or(true),
+        recommended: q.recommended.unwrap_or(true),
+    };
+    let c = ctx.db.connect().await?;
+    // One read transaction keeps the page, its total and the feed revision consistent.
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Deferred)
+        .await?;
+    let result = async {
+        let feed = feed(&tx).await?;
+        if q.revision.is_some_and(|revision| revision != feed.revision) {
+            return Err(feed_changed());
+        }
+        let page = query(&tx, q, sources, None, limit, false).await?;
+        Ok(DiscoveryPage {
+            items: page.items,
+            total: page.total,
+            limit: page.limit,
+            offset: page.offset,
+            feed,
+        })
+    }
+    .await;
+    tx.rollback().await?;
+    let page = result?;
+    budget(&page)?;
+    Ok(Json(page))
 }
-pub(crate) async fn all(db: &Database) -> Result<Vec<DiscoveryMovie>> {
-    let page = query(&db.connect().await?, DiscoveryQuery::default(), None, 1000).await?;
+/// Every candidate of the requested sources, including library and excluded titles (marked), for
+/// unpaged compatibility feeds.
+pub(crate) async fn all(db: &Database, sources: Sources) -> Result<Vec<DiscoveryMovie>> {
+    let page = query(
+        &db.connect().await?,
+        DiscoveryQuery::default(),
+        sources,
+        None,
+        MAX_UNPAGED,
+        true,
+    )
+    .await?;
     if page.total > i64::from(page.limit) {
         return Err(Error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -172,7 +385,15 @@ async fn candidates(c: &Connection, ids: &[i64]) -> Result<BTreeMap<i64, Discove
     {
         return Err(bad("Choose 1 to 25 distinct movies"));
     }
-    let page = query(c, DiscoveryQuery::default(), Some(ids), MAX_BATCH as u16).await?;
+    let page = query(
+        c,
+        DiscoveryQuery::default(),
+        Sources::ALL,
+        Some(ids),
+        MAX_BATCH as u16,
+        false,
+    )
+    .await?;
     if page.items.len() != ids.len() {
         return Err(changed());
     }
@@ -196,7 +417,10 @@ pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec
             .map(|r| r.tmdb_id.ok_or_else(changed))
             .collect::<Result<Vec<_>>>()?;
         let rows = candidates(&tx, &ids).await?;
-        insert(&tx, &rows, requests, i64::from(i32::MAX)).await
+        let added = insert(&tx, &rows, requests, i64::from(i32::MAX)).await?;
+        let movies = added.iter().map(|item| item.id).collect::<Vec<_>>();
+        record(&tx, &movies, false, revision(&tx).await?).await?;
+        Ok(added)
     }
     .await;
     match result {
@@ -240,6 +464,28 @@ async fn insert(
     }
     Ok(added)
 }
+/// Records discovery provenance for movies added in this transaction and, when requested, one
+/// durable search intent each. The collection search admission turns intents into background
+/// searches after a metadata refresh, so no search starts before the addition commits.
+async fn record(c: &Connection, movies: &[i64], search: bool, revision: i64) -> Result<Vec<i64>> {
+    let mut searches = Vec::new();
+    for movie in movies {
+        c.execute(
+            "INSERT INTO movie_discovery_additions(movie_id,search_on_add,feed_revision,created_at) VALUES(?,?,?,unixepoch())",
+            params![*movie, i64::from(search), revision],
+        )
+        .await?;
+        if search {
+            c.execute(
+                "INSERT INTO collection_search_requests(movie_id,collection_id,refresh_command_id,next_attempt_at,created_at) VALUES(?,NULL,NULL,0,unixepoch())",
+                [*movie],
+            )
+            .await?;
+            searches.push(*movie);
+        }
+    }
+    Ok(searches)
+}
 pub(super) async fn change(
     State(ctx): State<Context>,
     q: RawQuery,
@@ -264,9 +510,24 @@ pub(super) async fn change(
     }
 }
 async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult> {
-    let selected = match &batch {
-        DiscoveryBatch::Add { movies, .. } | DiscoveryBatch::Exclude { movies } => movies,
+    let (selected, expected) = match &batch {
+        DiscoveryBatch::Add {
+            movies, revision, ..
+        }
+        | DiscoveryBatch::Exclude { movies, revision } => (movies, *revision),
     };
+    if let DiscoveryBatch::Add {
+        monitored: false,
+        search_on_add: true,
+        ..
+    } = &batch
+    {
+        return Err(bad("Search on add requires monitored movies"));
+    }
+    let current = revision(c).await?;
+    if expected != current {
+        return Err(feed_changed());
+    }
     let ids = selected.iter().map(|m| m.tmdb_id).collect::<Vec<_>>();
     let rows = candidates(c, &ids).await?;
     for item in selected {
@@ -276,7 +537,7 @@ async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult>
         }
     }
     match batch {
-        DiscoveryBatch::Exclude { movies } => {
+        DiscoveryBatch::Exclude { movies, .. } => {
             for movie in movies {
                 let input = ExclusionInput {
                     media_type: Domain::Movies,
@@ -291,6 +552,7 @@ async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult>
             Ok(DiscoveryResult {
                 added: vec![],
                 excluded: ids,
+                searches: vec![],
             })
         }
         DiscoveryBatch::Add {
@@ -299,7 +561,17 @@ async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult>
             quality_profile_id,
             minimum_availability,
             monitored,
+            tags,
+            search_on_add,
+            ..
         } => {
+            let tags = crate::tags::Assignment {
+                mode: crate::tags::Mode::Replace,
+                ids: tags,
+            };
+            crate::tags::validate(&tags).map_err(bad)?;
+            // Defaults are read here, under the writer lock: a root, profile or tag removed since
+            // the client's preview fails the whole batch instead of adding with other defaults.
             let root = c
                 .query(
                     "SELECT path FROM root_folders WHERE media_type='movies' AND id=?",
@@ -327,6 +599,7 @@ async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult>
                             monitored: Change::Value(monitored),
                             quality_profile_id: Change::Value(profile),
                             minimum_availability: Change::Value(minimum_availability.clone()),
+                            tags: Change::Value(tags.clone()),
                             ..Default::default()
                         },
                     }
@@ -336,10 +609,12 @@ async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult>
                 .await?
                 .into_iter()
                 .map(|item| item.id)
-                .collect();
+                .collect::<Vec<_>>();
+            let searches = record(c, &added, search_on_add, current).await?;
             Ok(DiscoveryResult {
                 added,
                 excluded: vec![],
+                searches,
             })
         }
     }
