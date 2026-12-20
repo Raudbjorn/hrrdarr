@@ -331,6 +331,11 @@ export const SESSION_ERRORS: Readonly<Record<string, string>> = {
   completion_interrupted: "The exchange of Trakt's approval answer was interrupted; it may already be spent, so it is not sent again. Start again.",
 };
 
+/** Whether a completion outcome for `listId` belongs in the open authorization section (`open`).
+ * Otherwise it is reported at the top of the panel, which is always visible. */
+export const completionInSection = (open: string | null, listId: string | null): boolean =>
+  listId !== null && open === listId;
+
 /** Remaining whole seconds, measured on the server clock the status reported. */
 export const secondsLeft = (until: number, serverTime: number): number => Math.max(0, Math.floor(until - serverTime));
 export const formatCountdown = (seconds: number): string => {

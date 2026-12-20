@@ -6,7 +6,7 @@
   let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,completeImportListAuthorization,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
+  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,completionInSection,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {bulkReadback,describeBulkReadback,type BulkPending} from './import-list-bulk';
   import {createTagSections,validImportLists} from './settings-reads';
@@ -392,7 +392,11 @@
     const r=await completeImportListAuthorization(answer.state,answer.code);
     authBusy=false;
     if(!alive)return;
-    if(!r.ok){if(id===null||authFor===id)authError=r.error;else notice=r.error;return;}
+    if(!r.ok){
+      if(id!==null&&completionInSection(authFor,id)){authError=r.error;}
+      else error=r.error;
+      return;
+    }
     authAnswer='';
     if(id!==null&&authFor===id){setAuth(r.data);await settled(id,r.data);if(!authNotice)authNotice=describeSession(r.data,authLabel(id));return;}
     await loadLists();

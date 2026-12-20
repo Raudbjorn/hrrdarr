@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {describeAuthorization,describeSession,describeError,grantLabel,redirectAnswer,SESSION_ERRORS} from '../src/lib/import-list-draft.ts';
+import {describeAuthorization,describeSession,describeError,grantLabel,redirectAnswer,completionInSection,SESSION_ERRORS} from '../src/lib/import-list-draft.ts';
 import {completeImportListAuthorization} from '../src/lib/api.ts';
 
 const ID='0b6c0d7e-6a2e-4f5b-9d3c-1a2b3c4d5e6f';
@@ -71,4 +71,19 @@ test('the panel offers connect, sign-in, completion and disconnect for every gra
   // New-tab links never give the service a handle on this window.
   assert.equal((panel.match(/target="_blank" rel="noopener noreferrer"/g)??[]).length>=4,true);
   assert.match(panel,/Disconnect "\$\{l\.name\}" from \$\{label\}\?/);
+});
+
+test('a completion outcome shows in the open section of its own list, otherwise at the top of the panel',()=>{
+  assert.equal(completionInSection(ID,ID),true);
+  // An answer completed from the address bar has no open section: the panel reports it.
+  assert.equal(completionInSection(null,null),false);
+  assert.equal(completionInSection(ID,null),false);
+  assert.equal(completionInSection(null,ID),false);
+  assert.equal(completionInSection('another-list',ID),false);
+  const panel=readFileSync(new URL('../src/lib/ImportListsPanel.svelte',import.meta.url),'utf8');
+  const body=panel.slice(panel.indexOf('async function completeAuth('),panel.indexOf('async function completeFromAddress('));
+  // A failed completion with no open section of its list goes to the always-visible panel error,
+  // never to the section error, which only an open section shows (and closing it clears).
+  assert.match(body,/if\(!r\.ok\)\{\s*if\(id!==null&&completionInSection\(authFor,id\)\)\{authError=r\.error;/);
+  assert.match(body,/\}\s*else error=r\.error;\s*return;\s*\}/);
 });
