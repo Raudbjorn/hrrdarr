@@ -348,7 +348,7 @@ async fn credits_replace(
             .await?;
         } else {
             c.execute(
-                "INSERT INTO movie_credits(person_tmdb_id,person_name,department,job,character,credit_order,credit_type,images_json,metadata_id,credit_tmdb_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                &crate::db::resource_ids::insert_sql("movie_credits", "person_tmdb_id,person_name,department,job,character,credit_order,credit_type,images_json,metadata_id,credit_tmdb_id", "?,?,?,?,?,?,?,?,?,?"),
                 params![person, name, department, job, character, order, kind, images, metadata, key],
             )
             .await?;
@@ -578,7 +578,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
                 monitored.into(),
             ];
             values.extend(facts);
-            c.execute("INSERT INTO episodes(series_id,tvdb_id,season,number,monitored,title,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",values).await?;
+            c.execute(&crate::db::resource_ids::insert_sql("episodes", "series_id,tvdb_id,season,number,monitored,title,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type", "?,?,?,?,?,?,?,?,?,?,?,?"),values).await?;
             changed += 1;
         }
     }

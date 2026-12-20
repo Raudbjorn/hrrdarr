@@ -1775,6 +1775,10 @@ CREATE TABLE rescan_commands (
  CHECK((status='skipped' AND skip_reason IS NOT NULL) OR (status!='skipped' AND skip_reason IS NULL)),
  CHECK((status='succeeded' AND files_adopted IS NOT NULL AND files_removed IS NOT NULL) OR (status!='succeeded' AND files_adopted IS NULL AND files_removed IS NULL))
 );
+CREATE TABLE retired_resource_ids (
+    resource TEXT PRIMARY KEY NOT NULL,
+    high_water INTEGER NOT NULL CHECK(typeof(high_water) = 'integer' AND high_water > 0)
+);
 CREATE TABLE retired_tag_ids (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
     high_water INTEGER NOT NULL CHECK(high_water BETWEEN 1 AND 9007199254740991)
@@ -2191,6 +2195,16 @@ CREATE TABLE tracker_scope_options (
     PRIMARY KEY (provider_id,media_type),
     FOREIGN KEY (provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
+CREATE TABLE transport_preferences (
+    provider_id TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    season_search_age INTEGER CHECK (season_search_age IS NULL OR
+        (media_type='tv' AND typeof(season_search_age)='integer' AND season_search_age BETWEEN 0 AND 2147483647)),
+    remove_completed INTEGER CHECK (remove_completed IN (0,1)),
+    remove_failed INTEGER CHECK (remove_failed IN (0,1)),
+    PRIMARY KEY(provider_id,media_type),
+    FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
+);
 CREATE TABLE tribler_settings (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  anonymity_level INTEGER NOT NULL CHECK(typeof(anonymity_level)='integer' AND anonymity_level BETWEEN 0 AND 2147483647),
@@ -2501,6 +2515,7 @@ CREATE INDEX series_tags_tag ON series_tags(tag_id,series_id);
 CREATE INDEX snapshot_history_episode ON snapshot_history_events(episode_id,occurred_at DESC);
 CREATE INDEX snapshot_history_movie ON snapshot_history_events(movie_id,occurred_at DESC);
 CREATE INDEX snapshot_history_order ON snapshot_history_events(occurred_at DESC,application,fingerprint,source_id DESC);
+CREATE INDEX snapshot_resource_ids ON snapshot_mappings(destination_table, destination_id);
 CREATE INDEX upgrade_recycle_history_episode ON upgrade_recycle_history(episode_id,deleted_at);
 CREATE INDEX upgrade_recycle_history_movie ON upgrade_recycle_history(movie_id,deleted_at);
 CREATE INDEX upgrade_recycle_history_order ON upgrade_recycle_history(deleted_at DESC,id DESC);
@@ -4289,6 +4304,54 @@ BEGIN
  SELECT CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND ((NEW.media_type='tv' AND o.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=NEW.series_id)) OR (NEW.media_type='movies' AND o.media_type='movie' AND o.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'rescan target has an in-flight import') END;
  SELECT CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM download_processing dp JOIN rss_candidates r ON r.id=dp.candidate_id WHERE dp.status IN ('checking','importing') AND ((NEW.media_type='tv' AND r.media_type='tv' AND r.series_id=NEW.series_id) OR (NEW.media_type='movies' AND r.media_type='movies' AND r.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'rescan target has in-flight download processing') END;
 END;
+CREATE TRIGGER retire_custom_formats_id AFTER DELETE ON custom_formats WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('custom_formats', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_delay_profiles_id AFTER DELETE ON delay_profiles WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('delay_profiles', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_episode_files_id AFTER DELETE ON episode_files WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('episode_files', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_episodes_id AFTER DELETE ON episodes WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('episodes', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_movie_collections_id AFTER DELETE ON movie_collections WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('movie_collections', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_movie_credits_id AFTER DELETE ON movie_credits WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('movie_credits', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_movie_files_id AFTER DELETE ON movie_files WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('movie_files', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_movie_metadata_id AFTER DELETE ON movie_metadata WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('movie_metadata', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_movies_id AFTER DELETE ON movies WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('movies', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_quality_profiles_id AFTER DELETE ON quality_profiles WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('quality_profiles', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_release_profiles_id AFTER DELETE ON release_profiles WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('release_profiles', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_series_id AFTER DELETE ON series WHEN OLD.id > 0 BEGIN
+    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('series', OLD.id)
+    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
 CREATE TRIGGER retire_tag_id AFTER DELETE ON tags BEGIN
     INSERT INTO retired_tag_ids(singleton, high_water) VALUES (1, OLD.id)
     ON CONFLICT(singleton) DO UPDATE SET high_water = max(high_water, excluded.high_water);
@@ -4921,6 +4984,16 @@ BEGIN SELECT RAISE(ABORT,'tracker options identity is immutable'); END;
 CREATE TRIGGER tracker_scope_options_owner BEFORE INSERT ON tracker_scope_options
 WHEN NOT EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=NEW.provider_id AND s.media_type=NEW.media_type AND s.implementation=NEW.implementation)
 BEGIN SELECT RAISE(ABORT,'tracker options need a matching scope'); END;
+CREATE TRIGGER transport_preferences_immutable BEFORE UPDATE ON transport_preferences
+BEGIN SELECT RAISE(ABORT,'replace transport preferences'); END;
+CREATE TRIGGER transport_preferences_owner BEFORE INSERT ON transport_preferences
+WHEN NOT EXISTS (
+    SELECT 1 FROM provider_scopes s JOIN provider_implementations i ON i.implementation=s.implementation
+    WHERE s.provider_id=NEW.provider_id AND s.media_type=NEW.media_type AND
+    ((i.kind='indexer' AND NEW.season_search_age IS NOT NULL AND NEW.remove_completed IS NULL AND NEW.remove_failed IS NULL)
+      OR (i.kind='download_client' AND NEW.season_search_age IS NULL AND NEW.remove_completed IS NOT NULL AND NEW.remove_failed IS NOT NULL))
+)
+BEGIN SELECT RAISE(ABORT,'invalid provider preference scope'); END;
 CREATE TRIGGER tribler_settings_owner BEFORE INSERT ON tribler_settings
 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND implementation='tribler')
 BEGIN SELECT RAISE(ABORT,'invalid Tribler settings owner'); END;

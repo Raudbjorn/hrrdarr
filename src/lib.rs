@@ -60,6 +60,8 @@ pub use crate::health::detectors as health_detectors;
 
 pub mod host;
 
+// Keep the public Rust module stable for native clients.
+#[path = "compat_v3/mod.rs"]
 pub mod v3;
 pub mod wanted;
 

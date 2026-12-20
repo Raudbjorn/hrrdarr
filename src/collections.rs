@@ -655,7 +655,7 @@ pub(crate) async fn add_missing(
             continue;
         }
         c.execute(
-            "INSERT INTO movies(metadata_id,path,monitored)VALUES(?,?,1)",
+            &crate::db::resource_ids::insert_sql("movies", "metadata_id,path,monitored", "?,?,1"),
             params![metadata_id, path],
         )
         .await?;
@@ -763,7 +763,11 @@ pub(crate) async fn apply_graph(
                 _ => None,
             };
             c.execute(
-                "INSERT INTO movie_metadata(tmdb_id,imdb_id,title,year)VALUES(?,?,?,?)",
+                &crate::db::resource_ids::insert_sql(
+                    "movie_metadata",
+                    "tmdb_id,imdb_id,title,year",
+                    "?,?,?,?",
+                ),
                 params![part.tmdb_id, imdb, part.title.clone(), part.year],
             )
             .await?;

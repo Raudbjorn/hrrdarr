@@ -5,10 +5,10 @@ pub(super) mod edits;
 use crate::{delay_profiles as delay, release_profiles as release};
 use axum::extract::{Path, State};
 
-pub(super) async fn flags(State(app): State<Application>) -> Json<Value> {
+pub(super) fn flag_names(tv: bool) -> &'static [(i32, &'static str)] {
     // Public wire names are identifiers, not native localized display labels.
     // Bits 64 and 1024 are retired in the movie contract.
-    let names: &[(i32, &str)] = if app.is_tv() {
+    if tv {
         &[
             (1, "Freeleech"),
             (2, "Halfleech"),
@@ -33,9 +33,12 @@ pub(super) async fn flags(State(app): State<Application>) -> Json<Value> {
             (512, "G_Freeleech25"),
             (2048, "Nuked"),
         ]
-    };
+    }
+}
+
+pub(super) async fn flags(State(app): State<Application>) -> Json<Value> {
     Json(Value::Array(
-        names
+        flag_names(app.is_tv())
             .iter()
             .map(|(id, name)| json!({"id":id,"name":name,"nameLower":name.to_lowercase()}))
             .collect(),

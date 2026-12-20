@@ -1921,7 +1921,7 @@ async fn create_record(
             return Err(conflict());
         }
         c.execute(
-            "INSERT INTO series(tvdb_id,title,year,path)VALUES(?,?,?,?)",
+            &crate::db::resource_ids::insert_sql("series", "tvdb_id,title,year,path", "?,?,?,?"),
             params![tvdb_id, title, req.year, path],
         )
         .await?;
@@ -1984,7 +1984,11 @@ async fn create_record(
                     }
                 }
                 c.execute(
-                    "INSERT INTO movie_metadata(tmdb_id,imdb_id,title,year)VALUES(?,?,?,?)",
+                    &crate::db::resource_ids::insert_sql(
+                        "movie_metadata",
+                        "tmdb_id,imdb_id,title,year",
+                        "?,?,?,?",
+                    ),
                     params![tmdb, req.imdb_id.clone(), title, req.year],
                 )
                 .await?;
@@ -2000,7 +2004,7 @@ async fn create_record(
             return Err(conflict());
         }
         c.execute(
-            "INSERT INTO movies(metadata_id,path)VALUES(?,?)",
+            &crate::db::resource_ids::insert_sql("movies", "metadata_id,path", "?,?"),
             params![metadata, path],
         )
         .await?;
@@ -2628,7 +2632,7 @@ async fn add_inner(
         let item = admit(&tx, collection, &episodes).await?;
         for episode in episodes {
             let monitored=monitoring.get(&episode.season).ok_or_else(||bad("Episode season is absent from selected catalog"))?;
-            tx.execute("INSERT INTO episodes(series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type]).await?;
+            tx.execute(&crate::db::resource_ids::insert_sql("episodes", "series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type", "?,?,?,?,?,?,?,?,?,?,?,?"),params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type]).await?;
             if selection.as_ref().is_some_and(|expected| tx.last_insert_rowid() > expected.max_id) {
                 return Err(conflict());
             }

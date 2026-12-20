@@ -955,7 +955,7 @@ async fn adopt_movie_file(
         .await?;
     let outcome: std::result::Result<(), libsql::Error> = async {
         tx.execute(
-            "INSERT INTO movie_files(movie_id,path,edition) VALUES(?,?,?)",
+            &crate::db::resource_ids::insert_sql("movie_files", "movie_id,path,edition", "?,?,?"),
             params![movie_id, path, edition],
         )
         .await?;
@@ -1099,7 +1099,7 @@ async fn reconcile_episode_candidate(
             && !clear_episode_file(&tx,fid).await? {return Ok((false,vec![]))}
         let quality=quality_for(&tx,"tv",parsed.quality_name.as_deref()).await?;
         let size=storage_size(file.size)?;
-        tx.execute("INSERT INTO episode_files(series_id,path)VALUES(?,?)",params![series_id,file.absolute.clone()]).await?;
+        tx.execute(&crate::db::resource_ids::insert_sql("episode_files", "series_id,path", "?,?"),params![series_id,file.absolute.clone()]).await?;
         let fid=tx.last_insert_rowid();
         tx.execute("INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,season_number,quality_id)VALUES('tv',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?)",params![fid,size,season,quality]).await?;
         for id in &ids {tx.execute("UPDATE episodes SET episode_file_id=? WHERE id=? AND series_id=?",params![fid,*id,series_id]).await?;}

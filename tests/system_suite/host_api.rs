@@ -1,4 +1,5 @@
 //! Host prerequisite only: real binary, owned loopback sockets and scratch databases.
+mod v3;
 use hrrdarr::{db::Database, host::HostConfig};
 use serde_json::{Value, json};
 use std::{

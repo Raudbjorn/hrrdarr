@@ -195,3 +195,5 @@ INSERT INTO operations(id,media_type,movie_id,source,mode,destination,status,mes
     );
     Ok(())
 }
+
+mod retirement;

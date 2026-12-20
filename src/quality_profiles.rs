@@ -622,8 +622,7 @@ pub(crate) async fn persist_on_connection(
             id
         }
         None => {
-            // ponytail: historical mappings are scanned per creation; index destination_table/id if archive volume makes this costly.
-            let previous=conn.query("SELECT max(coalesce((SELECT max(id) FROM quality_profiles),0),coalesce((SELECT max(destination_id) FROM snapshot_mappings WHERE destination_table='quality_profiles'),0))",()).await?.next().await?.ok_or_else(||invalid("Profile identity allocation failed"))?.get::<i64>(0)?;
+            let previous = crate::db::resource_ids::high_water(conn, "quality_profiles").await?;
             let id = previous
                 .checked_add(1)
                 .filter(|id| *id <= 9_007_199_254_740_991)

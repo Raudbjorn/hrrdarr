@@ -14,7 +14,7 @@ pub struct ProviderDraftSource {
     pub id: Uuid,
     pub revision: i64,
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Clone, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderDraftInput {
     #[serde(deserialize_with = "required_nullable")]
@@ -33,6 +33,7 @@ pub(super) struct Prepared {
 }
 async fn prepare(context: &Context, input: &mut ProviderDraftInput) -> Result<Prepared> {
     validate(&input.config)?;
+    context.limit_probe(&mut input.config.settings)?;
     let settings = &input.config.settings;
     if let ProviderSettings::Torznab { tv, movies, .. }
     | ProviderSettings::Newznab { tv, movies, .. } = settings

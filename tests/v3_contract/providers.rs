@@ -1,6 +1,9 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
+mod client_fields;
+mod indexer_fields;
 mod transport;
+static BATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 use axum::Router;
 use hrrdarr::{
     api::MediaDomain,
@@ -171,6 +174,7 @@ fn fixture_routes() -> Router {
             }else{r#"<rss><channel/></rss>"#};
             ([("content-type","application/xml")],body)
         }))
+        .route("/jsonrpc",post(short_history))
         .route("/api/v2/app/webapiVersion", get(||async{"2.8.3"}))
         .route("/api/v2/auth/login",post(||async{([("set-cookie","SID=fixture123; path=/; HttpOnly")],"Ok.")}))
         .route("/api/v2/app/version",get(||async{"v4.6.0"}))
@@ -178,6 +182,19 @@ fn fixture_routes() -> Router {
         .route("/api/v2/torrents/categories",get(||async{Json(json!({"v3client":{"savePath":"/remote/v3client"}}))}))
         .route("/api/v2/torrents/info",get(||async{Json(json!([]))}))
 }
+async fn short_history(axum::Json(input): axum::Json<Value>) -> axum::Json<Value> {
+    let result = match input["method"].as_str().unwrap() {
+        "version" => json!("21.1"),
+        "config" => {
+            json!([{"Name":"KeepHistory","Value":"1"},{"Name":"Category1.Name","Value":"v3client"}])
+        }
+        "status" => json!({"DownloadPaused":false,"DownloadRate":0}),
+        "listgroups" | "history" => json!([]),
+        _ => panic!("unexpected NZBGet method"),
+    };
+    axum::Json(json!({"version":"1.1","result":result,"id":input["id"]}))
+}
+
 async fn probe_transports(client: &reqwest::Client, base: &str, api: &str, tv: bool) {
     for route in ["indexer", "downloadclient"] {
         let url = format!("{api}/{route}");
@@ -214,7 +231,91 @@ async fn probe_transports(client: &reqwest::Client, base: &str, api: &str, tv: b
             );
             assert!(!options.to_string().contains("sentinel"));
         }
+        // An enabled create always probes. A forced edit can bypass a failed
+        // probe, but a draft test or unforced edit cannot publish any change.
+        if route == "indexer" {
+            let mut broken = draft.clone();
+            broken["fields"][0]["value"] = json!(format!("{base}/private-path-sentinel"));
+            let rejected = write(
+                client.post(format!("{url}?forceSave=true")),
+                broken.clone(),
+                400,
+            )
+            .await;
+            assert_eq!(rejected[0]["isWarning"], false);
+            assert!(!rejected.to_string().contains("sentinel"));
+            assert_eq!(response(client, &url, 200).await, json!([]));
+            broken["enableRss"] = json!(false);
+            let saved = write(client.post(&url), broken, 201).await;
+            let detail = format!("{url}/{}", saved["id"]);
+            let mut changed = saved.clone();
+            changed["enableRss"] = json!(true);
+            write(client.put(&detail), changed.clone(), 400).await;
+            assert_eq!(response(client, &detail, 200).await, saved);
+            let forced = write(client.put(format!("{detail}?forceSave=true")), changed, 202).await;
+            assert_eq!(forced["enableRss"], true);
+            // Echoing an unchanged enabled resource should not reach the failing probe.
+            assert_eq!(
+                write(client.put(&detail), forced.clone(), 202).await,
+                forced
+            );
+            write(
+                client.post(format!("{url}/test?forceTest=true")),
+                forced,
+                400,
+            )
+            .await;
+            assert_eq!(client.delete(&detail).send().await.unwrap().status(), 200);
+        } else {
+            let mut empty = draft.clone();
+            empty["implementation"] = json!("Nzbget");
+            empty["fields"][3]["value"] = json!("");
+            for path in [url.clone(), format!("{url}/test")] {
+                let warning = write(client.post(path), empty.clone(), 400).await;
+                assert_eq!(warning[0]["isWarning"], true);
+                assert_eq!(
+                    warning[0]["propertyName"],
+                    if tv { "TvCategory" } else { "MovieCategory" }
+                );
+            }
+            // One day of history is usable but produces a client warning.
+            // forceTest skips settings warnings only. forceSave accepts the probe warning.
+            empty["fields"][3]["value"] = json!("v3client");
+            for path in [url.clone(), format!("{url}/test?forceTest=true")] {
+                let warning = write(client.post(path), empty.clone(), 400).await;
+                assert_eq!(warning[0]["isWarning"], true);
+                assert_eq!(warning[0]["propertyName"], "");
+            }
+            assert_eq!(response(client, &url, 200).await, json!([]));
+            let saved = write(client.post(format!("{url}?forceSave=true")), empty, 201).await;
+            let report = write(client.post(format!("{url}/testall")), json!({}), 400).await;
+            assert_eq!(report[0]["id"], saved["id"]);
+            assert_eq!(report[0]["isValid"], false);
+            assert_eq!(report[0]["validationFailures"][0]["isWarning"], true);
+            assert_eq!(
+                client
+                    .delete(format!("{url}/{}", saved["id"]))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+            assert_eq!(response(client, &url, 200).await, json!([]));
+        }
+        let mut unknown = draft.clone();
+        unknown["unsupportedSetting"] = json!(true);
+        write(client.post(&url), unknown, 400).await;
+        let mut duplicate = draft.clone();
+        duplicate["name"] = json!(draft["name"].as_str().unwrap().to_uppercase());
+        if route == "indexer" {
+            duplicate["enableRss"] = json!(false);
+        } else {
+            duplicate["enable"] = json!(false);
+        }
         let saved = write(client.post(format!("{url}?forceSave=true")), draft, 201).await;
+        write(client.post(&url), duplicate, 400).await;
+        assert_eq!(response(client, &url, 200).await, json!([saved]));
         let report = write(client.post(format!("{url}/testall")), json!({}), 200).await;
         assert_eq!(
             report,
@@ -323,7 +424,6 @@ async fn check(tv: bool) -> Result<(), Error> {
     let native = format!("{base}/api/v1/providers");
     // All probe destinations are served by the owned loopback listener.
     // Before any providers exist, test-all returns an empty result without outbound traffic.
-    static BATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let guard = BATCH.lock().await;
     for route in ["indexer", "downloadclient"] {
         let app = if tv { "sonarr" } else { "radarr" };
@@ -340,10 +440,12 @@ async fn check(tv: bool) -> Result<(), Error> {
     let probe_api = format!("{}{}", base, prefix.trim_end_matches('/'));
     reject_foreign_queries(&client, &probe_api, tv, &expected).await;
     probe_transports(&client, &base, &probe_api, tv).await;
+    indexer_fields::check(&client, &base, &probe_api, tv).await;
+    client_fields::check(&client, &base, &probe_api, tv).await;
     let source_url = format!("{probe_api}/indexer");
     let created = write(client.post(&source_url),json!({"implementation":"Newznab","name":"Tagged fixture","enableRss":true,"fields":[
         {"name":"baseUrl","value":format!("{base}/owned-indexer")},{"name":"categories","value":[if tv{5000}else{2000}]},{"name":"apiKey","value":"fixture-value"}]}),201).await;
-    // Snapshot imports can supply tags that this adapter does not edit.
+    // Snapshot imports can supply tags. Renaming must preserve them until explicitly replaced.
     let tag = if tv { 11i64 } else { 12 };
     conn.execute("INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) SELECT id,?,? FROM providers WHERE name='Tagged fixture'",libsql::params![if tv{"tv"}else{"movies"},tag]).await?;
     let detail = format!("{source_url}/{}", created["id"]);
@@ -356,8 +458,9 @@ async fn check(tv: bool) -> Result<(), Error> {
         source
     );
     source["tags"] = json!([]);
-    write(client.put(&detail), source, 409).await;
-    assert_eq!(response(&client, &detail, 200).await["tags"], json!([tag]));
+    // A tag replacement on a V3 resource updates only this mount.
+    write(client.put(&detail), source, 202).await;
+    assert_eq!(response(&client, &detail, 200).await["tags"], json!([]));
     assert_eq!(client.delete(&detail).send().await?.status(), 200);
 
     let clients_url = format!("{probe_api}/downloadclient");
@@ -404,7 +507,18 @@ async fn check(tv: bool) -> Result<(), Error> {
         ("RTorrent", "urlBase", "/RPC2"),
         ("UTorrent", "urlBase", "/gui"),
     ] {
-        assert_eq!(field(template(implementation), field_name), default);
+        // The controllers present path defaults with different slashes than the native URL.
+        let wire = match default {
+            "/transmission" => "/transmission/",
+            "/RPC2" => "RPC2",
+            _ => default,
+        };
+        if implementation == "UTorrent" {
+            // The V3 URL base excludes the fixed /gui suffix sent by the client.
+            assert!(field(template(implementation), field_name).is_null());
+        } else {
+            assert_eq!(field(template(implementation), field_name), wire);
+        }
         let category = if implementation == "Aria2" {
             "category"
         } else if tv {
@@ -453,7 +567,15 @@ async fn check(tv: bool) -> Result<(), Error> {
                 .await?
                 .unwrap()
                 .get::<String>(0)?;
-            assert_eq!(endpoint, format!("{base}{}", path.unwrap_or(default)));
+            let suffix = if implementation == "UTorrent" && path.is_some() {
+                "/gui"
+            } else {
+                ""
+            };
+            assert_eq!(
+                endpoint,
+                format!("{base}{}{suffix}", path.unwrap_or(default))
+            );
             assert_eq!(client.delete(&detail).send().await?.status(), 200);
         }
     }
@@ -654,7 +776,9 @@ async fn check(tv: bool) -> Result<(), Error> {
             created["fields"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"name":"apiKey","value":"********"}));
+                .iter_mut()
+                .find(|f| f["name"] == "apiKey")
+                .unwrap()["value"] = json!("********");
             write(client.put(&url), created, 400).await;
             assert_eq!(client.delete(&url).send().await?.status(), 200);
             assert_eq!(has("Fanzub"), tv);
@@ -682,20 +806,24 @@ async fn check(tv: bool) -> Result<(), Error> {
                     .iter()
                     .any(|f| f["name"] == "useSsl" && f["value"] == true)
             );
-            assert!(
-                fields
-                    .iter()
-                    .all(|f| f["name"] != "appToken" && f["name"] != "appId")
-            );
+            // Schema controls are write-only. Neither one has an initial credential.
+            for name in ["appToken", "appId"] {
+                assert!(field(freebox, name).is_null());
+            }
             assert!(!has("Torznab"));
+        }
+        // Names are part of the forms. Only masks may be returned by a configured provider.
+        for name in if route == "indexer" {
+            &["apiKey"][..]
+        } else {
+            &["username", "password"][..]
+        } {
+            assert_eq!(field(&resource, name), "********");
         }
         let text = json!([resource, schema]).to_string();
         for forbidden in [
             "sentinel",
             "credentials",
-            "apiKey",
-            "password",
-            "username",
             "has_credentials",
             indexer_id,
             download["id"].as_str().unwrap(),
@@ -714,17 +842,19 @@ async fn check(tv: bool) -> Result<(), Error> {
     }
     response(&client, &format!("{api}/indexer/{}", d["id"]), 404).await;
     response(&client, &format!("{api}/downloadclient/{}", i["id"]), 404).await;
-    // Native bulk operations affect every scope. Reject shared rows before changing any.
+    // A shared client with a live indexer binding cannot lose that scope.
     for (route, shared) in [("indexer", i), ("downloadclient", d)] {
         let url = format!("{api}/{route}");
-        assert_eq!(
-            client
-                .delete(format!("{url}/{}", shared["id"]))
-                .send()
-                .await?
-                .status(),
-            409
-        );
+        if route == "downloadclient" {
+            assert_eq!(
+                client
+                    .delete(format!("{url}/{}", shared["id"]))
+                    .send()
+                    .await?
+                    .status(),
+                409
+            );
+        }
         let mut input = if route == "indexer" {
             json!({"implementation":"newznab","endpoint":endpoint,"tv":null,"movies":null})
         } else {
@@ -789,19 +919,89 @@ async fn check(tv: bool) -> Result<(), Error> {
         );
         write(
             client.put(&bulk),
-            json!({"ids":[id],"priority":9,"tags":[tag]}),
+            json!({"ids":[id],"priority":9,"tags":[if tv{12}else{11}]}),
             400,
         )
         .await;
-        let updated = write(
-            client.put(&bulk),
-            json!({"ids":[id],"priority":9}),
-            bulk_status(tv),
-        )
-        .await;
+        let detail = format!("{url}/{id}");
+        let before = client.get(&detail).send().await?.error_for_status()?;
+        let old_tag = before.headers()["etag"].clone();
+        let draft: Value = serde_json::from_slice(&before.bytes().await?)?;
+        // Both bulk controllers apply domain tags together with the scalar changes.
+        let mut changes = json!({"ids":[id],"priority":9,"tags":[tag],"applyTags":"replace"});
+        if route == "indexer" {
+            changes["enableRss"] = json!(true);
+            if tv {
+                changes["seasonSearchMaximumSingleEpisodeAge"] = json!(7);
+            }
+        } else {
+            changes["removeCompletedDownloads"] = json!(false);
+        }
+        let updated = write(client.put(&bulk), changes, bulk_status(tv)).await;
         assert_eq!(updated.as_array().unwrap().len(), 1);
         assert_eq!(updated[0]["id"], *id);
         assert_eq!(updated[0]["priority"], 9);
+        assert_eq!(updated[0]["tags"], json!([tag]));
+        if route == "indexer" {
+            assert_eq!(updated[0]["enableRss"], true);
+            if tv {
+                assert_eq!(updated[0]["seasonSearchMaximumSingleEpisodeAge"], 7);
+            }
+        } else {
+            assert_eq!(updated[0]["removeCompletedDownloads"], false);
+            assert_eq!(updated[0]["removeFailedDownloads"], true);
+        }
+        // An edit made from the preceding GET must not undo the bulk change.
+        write(client.put(&detail).header("if-match", &old_tag), draft, 412).await;
+        assert_eq!(
+            client
+                .delete(&detail)
+                .header("if-match", &old_tag)
+                .send()
+                .await?
+                .status(),
+            412
+        );
+        let fresh = client.get(&detail).send().await?.error_for_status()?;
+        let current_tag = fresh.headers()["etag"].clone();
+        assert_ne!(current_tag, old_tag);
+        let current: Value = serde_json::from_slice(&fresh.bytes().await?)?;
+        assert_eq!(current, updated[0]);
+        let saved = write(
+            client.put(&detail).header("if-match", current_tag),
+            current,
+            202,
+        )
+        .await;
+        assert_eq!(saved, updated[0]);
+        // A missing member prevents the entire write. Tags can then be removed
+        // and added again without discarding the saved per-mount preferences.
+        write(
+            client.put(&bulk),
+            json!({"ids":[id,2147483647],"priority":30}),
+            404,
+        )
+        .await;
+        write(client.put(&bulk), json!({"ids":[id,id],"priority":30}), 400).await;
+        write(
+            client.put(&bulk),
+            json!({"ids":[id],"unsupportedSetting":true,"priority":30}),
+            400,
+        )
+        .await;
+        for (mode, expected) in [("remove", json!([])), ("add", json!([tag]))] {
+            let result = write(
+                client.put(&bulk),
+                json!({"ids":[id],"applyTags":mode,"tags":[tag]}),
+                bulk_status(tv),
+            )
+            .await;
+            assert_eq!(result[0]["tags"], expected);
+        }
+        assert_eq!(
+            response(&client, &format!("{url}/{id}"), 200).await,
+            updated[0]
+        );
         assert_eq!(
             client
                 .delete(&bulk)
@@ -820,7 +1020,7 @@ async fn check(tv: bool) -> Result<(), Error> {
             json!({"implementation":implementation,"name":format!("Wire {route}"),"priority":6});
         if route == "indexer" {
             draft["enableRss"] = json!(true);
-            draft["fields"] = json!([{"name":"baseUrl","value":endpoint},{"name":"categories","value":[if tv{5030}else{2000}]},{"name":"apiKey","value":"secret-sentinel"}]);
+            draft["fields"] = json!([{"name":"baseUrl","value":format!("{base}/owned-indexer")},{"name":"categories","value":[if tv{5030}else{2000}]},{"name":"apiKey","value":"secret-sentinel"}]);
         } else {
             draft["enable"] = json!(false);
             draft["tags"] = json!([tag]);
@@ -875,11 +1075,8 @@ async fn check(tv: bool) -> Result<(), Error> {
         write(client.put(&detail), redirected, 409).await;
         // Only a saved, scoped connection may retain its existing secret by mask.
         saved["priority"] = json!(8);
-        let mut masked = saved.clone();
-        masked["fields"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"name":secret_name,"value":"********"}));
+        assert_eq!(field(&saved, secret_name), "********");
+        let masked = saved.clone();
         let edited = write(client.put(format!("{detail}?forceSave=false")), masked, 202).await;
         assert_eq!(edited, saved);
         let row = conn
@@ -893,7 +1090,7 @@ async fn check(tv: bool) -> Result<(), Error> {
             .unwrap();
         assert_eq!(row.get::<i64>(1)?, 1);
         if route == "indexer" {
-            assert_eq!(row.get::<String>(0)?, endpoint)
+            assert_eq!(row.get::<String>(0)?, format!("{base}/owned-indexer"))
         }
         assert_eq!(client.delete(&detail).send().await?.status(), 200);
         response(&client, &detail, 404).await;

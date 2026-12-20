@@ -26,7 +26,7 @@ Use upstream trees only to establish requirements. Implement independently from 
 Snapshot checked on 2026-12-19; inspect [ARCHITECTURE.md](ARCHITECTURE.md), [docs/README.md](docs/README.md) and [docs/parity-ledger.md](docs/parity-ledger.md) for current module ownership and parity status:
 
 - [src/main.rs](src/main.rs) handles CLI maintenance commands, host/auth/identity configuration, installed loopback UI serving, and mounts per-domain Axum sub-routers alongside three background workers (command worker, notification dispatcher, import-list sync).
-- [src/lib.rs](src/lib.rs) exposes the domain, automation, provider, persistence (`src/db/` with 137 SQL migrations under `migrations/`), native `/api/v1`, and V3 (`/sonarr`, `/radarr` under `src/v3/`) modules.
+- [src/lib.rs](src/lib.rs) exposes the domain, automation, provider, persistence (`src/db/` with 137 SQL migrations under `migrations/`), native `/api/v1`, and V3 (`/sonarr`, `/radarr` under `src/compat_v3/`) modules.
 - [src/api_contract.rs](src/api_contract.rs) and [src/bin/generate-api.rs](src/bin/generate-api.rs) deterministically generate [frontend/src/lib/api.generated.ts](frontend/src/lib/api.generated.ts) via `ts-rs` (`npm --prefix frontend run generate:api` / `check:api`).
 - [frontend/src/App.svelte](frontend/src/App.svelte) and `frontend/src/lib/` implement the Svelte 5 + TypeScript UI covering both TV and movie workflows, providers, activity/queue, calendar, wanted, settings, and system tools.
 - Remaining parity gaps, partial items and external blockers are tracked row-by-row in [docs/parity-ledger.md](docs/parity-ledger.md).

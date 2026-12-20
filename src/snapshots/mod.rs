@@ -656,16 +656,20 @@ async fn write(
     let mut seasons_done = false;
     let mut roots_changed = false;
     let mut mappings_changed = false;
-    // Predecessor-schema fixture writers also use this core before retirement exists.
-    let has_retirement = conn
+    // Predecessor-schema fixtures also use this writer. Check capabilities
+    // once per import so old fixtures keep their original allocation behavior.
+    let schema = conn
         .query(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='rss_candidate_imports'",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='rss_candidate_imports'),
+                    EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='retired_resource_ids')",
             (),
         )
         .await?
         .next()
         .await?
-        .is_some();
+        .ok_or(ImportError("snapshot destination schema unavailable"))?;
+    let has_retirement = schema.get::<i64>(0)? != 0;
+    let has_resource_ids = schema.get::<i64>(1)? != 0;
     for entity in entities {
         if entity.table == "episodes" && !seasons_done {
             write_seasons(conn, seasons, &ids, report).await?;
@@ -791,18 +795,28 @@ async fn write(
                 *id
             }
             [] if mapped.is_none() => {
-                conn.execute(
-                    &format!(
-                        "INSERT INTO {} ({columns}) VALUES ({})",
+                let placeholders = (1..=values.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = if has_resource_ids
+                    && matches!(
                         entity.table,
-                        (1..=values.len())
-                            .map(|i| format!("?{i}"))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ),
-                    values,
-                )
-                .await?;
+                        "series"
+                            | "episodes"
+                            | "episode_files"
+                            | "movie_metadata"
+                            | "movies"
+                            | "movie_files"
+                    ) {
+                    crate::db::resource_ids::insert_sql(entity.table, &columns, &placeholders)
+                } else {
+                    format!(
+                        "INSERT INTO {} ({columns}) VALUES ({placeholders})",
+                        entity.table
+                    )
+                };
+                conn.execute(&sql, values).await?;
                 roots_changed |= entity.table == "root_folders";
                 mappings_changed |= entity.table == "remote_path_mappings";
                 report.mapped += 1;

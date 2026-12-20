@@ -21,6 +21,7 @@ mod convert;
 pub mod custom_formats;
 pub mod draft_conversion;
 mod remote;
+pub(crate) mod resource_ids;
 pub use convert::{ConversionReport, convert_premerge_pr32, premerge_ledger};
 pub use remote::{RemoteConnector, RemoteStream};
 

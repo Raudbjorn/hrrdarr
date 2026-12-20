@@ -408,7 +408,7 @@ pub(super) fn validate_endpoint(endpoint: &str) -> Result<()> {
     }
     Ok(())
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Clone, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderInput {
     pub name: String,
@@ -472,6 +472,18 @@ pub enum ProviderTestOutcome {
     TorrentClient(transmission::TransmissionTest),
     LabelClient(label_client::LabelClientTest),
     WatchFolder(blackhole::FolderTest),
+}
+
+impl ProviderTestOutcome {
+    pub(crate) fn has_warnings(&self) -> bool {
+        match self {
+            Self::UsenetClient(v) => !v.warnings.is_empty(),
+            Self::NzbgetClient(v) => !v.warnings.is_empty(),
+            Self::TorrentClient(v) => !v.warnings.is_empty(),
+            Self::LabelClient(v) => !v.warnings.is_empty(),
+            _ => false,
+        }
+    }
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct ProviderDownloadResult {
