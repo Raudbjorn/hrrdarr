@@ -1234,6 +1234,21 @@ async fn grants_are_bound_to_their_list_and_provider() {
         assert!(fake.seen("/library").is_empty() && fake.seen("/sync").is_empty());
     }
     assert_eq!(test_saved(&h, &a).await["item_count"], 2);
+    // The provider is bound on its own too (defence in depth: the database already refuses to
+    // change a list's implementation, so this test removes that guard in its own database): the
+    // same list's Plex grant, read as a Simkl list, cannot be opened.
+    let moved = h.create(list(&h, "plex", "tv", json!({}), json!({}))).await;
+    start(&h, &moved).await;
+    fake.with(|s| s.plex_script.push_back(Answer::Approve));
+    assert_eq!(poll(&h, &moved).await["state"], "connected");
+    h.sql(&format!(
+        "DROP TRIGGER import_lists_identity; UPDATE import_lists SET implementation='simkl' WHERE id='{moved}'"
+    ))
+    .await;
+    fake.clear();
+    assert_eq!(test_saved(&h, &moved).await["error"], "reconnect_required");
+    assert_eq!(status(&h, &moved).await["reason"], "credentials_unreadable");
+    assert!(fake.seen("/sync").is_empty());
     // A list without a grant flow can hold neither a connection nor a session.
     let rss = h
         .create(list(
