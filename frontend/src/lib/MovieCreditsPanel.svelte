@@ -2,23 +2,22 @@
   import { onMount } from 'svelte';
   import type { MovieCredit } from './api.generated';
   import { listMovieAlternativeTitles, listMovieCredits } from './api';
+  import { artworkPath } from './artwork';
+  import ArtworkImage from './ArtworkImage.svelte';
 
   let { movieId }: { movieId: number } = $props();
   let titles = $derived(listMovieAlternativeTitles(movieId));
-  let credits: MovieCredit[] = $state([]), failedImages: number[] = $state([]);
+  let credits: MovieCredit[] = $state([]);
   let loading = $state(true), error = $state('');
   let alive = true, generation = 0;
   const groups = [{kind: 'cast', label: 'Cast'}, {kind: 'crew', label: 'Crew'}] as const;
   const personLink = (id: number) => Number.isSafeInteger(id) && id > 0 ? `https://www.themoviedb.org/person/${id}` : null;
-  function headshot(credit: MovieCredit): string | null {
-    const value = credit.images.find(image => image.cover_type === 'headshot')?.url;
-    if (!value || !URL.canParse(value)) return null;
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
-  }
+  // Headshots come from hrrdarr's artwork cache, never straight from the provider.
+  const headshot = (credit: MovieCredit) =>
+    credit.images.some(image => image.cover_type === 'headshot') ? artworkPath('person', credit.person_tmdb_id) : null;
   async function load() {
     const captured = movieId, version = ++generation;
-    loading = true; error = ''; credits = []; failedImages = [];
+    loading = true; error = ''; credits = [];
     const result = await listMovieCredits(captured);
     if (!alive || version !== generation || captured !== movieId) return;
     loading = false;
@@ -71,9 +70,7 @@
                 {@const photo = headshot(credit)}
                 {@const link = personLink(credit.person_tmdb_id)}
                 <li data-credit-id={credit.id}>
-                  {#if photo && !failedImages.includes(credit.id)}
-                    <img src={photo} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => failedImages = [...failedImages, credit.id]} />
-                  {:else}<span class="headshot-fallback">No headshot</span>{/if}
+                  <span class="headshot"><ArtworkImage path={photo} alt="" fallback="No headshot" /></span>
                   <div>
                     {#if link}<a href={link} target="_blank" rel="noopener noreferrer">{credit.person_name}<span class="link-note">{' (TMDb)'}</span></a>
                     {:else}<span>{credit.person_name}</span>{/if}
@@ -96,9 +93,7 @@
   ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; list-style: none; padding: 0; }
   li { overflow-wrap: anywhere; display: flex; gap: .75rem; min-width: 0; align-items: flex-start; }
   li div { min-width: 0; overflow-wrap: anywhere; }
-  img, .headshot-fallback { width: 4rem; height: 6rem; flex: 0 0 4rem; border-radius: .25rem; }
-  img { object-fit: cover; }
-  .headshot-fallback { display: grid; place-items: center; text-align: center; background: #edf1f4; color: #526574; font-size: .8rem; }
+  .headshot { display: block; width: 4rem; height: 6rem; flex: 0 0 4rem; border-radius: .25rem; overflow: hidden; }
   p { margin-block: .35rem; }
   .department, .link-note { color: #526574; font-size: .85rem; }
 </style>
