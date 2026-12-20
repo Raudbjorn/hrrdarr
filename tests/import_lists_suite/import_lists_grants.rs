@@ -1054,7 +1054,7 @@ async fn mal_grant_is_single_use_refreshes_and_filters_by_score() {
         read.headers.get("authorization").map(String::as_str),
         Some("Bearer ACCESS-TOKEN-SECRET-MAL-2")
     );
-    assert!(read.headers.get("x-mal-client-id").is_none());
+    assert!(!read.headers.contains_key("x-mal-client-id"));
 
     // Renewal: a due token is refreshed once, the replacement is used and the spent refresh
     // token is never presented again.
