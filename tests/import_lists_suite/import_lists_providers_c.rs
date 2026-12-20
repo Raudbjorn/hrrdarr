@@ -639,7 +639,10 @@ async fn trakt_tv_watched_progress_counts_regular_season_episodes_against_aired_
         // 12 of 10 (a re-numbered season): completed, not in progress.
         watched_show(4, json!(10), json!([season(1, 12)])),
     ]);
-    let full = "/users/jane/watched/shows?page=1&limit=100&extended=full";
+    // Reasoning: this route asked for `extended=full` until Trakt's watched-endpoint change
+    // (trakt/trakt-api discussion #775, enforced after 2026-06-30) made `full` a no-op and seasons
+    // opt-in through `extended=progress`.
+    let full = "/users/jane/watched/shows?page=1&limit=100&extended=progress";
     h.feed.json(full, history.clone());
     let plain = "/users/jane/watched/shows?page=1&limit=100";
     h.feed.json(plain, history);
@@ -686,6 +689,9 @@ async fn trakt_tv_watched_progress_counts_regular_season_episodes_against_aired_
         json!([watched_show(1, json!("ten"), json!([season(1, 1)]))]),
         json!([watched_show(1, json!(-1), json!([season(1, 1)]))]),
         json!([watched_show(1, json!(3), json!({"number": 1}))]),
+        // Seasons left out (as Trakt now does unless asked) must not read as nothing watched.
+        json!([{"plays": 3, "show": {"title": "Show 1", "aired_episodes": 3, "ids": trakt_ids(1)}}]),
+        json!([watched_show(1, json!(3), Value::Null)]),
         json!([watched_show(1, json!(3), json!([{"number": 1}]))]),
         json!([watched_show(
             1,

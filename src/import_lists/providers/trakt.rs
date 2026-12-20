@@ -355,8 +355,11 @@ fn endpoint(list: &ListRuntime, list_type: &str, kind: &str) -> Result<String, F
     }
 }
 
-/// Query parameters after `page` and `limit`: the validated filters, and the extended show data
-/// that watched-progress filtering reads.
+/// Query parameters after `page` and `limit`: the validated filters, and the season progress that
+/// watched-progress filtering reads. Since Trakt's watched-endpoint change (trakt/trakt-api
+/// discussion #775, enforced after 2026-06-30) seasons come back only with `extended=progress`;
+/// `extended=full` no longer has any effect there, and progress pages hold at most 100 entries,
+/// which is also this provider's largest page.
 fn filter_query(list: &ListRuntime, progress: Progress) -> String {
     let mut query = String::new();
     for (setting, param) in [
@@ -370,7 +373,7 @@ fn filter_query(list: &ListRuntime, progress: Progress) -> String {
         }
     }
     if progress != Progress::All {
-        query.push_str("&extended=full");
+        query.push_str("&extended=progress");
     }
     query
 }
@@ -398,7 +401,8 @@ fn count(value: Option<&Value>) -> Result<u64, FetchError> {
         .ok_or(FetchError::InvalidResponse)
 }
 /// Whether a watched-history entry passes the progress filter: episodes watched in regular seasons
-/// (season 0 holds specials) against the show's `aired_episodes` (needs `extended=full`).
+/// (season 0 holds specials) against the show's `aired_episodes`. Absent seasons are a response
+/// without progress data, not a show with nothing watched, so they fail the fetch.
 fn keeps(
     progress: Progress,
     object: &serde_json::Map<String, Value>,
@@ -409,9 +413,8 @@ fn keeps(
     }
     let aired = count(node.get("aired_episodes"))?;
     let seasons: &[Value] = match object.get("seasons") {
-        None | Some(Value::Null) => &[],
         Some(Value::Array(seasons)) => seasons,
-        Some(_) => return Err(FetchError::InvalidResponse),
+        _ => return Err(FetchError::InvalidResponse),
     };
     let mut watched = 0_u64;
     for season in seasons {
