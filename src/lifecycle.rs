@@ -163,6 +163,7 @@ impl Control {
         db: &Database,
         app: &axum::Router,
         bound: std::net::SocketAddr,
+        authority: &str,
     ) -> Result<(), crate::db::Error> {
         use axum::{
             body::{Body, to_bytes},
@@ -177,7 +178,7 @@ impl Control {
         let previous = tokio::task::spawn_blocking(move || launcher.previous()).await??;
         for uri in ["/api/v1/auth/status", "/"] {
             let request = Request::get(uri)
-                .header("host", bound.to_string())
+                .header("host", authority)
                 .extension(ConnectInfo(bound))
                 .body(Body::empty())?;
             let response = app.clone().call(request).await?;

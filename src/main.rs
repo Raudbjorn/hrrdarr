@@ -296,6 +296,7 @@ async fn run() -> Result<(), ProcessFailure> {
         eprintln!("event=web_ui_disabled mode=api_only reason=non_loopback");
         app
     };
+    let authority = host.local_authority(bound);
     let app = host
         .apply_with_identity(app, bound, state.db.clone())
         .await
@@ -306,7 +307,7 @@ async fn run() -> Result<(), ProcessFailure> {
         .layer(axum::Extension(refresh.clone()))
         .layer(axum::Extension(dispatcher));
     control
-        .ready(&state.db, &app, bound)
+        .ready(&state.db, &app, bound, &authority)
         .await
         .map_err(|e| ProcessFailure::at("trial_readiness", e))?;
     println!("hrrdarr listening on http://{bound}");

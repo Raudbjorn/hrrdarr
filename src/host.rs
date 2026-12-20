@@ -175,6 +175,14 @@ impl HostConfig {
         self.bind
     }
 
+    /// Exercise the same allowlist as an installed browser, without DNS or a network request.
+    pub fn local_authority(&self, bound: SocketAddr) -> String {
+        self.allowed_hosts.first().map_or_else(
+            || bound.to_string(),
+            |host| format_authority((host.clone(), Some(bound.port()))),
+        )
+    }
+
     /// Installed browser clients require authority and mutation-origin checks even when
     /// an API-only development listener would have no host list.
     pub fn for_installed_ui(mut self) -> Self {
@@ -508,6 +516,15 @@ fn request_host(request: &Request) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readiness_authority_uses_the_configured_host_and_actual_bound_port() {
+        let bound = "[::1]:51800".parse().unwrap();
+        let local = HostConfig::from_values(Some("[::1]:0"), None).unwrap();
+        assert_eq!(local.local_authority(bound), "[::1]:51800");
+        let alias = HostConfig::from_values(Some("[::1]:0"), Some("Media.test.")).unwrap();
+        assert_eq!(alias.local_authority(bound), "media.test:51800");
+    }
+
     #[test]
     fn startup_and_authority_contract() {
         let default = HostConfig::from_values(None, None).unwrap();

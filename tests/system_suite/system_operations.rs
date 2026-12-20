@@ -316,6 +316,8 @@ exit 1
                 .env("HOME", &data)
                 .env("TMPDIR", &data)
                 .env("HRRDARR_BIND", "127.0.0.1:0")
+                // The trial must honor the allowed hostname even when the bound IP is excluded.
+                .env("HRRDARR_ALLOWED_HOSTS", "localhost")
                 .env("HRRDARR_DATABASE_PATH", &database)
                 .env("HRRDARR_UPDATE_PUBLIC_KEY", hex(key.public_key().as_ref()))
                 .env("HRRDARR_UPDATE_CHANNEL", "stable")
@@ -368,10 +370,11 @@ exit 1
                     .ok_or("application failed to start")?;
                 assert!(!line.contains(self.root.0.to_str().unwrap()));
                 if let Some(url) = line.strip_prefix("hrrdarr listening on http://127.0.0.1:") {
-                    break format!("http://127.0.0.1:{}", url.parse::<u16>()?);
+                    break format!("http://localhost:{}", url.parse::<u16>()?);
                 }
             };
             let http = reqwest::Client::builder()
+                .resolve("localhost", "127.0.0.1:0".parse()?)
                 .timeout(Duration::from_secs(20))
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
@@ -568,14 +571,15 @@ exit 1
     #[tokio::test]
     #[ignore = "requires HRRDARR_TEST_UPGRADE_BINARY pointing to a separate hrrdarr 1.2.3 build"]
     async fn signed_upgrade_commits_once_and_survives_a_cold_start() -> Result<(), Error> {
-        timeout(Duration::from_secs(180),async {
-            let mut fixture=Install::new()?;
-            let candidate=std::env::var_os("HRRDARR_TEST_UPGRADE_BINARY").ok_or("missing 1.2.3 fixture")?;
-            fs::copy(candidate,fixture.source.join("hrrdarr"))?;
+        let exercise = async {
+            let mut fixture = Install::new()?;
+            let candidate =
+                std::env::var_os("HRRDARR_TEST_UPGRADE_BINARY").ok_or("missing 1.2.3 fixture")?;
+            fs::copy(candidate, fixture.source.join("hrrdarr"))?;
             fixture.sign(VERSION)?;
             // An inert outbox consumer enables recording without contacting any service.
             {
-                let db=Database::open_local(&fixture.database).await?;
+                let db = Database::open_local(&fixture.database).await?;
                 db.connect().await?.execute_batch(
                     "INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at)
                        VALUES('abcdabcd-1234-1234-1234-123456789abc','fixture','inert','{}',0,0);
@@ -583,29 +587,90 @@ exit 1
                        SELECT id,'tv',1 FROM notifications;"
                 ).await?;
             }
-            let (mut parent,mut lines)=fixture.launch()?;
-            let session=fixture.session(&mut lines,true).await?;
-            assert_eq!(session.report().await?["history"][0]["result"]["state"],"available");
-            assert_eq!(session.install(json!({"version":VERSION})).await?,202);
-            for restart in [false,true] {
-                if restart { (parent,lines)=fixture.launch()?; }
-                let session=fixture.session(&mut lines,false).await?;
-                let report=session.report().await?;
-                assert_eq!(report["installations"][0]["state"],"installed","{report}");
-                assert_eq!(report["installations"].as_array().unwrap().len(),1);
-                assert_eq!(report["history"][0]["result"]["state"],"current");
-                assert_eq!(session.install(json!({"version":VERSION})).await?,409);
-                let html=session.http.get(&session.origin).send().await?.error_for_status()?.text().await?;
-                assert!(html.contains("hrrdarr-auth")&&!html.contains("<!--original-->"));
-                let status:Value=serde_json::from_slice(&session.request("updates",None).send().await?.error_for_status()?.bytes().await?)?;
-                assert_eq!(status["version"],VERSION);
+            let (mut parent, mut lines) = fixture.launch()?;
+            let session = fixture.session(&mut lines, true).await?;
+            assert_eq!(
+                session.report().await?["history"][0]["result"]["state"],
+                "available"
+            );
+            assert_eq!(session.install(json!({"version":VERSION})).await?, 202);
+            for restart in [false, true] {
+                if restart {
+                    (parent, lines) = fixture.launch()?;
+                }
+                let session = fixture.session(&mut lines, false).await?;
+                let report = session.report().await?;
+                assert_eq!(report["installations"][0]["state"], "installed", "{report}");
+                assert_eq!(report["installations"].as_array().unwrap().len(), 1);
+                assert_eq!(report["history"][0]["result"]["state"], "current");
+                assert_eq!(session.install(json!({"version":VERSION})).await?, 409);
+                let html = session
+                    .http
+                    .get(&session.origin)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
+                assert!(html.contains("hrrdarr-auth") && !html.contains("<!--original-->"));
+                let status: Value = serde_json::from_slice(
+                    &session
+                        .request("updates", None)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .bytes()
+                        .await?,
+                )?;
+                assert_eq!(status["version"], VERSION);
+                // A later rollback must select the installed slot, not the bootstrap version.
+                let session = if restart {
+                    fs::write(fixture.source.join("hrrdarr"), TRIAL)?;
+                    fixture.sign("2.0.0")?;
+                    session
+                        .request("updates/check", Some(json!({})))
+                        .send()
+                        .await?
+                        .error_for_status()?;
+                    assert_eq!(
+                        session.report().await?["history"][0]["result"]["version"],
+                        "2.0.0"
+                    );
+                    assert_eq!(session.install(json!({"version":"2.0.0"})).await?, 202);
+                    let restored = fixture.session(&mut lines, false).await?;
+                    let report = restored.report().await?;
+                    assert_eq!(report["installations"][0]["state"], "restored");
+                    assert_eq!(report["installations"][0]["previous_version"], VERSION);
+                    assert_eq!(report["installations"][1]["state"], "installed");
+                    assert!(
+                        !restored
+                            .http
+                            .get(&restored.origin)
+                            .send()
+                            .await?
+                            .error_for_status()?
+                            .text()
+                            .await?
+                            .contains("<!--original-->")
+                    );
+                    restored
+                } else {
+                    session
+                };
                 session.stop().await?;
                 assert!(parent.wait().await?.success());
             }
-            let db=libsql::Builder::new_local(&fixture.database).flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY).build().await?;
+            let db = libsql::Builder::new_local(&fixture.database)
+                .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .build()
+                .await?;
             let row=db.connect()?.query("SELECT count(*),json_extract(payload_json,'$.new_version') FROM notification_events WHERE kind='application_update' AND scope='system'",()).await?.next().await?.unwrap();
-            assert_eq!((row.get::<i64>(0)?,row.get::<String>(1)?),(1,VERSION.to_owned()));
+            assert_eq!(
+                (row.get::<i64>(0)?, row.get::<String>(1)?),
+                (1, VERSION.to_owned())
+            );
             Ok(())
-        }).await?
+        };
+        timeout(Duration::from_secs(180), exercise).await?
     }
 }
