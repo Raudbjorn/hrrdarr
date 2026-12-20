@@ -276,10 +276,10 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | `stevenlu_hosted` | movies | Radarr metadata standard chart or IMDb, Metacritic or Rotten Tomatoes scores. 5 through 8, scaled to tens for the latter two. 12 hour minimum. |
 | `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. 24-hour minimum. |
 | `plex_rss` | TV, movies | Private Plex watchlist RSS URL in `secrets.url`, six-hour minimum. Every item requires one GUID. Movies use TMDb or IMDb and TV uses TVDB or IMDb. TV TMDb-only entries stay unresolved without a TVDB mapping. Invalid or mixed-domain GUIDs fail the fetch and preserve the previous snapshot. |
-| `plex` | TV, movies | The account watchlist (`X-Plex-Token` header, paged by container start/size); GUIDs `tvdb://`, `tmdb://`, `imdb://`. |
-| `mal` | TV | A user's anime list by status (`X-MAL-CLIENT-ID`); title and start year only — MAL ids are not mapped to TVDB ids, so items resolve by exact title. |
+| `plex` | TV, movies | The account watchlist (paged by container start/size); GUIDs `tvdb://`, `tmdb://`, `imdb://`. Connect through plex.tv PIN sign-in (see [Account grants](#account-grants-plex-simkl-and-myanimelist)) or paste a static `X-Plex-Token`. Six-hour minimum. |
+| `mal` | TV | A user's anime list by status (`X-MAL-CLIENT-ID`), with an optional minimum score (entries below it are skipped). A connected list reads `@me`; a list naming a user refuses a grant for another account. Title and start year only: MAL ids are not mapped to TVDB ids, so items resolve by exact title and an ambiguous title stays unresolved. Six-hour minimum. |
 | `anilist` | TV | A public user's anime list (GraphQL, no auth). Several list statuses combine in one query and each entry is rechecked; airing filters (finished, releasing, not yet released, cancelled, hiatus) default as upstream, and entries without an airing status are dropped. Movies/music formats skipped; resolved by exact title, and an ambiguous title stays unresolved. Twelve-hour minimum. |
-| `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token); TVDB/TMDb ids carried. |
+| `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token from PIN sign-in or a static token); TVDB/TMDb ids carried. The `anime` catalog keeps TV, ONA, OVA and special entries for TV lists and films for movie lists; an anime film without a TMDb id stays unresolved, as in Radarr. A series row's TMDb id is never used. Six-hour minimum. |
 | `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. A Sonarr list may copy each series' per-season monitoring from the source (`sync_season_monitoring`, read when the series is added; a source series with no seasons falls back to the list monitor). |
 
 TV lists from TMDb keep the source TMDb ID and look up the TVDB ID for each title.
@@ -384,6 +384,37 @@ Status (`GET .../authorization`, type `ImportListAuthorization`) reports `state`
 clock. Tokens, device codes and Trakt response bodies are never part of a DTO, a stored error or a
 log line; logs carry the list id and a stable reason only.
 
+## Account grants: Plex, Simkl and MyAnimeList
+
+Plex, Simkl and MyAnimeList lists can be connected to an account the same way a Trakt list can,
+through one shared grant store: each provider's tokens are sealed under that provider's own
+context and bound to one list, so a grant cannot be replayed by another list or provider. The
+schema's `authorization` field names the method: `device` (Trakt), `pin` (Plex, Simkl) or
+`redirect` (MyAnimeList). No token appears in an API response, a stored plaintext column or a
+request URL.
+
+* **Plex (plex.tv PIN).** The panel creates a PIN, shows the plex.tv sign-in link and polls the
+  PIN every 3 s until it is approved or expires (`expiresIn`, 900 s when absent; a `404` means
+  expired). The client identifier is stable per install and derived from the credential key, so no
+  new state is stored. Plex tokens do not expire: the grant records no expiry, is never refreshed,
+  and a refused token reports an error while keeping the grant.
+* **Simkl (PIN).** Uses the list's own Simkl client id. A denied or expired PIN leaves an existing
+  static token and grant unchanged and says why. Simkl tokens do not expire either.
+* **MyAnimeList (authorization code with PKCE).** MAL accepts only `plain` PKCE, so the verifier is
+  visible in the authorize URL; this is a MAL limitation. The session cookie is `SameSite=Strict`,
+  so MAL's redirect cannot complete the grant on its own: the page it lands on posts `{state,
+  code}` to `POST /api/v1/importlist/authorization/complete`. When that page is this app it
+  completes automatically and removes the parameters from the address bar; otherwise the panel
+  accepts the pasted address. The state is the list id plus a nonce, compared in constant time,
+  single-use and valid for 10 minutes. Refresh tokens rotate and are never replayed. The
+  `redirect_uri` setting must be an absolute http(s) URL without credentials or a fragment; it is
+  never fetched by the server, so loopback and private addresses are allowed.
+
+Disconnect forgets the grant here; it does not revoke it at the provider. Only MyAnimeList records
+which account a grant belongs to, so an account mismatch is detected for MAL usernames only.
+Upstream signs in to MAL and Simkl through hosted Servarr services with a bundled client id; that
+service is not reused, so each list supplies its own client credentials.
+
 ## Migration numbering
 
 The registry is migration **file** `0080_import_lists.sql`. Filename prefixes are historical
@@ -481,7 +512,9 @@ nav button and is mounted lazily.
 * Search on add: each item shows whether its search is waiting, partly submitted (targets of the
   capture and searches queued so far, with the current wait reason), submitted, or blocked by
   configuration. A partly submitted search is never shown as submitted.
-* Authorization (Trakt lists only, from the implementation schema's `authorization: device`): an
+* Authorization (from the implementation schema's `authorization`: `device` for Trakt, `pin` for
+  Plex and Simkl with the sign-in link and PIN, `redirect` for MyAnimeList with the approval link
+  and a labelled paste-the-address form): an
   "Authorization" toggle per list opens a group with the connection state (`role=status`), a
   `role=alert` when a reconnect is required, Connect / Reconnect, Disconnect (confirm), and while a
   code is pending the user code (with Copy), the verification address as a link opened in a new
@@ -493,7 +526,10 @@ nav button and is mounted lazily.
 * Messages use `role=status` / `role=alert`; no `innerHTML`; no horizontal overflow at 390 px
   (browser-verified).
 
-Verification: `frontend/tests/import-lists.test.mjs` (draft building per domain, secret handling,
+Verification: `frontend/tests/import-lists.test.mjs`, `frontend/tests/import-lists-bulk.test.mjs` and
+`frontend/tests/import-list-grants.test.mjs`; real-browser scripts `import-lists-bulk-browser.mjs`,
+`import-lists-trakt-browser.mjs` and `import-lists-plex-browser.mjs` (plex.tv faked by the fixture)
+alongside the main flow. Unit coverage: `frontend/tests/import-lists.test.mjs` (draft building per domain, secret handling,
 error-message map, API URLs/methods/validation, route) and the real-browser script
 `frontend/tests/import-lists-browser.mjs` against the owned `library_ui_fixture` (which merges the
 import-list router and runs the real scheduler; see [library-ui.md](library-ui.md)). The script
@@ -517,6 +553,16 @@ are exercised in the browser only through Custom.
   API as understood by the implementer (not captured from the live service). Real-service drift
   (field names, paging, rate limits, anti-bot measures — IMDb in particular may refuse the CSV
   export to non-browser clients) is unobserved.
+* **Plex, Simkl and MyAnimeList sign-in are verified against owned fakes only.** Assumed from
+  service documentation, not observed: Simkl's PIN response and error shapes, MyAnimeList's token
+  form fields, its plain-only PKCE and refresh-token rotation, and plex.tv's PIN expiry (`404`,
+  900 s default). Providers are not asked to revoke a grant on Disconnect.
+* **Deliberate deviations from upstream.** Trakt TV watched progress counts a show as completed when
+  regular-season episodes watched are at least `aired_episodes` (Sonarr requires equality). TMDb
+  `original_language` accepts any two lowercase letters (Radarr uses a fixed list). Custom TV items
+  resolve TMDb before IMDb and require both ids to agree (Sonarr tries IMDb first and takes the first
+  match). A source Sonarr's season monitoring is read when a series is added, not stored in the
+  fetch snapshot. The RSS IMDb presets and `rss.imdb.com` were not checked live.
 * **Trakt authorization is verified against an owned fake, not live Trakt.** The device flow,
   status codes and refresh rotation are implemented from Trakt's published OpenAPI document and
   authentication guide and exercised against an in-process fake that enforces single-use refresh
