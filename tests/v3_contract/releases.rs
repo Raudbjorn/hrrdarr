@@ -239,7 +239,11 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         } else {
             "Harbor.2020.480p.WEB-DL"
         });
-        let denied = request(&wire, "POST", &path, named.clone()).await;
+        let (denied, retry) = tokio::join!(
+            request(&wire, "POST", &path, named.clone()),
+            request(&wire, "POST", &path, named.clone())
+        );
+        assert_eq!(denied, retry);
         assert_eq!(denied.0, 200, "{denied:?}");
         assert_eq!(denied.1[0]["indexerId"], body["indexerId"]);
         assert_eq!(denied.1[0]["rejected"], true);
@@ -251,6 +255,14 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         )
         .await
         .unwrap();
+        // Another provider now owns the name. It cannot take over a retained receipt.
+        let (created, replacement) = request(
+            &base, "POST", "/api/v1/providers",
+            json!({"name":named["indexer"],"enabled":true,"priority":2,
+                "settings":{"implementation":"torznab","endpoint":format!("{base}/replacement-{app}"),
+                "tv":{"categories":[5030],"anime_categories":[]},"movies":{"categories":[2030]}}}),
+        ).await;
+        assert_eq!(created, 201, "{replacement}");
         assert_eq!(request(&wire, "POST", &path, body.clone()).await, first);
         assert_eq!(request(&wire, "POST", &path, named).await, denied);
         let mut changed = body.clone();
@@ -259,6 +271,19 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         body["size"] = json!(99);
         assert_eq!(request(&wire, "POST", &path, body).await.0, 409);
     }
+    // Each name-only request and its retries own one rejected receipt per mount.
+    assert_eq!(
+        c.query("SELECT count(*) FROM release_push_receipts", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap(),
+        4
+    );
     // No scheduler is running. The committed receipt owns the pending effect.
     assert_eq!(c.query("SELECT count(*) FROM release_push_receipts p JOIN rss_candidates c ON c.id=p.candidate_id WHERE c.status='pending' AND c.selection_kind='explicit'",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap(),2);
     wire_server.stop().await;

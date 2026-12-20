@@ -127,30 +127,11 @@ pub(in crate::v3) async fn receive(
     let indexer = if body.indexer_id != 0 {
         body.indexer_id
     } else {
-        // Reuse the original owner even if a name has since moved to another provider.
-        if let Some(row) = c
-            .query(
-                "SELECT request_id FROM release_push_receipts WHERE request_digest=?",
-                [digest.clone()],
-            )
-            .await?
-            .next()
-            .await?
+        if let Some(candidate) = push::replay_wire(&c, &digest)
+            .await
+            .map_err(command_error)?
         {
-            let prior = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
-            let candidate = push::replay(&c, prior, &digest)
-                .await
-                .map_err(command_error)?
-                .ok_or_else(conflict)?;
-            let wire = ids::resolve(
-                &app,
-                ids::Resource::Provider,
-                &[ids::digest(&candidate.source.indexer_id)?],
-            )
-            .await?
-            .pop()
-            .ok_or_else(missing)?;
-            return Ok(Json(json!([receipt(&app, wire, &candidate)?])));
+            return response(&app, &candidate).await;
         }
         named(
             &app,
@@ -264,5 +245,18 @@ pub(in crate::v3) async fn receive(
     let (_, Json(candidate)) = push::submit(state.db, state.client, input, Some(digest))
         .await
         .map_err(command_error)?;
-    Ok(Json(json!([receipt(&app, indexer, &candidate)?])))
+    response(&app, &candidate).await
+}
+
+async fn response(app: &Application, candidate: &commands::rss::RssCandidate) -> Result {
+    // A replay belongs to the original source even after its name is reassigned.
+    let indexer = ids::resolve(
+        app,
+        ids::Resource::Provider,
+        &[ids::digest(&candidate.source.indexer_id)?],
+    )
+    .await?
+    .pop()
+    .ok_or_else(missing)?;
+    Ok(Json(json!([receipt(app, indexer, candidate)?])))
 }
