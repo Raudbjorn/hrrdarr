@@ -309,6 +309,9 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
     if implementation.name == "anilist" {
         super::providers::anilist::validate(&settings).map_err(ApiError::invalid)?;
     }
+    if implementation.name == "rss" {
+        super::providers::rss::validate(media, &settings).map_err(ApiError::invalid)?;
+    }
     let secret_changes: BTreeMap<String, Option<String>> = input
         .secrets
         .iter()

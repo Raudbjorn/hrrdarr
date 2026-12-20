@@ -684,3 +684,154 @@ async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
     fast["interval_minutes"] = json!(360);
     assert_eq!(create_status(&h, fast).await.0, 201);
 }
+
+// -------------------------------------------------------------------------- movie RSS presets
+
+const IMDB_FEED: &str = r#"<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Watchlist</title><link>http://www.imdb.com/list/ls005547488/</link>
+<item><title>Think Like a Man Too (2014)</title><link>http://www.imdb.com/title/tt2239832/</link><guid>http://www.imdb.com/title/tt2239832/</guid></item>
+<item><title>Some Drama (TV Series 2010-2012)</title><link>http://www.imdb.com/title/tt1000011/</link></item>
+<item><title>A Short Run (TV Mini-Series 2015)</title><link>http://www.imdb.com/title/tt1000012/</link></item>
+<item><title>Broken Link (2013)</title><link>http://www.imdb.com/title/tt12/</link></item>
+<item><title>Too Many Digits (2015)</title><link>http://www.imdb.com/title/tt123456789/</link></item>
+<item><title>Guid Only (2016)</title><link>http://www.imdb.com/list/ls1/</link><guid>http://www.imdb.com/title/tt7000016/</guid><description>tt7000017</description></item>
+<item><title>Eight Digits (2020)</title><link>https://www.imdb.com/title/tt10000018/</link></item>
+</channel></rss>"#;
+
+#[tokio::test]
+async fn rss_imdb_presets_build_imdb_urls_and_take_each_id_from_the_item_link() {
+    // The harness's scripted feed stands in for IMDb's RSS host.
+    let source = Harness::new().await;
+    let h = Harness::with_origins(vec![(
+        "https://rss.imdb.com".to_owned(),
+        source.feed_base.clone(),
+    )])
+    .await;
+    source
+        .feed
+        .set("/list/ls012345678", 200, "application/rss+xml", IMDB_FEED);
+    let list = json!({"preset": "imdb_list", "imdb_id": "ls012345678"});
+    assert_eq!(
+        snapshot(&h, "rss", "movies", list).await,
+        vec![
+            json!(["Think Like a Man Too", 2014, null, null, "tt2239832"]),
+            // Malformed or out-of-range ids are not identities; the title still is.
+            json!(["Broken Link", 2013, null, null, null]),
+            json!(["Too Many Digits", 2015, null, null, null]),
+            // Only the title and link carry the id, as in the movie RSS import.
+            json!(["Guid Only", 2016, null, null, null]),
+            json!(["Eight Digits", 2020, null, null, "tt10000018"])
+        ]
+    );
+    assert_eq!(source.feed.requests()[0].target, "/list/ls012345678");
+    source.feed.clear();
+    source.feed.set(
+        "/user/ur7654321/watchlist",
+        200,
+        "application/rss+xml",
+        IMDB_FEED,
+    );
+    let watchlist = json!({"preset": "imdb_watchlist", "imdb_id": "ur7654321"});
+    assert_eq!(
+        snapshot(&h, "rss", "movies", watchlist.clone()).await.len(),
+        5
+    );
+    assert_eq!(
+        source.feed.requests()[0].target,
+        "/user/ur7654321/watchlist"
+    );
+
+    // End to end: the IMDb id resolves the movie even though the list's title differs.
+    h.meta
+        .movie(9101, "Think Like a Man Too", Some(2014), Some("tt2239832"));
+    let id = h
+        .create(named(&h, "rss", "movies", watchlist, json!({})))
+        .await;
+    let run = h.sync(&id).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["added"], 1, "{run}");
+    assert_eq!(h.meta.seen("imdb:tt2239832"), 1);
+
+    // A response that is not an RSS document fails the fetch.
+    source.feed.set(
+        "/user/ur7654321/watchlist",
+        200,
+        "application/atom+xml",
+        r#"<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>X</title></entry></feed>"#,
+    );
+    let run = h.sync(&id).await;
+    assert_eq!(
+        (run["status"].as_str(), run["error_code"].as_str()),
+        (Some("failed"), Some("invalid_response")),
+        "{run}"
+    );
+}
+
+#[tokio::test]
+async fn rss_presets_and_movie_minimum_are_validated() {
+    let h = Harness::new().await;
+    let url = format!("{}/feed.xml", h.feed_base);
+    for (media, settings, expected) in [
+        (
+            "movies",
+            json!({"preset": "imdb_list", "imdb_id": "ls1"}),
+            201,
+        ),
+        (
+            "movies",
+            json!({"preset": "imdb_watchlist", "imdb_id": "ur1"}),
+            201,
+        ),
+        ("movies", json!({"url": url}), 201),
+        ("movies", json!({}), 400),
+        (
+            "movies",
+            json!({"preset": "imdb_list", "imdb_id": "ur1"}),
+            400,
+        ),
+        (
+            "movies",
+            json!({"preset": "imdb_watchlist", "imdb_id": "ls1"}),
+            400,
+        ),
+        (
+            "movies",
+            json!({"preset": "imdb_list", "imdb_id": "ls"}),
+            400,
+        ),
+        ("movies", json!({"preset": "imdb_list"}), 400),
+        (
+            "movies",
+            json!({"preset": "imdb_list", "imdb_id": "ls1", "url": url}),
+            400,
+        ),
+        ("movies", json!({"url": url, "imdb_id": "ls1"}), 400),
+        ("movies", json!({"preset": "letterboxd", "url": url}), 400),
+        ("tv", json!({"preset": "imdb_list", "imdb_id": "ls1"}), 400),
+        ("tv", json!({"url": url}), 201),
+    ] {
+        let (status, body) =
+            create_status(&h, named(&h, "rss", media, settings.clone(), json!({}))).await;
+        assert_eq!(status, expected, "{media} {settings}: {body}");
+    }
+    let mut fast = named(&h, "rss", "movies", json!({"url": url}), json!({}));
+    fast["interval_minutes"] = json!(719);
+    assert_eq!(create_status(&h, fast.clone()).await.0, 400);
+    fast["interval_minutes"] = json!(720);
+    let (status, created) = create_status(&h, fast).await;
+    assert_eq!(
+        (status, created["interval_minutes"].clone()),
+        (201, json!(720))
+    );
+    // A generic movie feed also skips entries titled as television.
+    h.feed.set(
+        "/feed.xml",
+        200,
+        "application/rss+xml",
+        r#"<rss><channel><item><title>Film (2020)</title></item><item><title>Show (TV Episode 2019)</title></item></channel></rss>"#,
+    );
+    assert_eq!(
+        snapshot(&h, "rss", "movies", json!({"url": url})).await,
+        vec![json!(["Film", 2020, null, null, null])]
+    );
+}
