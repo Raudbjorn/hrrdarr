@@ -286,6 +286,24 @@ CREATE TABLE diagnostic_commands (
     CHECK((started_at IS NULL) = (due_at IS NULL)),
     CHECK(due_at=started_at+4)
 ) STRICT;
+CREATE TABLE discovery_refresh_commands (
+ id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
+ name TEXT NOT NULL CHECK(name='refresh_discovery'),
+ origin TEXT NOT NULL CHECK(origin IN ('manual','automatic')),
+ status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','running','succeeded','failed')),
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK(typeof(attempts)='integer' AND attempts>=0),
+ next_attempt_at INTEGER NOT NULL CHECK(typeof(next_attempt_at)='integer' AND next_attempt_at>=0),
+ created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0),
+ started_at INTEGER CHECK(started_at IS NULL OR (typeof(started_at)='integer' AND started_at>=0)),
+ completed_at INTEGER CHECK(completed_at IS NULL OR (typeof(completed_at)='integer' AND completed_at>=0)),
+ error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','storage_error','metadata_unavailable')),
+ -- Candidates each source supplied in this run; NULL when the source failed or was not reached.
+ trending INTEGER CHECK(trending IS NULL OR (typeof(trending)='integer' AND trending BETWEEN 0 AND 100)),
+ popular INTEGER CHECK(popular IS NULL OR (typeof(popular)='integer' AND popular BETWEEN 0 AND 100)),
+ recommendations INTEGER CHECK(recommendations IS NULL OR (typeof(recommendations)='integer' AND recommendations BETWEEN 0 AND 100)),
+ CHECK((status IN ('queued','running'))=(completed_at IS NULL)),
+ CHECK(error_code IS NULL OR status='failed')
+);
 CREATE TABLE download_client_status (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1273,6 +1291,35 @@ CREATE TABLE movie_credits (
  images_json TEXT NOT NULL DEFAULT '[]' CHECK(typeof(images_json)='text' AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=8 AND length(CAST(images_json AS BLOB))<=20000),
  UNIQUE(metadata_id,credit_tmdb_id)
 );
+CREATE TABLE movie_discovery_additions (
+ movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
+ search_on_add INTEGER NOT NULL CHECK(search_on_add IN (0,1)),
+ feed_revision INTEGER NOT NULL CHECK(typeof(feed_revision)='integer' AND feed_revision>=0),
+ created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0)
+);
+CREATE TABLE movie_discovery_candidates (
+ tmdb_id INTEGER PRIMARY KEY CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 2147483647),
+ title TEXT NOT NULL CHECK(typeof(title)='text' AND length(title) BETWEEN 1 AND 1024),
+ year INTEGER CHECK(year IS NULL OR (typeof(year)='integer' AND year BETWEEN 1 AND 9999)),
+ imdb_id TEXT CHECK(imdb_id IS NULL OR (typeof(imdb_id)='text' AND imdb_id GLOB 'tt[0-9]*' AND length(imdb_id) BETWEEN 9 AND 12)),
+ poster_url TEXT CHECK(poster_url IS NULL OR (typeof(poster_url)='text' AND length(poster_url) BETWEEN 9 AND 2048 AND substr(poster_url,1,8)='https://')),
+ fanart_url TEXT CHECK(fanart_url IS NULL OR (typeof(fanart_url)='text' AND length(fanart_url) BETWEEN 9 AND 2048 AND substr(fanart_url,1,8)='https://')),
+ trending_rank INTEGER CHECK(trending_rank IS NULL OR (typeof(trending_rank)='integer' AND trending_rank BETWEEN 0 AND 99)),
+ popular_rank INTEGER CHECK(popular_rank IS NULL OR (typeof(popular_rank)='integer' AND popular_rank BETWEEN 0 AND 99)),
+ recommendation_rank INTEGER CHECK(recommendation_rank IS NULL OR (typeof(recommendation_rank)='integer' AND recommendation_rank BETWEEN 0 AND 99)),
+ -- Library movies that recommended this one when the feed was refreshed.
+ recommended_by INTEGER NOT NULL DEFAULT 0 CHECK(typeof(recommended_by)='integer' AND recommended_by>=0),
+ CHECK(trending_rank IS NOT NULL OR popular_rank IS NOT NULL OR recommendation_rank IS NOT NULL),
+ CHECK((recommendation_rank IS NULL)=(recommended_by=0))
+);
+CREATE TABLE movie_discovery_feed (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
+ refreshed_at INTEGER NOT NULL CHECK(typeof(refreshed_at)='integer' AND refreshed_at>=0),
+ trending_at INTEGER CHECK(trending_at IS NULL OR (typeof(trending_at)='integer' AND trending_at>=0)),
+ popular_at INTEGER CHECK(popular_at IS NULL OR (typeof(popular_at)='integer' AND popular_at>=0)),
+ recommendations_at INTEGER CHECK(recommendations_at IS NULL OR (typeof(recommendations_at)='integer' AND recommendations_at>=0))
+);
 CREATE TABLE movie_files (
     id INTEGER PRIMARY KEY,
     movie_id INTEGER NOT NULL UNIQUE REFERENCES movies(id),
@@ -1305,6 +1352,13 @@ CREATE TABLE movie_metadata (
  (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 256
  AND length(trim(certification))>0 AND instr(certification,char(0))=0
  AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')));
+CREATE TABLE movie_recommendations (
+ metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
+ tmdb_id INTEGER NOT NULL CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 2147483647),
+ position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position BETWEEN 0 AND 199),
+ PRIMARY KEY(metadata_id,tmdb_id),
+ UNIQUE(metadata_id,position)
+) WITHOUT ROWID;
 CREATE TABLE movie_tags (
  movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
@@ -2448,6 +2502,8 @@ CREATE INDEX commands_history ON commands(created_at,id);
 CREATE INDEX commands_ready ON commands(status,next_attempt_at,priority,created_at,id);
 CREATE INDEX custom_format_profile_scores ON quality_profile_format_scores(format_id,media_type);
 CREATE UNIQUE INDEX diagnostic_active ON diagnostic_commands((1)) WHERE completed_at IS NULL;
+CREATE UNIQUE INDEX discovery_refresh_active ON discovery_refresh_commands((1)) WHERE status IN ('queued','running');
+CREATE INDEX discovery_refresh_history ON discovery_refresh_commands(created_at,id);
 CREATE INDEX download_client_status_health_due ON download_client_status(next_health_at) WHERE next_health_at IS NOT NULL;
 CREATE INDEX download_client_tags_tag ON download_client_tags(tag_id,media_type,provider_id);
 CREATE INDEX download_failures_pending ON download_failures(failed_at,candidate_id) WHERE replacement='pending';
@@ -2529,6 +2585,7 @@ CREATE INDEX metadata_refresh_ready ON metadata_refresh_commands(status,next_att
 CREATE INDEX movie_collection_members_metadata ON movie_collection_members(metadata_id);
 CREATE INDEX movie_collection_tags_tag ON movie_collection_tags(tag_id,collection_id);
 CREATE INDEX movie_credits_page ON movie_credits(metadata_id,credit_type,credit_order,id);
+CREATE INDEX movie_recommendations_target ON movie_recommendations(tmdb_id);
 CREATE INDEX movie_tags_tag ON movie_tags(tag_id,movie_id);
 CREATE INDEX notification_deliveries_due ON notification_deliveries(state,next_attempt_at);
 CREATE INDEX notification_events_pending ON notification_events(fanned_out,sequence);
@@ -2798,11 +2855,15 @@ CREATE TRIGGER collection_search_commands_update BEFORE UPDATE ON collection_sea
  WHEN NEW.command_id IS NOT OLD.command_id OR (NEW.movie_id IS NOT OLD.movie_id AND NEW.movie_id IS NOT NULL)
  BEGIN SELECT RAISE(ABORT,'background search authority is immutable'); END;
 CREATE TRIGGER collection_search_requests_insert BEFORE INSERT ON collection_search_requests BEGIN
- SELECT CASE WHEN NEW.status!='pending' OR NEW.collection_id IS NULL OR NOT EXISTS(
+ SELECT CASE WHEN NEW.status!='pending' OR (NEW.collection_id IS NOT NULL AND NOT EXISTS(
   SELECT 1 FROM movies m JOIN movie_collection_members cm ON cm.metadata_id=m.metadata_id
    JOIN movie_collection_settings s ON s.collection_id=cm.collection_id
-  WHERE m.id=NEW.movie_id AND cm.collection_id=NEW.collection_id AND s.monitored=1 AND s.search_on_add=1)
- THEN RAISE(ABORT,'collection search intent requires a search-on-add collection member') END;
+  WHERE m.id=NEW.movie_id AND cm.collection_id=NEW.collection_id AND s.monitored=1 AND s.search_on_add=1))
+ THEN RAISE(ABORT,'collection search intent requires a search-on-add collection member')
+ WHEN NEW.collection_id IS NULL AND (NEW.refresh_command_id IS NOT NULL OR NOT EXISTS(
+  SELECT 1 FROM movie_discovery_additions a JOIN movies m ON m.id=a.movie_id
+  WHERE a.movie_id=NEW.movie_id AND a.search_on_add=1 AND m.monitored=1))
+ THEN RAISE(ABORT,'discovery search intent requires a monitored search-on-add discovery addition') END;
 END;
 CREATE TRIGGER collection_search_requests_update BEFORE UPDATE ON collection_search_requests BEGIN
  SELECT CASE WHEN NEW.movie_id IS NOT OLD.movie_id
@@ -3697,6 +3758,8 @@ BEGIN SELECT RAISE(ABORT,'collection_root_domain'); END;
 CREATE TRIGGER movie_credit_limit BEFORE INSERT ON movie_credits
 WHEN (SELECT count(*) FROM movie_credits WHERE metadata_id=NEW.metadata_id)>=500
 BEGIN SELECT RAISE(ABORT,'movie credit limit reached'); END;
+CREATE TRIGGER movie_discovery_additions_update BEFORE UPDATE ON movie_discovery_additions
+BEGIN SELECT RAISE(ABORT,'discovery addition provenance is immutable'); END;
 CREATE TRIGGER movie_import_exclusions_retain BEFORE DELETE ON movie_import_exclusions WHEN OLD.local_edit=1 BEGIN
  SELECT RAISE(ABORT,'collection_local_intent_retained');
 END;
