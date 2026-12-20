@@ -389,7 +389,8 @@ log line; logs carry the list id and a stable reason only.
 Plex, Simkl and MyAnimeList lists can be connected to an account the same way a Trakt list can,
 through one shared grant store: each provider's tokens are sealed under that provider's own
 context and bound to one list, so a grant cannot be replayed by another list or provider. The
-schema's `authorization` field names the method: `device` (Trakt), `pin` (Plex, Simkl) or
+schema's `authorization` field names the method: `device` (Trakt, and Simkl's PIN, which the
+user enters on Simkl's page), `pin` (Plex, whose sign-in page already carries the PIN) or
 `redirect` (MyAnimeList). No token appears in an API response, a stored plaintext column or a
 request URL.
 
@@ -512,8 +513,8 @@ nav button and is mounted lazily.
 * Search on add: each item shows whether its search is waiting, partly submitted (targets of the
   capture and searches queued so far, with the current wait reason), submitted, or blocked by
   configuration. A partly submitted search is never shown as submitted.
-* Authorization (from the implementation schema's `authorization`: `device` for Trakt, `pin` for
-  Plex and Simkl with the sign-in link and PIN, `redirect` for MyAnimeList with the approval link
+* Authorization (from the implementation schema's `authorization`: `device` for Trakt and Simkl with
+  the code to enter, `pin` for Plex with the sign-in link and PIN, `redirect` for MyAnimeList with the approval link
   and a labelled paste-the-address form): an
   "Authorization" toggle per list opens a group with the connection state (`role=status`), a
   `role=alert` when a reconnect is required, Connect / Reconnect, Disconnect (confirm), and while a
