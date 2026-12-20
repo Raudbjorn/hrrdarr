@@ -12,6 +12,8 @@ try {
   page.setDefaultTimeout(12000);
   const seed=await page.request.post(origin+'/api/fixture/calendar-seed');
   assert.equal(seed.status(),200);
+  // Keep the pilot in the displayed month even when the fixture runs on the last day.
+  await page.clock.setFixedTime(new Date((await seed.json()).dates.d1+'T12:00:00Z'));
   await page.goto(origin+'/#/settings/ui');
   const tv=page.getByRole('group',{name:'TV series',exact:true});
   const films=page.getByRole('group',{name:'Movies',exact:true});
@@ -50,6 +52,16 @@ try {
   await cal.locator('li.entry.tv').filter({hasText:'Calendar pilot'}).getByText('02:30',{exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1440,height:900});
+  await cal.getByRole('button',{name:'Month',exact:true}).click();
+  // A light adjacent-month cell would hide the dark theme's light foreground.
+  const outside=cal.locator('td.outside').first();
+  // A four-week February starting on Sunday has no adjacent-month cells.
+  if(!await outside.count())await cal.getByRole('button',{name:'Next month'}).click();
+  await outside.waitFor();
+  assert.ok(await outside.evaluate(cell=>{
+    const style=getComputedStyle(cell);
+    return style.backgroundColor===getComputedStyle(document.body).backgroundColor && style.color!==style.backgroundColor;
+  }));
   await page.goto(origin+'/#/tv/series');
   await page.getByRole('link',{name:'Dagatal',exact:true}).waitFor();
   const table=page.getByRole('table',{name:'Series',exact:true});
