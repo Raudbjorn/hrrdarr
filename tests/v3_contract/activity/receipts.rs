@@ -51,6 +51,7 @@ async fn failed_history_requires_a_current_owned_receipt() {
     let client = app.sab["id"].as_str().unwrap();
     let (base, _server) = serve(
         axum::Router::new()
+            .merge(hrrdarr::calendar::router(app.db.clone()))
             .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
             .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)),
     )
@@ -77,10 +78,23 @@ async fn failed_history_requires_a_current_owned_receipt() {
     .await
     .unwrap();
     wait_observed(&app, &driver, 2).await;
+    let db = app.db.connect().await.unwrap();
+    db.execute_batch(
+        "UPDATE episodes SET air_date_utc='2020-01-01T10:00:00Z';
+         UPDATE movie_metadata SET in_cinemas='2020-01-01 00:00:00',digital_release='2020-01-02 00:00:00';",
+    )
+    .await
+    .unwrap();
     for (media, mount, other) in [("tv", "sonarr", "radarr"), ("movies", "radarr", "sonarr")] {
         let (code,v)=request(&app.base,"POST","/api/v1/commands",json!({"name":"refresh_downloads","target":{"provider_id":client,"media_type":media},"provider_revision":app.sab["revision"],"priority":"high"})).await;
         assert_eq!(code, 202, "{v}");
         let snapshot = wait_markable(&app, &driver, client, media).await;
+        // Both libraries use ID 1. Two release dates must still resolve to one queued movie.
+        let calendar =
+            format!("/api/v1/{media}/calendar?start=2020-01-01&end=2020-01-03&unmonitored=true");
+        let (code, page) = request(&base, "GET", &calendar, Value::Null).await;
+        assert_eq!(code, 200, "{page}");
+        assert_eq!(page["queued_ids"], json!([1]), "{page}");
         let hash = snapshot["items"][0]["download"]["hash"].as_str().unwrap();
         let history = format!("/{mount}/api/v3/history?downloadId={hash}");
         let (code, v) = request(&base, "GET", &history, Value::Null).await;
@@ -101,6 +115,19 @@ async fn failed_history_requires_a_current_owned_receipt() {
                 .iter()
                 .any(|e| e["eventType"] == "downloadFailed")
         );
+    }
+    db.execute(
+        "DELETE FROM download_refresh_snapshots WHERE media_type='tv'",
+        (),
+    )
+    .await
+    .unwrap();
+    for (media, expected) in [("tv", json!([])), ("movies", json!([1]))] {
+        let calendar =
+            format!("/api/v1/{media}/calendar?start=2020-01-01&end=2020-01-03&unmonitored=true");
+        let (code, page) = request(&base, "GET", &calendar, Value::Null).await;
+        assert_eq!(code, 200, "{page}");
+        assert_eq!(page["queued_ids"], expected);
     }
     assert_eq!(count(&app.db,"SELECT count(*) FROM download_failures WHERE manual=1 AND replacement='disabled' AND blocklisted=0").await,2);
 }
