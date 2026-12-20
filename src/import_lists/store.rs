@@ -306,6 +306,9 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
     }
     super::providers::tmdb_scoped::validate(implementation.name, &settings)
         .map_err(ApiError::invalid)?;
+    if implementation.name == "anilist" {
+        super::providers::anilist::validate(&settings).map_err(ApiError::invalid)?;
+    }
     let secret_changes: BTreeMap<String, Option<String>> = input
         .secrets
         .iter()
