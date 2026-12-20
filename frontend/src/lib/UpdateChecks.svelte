@@ -1,14 +1,35 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { releaseChecks } from './api';
-  import type { ReleaseChecks, ReleaseCheckResult } from './api.generated';
+  import { canManageProcess, installRelease, releaseChecks, updateStatus } from './api';
+  import type { ReleaseChecks, ReleaseCheckResult, ReleaseInstallation, UpdateStatus } from './api.generated';
+  import { hashFor } from './routes';
 
   const pollIntervalMs = 1000;
+  const reconnectIntervalMs = 3000;
+  const pollLimitMs = 3 * 60 * 1000;
+  let status = $state<UpdateStatus | null>(null);
   let report = $state<ReleaseChecks | null>(null);
   let busy = $state(false);
+  let checking = $state(false);
+  let waiting = $state('');
+  let reconnecting = $state(false);
+  let unconfirmed = $state(false);
   let error = $state('');
+  let needsCheck = $state(false);
   let mounted = false;
   let timer: number | undefined;
+  let deadline = 0;
+  let previous: ReleaseInstallation | undefined;
+
+  const newest = $derived(report?.history[0]);
+  const last = $derived(report?.installations?.[0]);
+  const candidate = $derived(newest?.result.state === 'available' ? newest.result.version : '');
+  const unavailable = $derived(report?.unsupported ?? report?.install_unavailable);
+  const eligible = $derived(canManageProcess() && report?.unsupported === null &&
+    report.install_unavailable === null && !report.checking && !waiting && !needsCheck && !error &&
+    status && candidate && candidate !== status.version && Array.isArray(report.installations) &&
+    !(last?.version === candidate && last.state === 'installed'));
+  const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
   function describe(result: ReleaseCheckResult) {
     switch (result.state) {
@@ -18,22 +39,89 @@
     }
   }
 
-  async function load(manual = false) {
-    if (busy) return;
-    busy = true;
-    error = '';
-    const result = await releaseChecks(manual);
-    if (!mounted) return;
-    busy = false;
-    if (!result.ok) {
-      report = null;
-      error = result.status === 404
-        ? 'Release checks require administrator sign-in on this deployment.'
-        : 'Could not read the check result. Refresh updates to retry.';
+  function outcome(entry: ReleaseInstallation) {
+    switch (entry.state) {
+      case 'pending': return 'Installation of ' + entry.version + ' is pending.';
+      case 'installed': return 'Installed hrrdarr ' + entry.version + '.';
+      case 'restored': return 'Restored hrrdarr ' + entry.previous_version + ' after trying ' + entry.version + '.';
+      case 'failed': return 'Installation of ' + entry.version + ' failed.';
+    }
+  }
+
+  function schedule() {
+    if (!deadline) deadline = Date.now() + pollLimitMs;
+    if (Date.now() >= deadline) {
+      error = 'Update status may be stale. Refresh updates to reconnect.';
       return;
     }
+    timer = window.setTimeout(() => void load(false, true), reconnecting ? reconnectIntervalMs : pollIntervalMs);
+  }
+
+  async function load(manual = false, polling = false) {
+    if (busy || (manual && (waiting || report?.checking))) return;
+    window.clearTimeout(timer);
+    if (!polling) deadline = 0;
+    busy = true;
+    checking = manual;
+    error = '';
+    const [running, result] = await Promise.all([updateStatus(), releaseChecks(manual)]);
+    if (!mounted) return;
+    busy = false;
+    checking = false;
+    if (!result.ok || !running.ok) {
+      if (waiting) {
+        reconnecting = true;
+        schedule();
+      } else {
+        if (running.ok) status = running.data;
+        error = !result.ok && result.status === 404
+          ? 'Release checks require administrator sign-in on this deployment.'
+          : 'Could not read update status. Refresh updates to retry.';
+      }
+      return;
+    }
+    status = running.data;
     report = result.data;
-    if (report.checking) timer = window.setTimeout(() => void load(), pollIntervalMs);
+    reconnecting = false;
+    if (manual) needsCheck = false;
+    // A restart can interrupt the POST response. Only a new journal entry
+    // or a transition out of pending settles this particular request.
+    if (last?.state === 'pending') {
+      waiting = last.version;
+      unconfirmed = false;
+      previous = undefined;
+    } else if (waiting && last?.version === waiting &&
+        (!previous || last.version !== previous.version || last.at !== previous.at || last.state !== previous.state)) {
+      waiting = '';
+      unconfirmed = false;
+      needsCheck = last.state !== 'installed';
+    }
+    if (report.checking || waiting) schedule();
+  }
+
+  async function install() {
+    if (!eligible || busy) return;
+    const version = candidate;
+    if (!window.confirm('Install hrrdarr ' + version + '? The service will pause both libraries, back up the database and restart. You may need to sign in again.')) return;
+    previous = last;
+    waiting = version;
+    deadline = 0;
+    busy = true;
+    const result = await installRelease(version);
+    if (!mounted) return;
+    busy = false;
+    if (!result.ok && result.status && result.status < 500) {
+      waiting = '';
+      needsCheck = true;
+      error = result.status === 409
+        ? 'This release is no longer applicable. Check for updates again.'
+        : 'Installation was declined. Check for updates again.';
+      return;
+    }
+    // Never replay an installation after a timeout or a dropped connection.
+    unconfirmed = !result.ok || result.data !== true;
+    reconnecting = unconfirmed;
+    schedule();
   }
 
   onMount(() => {
@@ -43,32 +131,81 @@
   });
 </script>
 
-<h2>Signed release checks</h2>
-{#if error}
-  <p role="alert">{error}</p>
-{:else if report?.unsupported}
-  <p>{report.unsupported}</p>
-{:else if report}
-  <p>Channel {report.channel} · {report.target} · Checks run at startup and every six hours.</p>
-  <button disabled={busy || report.checking} onclick={() => load(true)}>Check for updates</button>
-  <p role="status">
-    {#if report.checking || busy}Checking the signed manifest and both artifacts…
-    {:else if report.history.length}{describe(report.history[0].result)}
-    {:else}Waiting for the first check.{/if}
-  </p>
-  {#if report.history.length}
+<button disabled={busy} onclick={() => load()}>Refresh updates</button>
+{#if error}<p role="alert">{error}</p>{/if}
+{#if status}
+  <h2>Running hrrdarr {status.version}</h2>
+{:else if !error}
+  <p role="status">Loading release checks…</p>
+{/if}
+{#if report}
+  <h2>Signed release checks</h2>
+  {#if report.unsupported}
+    <p>{report.unsupported}</p>
+  {:else}
+    <p>Channel {report.channel} · {report.target} · Checks run at startup and every six hours. Installation requires confirmation.</p>
+    <button disabled={busy || report.checking || !!waiting} onclick={() => load(true)}>Check for updates</button>
+    <p role="status">
+      {#if checking || report.checking}Checking the signed manifest and both artifacts…
+      {:else if newest}{describe(newest.result)}
+      {:else}Waiting for the first check.{/if}
+    </p>
+    {#if report.history.length}
+      <details>
+        <summary>Recent checks since startup ({report.history.length})</summary>
+        <ol>
+          {#each report.history as check}
+            <li>
+              <time datetime={new Date(check.checked_at * 1000).toISOString()}>{stamp(check.checked_at)}</time>
+              · {check.manual ? 'Manual' : 'Scheduled'} · {describe(check.result)}
+            </li>
+          {/each}
+        </ol>
+      </details>
+    {/if}
+  {/if}
+
+  <h2>Installation</h2>
+  {#if waiting}
+    <p role="status">
+      {#if unconfirmed}No confirmation received for {waiting}. Checking installation status.
+      {:else}Installation of {waiting} is pending.{/if}
+      {#if reconnecting}Reconnecting to hrrdarr after a service interruption.
+      {:else if last?.state === 'pending'}{last.message}
+      {:else}Waiting for the service to report progress.{/if}
+    </p>
+  {:else}
+    {#if last}
+      <p role={last.state === 'failed' ? 'alert' : 'status'}>{outcome(last)} {last.message}</p>
+    {/if}
+    {#if unavailable !== null}
+      <p role="status">Updates are managed by the operator. In-app installation is unavailable. {report.unsupported ? '' : unavailable ?? ''}</p>
+    {:else if !canManageProcess()}
+      <p>Sign in as an administrator to install updates.</p>
+    {:else if eligible}
+      <button disabled={busy} onclick={install}>Install hrrdarr {candidate}</button>
+    {:else if needsCheck && !error}
+      <p>Check for updates again before retrying installation.</p>
+    {:else if !last && !error}
+      <p>No verified update is ready to install.</p>
+    {/if}
+  {/if}
+  {#if report.installations?.length}
     <details>
-      <summary>Recent checks since startup ({report.history.length})</summary>
+      <summary>Installation history ({report.installations.length})</summary>
       <ol>
-        {#each report.history as check}
-          <li>
-            <time datetime={new Date(check.checked_at * 1000).toISOString()}>{new Date(check.checked_at * 1000).toLocaleString()}</time>
-            · {check.manual ? 'Manual' : 'Scheduled'} · {describe(check.result)}
-          </li>
+        {#each report.installations as entry}
+          <li>{stamp(entry.at)} · {outcome(entry)} {entry.message}</li>
         {/each}
       </ol>
     </details>
   {/if}
-{:else}
-  <p role="status">Loading release checks…</p>
+{/if}
+<a href={hashFor('update-logs')}>View update logs</a>
+{#if status}
+  <h2>Observed at startup</h2>
+  <p>These timestamps show when each version started.</p>
+  {#if status.observations.length}
+    <ul>{#each status.observations as item}<li>{stamp(item.observed_at)} · hrrdarr {item.version}</li>{/each}</ul>
+  {:else}<p>No recorded startup versions.</p>{/if}
 {/if}

@@ -155,11 +155,12 @@ async fn run() -> Result<(), ProcessFailure> {
         println!("event=administrator_reset_issued");
         return Ok(());
     }
-    let (control, stop) = hrrdarr::lifecycle::channel(args.as_slice() == ["--supervised"])
-        .map_err(|e| ProcessFailure::at("supervisor", e))?;
     // Validate host inputs before database migration or worker side effects.
     let mut host = hrrdarr::host::HostConfig::from_env()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
+    let (control, stop) =
+        hrrdarr::lifecycle::channel(&args, host.bind_address().ip().is_loopback())
+            .map_err(|e| ProcessFailure::at("supervisor", e))?;
     // Installed-process tests need a local catalog and must never fall back to live lookups.
     use hrrdarr::metadata::MetadataClient;
     let metadata = match env::var("HRRDARR_TEST_METADATA_ORIGIN") {
@@ -200,25 +201,27 @@ async fn run() -> Result<(), ProcessFailure> {
         let path = env::var("HRRDARR_DATABASE_PATH").unwrap_or_else(|_| "hrrdarr.db".into());
         // A validated pending restore replaces the database before it is opened; the replaced
         // database is retained beside it.
-        match hrrdarr::backup::apply_pending_restore(std::path::Path::new(&path))
-            .await
-            .map_err(|e| ProcessFailure::at("backup_restore", e))?
-        {
-            hrrdarr::backup::RestoreOutcome::None => {}
-            hrrdarr::backup::RestoreOutcome::Applied { original } => println!(
-                "event=backup_restore_applied original={}",
-                original.file_name().and_then(|n| n.to_str()).unwrap_or("")
-            ),
-            hrrdarr::backup::RestoreOutcome::Rejected {
-                quarantined,
-                reason,
-            } => eprintln!(
-                "event=backup_restore_rejected code={reason} quarantined={}",
-                quarantined
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-            ),
+        if !control.trial() {
+            match hrrdarr::backup::apply_pending_restore(std::path::Path::new(&path))
+                .await
+                .map_err(|e| ProcessFailure::at("backup_restore", e))?
+            {
+                hrrdarr::backup::RestoreOutcome::None => {}
+                hrrdarr::backup::RestoreOutcome::Applied { original } => println!(
+                    "event=backup_restore_applied original={}",
+                    original.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                ),
+                hrrdarr::backup::RestoreOutcome::Rejected {
+                    quarantined,
+                    reason,
+                } => eprintln!(
+                    "event=backup_restore_rejected code={reason} quarantined={}",
+                    quarantined
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                ),
+            }
         }
         Database::open_local(path)
             .await
@@ -228,7 +231,9 @@ async fn run() -> Result<(), ProcessFailure> {
         .await
         .map_err(|e| ProcessFailure::at("quality_profile_defaults", e))?;
     let db = Arc::new(db);
-    if let Some(snapshot) = db.migration_backup() {
+    if !control.trial()
+        && let Some(snapshot) = db.migration_backup()
+    {
         println!("event=migration_backup_created");
         // The recovery directory stays; this also publishes it as a typed `update` backup.
         // Failure is logged by the engine and does not block startup.
@@ -279,25 +284,32 @@ async fn run() -> Result<(), ProcessFailure> {
             Err(e) => return Err(ProcessFailure::at("web_ui", e)),
             Ok(_) => {
                 host = host.for_installed_ui();
-                tokio::task::spawn_blocking(move || with_web_ui(app, bound, &web))
-                    .await
-                    .map_err(|e| ProcessFailure::at("web_ui", e))?
-                    .map_err(|e| ProcessFailure::at("web_ui", e))?
+                tokio::task::spawn_blocking(move || {
+                    hrrdarr::diagnostics::releases::with_web_ui(app, bound, &web)
+                })
+                .await
+                .map_err(|e| ProcessFailure::at("web_ui", e))?
+                .map_err(|e| ProcessFailure::at("web_ui", e))?
             }
         }
     } else {
         eprintln!("event=web_ui_disabled mode=api_only reason=non_loopback");
         app
     };
+    let authority = host.local_authority(bound);
     let app = host
         .apply_with_identity(app, bound, state.db.clone())
         .await
         .map_err(|e| ProcessFailure::at("identity", e))?
-        .layer(axum::Extension(control))
+        .layer(axum::Extension(control.clone()))
         .layer(axum::Extension(state.metadata.clone()))
         // Both V3 release mounts share the native provider client and operation limits.
         .layer(axum::Extension(refresh.clone()))
         .layer(axum::Extension(dispatcher));
+    control
+        .ready(&state.db, &app, bound, &authority)
+        .await
+        .map_err(|e| ProcessFailure::at("trial_readiness", e))?;
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;
@@ -345,11 +357,10 @@ async fn run() -> Result<(), ProcessFailure> {
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        stop.await;
-        let _ = drain.send(());
+        let _ = drain.send(stop.await);
     });
     let workers = async move {
-        let _ = stopping.await;
+        let upgrade = stopping.await.ok().flatten();
         tokio::join!(
             notifier.shutdown(),
             async {
@@ -363,109 +374,17 @@ async fn run() -> Result<(), ProcessFailure> {
                 }
             }
         );
+        upgrade
     };
-    let (result, ()) = tokio::join!(server, workers);
+    let (result, upgrade) = tokio::join!(server, workers);
     result.map_err(|e| ProcessFailure::at("http_server", e))?;
+    if let Some(upgrade) = upgrade {
+        upgrade
+            .prepare(&state.db)
+            .await
+            .map_err(|e| ProcessFailure::at("update_preparation", e))?;
+    }
     Ok(())
-}
-
-/// Only Vite's flat, content-hashed assets are public, never arbitrary files in the install.
-fn vite_asset(name: &str) -> bool {
-    let Some((stem, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    matches!(extension, "js" | "css" | "woff2" | "svg" | "png" | "webp")
-        && stem.len() > 9
-        && stem.as_bytes()[stem.len() - 9] == b'-'
-        && stem
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
-fn with_web_ui(
-    app: Router,
-    bound: std::net::SocketAddr,
-    root: &std::path::Path,
-) -> std::io::Result<Router> {
-    use axum::{
-        extract::Request,
-        http::{HeaderValue, header::CACHE_CONTROL},
-        middleware::{self, Next},
-    };
-    use std::{
-        fs,
-        io::{Error, ErrorKind},
-    };
-    use tower_http::services::ServeDir;
-
-    if !bound.ip().is_loopback() {
-        return Ok(app);
-    }
-    let invalid = || Error::new(ErrorKind::InvalidData, "incomplete or unsafe web bundle");
-    let index = root.join("index.html");
-    let assets = root.join("assets");
-    for path in [root, assets.as_path()] {
-        if !fs::symlink_metadata(path)?.is_dir() {
-            return Err(invalid());
-        }
-    }
-    let metadata = fs::symlink_metadata(&index)?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-        return Err(invalid());
-    }
-    for entry in fs::read_dir(&assets)? {
-        if !entry?.file_type()?.is_file() {
-            return Err(invalid());
-        }
-    }
-    let html = fs::read_to_string(&index)?;
-    let mut script = false;
-    let mut style = false;
-    for name in html
-        .split(['"', '\''])
-        .filter_map(|part| part.strip_prefix("/assets/"))
-    {
-        if !vite_asset(name) || fs::File::open(assets.join(name))?.metadata()?.len() == 0 {
-            return Err(invalid());
-        }
-        script |= name.ends_with(".js");
-        style |= name.ends_with(".css");
-    }
-    if !script || !style {
-        return Err(invalid());
-    }
-
-    let marker = r#"<meta name="hrrdarr-auth" content="required">"#;
-    let html = if html.contains("<head>") {
-        html.replacen("<head>", &format!("<head>{marker}"), 1)
-    } else {
-        format!("{marker}{html}")
-    };
-    let index = axum::routing::get(move || async move { axum::response::Html(html) });
-    let ui = Router::new()
-        .route("/", index.clone())
-        .route("/index.html", index)
-        .nest_service(
-            "/assets",
-            ServeDir::new(assets).append_index_html_on_directories(false),
-        )
-        .layer(middleware::from_fn(|req: Request, next: Next| async move {
-            let cache = match req.uri().path() {
-                "/" | "/index.html" => "no-cache",
-                path if path.strip_prefix("/assets/").is_some_and(vite_asset) => {
-                    "public, max-age=31536000, immutable"
-                }
-                _ => return StatusCode::NOT_FOUND.into_response(),
-            };
-            let mut response = next.run(req).await;
-            if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-                response
-                    .headers_mut()
-                    .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
-            }
-            response
-        }));
-    Ok(app.merge(ui))
 }
 
 #[cfg(test)]

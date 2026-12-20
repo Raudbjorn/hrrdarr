@@ -1138,6 +1138,8 @@ export function systemEvents({level,scope,ascending,limit=50,offset=0}:EventQuer
 export const updateStatus=()=>request<UpdateStatus>('/api/v1/system/updates',undefined,undefined,true);
 export const releaseChecks=(manual=false)=>request<ReleaseChecks>(
   '/api/v1/system/updates/check',manual?{}:undefined,manual?'POST':undefined,true);
+export const installRelease=(version:string)=>request<boolean>(
+  '/api/v1/system/updates/install',{version},'POST',true);
 export const diagnosticLog=(stream:DiagnosticLog)=>request<LogCatalog>(`/api/v1/system/logs/${stream}`,undefined,undefined,true);
 export const logPath=(stream:DiagnosticLog)=>`/api/v1/system/logs/${stream}/${stream}.txt`;
 export const readLog=(stream:DiagnosticLog)=>send<string>(logPath(stream),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);

@@ -1,8 +1,8 @@
 # System diagnostics
 
 The System navigation exposes four views. The authenticated host serves these
-routes. Diagnostics have no filesystem browser, path selector or package
-installer.
+routes. The operator selects a release by version. Requests cannot choose
+files or supply an installation path.
 
 | View | Native route | Scope |
 | --- | --- | --- |
@@ -10,7 +10,8 @@ installer.
 | `#/system/logs/files` | `GET /api/v1/system/logs/application` | Current application export, `application.txt` |
 | `#/system/logs/files/update` | `GET /api/v1/system/logs/update` | Startup version observations, `update.txt` |
 | `#/system/updates` | `GET /api/v1/system/updates` | Current application version and recent startup observations |
-| `#/system/updates` | `GET` and `POST /api/v1/system/updates/check` | Signed local release check and recent results |
+| `#/system/updates` | `GET` and `POST /api/v1/system/updates/check` | Signed local release checks, launcher availability and installation history |
+| `#/system/updates` | `POST /api/v1/system/updates/install` | Confirm the latest verified candidate |
 
 Event queries accept `level` (`info`, `warn`, `error`), `scope` (`tv`, `movies`,
 `system`), `ascending`, `limit` (1 to 200, default 50) and `offset` (default 0).
@@ -53,9 +54,9 @@ are outside the application.
 
 On an installation with administrator sign-in, **System → Updates** shows
 the running version, startup history, channel, platform and the latest check.
-Installation stays unavailable even for a valid newer release. Use the normal
-deployment process for upgrades and recovery. A process restart alone cannot
-safely replace the binary, web assets and database.
+A supported supervisor can install a verified newer version on request.
+For other deployments, continue using the existing package manager or service
+deployment process.
 
 Checks are off by default. To opt in on GNU/Linux with a local database, an
 operator supplies all three settings and restarts the service.
@@ -67,8 +68,8 @@ operator supplies all three settings and restarts the service.
 | `HRRDARR_UPDATE_PUBLIC_KEY` | The publisher's 32-byte Ed25519 public key in 64 hexadecimal digits. Obtain and verify it independently of the release directory. Keep the signing key off this host. |
 
 Mount a local, read-only directory whose contents are published together.
-The service reads four fixed names. Symlinks, hard-linked files, special files
-and empty artifacts are refused. It never makes a network request, writes
+The check reads four fixed names. Symlinks, hard-linked files, special files
+and empty artifacts are refused. A check never makes a network request, writes
 release files, runs candidate code or unpacks the archive.
 
 | File | Format |
@@ -110,9 +111,84 @@ prior observation. Fix the local files and choose **Check for updates** to
 retry. This process-local log resets on restart, independently of the
 persistent startup observations and their downloadable export.
 
-This flow has no installer. It cannot claim target write permission, staging,
-backup, trial startup, readiness, a restored state or rollback. It never
-triggers the application-update notification or a V3 installation command.
+### Install a checked release
+
+Only an administrator using the installed UI can install. The System page
+requires the latest successful check to identify a newer release. Confirm its
+version explicitly. Checks, including scheduled checks, never start an install.
+
+Use a dedicated service account and start the original `hrrdarr` executable
+with `--supervise`. Keep that entry point, its sibling `web/` and the
+`.hrrdarr-updates/` directory together. The launcher owns one local installation
+and one database. Continue to start the original launcher after every upgrade.
+
+| Requirement | Supported layout |
+| --- | --- |
+| Service | GNU/Linux, loopback listener, installed UI, administrator sign-in, a trusted local source and publisher key |
+| Application | Service-owned directory containing `hrrdarr` and `web/`. Allow the service to create directories and execute files there. |
+| Data | Set `HRRDARR_DATABASE_PATH` to the absolute path of a persistent local database. Use a singly linked, service-owned file with mode 0600. Resolve pending restores first. |
+| Separation | Keep application, data and release trees disjoint. The service owns the application and data directories with no group or other writes. Use real paths with no symlink components. Keep application files away from libraries, recycle bins and backup folders. Avoid bind-mount aliases, which path checks cannot detect. |
+| Space | Allow for a staged binary and browser bundle, rollback snapshot, replacement database, any migration snapshots and the normal update archive. |
+
+The signed binary must implement this launcher's trial protocol and report the
+signed package version. The operator's key authorizes executable code. Verify the
+publisher and the distribution process independently. The launcher provides no
+sandbox for a compromised publisher.
+
+Package the browser build as a single gzip-compressed tar. Include just
+`index.html` and flat, content-hashed files in `assets/`, optionally inside a
+single `web/` directory. For example, after building the frontend, run
+`tar --format=ustar -czf web.tar.gz -C frontend/dist index.html assets`.
+The installer rejects links, duplicate names, extra entries, nonregular files,
+extended headers, invalid checksums and trailing payloads. Limits are 4,096
+records, paths of 255 bytes, 1 MiB for the index and 512 MiB for the full
+uncompressed tar stream. The index must reference nonempty JS and CSS assets.
+
+For the native API use the current administrator session, its tab proof and
+same-origin headers. POST `{"version":"1.2.3"}` to
+`/api/v1/system/updates/install`, substituting the exact offered version.
+An application key alone cannot authorize this operation. A 202 response
+acknowledges the request. If the connection drops, read status after signing
+back in before deciding whether to retry. A 409 calls for another check of
+the candidate, target, permissions or pending restore.
+
+### Progress and recovery
+
+1. The worker records the request, stops taking new work and drains in-flight
+   requests and workers. It rechecks the signed manifest, copies both artifacts
+   into an unpublished directory, and verifies the staged bytes. A rejection
+   keeps the prior installation active.
+2. The worker creates a self-contained database snapshot beside the live file.
+   It checks integrity, foreign keys and migration history, then seals the size,
+   digest, destination and attempt ID. The default backup folder also receives
+   a normal update ZIP. A custom backup destination stays untouched. The
+   private rollback copy is temporary in either case.
+3. The supervisor waits for the worker to exit before starting the staged
+   version. The trial opens and migrates the database, binds the listener,
+   checks the browser bundle and exercises the layered UI and authentication
+   status routes internally. Traffic, command claims, list sync and notification
+   delivery wait for the launcher's durable commit. A configured application
+   update notification receives one system outbox event on success.
+4. A failed or interrupted trial returns to the prior binary and web bundle.
+   The launcher verifies the snapshot, excludes other database owners, removes
+   trial sidecars and atomically restores the matching database. A trial has
+   180 seconds to signal readiness. After a supervisor interruption, restart
+   the same original launcher with the same data path. An interrupted
+   preparation cancels without replacing the database. A committed installation
+   starts the selected worker even if the acknowledgement was lost.
+5. If recovery cannot verify the saved bytes or obtain ownership, startup
+   stops. Preserve the application tree, database, sidecars and recovery
+   directory. Resolve storage or ownership problems before restarting. Keep
+   independent backups for operator recovery after a committed upgrade.
+
+System shows the latest 32 install attempts, newest first. Each entry moves
+from pending to failed, restored or installed. The launcher persists the
+selection and these outcomes together in `.hrrdarr-updates/state.json`.
+The process log emits `release_install` with the attempt ID, version and phase.
+The check endpoint returns `installations` and an `install_unavailable` reason
+for unsupported layouts. Startup observations and their downloadable log are
+separate. A failure during staging or trial can require signing back in even
+when the prior release remains active.
 
 ## V3 coverage
 
@@ -125,15 +201,29 @@ order, and `sortDirection` of `ascending` or `descending`. The update endpoint
 reports only the running version with installation disabled. Native clears are
 synchronous and have no V3 command aliases.
 
-Run `cargo test --locked --test system_diagnostics` for the HTTP and storage
+Run `cargo test --locked --test system_suite -- system_diagnostics::` for the HTTP and storage
 contract. Against a locally served frontend,
 `UI_URL=http://127.0.0.1:PORT node frontend/tests/system-diagnostics-browser.mjs`
 uses mocked HTTP replies for navigation, filtering, log display, confirmation,
 stale recovery and the operator-managed status.
 
-Run `cargo test --locked --test system_updates` for the installed HTTP tests
-and `cargo test --locked --lib diagnostics::releases` for the schedule and
-input checks. After building the application and browser assets, run
+Run the grouped checks from the repository root.
+
+```sh
+cargo test --locked --lib -- diagnostics::releases:: backup::upgrade::
+cargo test --locked --test system_suite -- system_updates:: system_operations:: startup_logging::
+cargo test --locked --test persistence_suite -- backup_restore::
+```
+
+For the successful upgrade test, build a separate copy of this source with
+package version 1.2.3 in its Cargo manifest and matching lockfile. Set
+`HRRDARR_TEST_UPGRADE_BINARY` to that trusted test executable and run
+`cargo test --locked --test system_suite -- --ignored signed_upgrade_commits_once`.
+The test signs the program and a fixture web bundle with a disposable key,
+then verifies a cold restart, the active bundle and a single outbox event.
+
+After building the application and browser assets, run
 `HRRDARR_TEST_BINARY=target/debug/hrrdarr node frontend/tests/system-updates-browser.mjs`
 from the repository root. The test uses disposable keys and a private
-installation for startup, rejection and manual recovery.
+installation for startup, rejection and manual recovery. It simulates launcher
+responses for browser error and reconnection states.

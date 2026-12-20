@@ -31,11 +31,11 @@ impl Drop for Scratch {
     }
 }
 
-fn hex(input: &[u8]) -> String {
+pub(super) fn hex(input: &[u8]) -> String {
     input.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn publish(dir: &Path, key: &Ed25519KeyPair, manifest: &Value) {
+pub(super) fn publish(dir: &Path, key: &Ed25519KeyPair, manifest: &Value) {
     let bytes = serde_json::to_vec(manifest).unwrap();
     fs::write(dir.join("manifest.json"), &bytes).unwrap();
     fs::write(dir.join("manifest.sig"), key.sign(&bytes).as_ref()).unwrap();
@@ -199,6 +199,12 @@ async fn exercise(configured: bool) -> Result<(), Error> {
     let initial = completed(false).await?;
     if configured {
         assert_eq!(initial, json!({"state":"available","version":"2.0.0"}));
+        assert_eq!(
+            post(&format!("{updates}/install"), r#"{"version":"2.0.0"}"#)
+                .await?
+                .status(),
+            409
+        );
         let other_key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let other_key = Ed25519KeyPair::from_pkcs8(other_key.as_ref()).unwrap();
         publish(&releases, &other_key, &manifest);

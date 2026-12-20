@@ -14,6 +14,7 @@ mod aliases;
 pub(crate) mod archive;
 mod engine;
 mod restore;
+pub mod upgrade;
 
 use crate::{api::ApiPage, db::Database};
 use axum::{
