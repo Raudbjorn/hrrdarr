@@ -25,6 +25,12 @@ export type ImportListDraft = {
   secrets: Record<string, string>;
   /** Secrets to clear on save. */
   cleared: string[];
+  /**
+   * Settings the saved list did not have, filled from schema defaults when it was opened, with the
+   * value filled in. An edit omits each while it still holds that value, so the server keeps its
+   * own behaviour for it (for example a list saved before a provider gained new filters).
+   */
+  defaulted?: Record<string, ImportListSettingValue>;
 };
 
 export const MONITOR_LABELS: Readonly<Record<ImportListMonitor, string>> = {
@@ -60,7 +66,7 @@ export function blankDraft(impl: ImportListImplementation, media: MediaDomain = 
     name: impl.label, implementation: impl.implementation, media,
     enabled: true, enableAutomaticAdd: true, searchOnAdd: false, monitor: 'all',
     qualityProfileId: '', rootFolderId: '', minimumAvailability: 'released', seriesType: 'standard', seasonFolder: true,
-    intervalMinutes: impl.default_interval_minutes, tagIds: [], settings, secrets: {}, cleared: [],
+    intervalMinutes: impl.default_interval_minutes, tagIds: [], settings, secrets: {}, cleared: [], defaulted: {},
   };
 }
 
@@ -84,7 +90,25 @@ export function draftFromList(list: ImportList, impl: ImportListImplementation):
     seriesType: list.series_type ?? base.seriesType, seasonFolder: list.season_folder ?? base.seasonFolder,
     intervalMinutes: list.interval_minutes, tagIds: [...list.tag_ids],
     settings: { ...base.settings, ...list.settings }, secrets: {}, cleared: [],
+    defaulted: Object.fromEntries(Object.entries(base.settings).filter(([name]) => !(name in list.settings))),
   };
+}
+
+/** Settings an edit still holds at the default it was filled with; they are not submitted. */
+const stillDefaulted = (draft: ImportListDraft, name: string, value: ImportListSettingValue | undefined): boolean =>
+  draft.defaulted !== undefined && name in draft.defaulted && draft.defaulted[name] === value;
+
+/**
+ * AniList lists saved before the airing filters existed import every airing status. That holds
+ * while the edit leaves every airing filter at its filled-in default; changing one submits it, and
+ * the server then applies the airing filters.
+ */
+export function legacyAiringNote(draft: ImportListDraft, impl: ImportListImplementation): string {
+  if (impl.implementation !== 'anilist') return '';
+  const airing = impl.fields.filter(f => f.name.startsWith('airing_')).map(f => f.name);
+  return airing.length > 0 && airing.every(name => stillDefaulted(draft, name, draft.settings[name]))
+    ? 'This list was saved before airing filters existed and imports every airing status until you change one.'
+    : '';
 }
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -180,7 +204,10 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
       ...(profile !== null ? { quality_profile_id: profile } : {}),
       ...(root !== null ? { root_folder_id: root } : {}),
       ...(tv ? { series_type: draft.seriesType, season_folder: draft.seasonFolder } : { minimum_availability: draft.minimumAvailability }),
-      interval_minutes: interval, tag_ids: [...draft.tagIds], settings, secrets,
+      interval_minutes: interval, tag_ids: [...draft.tagIds],
+      // Validated above with their values; still-defaulted settings are left to the server.
+      settings: Object.fromEntries(Object.entries(settings).filter(([name, value]) => !stillDefaulted(draft, name, value))),
+      secrets,
       ...(draft.revision !== undefined ? { revision: draft.revision } : {}),
     },
   };
