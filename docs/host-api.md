@@ -70,10 +70,11 @@ and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1).
 
 ## Deployment configuration
 
-These values are read once before opening or migrating the database and starting
-workers. Invalid host configuration exits with sanitized `process_failed` output,
-phase `host_configuration`, without echoing the supplied value. Other existing
-startup configuration behavior is unchanged.
+The service validates environment inputs before opening the database. It reads
+stored preferences after migration and validates the combined policy before
+starting the listener or workers. An invalid policy stops startup with a
+sanitized `host_configuration` error. For each field an explicit environment
+value takes precedence over a stored choice, then the built-in default.
 
 | Variable | Default | Supported values |
 | --- | --- | --- |
@@ -113,6 +114,45 @@ Configured lists have these bounds and rules:
 The configuration is immutable for the life of the process. Restart the full
 deployment after changing its environment. A supervised worker inherits the
 running supervisor's environment.
+
+## General settings
+
+Under **Settings > General**, an administrator can save all eight host fields
+together. The editor shows the stored draft, running and next-start values,
+source and restart requirement. Saving leaves the running listener unchanged.
+The address and port must still be available when the service restarts. Verify
+the new public address, callback registration and proxy routes before restarting.
+
+| Stored field | Override | Default and allowed values |
+| --- | --- | --- |
+| `bind` | `HRRDARR_BIND` | The default above. Stored addresses must be loopback with a nonzero port. A non-loopback listener requires an explicit deployment override and runs API-only. |
+| `allowed_hosts` | `HRRDARR_ALLOWED_HOSTS` | The host list above, shared by all applications. |
+| `trusted_networks` | `HRRDARR_TRUSTED_NETWORKS` | The trusted proxy sources above. |
+| `url_base` | `HRRDARR_URL_BASE` | Empty for the root. Otherwise up to 128 bytes, with slash-prefixed segments of ASCII letters, digits, hyphens and underscores. |
+| `proxy` | `HRRDARR_PROXY` | Empty to disable. The health probe accepts an HTTP or HTTPS proxy origin without credentials, path, query or fragment and requires `HRRDARR_HEALTH_URL`. Provider transports keep their own settings. |
+| `tls` | `HRRDARR_TLS` | `off` by default. `proxy` requires both a host list and trusted proxy sources. Only an effective HTTPS request from the trusted forwarding chain is accepted. The listener itself speaks HTTP. |
+| `log_level` | `HRRDARR_LOG_LEVEL` | Request logging defaults to `off`. Choose `error` for 5xx, `warn` for 4xx and 5xx, or `info` for every dispatched response. Logs contain only the event name and status code. |
+| `update_channel` | `HRRDARR_UPDATE_CHANNEL` | `stable` by default, or `preview`. The operator configures the [signed source and public key](system-diagnostics.md#signed-local-release-checks) separately. |
+
+`GET /api/v1/config/host/preferences` returns `revision`, `stored`, `active`,
+`effective`, `sources` and `restart_required`. PUT to the same path accepts
+exactly `revision` and a complete `stored` object with eight string fields.
+An empty stored string clears that choice. Environment overrides for TLS,
+log level and update channel require an explicit value from the table.
+An empty `HRRDARR_PROXY` disables the health proxy. Use the signed-in administrator
+session and CSRF proof for both requests, plus an approved Origin on PUT.
+A native API key alone receives 403. The routes require administrator identity.
+The server rejects partial or invalid objects with 400. The update compares the
+revision and replaces the entire object atomically. A stale revision returns 409.
+Reload and compare after a conflict or a lost acknowledgement before retrying.
+
+For example, `/media/tools` moves the installed UI, its assets, native API,
+OIDC callback and both V3 mounts together. The TV base becomes
+`/media/tools/sonarr`. Update the corresponding redirect registration and
+client URLs. Forward the full prefix to this process. Requests outside it
+return 404. To regain access after an incorrect choice, set the relevant
+environment override and restart the service, correct the stored value, then
+remove the override and restart again.
 
 ## Installed service controls
 
@@ -216,9 +256,10 @@ arbitrary commands.
 
 `bound_address` comes from the actual bound listener, including the assigned port
 when configuration uses zero. It is not a claim of an externally reachable URL.
-Each source is `default` or `environment`; an explicitly empty environment list
-still has source `environment` and returns `filtering_enabled: false` with an
-empty list. This endpoint contains only host settings, not database URLs, provider
+Sources are `default`, `stored` or `environment`. An explicitly empty
+environment list overrides a saved list. The installed UI still applies its
+local default host policy. An instance with administrator identity advertises
+`persisted_edits` and `url_base`. The `tls` flag denotes built-in termination. This endpoint contains only host settings, not database URLs, provider
 keys, inbound API keys or the full environment.
 
 The API has one process-wide policy shared by TV, movies, filesystem, migrations,
@@ -372,8 +413,9 @@ If storage is disabled the proof lives in memory until reload.
 
 Installed setup, login, logout and preference persistence are covered by
 `frontend/tests/installed-session-browser.mjs`.
-The General view reports effective host settings. Persisted listener edits,
-TLS, URL base and general proxy settings remain unsupported.
+`frontend/tests/general-settings-browser.mjs` exercises revision conflicts,
+lost replies and restarts under a saved prefix. The backend host preference
+tests cover trusted proxy HTTPS and isolation of all three key scopes.
 The acceptance criterion remains “All workflows are usable through real
 APIs, with accessible loading/error/empty states”.
 

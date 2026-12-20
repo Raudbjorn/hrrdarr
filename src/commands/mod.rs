@@ -26,6 +26,7 @@ pub mod blocklist;
 pub mod client_control;
 pub mod collection_refresh;
 mod collection_search;
+mod diagnostic;
 pub mod downloaded_scan;
 pub mod failures;
 pub mod housekeeping;
@@ -50,6 +51,7 @@ pub(crate) const MAX_COMMANDS: i64 = 1024;
 /// Keep room for recent outcomes even when every active slot is in use.
 pub(crate) const V3_COMMAND_WINDOW: i64 = 2 * MAX_COMMANDS;
 const MIN_DOWNLOAD_REFRESH_SECONDS: u32 = 60;
+const SCHEDULE_RETRY_SECONDS: i64 = 60;
 const MAX_SNAPSHOTS: i64 = 64;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_REVISION: i64 = 9007199254740991;

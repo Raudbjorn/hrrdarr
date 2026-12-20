@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {describeHostSettings,describeHostError,describeHostResult,sourceLabel,LIMITS_WORDING} from '../src/lib/general-settings.ts';
-import {getHostSettings} from '../src/lib/api.ts';
+import {
+  describeHostSettings,describeHostError,describeHostResult,sourceLabel,LIMITS_WORDING,
+  hostWriteError,validHostPreferences,
+} from '../src/lib/general-settings.ts';
+import {enableInstalledSession,getHostSettings,getHostPreferences,saveHostPreferences} from '../src/lib/api.ts';
 const base=()=>({authentication:'none',configured_bind:'127.0.0.1:8760',bound_address:'127.0.0.1:8760',bind_source:'default',
   allowed_hosts:[],allowed_hosts_source:'default',filtering_enabled:false,trusted_networks:[],trusted_networks_source:'default',forwarding_enabled:false,
   mutability:'deployment',apply_mode:'process_restart',capabilities:{persisted_edits:false,tls:false,url_base:false,trusted_forwarding:true}});
@@ -61,4 +64,87 @@ test('forms authentication is reflected in host settings without contradictory d
   assert.equal(view.supportsKeys,true);
   assert.ok(!view.unavailable.includes("API key"));
   assert.doesNotMatch(view.limits.join(' '),/no credential authentication/);
+});
+
+const defaults = {
+  bind:'127.0.0.1:0', allowed_hosts:'', trusted_networks:'', proxy:'', url_base:'',
+  tls:'off', log_level:'off', update_channel:'stable',
+};
+const blank = Object.fromEntries(Object.keys(defaults).map(key => [key, '']));
+const current = {
+  revision:1, stored:blank, active:defaults, effective:defaults, restart_required:false,
+  sources:Object.fromEntries(Object.keys(defaults).map(key => [key, key === 'bind' ? 'environment' : 'default'])),
+};
+const write = { revision:1, stored:{ ...blank, bind:'127.0.0.1:8800', log_level:'warn' } };
+const saved = {
+  ...current, revision:2, stored:write.stored, effective:{...defaults, log_level:'warn'},
+  sources:{...current.sources, log_level:'stored'}, restart_required:true,
+};
+
+test('installed host capabilities and stored source do not inherit deployment-only guidance', () => {
+  const raw = base();
+  const v = ready({...raw,authentication:'forms',bind_source:'stored',
+    capabilities:{...raw.capabilities,persisted_edits:true,url_base:true}});
+  assert.equal(v.bind.source,'Stored setting');
+  assert.equal(v.supportsPreferences,true);
+  assert.equal(ready(raw).supportsPreferences,false);
+  assert.doesNotMatch(v.limits.join(' '),/restart the process externally/);
+  assert.ok(!v.unavailable.includes('Log level'));
+  assert.ok(v.unavailable.includes('Built-in TLS termination'));
+});
+
+test('validate all eight values including stored choices shadowed by environment overrides', () => {
+  const check = (fields, model=current) => hostWriteError({revision:1,stored:{...blank,...fields}},model);
+  assert.equal(check({}), '');
+  assert.equal(check({
+    bind:'[::1]:65535',allowed_hosts:'host.local,127.0.0.1,[::1]',trusted_networks:'::1,10.0.0.0/8',
+    tls:'proxy',proxy:'https://proxy.local:8443',url_base:'/library/movies-v2',log_level:'error',update_channel:'preview',
+  }), '');
+  for (const fields of [
+    {bind:'0.0.0.0:1234'},{bind:'127.0.0.1:0'},{bind:'[::2]:80'},{bind:'127.0.0.1:65536'},
+    {allowed_hosts:'*.example.org'},{allowed_hosts:'media.test:80'},{allowed_hosts:'x,'.repeat(64)+'x'},
+    {trusted_networks:'10.0.0.0/33'},{trusted_networks:'::1/129'},{trusted_networks:'127.0.0.1,'},
+    {url_base:'//host'},{url_base:'/app/../'},{url_base:'/app/'},{url_base:'/'+'a'.repeat(128)},
+    {proxy:'https://user@example.org/'},{proxy:'http://proxy.test/path'},{proxy:'https://proxy.test/?q=x'},
+    {tls:'proxy'},{tls:'on'},{log_level:'debug'},{update_channel:'daily'},
+  ]) assert.ok(check(fields));
+  const forced = {...current,sources:{...current.sources,trusted_networks:'environment'}};
+  assert.match(check({tls:'proxy',allowed_hosts:'host.test',trusted_networks:'::1'},forced),/trusted networks/);
+  assert.equal(check({tls:'proxy',allowed_hosts:'host.test'}, {...forced,effective:{...defaults,trusted_networks:'::1'}}), '');
+  for (const revision of [0,-1,1.5,Number.MAX_SAFE_INTEGER]) assert.ok(hostWriteError({revision,stored:blank}));
+  assert.ok(hostWriteError({revision:1,stored:{bind:''}}));
+  assert.ok(hostWriteError({revision:1,stored:{...blank,extra:''}}));
+});
+
+test('signed-in writes require a verified revision and a complete matching response', async t => {
+  const calls = [];
+  let response = current;
+  const fetch = t.mock.method(globalThis,'fetch',async (path,init) => {
+    calls.push([path,init.method ?? 'GET',init.body,new Headers(init.headers).get('x-csrf-token')]);
+    return Response.json(response);
+  });
+  assert.equal(validHostPreferences(current),true);
+  assert.equal(validHostPreferences(saved),true);
+  for (const bad of [null,{}, {...saved,sources:{}}, {...saved,effective:{}}, {...saved,restart_required:false},
+    {...saved,stored:blank}, {...saved,sources:{...saved.sources,tls:'other'}}]) assert.equal(validHostPreferences(bad),false);
+  assert.equal((await getHostPreferences()).ok,false);
+  assert.equal((await saveHostPreferences(write)).ok,false);
+  enableInstalledSession('tab-proof',()=>{});
+  assert.equal((await saveHostPreferences({revision:1,stored:{}})).ok,false);
+  assert.equal(calls.length,0);
+  assert.deepEqual((await getHostPreferences()).data,current);
+  response = saved;
+  assert.deepEqual((await saveHostPreferences(write)).data,saved);
+  const path = '/api/v1/config/host/preferences';
+  assert.deepEqual(calls,[[path,'GET',undefined,'tab-proof'],[path,'PUT',JSON.stringify(write),'tab-proof']]);
+  response = {...saved,revision:3};
+  assert.equal((await saveHostPreferences(write)).ok,false);
+  response = {...saved,stored:{...write.stored,bind:'127.0.0.1:9900'}};
+  assert.equal((await saveHostPreferences(write)).ok,false);
+  response = {...saved,active:{...defaults,proxy:'https://user@example.org'}};
+  assert.equal((await getHostPreferences()).ok,false);
+  for (const status of [400,409,403]) {
+    fetch.mock.mockImplementationOnce(async()=>Response.json({error:{message:'Rejected'}},{status}));
+    assert.equal((await saveHostPreferences(write)).status,status);
+  }
 });

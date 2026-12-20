@@ -81,8 +81,8 @@ pub async fn start_with_metadata(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Terminal-history pruning is a worker-owned recurring job: bounded, idempotent and
         // serialized with this loop's claims. Errors are logged inside and never propagate.
-        let mut housekeeping = now().ok().map(housekeeping::Schedule::new);
         let housekeeping_policy = housekeeping::Policy::default();
+        let mut recover_maintenance = false;
         let mut renames = rename::FollowUp::default();
         loop {
             tokio::select! {
@@ -90,11 +90,16 @@ pub async fn start_with_metadata(
                 _=&mut stopping=>break,
                 _=tick.tick()=>{}
             }
-            if let (Some(schedule), Ok(timestamp)) = (housekeeping.as_mut(), now())
-                && let Err(e) =
-                    housekeeping::worker_tick(&db, schedule, &housekeeping_policy, timestamp).await
-            {
-                eprintln!("event=housekeeping_error code={}", e.1);
+            if let Ok(timestamp) = now() {
+                let result = if recover_maintenance {
+                    housekeeping::startup(&db, timestamp).await
+                } else {
+                    housekeeping::worker_tick(&db, &housekeeping_policy, timestamp).await
+                };
+                recover_maintenance = result.is_err();
+                if let Err(e) = result {
+                    eprintln!("event=housekeeping_error code={}", e.1);
+                }
             }
             // Failures are logged and recovered inside; the next tick retries.
             let _ = iteration(&db, &client, &metadata, &mut renames).await;
@@ -194,6 +199,7 @@ async fn acquire(db: &Arc<Database>, client: &RefreshClient) -> Result<Owner> {
         .map_err(|e| Error(e.0, e.1))?;
     // Interrupted rename groups are rolled forward or back from their journal.
     rename::startup(db).await?;
+    housekeeping::startup(db, now()?).await?;
     tokio::time::timeout(Duration::from_secs(10), recover_rss(db, "interrupted"))
         .await
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "command_storage_timeout"))??;
@@ -240,6 +246,7 @@ async fn recover(db: &Database, code: &str) -> Result<()> {
     let c = connection(db).await?;
     let timestamp = now()?;
     c.execute("UPDATE commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'",params![timestamp,timestamp,code]).await?;
+    diagnostic::advance(&c, timestamp).await?;
     metadata::recover(&c, timestamp, code).await?;
     scene_refresh::recover(&c, timestamp, code).await?;
     blocklist::recover(&c, timestamp, code).await?;
@@ -258,7 +265,10 @@ async fn recover(db: &Database, code: &str) -> Result<()> {
     Ok(())
 }
 async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
-    let mut rows=c.query(&format!("SELECT {SCHEDULE_COLUMNS} FROM download_refresh_schedules WHERE enabled=1 AND next_run_at<=? AND NOT EXISTS(SELECT 1 FROM download_client_status b JOIN providers p ON p.id=b.provider_id WHERE b.provider_id=download_refresh_schedules.provider_id AND b.media_type=download_refresh_schedules.media_type AND b.config_revision=download_refresh_schedules.provider_revision AND p.revision=b.config_revision AND b.disabled_until>?) ORDER BY next_run_at,provider_id,media_type LIMIT 64"),params![timestamp,timestamp]).await?;
+    let mut rows=c.query(&format!("SELECT {SCHEDULE_COLUMNS} FROM download_refresh_schedules WHERE enabled=1 AND next_run_at<=?
+        AND NOT EXISTS(SELECT 1 FROM commands r WHERE r.provider_id=download_refresh_schedules.provider_id
+             AND r.media_type=download_refresh_schedules.media_type AND r.completed_at IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM download_client_status b JOIN providers p ON p.id=b.provider_id WHERE b.provider_id=download_refresh_schedules.provider_id AND b.media_type=download_refresh_schedules.media_type AND b.config_revision=download_refresh_schedules.provider_revision AND p.revision=b.config_revision AND b.disabled_until>?) ORDER BY next_run_at,provider_id,media_type LIMIT 64"),params![timestamp,timestamp]).await?;
     let mut due = Vec::new();
     while let Some(row) = rows.next().await? {
         due.push(schedule_row(row)?)
@@ -284,11 +294,12 @@ async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
             Err(Error(_, "provider_changed")) => Some("provider_changed"),
             Err(e) => return Err(e),
         };
-        c.execute("UPDATE download_refresh_schedules SET next_run_at=?,last_run_at=CASE WHEN ? IS NULL THEN ? ELSE last_run_at END,error_code=?,enabled=CASE WHEN ?='provider_changed' THEN 0 ELSE enabled END WHERE provider_id=? AND media_type=?",params![timestamp+i64::from(schedule.interval_seconds),error,timestamp,error,error,schedule.target.provider_id.to_string(),domain(schedule.target.media_type)]).await?;
+        c.execute("UPDATE download_refresh_schedules SET next_run_at=CASE WHEN ? IS NULL THEN next_run_at ELSE ? END,error_code=?,enabled=CASE WHEN ?='provider_changed' THEN 0 ELSE enabled END WHERE provider_id=? AND media_type=?",params![error,timestamp+SCHEDULE_RETRY_SECONDS,error,error,schedule.target.provider_id.to_string(),domain(schedule.target.media_type)]).await?;
     }
     Ok(())
 }
 enum Claimed {
+    Diagnostic,
     Downloads(Command),
     Metadata(metadata::MetadataCommand),
     Scene(scene_refresh::Claim),
@@ -319,6 +330,7 @@ async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
     let result=async{
         let timestamp=now()?;
         tx.execute("UPDATE commands SET status='failed',completed_at=?,error_code='provider_changed' WHERE status IN ('queued','retry_wait') AND NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=commands.provider_id AND p.revision=commands.provider_revision AND p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=commands.media_type)",[timestamp]).await?;
+        diagnostic::advance(&tx,timestamp).await?;
         failures::admit(&tx,timestamp).await?;
         schedule_due(&tx,timestamp).await?;
         metadata::sweep(&tx,timestamp).await?;
@@ -335,14 +347,16 @@ async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
         let row=tx.query(&format!("SELECT id,kind FROM (SELECT id,0 kind,
             CASE WHEN origin='automatic' AND manual_bypass=0 THEN 0 ELSE priority END priority,
             CASE WHEN origin='automatic' AND manual_bypass=0 AND priority=1 THEN created_at-{MIN_DOWNLOAD_REFRESH_SECONDS} ELSE created_at END created_at
-            FROM commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? AND (origin!='automatic' OR manual_bypass=1 OR NOT EXISTS(SELECT 1 FROM download_client_status b WHERE b.provider_id=commands.provider_id AND b.media_type=commands.media_type AND b.config_revision=commands.provider_revision AND b.disabled_until>?)) UNION ALL SELECT id,1 kind,priority,created_at FROM metadata_refresh_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,2 kind,priority,created_at FROM blocklist_clear_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,3 kind,priority,created_at FROM rss_commands WHERE status IN ('queued','retry_wait','running') AND next_attempt_at<=? UNION ALL SELECT id,4 kind,0 priority,created_at FROM rss_candidates WHERE status IN ('pending','prepared','reconciling') AND (not_before IS NULL OR not_before<=?) AND (command_id IS NULL OR NOT EXISTS(SELECT 1 FROM rss_commands c WHERE c.id=rss_candidates.command_id AND c.status IN ('queued','running','retry_wait'))) UNION ALL SELECT candidate_id id,5 kind,0 priority,created_at FROM download_processing WHERE ((status='queued' AND NOT {reserved} AND NOT EXISTS(SELECT 1 FROM rescan_commands r JOIN rss_candidates c ON c.id=download_processing.candidate_id WHERE r.status IN ('queued','running','retry_wait') AND ((c.media_type='tv' AND r.media_type='tv' AND r.series_id=c.series_id) OR (c.media_type='movies' AND r.media_type='movies' AND r.movie_id=c.movie_id)))) OR (status='importing' AND (error_code IS NULL OR resume_requested=1))) AND next_attempt_at<=? UNION ALL SELECT id,6 kind,priority,created_at FROM search_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,7 kind,priority,created_at FROM manual_import_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? AND NOT EXISTS(SELECT 1 FROM manual_import_commands r WHERE r.status='running') AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.id=manual_import_commands.operation_id AND EXISTS(SELECT 1 FROM rescan_commands r WHERE r.status IN ('queued','running','retry_wait') AND ((o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=r.series_id)) OR (o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id)))) UNION ALL SELECT id,8 kind,priority,created_at FROM quality_reset_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,9 kind,priority,created_at FROM rescan_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? AND NOT EXISTS(SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND ((rescan_commands.media_type='tv' AND o.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=rescan_commands.series_id)) OR (rescan_commands.media_type='movies' AND o.media_type='movie' AND o.movie_id=rescan_commands.movie_id))) AND NOT EXISTS(SELECT 1 FROM download_processing dp JOIN rss_candidates r ON r.id=dp.candidate_id WHERE dp.status IN ('checking','importing') AND ((rescan_commands.media_type='tv' AND r.media_type='tv' AND r.series_id=rescan_commands.series_id) OR (rescan_commands.media_type='movies' AND r.media_type='movies' AND r.movie_id=rescan_commands.movie_id))) UNION ALL SELECT id,10 kind,priority,created_at FROM health_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,11 kind,priority,ready_order_at created_at FROM downloaded_scan_commands WHERE (status IN ('queued','retry_wait') OR status='running') AND next_attempt_at<=? UNION ALL SELECT id,12 kind,priority,created_at FROM recycle_bin_cleanup_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,13 kind,priority,created_at FROM rename_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,14 kind,CASE WHEN origin='manual' THEN 0 ELSE -1 END priority,next_attempt_at created_at FROM collection_refresh_commands WHERE status='queued' AND next_attempt_at<=?
-        UNION ALL SELECT revision,15 kind,-1 priority,next_run_at created_at FROM scene_refresh_schedules WHERE running=0 AND next_run_at<=?) ORDER BY priority DESC,created_at,id LIMIT 1",reserved=processing::SCAN_RESERVED),params![timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp]).await?.next().await?;
+            FROM commands WHERE name='refresh_downloads' AND status IN ('queued','retry_wait') AND next_attempt_at<=? AND (origin!='automatic' OR manual_bypass=1 OR NOT EXISTS(SELECT 1 FROM download_client_status b WHERE b.provider_id=commands.provider_id AND b.media_type=commands.media_type AND b.config_revision=commands.provider_revision AND b.disabled_until>?)) UNION ALL SELECT id,1 kind,priority,created_at FROM metadata_refresh_commands WHERE name IN ('refresh_series','refresh_movie') AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,2 kind,priority,created_at FROM blocklist_clear_commands WHERE name='clear_blocklist' AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,3 kind,priority,created_at FROM rss_commands WHERE name='rss_sync' AND status IN ('queued','retry_wait','running') AND next_attempt_at<=? UNION ALL SELECT id,4 kind,0 priority,created_at FROM rss_candidates WHERE status IN ('pending','prepared','reconciling') AND (not_before IS NULL OR not_before<=?) AND (command_id IS NULL OR NOT EXISTS(SELECT 1 FROM rss_commands c WHERE c.id=rss_candidates.command_id AND c.status IN ('queued','running','retry_wait'))) UNION ALL SELECT candidate_id id,5 kind,0 priority,created_at FROM download_processing WHERE ((status='queued' AND NOT {reserved} AND NOT EXISTS(SELECT 1 FROM rescan_commands r JOIN rss_candidates c ON c.id=download_processing.candidate_id WHERE r.status IN ('queued','running','retry_wait') AND ((c.media_type='tv' AND r.media_type='tv' AND r.series_id=c.series_id) OR (c.media_type='movies' AND r.media_type='movies' AND r.movie_id=c.movie_id)))) OR (status='importing' AND (error_code IS NULL OR resume_requested=1))) AND next_attempt_at<=? UNION ALL SELECT id,6 kind,priority,created_at FROM search_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,7 kind,priority,created_at FROM manual_import_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? AND NOT EXISTS(SELECT 1 FROM manual_import_commands r WHERE r.status='running') AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.id=manual_import_commands.operation_id AND EXISTS(SELECT 1 FROM rescan_commands r WHERE r.status IN ('queued','running','retry_wait') AND ((o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=r.series_id)) OR (o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id)))) UNION ALL SELECT id,8 kind,priority,created_at FROM quality_reset_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,9 kind,priority,created_at FROM rescan_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? AND NOT EXISTS(SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND ((rescan_commands.media_type='tv' AND o.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=rescan_commands.series_id)) OR (rescan_commands.media_type='movies' AND o.media_type='movie' AND o.movie_id=rescan_commands.movie_id))) AND NOT EXISTS(SELECT 1 FROM download_processing dp JOIN rss_candidates r ON r.id=dp.candidate_id WHERE dp.status IN ('checking','importing') AND ((rescan_commands.media_type='tv' AND r.media_type='tv' AND r.series_id=rescan_commands.series_id) OR (rescan_commands.media_type='movies' AND r.media_type='movies' AND r.movie_id=rescan_commands.movie_id))) UNION ALL SELECT id,10 kind,priority,created_at FROM health_commands WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,11 kind,priority,ready_order_at created_at FROM downloaded_scan_commands WHERE (status IN ('queued','retry_wait') OR status='running') AND next_attempt_at<=? UNION ALL SELECT id,12 kind,priority,created_at FROM recycle_bin_cleanup_commands WHERE name='clean_up_recycle_bin' AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,13 kind,priority,created_at FROM rename_commands WHERE name IN ('rename_files','rename_series','rename_movie','rename_series_folder','rename_movie_folder') AND status IN ('queued','retry_wait') AND next_attempt_at<=? UNION ALL SELECT id,14 kind,CASE WHEN origin='manual' THEN 0 ELSE -1 END priority,next_attempt_at created_at FROM collection_refresh_commands WHERE name='refresh_collections' AND status='queued' AND next_attempt_at<=?
+        UNION ALL SELECT revision,15 kind,-1 priority,next_run_at created_at FROM scene_refresh_schedules WHERE running=0 AND next_run_at<=?
+        UNION ALL SELECT id,16 kind,priority,created_at FROM diagnostic_commands WHERE status='queued' AND name='diagnostic') ORDER BY priority DESC,created_at,id LIMIT 1",reserved=processing::SCAN_RESERVED),params![timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp,timestamp]).await?.next().await?;
         let Some(row)=row else{return Ok(None)};
         let id=Uuid::parse_str(&row.get::<String>(0)?).map_err(|_|bad())?;
         // Sliced scans re-enter by ready_order_at so other due work interleaves.
         // A refresh competes in the shared ordering like any other command: automatic runs rank below
         // every normal command, manual ones with them, and a continuation is ordered by when it
         // became ready so it yields between slices instead of monopolising the single worker.
+        if row.get::<i64>(1)?==16 {diagnostic::claim(&tx,id,timestamp).await?;return Ok(Some(Claimed::Diagnostic))}
         if row.get::<i64>(1)?==15 {return Ok(Some(Claimed::Scene(scene_refresh::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==14 {return Ok(Some(Claimed::CollectionRefresh(collection_refresh::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==13 {return Ok(Some(Claimed::Rename(rename::claim(&tx,id,timestamp).await?)))}
@@ -363,6 +377,7 @@ async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
         if row.get::<i64>(1)?==3 {return Ok(Some(Claimed::Rss(rss::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==2 {return Ok(Some(Claimed::Blocklist(blocklist::claim(&tx,id,timestamp).await?)))}
         if row.get::<i64>(1)?==1 {return Ok(Some(Claimed::Metadata(metadata::claim(&tx,id,timestamp).await?)))}
+        if row.get::<i64>(1)?!=0 {return Err(bad())}
         let command=read_command(&tx,id).await?;
         if !valid_provider(&tx,command.target,command.provider_revision).await?{
             tx.execute("UPDATE commands SET status='failed',completed_at=?,error_code='provider_changed' WHERE id=?",params![timestamp,command.id.to_string()]).await?;return Ok(None)
@@ -493,6 +508,7 @@ async fn run_claimed(
     command: Claimed,
 ) -> Result<()> {
     let command = match command {
+        Claimed::Diagnostic => return Ok(()),
         Claimed::Downloads(command) => command,
         Claimed::Metadata(command) => return metadata::run(db, metadata_client, command).await,
         Claimed::Scene(job) => return scene_refresh::run(db, metadata_client, job).await,

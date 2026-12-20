@@ -32,6 +32,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 pub const TICK: Duration = Duration::from_secs(5);
+pub(crate) const CYCLE_SECONDS: i64 = 5 * 60;
 const LEASE_SECONDS: i64 = 180;
 /// Items added or settled per claim; the run is re-queued while more remain.
 pub const PASS_ITEMS: i64 = 25;
@@ -55,6 +56,13 @@ pub struct Engine {
     pub store: Arc<Store>,
     pub transport: Arc<Transport>,
     pub metadata: Arc<MetadataClient>,
+}
+
+#[derive(Clone, Copy)]
+enum Cycle {
+    Scheduled,
+    Check,
+    SyncAll,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,67 +159,124 @@ impl Engine {
         Ok((run, true))
     }
 
-    /// Queues every enabled list that has no active run.
+    /// Explicit Sync all preserves the list page's retry contract, including
+    /// interrupted runs. The automatic sweep and System check respect freshness.
     pub async fn enqueue_all(&self, origin: &str) -> Result<SyncAll> {
+        let mode = match origin {
+            "manual" => Cycle::SyncAll,
+            "scheduled" => Cycle::Scheduled,
+            _ => return Err(ApiError::invalid("Invalid import list origin")),
+        };
         let c = self.store.db.connect().await?;
-        let mut ids = Vec::new();
-        let mut skipped = 0;
-        let mut rows = c
-            .query(
-                "SELECT id,enabled FROM import_lists ORDER BY created_at,id",
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let at = now();
+        // Check the durable deadline after taking the writer lock so two
+        // competing workers cannot both dispatch an overdue cycle.
+        let result = if matches!(mode, Cycle::Scheduled)
+            && super::store::scalar(
+                &tx,
+                "SELECT next_run_at FROM import_list_schedule WHERE id=1",
                 (),
             )
+            .await?
+                > at
+        {
+            SyncAll {
+                runs: Vec::new(),
+                skipped: 0,
+            }
+        } else {
+            Self::dispatch(&tx, at, mode).await?.1
+        };
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    /// Called under the same immediate transaction as System's revision check.
+    pub(crate) async fn cycle_in(tx: &Connection, at: i64) -> Result<Uuid> {
+        Ok(Self::dispatch(tx, at, Cycle::Check).await?.0)
+    }
+
+    /// Coalesce missed intervals under the writer lock, even after reopening
+    /// the database. Individual leases and retry deadlines still run every tick.
+    pub async fn schedule_due(&self) -> Result<usize> {
+        Ok(self.enqueue_all("scheduled").await?.runs.len())
+    }
+
+    /// A check is a bounded dispatch, not a second source of list processing.
+    /// No network work happens inside the transaction. All child admissions,
+    /// the receipt and the new clock commit together or all roll back.
+    async fn dispatch(tx: &Connection, at: i64, mode: Cycle) -> Result<(Uuid, SyncAll)> {
+        let origin = match mode {
+            Cycle::Scheduled => "scheduled",
+            Cycle::Check | Cycle::SyncAll => "manual",
+        };
+        let mut rows = tx
+            .query(
+                "SELECT id, enabled=1
+                AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id
+                               AND r.status IN ('queued','running'))
+                AND (?1 OR (coalesce(last_error,'')!=?2 AND (last_sync_at IS NULL
+                    OR last_sync_at+CASE WHEN last_error IS NULL THEN interval_minutes*60
+                       ELSE min(interval_minutes*60,?3) END<=?4)))
+             FROM import_lists l ORDER BY coalesce(last_sync_at,0),created_at,id LIMIT ?5",
+                params![
+                    i64::from(matches!(mode, Cycle::SyncAll)),
+                    INTERRUPTED,
+                    FAILURE_RESYNC_CAP_SECONDS,
+                    at,
+                    MAX_LISTS
+                ],
+            )
             .await?;
-        while let Some(r) = rows.next().await? {
-            if r.get::<i64>(1)? == 1 {
-                ids.push(r.get::<String>(0)?);
+        let mut ids = Vec::new();
+        let mut skipped = 0;
+        while let Some(row) = rows.next().await? {
+            if row.get::<i64>(1)? == 1 {
+                ids.push(row.get::<String>(0)?);
             } else {
                 skipped += 1;
             }
         }
         drop(rows);
-        let mut runs = Vec::new();
-        for id in ids {
-            match self.enqueue(&id, origin).await {
-                Ok((run, true)) => runs.push(run),
-                Ok((_, false)) => skipped += 1,
-                Err(e)
-                    if matches!(
-                        e.status,
-                        axum::http::StatusCode::NOT_FOUND | axum::http::StatusCode::CONFLICT
-                    ) => {}
-                Err(e) => return Err(e),
+        let mut runs = Vec::with_capacity(ids.len());
+        for list in ids {
+            match Self::enqueue_in(tx, list, origin).await? {
+                (run, true) => runs.push(run),
+                (_, false) => skipped += 1,
             }
         }
-        Ok(SyncAll { runs, skipped })
-    }
-
-    /// Queues scheduled runs for lists whose interval has elapsed.
-    pub async fn schedule_due(&self) -> Result<usize> {
-        let c = self.store.db.connect().await?;
-        let t = now();
-        let mut due = Vec::new();
-        let mut rows = c
-            .query(
-                // A list whose last run ended `interrupted` waits for an explicit Sync now or
-                // resume: rescheduling it would restart the crash loop that ended the run.
-                &format!(
-                    "SELECT id FROM import_lists l WHERE enabled=1 AND coalesce(last_error,'')!=?2 AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running')) AND coalesce(last_sync_at,0)+(CASE WHEN last_error IS NULL THEN interval_minutes*60 ELSE min(interval_minutes*60,{FAILURE_RESYNC_CAP_SECONDS}) END)<=?1 ORDER BY coalesce(last_sync_at,0),id LIMIT 16"
-                ),
-                params![t, INTERRUPTED],
+        let id = Uuid::new_v4();
+        let completed = now();
+        tx.execute(
+            "INSERT INTO import_list_cycles(id,origin,started_at,completed_at,queued,skipped)
+             VALUES(?,?,?,?,?,?)",
+            params![
+                id.to_string(),
+                origin,
+                at,
+                completed,
+                runs.len() as i64,
+                skipped
+            ],
+        )
+        .await?;
+        if tx
+            .execute(
+                "UPDATE import_list_schedule SET next_run_at=?+? WHERE id=1",
+                params![completed, CYCLE_SECONDS],
             )
-            .await?;
-        while let Some(r) = rows.next().await? {
-            due.push(r.get::<String>(0)?);
+            .await?
+            != 1
+        {
+            return Err(ApiError::conflict(
+                "import_list_schedule_missing",
+                "List schedule is unavailable",
+            ));
         }
-        drop(rows);
-        let mut queued = 0;
-        for id in due {
-            if let Ok((_, true)) = self.enqueue(&id, "scheduled").await {
-                queued += 1;
-            }
-        }
-        Ok(queued)
+        Ok((id, SyncAll { runs, skipped }))
     }
 
     /// Claims one runnable run: queued and due, or running with an expired lease (a crashed claim).
@@ -229,9 +294,15 @@ impl Engine {
         let mut stopped = Vec::new();
         for _ in 0..CLAIM_SCAN {
             let next = {
+                // Prefer first manual claims and resume lost leases in their original
+                // priority. Yield completed slices and retries by their ready time so
+                // a large manual list cannot monopolize the worker.
                 let mut rows = tx
                     .query(
-                        "SELECT id,list_id,fetched_at,status,interruptions FROM import_list_runs WHERE (status='queued' AND next_attempt_at<=?1) OR (status='running' AND lease_until<?1) ORDER BY next_attempt_at,created_at,rowid LIMIT 1",
+                        "SELECT id,list_id,fetched_at,status,interruptions FROM import_list_runs
+                         WHERE (status='queued' AND next_attempt_at<=?1) OR (status='running' AND lease_until<?1)
+                         ORDER BY (origin='manual' AND (status='running' OR started_at IS NULL)) DESC,
+                                  next_attempt_at,created_at,rowid LIMIT 1",
                         [t],
                     )
                     .await?;

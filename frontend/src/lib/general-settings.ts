@@ -1,4 +1,4 @@
-import type { HostSettings, HostSettingSource } from './api.generated';
+import type { HostPreferences, HostSettings, HostSettingSource, HostValues, HostWrite } from './api.generated';
 
 export type HostListView = {
   entries: string[];
@@ -9,6 +9,7 @@ export type HostListView = {
 export type GeneralSettingsView = {
   authentication: string;
   supportsKeys: boolean;
+  supportsPreferences: boolean;
   bind: { configured: string; bound: string; source: string; envVar: string; note: string };
   allowedHosts: HostListView;
   trustedNetworks: HostListView;
@@ -29,15 +30,13 @@ const MAX_ERROR_CHARS = 300;
 export const LIMITS_WORDING = [
   'Allowed hosts validate the HTTP authority (Host header); they do not restrict client IP addresses. Anyone who can reach the listener can send an allowed Host value.',
   'The deployment bind address, firewall and VPN control network reachability.',
-  'These settings are deployment environment variables, read once at process start and immutable. Change them and restart the process externally; there is no save operation or restart endpoint.',
+  'This deployment reads host settings at startup. Change the environment and restart the process externally to apply them.',
 ] as const;
 
-// Settings that are not implemented by this build regardless of the host contract.
-const NEVER_AVAILABLE = ['Changing administrator sign-in settings here', 'Log level', 'Update and branch settings', 'Backup settings'];
-
-const SOURCES: readonly HostSettingSource[] = ['default', 'environment'];
+const SOURCES: readonly HostSettingSource[] = ['default', 'environment', 'stored'];
 
 export function sourceLabel(source: HostSettingSource, envVar: string): string {
+  if (source === 'stored') return 'Stored setting';
   return source === 'environment' ? `Environment variable ${envVar}` : 'Built-in default (no environment override)';
 }
 
@@ -66,9 +65,10 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
     || !caps || typeof caps !== 'object' || typeof caps.tls !== 'boolean' || typeof caps.url_base !== 'boolean'
     || typeof caps.persisted_edits !== 'boolean' || typeof caps.trusted_forwarding !== 'boolean') return bad;
 
-  const unavailable = [...NEVER_AVAILABLE];
+  const unavailable = ['Changing administrator sign-in settings here'];
+  if (!caps.persisted_edits) unavailable.push('Log level', 'Update and branch settings');
   if (s.authentication === 'none') unavailable.push('API key');
-  if (!caps.tls) unavailable.push('SSL / TLS');
+  if (!caps.tls) unavailable.push(caps.persisted_edits ? 'Built-in TLS termination' : 'SSL / TLS');
   if (!caps.url_base) unavailable.push('URL base');
   if (!caps.persisted_edits) unavailable.push('Saving settings from the UI');
 
@@ -76,6 +76,7 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
     kind: 'ready',
     view: {
       supportsKeys: s.authentication === 'forms',
+      supportsPreferences: caps.persisted_edits,
       authentication: s.authentication === 'forms' ? 'Sign-in required. Access uses an administrator account and a browser session.' : 'None. The process has no credential authentication.',
       bind: {
         configured: s.configured_bind,
@@ -91,12 +92,12 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
         'Forwarding disabled: no proxy networks are trusted, so X-Forwarded-* headers are ignored. No network is implicitly trusted.',
         'Trusted proxy sources may supply X-Forwarded-For, -Host and -Proto'),
       runtime: [
-        'Managed by deployment environment variables; immutable for the life of the process.',
-        'Applying a change requires an external process restart.',
+        caps.persisted_edits ? 'A restart applies saved settings. Environment variables override stored values.'
+          : 'This deployment reads its environment at startup.',
         caps.trusted_forwarding ? 'Trusted reverse proxy forwarding is supported by this build.' : 'Trusted reverse proxy forwarding is not supported by this build.',
       ],
       unavailable,
-      limits: [...LIMITS_WORDING],
+      limits: caps.persisted_edits ? LIMITS_WORDING.slice(0, 2) : [...LIMITS_WORDING],
     },
   };
 }
@@ -108,4 +109,95 @@ export function describeHostError(message: string): GeneralSettingsState {
 
 export function describeHostResult(result: { ok: true; data: unknown } | { ok: false; error: string }): GeneralSettingsState {
   return result.ok ? describeHostSettings(result.data) : describeHostError(result.error);
+}
+
+export type HostField = keyof HostValues;
+type Field = { label: string; hint: string; max: number; options?: string[] };
+export const HOST_FIELDS: Record<HostField, Field> = {
+  bind: { label: 'Bind address', max: 64, hint: 'Loopback address and port, such as 127.0.0.1:8760 or [::1]:8760.' },
+  allowed_hosts: { label: 'Allowed hosts', max: 16384, hint: 'Comma-separated hostnames or IP addresses, without ports. Include the hostname you use to sign in.' },
+  trusted_networks: { label: 'Trusted networks', max: 16384, hint: 'Comma-separated proxy IPs or CIDR ranges. Only trust proxies that set the forwarded headers.' },
+  proxy: { label: 'Health proxy', max: 2048, hint: 'HTTP or HTTPS origin without credentials. Requires HRRDARR_HEALTH_URL on the server.' },
+  url_base: { label: 'URL base', max: 128, hint: 'A path such as /media. After restart, open the app at that path and update client URLs.' },
+  tls: { label: 'TLS', max: 16, options: ['off', 'proxy'], hint: 'Proxy mode requires HTTPS from a trusted reverse proxy. The application does not serve TLS itself.' },
+  log_level: { label: 'Request log level', max: 16, options: ['off', 'error', 'warn', 'info'], hint: 'Controls redacted HTTP request logs.' },
+  update_channel: { label: 'Update channel', max: 16, options: ['stable', 'preview'], hint: 'Selects the release channel for update checks. Saving does not install an update.' },
+};
+export const hostFields = Object.keys(HOST_FIELDS) as HostField[];
+export const sameHostValues = (a: HostValues, b: HostValues) => hostFields.every(key => a[key] === b[key]);
+
+function validProxy(value: string) {
+  return !value || (/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value) && URL.canParse(value));
+}
+
+function completeValues(value: HostValues): boolean {
+  return !!value && Object.keys(value).length === hostFields.length && hostFields.every(key => {
+    const text = value[key], field = HOST_FIELDS[key];
+    return typeof text === 'string' && text.length <= field.max && !/[\x00-\x1f\x7f]/.test(text)
+      && (!text || !field.options || field.options.includes(text));
+  }) && validProxy(value.proxy);
+}
+
+export function validHostPreferences(value: HostPreferences): boolean {
+  return !!value && Number.isSafeInteger(value.revision) && value.revision > 0
+    && typeof value.restart_required === 'boolean' && completeValues(value.stored)
+    && completeValues(value.active) && completeValues(value.effective)
+    && value.restart_required === !sameHostValues(value.active, value.effective)
+    && !!value.sources && hostFields.every(key => SOURCES.includes(value.sources[key])
+      && (value.sources[key] === 'environment' || (value.sources[key] === 'stored'
+        ? !!value.stored[key] && value.stored[key] === value.effective[key] : !value.stored[key])));
+}
+
+function ipv4(ip: string) {
+  const parts = ip.split('.');
+  return parts.length === 4 && parts.every(octet => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255);
+}
+const ipv6 = (ip: string) => ip.includes(':') && /^[0-9a-f:.]+$/i.test(ip) && URL.canParse('http://[' + ip + ']');
+
+function validBind(value: string) {
+  const match = /^(\[[0-9a-f:]+\]|[\d.]+):(\d{1,5})$/i.exec(value);
+  if (!match || !Number(match[2]) || Number(match[2]) > 65535) return false;
+  const host = match[1];
+  return host.startsWith('[')
+    ? ipv6(host.slice(1, -1)) && new URL('http://' + host).hostname === '[::1]'
+    : host.startsWith('127.') && ipv4(host);
+}
+
+function validHost(host: string) {
+  if (host.length > 253) return false;
+  if (host.startsWith('[') && host.endsWith(']')) return ipv6(host.slice(1, -1));
+  if (/^[\d.]+$/.test(host)) return ipv4(host);
+  return host.replace(/\.$/, '').split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
+
+function validNetwork(network: string) {
+  const [ip, prefix, extra] = network.split('/');
+  const v4 = ipv4(ip);
+  return extra === undefined && (v4 || ipv6(ip))
+    && (prefix === undefined || (/^\d{1,3}$/.test(prefix) && Number(prefix) <= (v4 ? 32 : 128)));
+}
+
+export function hostWriteError(input: HostWrite, current?: HostPreferences): string {
+  if (!input || !Number.isSafeInteger(input.revision) || input.revision < 1 || input.revision === Number.MAX_SAFE_INTEGER
+      || Object.keys(input).length !== 2) {
+    return 'Reload host settings to get the current revision.';
+  }
+  const v = input.stored;
+  if (v && typeof v.proxy === 'string' && !validProxy(v.proxy)) return 'Use a health proxy origin without credentials, a path, query or fragment.';
+  if (!completeValues(v)) return 'Use valid values for all eight host settings.';
+  if (v.bind && !validBind(v.bind)) return 'Use a loopback IP address and a port from 1 to 65535.';
+  if (v.url_base && !/^(\/[a-zA-Z0-9_-]+)+$/.test(v.url_base)) return 'Use a URL base such as /media, without a trailing slash.';
+  for (const key of ['allowed_hosts', 'trusted_networks'] as const) {
+    if (!v[key]) continue;
+    const items = v[key].split(',');
+    const check = key === 'allowed_hosts' ? validHost : validNetwork;
+    if (items.length > MAX_LIST_ENTRIES || !items.every(item => check(item.trim()))) {
+      return HOST_FIELDS[key].label + ' must contain at most 64 valid comma-separated entries.';
+    }
+  }
+  const effective = (key: HostField) => current?.sources[key] === 'environment' ? current.effective[key] : v[key];
+  if (current && effective('tls') === 'proxy' && (!effective('allowed_hosts') || !effective('trusted_networks'))) {
+    return 'Proxy TLS requires both allowed hosts and trusted networks after environment overrides.';
+  }
+  return '';
 }

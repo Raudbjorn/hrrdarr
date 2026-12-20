@@ -396,8 +396,16 @@ async fn manual_and_scheduled_backups_publish_verified_archives_without_key_mate
         (Some(7), Some(28))
     );
 
-    // Manual backup through the durable command.
+    // A manual backup winning a due slot must not consume the scheduled backup.
+    a.db.connect()
+        .await?
+        .execute("UPDATE backup_settings SET next_backup_at=1 WHERE id=1", ())
+        .await?;
     let done = manual_backup(&a).await;
+    assert_eq!(
+        scalar(&a.db, "SELECT next_backup_at FROM backup_settings").await,
+        1
+    );
     let id = done["backup_id"].as_str().unwrap().to_owned();
     assert_eq!(done["pruned"], 0);
     let (status, page) = call(&a.origin(), "GET", "/api/v1/system/backups?limit=10", None).await;
@@ -1879,6 +1887,33 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            "release_check_runs" => "DROP TABLE release_check_runs;",
+            "command_deadlines" => "DROP TRIGGER downloads_schedule_bind;
+                DROP TRIGGER downloads_schedule_finish;
+                DROP TRIGGER rss_schedule_bind;
+                DROP TRIGGER rss_schedule_finish;
+                DROP TRIGGER scheduled_backup_bind;
+                DROP TRIGGER scheduled_backup_finish;
+                DROP TRIGGER recycle_schedule_bind;
+                DROP TRIGGER recycle_schedule_finish;
+                DROP TRIGGER health_schedule_finish;
+                DROP TABLE schedule_bindings;",
+            "import_list_cycle" => "DROP TABLE import_list_cycles; DROP TABLE import_list_schedule;",
+            "diagnostic_commands" => "DROP TABLE diagnostic_commands;",
+            "maintenance_schedules" => concat!("DROP TRIGGER maintenance_movie_detached;
+                DROP TRIGGER maintenance_movie_attached;
+                DROP TABLE maintenance_retired_movies;
+                DROP TABLE maintenance_schedules;
+                DROP INDEX system_cleanup_runs;
+                DROP INDEX system_rss_runs;
+                DROP INDEX system_download_runs;
+                DROP TRIGGER system_scene_removed;
+                DROP TRIGGER system_scene_reset;
+                DROP TRIGGER system_scene_finish;
+                DROP TRIGGER system_pass_finish;
+                DROP TRIGGER system_pass_start;
+                DROP TABLE system_task_passes;", include_str!("../../migrations/0154_system_task_passes.sql")),
+            "host_preferences" => "DROP TABLE host_preferences;",
             "system_task_passes" => "DROP INDEX system_cleanup_runs;
                 DROP INDEX system_rss_runs;
                 DROP INDEX system_download_runs;

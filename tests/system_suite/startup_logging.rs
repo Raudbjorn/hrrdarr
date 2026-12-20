@@ -187,6 +187,15 @@ fn invalid_environment_values_have_safe_phase_diagnostics() {
             "https://sentinel-invalid-host",
             "host_configuration",
         ),
+        ("HRRDARR_TLS", "", "host_configuration"),
+        ("HRRDARR_LOG_LEVEL", "", "host_configuration"),
+        ("HRRDARR_UPDATE_CHANNEL", "", "host_configuration"),
+        ("HRRDARR_URL_BASE", "/sentinel/..", "host_configuration"),
+        (
+            "HRRDARR_PROXY",
+            "http://sentinel@proxy.invalid",
+            "host_configuration",
+        ),
         // Misconfigured optional login methods must fail before any database work.
         (
             "HRRDARR_BASIC_LOGIN",

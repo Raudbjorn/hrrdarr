@@ -43,8 +43,9 @@ impl Application {
             MediaDomain::Movies => "movies",
         }
     }
-    fn prefix(&self) -> &'static str {
-        if self.is_tv() { "/sonarr" } else { "/radarr" }
+    fn prefix(&self) -> String {
+        let base = self.db.url_base.get().map_or("", String::as_str);
+        format!("{base}/{}", if self.is_tv() { "sonarr" } else { "radarr" })
     }
     fn is_tv(&self) -> bool {
         self.domain == MediaDomain::Tv

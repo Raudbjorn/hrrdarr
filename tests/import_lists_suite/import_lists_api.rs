@@ -1104,6 +1104,143 @@ async fn manual_sync_is_idempotent_while_a_run_is_active_and_sync_all_skips_disa
 }
 
 #[tokio::test]
+async fn aggregate_list_clock_coalesces_competing_workers_and_preserves_manual_scope() {
+    let h = Harness::new().await;
+    h.feed.json("/cycle.json", json!([]));
+    let mut movie = String::new();
+    for (name, domain) in [
+        ("Due", "tv"),
+        ("Fresh", "movies"),
+        ("Off", "tv"),
+        ("Interrupted", "movies"),
+    ] {
+        let mut input = h.input(
+            name,
+            "custom",
+            domain,
+            json!({"url":format!("{}/cycle.json", h.feed_base)}),
+        );
+        input["enabled"] = json!(name != "Off");
+        let id = h.create(input).await;
+        if name == "Fresh" {
+            movie = id;
+        }
+    }
+    h.sql(
+        "UPDATE import_lists SET last_sync_at=unixepoch() WHERE name='Fresh';
+        UPDATE import_lists SET last_error='interrupted',last_sync_at=1 WHERE name='Interrupted';
+        UPDATE import_list_schedule SET next_run_at=1;",
+    )
+    .await;
+    let (a, b) = (h.restarted(), h.restarted());
+    let (first, second) = tokio::join!(a.schedule_due(), b.schedule_due());
+    assert_eq!(first.unwrap() + second.unwrap(), 1);
+    assert_eq!(h.count("SELECT count(*) FROM import_list_cycles").await, 1);
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM import_list_cycles c JOIN import_list_schedule s
+        ON s.next_run_at=c.completed_at+300 WHERE c.queued=1 AND c.skipped=3 AND c.priority=0"
+        )
+        .await,
+        1
+    );
+    // Per-list freshness may expire before another aggregate check is due.
+    h.sql(
+        "UPDATE import_lists SET last_sync_at=1 WHERE name='Fresh';
+        UPDATE import_list_schedule SET next_run_at=4102444800;",
+    )
+    .await;
+    assert_eq!(h.restarted().schedule_due().await.unwrap(), 0);
+    assert!(
+        h.restarted()
+            .enqueue_all("scheduled")
+            .await
+            .unwrap()
+            .runs
+            .is_empty()
+    );
+    let (status, _) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{movie}/sync"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 202);
+    // A manual run precedes an older scheduled run on the same worker.
+    h.sql("UPDATE import_list_runs SET next_attempt_at=1 WHERE origin='scheduled'")
+        .await;
+    assert_eq!(h.engine.tick(1).await.unwrap(), 1);
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM import_list_runs WHERE media_type='movies'
+        AND origin='manual' AND status='succeeded'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM import_list_runs WHERE media_type='tv'
+        AND origin='scheduled' AND status='queued'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        h.count("SELECT next_run_at FROM import_list_schedule")
+            .await,
+        4_102_444_800
+    );
+    assert_eq!(h.count("SELECT count(*) FROM import_list_cycles").await, 1);
+    assert_eq!(h.restarted().tick(1).await.unwrap(), 1);
+
+    // Explicit Sync all refetches even a fresh or interrupted list and moves
+    // the aggregate clock. Existing active and disabled definitions are skipped.
+    let (status, all) = h.call("POST", "/api/v1/importlist/sync", Value::Null).await;
+    assert_eq!(status, 202);
+    assert_eq!(all["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(all["skipped"], 1);
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM import_list_cycles c JOIN import_list_schedule s
+        ON s.next_run_at=c.completed_at+300 WHERE c.queued=3 AND c.skipped=1 AND c.priority=1"
+        )
+        .await,
+        1
+    );
+    assert_eq!(h.count("SELECT count(*) FROM import_list_cycles").await, 2);
+    assert_eq!(h.restarted().schedule_due().await.unwrap(), 0);
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_list_runs WHERE status='queued'")
+            .await,
+        3
+    );
+}
+
+#[tokio::test]
+async fn aggregate_dispatch_is_atomic_and_retries_all_eligible_lists_after_an_error() {
+    let h = Harness::new().await;
+    h.sql("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64)
+        INSERT INTO import_lists(id,media_type,name,implementation,minimum_availability,settings_json,created_at,updated_at)
+        SELECT printf('00000000-0000-4000-8000-%012d',i),'movies','Movie '||i,'tmdb','released','{}',1,1 FROM n;
+        UPDATE import_list_schedule SET next_run_at=1;
+        CREATE TRIGGER fail_cycle BEFORE INSERT ON import_list_cycles
+        BEGIN SELECT RAISE(ABORT,'simulated receipt failure'); END;").await;
+    assert!(h.engine.schedule_due().await.is_err());
+    assert_eq!(h.count("SELECT count(*) FROM import_list_runs").await, 0);
+    assert_eq!(
+        h.count("SELECT next_run_at FROM import_list_schedule")
+            .await,
+        1
+    );
+    h.sql("DROP TRIGGER fail_cycle").await;
+    assert_eq!(h.restarted().schedule_due().await.unwrap(), 64);
+    assert_eq!(h.count("SELECT count(*) FROM import_list_cycles").await, 1);
+    assert_eq!(h.count("SELECT count(*) FROM import_list_runs").await, 64);
+}
+
+#[tokio::test]
 async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_cooldown() {
     let h = Harness::new().await;
     h.feed.json("/s.json", json!([]));
@@ -1141,23 +1278,24 @@ async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_c
         ),
         (Some("scheduled"), Some("succeeded"))
     );
-    // Not due again until the interval elapses.
+    // Age both clocks for each check. The five-minute aggregate sweep must
+    // still respect the longer per-list interval and failure cooldown.
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-3500")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-3500")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-200")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-200")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
     h.engine.drain().await.unwrap();
     // After a failure the list is retried sooner than its (long) interval, but not immediately.
     h.feed.set("/s.json", 400, "text/plain", "no");
-    h.sql("UPDATE import_lists SET interval_minutes=1440,last_sync_at=0")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET interval_minutes=1440,last_sync_at=0")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
     h.engine.drain().await.unwrap();
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-1900")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-1900")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
 }
@@ -1441,6 +1579,14 @@ async fn background_scheduler_syncs_due_lists_without_a_manual_trigger_and_shuts
 
 #[tokio::test]
 async fn unfinished_list_pass_yields_to_another_queued_sync() {
+    // Keep the manual peer case and exercise a scheduled peer as well. The
+    // initial priority boost must not extend across a whole large snapshot.
+    for scheduled_peer in [false, true] {
+        check_list_pass_yields(scheduled_peer).await;
+    }
+}
+
+async fn check_list_pass_yields(scheduled_peer: bool) {
     let h = Harness::new().await;
     for i in 1..=30 {
         h.meta.show(1000 + i, &format!("Show {i}"), None);
@@ -1464,6 +1610,10 @@ async fn unfinished_list_pass_yields_to_another_queued_sync() {
         ))
         .await;
     for id in [&large, &small] {
+        if scheduled_peer && id == &small {
+            assert!(h.engine.enqueue(id, "scheduled").await.unwrap().1);
+            continue;
+        }
         let (status, _) = h
             .call(
                 "POST",
@@ -1616,8 +1766,10 @@ async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_li
     assert_eq!(list["last_error"], "interrupted");
     // Terminal means terminal: no reclaim, and the scheduler does not restart the crash loop even
     // when the list is due, while the healthy list keeps being scheduled.
+    // The aggregate clock must also be due after a worker restart.
     assert_eq!(h.restarted().tick(4).await.unwrap(), 0);
-    h.sql("UPDATE import_lists SET last_sync_at=0").await;
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=0")
+        .await;
     assert_eq!(h.restarted().tick(4).await.unwrap(), 1);
     assert_eq!(
         h.count("SELECT count(*) FROM import_list_runs WHERE list_id IN (SELECT id FROM import_lists WHERE name='Crash')").await,

@@ -69,12 +69,20 @@ and test results use stable codes and omit remote URLs, tokens and response bodi
 
 ## Synchronisation
 
-A sync is a durable run (`import_list_runs`): `queued -> running -> succeeded | failed`. Scheduled
-runs are queued by the background worker (`import_lists::start`, a 5 s tick) when
-`last_sync_at + interval` has elapsed (after a failed run a list is retried after at most 30
-minutes, except after an `interrupted` run; see below); "Sync now" queues a manual run and is
-idempotent while a run is active (the active run is returned). A disabled list is not scheduled and
-a manual sync of it is refused (`409`).
+The five-second worker tick services durable runs and retries. A separate
+five-minute deadline controls dispatch across both libraries. The first due
+worker commits one bounded cycle and its children together. Missed intervals
+coalesce after restart. Check import lists in System tasks respects each
+provider's freshness and interruption rules. The explicit Sync all action
+still requests every enabled list. Both full actions advance the dispatch
+deadline. A targeted sync leaves that deadline alone.
+
+Each `import_list_runs` record moves from `queued` to `running` to `succeeded`
+or `failed`. A due list has elapsed its interval since `last_sync_at`. Failed
+runs retry after at most 30 minutes except when interrupted. A disabled list
+is skipped and a manual request for it receives 409. A second request for an
+active list returns that run. The dispatch receipt counts queued and skipped
+lists. Use the individual run to check the fetch and any library changes.
 
 A claimed run does this, with no database transaction held across any network call:
 

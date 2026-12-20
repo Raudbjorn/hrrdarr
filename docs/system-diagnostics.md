@@ -45,13 +45,45 @@ and review the new state. A lost acknowledgement without an ID leaves the
 outcome unknown. The browser stores only the task key and command ID in the
 tab and never replays a mutation automatically. An unavailable receipt cannot
 confirm success. Lists and release checks cannot be cancelled. Backups,
-collections, scene mapping and housekeeping can only be cancelled before
-claim. Recycle cleanup can also be cancelled while waiting to retry.
+collections and scene mapping support cancellation while queued. Recycle
+cleanup also allows cancellation while waiting to retry. Maintenance stops
+between committed batches. Each receipt includes priority, an optional integer
+percentage and the current cancellation policy.
 
-Migration `0154_system_task_passes.sql` keeps active passes and up to 1024
-completed housekeeping, metadata and mapping receipts combined. Other jobs
-use their existing command history. Removing or replacing a mapping retires
-its receipts. Release checks retain only the current process's last 32 results.
+### Schedule ownership
+
+The two applications share one instance of each system job. The table maps
+the twelve scheduled declarations in each pinned application. Configured
+schedules appear when their source is enabled. Manual, targeted and automatic
+work use the same owners.
+
+| Job | TV | Movie | Effect of manual execution |
+| --- | --- | --- | --- |
+| Download refresh | 1 min default | Per client, 1 min default | Advance only the matching client, domain and policy revision |
+| RSS | Per schedule | Per schedule | Advance only the matching indexer and selection policy |
+| Check import lists | 5 min | Shared | A full check advances the clock. A single list changes only its own freshness. |
+| Trim commands | 5 min | Shared | Advance retention only |
+| Clear expired cache | 5 min | Shared | Advance expiry only |
+| Housekeeping | 24 h | Shared | Advance orphan cleanup only |
+| Check health | 6 h | Shared | A full pass advances the clock. Scoped rechecks and startup alone do not. |
+| Check for updates | 6 h | Shared | Advance on completion, including a failed verification |
+| Library refresh | 12 h | 24 h | Full passes advance their own domain. A targeted refresh leaves the deadline intact. |
+| Scene mapping or collections | 3 h per enabled series | 24 h for all collections | Advance after execution, with provider backoff where applicable |
+| Recycle cleanup | 24 h | 24 h | Advance only the configured bin policy in the requested domain |
+| Backup | 1 to 7 days | Shared | Only a scheduled backup moves the deadline |
+
+Overdue intervals coalesce. Pending work keeps its identity across restarts.
+A cancelled request that never started cannot masquerade as a completed pass.
+See [maintenance](housekeeping.md) for retention and cancellation boundaries.
+The manual-only diagnostic runs for four seconds, yields the worker between
+ticks and resumes against its stored deadline. An unknown diagnostic name
+settles as failed without executing it or returning the stored name to a client.
+
+Active maintenance, metadata and mapping passes share a history of up to 1024
+completed receipts. A mapping change retires its receipts. The list dispatcher
+and diagnostic timer each keep 128 completed receipts. Release checks retain
+32 sanitized receipts and their deadlines across restarts. Other jobs use their
+own command history.
 
 ## Event search and log files
 
@@ -105,12 +137,12 @@ For other deployments, continue using the existing package manager or service
 deployment process.
 
 Checks are off by default. To opt in on GNU/Linux with a local database, an
-operator supplies all three settings and restarts the service.
+operator supplies the source directory and public key, chooses a channel and restarts the service.
 
 | Environment variable | Operator input |
 | --- | --- |
 | `HRRDARR_UPDATE_DIRECTORY` | Absolute path to a dedicated local directory. Keep it separate from the executable directory and database directory. Neither may contain the other. |
-| `HRRDARR_UPDATE_CHANNEL` | `stable` or `preview` |
+| `HRRDARR_UPDATE_CHANNEL` | Overrides General settings. Choose `stable` (default) or `preview`. |
 | `HRRDARR_UPDATE_PUBLIC_KEY` | The publisher's 32-byte Ed25519 public key in 64 hexadecimal digits. Obtain and verify it independently of the release directory. Keep the signing key off this host. |
 
 Mount a local, read-only directory whose contents are published together.
@@ -155,7 +187,9 @@ request observes the existing work. Each completed attempt emits one
 **Recent checks since startup**. A failed check retains the reason and the
 prior observation. Fix the local files and choose **Check for updates** to
 retry. This process-local log resets on restart, independently of the
-persistent startup observations and their downloadable export.
+persistent startup observations and their downloadable export. The Tasks view
+keeps separate durable receipts. Startup revalidates the signed files while
+preserving a future deadline. A persisted result cannot authorize installation.
 
 ### Install a checked release
 
