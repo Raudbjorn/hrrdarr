@@ -43,6 +43,8 @@ test('the interval floor is the highest provider minimum in the selection',()=>{
   const minimumFor=l=>floors[l.id];
   assert.match(buildBulkEdit(tv,form({intervalMinutes:'400'}),minimumFor).error,/720 to 43200/);
   assert.equal(buildBulkEdit(tv,form({intervalMinutes:'720'}),minimumFor).edit.interval_minutes,720);
+  assert.equal(buildBulkEdit(tv,form({intervalMinutes:720}),minimumFor).edit.interval_minutes,720,'a numeric value from a number input');
+  assert.equal(buildBulkEdit(tv,form({intervalMinutes:null,enabled:'on'}),minimumFor).edit.interval_minutes,undefined,'an emptied number input keeps the interval');
   for(const bad of ['43201','7.5','abc','-1'])assert.equal(buildBulkEdit(tv,form({intervalMinutes:bad}),minimumFor).ok,false,bad);
 });
 

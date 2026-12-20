@@ -8,7 +8,7 @@ export type Toggle = '' | 'on' | 'off';
 export type BulkForm = {
   enabled: Toggle; automaticAdd: Toggle; searchOnAdd: Toggle; seasonFolder: Toggle;
   monitor: '' | ImportListMonitor; seriesType: '' | SeriesType; minimumAvailability: '' | MinimumAvailability;
-  qualityProfileId: string; rootFolderId: string; intervalMinutes: string;
+  qualityProfileId: string; rootFolderId: string; intervalMinutes: string | number | null;
   tagMode: '' | ImportListTagMode; tagIds: number[];
 };
 export type BulkBuild = { ok: true; edit: ImportListBulkEdit } | { ok: false; error: string };
@@ -49,8 +49,10 @@ export function buildBulkEdit(lists: readonly ImportList[], f: BulkForm, minimum
     if (id === null) return { ok: false, error: `Choose a ${label}.` };
     edit[key] = id;
   }
-  if (f.intervalMinutes.trim()) {
-    const minutes = Number(f.intervalMinutes.trim());
+  // A number input bound elsewhere may hand over a number; treat both forms alike.
+  const interval = String(f.intervalMinutes ?? '').trim();
+  if (interval) {
+    const minutes = Number(interval);
     const floor = Math.max(...lists.map(minimumFor));
     if (!Number.isSafeInteger(minutes) || minutes < floor || minutes > BULK_MAX_INTERVAL_MINUTES)
       return { ok: false, error: `Interval must be ${floor} to ${BULK_MAX_INTERVAL_MINUTES} minutes for every selected list.` };

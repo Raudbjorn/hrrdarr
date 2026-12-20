@@ -125,7 +125,7 @@
       <p class="meta">Quality profile, root folder and tags belong to one media type. Select only TV or only movie lists to change them.</p>
     {/if}
     <label>Interval (minutes)
-      <input type="number" inputmode="numeric" aria-label="Interval minutes" placeholder="Keep" min={Math.max(...lists.map(minimumFor))} max="43200" bind:value={form.intervalMinutes}/>
+      <input type="number" inputmode="numeric" aria-label="Interval minutes" placeholder="Keep" min={Math.max(...lists.map(minimumFor))} max="43200" value={form.intervalMinutes} oninput={e=>{form.intervalMinutes=e.currentTarget.value;}}/>
     </label>
     <div class="actions">
       <button type="button" onclick={apply}>{busy?'Applying…':'Apply to selected'}</button>

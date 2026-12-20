@@ -102,7 +102,8 @@ export function validHttpUrl(text: string): boolean {
 }
 
 /** The generated schema declares mode-specific provider polling limits. */
-export function minimumInterval(impl: ImportListImplementation, draft: ImportListDraft): number {
+/** Works for drafts and saved lists alike: only the settings choose option minimums. */
+export function minimumInterval(impl: ImportListImplementation, draft: { readonly settings: Readonly<Record<string, unknown>> }): number {
   return impl.fields.reduce((minimum, field) => {
     const value = draft.settings[field.name];
     return typeof value === 'string' ? Math.max(minimum, field.option_minimum_minutes?.[value] ?? 0) : minimum;
