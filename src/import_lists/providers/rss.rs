@@ -17,7 +17,10 @@ use roxmltree::{Document, Node};
 const MAX_DEPTH: usize = 24;
 const IMDB_RSS: &str = "https://rss.imdb.com";
 const PRESETS: &[&str] = &["custom", "imdb_list", "imdb_watchlist"];
-/// Movie RSS imports may not poll more often than every 12 hours.
+/// The TV RSS list import's 6 hour minimum, the lower of the two domains' references.
+const TV_MINIMUM_MINUTES: i64 = 360;
+/// Movie RSS imports may not poll more often than every 12 hours. The catalog applies it per
+/// domain; the IMDb presets, which are movie-only, also declare it through their options.
 const MOVIE_MINIMUM_MINUTES: u32 = 720;
 
 pub fn implementation() -> Implementation {
@@ -26,9 +29,8 @@ pub fn implementation() -> Implementation {
         label: "RSS list",
         description: "Titles from an RSS or Atom feed, or (movies) an IMDb list or watchlist RSS preset; release-style titles are parsed to a name and year.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
-        // The movie RSS import's 12 hour minimum; one implementation serves both domains.
-        default_interval_minutes: i64::from(MOVIE_MINIMUM_MINUTES),
-        min_interval_minutes: i64::from(MOVIE_MINIMUM_MINUTES),
+        default_interval_minutes: TV_MINIMUM_MINUTES,
+        min_interval_minutes: TV_MINIMUM_MINUTES,
         fields: fields,
         available: true,
     }

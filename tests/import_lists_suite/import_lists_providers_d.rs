@@ -768,7 +768,7 @@ async fn rss_imdb_presets_build_imdb_urls_and_take_each_id_from_the_item_link() 
 }
 
 #[tokio::test]
-async fn rss_presets_and_movie_minimum_are_validated() {
+async fn rss_presets_and_tv_minimum_are_validated() {
     let h = Harness::new().await;
     let url = format!("{}/feed.xml", h.feed_base);
     for (media, settings, expected) in [
@@ -814,14 +814,15 @@ async fn rss_presets_and_movie_minimum_are_validated() {
             create_status(&h, named(&h, "rss", media, settings.clone(), json!({}))).await;
         assert_eq!(status, expected, "{media} {settings}: {body}");
     }
-    let mut fast = named(&h, "rss", "movies", json!({"url": url}), json!({}));
-    fast["interval_minutes"] = json!(719);
+    // TV RSS lists keep the 6 hour minimum; the movie-domain 12 hours is tested on integration.
+    let mut fast = named(&h, "rss", "tv", json!({"url": url}), json!({}));
+    fast["interval_minutes"] = json!(359);
     assert_eq!(create_status(&h, fast.clone()).await.0, 400);
-    fast["interval_minutes"] = json!(720);
+    fast["interval_minutes"] = json!(360);
     let (status, created) = create_status(&h, fast).await;
     assert_eq!(
         (status, created["interval_minutes"].clone()),
-        (201, json!(720))
+        (201, json!(360))
     );
     // A generic movie feed also skips entries titled as television.
     h.feed.set(
