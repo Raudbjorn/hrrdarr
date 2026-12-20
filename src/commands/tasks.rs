@@ -291,11 +291,19 @@ async fn cancel(
         if !run.cancellable {
             return Err(conflict());
         }
-        runs::cancel(&tx, &key, id, now()?).await?;
+        let at = now()?;
+        runs::cancel(&tx, &key, id, at).await?;
+        // Retention can immediately prune the just-cancelled receipt after a clock correction.
         bounded(
             runs::read(&tx, &checks, &key, Some(id))
                 .await?
-                .ok_or_else(missing)?,
+                .unwrap_or(SystemTaskRun {
+                    status: CommandStatus::Cancelled,
+                    completed_at: Some(at),
+                    cancellable: false,
+                    detail: "Cancelled. Receipt expired.".into(),
+                    ..run
+                }),
         )
     }
     .await;

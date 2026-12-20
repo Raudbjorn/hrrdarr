@@ -168,5 +168,32 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
     assert_ne!(fresh["id"], earlier["id"]);
     assert_eq!(get(&op, &url).await, earlier);
     assert_eq!(get(&op, &format!("{root}/backup")).await["command"], fresh);
+
+    // A clock correction can put a cancelled command outside health retention immediately.
+    let mut history = String::new();
+    for _ in 0..128 {
+        history.push_str(&format!("INSERT INTO health_commands(id,next_attempt_at,created_at,epoch)
+            SELECT '{}',4102444800,4102444800,epoch FROM health_lifecycle;
+            UPDATE health_commands SET status='cancelled',completed_at=4102444800 WHERE status='queued';",
+            Uuid::new_v4()));
+    }
+    c.execute_batch(&history).await?;
+    let url = format!("{root}/health");
+    let task = get(&op, &url).await;
+    let run = submit(
+        &op,
+        &format!("{url}/run"),
+        &json!({"revision":task["revision"]}),
+        202,
+    )
+    .await;
+    let receipt = format!("{url}/runs/{}", run["id"].as_str().unwrap());
+    let cancelled = submit(&op, &format!("{receipt}/cancel"), &json!({}), 200).await;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["id"], run["id"]);
+    assert_eq!(cancelled["cancellable"], false);
+    assert!(cancelled["completed_at"].is_number());
+    assert_eq!(op.get(&receipt).send().await?.status(), 404);
+    assert_eq!(get(&op, &url).await["can_run"], true);
     Ok(())
 }
