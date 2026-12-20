@@ -23,7 +23,7 @@ use super::{
 use crate::{
     api::MediaDomain,
     library::{self, AddFailure, Change, ListAdd, NewItems, Patch, SeasonMonitor},
-    metadata::MetadataClient,
+    metadata::{LookupResult, MetadataClient, MetadataError, TvExternalId},
     notifications::transport::Transport,
     search::parser::normalize,
 };
@@ -561,6 +561,8 @@ impl Engine {
         item: &PendingItem,
     ) -> Outcome {
         let media = list.media_type;
+        // The catalog's name for an item identified by a mapped id; the list's may be a placeholder.
+        let mut catalog_name = None;
         // 1. Library identity: the list's own id, else exact-match metadata resolution.
         let external = match media {
             // Missing TMDb mappings cannot safely fall back to a same-title show.
@@ -571,6 +573,21 @@ impl Engine {
             }
             MediaDomain::Tv if runtime.implementation == "plex_rss" && item.tmdb_id.is_some() => {
                 return Outcome::Unresolved;
+            }
+            // A TMDb or IMDb id is an identity: map it, never fall back to the list's title.
+            MediaDomain::Tv
+                if item.tvdb_id.is_none()
+                    && id_mapped_tv(&runtime.implementation)
+                    && (item.tmdb_id.is_some() || item.imdb_id.is_some()) =>
+            {
+                match self.resolve_tv_ids(item).await {
+                    Ok(Some(found)) => {
+                        catalog_name = Some((found.title, found.year));
+                        Some(found.external_id)
+                    }
+                    Ok(None) => return Outcome::Unresolved,
+                    Err(code) => return Outcome::Failed(code),
+                }
             }
             MediaDomain::Tv => item.tvdb_id,
             MediaDomain::Movies => item.tmdb_id,
@@ -602,19 +619,26 @@ impl Engine {
         }
         // 3. The one safe add path, with provenance and the exclusion fence inside its transaction.
         let search = list.search_on_add && list.monitor != Monitor::None;
+        let patch = target.patch(list);
+        let season_monitor = match list.monitor {
+            Monitor::All => SeasonMonitor::All,
+            Monitor::None => SeasonMonitor::None,
+            Monitor::FirstSeason => SeasonMonitor::FirstSeason,
+            Monitor::LastSeason => SeasonMonitor::LastSeason,
+        };
         let add = ListAdd {
             list_id: list.id.to_string(),
             list_name: list.name.clone(),
             run_id: run_id.to_owned(),
-            season_monitor: match list.monitor {
-                Monitor::All => SeasonMonitor::All,
-                Monitor::None => SeasonMonitor::None,
-                Monitor::FirstSeason => SeasonMonitor::FirstSeason,
-                Monitor::LastSeason => SeasonMonitor::LastSeason,
-            },
+            season_monitor,
             search_requested: search,
         };
-        let mut folder = folder_name(&item.title, item.year);
+        let (name, year) = catalog_name
+            .as_ref()
+            .map_or((item.title.as_str(), item.year), |(title, year)| {
+                (title.as_str(), *year)
+            });
+        let mut folder = folder_name(name, year);
         let mut path = format!("{}/{}", target.root_path, folder);
         // TMDb can publish distinct shows with identical names and premiere years.
         // Only disambiguate an exact path owned by a different known TVDB identity.
@@ -644,7 +668,7 @@ impl Engine {
             media,
             external,
             path,
-            target.patch(list),
+            patch,
             Some(&add),
         )
         .await
@@ -658,6 +682,43 @@ impl Engine {
                 _ => Outcome::Failed("add_rejected"),
             },
         }
+    }
+
+    /// Maps an item's TMDb id, then its IMDb id, to one TVDB series. An id the catalog maps to
+    /// several series, or two ids mapped to different series, leave the item unresolved; an id the
+    /// catalog does not know is skipped.
+    async fn resolve_tv_ids(
+        &self,
+        item: &PendingItem,
+    ) -> std::result::Result<Option<LookupResult>, &'static str> {
+        let ids = [
+            item.tmdb_id.map(TvExternalId::Tmdb),
+            item.imdb_id.as_deref().map(TvExternalId::Imdb),
+        ];
+        let mut found: Option<LookupResult> = None;
+        for id in ids.into_iter().flatten() {
+            let results = match self
+                .metadata
+                .lookup_tv_external_configured(&self.store.db, id)
+                .await
+            {
+                Ok(results) => results,
+                // An id the catalog cannot express identifies nothing there.
+                Err(MetadataError::InvalidInput) => Vec::new(),
+                Err(_) => return Err("metadata_unavailable"),
+            };
+            let one = match results.as_slice() {
+                [] => continue,
+                [only] => only.clone(),
+                _ => return Ok(None),
+            };
+            match &found {
+                Some(previous) if previous.external_id != one.external_id => return Ok(None),
+                Some(_) => {}
+                None => found = Some(one),
+            }
+        }
+        Ok(found)
     }
 
     /// Exact normalised-title (and, when both sides know it, year) match against the metadata
@@ -711,6 +772,12 @@ impl Engine {
             _ => None,
         })
     }
+}
+
+/// TV sources whose items may carry only a TMDb or IMDb id. Those ids are mapped to a TVDB series
+/// through the catalog; the list's title is never used for such an item.
+fn id_mapped_tv(implementation: &str) -> bool {
+    implementation == "custom"
 }
 
 /// Where and how this list's items are added.

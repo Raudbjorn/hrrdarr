@@ -96,6 +96,12 @@ pub use collections::{
 };
 
 type Result<T> = std::result::Result<T, MetadataError>;
+/// An identity of another catalog that the TV catalog can map to a TVDB series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TvExternalId<'a> {
+    Tmdb(i64),
+    Imdb(&'a str),
+}
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct LookupResult {
     pub media_type: crate::api::MediaDomain,
@@ -348,6 +354,48 @@ impl MetadataClient {
             .transpose()?;
         let language = tv_source::configured(db, id).await?;
         self.lookup_tv_in(term, &language).await
+    }
+    /// Series the TV catalog maps to a TMDb or IMDb id (the catalog's `tmdb:N` / `imdb:ttN` search
+    /// terms). A result that names a different IMDb id than the one requested is dropped.
+    pub(crate) async fn lookup_tv_external_configured(
+        &self,
+        db: &crate::db::Database,
+        external: TvExternalId<'_>,
+    ) -> Result<Vec<LookupResult>> {
+        let term = match external {
+            TvExternalId::Tmdb(id) => {
+                input_id(id)?;
+                format!("tmdb:{id}")
+            }
+            TvExternalId::Imdb(id) if valid_imdb(id) => format!("imdb:{id}"),
+            TvExternalId::Imdb(_) => return Err(MetadataError::InvalidInput),
+        };
+        let language = tv_source::configured(db, None).await?;
+        let results: Vec<Show> = match self
+            .fetch(
+                true,
+                &format!("search/{language}"),
+                &[("term".into(), term)],
+            )
+            .await
+        {
+            Ok(results) => results,
+            Err(MetadataError::NotFound) => return Ok(vec![]),
+            Err(error) => return Err(error),
+        };
+        let results = validate_results(
+            results
+                .into_iter()
+                .map(Show::summary)
+                .collect::<Result<Vec<_>>>()?,
+        )?;
+        Ok(match external {
+            TvExternalId::Imdb(id) => results
+                .into_iter()
+                .filter(|r| r.imdb_id.as_deref().is_none_or(|known| known == id))
+                .collect(),
+            TvExternalId::Tmdb(_) => results,
+        })
     }
     async fn lookup_tv_in(&self, term: &str, language: &str) -> Result<Vec<LookupResult>> {
         let term = query(term)?;

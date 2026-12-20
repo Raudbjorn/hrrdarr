@@ -3,8 +3,24 @@
 //! the movie RSS import's IMDb presets and per-item IMDb extraction. Everything runs against
 //! in-process fakes; no real service is contacted.
 use super::import_lists_support;
-use import_lists_support::Harness;
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use hrrdarr::{
+    import_lists::{self, Deps},
+    metadata::MetadataClient,
+    providers::CredentialKey,
+};
+use import_lists_support::{Harness, KEY_HEX};
 use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+};
 
 fn named(h: &Harness, imp: &str, media: &str, settings: Value, secrets: Value) -> Value {
     let mut v = h.input(
@@ -267,4 +283,224 @@ async fn anilist_ambiguous_titles_stay_unresolved_and_are_never_guessed() {
     let again = h.sync(&id).await;
     assert_eq!(again["added"], 0, "{again}");
     assert_eq!(h.count("SELECT count(*) FROM series").await, 2);
+}
+
+// -------------------------------------------------------------- custom TV ids through the catalog
+
+/// Title, year, TMDb id and IMDb id of one catalog series.
+type CatalogShow = (String, Option<i64>, Option<i64>, Option<String>);
+/// A TV catalog that also answers the `tmdb:N` / `imdb:ttN` search terms.
+#[derive(Clone, Default)]
+struct Catalog {
+    shows: Arc<Mutex<BTreeMap<i64, CatalogShow>>>,
+    terms: Arc<Mutex<Vec<String>>>,
+}
+impl Catalog {
+    fn show(&self, tvdb: i64, title: &str, year: i64, tmdb: Option<i64>, imdb: Option<&str>) {
+        self.shows.lock().unwrap().insert(
+            tvdb,
+            (title.to_owned(), Some(year), tmdb, imdb.map(str::to_owned)),
+        );
+    }
+    fn terms(&self) -> Vec<String> {
+        self.terms.lock().unwrap().clone()
+    }
+}
+fn show_body(id: i64, title: &str, year: Option<i64>, imdb: &Option<String>) -> Value {
+    let mut v = json!({"tvdbId": id, "title": title,
+        "firstAired": format!("{}-01-01", year.unwrap_or(2020)),
+        "seasons": [{"seasonNumber": 1}],
+        "episodes": [{"tvdbId": id * 10 + 1, "seasonNumber": 1, "episodeNumber": 1, "title": "Pilot",
+            "airDate": "2020-01-02", "airDateUtc": "2020-01-02T12:00:00Z"}]});
+    if let Some(imdb) = imdb {
+        v["imdbId"] = json!(imdb);
+    }
+    v
+}
+async fn catalog_show(State(c): State<Catalog>, Path(id): Path<i64>) -> Response {
+    match c.shows.lock().unwrap().get(&id) {
+        Some((t, y, _, i)) => Json(show_body(id, t, *y, i)).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+async fn catalog_search(
+    State(c): State<Catalog>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let term = q.get("term").cloned().unwrap_or_default();
+    c.terms.lock().unwrap().push(term.clone());
+    let shows = c.shows.lock().unwrap();
+    let hits = shows.iter().filter(|(_, (t, _, tmdb, imdb))| {
+        if let Some(id) = term.strip_prefix("tmdb:") {
+            tmdb.is_some_and(|n| n.to_string() == id)
+        } else if let Some(id) = term.strip_prefix("imdb:") {
+            imdb.as_deref() == Some(id)
+        } else {
+            t.to_lowercase().contains(&term.to_lowercase())
+        }
+    });
+    Json(
+        hits.map(|(id, (t, y, _, i))| show_body(*id, t, *y, i))
+            .collect::<Vec<_>>(),
+    )
+    .into_response()
+}
+/// The harness's list database and transport, with an engine whose catalog is `catalog`.
+async fn engine_with(h: &Harness, catalog: &Catalog) -> import_lists::sync::Engine {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/shows/en/{id}", get(catalog_show))
+        .route("/search/en", get(catalog_search))
+        .with_state(catalog.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    import_lists::engine(
+        h.db.clone(),
+        Some(Arc::new(CredentialKey::from_hex(KEY_HEX).unwrap())),
+        Deps {
+            transport: h.deps.transport.clone(),
+            metadata: Arc::new(MetadataClient::with_origins(&base, &base).unwrap()),
+        },
+    )
+}
+async fn sync_with(h: &Harness, engine: &import_lists::sync::Engine, id: &str) -> Value {
+    let (status, run) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{id}/sync"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 202, "{run}");
+    engine.drain().await.unwrap();
+    let (_, runs) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{id}/runs?limit=1"),
+            Value::Null,
+        )
+        .await;
+    runs["items"][0].clone()
+}
+
+#[tokio::test]
+async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
+    let h = Harness::new().await;
+    let catalog = Catalog::default();
+    catalog.show(801, "Mapped By Tmdb", 2015, Some(7001), None);
+    catalog.show(802, "Mapped By Imdb", 2016, None, Some("tt0800002"));
+    catalog.show(803, "Both Agree", 2017, Some(7003), Some("tt0800003"));
+    catalog.show(804, "Tmdb Side", 2018, Some(7004), None);
+    catalog.show(805, "Imdb Side", 2019, None, Some("tt0800005"));
+    catalog.show(806, "Has Tvdb", 2020, Some(7006), None);
+    catalog.show(807, "Title Twin", 2021, None, None);
+    let engine = engine_with(&h, &catalog).await;
+    h.feed.json(
+        "/ids.json",
+        json!([
+            {"tmdb_id": 7001},
+            {"imdb_id": "tt0800002"},
+            {"tmdbId": 7003, "imdbId": "tt0800003", "title": "Whatever"},
+            {"tmdb_id": 7004, "imdb_id": "tt0800005", "title": "Conflict"},
+            {"tvdb_id": 806, "tmdb_id": 7004, "title": "Has Tvdb"},
+            {"tmdb_id": 7999, "title": "Title Twin"}
+        ]),
+    );
+    let id = h
+        .create(named(
+            &h,
+            "custom",
+            "tv",
+            json!({"url": format!("{}/ids.json", h.feed_base)}),
+            json!({}),
+        ))
+        .await;
+    let run = sync_with(&h, &engine, &id).await;
+    assert_eq!(
+        (
+            run["status"].as_str(),
+            run["items_fetched"].as_i64(),
+            run["added"].as_i64(),
+            run["unresolved"].as_i64(),
+            run["failed"].as_i64()
+        ),
+        (Some("succeeded"), Some(6), Some(4), Some(2), Some(0)),
+        "{run}"
+    );
+    let ids: Vec<i64> = {
+        let c = h.db.connect().await.unwrap();
+        let mut r = c
+            .query("SELECT tvdb_id FROM series ORDER BY tvdb_id", ())
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        while let Some(row) = r.next().await.unwrap() {
+            out.push(row.get(0).unwrap());
+        }
+        out
+    };
+    // Conflicting ids (804 vs 805) and an unknown TMDb id with a matching title (807) stay out.
+    assert_eq!(ids, [801, 802, 803, 806]);
+    // A titleless item is named by the catalog, never after its IMDb id.
+    let root = h.dir.join("tv");
+    for (tvdb, folder) in [
+        (801, "Mapped By Tmdb (2015)"),
+        (802, "Mapped By Imdb (2016)"),
+    ] {
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM series WHERE tvdb_id={tvdb} AND path='{}/{folder}'",
+                root.display()
+            ))
+            .await,
+            1,
+            "{tvdb}"
+        );
+    }
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE path LIKE '%tt08%' OR title LIKE 'tt%'")
+            .await,
+        0
+    );
+    let unresolved: Vec<String> = h
+        .items(&id, "unresolved")
+        .await
+        .iter()
+        .map(|i| i["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(unresolved, ["Conflict", "Title Twin"]);
+    // TMDb is asked first, then IMDb; a TVDB id needs no mapping; no title search is made.
+    let terms = catalog.terms();
+    assert_eq!(
+        terms,
+        [
+            "tmdb:7001",
+            "imdb:tt0800002",
+            "tmdb:7003",
+            "imdb:tt0800003",
+            "tmdb:7004",
+            "imdb:tt0800005",
+            "tmdb:7999"
+        ]
+    );
+    // Reruns are safe: everything resolved is already in the library.
+    let again = sync_with(&h, &engine, &id).await;
+    assert_eq!(
+        (again["status"].as_str(), again["added"].as_i64()),
+        (Some("succeeded"), Some(0)),
+        "{again}"
+    );
+    assert_eq!(h.count("SELECT count(*) FROM series").await, 4);
+    // Custom lists refresh at most every 6 hours.
+    let mut fast = named(
+        &h,
+        "custom",
+        "tv",
+        json!({"url": format!("{}/ids.json", h.feed_base)}),
+        json!({}),
+    );
+    fast["interval_minutes"] = json!(359);
+    assert_eq!(create_status(&h, fast.clone()).await.0, 400);
+    fast["interval_minutes"] = json!(360);
+    assert_eq!(create_status(&h, fast).await.0, 201);
 }
