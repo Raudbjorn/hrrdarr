@@ -263,94 +263,120 @@ async fn create(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome = async {
-        let timestamp = now()?;
-        let table = target_table(media);
-        let explicit = input.target_id.is_some();
-        let ids: Vec<i64> = match input.target_id {
-            Some(id) => {
-                if tx
-                    .query(&format!("SELECT 1 FROM {table} WHERE id=?"), [id])
-                    .await?
-                    .next()
-                    .await?
-                    .is_none()
-                {
-                    return Err(Error(StatusCode::NOT_FOUND, "rescan_target_not_found"));
-                }
-                vec![id]
-            }
-            None => {
-                let mut rows = tx
-                    .query(
-                        &format!("SELECT id FROM {table} ORDER BY id LIMIT ?"),
-                        [MAX_COMMANDS + 1],
-                    )
-                    .await?;
-                let mut v = Vec::new();
-                while let Some(r) = rows.next().await? {
-                    v.push(r.get::<i64>(0)?)
-                }
-                v
-            }
-        };
-        if ids.is_empty() {
-            return bounded(RescanBatch {
-                commands: vec![],
-                busy_target_ids: vec![],
-            });
-        }
-        let mut active = std::collections::HashMap::new();
-        let mut rows=tx.query(&format!("SELECT {COLUMNS} FROM rescan_commands WHERE media_type=? AND status IN ('queued','running','retry_wait')"),[domain(media)]).await?;
-        while let Some(r) = rows.next().await? {
-            let cmd = row(r)?;
-            let key = match media {
-                MediaDomain::Tv => cmd.series_id,
-                MediaDomain::Movies => cmd.movie_id,
-            };
-            if let Some(key) = key {
-                active.insert(key, cmd);
-            }
-        }
-        drop(rows);
-        let mut commands = Vec::new();
-        let mut busy_target_ids = Vec::new();
-        let mut to_insert = Vec::new();
-        for id in ids {
-            if let Some(existing) = active.get(&id) {
-                commands.push(existing.clone());
-                continue;
-            }
-            if busy(&tx, media, id).await? {
-                if explicit {
-                    return Err(Error(StatusCode::CONFLICT, "rescan_target_busy"));
-                }
-                busy_target_ids.push(id);
-                continue;
-            }
-            to_insert.push(id);
-        }
-        let count = command_capacity(&tx).await?;
-        if count + to_insert.len() as i64 > MAX_COMMANDS {
-            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
-        }
-        for id in to_insert {
-            let cid = Uuid::new_v4();
-            let (series, movie) = match media {
-                MediaDomain::Tv => (Some(id), None),
-                MediaDomain::Movies => (None, Some(id)),
-            };
-            tx.execute("INSERT INTO rescan_commands(id,media_type,series_id,movie_id,priority,status,attempts,next_attempt_at,created_at) VALUES(?,?,?,?,?,'queued',0,?,?)",params![cid.to_string(),domain(media),series,movie,input.priority.number(),timestamp,timestamp]).await?;
-            commands.push(read(&tx, cid).await?);
-        }
-        bounded(RescanBatch {
-            commands,
-            busy_target_ids,
-        })
-    }
-    .await;
+    let outcome = enqueue(&tx, media, input).await;
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
+
+pub(crate) async fn enqueue(
+    tx: &Connection,
+    media: MediaDomain,
+    input: RescanInput,
+) -> Result<Json<RescanBatch>> {
+    let timestamp = now()?;
+    let table = target_table(media);
+    let explicit = input.target_id.is_some();
+    let ids: Vec<i64> = match input.target_id {
+        Some(id) => {
+            if tx
+                .query(&format!("SELECT 1 FROM {table} WHERE id=?"), [id])
+                .await?
+                .next()
+                .await?
+                .is_none()
+            {
+                return Err(Error(StatusCode::NOT_FOUND, "rescan_target_not_found"));
+            }
+            vec![id]
+        }
+        None => {
+            let mut rows = tx
+                .query(
+                    &format!("SELECT id FROM {table} ORDER BY id LIMIT ?"),
+                    [MAX_COMMANDS + 1],
+                )
+                .await?;
+            let mut v = Vec::new();
+            while let Some(r) = rows.next().await? {
+                v.push(r.get::<i64>(0)?)
+            }
+            v
+        }
+    };
+    if ids.is_empty() {
+        return bounded(RescanBatch {
+            commands: vec![],
+            busy_target_ids: vec![],
+        });
+    }
+    let mut active = std::collections::HashMap::new();
+    let mut rows=tx.query(&format!("SELECT {COLUMNS} FROM rescan_commands WHERE media_type=? AND status IN ('queued','running','retry_wait')"),[domain(media)]).await?;
+    while let Some(r) = rows.next().await? {
+        let cmd = row(r)?;
+        let key = match media {
+            MediaDomain::Tv => cmd.series_id,
+            MediaDomain::Movies => cmd.movie_id,
+        };
+        if let Some(key) = key {
+            active.insert(key, cmd);
+        }
+    }
+    drop(rows);
+    let mut commands = Vec::new();
+    let mut busy_target_ids = Vec::new();
+    let mut to_insert = Vec::new();
+    for id in ids {
+        if let Some(existing) = active.get(&id) {
+            commands.push(existing.clone());
+            continue;
+        }
+        if busy(tx, media, id).await? {
+            if explicit {
+                return Err(Error(StatusCode::CONFLICT, "rescan_target_busy"));
+            }
+            busy_target_ids.push(id);
+            continue;
+        }
+        to_insert.push(id);
+    }
+    let count = command_capacity(tx).await?;
+    if count + to_insert.len() as i64 > MAX_COMMANDS {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+    }
+    for id in to_insert {
+        let cid = Uuid::new_v4();
+        let (series, movie) = match media {
+            MediaDomain::Tv => (Some(id), None),
+            MediaDomain::Movies => (None, Some(id)),
+        };
+        tx.execute("INSERT INTO rescan_commands(id,media_type,series_id,movie_id,priority,status,attempts,next_attempt_at,created_at) VALUES(?,?,?,?,?,'queued',0,?,?)",params![cid.to_string(),domain(media),series,movie,input.priority.number(),timestamp,timestamp]).await?;
+        commands.push(read(tx, cid).await?);
+    }
+    bounded(RescanBatch {
+        commands,
+        busy_target_ids,
+    })
+}
+
+pub(crate) async fn scoped_commands(
+    c: &Connection,
+    media: MediaDomain,
+) -> Result<Vec<RescanCommand>> {
+    let mut rows = c
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM rescan_commands WHERE media_type=?
+                  ORDER BY completed_at IS NULL DESC,completed_at DESC,created_at DESC,id LIMIT ?"
+            ),
+            params![domain(media), V3_COMMAND_WINDOW],
+        )
+        .await?;
+    let mut items = Vec::new();
+    while let Some(r) = rows.next().await? {
+        items.push(row(r)?);
+    }
+    Ok(items)
+}
+
 async fn list(
     State(db): State<Arc<Database>>,
     media: MediaDomain,
@@ -396,18 +422,24 @@ async fn cancel(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome = async {
-        let current = read_scoped(&tx, id, media).await?;
-        // Matches the manual_import precedent: cancel is only valid before real filesystem work
-        // starts, not a silent no-op once the row is running or already terminal.
-        if !matches!(current.status, RescanStatus::Queued | RescanStatus::RetryWait) {
-            return Err(conflict());
-        }
-        tx.execute("UPDATE rescan_commands SET status='cancelled',completed_at=? WHERE id=? AND status IN ('queued','retry_wait')",params![now()?,id.to_string()]).await?;
-        bounded(read_scoped(&tx, id, media).await?)
-    }
-    .await;
+    let outcome = cancel_in(&tx, id, media).await;
     finish(tx, outcome).await
+}
+
+pub(crate) async fn cancel_in(
+    tx: &Connection,
+    id: Uuid,
+    media: MediaDomain,
+) -> Result<Json<RescanCommand>> {
+    let current = read_scoped(tx, id, media).await?;
+    if !matches!(
+        current.status,
+        RescanStatus::Queued | RescanStatus::RetryWait
+    ) {
+        return Err(conflict());
+    }
+    tx.execute("UPDATE rescan_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','retry_wait')",params![now()?,id.to_string()]).await?;
+    bounded(read_scoped(tx, id, media).await?)
 }
 
 // --- Worker integration -----------------------------------------------------------------

@@ -46,6 +46,8 @@ pub use worker::{
 };
 
 pub(crate) const MAX_COMMANDS: i64 = 1024;
+/// Keep room for recent outcomes even when every active slot is in use.
+pub(crate) const V3_COMMAND_WINDOW: i64 = 2 * MAX_COMMANDS;
 const MIN_DOWNLOAD_REFRESH_SECONDS: u32 = 60;
 const MAX_SNAPSHOTS: i64 = 64;
 const MAX_BYTES: usize = 1024 * 1024;

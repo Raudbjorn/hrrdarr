@@ -21,18 +21,12 @@ pub(super) fn resource(id: i32, group: &Group) -> Result<Value> {
             json!({"name":"SeriesSearch","seriesId":series}),
         )
     };
-    let (status, result) = match group.status {
-        CommandStatus::Queued | CommandStatus::RetryWait => ("queued", "unknown"),
-        CommandStatus::Running => ("started", "unknown"),
-        CommandStatus::Succeeded => ("completed", "successful"),
-        CommandStatus::Failed => ("failed", "unsuccessful"),
-        CommandStatus::Cancelled => ("cancelled", "unknown"),
-    };
-    Ok(
-        json!({"id":id,"name":name,"commandName":label,"body":body,"status":status,"result":result,
+    let (status, result) = status_result(group.status);
+    let mut row = json!({"id":id,"name":name,"commandName":label,"body":body,"status":status,"result":result,
         "priority":"normal","queued":timestamp(group.created_at)?,
-        "message":format!("{} episodes, {} completed, {} failed, {} cancelled",group.total,group.completed,group.failed,group.cancelled)}),
-    )
+        "message":format!("{} episodes, {} completed, {} failed, {} cancelled",group.total,group.completed,group.failed,group.cancelled)});
+    progress(&mut row, group.started_at, group.completed_at, None)?;
+    Ok(row)
 }
 pub(super) async fn start(
     app: &Application,

@@ -58,9 +58,6 @@ async fn events(
         return Err(invalid());
     }
     let key = q.sort_key.as_deref().unwrap_or("time");
-    if !matches!(key, "time" | "id") {
-        return Err(invalid());
-    }
     let ascending = match q.sort_direction.as_deref() {
         None | Some("descending") => false,
         Some("ascending") => true,
@@ -80,6 +77,7 @@ async fn events(
             ascending: Some(ascending),
         },
         true,
+        key,
     )
     .await
     .map_err(error)?;

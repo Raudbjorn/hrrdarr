@@ -2086,7 +2086,14 @@ async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
     let path = format!("{route}/{}", row["id"]);
     assert_eq!(get(&wire, &path).await, row);
     assert_eq!(
-        request(&wire, "POST", route, Some(series)).await,
+        // The nested body returned by GET is also a valid retry with the same members.
+        request(
+            &wire,
+            "POST",
+            route,
+            Some(json!({"name":"SeriesSearch","body":series}))
+        )
+        .await,
         (201, row.clone())
     );
     assert_eq!(get(&wire, route).await, json!([row]));
@@ -2098,7 +2105,10 @@ async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
     let ids=c.query("SELECT group_concat(episode_id,',') FROM (SELECT episode_id FROM tv_search_members ORDER BY episode_id)",()).await.unwrap().next().await.unwrap().unwrap().get::<String>(0).unwrap();
     assert_eq!(ids, "1,5,18,20");
     assert_eq!(request(&wire, "DELETE", &path, None).await.0, 200);
-    assert_eq!(get(&wire, &path).await["status"], "cancelled");
+    let cancelled = get(&wire, &path).await;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert!(cancelled["ended"].is_string());
+    assert!(cancelled.get("started").is_none());
     c.execute(
         "UPDATE seasons SET monitored=1 WHERE series_id=1 AND number=0",
         (),
