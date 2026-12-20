@@ -1168,9 +1168,31 @@ async fn finish_attempt(
             params![attempts, run_id],
         )
         .await?;
-        // Match schedule_due's capped resync interval. Manual sync remains available.
+        // The outage lasts until the scheduler's next retry of a failing list: the failure cap,
+        // never below the provider minimum (`due_after`). Manual sync remains available.
         if attempts >= MAX_ATTEMPTS && result.is_err_and(crate::health::transport_failure) {
-            tx.execute("INSERT INTO import_list_outages(list_id,media_type,disabled_until) SELECT id,media_type,?+min(interval_minutes*60,?) FROM import_lists WHERE id=? AND revision=? AND enabled=1 AND revision=(SELECT outage_revision FROM import_list_runs WHERE id=? AND list_id=import_lists.id) ON CONFLICT(list_id) DO UPDATE SET disabled_until=excluded.disabled_until",params![t,FAILURE_RESYNC_CAP_SECONDS,list_id,revision,run_id]).await?;
+            let retry = {
+                let mut rows = tx
+                    .query(
+                        "SELECT implementation,media_type,settings_json,interval_minutes FROM import_lists WHERE id=?",
+                        [list_id],
+                    )
+                    .await?;
+                match rows.next().await? {
+                    Some(r) => match MediaDomain::parse(&r.get::<String>(1)?) {
+                        Ok(media) => due_after(
+                            &r.get::<String>(0)?,
+                            media,
+                            &r.get::<String>(2)?,
+                            r.get::<i64>(3)?,
+                            true,
+                        ),
+                        Err(_) => FAILURE_RESYNC_CAP_SECONDS,
+                    },
+                    None => FAILURE_RESYNC_CAP_SECONDS,
+                }
+            };
+            tx.execute("INSERT INTO import_list_outages(list_id,media_type,disabled_until) SELECT id,media_type,?+? FROM import_lists WHERE id=? AND revision=? AND enabled=1 AND revision=(SELECT outage_revision FROM import_list_runs WHERE id=? AND list_id=import_lists.id) ON CONFLICT(list_id) DO UPDATE SET disabled_until=excluded.disabled_until",params![t,retry,list_id,revision,run_id]).await?;
         }
     }
     match result {

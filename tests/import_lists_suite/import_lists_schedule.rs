@@ -202,3 +202,41 @@ async fn rss_movie_lists_poll_no_faster_than_radarr_allows() {
         json!([{"media_type":"movies","minutes":720}])
     );
 }
+
+#[tokio::test]
+async fn a_provider_outage_lasts_until_the_minimum_bound_retry() {
+    // After three transport failures the list is reported unavailable until the scheduler's
+    // next retry, which for a failing list is the 30-minute cap raised to the provider minimum.
+    // A 12-hour RSS movie list must not stop being reported after 30 minutes while it waits.
+    let h = Harness::new().await;
+    h.feed.set("/down.xml", 503, "text/plain", "down");
+    let mut input = h.input(
+        "Down",
+        "rss",
+        "movies",
+        json!({"url": format!("{}/down.xml", h.feed_base)}),
+    );
+    input["monitor"] = json!("none");
+    let id = h.create(input).await;
+    h.call(
+        "POST",
+        &format!("/api/v1/importlist/{id}/sync"),
+        serde_json::Value::Null,
+    )
+    .await;
+    h.engine.drain().await.unwrap();
+    for _ in 0..2 {
+        h.sql("UPDATE import_list_runs SET next_attempt_at=0 WHERE status='queued'")
+            .await;
+        h.engine.drain().await.unwrap();
+    }
+    let remaining = h
+        .count(&format!(
+            "SELECT disabled_until-CAST(strftime('%s','now') AS INTEGER) FROM import_list_outages WHERE list_id='{id}'"
+        ))
+        .await;
+    assert!(
+        (720 * 60 - 120..=720 * 60).contains(&remaining),
+        "outage lasts until the 12-hour retry, not the 30-minute cap: {remaining}s"
+    );
+}
