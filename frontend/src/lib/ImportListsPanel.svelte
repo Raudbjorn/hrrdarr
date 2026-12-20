@@ -5,8 +5,8 @@
   import ImportListsBulk from './ImportListsBulk.svelte';
   let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
-  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
+  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,completeImportListAuthorization,type SettingsWriteState,type Result} from './api';
+  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validImportLists} from './settings-reads';
 
@@ -41,7 +41,8 @@
   const pickable=$derived(schema.find(s=>s.implementation===pickImpl)??null);
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
   const implLabel=(name:string)=>schema.find(s=>s.implementation===name)?.label??name;
-  const authSupported=(l:ImportList)=>schema.find(s=>s.implementation===l.implementation)?.authorization==='device';
+  const authSupported=(l:ImportList)=>!!schema.find(s=>s.implementation===l.implementation)?.authorization;
+  const authLabel=(id:string)=>grantLabel(lists.find(l=>l.id===id)?.implementation??'');
   const authRemaining=$derived(auth?.session?secondsLeft(auth.session.expires_at,auth.server_time+Math.max(0,authTick-authAt)/1000):0);
   const linkable=(url:string)=>/^https?:\/\//i.test(url);
   const selectedLists=$derived(lists.filter(l=>selected.includes(l.id)));
@@ -305,7 +306,7 @@
     authNotice='';
     if(a.state!=='connected'||a.session?.status!=='approved')return;
     await loadLists();
-    if(alive&&authFor===id)authNotice='Connected with Trakt. Syncs now use this authorization.';
+    if(alive&&authFor===id)authNotice=`Connected with ${authLabel(id)}. Syncs now use this authorization.`;
   }
   async function pollAuth(id:string) {
     const token=++authToken;
@@ -363,15 +364,42 @@
     setAuth(r.data);authNotice='Authorization cancelled. The existing connection, if any, is unchanged.';
   }
   async function disconnectAuth(l:ImportList) {
-    if(authBusy||!window.confirm(`Disconnect "${l.name}" from Trakt? Its stored tokens are forgotten here (revoke the app on Trakt to end the grant there). Items and library additions stay.`))return;
+    const label=grantLabel(l.implementation);
+    if(authBusy||!window.confirm(`Disconnect "${l.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there). Items and library additions stay.`))return;
     authBusy=true;authError='';authToken++;
     const r=await disconnectImportListAuthorization(l.id);
     authBusy=false;
     if(!alive||authFor!==l.id)return;
     if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(l.id);return;}
-    setAuth(r.data);authNotice='Disconnected. Syncs use the static access token, if one is saved.';
+    setAuth(r.data);authNotice='Disconnected. Syncs use a saved static token or public list, if any.';
     await loadLists();
   }
+  // MyAnimeList redirects back without this app's session cookie; the answer is relayed from here.
+  let authAnswer=$state('');
+  async function completeAuth(id:string|null,text:string) {
+    const answer=redirectAnswer(text);
+    if(!answer){authError='Paste the full address MyAnimeList sent you to; it must contain its code and state.';return;}
+    if(authBusy)return;
+    authBusy=true;authError='';authNotice='';authToken++;
+    const r=await completeImportListAuthorization(answer.state,answer.code);
+    authBusy=false;
+    if(!alive)return;
+    if(!r.ok){if(id===null||authFor===id)authError=r.error;else notice=r.error;return;}
+    authAnswer='';
+    if(id!==null&&authFor===id){setAuth(r.data);await settled(id,r.data);if(!authNotice)authNotice=describeSession(r.data,authLabel(id));return;}
+    await loadLists();
+    notice=r.data.state==='connected'&&r.data.session?.status==='approved'
+      ?'Connected with MyAnimeList. Syncs now use this authorization.'
+      :`MyAnimeList authorization not completed: ${describeSession(r.data,'MyAnimeList')}`;
+  }
+  /** A MyAnimeList redirect that landed on this app: complete it once, then drop it from the address. */
+  async function completeFromAddress() {
+    if(!redirectAnswer(location.search))return;
+    const text=location.search;
+    window.history.replaceState(window.history.state,'',location.pathname+location.hash);
+    await completeAuth(null,text);
+  }
+  const suggestedRedirect=()=>`${location.origin}/`;
   async function copyCode(code:string) {
     try{await navigator.clipboard.writeText(code);authNotice='Code copied.';}
     catch{authNotice='Copying is not available here; select the code and copy it instead.';}
@@ -494,6 +522,7 @@
 
   onMount(()=>{
     void load();
+    void completeFromAddress();
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{alive=false;document.removeEventListener('visibilitychange',onVisibility);};
   });
@@ -563,23 +592,35 @@
               {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}
               {#if !auth&&!authError}<p role="status">Loading authorization…</p>{/if}
               {#if auth}
-                <p role="status" aria-label={`Authorization status ${l.name}`}>{describeAuthorization(auth)}</p>
+                <p role="status" aria-label={`Authorization status ${l.name}`}>{describeAuthorization(auth,authLabel(l.id))}</p>
                 {#if auth.state==='reconnect_required'}<p role="alert" aria-label={`Reconnect required ${l.name}`}>Syncs of this list fail until it is connected again.</p>{/if}
                 {#if auth.session&&sessionActive(auth)}
                   <div class="device">
-                    <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to Trakt and enter this code:</p>
-                    <p class="code-row"><code class="user-code" aria-label="Trakt user code">{auth.session.user_code}</code>
-                      <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
-                    <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    {#if auth.method==='redirect'}
+                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Approve access on MyAnimeList (opens a new tab)</a>{/if}. MyAnimeList then sends you to the redirect URL saved on this list. If that is this app, opening Import lists there completes the authorization; otherwise paste the full address you were sent to:</p>
+                      <form class="code-row" onsubmit={e=>{e.preventDefault();void completeAuth(l.id,authAnswer);}}>
+                        <label>Address after approval<input type="url" autocomplete="off" spellcheck="false" maxlength="4096" bind:value={authAnswer} aria-describedby={`auth-expiry-${l.id}`}/></label>
+                        <button type="submit" disabled={authBusy||!authAnswer.trim()}>Complete authorization</button>
+                      </form>
+                      <p id={`auth-expiry-${l.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>, once.</p>
+                    {:else if auth.method==='pin'}
+                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Sign in with plex.tv (opens a new tab)</a>{/if} and approve this device. The page shows PIN <code class="user-code" aria-label="Plex PIN">{auth.session.user_code}</code>.</p>
+                      <p>The PIN expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    {:else}
+                      <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to {authLabel(l.id)} and enter this code:</p>
+                      <p class="code-row"><code class="user-code" aria-label={`${authLabel(l.id)} user code`}>{auth.session.user_code}</code>
+                        <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
+                      <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    {/if}
                   </div>
                 {/if}
-                {#if auth.session&&describeSession(auth)}<p role="status" aria-label={`Authorization progress ${l.name}`}>{describeSession(auth)}</p>{/if}
+                {#if auth.session&&describeSession(auth,authLabel(l.id))}<p role="status" aria-label={`Authorization progress ${l.name}`}>{describeSession(auth,authLabel(l.id))}</p>{/if}
                 <div class="actions">
                   {#if sessionActive(auth)}
-                    <button type="button" disabled={authBusy} onclick={()=>checkAuth(l.id)}>Check approval now</button>
+                    {#if auth.method!=='redirect'}<button type="button" disabled={authBusy} onclick={()=>checkAuth(l.id)}>Check approval now</button>{/if}
                     <button type="button" disabled={authBusy} onclick={()=>cancelAuth(l.id)}>Cancel authorization</button>
                   {:else}
-                    <button type="button" disabled={authBusy} onclick={()=>startAuth(l)}>{auth.state==='none'?'Connect with Trakt':'Reconnect with Trakt'}</button>
+                    <button type="button" disabled={authBusy} onclick={()=>startAuth(l)}>{auth.state==='none'?`Connect with ${authLabel(l.id)}`:`Reconnect with ${authLabel(l.id)}`}</button>
                   {/if}
                   {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(l)}>Disconnect</button>{/if}
                 </div>
@@ -688,6 +729,9 @@
             <label>{f.label}{f.required?' *':''}<input type={f.kind==='url'?'url':'text'} autocomplete="off" spellcheck="false" bind:value={draft.settings[f.name]}/></label>
           {/if}
           {#if f.help}<small>{f.help}</small>{/if}
+          {#if impl.implementation==='mal'&&f.name==='redirect_uri'&&draft.settings.redirect_uri!==suggestedRedirect()}
+            <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>Use {suggestedRedirect()}</button>
+          {/if}
         {/each}
         <fieldset class="scope" aria-label="Defaults for added items">
           <legend>Defaults for added {draft.media==='tv'?'series':'movies'}</legend>

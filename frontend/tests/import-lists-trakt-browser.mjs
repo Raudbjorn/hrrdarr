@@ -107,7 +107,9 @@ try{
 
  // The refresh token is refused when the token is due: reconnect required, nothing removed.
  await trakt({reject_refresh:true,expire_list:list.id});
- assert.equal((await syncNow(/^Failed: The Trakt authorization must be renewed\. Open Authorization and reconnect; nothing was removed\./)).error_code,'reconnect_required');
+ // Reasoning (#121): the sync error is shared by every grant provider, so it names no service; the
+ // authorization status below still names Trakt.
+ assert.equal((await syncNow(/^Failed: The account authorization must be renewed\. Open Authorization and reconnect; nothing was removed\./)).error_code,'reconnect_required');
  await press(toggle);await press(toggle); // re-read the status
  await panel.getByRole('alert',{name:`Reconnect required ${NAME}`,exact:true}).waitFor();
  await authStatus().getByText(/^Reconnect required: Trakt refused the stored refresh token/).waitFor();

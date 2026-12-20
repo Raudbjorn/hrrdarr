@@ -253,10 +253,8 @@ async fn schema_declares_domains_secrets_defaults_and_intervals() {
         assert_eq!(get(name)["default_interval_minutes"], default, "{name}");
     }
     for (imp, name) in [
-        ("plex", "token"),
         ("mal", "client_id"),
         ("simkl", "client_id"),
-        ("simkl", "access_token"),
         ("sonarr", "api_key"),
         ("radarr", "api_key"),
     ] {
@@ -264,6 +262,16 @@ async fn schema_declares_domains_secrets_defaults_and_intervals() {
         assert_eq!(
             (f["secret"].clone(), f["required"].clone()),
             (json!(true), json!(true)),
+            "{imp}.{name}"
+        );
+    }
+    // Changed with the account grants (#121): a Plex token and a Simkl access token are
+    // alternatives to signing in, which needs a saved list first, so they are secret but optional.
+    for (imp, name) in [("plex", "token"), ("simkl", "access_token")] {
+        let f = field(get(imp), name);
+        assert_eq!(
+            (f["secret"].clone(), f["required"].clone()),
+            (json!(true), json!(false)),
             "{imp}.{name}"
         );
     }
@@ -337,16 +345,18 @@ async fn schema_declares_domains_secrets_defaults_and_intervals() {
         );
     }
     // Required secrets and settings, and select options, are validated.
-    let missing_secret = draft(&h, "plex", "tv", json!({}), json!({}));
+    let missing_secret = draft(&h, "mal", "tv", json!({"username": "a"}), json!({}));
     assert_eq!(
         h.call("POST", "/api/v1/importlist", missing_secret).await.0,
         400
     );
-    let missing_user = draft(&h, "mal", "tv", json!({}), json!({"client_id": "c"}));
-    assert_eq!(
-        h.call("POST", "/api/v1/importlist", missing_user).await.0,
-        400
-    );
+    // Changed with the account grants (#121): a Plex list without a token and a MAL list without
+    // a user name are saved so they can be signed in; until then a sync fails `invalid_settings`
+    // (covered in import_lists_grants).
+    let tokenless = draft(&h, "plex", "tv", json!({}), json!({}));
+    assert_eq!(h.call("POST", "/api/v1/importlist", tokenless).await.0, 201);
+    let userless = draft(&h, "mal", "tv", json!({}), json!({"client_id": "c"}));
+    assert_eq!(h.call("POST", "/api/v1/importlist", userless).await.0, 201);
     let bad_status = draft(
         &h,
         "mal",

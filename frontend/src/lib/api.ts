@@ -1106,8 +1106,8 @@ export const bulkDeleteImportLists = (lists: ImportListRef[]) => validRefs(lists
 export const bulkDeleteImportListExclusions = (ids: number[]) => Array.isArray(ids) && ids.length >= 1 && ids.length <= IMPORT_LIST_MAX_BULK_DELETE && ids.every(validId) && new Set(ids).size === ids.length
   ? request<void>(`${IL}/exclusions/bulk`, { ids }, 'DELETE', true)
   : badIlArg<void>(`Choose 1 to ${IMPORT_LIST_MAX_BULK_DELETE} distinct exclusions.`);
-// Device authorization (Trakt): status and cancel/disconnect are local; start and poll may contact
-// the service, and the server paces polls to the interval the service asked for.
+// Account grants (Trakt, Plex, Simkl, MyAnimeList): status and cancel/disconnect are local; start,
+// poll and complete may contact the service, and the server paces polls to the interval it asked for.
 import type { ImportListAuthorization } from './api.generated';
 const AUTHORIZATION_TIMEOUT_MS = 30_000;
 export const startTmdbGrant = (app_token: string) =>
@@ -1120,6 +1120,9 @@ export const startImportListAuthorization = (id: string) => validUuid(id) ? requ
 export const pollImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id, '/poll'), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badListId<ImportListAuthorization>();
 export const cancelImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id, '/session'), undefined, 'DELETE', true) : badListId<ImportListAuthorization>();
 export const disconnectImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'DELETE', true) : badListId<ImportListAuthorization>();
+/** Relays a MyAnimeList redirect's `state` and `code`; the state alone names the list. */
+export const completeImportListAuthorization = (state: string, code: string) =>
+  request<ImportListAuthorization>(`${IL}/authorization/complete`, { state, code }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 
 // System → Backup. Archives are addressed by opaque id only; uploads stream the raw archive body.
 import type { BackupFile, BackupDetail, BackupSettings, BackupSettingsUpdate, BackupCommand, PendingRestore, RestoreStatus } from './api.generated';

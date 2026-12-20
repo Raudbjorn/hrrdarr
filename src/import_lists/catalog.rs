@@ -71,7 +71,7 @@ pub fn schemas() -> Vec<ImplementationSchema> {
                 })
                 .collect(),
             fields: (i.fields)(),
-            authorization: super::authorization::supported(i.name).then_some("device"),
+            authorization: super::authorization::method(i.name),
         })
         .collect()
 }

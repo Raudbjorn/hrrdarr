@@ -312,6 +312,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
         "tmdb" => super::providers::tmdb::validate(&settings),
         "anilist" => super::providers::anilist::validate(&settings),
         "rss" => super::providers::rss::validate(media, &settings),
+        "mal" => super::providers::mal::validate(&settings),
         _ => Ok(()),
     }
     .map_err(ApiError::invalid)?;

@@ -5,6 +5,9 @@
 //! `show` rows (TVDB id, IMDb id), a movie list keeps `movie` rows (TMDb id, IMDb id); rows of other
 //! types are skipped. GUID schemes other than imdb/tmdb/tvdb are ignored, but a recognised GUID with
 //! a malformed id fails the whole fetch.
+//!
+//! The token is either pasted (`token`) or comes from a plex.tv sign-in (`plex_auth`); a signed-in
+//! list uses only the grant's token.
 use super::*;
 use crate::import_lists::model::ListItem;
 
@@ -17,10 +20,11 @@ pub fn implementation() -> Implementation {
     Implementation {
         name: "plex",
         label: "Plex watchlist",
-        description: "The Plex account watchlist (shows for TV lists, movies for movie lists), read with the account's Plex token.",
+        description: "The Plex account watchlist (shows for TV lists, movies for movie lists), read after signing in with plex.tv or with a pasted Plex token.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
         default_interval_minutes: 360,
-        min_interval_minutes: 5,
+        // Sonarr's and Radarr's MinRefreshInterval for the Plex watchlist (6 h).
+        min_interval_minutes: 360,
         fields: fields,
         available: true,
     }
@@ -31,9 +35,8 @@ fn fields() -> Vec<Field> {
             "token",
             "Plex token",
             FieldKind::Text,
-            "The account's X-Plex-Token; sent only as a header.",
+            "Optional when signed in with plex.tv: the account's X-Plex-Token, sent only as a header.",
         )
-        .required()
         .secret(),
     ]
 }
