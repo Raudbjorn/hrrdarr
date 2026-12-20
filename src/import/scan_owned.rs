@@ -345,7 +345,7 @@ pub(super) async fn commit(
                     }
                 }
                 tx.execute(
-                    "INSERT INTO episode_files(series_id,path)VALUES(?,?)",
+                    &crate::db::resource_ids::insert_sql("episode_files", "series_id,path", "?,?"),
                     params![owner_id, plan.destination.clone()],
                 )
                 .await?;
@@ -402,7 +402,7 @@ pub(super) async fn commit(
                     old
                 } else {
                     tx.execute(
-                        "INSERT INTO movie_files(movie_id,path,edition)VALUES(?,?,?)",
+                        &crate::db::resource_ids::insert_sql("movie_files", "movie_id,path,edition", "?,?,?"),
                         params![*movie, plan.destination.clone(), f.edition.clone()],
                     )
                     .await?;

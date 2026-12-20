@@ -557,4 +557,12 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "v3_refresh_batches",
         include_str!("../../migrations/0150_v3_refresh_batches.sql"),
     ),
+    (
+        "transport_preferences",
+        include_str!("../../migrations/0151_transport_preferences.sql"),
+    ),
+    (
+        "retired_resource_ids",
+        include_str!("../../migrations/0152_retired_resource_ids.sql"),
+    ),
 ];

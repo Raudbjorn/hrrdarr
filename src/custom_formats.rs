@@ -225,8 +225,7 @@ pub(crate) async fn persist_validated(
         conn.execute("UPDATE custom_formats SET name=?,include_when_renaming=?,specifications_json=? WHERE id=? AND media_type=?",params![input.name.clone(),i64::from(input.include_when_renaming),json,id,crate::search::domain(media)]).await?;
         id
     } else {
-        // ponytail: historical mappings are scanned per creation; index destination_table/id if archive volume makes this costly.
-        let previous=conn.query("SELECT max(coalesce((SELECT max(id) FROM custom_formats),0),coalesce((SELECT max(destination_id) FROM snapshot_mappings WHERE destination_table='custom_formats'),0))",()).await?.next().await?.ok_or_else(||invalid("Custom format identity allocation failed"))?.get::<i64>(0)?;
+        let previous = crate::db::resource_ids::high_water(conn, "custom_formats").await?;
         let id = previous
             .checked_add(1)
             .filter(|id| *id <= 9_007_199_254_740_991)

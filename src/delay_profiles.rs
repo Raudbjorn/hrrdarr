@@ -351,7 +351,7 @@ pub(crate) async fn bump(
     Ok(())
 }
 async fn allocate(c: &Connection) -> Result<i64> {
-    let max=c.query("SELECT COALESCE(MAX(id),0) FROM (SELECT id FROM delay_profiles UNION ALL SELECT destination_id FROM snapshot_mappings WHERE destination_table='delay_profiles')",()).await?.next().await?.ok_or_else(corrupt)?.get::<i64>(0)?;
+    let max = crate::db::resource_ids::high_water(c, "delay_profiles").await?;
     max.checked_add(1)
         .filter(|id| *id <= MAX_ID)
         .ok_or(Error(StatusCode::CONFLICT, "delay_profile_id_exhausted"))

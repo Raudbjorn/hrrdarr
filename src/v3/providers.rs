@@ -7,6 +7,10 @@ mod edits;
 mod list;
 mod metadata;
 mod notification;
+mod transport_fields;
+pub(super) use transport_fields::{
+    client_path, client_priorities, descriptor, fields, freebox_version, indexer_defaults,
+};
 pub(super) const WRITES: [(&str, &str); 20] = [
     ("POST", "/api/v3/importlist/action/{name}"),
     ("POST", "/api/v3/notification/action/{name}"),
@@ -63,6 +67,7 @@ use crate::providers::{
 };
 use axum::{
     extract::{Path, Query, RawQuery, State},
+    http::{HeaderMap, header::ETAG},
     routing::MethodRouter,
 };
 use libsql::params;
@@ -216,11 +221,10 @@ pub(super) fn no_parameters(RawQuery(query): RawQuery) -> Result<()> {
     Ok(())
 }
 
-// Accept only the option belonging to this operation. Neither flag can
-// bypass native validation or turn a settings save into outbound traffic.
-pub(super) fn operation_flag(RawQuery(query): RawQuery, expected: &str) -> Result<()> {
+// Accept a single boolean option belonging to this operation.
+pub(super) fn operation_flag(RawQuery(query): RawQuery, expected: &str) -> Result<bool> {
     let Some(raw) = query.filter(|s| !s.is_empty()) else {
-        return Ok(());
+        return Ok(false);
     };
     let mut pairs = url::form_urlencoded::parse(raw.as_bytes());
     match pairs.next() {
@@ -229,7 +233,7 @@ pub(super) fn operation_flag(RawQuery(query): RawQuery, expected: &str) -> Resul
                 && (value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false"))
                 && pairs.next().is_none() =>
         {
-            Ok(())
+            Ok(value.eq_ignore_ascii_case("true"))
         }
         _ => Err(Failure(StatusCode::BAD_REQUEST)),
     }
@@ -271,7 +275,7 @@ async fn indexers(
     State(app): State<Application>,
     path: Option<Path<String>>,
     query: RawQuery,
-) -> Result {
+) -> Result<(HeaderMap, Json<Value>)> {
     no_parameters(query)?;
     records(&app, Kind::Indexer, path).await
 }
@@ -279,7 +283,7 @@ async fn clients(
     State(app): State<Application>,
     path: Option<Path<String>>,
     query: RawQuery,
-) -> Result {
+) -> Result<(HeaderMap, Json<Value>)> {
     no_parameters(query)?;
     records(&app, Kind::DownloadClient, path).await
 }
@@ -290,55 +294,6 @@ async fn indexer_schema(State(app): State<Application>, query: RawQuery) -> Resu
 async fn client_schema(State(app): State<Application>, query: RawQuery) -> Result {
     no_parameters(query)?;
     schema(&app, Kind::DownloadClient).await
-}
-
-// Pinned provider class, display and settings contract names. Transmission
-// and Vuze share a settings contract; the two Download Station clients do too.
-pub(super) fn descriptor(key: &str) -> Result<(&'static str, &'static str, String)> {
-    let (implementation, name) = match key {
-        "newznab" => ("Newznab", "Newznab"),
-        "torznab" => ("Torznab", "Torznab"),
-        "torrentrss" => ("TorrentRssIndexer", "Torrent RSS Feed"),
-        "nyaa" => ("Nyaa", "Nyaa"),
-        "fanzub" => ("Fanzub", "Fanzub"),
-        "iptorrents" => ("IPTorrents", "IP Torrents"),
-        "torrentleech" => ("Torrentleech", "TorrentLeech"),
-        "broadcasthenet" => ("BroadcastheNet", "BroadcasTheNet"),
-        "filelist" => ("FileList", "FileList"),
-        "hdbits" => ("HDBits", "HDBits"),
-        "passthepopcorn" => ("PassThePopcorn", "PassThePopcorn"),
-        "torrentpotato" => ("TorrentPotato", "TorrentPotato"),
-        "qbittorrent" => ("QBittorrent", "qBittorrent"),
-        "sabnzbd" => ("Sabnzbd", "SABnzbd"),
-        "nzbget" => ("Nzbget", "NZBGet"),
-        "nzbvortex" => ("NzbVortex", "NZBVortex"),
-        "torrentblackhole" => ("TorrentBlackhole", "Torrent Blackhole"),
-        "usenetblackhole" => ("UsenetBlackhole", "Usenet Blackhole"),
-        "pneumatic" => ("Pneumatic", "Pneumatic"),
-        "transmission" => ("Transmission", "Transmission"),
-        "vuze" => ("Vuze", "Vuze"),
-        "deluge" => ("Deluge", "Deluge"),
-        "rtorrent" => ("RTorrent", "rTorrent"),
-        "utorrent" => ("UTorrent", "uTorrent"),
-        "aria2" => ("Aria2", "Aria2"),
-        "downloadstation" => ("TorrentDownloadStation", "Download Station"),
-        "usenetdownloadstation" => ("UsenetDownloadStation", "Download Station"),
-        "tribler" => ("TriblerDownloadClient", "Tribler"),
-        "freebox" => ("TorrentFreeboxDownload", "Freebox Download"),
-        "hadouken" => ("Hadouken", "Hadouken"),
-        "flood" => ("Flood", "Flood"),
-        "rqbit" => ("RQBit", "RQBit"),
-        _ => return Err(unavailable()),
-    };
-    let stem = match key {
-        "vuze" => "Transmission",
-        "downloadstation" | "usenetdownloadstation" => "DownloadStation",
-        "freebox" => "FreeboxDownload",
-        "tribler" => "TriblerDownload",
-        "rqbit" => "RQbit",
-        _ => implementation,
-    };
-    Ok((implementation, name, format!("{stem}Settings")))
 }
 
 #[derive(Default)]
@@ -354,301 +309,6 @@ impl Fields {
     }
 }
 
-pub(super) fn freebox_version(path: &str) -> bool {
-    path.strip_suffix('/')
-        .unwrap_or(path)
-        .strip_prefix("/api/v")
-        .is_some_and(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
-}
-
-pub(super) fn client_path(key: &str) -> Option<(&'static str, &'static str)> {
-    match key {
-        "transmission" | "vuze" => Some(("urlBase", "/transmission")),
-        "rtorrent" => Some(("urlBase", "/RPC2")),
-        "utorrent" => Some(("urlBase", "/gui")),
-        // The native aria2 adapter speaks JSON-RPC.
-        "aria2" => Some(("rpcPath", "/jsonrpc")),
-        _ => None,
-    }
-}
-
-pub(super) fn fields(
-    tv: bool,
-    key: &str,
-    kind: Kind,
-    settings: &Value,
-    scope: &Value,
-) -> Result<Vec<Value>> {
-    let mut f = Fields::default();
-    let location = settings["endpoint"]
-        .as_str()
-        .or_else(|| (key == "freebox").then_some("https://mafreebox.freebox.fr:443/api/v1"))
-        .map(url::Url::parse)
-        .transpose()
-        .map_err(|_| unavailable())?;
-    if kind == Kind::Indexer {
-        // Do not pass through arbitrary URL paths, query parameters, credential
-        // indicators, preset hints or user-configured additional parameters.
-        let origin = location
-            .as_ref()
-            .map(|url| url.origin().ascii_serialization());
-        f.push("baseUrl", "Base URL", "textbox", &json!(origin));
-        if matches!(key, "torznab" | "newznab") {
-            // These are the two static catalog paths. A private path is never projected.
-            let path = match location.as_ref().map(url::Url::path) {
-                None => Some("/api"),
-                Some(p @ ("/api" | "/api/v1/api")) => Some(p),
-                _ => None,
-            };
-            f.push("apiPath", "API path", "textbox", &json!(path));
-        }
-        if matches!(key, "torznab" | "newznab" | "filelist" | "hdbits") {
-            f.push("categories", "Categories", "select", &scope["categories"]);
-        }
-        if matches!(key, "torznab" | "newznab") {
-            if tv {
-                f.push(
-                    "animeCategories",
-                    "Anime categories",
-                    "select",
-                    &scope["anime_categories"],
-                );
-                f.push(
-                    "animeStandardFormatSearch",
-                    "Anime standard format search",
-                    "checkbox",
-                    &scope["anime_standard_format_search"],
-                );
-            } else {
-                f.push(
-                    "removeYear",
-                    "Remove year",
-                    "checkbox",
-                    &scope["remove_year"],
-                );
-            }
-        } else if matches!(
-            key,
-            "filelist"
-                | "hdbits"
-                | "torrentrss"
-                | "nyaa"
-                | "broadcasthenet"
-                | "iptorrents"
-                | "torrentleech"
-                | "passthepopcorn"
-                | "torrentpotato"
-        ) {
-            f.push(
-                "minimumSeeders",
-                "Minimum seeders",
-                "number",
-                &scope["minimum_seeders"],
-            );
-        }
-    } else if matches!(key, "torrentblackhole" | "usenetblackhole" | "pneumatic") {
-        let handoff = if key == "torrentblackhole" {
-            "torrentFolder"
-        } else {
-            "nzbFolder"
-        };
-        f.push(
-            handoff,
-            "Handoff folder",
-            "path",
-            &settings["handoff_folder"],
-        );
-        let watch = if key == "pneumatic" {
-            "strmFolder"
-        } else {
-            "watchFolder"
-        };
-        f.push(watch, "Watch folder", "path", &settings["watch_folder"]);
-        if key == "torrentblackhole" {
-            f.push(
-                "saveMagnetFiles",
-                "Save magnet files",
-                "checkbox",
-                &settings["save_magnet_files"],
-            );
-            // Native read_only describes the folder probe, not a configurable client option.
-            f.push("readOnly", "Read only", "checkbox", &json!(false));
-        }
-    } else {
-        f.push(
-            "host",
-            "Host",
-            "textbox",
-            &json!(location.as_ref().and_then(url::Url::host_str)),
-        );
-        f.push(
-            "port",
-            "Port",
-            "number",
-            &json!(location.as_ref().and_then(url::Url::port_or_known_default)),
-        );
-        if key != "nzbvortex" {
-            f.push(
-                "useSsl",
-                "Use SSL",
-                "checkbox",
-                &json!(location.as_ref().map(|url| url.scheme() == "https")),
-            );
-        }
-        if let Some((name, default)) = client_path(key) {
-            // Project only public defaults. An omitted value preserves a private proxy path on edit.
-            let public = location
-                .as_ref()
-                .is_none_or(|url| url.path().trim_end_matches('/') == default);
-            f.push(
-                name,
-                if name == "rpcPath" {
-                    "RPC path"
-                } else {
-                    "URL base"
-                },
-                "textbox",
-                &json!(public.then_some(default)),
-            );
-        }
-        if key == "freebox" {
-            // Project version paths only. Never return arbitrary proxy paths or app credentials.
-            let version = location
-                .as_ref()
-                .map(|u| u.path())
-                .filter(|p| freebox_version(p));
-            f.push("apiUrl", "API URL", "textbox", &json!(version));
-            f.push(
-                "destinationDirectory",
-                "Destination directory",
-                "path",
-                &settings["directory"],
-            );
-            let category = if settings["directory"].is_string() {
-                &Value::Null
-            } else {
-                &scope["category"]
-            };
-            f.push("category", "Category", "textbox", category);
-            for (name, label, value) in [
-                (
-                    "recentPriority",
-                    "Recent priority",
-                    &scope["recent_priority"],
-                ),
-                ("olderPriority", "Older priority", &scope["older_priority"]),
-            ] {
-                let priority = match value.as_str() {
-                    Some("first") => 1,
-                    Some("last") => 0,
-                    _ => return Err(unavailable()),
-                };
-                f.push(name, label, "select", &json!(priority));
-            }
-            f.push("addPaused", "Add paused", "checkbox", &scope["add_paused"]);
-        } else if !matches!(key, "aria2" | "rqbit" | "flood") {
-            let category = if key == "hadouken" {
-                "category"
-            } else if tv
-                || matches!(
-                    key,
-                    "downloadstation" | "usenetdownloadstation" | "nzbvortex"
-                )
-            {
-                "tvCategory"
-            } else {
-                "movieCategory"
-            };
-            f.push(
-                category,
-                "Category",
-                "textbox",
-                scope
-                    .get("category")
-                    .unwrap_or(&scope["placement"]["category"]),
-            );
-        }
-        if matches!(key, "transmission" | "vuze") {
-            f.push(
-                if tv { "tvDirectory" } else { "movieDirectory" },
-                "Directory",
-                "path",
-                &scope["placement"]["directory"],
-            );
-        }
-        if matches!(key, "nzbget" | "transmission" | "vuze" | "deluge") {
-            f.push("addPaused", "Add paused", "checkbox", &scope["add_paused"]);
-        }
-        if key == "qbittorrent" {
-            f.push(
-                if tv {
-                    "tvImportedCategory"
-                } else {
-                    "movieImportedCategory"
-                },
-                "Imported category",
-                "textbox",
-                &scope["imported_category"],
-            );
-            f.push(
-                if tv {
-                    "recentTvPriority"
-                } else {
-                    "recentMoviePriority"
-                },
-                "Recent priority",
-                "select",
-                &scope["recent_priority"],
-            );
-            f.push(
-                if tv {
-                    "olderTvPriority"
-                } else {
-                    "olderMoviePriority"
-                },
-                "Older priority",
-                "select",
-                &scope["older_priority"],
-            );
-            let state = match scope["initial_state"].as_str() {
-                Some("started") => 0,
-                Some("forced") => 1,
-                Some("stopped") => 2,
-                _ => return Err(unavailable()),
-            };
-            let layout = match scope["content_layout"].as_str() {
-                Some("default") => 0,
-                Some("original") => 1,
-                Some("subfolder") => 2,
-                _ => return Err(unavailable()),
-            };
-            f.push("initialState", "Initial state", "select", &json!(state));
-            f.push("contentLayout", "Content layout", "select", &json!(layout));
-            f.push(
-                "sequentialOrder",
-                "Sequential order",
-                "checkbox",
-                &scope["sequential_order"],
-            );
-            f.push(
-                "firstAndLast",
-                "First and last pieces first",
-                "checkbox",
-                &scope["first_last_first"],
-            );
-            if tv {
-                f.push(
-                    "addSeriesTags",
-                    "Add series tags",
-                    "checkbox",
-                    &scope["add_tags"],
-                );
-            }
-        }
-    }
-    Ok(f.0)
-}
-
 fn base(
     app: &Application,
     kind: Kind,
@@ -659,12 +319,26 @@ fn base(
 ) -> Result<Value> {
     let (implementation, name, contract) = descriptor(key)?;
     let mut row = json!({"implementation":implementation,"implementationName":name,"configContract":contract,"protocol":protocol,"tags":[],"fields":fields(app.is_tv(),key,kind,settings,scope)?});
+    row["infoLink"] = json!(format!(
+        "https://wiki.servarr.com{}/supported#{}",
+        app.prefix(),
+        implementation.to_ascii_lowercase()
+    ));
     if kind == Kind::Indexer {
+        if !app.is_tv() && key == "filelist" {
+            row["implementationName"] = json!("FileList.io");
+        }
         let search = key != "torrentrss"
             && native::TrackerKind::from_name(key).is_none_or(|tracker| tracker.searchable());
         row["supportsRss"] = json!(true);
         row["supportsSearch"] = json!(search);
         row["downloadClientId"] = json!(0);
+        if app.is_tv() {
+            row["seasonSearchMaximumSingleEpisodeAge"] = json!(0);
+        }
+    } else {
+        row["removeCompletedDownloads"] = json!(true);
+        row["removeFailedDownloads"] = json!(true);
     }
     Ok(row)
 }
@@ -696,8 +370,9 @@ async fn schema(app: &Application, kind: Kind) -> Result {
             serde_json::to_value(template.implementation).map_err(|_| unavailable())?;
         let key = implementation.as_str().ok_or_else(unavailable)?;
         let protocol = protocols.get(key).ok_or_else(unavailable)?;
-        let defaults = serde_json::to_value(template.defaults).map_err(|_| unavailable())?;
+        let mut defaults = serde_json::to_value(template.defaults).map_err(|_| unavailable())?;
         let scope = if kind == Kind::Indexer {
+            indexer_defaults(app.is_tv(), key, &mut defaults[app.media()]);
             &defaults[app.media()]
         } else {
             &defaults
@@ -705,25 +380,30 @@ async fn schema(app: &Application, kind: Kind) -> Result {
         let mut row = base(app, kind, key, protocol, &defaults, scope)?;
         row["priority"] = json!(template.priority);
         if kind == Kind::Indexer {
-            row["enableRss"] = json!(scope["enable_rss"].as_bool().unwrap_or(false));
-            row["enableAutomaticSearch"] =
-                json!(scope["enable_automatic_search"].as_bool().unwrap_or(false));
-            row["enableInteractiveSearch"] = json!(
-                scope["enable_interactive_search"]
-                    .as_bool()
-                    .unwrap_or(false)
-            );
+            row["priority"] = json!(25);
+            if key == "newznab" || (!app.is_tv() && key == "torznab") {
+                row["name"] = json!("");
+            } else if app.is_tv() {
+                row["name"] = row["implementation"].clone();
+            }
+            // Only these two indexers have usable settings before any input.
+            let enabled = matches!(key, "fanzub" | "torrentpotato");
+            row["enableRss"] = json!(enabled);
+            row["enableAutomaticSearch"] = json!(enabled);
+            row["enableInteractiveSearch"] = json!(enabled);
         } else {
+            row["name"] = json!("");
             row["enable"] = json!(template.enabled);
         }
         let mut presets = Vec::with_capacity(template.presets.len());
         for preset in template.presets {
             // Native presets have their own scope defaults. Only the public catalog
             // contributes preset metadata, never connection records from the DB.
-            let defaults = serde_json::to_value(preset.defaults).map_err(|_| unavailable())?;
+            let mut defaults = serde_json::to_value(preset.defaults).map_err(|_| unavailable())?;
             if defaults["media_type"] != app.media() {
                 return Err(unavailable());
             }
+            indexer_defaults(app.is_tv(), key, &mut defaults["settings"]);
             let mut item = base(
                 app,
                 kind,
@@ -733,7 +413,11 @@ async fn schema(app: &Application, kind: Kind) -> Result {
                 &defaults["settings"],
             )?;
             item["name"] = json!(preset.name);
-            item["priority"] = json!(template.priority);
+            item["priority"] = row["priority"].clone();
+            if preset.key == "torznab-jackett" {
+                item["fields"][0]["value"] =
+                    json!("http://localhost:9117/api/v2.0/indexers/YOURINDEXER/results/torznab/");
+            }
             item["enableRss"] = json!(preset.enabled);
             item["enableAutomaticSearch"] = json!(preset.enabled);
             item["enableInteractiveSearch"] = json!(preset.enabled);
@@ -742,14 +426,16 @@ async fn schema(app: &Application, kind: Kind) -> Result {
         row["presets"] = Value::Array(presets);
         result.push(row);
     }
+    result.sort_by_cached_key(|row| {
+        row["implementationName"]
+            .as_str()
+            .unwrap_or_default()
+            .to_lowercase()
+    });
     Ok(Json(Value::Array(result)))
 }
 
-pub(super) async fn indexer_tags(
-    c: &libsql::Connection,
-    id: &str,
-    media: &str,
-) -> Result<Vec<i64>> {
+async fn indexer_tags(c: &libsql::Connection, id: &str, media: &str) -> Result<Vec<i64>> {
     let mut rows = c.query("SELECT tag_id FROM provider_scope_tags WHERE provider_id=? AND media_type=? ORDER BY tag_id LIMIT 65",params![id,media]).await?;
     let mut tags = vec![];
     while let Some(row) = rows.next().await? {
@@ -758,7 +444,11 @@ pub(super) async fn indexer_tags(
     Ok(tags)
 }
 
-pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<String>>) -> Result {
+pub(super) async fn records(
+    app: &Application,
+    kind: Kind,
+    path: Option<Path<String>>,
+) -> Result<(HeaderMap, Json<Value>)> {
     let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
@@ -774,7 +464,7 @@ pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<Str
             "SELECT p.id,i.protocol FROM providers p
         JOIN provider_implementations i ON i.implementation=p.implementation
         JOIN provider_scopes s ON s.provider_id=p.id
-        WHERE s.media_type=? AND i.kind=? ORDER BY p.priority,p.name,p.id LIMIT ?",
+        WHERE s.media_type=? AND i.kind=? ORDER BY p.name COLLATE NOCASE,p.id LIMIT ?",
             params![app.media(), kind.database(), (MAX_PROVIDERS + 1) as i64],
         )
         .await?;
@@ -807,6 +497,19 @@ pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<Str
             return Err(unavailable());
         }
         let mut row = base(app, kind, key, &protocol, &settings, scope)?;
+        if p.has_credentials {
+            super::transport::mask(&mut row)?;
+        }
+        let preferences = native::TransportPreferences::read(&tx, &native_id, app.media())
+            .await
+            .map_err(|_| unavailable())?;
+        if let Some(age) = preferences.season_search_maximum_single_episode_age {
+            row["seasonSearchMaximumSingleEpisodeAge"] = json!(age);
+        }
+        if let Some(remove) = preferences.remove_completed_downloads {
+            row["removeCompletedDownloads"] = json!(remove);
+            row["removeFailedDownloads"] = json!(preferences.remove_failed_downloads);
+        }
         row["name"] = json!(p.name);
         row["priority"] = json!(p.priority);
         let position = keys.len();
@@ -838,26 +541,28 @@ pub(super) async fn records(app: &Application, kind: Kind, path: Option<Path<Str
         if bytes > MAX_RESPONSE {
             return Err(unavailable());
         }
-        result.push((row, position, binding));
+        result.push((row, position, binding, p.id, p.revision));
     }
     tx.commit().await?;
     let ids = ids::resolve(app, ids::Resource::Provider, &keys).await?;
     let mut items = vec![];
-    for (mut row, position, binding) in result {
+    for (mut row, position, binding, owner, revision) in result {
         let id = *ids.get(position).ok_or_else(unavailable)?;
         row["id"] = json!(id);
         if let Some(index) = binding {
             row["downloadClientId"] = json!(ids.get(index).ok_or_else(unavailable)?);
         }
         if selected == Some(id) {
-            return Ok(Json(row));
+            let mut headers = HeaderMap::new();
+            headers.insert(ETAG, transport::etag(id, owner, revision)?);
+            return Ok((headers, Json(row)));
         }
         items.push(row);
     }
     if selected.is_some() {
         return Err(missing());
     }
-    Ok(Json(Value::Array(items)))
+    Ok((HeaderMap::new(), Json(Value::Array(items))))
 }
 
 // Native keys may be UUIDs or durable implementation names. Include the family in the

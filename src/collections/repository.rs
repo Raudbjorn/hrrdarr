@@ -119,7 +119,11 @@ pub async fn adopt(
         }
     } else {
         c.execute(
-            "INSERT INTO movie_collections(tmdb_id,title,added) VALUES(?,?,?)",
+            &crate::db::resource_ids::insert_sql(
+                "movie_collections",
+                "tmdb_id,title,added",
+                "?,?,?",
+            ),
             params![
                 summary.tmdb_id,
                 summary.title,

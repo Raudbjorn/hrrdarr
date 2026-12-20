@@ -47,6 +47,8 @@ use uuid::Uuid;
 
 mod dto;
 mod error;
+mod mounted;
+pub(crate) use mounted::TransportPreferences;
 mod scopes;
 mod settings;
 #[cfg(test)]
@@ -198,29 +200,88 @@ impl RefreshClient {
 }
 
 impl Context {
-    /// Called under the native writer lock. A single-application client cannot
-    /// repair a dangling binding or reconcile an outstanding download receipt.
-    async fn guard_mounted_write(&self, tx: &Connection, id: &str, deleting: bool) -> Result<()> {
-        let Some(domain) = self.mounted_domain else {
+    fn mounted_scopes(&self) -> Option<(&'static str, &'static str)> {
+        self.mounted_domain.map(|domain| match domain {
+            MediaDomain::Tv => ("tv", "movies"),
+            MediaDomain::Movies => ("movies", "tv"),
+        })
+    }
+
+    /// Native probes visit every configured category. Hide the other domain
+    /// before probing and signal that the result covers only part of the provider.
+    fn limit_probe(&self, settings: &mut ProviderSettings) -> Result<bool> {
+        let Some((media, other)) = self.mounted_scopes() else {
+            return Ok(false);
+        };
+        let mut value = serde_json::to_value(&*settings).map_err(|_| corrupt())?;
+        if !value[media].is_object() {
+            return Err(conflict());
+        }
+        if value[other].is_null() {
+            return Ok(false);
+        }
+        value[other] = serde_json::Value::Null;
+        *settings = serde_json::from_value(value).map_err(|_| corrupt())?;
+        Ok(true)
+    }
+
+    /// Compare all transport settings except the mounted scope, including any
+    /// implementation-specific connection options that the V3 resource exposes.
+    fn guard_mounted_update(&self, old: &Provider, input: &ProviderInput) -> Result<()> {
+        let Some((media, other)) = self.mounted_scopes() else {
             return Ok(());
         };
-        let media = match domain {
-            MediaDomain::Tv => "tv",
-            MediaDomain::Movies => "movies",
+        let mut before = serde_json::to_value(&old.settings).map_err(|_| corrupt())?;
+        let after = serde_json::to_value(&input.settings).map_err(|_| corrupt())?;
+        if after[media].is_null() || before[other] != after[other] {
+            return Err(conflict());
+        }
+        if !before[other].is_null() {
+            before[media] = after[media].clone();
+            if before != after
+                || old.name != input.name
+                || old.priority != input.priority
+                || old.enabled != input.enabled
+                || !input.credentials.is_missing()
+            {
+                return Err(conflict());
+            }
+        }
+        Ok(())
+    }
+
+    /// A revision bump fences work in both domains (0059). Cached observations
+    /// expire normally and refresh policies reconcile, but pinned work must survive.
+    async fn guard_mounted_write(&self, tx: &Connection, id: &str, deleting: bool) -> Result<()> {
+        let Some((media, _)) = self.mounted_scopes() else {
+            return Ok(());
         };
         let blocked = tx.query(
             "SELECT 1 WHERE
                 NOT EXISTS (SELECT 1 FROM provider_scopes WHERE provider_id=?1 AND media_type=?2)
-                OR EXISTS (SELECT 1 FROM provider_scopes WHERE provider_id=?1 AND media_type<>?2)
-                OR (?3 AND EXISTS (SELECT 1 FROM provider_scopes WHERE download_client_id=?1))
+                OR (?3 AND EXISTS (SELECT 1 FROM provider_scopes WHERE download_client_id=?1 AND media_type=?2))
+                OR (?3 AND EXISTS (SELECT 1 FROM release_profile_indexers WHERE provider_id=?1 AND media_type=?2))
+                OR EXISTS (SELECT 1 FROM rss_schedules WHERE (indexer_id=?1 OR client_id=?1) AND media_type<>?2)
+                OR EXISTS (SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type<>?2)
+                OR EXISTS (SELECT 1 FROM download_failure_policies f JOIN providers p ON p.id=f.provider_id
+                           WHERE p.id=?1 AND f.media_type<>?2 AND f.provider_revision=p.revision AND (f.blocklist OR f.retry))
+                OR EXISTS (SELECT 1 FROM commands WHERE provider_id=?1 AND status IN ('queued','running','retry_wait'))
+                OR EXISTS (SELECT 1 FROM rss_commands WHERE (indexer_id=?1 OR client_id=?1) AND status IN ('queued','running','retry_wait'))
+                OR EXISTS (SELECT 1 FROM search_commands WHERE (indexer_id=?1 OR client_id=?1) AND status IN ('queued','running','retry_wait'))
                 OR EXISTS (
                     SELECT 1 FROM rss_candidates r
                     WHERE (r.client_id=?1 OR r.indexer_id=?1)
                     AND (r.status IN ('pending','prepared','submitting','reconciling','needs_attention')
+                         OR EXISTS (SELECT 1 FROM client_controls cc WHERE cc.candidate_id=r.id AND cc.status IN ('pending','running','unknown'))
+                         -- Match receipt ownership in 0102. A cancelled preflight can still resume.
                          OR (r.status='observed'
-                             AND NOT EXISTS (SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
-                             AND NOT EXISTS (SELECT 1 FROM download_processing p
-                                             WHERE p.candidate_id=r.id AND p.status IN ('imported','cancelled'))))
+                             AND NOT EXISTS (SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id
+                                             AND f.replacement IN ('admitted','released'))
+                             AND NOT EXISTS (SELECT 1 FROM rss_candidate_imports i
+                                             JOIN import_journal j ON j.operation_id=i.operation_id
+                                             JOIN import_history h ON h.operation_id=j.operation_id
+                                             WHERE i.candidate_id=r.id AND j.phase='complete')
+                             AND NOT EXISTS (SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)))
                 )",
             params![id, media, i64::from(deleting)],
         ).await?.next().await?.is_some();
@@ -2357,6 +2418,14 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
     .await?;
     // Scope tags cascade with their scope row; capture them so an accepted edit that
     // keeps a domain keeps its tags. Bounded by the 64-per-domain trigger.
+    // Scope rows are replaced below. Retain only preferences of surviving domains.
+    let preferences = [
+        ("tv", TransportPreferences::read(conn, id, "tv").await?),
+        (
+            "movies",
+            TransportPreferences::read(conn, id, "movies").await?,
+        ),
+    ];
     let mut kept_tags = Vec::new();
     let mut rows = conn
         .query(
@@ -2551,6 +2620,9 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
         }
         backoff::reconcile(conn, id).await?;
     }
+    for (media, preferences) in preferences {
+        preferences.store(conn, id, media).await?;
+    }
     // A domain dropped by this edit loses its tags with its scope.
     for (domain, tag) in kept_tags {
         conn.execute(
@@ -2719,7 +2791,20 @@ pub(crate) async fn create(
     State(context): State<Context>,
     input: std::result::Result<Json<ProviderInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Provider>)> {
-    let input = input.map_err(|_| bad())?.0;
+    create_with_options(
+        context,
+        input.map_err(|_| bad())?.0,
+        None,
+        TransportPreferences::default(),
+    )
+    .await
+}
+pub(crate) async fn create_with_options(
+    context: Context,
+    input: ProviderInput,
+    tags: Option<Vec<i64>>,
+    preferences: TransportPreferences,
+) -> Result<(StatusCode, Json<Provider>)> {
     validate(&input)?;
     let id = Uuid::new_v4().to_string();
     let secret = credentials(
@@ -2738,6 +2823,7 @@ pub(crate) async fn create(
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
     write_scopes(&tx, &id, &input.settings).await?;
+    context.save_mounted(&tx,&id,tags,preferences).await?;
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
     changes.mark(&tx).await?;
     Ok((StatusCode::CREATED, bounded(read(&tx, &id).await?.0)?))
@@ -2749,8 +2835,23 @@ pub(crate) async fn update(
     Path(value): Path<String>,
     input: std::result::Result<Json<ProviderUpdate>, JsonRejection>,
 ) -> Result<Json<Provider>> {
+    update_with_options(
+        context,
+        value,
+        input.map_err(|_| bad())?.0,
+        None,
+        TransportPreferences::default(),
+    )
+    .await
+}
+pub(crate) async fn update_with_options(
+    context: Context,
+    value: String,
+    input: ProviderUpdate,
+    tags: Option<Vec<i64>>,
+    preferences: TransportPreferences,
+) -> Result<Json<Provider>> {
     let id = id(value)?;
-    let input = input.map_err(|_| bad())?.0;
     validate(&input.config)?;
     if !(1..9007199254740991).contains(&input.revision) {
         return Err(bad());
@@ -2761,6 +2862,7 @@ pub(crate) async fn update(
         .await?;
     let outcome = async {
     let (old, secret) = read(&tx, &id).await?;
+    context.guard_mounted_update(&old, &input.config)?;
     context.guard_mounted_write(&tx, &id, false).await?;
     if old.revision != input.revision
         || old.settings.implementation() != input.config.settings.implementation()
@@ -2782,6 +2884,7 @@ pub(crate) async fn update(
         return Err(conflict());
     }
     write_scopes(&tx, &id, &input.config.settings).await?;
+    context.save_mounted(&tx,&id,tags,preferences).await?;
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
     changes.mark(&tx).await?;
     bounded(read(&tx, &id).await?.0)
@@ -3115,6 +3218,7 @@ async fn check_dispatch_revision(
 async fn record_test(
     db: &Database,
     provider: &Provider,
+    partial: bool,
     code: Option<&'static str>,
     indexer_observation: Option<(indexer_backoff::Observation, Option<MediaDomain>)>,
     client_observation: Option<backoff::Observation>,
@@ -3125,6 +3229,12 @@ async fn record_test(
         .map_err(|_| corrupt())?
         .as_secs();
     let tested_at = i64::try_from(now).map_err(|_| corrupt())?;
+    // provider_tests has one row per physical transport. A scoped probe cannot
+    // establish (or overwrite) the result of a full native test.
+    if partial {
+        current_revision(db, provider).await?;
+        return Ok(tested_at);
+    }
     let conn = db.connect().await?;
     let status = if code.is_none() { "success" } else { "failure" };
     let tx = conn
@@ -3254,7 +3364,7 @@ async fn probe(
 }
 async fn run_test(
     context: &Context,
-    provider: Provider,
+    mut provider: Provider,
     credentials: Option<Credentials>,
 ) -> Result<Json<ProviderTestResult>> {
     let transport = context
@@ -3262,6 +3372,7 @@ async fn run_test(
         .as_ref()
         .as_ref()
         .map_err(|e| http_error(*e).0)?;
+    let partial = context.limit_probe(&mut provider.settings)?;
     let is_indexer = !provider.settings.is_download_client();
     let is_feed = matches!(provider.settings, ProviderSettings::Torrentrss { .. });
     // Reasoning: durable, revision-fenced indexer backoff is scoped to Torznab/Newznab media
@@ -3518,6 +3629,7 @@ async fn run_test(
                 let tested_at = record_test(
                     &context.db,
                     &provider,
+                    partial,
                     None,
                     observation,
                     client_observation,
@@ -3536,6 +3648,7 @@ async fn run_test(
                 record_test(
                     &context.db,
                     &provider,
+                    partial,
                     Some(code),
                     observation,
                     client_observation,

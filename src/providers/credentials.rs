@@ -264,7 +264,7 @@ fn context(id: &str, implementation: &str) -> String {
 }
 
 /// Write-only wire input. Serialize is used exclusively inside the AEAD envelope.
-#[derive(Deserialize, Serialize, ts_rs::TS)]
+#[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[ts(rename = "ProviderCredentials")]
 pub enum Credentials {
@@ -301,7 +301,7 @@ pub enum Credentials {
     },
 }
 /// Write-only additional query parameters; names and values never enter public configuration.
-#[derive(Deserialize, Serialize, ts_rs::TS)]
+#[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct IndexerParameter {
     pub name: String,

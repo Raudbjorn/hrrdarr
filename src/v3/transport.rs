@@ -1,6 +1,9 @@
-//! Native operations apply to an entire configuration. A single V3 mount
-//! must never edit or delete a configuration shared with another domain.
+//! Resolve wire IDs in the requesting domain. Native writers check the
+//! captured revisions, sibling settings and live references under lock.
 use super::*;
+mod connection;
+mod credentials;
+pub(super) use credentials::mask;
 mod settings;
 use crate::providers::{
     self as native,
@@ -9,7 +12,7 @@ use crate::providers::{
 use axum::{
     Extension,
     extract::{Path, RawQuery, State, rejection::JsonRejection},
-    http::Method,
+    http::{HeaderMap, HeaderValue, Method, header::IF_MATCH},
 };
 use libsql::params;
 use serde::Deserialize;
@@ -76,14 +79,17 @@ pub(super) async fn select(
     app: &Application,
     kind: Kind,
     ids: &[i32],
-    exclusive: bool,
 ) -> Result<admin::ProviderSelection> {
-    if ids.is_empty() || ids.len() > 100 {
+    if ids.is_empty()
+        || ids.len() > 100
+        || ids.iter().any(|id| *id <= 0)
+        || ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len()
+    {
         return Err(invalid());
     }
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let mut rows=tx.query("SELECT p.id,p.revision,EXISTS(SELECT 1 FROM provider_scopes o WHERE o.provider_id=p.id AND o.media_type<>s.media_type)
+    let mut rows=tx.query("SELECT p.id,p.revision
  FROM providers p JOIN provider_scopes s ON s.provider_id=p.id JOIN provider_implementations i ON i.implementation=p.implementation
  WHERE s.media_type=? AND i.kind=? LIMIT ?",params![app.media(),kind.database(),(providers::MAX_PROVIDERS+1) as i64]).await?;
     let mut pool = BTreeMap::new();
@@ -94,24 +100,17 @@ pub(super) async fn select(
         let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
         pool.insert(
             ids::digest(&id)?,
-            (
-                admin::ProviderSelectionItem {
-                    id,
-                    revision: row.get(1)?,
-                },
-                row.get::<i64>(2)? != 0,
-            ),
+            admin::ProviderSelectionItem {
+                id,
+                revision: row.get(1)?,
+            },
         );
     }
     drop(rows);
     let mut items = Vec::new();
     for id in ids {
         let hash=tx.query("SELECT identity_hash FROM v3_wire_ids WHERE media_type=? AND resource='provider' AND id=?",params![app.media(),i64::from(*id)]).await?.next().await?.ok_or_else(missing)?.get::<String>(0)?;
-        let (item, shared) = pool.remove(&hash).ok_or_else(missing)?;
-        if shared && exclusive {
-            return Err(conflict());
-        }
-        items.push(item);
+        items.push(pool.remove(&hash).ok_or_else(missing)?);
     }
     tx.commit().await?;
     Ok(admin::ProviderSelection {
@@ -127,11 +126,28 @@ pub(super) async fn reference(
     kind: Kind,
     id: i32,
 ) -> Result<admin::ProviderSelectionItem> {
-    select(app, kind, &[id], false)
+    select(app, kind, &[id])
         .await?
         .items
         .pop()
         .ok_or_else(missing)
+}
+
+// The same physical provider has a different wire ID on each mount.
+pub(super) fn etag(id: i32, owner: Uuid, revision: i64) -> Result<HeaderValue> {
+    format!(r#""{}""#, ids::digest(&(id, owner, revision))?)
+        .parse()
+        .map_err(|_| unavailable())
+}
+
+fn if_match(headers: &HeaderMap, id: i32, owner: Uuid, revision: i64) -> Result<()> {
+    let mut values = headers.get_all(IF_MATCH).iter();
+    if let Some(value) = values.next()
+        && (values.next().is_some() || (value != "*" && value != etag(id, owner, revision)?))
+    {
+        return Err(Failure(StatusCode::PRECONDITION_FAILED));
+    }
+    Ok(())
 }
 
 pub(super) async fn remove(
@@ -140,20 +156,31 @@ pub(super) async fn remove(
     client: Option<Extension<native::RefreshClient>>,
     Path(raw): Path<String>,
     query: RawQuery,
+    headers: HeaderMap,
 ) -> Result {
     providers::no_parameters(query)?;
-    let selection = select(&app, kind, &[parse_id(&raw)?], true).await?;
+    let id = parse_id(&raw)?;
+    let selection = select(&app, kind, &[id]).await?;
+    let item = selection.items.first().ok_or_else(missing)?;
+    if_match(&headers, id, item.id, item.revision)?;
     admin::delete(context(&app, client)?, Ok(Json(selection)))
         .await
         .map_err(error)?;
     Ok(Json(json!({})))
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Bulk {
+    #[serde(flatten)]
+    preferences: native::TransportPreferences,
     ids: Vec<i32>,
     enable: Option<bool>,
     priority: Option<u8>,
+    tags: Option<Vec<i64>>,
+    apply_tags: Option<crate::tags::Mode>,
+    enable_rss: Option<bool>,
+    enable_automatic_search: Option<bool>,
+    enable_interactive_search: Option<bool>,
 }
 pub(super) async fn bulk(
     State(app): State<Application>,
@@ -165,10 +192,28 @@ pub(super) async fn bulk(
 ) -> Result<Response> {
     providers::no_parameters(query)?;
     let Json(body) = input.map_err(|_| invalid())?;
-    let selection = select(&app, kind, &body.ids, true).await?;
+    body.preferences.validate(app.domain, kind).map_err(error)?;
+    let flags = admin::IndexerFlags {
+        rss: body.enable_rss,
+        automatic: body.enable_automatic_search,
+        interactive: body.enable_interactive_search,
+    };
+    if body.priority.is_some_and(|p| !(1..=50).contains(&p))
+        || (body.tags.is_none() && body.apply_tags.is_some())
+        || (kind == Kind::Indexer && body.enable.is_some())
+        || (kind == Kind::DownloadClient && !flags.is_empty())
+    {
+        return Err(invalid());
+    }
+    let selection = select(&app, kind, &body.ids).await?;
     let state = context(&app, client)?;
     if method == Method::DELETE {
-        if body.enable.is_some() || body.priority.is_some() {
+        if body.enable.is_some()
+            || body.priority.is_some()
+            || body.tags.is_some()
+            || !flags.is_empty()
+            || body.preferences != native::TransportPreferences::default()
+        {
             return Err(invalid());
         }
         admin::delete(state, Ok(Json(selection)))
@@ -176,26 +221,31 @@ pub(super) async fn bulk(
             .map_err(error)?;
         return Ok(Json(json!({})).into_response());
     }
-    if kind == Kind::Indexer && body.enable.is_some() {
-        return Err(invalid());
-    }
     let changes = admin::ProviderChanges {
         enabled: body.enable,
         priority: body.priority,
-        tags: None,
+        tags: body.tags.map(|ids| crate::tags::Assignment {
+            mode: body.apply_tags.unwrap_or(crate::tags::Mode::Add),
+            ids,
+        }),
     };
-    let _ = admin::update(
-        state,
-        Ok(Json(admin::ProviderBulkUpdate { selection, changes })),
+    let _ = admin::update_selected(
+        state.0,
+        admin::ProviderBulkUpdate { selection, changes },
+        flags,
+        body.preferences,
     )
     .await
     .map_err(error)?;
-    let Json(Value::Array(mut rows)) = providers::records(&app, kind, None).await? else {
+    let (_, Json(Value::Array(mut rows))) = providers::records(&app, kind, None).await? else {
         return Err(unavailable());
     };
     rows.retain(|row| body.ids.iter().any(|id| row["id"] == *id));
     Ok((providers::bulk_status(&app), Json(rows)).into_response())
 }
+const TEST_WARNING: &str =
+    "Check client version, history retention or queue settings before saving";
+
 pub(super) async fn test_all(
     State(app): State<Application>,
     Extension(kind): Extension<Kind>,
@@ -223,7 +273,8 @@ pub(super) async fn test_all(
         let mut failures = vec![];
         if !valid {
             status = StatusCode::BAD_REQUEST;
-            failures.push(json!({"errorMessage":"Provider test failed"}));
+            let warning = matches!(&item.outcome, admin::ProviderBatchOutcome::Failure{code,..} if code == "provider_test_warning");
+            failures.push(json!({"errorMessage":if warning {TEST_WARNING} else {"Provider test failed"},"isWarning":warning}));
         }
         rows.push(json!({"id":id,"isValid":valid,"validationFailures":failures}));
     }

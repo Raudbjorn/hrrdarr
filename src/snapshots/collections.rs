@@ -514,7 +514,23 @@ pub(super) async fn write(c: &Connection, plan: &Collections, report: &mut Repor
             report.duplicates += 1;
             (id, false)
         } else {
-            c.execute("INSERT INTO movie_collections(tmdb_id,title,sort_title,overview,images_json,added,last_info_sync)VALUES(?,?,?,?,?,?,?)",params![*remote,fact.title.clone(),fact.sort.clone(),fact.overview.clone(),fact.images.clone(),fact.added.clone(),fact.synced.clone()]).await?;
+            c.execute(
+                &crate::db::resource_ids::insert_sql(
+                    "movie_collections",
+                    "tmdb_id,title,sort_title,overview,images_json,added,last_info_sync",
+                    "?,?,?,?,?,?,?",
+                ),
+                params![
+                    *remote,
+                    fact.title.clone(),
+                    fact.sort.clone(),
+                    fact.overview.clone(),
+                    fact.images.clone(),
+                    fact.added.clone(),
+                    fact.synced.clone()
+                ],
+            )
+            .await?;
             report.mapped += 1;
             changed = true;
             (c.last_insert_rowid(), true)

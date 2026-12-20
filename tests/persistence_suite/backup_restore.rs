@@ -1879,6 +1879,21 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            "retired_resource_ids" => "DROP INDEX snapshot_resource_ids;
+                DROP TRIGGER retire_series_id;
+                DROP TRIGGER retire_episodes_id;
+                DROP TRIGGER retire_episode_files_id;
+                DROP TRIGGER retire_movie_metadata_id;
+                DROP TRIGGER retire_movies_id;
+                DROP TRIGGER retire_movie_files_id;
+                DROP TRIGGER retire_movie_credits_id;
+                DROP TRIGGER retire_movie_collections_id;
+                DROP TRIGGER retire_custom_formats_id;
+                DROP TRIGGER retire_quality_profiles_id;
+                DROP TRIGGER retire_release_profiles_id;
+                DROP TRIGGER retire_delay_profiles_id;
+                DROP TABLE retired_resource_ids;",
+            "transport_preferences" => "DROP TABLE transport_preferences;",
             "indexer_release_options" => "DROP TABLE indexer_release_options; DROP TABLE indexer_options; ALTER TABLE series DROP COLUMN imdb_id;",
             "client_controls" => "DROP TRIGGER client_control_after_import; DROP TABLE client_controls; DROP TABLE download_scope_options;",
             "v3_refresh_batches" => "DROP TRIGGER v3_refresh_member_removed;

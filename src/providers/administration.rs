@@ -1,4 +1,4 @@
-//! Native administration for the delivered providers. Media filters select whole providers.
+//! Native filters select whole providers. Mounted V3 clients own only their domain.
 use super::*;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -126,7 +126,7 @@ impl ProviderFilter {
         };
         media && self.kind.matches(&provider.settings)
     }
-    fn media(self) -> &'static str {
+    pub(super) fn media(self) -> &'static str {
         match self.media_type {
             MediaDomain::Tv => "tv",
             MediaDomain::Movies => "movies",
@@ -796,12 +796,45 @@ pub struct ProviderBulkUpdate {
 pub struct ProviderBulkResult {
     pub items: Vec<Provider>,
 }
+
+impl Context {
+    fn has_sibling(&self, provider: &Provider) -> bool {
+        let media_type = match self.mounted_domain {
+            None => return false,
+            Some(MediaDomain::Tv) => MediaDomain::Movies,
+            Some(MediaDomain::Movies) => MediaDomain::Tv,
+        };
+        let kind = if provider.settings.is_download_client() {
+            ProviderKind::DownloadClient
+        } else {
+            ProviderKind::Indexer
+        };
+        ProviderFilter { media_type, kind }.matches(provider)
+    }
+
+    fn guard_mounted_bulk(&self, provider: &Provider, changes: &ProviderChanges) -> Result<()> {
+        if self.has_sibling(provider)
+            && (changes.enabled.is_some_and(|v| v != provider.enabled)
+                || changes.priority.is_some_and(|v| v != provider.priority))
+        {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+}
+
 async fn selected(
     context: &Context,
     tx: &Connection,
     selection: &ProviderSelection,
     delete: bool,
 ) -> Result<Vec<Provider>> {
+    if context
+        .mounted_domain
+        .is_some_and(|d| d != selection.media_type)
+    {
+        return Err(conflict());
+    }
     let mut providers = Vec::with_capacity(selection.items.len());
     for entry in &selection.items {
         let (provider, secret) = read(tx, &entry.id.to_string()).await?;
@@ -819,7 +852,7 @@ async fn selected(
             &entry.id.to_string(),
             provider.settings.implementation(),
             secret,
-            &if delete {
+            &if delete && !context.has_sibling(&provider) {
                 Change::Null
             } else {
                 Change::Missing
@@ -835,24 +868,22 @@ pub(crate) const MAX_SCOPE_TAGS: usize = 64;
 /// Tag modes apply to the selection's own domain and kind: indexers keep `provider_scope_tags`
 /// and download clients keep `download_client_tags`. Both tables forbid updates, so every
 /// accepted mode rewrites the provider's rows for that one domain.
-async fn apply_tags(
+pub(super) async fn apply_tags(
     tx: &Connection,
-    selection: &ProviderSelection,
-    provider: &Provider,
+    filter: ProviderFilter,
+    id: &str,
     assignment: &crate::tags::Assignment,
 ) -> Result<()> {
-    let filter = selection.filter();
     let (media, table) = match filter.kind {
         ProviderKind::Indexer => (filter.media(), "provider_scope_tags"),
         ProviderKind::DownloadClient => (filter.media(), "download_client_tags"),
     };
-    let id = provider.id.to_string();
     let mut rows = tx
         .query(
             &format!(
                 "SELECT tag_id FROM {table} WHERE provider_id=? AND media_type=? ORDER BY tag_id"
             ),
-            params![id.as_str(), media],
+            params![id, media],
         )
         .await?;
     let mut before = BTreeSet::new();
@@ -882,13 +913,13 @@ async fn apply_tags(
     }
     tx.execute(
         &format!("DELETE FROM {table} WHERE provider_id=? AND media_type=?"),
-        params![id.as_str(), media],
+        params![id, media],
     )
     .await?;
     for tag in next {
         tx.execute(
             &format!("INSERT INTO {table}(provider_id,media_type,tag_id)VALUES(?,?,?)"),
-            params![id.as_str(), media, tag],
+            params![id, media, tag],
         )
         .await?;
     }
@@ -898,7 +929,72 @@ pub(crate) async fn update(
     State(context): State<Context>,
     input: std::result::Result<Json<ProviderBulkUpdate>, JsonRejection>,
 ) -> Result<Json<ProviderBulkResult>> {
-    let input = input.map_err(|_| bad())?.0;
+    update_selected(
+        context,
+        input.map_err(|_| bad())?.0,
+        IndexerFlags::default(),
+        TransportPreferences::default(),
+    )
+    .await
+}
+
+#[derive(Default)]
+pub(crate) struct IndexerFlags {
+    pub rss: Option<bool>,
+    pub automatic: Option<bool>,
+    pub interactive: Option<bool>,
+}
+impl IndexerFlags {
+    pub fn is_empty(&self) -> bool {
+        self.rss.is_none() && self.automatic.is_none() && self.interactive.is_none()
+    }
+
+    async fn apply(
+        &self,
+        tx: &Connection,
+        filter: ProviderFilter,
+        provider: &Provider,
+        shared: bool,
+    ) -> Result<bool> {
+        let current = |op| indexer_operation_enabled(provider, filter.media_type, op);
+        let rss = self.rss.unwrap_or_else(|| current(IndexerOperation::Rss));
+        let automatic = self
+            .automatic
+            .unwrap_or_else(|| current(IndexerOperation::Automatic));
+        let interactive = self
+            .interactive
+            .unwrap_or_else(|| current(IndexerOperation::Interactive));
+        if filter.kind != ProviderKind::Indexer
+            || ((automatic || interactive)
+                && (matches!(provider.settings, ProviderSettings::Torrentrss { .. })
+                    || provider
+                        .settings
+                        .tracker_parts()
+                        .is_some_and(|(k, _, _)| !k.searchable())))
+        {
+            return Err(bad());
+        }
+        let id = provider.id.to_string();
+        let enabled = rss || automatic || interactive;
+        if shared && enabled && !provider.enabled {
+            return Err(conflict());
+        }
+        if tx.execute(
+            "UPDATE provider_scopes SET enable_rss=?,enable_automatic_search=?,enable_interactive_search=? WHERE provider_id=? AND media_type=?",
+            params![i64::from(rss),i64::from(automatic),i64::from(interactive),id,filter.media()],
+        ).await? != 1 {
+            return Err(conflict());
+        }
+        Ok(if shared { provider.enabled } else { enabled })
+    }
+}
+
+pub(crate) async fn update_selected(
+    context: Context,
+    input: ProviderBulkUpdate,
+    flags: IndexerFlags,
+    preferences: TransportPreferences,
+) -> Result<Json<ProviderBulkResult>> {
     input.selection.validate()?;
     if input
         .selection
@@ -910,7 +1006,9 @@ pub(crate) async fn update(
     }
     if (input.changes.enabled.is_none()
         && input.changes.priority.is_none()
-        && input.changes.tags.is_none())
+        && input.changes.tags.is_none()
+        && flags.is_empty()
+        && preferences == TransportPreferences::default())
         || input
             .changes
             .priority
@@ -931,12 +1029,24 @@ pub(crate) async fn update(
         for provider in &providers { changes.capture(&tx, &provider.id.to_string(), Some(&provider.settings), None).await?; }
         let mut items=Vec::with_capacity(providers.len());
         for provider in providers {
+            context.guard_mounted_bulk(&provider, &input.changes)?;
+            let id = provider.id.to_string();
+            let filter = input.selection.filter();
             if let Some(assignment) = &input.changes.tags {
-                apply_tags(&tx, &input.selection, &provider, assignment).await?;
+                apply_tags(&tx, filter, &id, assignment).await?;
             }
-            if tx.execute("UPDATE providers SET enabled=?,priority=?,revision=revision+1 WHERE id=? AND revision=?",params![i64::from(input.changes.enabled.unwrap_or(provider.enabled)),i64::from(input.changes.priority.unwrap_or(provider.priority)),provider.id.to_string(),provider.revision]).await?!=1 {return Err(conflict());}
-            backoff::reconcile(&tx,&provider.id.to_string()).await?;
-            items.push(read(&tx,&provider.id.to_string()).await?.0);
+            let enabled = if flags.is_empty() {
+                input.changes.enabled.unwrap_or(provider.enabled)
+            } else {
+                flags.apply(&tx, filter, &provider, context.has_sibling(&provider)).await?
+            };
+            if tx.execute("UPDATE providers SET enabled=?,priority=?,revision=revision+1 WHERE id=? AND revision=?",params![i64::from(enabled),i64::from(input.changes.priority.unwrap_or(provider.priority)),id.as_str(),provider.revision]).await?!=1 {return Err(conflict());}
+            preferences.store(&tx,&id,filter.media()).await?;
+            backoff::reconcile(&tx,&id).await?;
+            if context.mounted_domain.is_some() {
+                crate::completed_download_handling::reconcile(&tx,Some(&id),None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
+            }
+            items.push(read(&tx,&id).await?.0);
         }
         changes.mark(&tx).await?;
         bounded(ProviderBulkResult{items})
@@ -967,6 +1077,10 @@ pub(crate) async fn delete(
                 .await?;
         }
         for provider in providers {
+            if context.has_sibling(&provider) {
+                delete_scope(&tx, &provider, input.filter().media()).await?;
+                continue;
+            }
             if tx
                 .execute(
                     "DELETE FROM providers WHERE id=? AND revision=?",
@@ -983,6 +1097,52 @@ pub(crate) async fn delete(
     }
     .await;
     finish(tx, outcome).await
+}
+
+/// Mirror provider deletion for rows owned by this domain without deleting the
+/// sibling's credentials, scoped tags, release profiles or download bindings.
+async fn delete_scope(tx: &Connection, provider: &Provider, media: &str) -> Result<()> {
+    let id = provider.id.to_string();
+    if provider.revision == 9007199254740991
+        || tx
+            .execute(
+                "UPDATE providers SET revision=revision+1 WHERE id=? AND revision=?",
+                params![id.as_str(), provider.revision],
+            )
+            .await?
+            != 1
+    {
+        return Err(conflict());
+    }
+    // These references belong to the provider, not to the scope's cascading FK.
+    for sql in [
+        "DELETE FROM rss_schedules WHERE (indexer_id=?1 OR client_id=?1) AND media_type=?2",
+        "DELETE FROM download_refresh_schedules WHERE provider_id=?1 AND media_type=?2",
+        "DELETE FROM download_processing_policies WHERE provider_id=?1 AND media_type=?2",
+        "DELETE FROM download_failure_policies WHERE provider_id=?1 AND media_type=?2",
+    ] {
+        tx.execute(sql, params![id.as_str(), media]).await?;
+    }
+    if tx
+        .execute(
+            "DELETE FROM provider_scopes WHERE provider_id=? AND media_type=?",
+            params![id.as_str(), media],
+        )
+        .await?
+        != 1
+    {
+        return Err(conflict());
+    }
+    backoff::reconcile(tx, &id).await?;
+    crate::completed_download_handling::reconcile(tx, Some(&id), None)
+        .await
+        .map_err(|e| {
+            Error::Plain(
+                e.0,
+                e.1,
+                "Completed download handling reconciliation failed",
+            )
+        })
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -1032,7 +1192,24 @@ struct Candidate {
 async fn snapshots(context: &Context, filter: ProviderFilter) -> Result<Vec<Candidate>> {
     let conn = context.db.connect().await?;
     let tx = conn.transaction().await?;
-    let mut rows=tx.query("SELECT p.id,p.revision FROM providers p WHERE p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind=?) AND EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?) ORDER BY p.priority,p.name,p.id LIMIT ?",params![filter.kind.database(),filter.media(),(MAX_TESTS+1) as i64]).await?;
+    // A shared native indexer may be enabled exclusively on the other mount.
+    let mounted_indexer = context.mounted_domain.is_some() && filter.kind == ProviderKind::Indexer;
+    let mut rows = tx
+        .query(
+            "SELECT p.id,p.revision FROM providers p
+         JOIN provider_implementations i ON i.implementation=p.implementation
+         JOIN provider_scopes s ON s.provider_id=p.id
+         WHERE p.enabled=1 AND i.kind=? AND s.media_type=?
+           AND (?=0 OR s.enable_rss OR s.enable_automatic_search OR s.enable_interactive_search)
+         ORDER BY p.priority,p.name,p.id LIMIT ?",
+            params![
+                filter.kind.database(),
+                filter.media(),
+                i64::from(mounted_indexer),
+                (MAX_TESTS + 1) as i64
+            ],
+        )
+        .await?;
     let mut ids = Vec::new();
     while let Some(row) = rows.next().await? {
         ids.push((row.get::<String>(0)?, row.get::<i64>(1)?));
@@ -1127,6 +1304,15 @@ async fn execute_batch(
             Ok(Some(Ok((id, result)))) => {
                 let index = indices.remove(&id).ok_or_else(corrupt)?;
                 items[index].outcome = match result {
+                    Ok(result)
+                        if context.mounted_domain.is_some() && result.0.result.has_warnings() =>
+                    {
+                        ProviderBatchOutcome::Failure {
+                            code: "provider_test_warning".into(),
+                            message: "Check the client settings".into(),
+                            retry_after_seconds: None,
+                        }
+                    }
                     Ok(result) => ProviderBatchOutcome::Success {
                         tested_at: result.0.tested_at,
                     },
