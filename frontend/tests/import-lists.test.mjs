@@ -393,3 +393,16 @@ test('an unset optional select is omitted rather than rejected; a required one s
   d.settings.period='yearly';
   assert.match(buildInput(d,spec).error,/^Period must be one of weekly, monthly/);
 });
+
+test('a new or re-domained draft starts at the domain minimum, so the default interval saves',()=>{
+  const rss={...custom,implementation:'rss',label:'RSS list',default_interval_minutes:360,min_interval_minutes:360,domain_min_interval_minutes:[{media_type:'movies',minutes:720}]};
+  assert.equal(blankDraft(rss,'tv').intervalMinutes,360);
+  const movie=blankDraft(rss,'movies');
+  assert.equal(movie.intervalMinutes,720);
+  movie.monitor='none';movie.enableAutomaticAdd=false;movie.settings.url='https://example.com/feed.xml';
+  assert.equal(buildInput(movie,rss).ok,true,'the untouched default interval validates');
+  const tv=blankDraft(rss,'tv');
+  assert.equal(withDomain(tv,'movies',rss).intervalMinutes,720,'switching to movies raises it');
+  assert.equal(withDomain({...tv,intervalMinutes:1440},'movies',rss).intervalMinutes,1440,'a longer interval is kept');
+  assert.equal(withDomain(withDomain(tv,'movies',rss),'tv',rss).intervalMinutes,720,'switching back never lowers it');
+});

@@ -707,7 +707,7 @@
         <label class="inline"><input type="checkbox" bind:checked={draft.enabled}/> Enabled</label>
         {#if !editing&&supportedDomains(impl).length>1}
           <label>Media type
-            <select aria-label="Media type" value={draft.media} onchange={e=>{if(draft)draft=withDomain(draft,e.currentTarget.value==='movies'?'movies':'tv');}}>
+            <select aria-label="Media type" value={draft.media} onchange={e=>{if(draft)draft=withDomain(draft,e.currentTarget.value==='movies'?'movies':'tv',impl??undefined);}}>
               {#each supportedDomains(impl) as d (d)}<option value={d}>{DOMAIN_LABELS[d]}</option>{/each}
             </select>
           </label>

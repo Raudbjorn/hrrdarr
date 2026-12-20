@@ -66,16 +66,24 @@ export function blankDraft(impl: ImportListImplementation, media: MediaDomain = 
     name: impl.label, implementation: impl.implementation, media,
     enabled: true, enableAutomaticAdd: true, searchOnAdd: false, monitor: 'all',
     qualityProfileId: '', rootFolderId: '', minimumAvailability: 'released', seriesType: 'standard', seasonFolder: true,
-    intervalMinutes: impl.default_interval_minutes, tagIds: [], settings, secrets: {}, cleared: [], defaulted: {},
+    // Never below the minimum for this domain and the default settings (RSS movie lists: 12 h).
+    intervalMinutes: Math.max(impl.default_interval_minutes, minimumInterval(impl, settings, media)),
+    tagIds: [], settings, secrets: {}, cleared: [], defaulted: {},
   };
 }
 
-/** Switching domain drops everything scoped to the old domain (tags, profile, root, tv-only monitor modes). */
-export function withDomain(draft: ImportListDraft, media: MediaDomain): ImportListDraft {
+/**
+ * Switching domain drops everything scoped to the old domain (tags, profile, root, tv-only monitor
+ * modes). Given the implementation, an interval below the new domain's minimum is raised to it.
+ */
+export function withDomain(draft: ImportListDraft, media: MediaDomain, impl?: ImportListImplementation): ImportListDraft {
   if (draft.media === media) return draft;
+  const floor = impl ? minimumInterval(impl, draft.settings, media) : 0;
+  const current = Number(draft.intervalMinutes);
   return {
     ...draft, media, tagIds: [], qualityProfileId: '', rootFolderId: '',
     monitor: media === 'movies' && draft.monitor !== 'all' && draft.monitor !== 'none' ? 'all' : draft.monitor,
+    intervalMinutes: Number.isFinite(current) && current < floor ? floor : draft.intervalMinutes,
   };
 }
 
