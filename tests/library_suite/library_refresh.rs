@@ -91,6 +91,7 @@ fn movie() -> MovieDetails {
         alternative_titles: None,
         collection: Default::default(),
         credits: None, // Reasoning: new MovieDetails field; None preserves stored credits, keeping this fixture's prior semantics.
+        recommendations: None, // Reasoning: new #122 field; None preserves stored recommendations, as before it existed.
     }
 }
 async fn apply(
