@@ -9,9 +9,15 @@ impl Checker {
     pub(super) async fn activate(self: &Arc<Self>, db: &Database) -> Result<(), StorageError> {
         let c = db.connect().await?;
         let at = chrono::Utc::now().timestamp();
-        c.execute("UPDATE release_check_runs SET status='failed',completed_at=?,detail='Release check interrupted.' WHERE completed_at IS NULL",[at]).await?;
         let previous=c.query("SELECT next_run_at FROM release_check_runs WHERE next_run_at IS NOT NULL ORDER BY rowid DESC LIMIT 1",()).await?
             .next().await?.map(|r|r.get::<i64>(0)).transpose()?;
+        // Completing an interruption can evict the last settled receipt in the same write.
+        c.execute(
+            "UPDATE release_check_runs SET status='failed',completed_at=?,next_run_at=?,
+             detail='Release check interrupted.' WHERE completed_at IS NULL",
+            params![at, previous],
+        )
+        .await?;
         let id = self
             .reserve(&c, false, at)
             .await?

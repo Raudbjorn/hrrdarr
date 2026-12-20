@@ -164,10 +164,14 @@ Stop the service and run `hrrdarr issue-admin-reset /absolute/path/to/library.db
 the database owner. Use the path to the existing local installation. This creates
 a private `library.db.reset` file and leaves the current login and API keys active.
 Restart on loopback with [direct local access](docs/host-api.md#general-settings).
+If you use proxy TLS, disconnect the proxy first. Temporarily set `HRRDARR_TLS=off`
+and allow the loopback host for this restart. Include the configured URL base.
 Within 15 minutes, open **Use a recovery token** on the sign-in
 page, paste the file contents, and enter a new username and password. Completing
 the reset signs out all sessions and revokes all three application keys. Generate
 new keys for clients in General settings. The consumed token cannot be used again.
+Restore the original host and proxy TLS settings and restart the service before
+reconnecting the proxy.
 
 Recovery requires write access to the data directory. It removes the token file
 before replacing the account. If interrupted, try signing in before requesting

@@ -240,6 +240,19 @@ async fn restarting_applies_the_saved_prefix_without_merging_application_key_sco
         assert_eq!(report["appName"], name);
         // Clients need the externally mounted path to form further V3 requests.
         assert_eq!(report["urlBase"], format!("{PREFIX}/{app}"));
+        let schema =
+            json_reply(own.get(format!("{root}/{app}/api/v3/indexer/schema")), 200).await?;
+        let provider = &schema[0];
+        assert_eq!(
+            provider["infoLink"],
+            format!(
+                "https://wiki.servarr.com/{app}/supported#{}",
+                provider["implementation"]
+                    .as_str()
+                    .unwrap()
+                    .to_ascii_lowercase()
+            )
+        );
         assert_eq!(other.get(&status).send().await?.status(), 401);
         assert_eq!(native.get(&status).send().await?.status(), 401);
         assert_eq!(own.get(format!("{root}{HOST}")).send().await?.status(), 401);

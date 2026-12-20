@@ -74,6 +74,10 @@ work use the same owners.
 
 Overdue intervals coalesce. Pending work keeps its identity across restarts.
 A cancelled request that never started cannot masquerade as a completed pass.
+Download, RSS, scheduled backup and recycle commands queued before migration
+0159 lack the schedule revision that admitted them. They finish without changing
+the current deadline. If it is overdue, the next tick can run that job once
+more. New commands record their revision at admission.
 See [maintenance](housekeeping.md) for retention and cancellation boundaries.
 The manual-only diagnostic runs for four seconds, yields the worker between
 ticks and resumes against its stored deadline. An unknown diagnostic name

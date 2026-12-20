@@ -616,6 +616,15 @@ mod tests {
             c.execute("UPDATE release_check_runs SET next_run_at=?", [due])
                 .await
                 .unwrap();
+            // The next interruption evicts the last settled deadline at the 32-row limit.
+            c.execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<31)
+                 INSERT INTO release_check_runs(id,status,started_at,completed_at,priority)
+                 SELECT printf('%036d',i),'failed',1,2,0 FROM n",
+                (),
+            )
+            .await
+            .unwrap();
             c.execute(
                 "INSERT INTO release_check_runs(id,started_at,priority) VALUES(?,1,1)",
                 [interrupted.clone()],
@@ -629,11 +638,14 @@ mod tests {
         let mut updates = checker.report.subscribe();
         updates.wait_for(|s| s.history.len() == 1).await.unwrap();
         let c = db.connect().await.unwrap();
-        let row=c.query("SELECT status,detail,(SELECT next_run_at FROM release_check_runs ORDER BY rowid DESC LIMIT 1)
+        let row=c.query("SELECT status,detail,next_run_at,(SELECT next_run_at FROM release_check_runs ORDER BY rowid DESC LIMIT 1),
+            (SELECT count(*) FROM release_check_runs)
             FROM release_check_runs WHERE id=?",[interrupted]).await.unwrap().next().await.unwrap().unwrap();
         assert_eq!(row.get::<String>(0).unwrap(), "failed");
         assert_eq!(row.get::<String>(1).unwrap(), "Release check interrupted.");
         assert_eq!(row.get::<i64>(2).unwrap(), due);
+        assert_eq!(row.get::<i64>(3).unwrap(), due);
+        assert_eq!(row.get::<i64>(4).unwrap(), 32);
         drop(c);
         drop(checker);
         drop(db);

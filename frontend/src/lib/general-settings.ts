@@ -188,7 +188,7 @@ export function hostWriteError(input: HostWrite, current?: HostPreferences): str
   if (v.bind && !validBind(v.bind)) return 'Use a loopback IP address and a port from 1 to 65535.';
   if (v.url_base && !/^(\/[a-zA-Z0-9_-]+)+$/.test(v.url_base)) return 'Use a URL base such as /media, without a trailing slash.';
   for (const key of ['allowed_hosts', 'trusted_networks'] as const) {
-    if (!v[key]) continue;
+    if (/^ *$/.test(v[key])) continue;
     const items = v[key].split(',');
     const check = key === 'allowed_hosts' ? validHost : validNetwork;
     if (items.length > MAX_LIST_ENTRIES || !items.every(item => check(item.trim()))) {
@@ -196,7 +196,7 @@ export function hostWriteError(input: HostWrite, current?: HostPreferences): str
     }
   }
   const effective = (key: HostField) => current?.sources[key] === 'environment' ? current.effective[key] : v[key];
-  if (current && effective('tls') === 'proxy' && (!effective('allowed_hosts') || !effective('trusted_networks'))) {
+  if (current && effective('tls') === 'proxy' && (!effective('allowed_hosts').trim() || !effective('trusted_networks').trim())) {
     return 'Proxy TLS requires both allowed hosts and trusted networks after environment overrides.';
   }
   return '';

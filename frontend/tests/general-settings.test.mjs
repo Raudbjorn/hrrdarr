@@ -96,12 +96,16 @@ test('installed host capabilities and stored source do not inherit deployment-on
 test('validate all eight values including stored choices shadowed by environment overrides', () => {
   const check = (fields, model=current) => hostWriteError({revision:1,stored:{...blank,...fields}},model);
   assert.equal(check({}), '');
+  assert.equal(check({allowed_hosts:'   ', trusted_networks:' ', log_level:'warn'}), '');
+  assert.match(check({tls:'proxy',allowed_hosts:'  ',trusted_networks:'::1'}),/allowed hosts/);
+  assert.match(check({tls:'proxy',allowed_hosts:'host.test',trusted_networks:'  '}),/trusted networks/);
   assert.equal(check({
     bind:'[::1]:65535',allowed_hosts:'host.local,127.0.0.1,[::1]',trusted_networks:'::1,10.0.0.0/8',
     tls:'proxy',proxy:'https://proxy.local:8443',url_base:'/library/movies-v2',log_level:'error',update_channel:'preview',
   }), '');
   for (const fields of [
     {bind:'0.0.0.0:1234'},{bind:'127.0.0.1:0'},{bind:'[::2]:80'},{bind:'127.0.0.1:65536'},
+    {allowed_hosts:'host.test, ,x'},{trusted_networks:' ,::1'},{trusted_networks:'\t'},
     {allowed_hosts:'*.example.org'},{allowed_hosts:'media.test:80'},{allowed_hosts:'x,'.repeat(64)+'x'},
     {trusted_networks:'10.0.0.0/33'},{trusted_networks:'::1/129'},{trusted_networks:'127.0.0.1,'},
     {url_base:'//host'},{url_base:'/app/../'},{url_base:'/app/'},{url_base:'/'+'a'.repeat(128)},
