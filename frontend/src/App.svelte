@@ -277,11 +277,11 @@
     if(items.length===ids.length)moveEditor?.choose(items);
   }
   let tagEditor = $state<ReturnType<typeof LibraryTagsPanel>>();
-  async function editSelectionTags(ids:number[]) {
+  async function editSelectionTags(ids:number[], owners:LibraryItem[]) {
     const scope=domain;
     tagsOpen=true;
     await tick();
-    if (domain===scope) await tagEditor?.useSelection(ids);
+    if (domain===scope) await tagEditor?.useSelection(ids, owners);
   }
   let selectedEpisodes = $state<number[]>([]);
   let manualOpen=$state(false), scanOpen=$state(false), tagsOpen=$state(false);

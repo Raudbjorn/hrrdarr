@@ -12,7 +12,7 @@ try {
   page.on('pageerror',e=>errors.push(e.message));
   const defaults={layout:'table',sort:'title',descending:false,limit:25,filters:[]};
   let stale=false, conflict=false, tagsOffline=false;
-  const writes=[], bulk=[];
+  const writes=[], bulk=[], tagEdits=[];
   let incomplete=false, oversized=false;
   const title=(media_type,id)=>({id,media_type,title:media_type+' match '+id,settings:{},statistics:{file_count:0,size_on_disk:0}});
   await page.route('**/api/**',async route=>{
@@ -22,12 +22,19 @@ try {
     if(path.endsWith('/editor') && route.request().method()==='PUT'){
       const input=route.request().postDataJSON();
       const domain=path.split('/')[3];
+      if(input.patch.tags){
+        tagEdits.push({domain,...input});
+        return route.fulfill({json:input.ids.map(id=>({...title(domain,id),tag_ids:input.patch.tags.ids}))});
+      }
       bulk.push({domain,...input});
       return route.fulfill({json:input.ids.map(id=>({...title(domain,id),monitored:input.patch.monitored}))});
     }
+    const owner=/^\/api\/v1\/(tv\/series|movies)\/(\d+)$/.exec(path);
+    if(owner)return route.fulfill({json:{...title(owner[1]==='movies'?'movies':'tv',Number(owner[2])),tag_ids:[]}});
     if(path.endsWith('/tags')){
       if(tagsOffline)return route.fulfill({status:503,json:{error:{message:'Tags offline.'}}});
-      return route.fulfill({json:[{id:8,label:'one'},{id:9,label:'two'}]});
+      const media_type=path.split('/')[3];
+      return route.fulfill({json:[{id:8,label:'one',media_type},{id:9,label:'two',media_type}]});
     }
     if(path.endsWith('/quality-profiles')){
       const offset=Number(url.searchParams.get('offset'));
@@ -102,6 +109,19 @@ try {
     const lastMatch=page.getByLabel('Select '+domain+' match 28',{exact:true});
     await lastMatch.waitFor();
     assert.equal(await lastMatch.isChecked(),true);
+    // The tag editor accepts 25 titles, all on the previous page in this selection.
+    const tail=[26,27,28].map(id=>page.getByLabel('Select '+domain+' match '+id,{exact:true}));
+    for(const box of tail)await box.uncheck();
+    await action('Edit tags for selection').click();
+    const tags=page.getByRole('region',{name:'Library tags',exact:true});
+    await tags.getByText(/Current assignments loaded/).waitFor();
+    assert.equal(await tags.getByRole('checkbox',{checked:true}).count(),25);
+    await tags.getByLabel('one',{exact:true}).check();
+    await action('Apply tags').click();
+    await tags.getByText('Tags saved for 25 library items.').waitFor();
+    assert.deepEqual(tagEdits.at(-1),{domain,ids:Array.from({length:25},(_,i)=>i+1),patch:{tags:{mode:'add',ids:[8]}}});
+    await page.getByText('Edit library tags',{exact:true}).click();
+    for(const box of tail)await box.check();
     await action('Monitor selected').click();
     await page.getByText('Updated monitoring for 28 selected titles.').waitFor();
     assert.deepEqual(bulk.at(-1),{domain,ids:Array.from({length:28},(_,i)=>i+1),patch:{monitored:true}});

@@ -14,7 +14,7 @@
     columns?:typeof columnKeys;domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
     onmove:(ids:number[],owners:LibraryItem[])=>void;
     savedFilter:LibrarySavedFilter|null;onfilter:(value:LibrarySavedFilter|null)=>void;
-    ontags:(ids:number[])=>void;
+    ontags:(ids:number[],owners:LibraryItem[])=>void;
     onrefresh:(ids:number[],owners:LibraryItem[])=>Promise<void>;refreshingTitles:boolean;
     onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch | LibraryUpdate[],owners:LibraryItem[])=>Promise<boolean>;
     query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
@@ -154,7 +154,7 @@
           <button disabled={locked||presetLocked||!preset} onclick={()=>preset&&monitor({episode_monitor:preset})}>Apply episode monitoring</button>
           {#if presetLocked}<p>Finish editing or loading the current title before applying a preset.</p>{/if}
         {/if}
-        <button disabled={locked||loading||ids.length>25} onclick={()=>ontags(ids)}>Edit tags for selection</button>
+        <button disabled={locked||loading||ids.length>25} onclick={()=>ontags(ids,owners)}>Edit tags for selection</button>
         {#if ids.length>25}<p>Choose at most 25 titles for a tag edit.</p>{/if}
         <button disabled={locked} onclick={clearSelection}>Clear selection</button>
         {#key ids.join(',')}
