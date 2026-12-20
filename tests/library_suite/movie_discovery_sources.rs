@@ -546,3 +546,83 @@ async fn discovery_batches_guard_revision_defaults_replays_and_searches() -> Res
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_interrupted_refresh_recovers_without_a_partial_snapshot() -> Result<(), Error> {
+    let h = harness().await?;
+    seed(&h).await?;
+    h.refresh_feed("succeeded").await;
+    let c = h.db.connect().await?;
+    let before = h.get("/api/v1/movies/discover?sort=title").await;
+    assert_eq!(before["feed"]["revision"], 1);
+    h.peer.lock().unwrap()["trending"] =
+        json!([film(501, "Shared", 2001), film(507, "Newer", 2007)]);
+    // The snapshot write fails after the sources were fetched, as a crash before commit would.
+    c.execute_batch(
+        "CREATE TABLE interrupt_once(n INTEGER); INSERT INTO interrupt_once VALUES(1);
+         CREATE TRIGGER interrupt_snapshot BEFORE INSERT ON movie_discovery_candidates
+         WHEN EXISTS(SELECT 1 FROM interrupt_once) BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+    )
+    .await?;
+    let (status, queued) = h
+        .call(
+            "POST",
+            "/api/v1/movies/discover/refresh-commands",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, 202, "{queued}");
+    let path = format!(
+        "/api/v1/movies/discover/refresh-commands/{}",
+        queued["id"].as_str().unwrap()
+    );
+    let driver =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
+    // Scheduled maintenance can win the shared claim first; the failed iteration recovers itself.
+    let mut interrupted = Value::Null;
+    for _ in 0..8 {
+        let _ = driver.step().await;
+        interrupted = h.get(&path).await;
+        if interrupted["attempts"] == 1 {
+            break;
+        }
+    }
+    assert_eq!(interrupted["status"], "queued", "{interrupted}");
+    assert_eq!(interrupted["attempts"], 1);
+    // Nothing of the interrupted run is visible: same revision, same candidates.
+    let during = h.get("/api/v1/movies/discover?sort=title").await;
+    assert_eq!(during["feed"]["revision"], 1);
+    assert_eq!(during["items"], before["items"]);
+    assert_eq!(during["feed"]["refresh"]["status"], "queued");
+
+    c.execute("DELETE FROM interrupt_once", ()).await?;
+    let mut done = Value::Null;
+    for _ in 0..8 {
+        driver.step().await.unwrap();
+        done = h.get(&path).await;
+        if done["status"] == "succeeded" {
+            break;
+        }
+    }
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["attempts"], 2);
+    let after = h.get("/api/v1/movies/discover?sort=title").await;
+    assert_eq!(after["feed"]["revision"], 2);
+    assert!(after["feed"]["refresh"].is_null());
+    assert_eq!(H::ids(&after), [502, 507, 504, 506, 501, 505, 503]);
+    assert_eq!(
+        h.scalar("SELECT count(*)-count(DISTINCT tmdb_id) FROM movie_discovery_candidates")
+            .await,
+        0
+    );
+    assert_eq!(
+        h.scalar(
+            "SELECT count(*) FROM discovery_refresh_commands WHERE status IN ('queued','running')"
+        )
+        .await,
+        0
+    );
+    Ok(())
+}
