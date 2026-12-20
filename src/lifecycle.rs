@@ -163,7 +163,7 @@ impl Control {
         db: &Database,
         app: &axum::Router,
         bound: std::net::SocketAddr,
-        authority: &str,
+        host: &crate::host::HostConfig,
     ) -> Result<(), crate::db::Error> {
         use axum::{
             body::{Body, to_bytes},
@@ -177,10 +177,16 @@ impl Control {
         let launcher = self.launcher().ok_or("missing trial supervisor")?;
         let previous = tokio::task::spawn_blocking(move || launcher.previous()).await??;
         for uri in ["/api/v1/auth/status", "/"] {
-            let request = Request::get(uri)
-                .header("host", authority)
-                .extension(ConnectInfo(bound))
-                .body(Body::empty())?;
+            let mut request = Request::get(format!("{}{uri}", host.url_base()))
+                .header("host", host.local_authority(bound));
+            let mut peer = bound;
+            if let Some(proxy) = host.trial_proxy() {
+                peer.set_ip(proxy);
+                request = request
+                    .header("x-forwarded-for", "192.0.2.1")
+                    .header("x-forwarded-proto", "https");
+            }
+            let request = request.extension(ConnectInfo(peer)).body(Body::empty())?;
             let response = app.clone().call(request).await?;
             if !response.status().is_success() {
                 return Err("trial route unavailable".into());

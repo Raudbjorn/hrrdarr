@@ -228,7 +228,7 @@ async fn detail(
 pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     let due = c
         .query(
-            "SELECT EXISTS(SELECT 1 FROM movie_collections WHERE tmdb_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM collection_refresh_commands WHERE status IN ('queued','running','retry_wait') OR created_at>?)",
+            "SELECT EXISTS(SELECT 1 FROM movie_collections WHERE tmdb_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM collection_refresh_commands WHERE status IN ('queued','running','retry_wait') OR (started_at IS NOT NULL AND completed_at>?))",
             [timestamp - INTERVAL_SECONDS],
         )
         .await?

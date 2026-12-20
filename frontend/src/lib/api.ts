@@ -100,7 +100,8 @@ async function fetchApi(path: string, init: RequestInit, timeout: number): Promi
   }
   const deadline = AbortSignal.timeout(timeout);
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
-  const response = await fetch(path, { ...init, signal });
+  const prefix = typeof document === 'undefined' ? '' : document.querySelector<HTMLMetaElement>('meta[name="hrrdarr-base"]')?.content ?? '';
+  const response = await fetch(prefix + path, { ...init, signal });
   if (response.status === 401 && session && session === installedSession && !publicAuth) {
     installedSession = { ...session, csrf: null };
     session.expired();
@@ -815,6 +816,27 @@ export const getHistory = (query: import('./api.generated').HistoryQuery = {}): 
 export const getHostSettings =(): Promise<Result<import('./api.generated').HostSettings>> =>
   request<import('./api.generated').HostSettings>('/api/v1/config/host', undefined, undefined, true);
 
+import type { HostPreferences, HostWrite } from './api.generated';
+import { hostWriteError, sameHostValues, validHostPreferences } from './general-settings.ts';
+const preferencesPath = '/api/v1/config/host/preferences';
+
+export async function getHostPreferences(): Promise<Result<HostPreferences>> {
+  if (!canManageProcess()) return { ok: false, error: 'Administrator sign-in required.' };
+  const result = await request<HostPreferences>(preferencesPath, undefined, undefined, true);
+  return !result.ok || validHostPreferences(result.data)
+    ? result : { ok: false, error: 'Could not verify the saved host settings.' };
+}
+
+export async function saveHostPreferences(input: HostWrite): Promise<Result<HostPreferences>> {
+  if (!canManageProcess()) return { ok: false, error: 'Administrator sign-in required.' };
+  const error = hostWriteError(input);
+  if (error) return { ok: false, error };
+  const result = await request<HostPreferences>(preferencesPath, input, 'PUT', true);
+  return !result.ok || (validHostPreferences(result.data) && result.data.revision === input.revision + 1
+    && sameHostValues(result.data.stored, input.stored))
+    ? result : { ok: false, error: 'Could not verify the host settings change.' };
+}
+
 // File IDs are scoped by domain; owner-qualified readback is required after uncertain writes.
 import type { ExtraFileList, FilePatch, FileResource } from './api.generated';
 import { FILE_PAGE_SIZE, validFileIds, validFileResource, validateFileReadback } from './file-metadata-draft.ts';
@@ -1183,7 +1205,10 @@ export const validTaskKey = (key: unknown): key is string =>
   typeof key === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(key);
 const validTaskTime = (time: number | null) => time === null || Number.isSafeInteger(time);
 const validTaskRun = (run: SystemTaskRun) => run && typeof run.id === 'string' && validUuid(run.id)
-  && typeof run.status === 'string' && typeof run.detail === 'string' && typeof run.cancellable === 'boolean'
+  && ['queued', 'running', 'retry_wait', 'succeeded', 'failed', 'cancelled'].includes(run.status)
+  && (run.priority === 'normal' || run.priority === 'high')
+  && (run.progress === null || (Number.isInteger(run.progress) && run.progress >= 0 && run.progress <= 100))
+  && typeof run.detail === 'string' && typeof run.cancellable === 'boolean'
   && validTaskTime(run.started_at) && validTaskTime(run.completed_at);
 const validTask = (task: SystemTask) => task && validTaskKey(task.key) && typeof task.name === 'string'
   && (task.media_type === null || task.media_type === 'tv' || task.media_type === 'movies')

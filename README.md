@@ -110,8 +110,9 @@ enabled.
 Build with `npm --prefix frontend run build` and `cargo build --locked --release --bin hrrdarr`.
 Install `target/release/hrrdarr` and place the **contents** of `frontend/dist/` in a `web/`
 directory beside the executable. Keep this bundle owner-controlled and immutable while the
-server runs; store the database and credentials separately. On loopback, open the printed
-listener URL. No Vite process is needed. An absent `web/` gives API-only mode; a partial
+server runs. Store the database and credentials separately. On loopback, open the printed
+listener URL with any configured [URL base](docs/host-api.md#general-settings) appended.
+No Vite process is needed. An absent `web/` gives API-only mode; a partial
 bundle or symlink in the asset tree stops startup. Other bind addresses never serve the UI.
 
 The installed UI defaults to the bound address and localhost on the actual port. An explicit
@@ -122,7 +123,8 @@ private. See [host configuration](docs/host-api.md).
 
 1. Start the installed application with an embedded database in a private, writable
    directory. Open the printed loopback URL directly on the server. First-time setup
-   requires a local connection without a proxy.
+   requires a local connection without a proxy. Enroll the administrator before
+   enabling proxy-only HTTPS.
 2. Open the owner-only file next to the database as the service user. For the default
    `hrrdarr.db`, the file is `hrrdarr.db.setup`. Paste its contents into **Setup token**.
    Keep this token out of logs, screenshots and shared terminals.
@@ -161,10 +163,15 @@ restarting. If you cancel the restore, retry with the same unexpired token.
 Stop the service and run `hrrdarr issue-admin-reset /absolute/path/to/library.db` as
 the database owner. Use the path to the existing local installation. This creates
 a private `library.db.reset` file and leaves the current login and API keys active.
-Restart on loopback. Within 15 minutes, open **Use a recovery token** on the sign-in
+Restart on loopback with [direct local access](docs/host-api.md#general-settings).
+If you use proxy TLS, disconnect the proxy first. Temporarily set `HRRDARR_TLS=off`
+and allow the loopback host for this restart. Include the configured URL base.
+Within 15 minutes, open **Use a recovery token** on the sign-in
 page, paste the file contents, and enter a new username and password. Completing
 the reset signs out all sessions and revokes all three application keys. Generate
 new keys for clients in General settings. The consumed token cannot be used again.
+Restore the original host and proxy TLS settings and restart the service before
+reconnecting the proxy.
 
 Recovery requires write access to the data directory. It removes the token file
 before replacing the account. If interrupted, try signing in before requesting
@@ -181,6 +188,7 @@ existing file. Never send recovery tokens in a URL or include them in support lo
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Use a Turso/libSQL endpoint instead (both required). |
 | `HRRDARR_BIND` | Listen address (default `127.0.0.1:8760`). |
 | `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host allowlist (installed UI defaults above) and trusted proxies (off by default). |
+| `HRRDARR_URL_BASE`, `HRRDARR_TLS`, `HRRDARR_PROXY`, `HRRDARR_LOG_LEVEL`, `HRRDARR_UPDATE_CHANNEL` | Override [General settings](docs/host-api.md#general-settings) at startup. |
 | `HRRDARR_PROVIDER_KEY` | 64 hex characters (AES-256 key) used to encrypt provider, notification and list credentials. |
 | `HRRDARR_ALLOWED_SCRIPT_PATHS` | Exact executables Custom Script notifications may run; absent means none ([details](docs/host-api.md#custom-script-executable-allowlist)). |
 | `HRRDARR_API_ORIGIN` | Frontend development only: backend origin for the Vite proxy. |

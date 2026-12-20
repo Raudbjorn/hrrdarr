@@ -321,7 +321,7 @@ fn base(
     let mut row = json!({"implementation":implementation,"implementationName":name,"configContract":contract,"protocol":protocol,"tags":[],"fields":fields(app.is_tv(),key,kind,settings,scope)?});
     row["infoLink"] = json!(format!(
         "https://wiki.servarr.com{}/supported#{}",
-        app.prefix(),
+        app.application_path(),
         implementation.to_ascii_lowercase()
     ));
     if kind == Kind::Indexer {

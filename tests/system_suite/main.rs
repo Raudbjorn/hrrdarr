@@ -1,5 +1,6 @@
 mod api_contract;
 mod application_credentials;
+mod diagnostic_commands;
 mod download_root_health;
 mod filesystem_api;
 mod health_client_communication;
@@ -9,6 +10,7 @@ mod health_indexer_client;
 mod health_path_diagnostics;
 mod host_api;
 mod host_forwarding;
+mod host_preferences;
 mod import_api;
 mod metadata_consumers;
 mod metadata_lookup;

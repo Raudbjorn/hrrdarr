@@ -46,6 +46,11 @@ impl std::fmt::Debug for SignIn {
 }
 
 impl SignIn {
+    pub(super) fn set_url_base(&mut self, base: &str) {
+        if let Some(oidc) = &mut self.oidc {
+            oidc.url_base = base.into();
+        }
+    }
     pub(crate) async fn discovery_failed(&self) -> bool {
         let Some(config) = self.oidc.clone() else {
             return false;

@@ -175,7 +175,7 @@ async fn detail(
 }
 
 /// Inside the worker's claim transaction: one scheduled backup per interval. The first interval
-/// starts when the policy is first observed; a due slot with an active backup is skipped.
+/// starts when the policy is first observed; an active manual backup leaves a due slot pending.
 pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     c.execute(
         "UPDATE backup_settings SET next_backup_at=?+interval_days*? WHERE id=1 AND next_backup_at IS NULL",
@@ -195,18 +195,13 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
         .unwrap_or(0);
     if due == 1 {
         enqueue(c, "scheduled", timestamp).await?;
-        c.execute(
-            "UPDATE backup_settings SET next_backup_at=?+interval_days*? WHERE id=1",
-            params![timestamp, DAY_SECONDS],
-        )
-        .await?;
     }
     Ok(())
 }
 pub(super) async fn claim_due(c: &Connection, timestamp: i64) -> Result<Option<BackupCommand>> {
     let Some(r) = c
         .query(
-            "SELECT id FROM backup_commands WHERE status='queued' AND next_attempt_at<=? ORDER BY created_at,id LIMIT 1",
+            "SELECT id FROM backup_commands WHERE name='backup' AND status='queued' AND next_attempt_at<=? ORDER BY created_at,id LIMIT 1",
             [timestamp],
         )
         .await?

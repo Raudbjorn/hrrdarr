@@ -19,6 +19,7 @@
 /api/v1/commands/{id}
 /api/v1/commands/{id}/cancel
 /api/v1/config/host
+/api/v1/config/host/preferences
 /api/v1/config/ui
 /api/v1/download-processing
 /api/v1/download-processing/failure-policies/{provider_id}/{media_type}
