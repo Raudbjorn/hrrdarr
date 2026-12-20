@@ -6,14 +6,16 @@
   import type { CollectionPatch, CollectionRefreshCommand, MovieCollection, QualityProfileSummary, RootFolder, Tag } from './api.generated';
   import type { Result, SettingsWriteState } from './api';
   import {
-    bulkUpdateCollections, getCollection, getCollectionRefresh, listCollectionRefreshes, listCollections, listQualityProfiles,
+    addImportListExclusion, bulkUpdateCollections, deleteImportListExclusion, getCollection, getCollectionRefresh, listCollectionRefreshes, listCollections, listQualityProfiles,
     listRootFolders, listTags, startCollectionRefresh, updateCollection,
   } from './api';
   import {
     AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, draftDirty, draftOf, isActive, lastSyncLabel,
     libraryMonitorPatch, listQuery, monitorPatch, pageCount, nextSearchPollDelay, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, SEARCH_POLL_MIN_MS, searchesOutstanding, searchRequestText, visibleSelection, statusText, toggleId,
+    artworkSrc, downloadedPercent, exclusionAction, exclusionInput, memberStateText, progressLabel, ratingsLabel, titleLines,
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
+  import type { CollectionMovie } from './api.generated';
 
   const LOOKUP_MAX_PAGES = 10;
 
@@ -27,6 +29,10 @@
   let write = $state<SettingsWriteState>('idle'), writeError = $state(''), notice = $state('');
   let refresh = $state<CollectionRefreshCommand | null>(null), refreshError = $state(''), refreshStarting = $state(false), watching = $state(false);
   let searchPollError = $state('');
+  // Artwork routes may answer 404 until artwork is cached; a failed source falls back to text.
+  let failedArt = $state<string[]>([]);
+  const artFailed = (src: string) => { if (!failedArt.includes(src)) failedArt = [...failedArt, src]; };
+  const art = (path: string | null | undefined): string | null => { const src = artworkSrc(path); return src && !failedArt.includes(src) ? src : null; };
   let listVersion = 0, detailVersion = 0, pollTimer: ReturnType<typeof setTimeout> | undefined, pollVersion = 0, alive = true;
 
   const profileNames = $derived(new Map(profiles.map(p => [p.id, p.name] as [number, string])));
@@ -121,6 +127,13 @@
   };
   const savePolicy = () => detail && doWrite(() => updateCollection(detail!.id, policyPatch(draft)), 'Collection settings saved.', true);
   const monitorLibrary = (on: boolean) => detail && doWrite(() => updateCollection(detail!.id, libraryMonitorPatch(on)), on ? 'Library movies monitored.' : 'Library movies unmonitored.');
+  // Exclusion editor: import-list exclusions keep a member out of automatic additions. Imported
+  // (snapshot) exclusions have no edit API and are shown read-only.
+  const exclude = (m: CollectionMovie) => {
+    const input = exclusionInput(m);
+    return input ? doWrite(() => addImportListExclusion(input), `${m.title} excluded from automatic additions.`) : undefined;
+  };
+  const unexclude = (m: CollectionMovie, id: number) => doWrite(() => deleteImportListExclusion(id), `Exclusion removed for ${m.title}.`);
   const bulk = (on: boolean) => {
     const ids = [...selected], patch: CollectionPatch = monitorPatch(on);
     return doWrite(() => bulkUpdateCollections(ids, patch), `${ids.length} collection${ids.length === 1 ? '' : 's'} ${on ? 'monitored' : 'unmonitored'}.`);
@@ -210,7 +223,7 @@
 
 <section aria-label="Collections" aria-busy={loading}>
   <h2>Collections</h2>
-  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds missing movies marked in cinemas or released by a complete refresh from the past 15 days. Refresh again for newer release information. There is no artwork. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
+  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds missing movies marked in cinemas or released by a complete refresh from the past 15 days. Refresh again for newer release information. Posters appear once artwork is available. Excluding a movie keeps collections and import lists from adding it. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
 
   <div role="group" aria-label="Refresh collections">
     <button onclick={startRefresh} disabled={refreshRunning}>Refresh collections</button>
@@ -253,9 +266,10 @@
         {#each items as c (c.id)}
           <li>
             <input type="checkbox" aria-label={`Select ${c.title}`} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
+            {#if art(c.poster)}<img class="thumb" src={art(c.poster)} alt="" loading="lazy" onerror={() => artFailed(c.poster!)} />{/if}
             <strong>{c.title}</strong>
             <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
-            <span>{countsLabel(c)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
+            <span>{countsLabel(c)}</span> · <span>{progressLabel(c.progress)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
             <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? 'Hide' : 'Details for'} {c.title}</button>
           </li>
         {/each}
@@ -273,9 +287,21 @@
       {#if detailLoading && !detail}<p role="status">Loading collection…</p>{/if}
       {#if detailError}<p role="alert">{detailError} <button onclick={() => loadDetail(detailId!, true)}>Retry loading collection</button></p>{/if}
       {#if detail}
-        <h3>{detail.title}</h3>
-        {#if detail.overview}<p>{detail.overview}</p>{/if}
-        <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
+        {@const poster = art(detail.poster)}
+        {@const percent = downloadedPercent(detail.progress)}
+        <div class="collection-head">
+          {#if poster}<img class="poster" src={poster} alt={`${detail.title} poster`} loading="lazy" onerror={() => artFailed(poster)} />
+          {:else}<span class="poster poster-fallback" aria-hidden="true">No poster</span>{/if}
+          <div>
+            <h3>{detail.title}</h3>
+            {#if detail.overview}<p>{detail.overview}</p>{/if}
+            <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
+            <div class="progress" role="group" aria-label="Collection progress">
+              <progress max="100" value={percent} aria-label={`${percent}% of this collection downloaded`}>{percent}%</progress>
+              <span data-collection-progress>{progressLabel(detail.progress)}</span>
+            </div>
+          </div>
+        </div>
 
         <form aria-label="Collection settings" onsubmit={e => { e.preventDefault(); void savePolicy(); }}>
           <fieldset disabled={!idle}>
@@ -307,15 +333,54 @@
           <span>One-shot: changes monitoring of this collection's movies already in the library.</span>
         </div>
 
+        {#snippet memberFacts(m: CollectionMovie)}
+          {@const lines = titleLines(m)}
+          {@const poster = art(m.poster)}
+          {@const action = exclusionAction(m)}
+          {#if poster}<img class="member-poster" src={poster} alt="" loading="lazy" onerror={() => artFailed(poster)} />
+          {:else}<span class="member-poster poster-fallback" aria-hidden="true">No poster</span>{/if}
+          <div class="member-body">
+            <span><strong>{lines.primary}</strong>{m.year ? ` (${m.year})` : ''}</span>
+            {#each lines.secondary as line}<span class="secondary"> · {line}</span>{/each}
+            <span data-member-state={m.state}> · {memberStateText(m.state)}</span>
+            {#if m.movie_id !== null} · movie {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}{#if m.search_request} · {searchRequestText(m.search_request)}{/if}
+            {:else} · not in library · {m.release_status?.replace('_', ' ') ?? 'release unknown'}{/if}
+            {#if m.certification}<span> · Rated {m.certification}</span>{/if}
+            {#if m.ratings.length}<span class="ratings"> · {ratingsLabel(m.ratings)}</span>{/if}
+            {#if m.overview}<p class="overview">{m.overview}</p>{/if}
+            {#if action.kind === 'remove'}
+              <p><span>Excluded from automatic additions.</span> <button type="button" disabled={!idle} onclick={() => unexclude(m, action.id)}>Remove exclusion for {m.title}</button></p>
+            {:else if action.kind === 'imported'}
+              <p><span>Excluded by an imported Radarr exclusion; it cannot be edited here.</span></p>
+            {:else if action.kind === 'add' && m.movie_id === null}
+              <p><button type="button" disabled={!idle} onclick={() => exclude(m)}>Exclude {m.title}</button></p>
+            {/if}
+          </div>
+        {/snippet}
         <h4>In library ({inLibrary.length})</h4>
-        <ul aria-label="Movies in library">
-          {#each inLibrary as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · movie {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}{#if m.search_request} · {searchRequestText(m.search_request)}{/if}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
+        <ul class="members" aria-label="Movies in library">
+          {#each inLibrary as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
         </ul>
         <h4>Missing ({missing.length})</h4>
-        <ul aria-label="Missing movies">
-          {#each missing as m (m.metadata_id)}<li>{m.title}{m.year ? ` (${m.year})` : ''} · not in library · {m.release_status?.replace('_', ' ') ?? 'release unknown'}</li>{:else}<li>No missing movies.</li>{/each}
+        <ul class="members" aria-label="Missing movies">
+          {#each missing as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>No missing movies.</li>{/each}
         </ul>
       {/if}
     </section>
   {/if}
 </section>
+
+<style>
+  .thumb { width: 2rem; height: 3rem; object-fit: cover; vertical-align: middle; border-radius: .2rem; }
+  .collection-head { display: flex; gap: 1rem; align-items: flex-start; }
+  .collection-head > div { min-width: 0; overflow-wrap: anywhere; }
+  .poster { width: 6rem; height: 9rem; flex: 0 0 6rem; border-radius: .25rem; object-fit: cover; }
+  .poster-fallback { display: grid; place-items: center; text-align: center; background: #edf1f4; color: #526574; font-size: .8rem; }
+  .progress { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  .members { list-style: none; padding: 0; display: grid; gap: .75rem; }
+  .members li { display: flex; gap: .75rem; align-items: flex-start; min-width: 0; }
+  .member-poster { width: 3rem; height: 4.5rem; flex: 0 0 3rem; border-radius: .2rem; object-fit: cover; }
+  .member-body { min-width: 0; overflow-wrap: anywhere; }
+  .member-body p { margin-block: .25rem; }
+  .secondary, .ratings { color: #526574; }
+</style>

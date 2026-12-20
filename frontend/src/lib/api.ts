@@ -345,6 +345,8 @@ export const findLibraryByExternalId = (domain: MediaDomain, externalId: number)
 export const updateLibrary = (domain: MediaDomain, id: number, patch: LibraryPatch) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, patch, 'PUT', true) : invalid<LibraryItem>();
 export const listEpisodes = (seriesId: number, offset = 0) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=25&offset=${offset}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) ? request<string[]>(`/api/v1/movies/${movieId}/alternative-titles`, undefined, undefined, true) : invalid<string[]>();
+/** Descriptive facts of a library movie: titles, overview, certification, ratings and artwork routes. Read-only. */
+export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
 export const listMovieCredits = (movieId: number) => validId(movieId) ? request<ApiPage<MovieCredit>>(`/api/v1/movies/credits?movie_id=${movieId}&limit=500`, undefined, undefined, true) : invalid<ApiPage<MovieCredit>>();
 export const monitorEpisode = (id: number, monitored: boolean) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, {monitored}, 'PUT', true) : invalid<Episode>();
 export const previewManualImport = (body: ManualImportRequest) => validId(body.target.id) ? request<Operation>('/api/v1/imports', body, 'POST', true) : invalid<Operation>();

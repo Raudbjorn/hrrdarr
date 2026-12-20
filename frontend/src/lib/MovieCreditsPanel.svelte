@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import type { MovieCredit } from './api.generated';
   import { listMovieAlternativeTitles, listMovieCredits } from './api';
+  import { artworkSrc } from './collections-view';
+  import MovieFactsPanel from './MovieFactsPanel.svelte';
 
   let { movieId }: { movieId: number } = $props();
   let titles = $derived(listMovieAlternativeTitles(movieId));
@@ -10,12 +12,8 @@
   let alive = true, generation = 0;
   const groups = [{kind: 'cast', label: 'Cast'}, {kind: 'crew', label: 'Crew'}] as const;
   const personLink = (id: number) => Number.isSafeInteger(id) && id > 0 ? `https://www.themoviedb.org/person/${id}` : null;
-  function headshot(credit: MovieCredit): string | null {
-    const value = credit.images.find(image => image.cover_type === 'headshot')?.url;
-    if (!value || !URL.canParse(value)) return null;
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
-  }
+  // Headshots load only through the local artwork route; a missing image falls back to text.
+  const headshot = (credit: MovieCredit): string | null => artworkSrc(credit.headshot);
   async function load() {
     const captured = movieId, version = ++generation;
     loading = true; error = ''; credits = []; failedImages = [];
@@ -31,6 +29,8 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++generation; }; });
 </script>
+
+<MovieFactsPanel {movieId} />
 
 <section aria-label="Alternative titles">
   <h2>Alternative titles</h2>
@@ -72,7 +72,7 @@
                 {@const link = personLink(credit.person_tmdb_id)}
                 <li data-credit-id={credit.id}>
                   {#if photo && !failedImages.includes(credit.id)}
-                    <img src={photo} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => failedImages = [...failedImages, credit.id]} />
+                    <img src={photo} alt="" loading="lazy" onerror={() => failedImages = [...failedImages, credit.id]} />
                   {:else}<span class="headshot-fallback">No headshot</span>{/if}
                   <div>
                     {#if link}<a href={link} target="_blank" rel="noopener noreferrer">{credit.person_name}<span class="link-note">{' (TMDb)'}</span></a>
