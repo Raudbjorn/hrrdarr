@@ -108,9 +108,16 @@ pub(super) async fn start(
             )
         }
         _ if key == "housekeeping" || key.starts_with("scene-") => {
-            if let Some(series) = key.strip_prefix("scene-") {
-                if c.execute("UPDATE scene_refresh_schedules SET next_run_at=? WHERE series_id=? AND tvdb_id IS NOT NULL AND running=0",
-                    params![at,series]).await?!=1 {return Err(conflict())}
+            if let Some(series) = key.strip_prefix("scene-")
+                && c.execute(
+                    "UPDATE scene_refresh_schedules SET next_run_at=?
+                     WHERE series_id=? AND tvdb_id IS NOT NULL AND running=0",
+                    params![at, series],
+                )
+                .await?
+                    != 1
+            {
+                return Err(conflict());
             }
             let id = Uuid::new_v4();
             c.execute("INSERT INTO system_task_passes(id,task,status,created_at,next_run_at) VALUES(?,?,'queued',?,?)",
