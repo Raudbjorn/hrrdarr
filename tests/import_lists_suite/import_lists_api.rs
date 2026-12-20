@@ -1250,7 +1250,8 @@ async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_c
         "tv",
         json!({"url": format!("{}/s.json", h.feed_base)}),
     );
-    input["interval_minutes"] = json!(60);
+    // Custom lists now have the reference's 6 hour minimum (#121); offsets below scale with it.
+    input["interval_minutes"] = json!(360);
     let id = h.create(input).await;
     let mut disabled = h.input(
         "Off",
@@ -1281,7 +1282,7 @@ async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_c
     // Age both clocks for each check. The five-minute aggregate sweep must
     // still respect the longer per-list interval and failure cooldown.
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-3500,scheduled_sync_at=scheduled_sync_at-3500")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-21500,scheduled_sync_at=scheduled_sync_at-21500")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
     h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-200,scheduled_sync_at=scheduled_sync_at-200")
@@ -1295,7 +1296,8 @@ async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_c
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
     h.engine.drain().await.unwrap();
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-1900,scheduled_sync_at=scheduled_sync_at-1900")
+    // A failing list retries after min(interval, max(30 min, 6 h minimum)) = 6 h (#121).
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-21700,scheduled_sync_at=scheduled_sync_at-21700")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
 }

@@ -148,7 +148,8 @@ fn cases(h: &Harness) -> Vec<Case> {
             settings: json!({"username": "alice"}),
             secrets: json!({}),
             route: "/".into(),
-            ok_body: json!({"data":{"MediaListCollection":{"lists":[{"entries":[{"media":{"title":{"romaji":"X","english":null}}}]}]}}}),
+            // An airing status is required since #121 (entries without one are skipped).
+            ok_body: json!({"data":{"MediaListCollection":{"lists":[{"entries":[{"media":{"title":{"romaji":"X","english":null},"status":"FINISHED"}}]}]}}}),
             headers: vec![],
             secret_values: vec![],
         },
@@ -247,7 +248,9 @@ async fn schema_declares_domains_secrets_defaults_and_intervals() {
         ("radarr", json!(["movies"])),
     ] {
         assert_eq!(get(name)["domains"], domains, "{name}");
-        assert_eq!(get(name)["default_interval_minutes"], 360, "{name}");
+        // AniList's minimum (and so its default) was raised to the reference's 12 hours (#121).
+        let default = if name == "anilist" { 720 } else { 360 };
+        assert_eq!(get(name)["default_interval_minutes"], default, "{name}");
     }
     for (imp, name) in [
         ("plex", "token"),
@@ -992,7 +995,8 @@ async fn mal_rejects_malformed_documents_and_bounds_paging() {
 // ------------------------------------------------------------------------------------- AniList
 
 fn anilist_entry(romaji: &str, english: Value, year: Value, format: &str) -> Value {
-    json!({"media": {"title": {"romaji": romaji, "english": english}, "startDate": {"year": year}, "format": format}})
+    // An airing status is required since #121: like the reference, entries without one are skipped.
+    json!({"media": {"title": {"romaji": romaji, "english": english}, "startDate": {"year": year}, "format": format, "status": "FINISHED"}})
 }
 fn anilist_doc(lists: Value) -> Value {
     json!({"data": {"MediaListCollection": {"lists": lists}}})
@@ -1084,7 +1088,8 @@ async fn anilist_posts_a_graphql_query_prefers_english_titles_and_dedupes_lists(
     let seen = h.feed.requests();
     let all = seen[0].json();
     assert_eq!(all["variables"], json!({"userName": "alice"}));
-    assert!(!all["query"].as_str().unwrap().contains("status"));
+    // The selection now reads entry and airing `status` fields (#121); no status filter is sent.
+    assert!(!all["query"].as_str().unwrap().contains("$status"));
     assert!(
         all["query"]
             .as_str()
@@ -1210,9 +1215,10 @@ async fn anilist_graphql_errors_unknown_users_shapes_and_caps() {
         "resource_limit"
     );
     // More distinct items than a list may hold also fails (no silent truncation).
+    // An airing status is required since #121 (entries without one are skipped).
     let entries = Value::Array(
         (0..5001)
-            .map(|i| json!({"media": {"title": {"romaji": format!("T{i}")}}}))
+            .map(|i| json!({"media": {"title": {"romaji": format!("T{i}")}, "status": "FINISHED"}}))
             .collect(),
     );
     assert_eq!(
