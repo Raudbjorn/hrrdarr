@@ -317,7 +317,7 @@ async fn deadline(request: axum::extract::Request, next: axum::middleware::Next)
 async fn enqueue(c: &Connection, input: RssInput, timestamp: i64) -> Result<RssCommand> {
     enqueue_target(c, input.target.normalize()?, input.priority, timestamp).await
 }
-async fn enqueue_target(
+pub(super) async fn enqueue_target(
     c: &Connection,
     t: RssTarget,
     priority: CommandPriority,
@@ -399,14 +399,15 @@ async fn cancel(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome=async{
-        let timestamp=now()?;
-        tx.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='cancelled',updated_at=max(updated_at,?) WHERE state IN ('selected','prepared') AND EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=rss_client_attempts.candidate_id AND r.command_id=? AND r.active_attempt=rss_client_attempts.ordinal AND r.status IN ('pending','prepared'))",params![timestamp,id.to_string()]).await?;
-        tx.execute("UPDATE rss_candidates SET status='cancelled',private_payload=NULL,updated_at=?,not_before=NULL,error_code=NULL WHERE command_id=? AND status IN ('pending','prepared')",params![timestamp,id.to_string()]).await?;
-        tx.execute("UPDATE rss_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','running','retry_wait')",params![timestamp,id.to_string()]).await?;
-        bounded(read(&tx,id).await?)
-    }.await;
-    finish(tx, outcome).await
+    let result = cancel_in_transaction(&tx, id).await;
+    finish(tx, result).await
+}
+pub(super) async fn cancel_in_transaction(tx: &Connection, id: Uuid) -> Result<Json<RssCommand>> {
+    let timestamp = now()?;
+    tx.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='cancelled',updated_at=max(updated_at,?) WHERE state IN ('selected','prepared') AND EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=rss_client_attempts.candidate_id AND r.command_id=? AND r.active_attempt=rss_client_attempts.ordinal AND r.status IN ('pending','prepared'))",params![timestamp,id.to_string()]).await?;
+    tx.execute("UPDATE rss_candidates SET status='cancelled',private_payload=NULL,updated_at=?,not_before=NULL,error_code=NULL WHERE command_id=? AND status IN ('pending','prepared')",params![timestamp,id.to_string()]).await?;
+    tx.execute("UPDATE rss_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','running','retry_wait')",params![timestamp,id.to_string()]).await?;
+    bounded(read(tx, id).await?)
 }
 async fn delete(
     State(db): State<Arc<Database>>,
@@ -2023,8 +2024,8 @@ async fn delete_candidate(
     .await;
     finish(tx, outcome).await
 }
-const SCHEDULE_COLUMNS: &str = "id,media_type,indexer_id,indexer_revision,client_id,client_revision,revision,interval_seconds,enabled,next_run_at,last_run_at,error_code,created_at,selection_kind";
-fn schedule_row(r: libsql::Row) -> Result<RssSchedule> {
+pub(super) const SCHEDULE_COLUMNS: &str = "id,media_type,indexer_id,indexer_revision,client_id,client_revision,revision,interval_seconds,enabled,next_run_at,last_run_at,error_code,created_at,selection_kind";
+pub(super) fn schedule_row(r: libsql::Row) -> Result<RssSchedule> {
     Ok(RssSchedule {
         id: Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| bad())?,
         target: target_row(&r, 1, 13)?,

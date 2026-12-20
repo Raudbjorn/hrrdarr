@@ -6,7 +6,7 @@
 //! short IMMEDIATE transaction with no network or filesystem work, so it serialises with the
 //! worker's own IMMEDIATE claim transactions and cannot delete a row mid-claim.
 //!
-//! The job is stateless and idempotent: it has no persisted run record, a restart simply
+//! A receipt records each worker pass. Pruning remains idempotent: a restart
 //! schedules one early run, and an interrupted batch rolls back as a unit.
 use super::*;
 use std::time::{Duration, Instant};
@@ -385,6 +385,79 @@ impl Schedule {
     pub fn due(&self, now: i64) -> bool {
         now >= self.next_run_at
     }
+}
+
+/// Only the owner enters this function. No write transaction spans pruning.
+pub(super) async fn worker_tick(
+    db: &Database,
+    schedule: &mut Schedule,
+    policy: &Policy,
+    at: i64,
+) -> Result<()> {
+    let c = connection(db).await?;
+    if !schedule.due(at)
+        && c.query(
+            "SELECT 1 FROM system_task_passes WHERE task='housekeeping' AND completed_at IS NULL",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    // A running receipt left behind by the previous tick lost its completion
+    // write or its process. Neither case proves that no batches ran.
+    c.execute("UPDATE system_task_passes SET status='failed',completed_at=?,detail='Interrupted. Some batches may have completed.'
+        WHERE task='housekeeping' AND status='running'",[at]).await?;
+    if schedule.due(at) {
+        c.execute("INSERT INTO system_task_passes(id,task,status,created_at)
+            VALUES(?,'housekeeping','queued',?) ON CONFLICT(task) WHERE completed_at IS NULL DO NOTHING",
+            params![Uuid::new_v4().to_string(),at]).await?;
+    }
+    let Some(row) = c
+        .query(
+            "UPDATE system_task_passes SET status='running',started_at=?
+        WHERE task='housekeeping' AND status='queued' RETURNING id",
+            [at],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(());
+    };
+    let id = row.get::<String>(0)?;
+    // A libSQL RETURNING row owns the write statement. Pruning uses another connection.
+    drop(row);
+    schedule.next_run_at = at;
+    let (status, detail) = match tick(db, schedule, policy, at).await {
+        Some(report) => (
+            if report.failed_groups == 0 {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            format!(
+                "{} rows pruned, {} groups failed{}",
+                report.deleted(),
+                report.failed_groups,
+                if report.more_pending {
+                    ", more pending"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        None => ("failed", "Could not finish pruning.".into()),
+    };
+    c.execute(
+        "UPDATE system_task_passes SET status=?,completed_at=?,next_run_at=?,detail=? WHERE id=?",
+        params![status, now()?, schedule.next_run_at(), detail, id],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Runs the job if due and reschedules it; never returns an error to the worker loop.

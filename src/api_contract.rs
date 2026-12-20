@@ -56,6 +56,9 @@ pub fn render() -> String {
     registry.visit::<crate::delay_profiles::Input>();
     registry.visit::<crate::delay_profiles::Write>();
     registry.visit::<crate::delay_profiles::Reorder>();
+    registry.visit::<crate::commands::tasks::SystemTask>();
+    registry.visit::<crate::commands::tasks::SystemTaskRequest>();
+    registry.visit::<crate::commands::tasks::SystemTaskQuery>();
     registry.visit::<crate::commands::RefreshScheduleReset>();
     registry.visit::<crate::completed_download_handling::Settings>();
     registry.visit::<crate::completed_download_handling::ReconciliationReason>();

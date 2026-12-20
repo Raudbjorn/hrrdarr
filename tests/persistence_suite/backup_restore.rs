@@ -1879,6 +1879,15 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            "system_task_passes" => "DROP INDEX system_cleanup_runs;
+                DROP INDEX system_rss_runs;
+                DROP INDEX system_download_runs;
+                DROP TRIGGER system_scene_removed;
+                DROP TRIGGER system_scene_reset;
+                DROP TRIGGER system_scene_finish;
+                DROP TRIGGER system_pass_finish;
+                DROP TRIGGER system_pass_start;
+                DROP TABLE system_task_passes;",
             "domain_health" => "DROP TRIGGER series_health_added;
                 DROP TRIGGER series_health_moved;
                 DROP TRIGGER series_health_deleted;

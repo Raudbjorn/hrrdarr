@@ -90,8 +90,11 @@ pub async fn start_with_metadata(
                 _=&mut stopping=>break,
                 _=tick.tick()=>{}
             }
-            if let (Some(schedule), Ok(timestamp)) = (housekeeping.as_mut(), now()) {
-                housekeeping::tick(&db, schedule, &housekeeping_policy, timestamp).await;
+            if let (Some(schedule), Ok(timestamp)) = (housekeeping.as_mut(), now())
+                && let Err(e) =
+                    housekeeping::worker_tick(&db, schedule, &housekeeping_policy, timestamp).await
+            {
+                eprintln!("event=housekeeping_error code={}", e.1);
             }
             // Failures are logged and recovered inside; the next tick retries.
             let _ = iteration(&db, &client, &metadata, &mut renames).await;

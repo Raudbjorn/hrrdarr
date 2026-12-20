@@ -31,8 +31,9 @@ pub use api::{
     HealthCheckState, HealthCoverage, HealthEvaluation, HealthSnapshot, HealthSummary,
     HealthTransition, HealthTransitions, router,
 };
-pub(crate) use engine::{PROVIDER_COOLDOWN, claim, recover, run, startup, sweep};
+pub(crate) use engine::{PROVIDER_COOLDOWN, cancel, claim, manual, recover, run, startup, sweep};
 const MAX_INTEGER: i64 = 9_007_199_254_740_991;
+pub(crate) const INTERVAL_SECONDS: i64 = 6 * 60 * 60;
 const STARTUP: i64 = 1;
 const SCHEDULED: i64 = 2;
 const MANUAL: i64 = 4;

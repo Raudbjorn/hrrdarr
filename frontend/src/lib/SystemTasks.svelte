@@ -1,0 +1,257 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import {
+    cancelSystemTask, canManageProcess, getSystemTask, getSystemTaskRun,
+    listSystemTasks, runSystemTask, validTaskKey, validUuid,
+  } from './api';
+  import type { ApiPage, SystemTask, SystemTaskRun } from './api.generated';
+
+  const storageKey = 'hrrdarr.system-task';
+  const pollMs = 2000, reconnectMs = 4000, pollLimitMs = 5 * 60_000;
+  let page = $state<ApiPage<SystemTask>>();
+  let task = $state<SystemTask>();
+  let selected = $state('');
+  let busy = $state(false);
+  let error = $state('');
+  let notice = $state('');
+  let storageWarning = $state(false);
+  let tracked = $state('');
+  let commandId = $state('');
+  let command = $state<SystemTaskRun>();
+  let commandError = $state('');
+  let heading = $state<HTMLHeadingElement>();
+  let mounted = false, deadline = 0;
+  let timer: number | undefined;
+
+  const stamp = (seconds: number | null) => seconds === null ? 'Unknown' : new Date(seconds * 1000).toLocaleString();
+  const scope = (row: SystemTask) => row.media_type === 'tv' ? 'TV' : row.media_type === 'movies' ? 'Movies' : 'System';
+  function interval(seconds: number) {
+    if (!seconds) return 'Unscheduled';
+    for (const [size, unit] of [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']] as const) {
+      if (seconds % size === 0) return (seconds / size) + ' ' + unit + (seconds === size ? '' : 's');
+    }
+  }
+  function confirmation(row: SystemTask) {
+    let effect = '';
+    if (row.key.startsWith('recycle-')) effect = ' This permanently removes eligible files from the recycle bin.';
+    if (row.key.startsWith('rss-')) effect = ' This may grab releases and start downloads.';
+    if (row.key.startsWith('list-')) effect = ' This may add titles, apply list policies, search for releases and start downloads.';
+    if (row.key === 'collections') effect = ' This may add movies, search for releases and start downloads.';
+    if (row.key.startsWith('downloads-')) effect = ' This may import completed downloads into your library.';
+    if (row.key === 'backup') effect = ' Older backups may be removed under the retention policy.';
+    return 'Run ' + row.name + ' (' + row.key + ') now?' + effect;
+  }
+
+  // Only persist identifiers. A lost POST acknowledgement leaves the key
+  // without an ID. A later scheduled run must never stand in for that reply.
+  function track(key: string, run?: SystemTaskRun) {
+    tracked = key;
+    commandId = run?.id ?? '';
+    command = run;
+    commandError = '';
+    try {
+      if (key) sessionStorage.setItem(storageKey, key + '/' + commandId);
+      else sessionStorage.removeItem(storageKey);
+      storageWarning = false;
+    } catch { storageWarning = true; }
+  }
+
+  function schedule() {
+    if (!commandId || (command && command.completed_at !== null)) return;
+    if (Date.now() >= deadline) {
+      commandError = 'Automatic checks paused. Refresh tasks to check this command again.';
+      return;
+    }
+    timer = window.setTimeout(() => void refresh(true), commandError ? reconnectMs : pollMs);
+  }
+
+  async function refresh(poll = false, offset = page?.offset ?? 0) {
+    if (busy) return;
+    window.clearTimeout(timer);
+    busy = true;
+    if (!poll) deadline = Date.now() + pollLimitMs;
+    if (commandId) {
+      const result = await getSystemTaskRun(tracked, commandId);
+      if (!mounted) return;
+      if (result.ok) {
+        command = result.data;
+        commandError = '';
+      } else {
+        commandError = result.status === 404 ? 'Command unavailable. Its result could not be verified.'
+          : 'Reconnecting to check this command. The previous status may be stale.';
+      }
+    }
+    if (!poll || (command && command.completed_at !== null)) {
+      const [list, detail] = await Promise.all([listSystemTasks(offset), selected ? getSystemTask(selected) : null]);
+      if (!mounted) return;
+      error = list.ok ? '' : 'Could not load schedules. ' + list.error + (page ? ' Previous schedules may be stale.' : '');
+      if (list.ok) page = list.data;
+      task = detail?.ok ? detail.data : undefined;
+      if (detail && !detail.ok) error += ' Could not load task details. ' + detail.error;
+    }
+    busy = false;
+    schedule();
+  }
+
+  async function select(key: string) {
+    selected = key;
+    task = undefined;
+    notice = '';
+    await refresh();
+    await tick();
+    if (mounted) heading?.focus();
+  }
+
+  async function submit(row: SystemTask, cancel?: SystemTaskRun) {
+    if (busy || !canManageProcess() || (cancel ? !cancel.cancellable || cancel.completed_at !== null : !row.can_run)) return;
+    const question = cancel ? 'Cancel ' + row.name + ' command ' + cancel.id + '? Work already completed will be kept.' : confirmation(row);
+    if (!window.confirm(question)) return;
+    busy = true;
+    notice = '';
+    window.clearTimeout(timer);
+    track(row.key, cancel);
+    const result = await (cancel ? cancelSystemTask(row.key, cancel) : runSystemTask(row));
+    if (result.ok) track(row.key, result.data);
+    if (!mounted) return;
+    busy = false;
+    if (!result.ok) {
+      if (result.status && result.status < 500) {
+        notice = 'Request declined. ' + result.error;
+        if (!cancel) track('');
+      } else if (cancel) {
+        notice = 'Cancellation was not acknowledged. Check the command result before retrying.';
+      }
+    }
+    await refresh();
+  }
+
+  onMount(() => {
+    mounted = true;
+    try {
+      const [key, id, extra] = sessionStorage.getItem(storageKey)?.split('/') ?? [];
+      if (validTaskKey(key) && extra === undefined && (id === '' || validUuid(id))) {
+        selected = tracked = key;
+        commandId = id;
+      }
+    } catch { storageWarning = true; }
+    void refresh();
+    return () => { mounted = false; window.clearTimeout(timer); };
+  });
+</script>
+
+{#snippet result(run: SystemTaskRun)}
+  <p role="status"><strong>{run.status}</strong> {run.detail}</p>
+  <dl>
+    <dt>Command</dt><dd><code>{run.id}</code></dd>
+    <dt>Started</dt><dd>{stamp(run.started_at)}</dd>
+    <dt>Completed</dt><dd>{run.completed_at === null ? 'Pending' : stamp(run.completed_at)}</dd>
+  </dl>
+{/snippet}
+
+<h1>System tasks</h1>
+<div class="actions">
+  <button disabled={busy} onclick={() => refresh()}>Refresh tasks</button>
+  {#if !canManageProcess()}<span>Running and cancelling tasks requires administrator sign-in.</span>{/if}
+</div>
+{#if busy && !page}<p role="status">Loading schedules…</p>{/if}
+{#if error}<p class="error" role="alert">{error}</p>{/if}
+{#if notice}<p class="error" role="alert">{notice}</p>{/if}
+{#if storageWarning}<p role="alert">Tab storage unavailable. Save the command ID before leaving this page.</p>{/if}
+
+{#if tracked}
+  <section aria-label="Tracked command">
+    <h2>Tracked command · {tracked}</h2>
+    {#if !commandId}
+      {#if busy}<p role="status">Waiting for acknowledgement…</p>
+      {:else}<p role="alert">No command ID received. Check task details before retrying. The latest run may be unrelated.</p>{/if}
+    {:else if command}
+      {@render result(command)}
+    {:else}
+      <p>Checking command <code>{commandId}</code>…</p>
+    {/if}
+    {#if commandError}<p role="alert">{commandError}</p>{/if}
+    <button disabled={busy} onclick={() => { window.clearTimeout(timer); track(''); }}>Stop tracking</button>
+  </section>
+{/if}
+
+{#if selected}
+  <section aria-label="Task details">
+    <h2 bind:this={heading} tabindex="-1">{task?.name ?? selected}</h2>
+    {#if task}
+      {@const row = task}
+      {@const active = row.command?.id === commandId ? command : row.command}
+      <dl>
+        <dt>Task key</dt><dd><code>{row.key}</code></dd>
+        <dt>Scope</dt><dd>{scope(row)}</dd>
+        <dt>Interval</dt><dd>{interval(row.interval_seconds)}</dd>
+        <dt>Last run</dt><dd>{stamp(row.last_run_at)}</dd>
+        <dt>Next run</dt><dd>{stamp(row.next_run_at)}</dd>
+        <dt>Last result</dt><dd>{row.result ?? 'No result recorded'}</dd>
+      </dl>
+      {#if row.command && row.command.id !== commandId}
+        <h3>Latest command</h3>
+        {@render result(row.command)}
+      {/if}
+      <div class="actions">
+        {#if canManageProcess() && row.can_run}
+          <button class="primary" disabled={busy} onclick={() => submit(row)}>Run now</button>
+        {:else if !row.can_run}<span>Run now unavailable</span>{/if}
+        {#if row.command && row.command.id !== commandId}
+          <button disabled={busy} onclick={() => { track(row.key, row.command!); void refresh(); }}>Track command</button>
+        {/if}
+        {#if canManageProcess() && active?.cancellable && active.completed_at === null}
+          <button disabled={busy || (active.id === commandId && !!commandError)} onclick={() => submit(row, active)}>Cancel run</button>
+        {/if}
+      </div>
+    {:else if busy}<p role="status">Loading task details…</p>{/if}
+  </section>
+{/if}
+
+{#if page}
+  <h2>Schedules ({page.total})</h2>
+  {#if page.items.length}
+    <p class="muted">Select a task for details and available actions. Times are local.</p>
+    <div class="schedules">
+      <table aria-label="Scheduled tasks">
+        <thead><tr><th>Task</th><th>Interval</th><th>Last run</th><th>Next run</th><th>Result</th></tr></thead>
+        <tbody>
+          {#each page.items as row}
+            <tr>
+              <th scope="row">
+                <button aria-pressed={selected === row.key} disabled={busy} onclick={() => select(row.key)}>{row.name}</button>
+                <small>{scope(row)}</small>
+              </th>
+              <td data-label="Interval">{interval(row.interval_seconds)}</td>
+              <td data-label="Last run">{stamp(row.last_run_at)}</td>
+              <td data-label="Next run">{stamp(row.next_run_at)}</td>
+              <td data-label="Result">{row.command?.completed_at === null ? row.command.status : row.result ?? 'No result recorded'}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {:else}<p>No scheduled tasks on this page.</p>{/if}
+  {#if page.offset || page.total > page.limit}
+    <div class="actions">
+      <button disabled={busy || !page.offset} onclick={() => refresh(false, Math.max(0, page!.offset - page!.limit))}>Previous tasks</button>
+      <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => refresh(false, page!.offset + page!.limit)}>Next tasks</button>
+    </div>
+  {/if}
+{/if}
+
+<style>
+  section { max-width: 52rem; overflow-wrap: anywhere; border-bottom: 1px solid #cbd5de; padding-bottom: 1rem; }
+  .schedules { overflow-x: auto; margin-bottom: 1rem; }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th, td { border-bottom: 1px solid #cbd5de; padding: .6rem; min-width: 8rem; overflow-wrap: anywhere; }
+  th button { text-align: left; }
+  small { display: block; margin-top: .25rem; }
+  @media (max-width: 58rem) {
+    table, tbody, tr, th, td { display: block; }
+    thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+    th, td { border: 0; padding: .25rem 0; }
+    tr { padding-block: .6rem; border-top: 1px solid #cbd5de; }
+    td { display: grid; grid-template-columns: 6rem 1fr; }
+    td::before { content: attr(data-label); font-weight: 600; }
+  }
+</style>

@@ -70,6 +70,7 @@ async fn events(
     let result = native::events(
         &app.db,
         native::EventQuery {
+            search: None,
             scope: Some(app.media().to_owned()),
             level,
             offset: Some(offset),

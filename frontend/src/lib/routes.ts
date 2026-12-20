@@ -1,7 +1,7 @@
 // Pure hash-route table. No DOM access: callers pass in `location.hash`.
 import type { MediaDomain } from './api.generated';
 export type ViewId =
-  | 'events' | 'logs' | 'update-logs' | 'updates'
+  | 'events' | 'logs' | 'update-logs' | 'updates' | 'tasks'
   | 'discover' | 'metadatasource' | 'statistics' | 'ui' | 'status'
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
@@ -27,6 +27,7 @@ export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   statistics: '/statistics',
   ui: '/settings/ui',
   status: '/system/status',
+  tasks: '/system/tasks',
   events: '/system/events',
   logs: '/system/logs/files',
   'update-logs': '/system/logs/files/update',

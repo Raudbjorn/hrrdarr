@@ -24,7 +24,7 @@ async fn startup_at(c: &Connection, timestamp: i64, epoch: Uuid) -> Result<()> {
     // Old grace ownership cannot expire this process's new lifecycle. Preserve all other work.
     c.execute("UPDATE health_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE is_grace=1 AND status IN ('queued','running','retry_wait')",[timestamp]).await?;
     c.execute("UPDATE health_checks SET pending_reasons=pending_reasons & 15,due_at=CASE WHEN (pending_reasons & 15)=0 THEN NULL ELSE due_at END WHERE (pending_reasons & 16)!=0",()).await?;
-    c.execute("UPDATE health_lifecycle SET epoch=?,started_at=?,grace_due_at=?,grace_phase='pending',next_scheduled_at=CASE WHEN next_scheduled_at=0 THEN ? ELSE next_scheduled_at END,schedule_error=NULL WHERE id=1",params![epoch.to_string(),timestamp,timestamp+900,timestamp+21600]).await?;
+    c.execute("UPDATE health_lifecycle SET epoch=?,started_at=?,grace_due_at=?,grace_phase='pending',next_scheduled_at=CASE WHEN next_scheduled_at=0 THEN ? ELSE next_scheduled_at END,schedule_error=NULL WHERE id=1",params![epoch.to_string(),timestamp,timestamp+900,timestamp+super::INTERVAL_SECONDS]).await?;
     match mark(
         c,
         &selection(c, HealthScope::All, "startup=1").await?,
@@ -112,7 +112,7 @@ async fn enqueue(
     .await?;
     Ok(Some((id, old.is_none())))
 }
-pub(super) async fn manual(
+pub(crate) async fn manual(
     c: &Connection,
     input: HealthCommandInput,
     timestamp: i64,
@@ -207,7 +207,7 @@ pub(crate) async fn sweep(c: &Connection, timestamp: i64) -> Result<()> {
         mark(c, &scheduled, SCHEDULED, timestamp).await?;
         c.execute(
             "UPDATE health_lifecycle SET next_scheduled_at=? WHERE id=1",
-            [timestamp + 21600],
+            [timestamp + super::INTERVAL_SECONDS],
         )
         .await?;
     }
@@ -274,7 +274,7 @@ async fn reset_grace(
     }
     Ok(())
 }
-pub(super) async fn cancel(c: &Connection, id: Uuid, timestamp: i64) -> Result<HealthCommand> {
+pub(crate) async fn cancel(c: &Connection, id: Uuid, timestamp: i64) -> Result<HealthCommand> {
     let mut cmd = read(c, id).await?;
     if matches!(
         cmd.status,

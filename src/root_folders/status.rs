@@ -33,12 +33,19 @@ pub struct SystemStatus {
     disks: Vec<SystemDisk>,
     unavailable: Vec<SystemRoot>,
     truncated: bool,
+    routes: Option<super::routes::SystemRoutes>,
 }
 
 pub(super) async fn read(
     State((db, started)): State<(Arc<Database>, Instant)>,
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
+    mounted: Option<axum::Extension<super::routes::MountedRoutes>>,
 ) -> Result<Json<SystemStatus>> {
-    inventory(db, started, None).await
+    let Json(mut status) = inventory(db, started, None).await?;
+    if let (Some(_), Some(axum::Extension(mounted))) = (operator, mounted) {
+        status.routes = Some(mounted.report().await);
+    }
+    Ok(Json(status))
 }
 
 pub(crate) struct DomainDisk {
@@ -149,6 +156,7 @@ async fn inventory(
             disks: disks.into_values().collect(),
             unavailable,
             truncated,
+            routes: None,
         }))
     });
     tokio::time::timeout_at(deadline.into(), worker)

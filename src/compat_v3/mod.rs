@@ -33,7 +33,7 @@ mod transport;
 struct Application {
     db: Arc<Database>,
     domain: MediaDomain,
-    paths: Arc<Vec<(&'static str, &'static str)>>,
+    paths: RoutePaths,
     started: chrono::DateTime<chrono::Utc>,
 }
 impl Application {
@@ -141,6 +141,15 @@ pub fn router_with_metadata(
 }
 
 pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
+    router_with_inventory(db, domain).0
+}
+
+pub(crate) type RoutePaths = Arc<Vec<(&'static str, &'static str)>>;
+
+pub(crate) fn router_with_inventory(
+    db: Arc<Database>,
+    domain: MediaDomain,
+) -> (Router, RoutePaths) {
     use axum::extract::DefaultBodyLimit;
     let [feed, alias] = calendar_paths(domain);
     let mut routes = vec![
@@ -231,7 +240,7 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     const UPLOAD: &str = "/api/v3/system/backup/restore/upload";
     const RESTART: &str = "/api/v3/system/restart";
     const SHUTDOWN: &str = "/api/v3/system/shutdown";
-    let paths = Arc::new(
+    let paths: RoutePaths = Arc::new(
         routes
             .iter()
             .filter(|(path, _)| {
@@ -293,7 +302,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
     }
     // Restore staging has its own streaming budget and can outlast the
     // ordinary eight-second V3 request timeout. Validate queries separately.
-    app.layer(middleware::from_fn(boundary))
+    let mounted = app
+        .layer(middleware::from_fn(boundary))
         .route(ARCHIVE, axum::routing::delete(system::delete_archive))
         .route(RESTORE, post(system::restore_archive))
         .route(
@@ -303,7 +313,8 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
         .with_state(Application {
             db,
             domain,
-            paths,
+            paths: paths.clone(),
             started: chrono::Utc::now(),
-        })
+        });
+    (mounted, paths)
 }

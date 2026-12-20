@@ -7,10 +7,12 @@ import {parseHash,hashFor,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECT
 // System status is a directly addressable view, separate from health diagnostics.
 // The four system destinations share diagnostics data and have distinct deep links.
 // TV lookup language is distinct from local metadata consumers.
-const EXPECTED_VIEWS=['events','logs','update-logs','updates','discover','metadatasource','library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','metadata','import-lists'];
+// Tasks has its own System route so sign-in can restore an interrupted command.
+const EXPECTED_VIEWS=['tasks','events','logs','update-logs','updates','discover','metadatasource','library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','metadata','import-lists'];
 
 test('table covers exactly the existing views',()=>{
   assert.deepEqual([...VIEW_IDS].sort(),[...EXPECTED_VIEWS].sort());
+  assert.equal(hashFor('tasks'),'#/system/tasks');
 });
 
 test('every view round-trips and has a unique path',()=>{

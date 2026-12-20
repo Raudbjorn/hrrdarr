@@ -79,7 +79,11 @@ pub(super) fn router(db: Arc<Database>) -> Router {
         .layer(DefaultBodyLimit::max(1024))
         .with_state(db)
 }
-async fn enqueue(c: &Connection, backup_type: &str, timestamp: i64) -> Result<BackupCommand> {
+pub(super) async fn enqueue(
+    c: &Connection,
+    backup_type: &str,
+    timestamp: i64,
+) -> Result<BackupCommand> {
     if let Some(r) = c
         .query(
             &format!("SELECT {COLUMNS} FROM backup_commands WHERE status IN ('queued','running')"),

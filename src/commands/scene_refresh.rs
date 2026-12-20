@@ -139,6 +139,12 @@ pub(super) async fn claim(c: &Connection, revision: Uuid, timestamp: i64) -> Res
         .next()
         .await?
         .ok_or_else(conflict)?;
+    let task = format!("scene-{}", row.get::<i64>(0)?);
+    if c.execute("UPDATE system_task_passes SET status='running',started_at=? WHERE task=? AND status='queued'",
+        params![timestamp,task.clone()]).await?==0 {
+        c.execute("INSERT INTO system_task_passes(id,task,status,created_at,started_at) VALUES(?1,?2,'running',?3,?3)",
+            params![Uuid::new_v4().to_string(),task,timestamp]).await?;
+    }
     Ok(Claim {
         revision,
         series: row.get(0)?,

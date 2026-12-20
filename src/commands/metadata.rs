@@ -416,20 +416,45 @@ async fn cancel_pass(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome = async {
-        let at = now()?;
-        tx.execute("UPDATE metadata_refresh_commands SET status='cancelled',completed_at=?,error_code=NULL
+    let result = cancel_pass_in_transaction(&tx, id).await;
+    finish(tx, result).await
+}
+pub(super) async fn cancel_pass_in_transaction(tx: &Connection, id: Uuid) -> Result<Json<Uuid>> {
+    let at = now()?;
+    tx.execute("UPDATE metadata_refresh_commands SET status='cancelled',completed_at=?,error_code=NULL
             WHERE id=(SELECT s.command_id FROM library_refresh_schedules s JOIN library_refresh_children b
                 ON b.command_id=s.command_id WHERE s.run_id=?)", params![at,id.to_string()]).await?;
-        let changed=tx.execute("UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
+    let changed=tx.execute("UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
             last_result='cancelled',run_id=NULL,cursor_id=0,upper_id=NULL,command_id=NULL WHERE run_id=?2",
             params![at,id.to_string()]).await?;
-        if changed==0 {
-            return Err(Error(StatusCode::NOT_FOUND,"metadata_pass_not_found"));
-        }
-        Ok(Json(id))
-    }.await;
-    finish(tx, outcome).await
+    if changed == 0 {
+        return Err(Error(StatusCode::NOT_FOUND, "metadata_pass_not_found"));
+    }
+    Ok(Json(id))
+}
+
+pub(super) async fn begin_pass(c: &Connection, media: &str, timestamp: i64) -> Result<(Uuid, i64)> {
+    let table = match media {
+        "tv" => "series",
+        "movies" => "movies",
+        _ => return Err(bad()),
+    };
+    let upper = c
+        .query(
+            &format!("SELECT coalesce(max(id),0) FROM {table} WHERE id BETWEEN 1 AND ?"),
+            [MAX_REVISION],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get::<i64>(0)?;
+    let run = Uuid::new_v4();
+    if c.execute("UPDATE library_refresh_schedules SET started_at=?1,next_run_at=?1,upper_id=?2,run_id=?3,refreshed=0,failed=0,skipped=0
+        WHERE media_type=?4 AND run_id IS NULL",params![timestamp,upper,run.to_string(),media]).await? != 1 {
+        return Err(conflict());
+    }
+    Ok((run, upper))
 }
 
 // The worker's immediate transaction owns both command admission and cursor advancement.
@@ -451,32 +476,16 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     }
     drop(due);
     for (media, cursor, prior_upper) in passes {
-        let (table, select) = match media.as_str() {
-            "tv" => ("series", "SELECT id,typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND ?3
-                FROM series WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1"),
-            "movies" => ("movies", "SELECT m.id,typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3 AND d.id BETWEEN 1 AND ?3
-                FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id>?1 AND m.id<=?2 ORDER BY m.id LIMIT 1"),
+        let select = match media.as_str() {
+            "tv" => "SELECT id,typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND ?3
+                FROM series WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1",
+            "movies" => "SELECT m.id,typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3 AND d.id BETWEEN 1 AND ?3
+                FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id>?1 AND m.id<=?2 ORDER BY m.id LIMIT 1",
             _ => return Err(bad()),
         };
         let upper = match prior_upper {
             Some(id) => id,
-            None => {
-                let id = c
-                    .query(
-                        &format!(
-                            "SELECT coalesce(max(id),0) FROM {table} WHERE id BETWEEN 1 AND ?"
-                        ),
-                        [MAX_REVISION],
-                    )
-                    .await?
-                    .next()
-                    .await?
-                    .ok_or_else(bad)?
-                    .get::<i64>(0)?;
-                c.execute("UPDATE library_refresh_schedules SET started_at=?,upper_id=?,run_id=?,refreshed=0,failed=0,skipped=0
-                    WHERE media_type=?", params![timestamp,id,Uuid::new_v4().to_string(),media.clone()]).await?;
-                id
-            }
+            None => begin_pass(c, &media, timestamp).await?.1,
         };
         let Some(row) = c
             .query(select, [cursor, upper, MAX_REVISION])

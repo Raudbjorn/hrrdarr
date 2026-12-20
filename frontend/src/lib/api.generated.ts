@@ -363,6 +363,8 @@ export type DownloadedScanInput = { id: string, path: string, mode: ScanMode, pr
 
 export type DownloadedScanQuery = { status?: CommandStatus, limit?: number, offset?: number, };
 
+export type DuplicateRoute = { method: string, path: string, count: number, };
+
 export type Episode = { id: number, series_id: number, season: number, number: number, title: string, monitored: boolean, episode_file_id: number | null, has_file: boolean, file_path: string | null, tvdb_id: number | null, air_date: string | null, air_date_utc: string | null, last_search_time: string | null, runtime: number | null, finale_type: string | null, overview: string | null, absolute_episode_number: number | null, scene_absolute_episode_number: number | null, scene_episode_number: number | null, scene_season_number: number | null, unverified_scene_numbering: boolean | null, series?: EpisodeSeriesProjection, episode_file?: EpisodeFileProjection, images?: Array<EpisodeCover> | null, };
 
 export type EpisodeCover = { coverType: EpisodeCoverType, url?: string | null, remoteUrl?: string | null, };
@@ -389,7 +391,7 @@ export type EvaluatedRelease = { metadata: ReleaseMetadata, decision: ReleaseDec
 
 export type EventPage = { items: Array<SystemEvent>, total: number, offset: number, limit: number, through: number, };
 
-export type EventQuery = { scope?: string, level?: string, offset?: number, limit?: number, ascending?: boolean, };
+export type EventQuery = { search?: string, scope?: string, level?: string, offset?: number, limit?: number, ascending?: boolean, };
 
 export type ExtraFile = { kind: ExtraFileKind, relative_path: string, extension: string, language_tags: Array<string>, size: number | null, };
 
@@ -1469,7 +1471,19 @@ export type SystemEvent = { id: number, recorded_at: number, scope: string, sour
 
 export type SystemRoot = { media_type: MediaDomain, id: number, path: string, };
 
-export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, };
+export type SystemRoute = { method: string, path: string, };
+
+export type SystemRoutes = { items: Array<SystemRoute>, duplicates: Array<DuplicateRoute>, };
+
+export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, routes: SystemRoutes | null, };
+
+export type SystemTask = { key: string, name: string, media_type: MediaDomain | null, interval_seconds: number, next_run_at: number | null, last_run_at: number | null, result: string | null, command: SystemTaskRun | null, can_run: boolean, revision: string, };
+
+export type SystemTaskQuery = { limit?: number, offset?: number, };
+
+export type SystemTaskRequest = { revision: string, };
+
+export type SystemTaskRun = { id: string, status: CommandStatus, started_at: number | null, completed_at: number | null, detail: string, cancellable: boolean, };
 
 export type Tag = { id: number, media_type: MediaDomain, label: string, };
 

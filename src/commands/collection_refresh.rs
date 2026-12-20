@@ -10,7 +10,7 @@ use crate::{
     metadata::{MetadataClient, MetadataError},
 };
 
-const INTERVAL_SECONDS: i64 = 24 * 60 * 60;
+pub(super) const INTERVAL_SECONDS: i64 = 24 * 60 * 60;
 const SLICE_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
 const SLICE_COLLECTIONS: i64 = 50;
 const MAX_CONTINUATIONS: i64 = 1000;
@@ -125,7 +125,11 @@ pub(super) fn router(db: Arc<Database>) -> Router {
         .layer(DefaultBodyLimit::max(1024))
         .with_state(db)
 }
-async fn enqueue(c: &Connection, origin: &str, timestamp: i64) -> Result<CollectionRefreshCommand> {
+pub(super) async fn enqueue(
+    c: &Connection,
+    origin: &str,
+    timestamp: i64,
+) -> Result<CollectionRefreshCommand> {
     if let Some(r) = c
         .query(
             &format!(

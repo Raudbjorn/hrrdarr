@@ -48,7 +48,7 @@ const SEARCH_RETRY_SECONDS: i64 = 60;
 const BACKOFF_BASE_SECONDS: i64 = 60;
 const FAILED_RETRY_SECONDS: i64 = 3600;
 const UNRESOLVED_RETRY_SECONDS: i64 = 86_400;
-const FAILURE_RESYNC_CAP_SECONDS: i64 = 1800;
+pub(crate) const FAILURE_RESYNC_CAP_SECONDS: i64 = 1800;
 
 #[derive(Clone)]
 pub struct Engine {
@@ -106,6 +106,16 @@ impl Engine {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        let result = Self::enqueue_in(&tx, id, origin).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn enqueue_in(
+        tx: &Connection,
+        id: String,
+        origin: &str,
+    ) -> Result<(Run, bool)> {
         let (media, enabled) = {
             let mut rows = tx
                 .query(
@@ -122,11 +132,10 @@ impl Engine {
                 "Enable the import list before syncing it",
             ));
         }
-        if let Some(active) = active_run(&tx, &id).await? {
-            let run = read_run(&tx, &active)
+        if let Some(active) = active_run(tx, &id).await? {
+            let run = read_run(tx, &active)
                 .await?
                 .ok_or_else(ApiError::not_found)?;
-            tx.commit().await?;
             return Ok((run, false));
         }
         let run_id = Uuid::new_v4().to_string();
@@ -136,10 +145,9 @@ impl Engine {
             params![run_id.clone(), id, media, origin, t, t],
         )
         .await?;
-        let run = read_run(&tx, &run_id)
+        let run = read_run(tx, &run_id)
             .await?
             .ok_or_else(ApiError::not_found)?;
-        tx.commit().await?;
         Ok((run, true))
     }
 
