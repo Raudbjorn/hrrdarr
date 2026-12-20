@@ -180,7 +180,7 @@ async fn request_deadline(
     }
 }
 /// Inserts (or returns the existing active) command for a domain. Caller owns the transaction.
-async fn enqueue(
+pub(super) async fn enqueue(
     tx: &Connection,
     media: MediaDomain,
     priority: CommandPriority,
@@ -306,17 +306,19 @@ async fn cancel(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    // Running cleanup cannot be interrupted mid-walk; only queued or waiting runs cancel.
-    let outcome = async {
-        tx.execute(
+    let result = cancel_in_transaction(&tx, id).await;
+    finish(tx, result).await
+}
+pub(super) async fn cancel_in_transaction(
+    tx: &Connection,
+    id: Uuid,
+) -> Result<Json<RecycleBinCleanupCommand>> {
+    tx.execute(
             "UPDATE recycle_bin_cleanup_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','retry_wait')",
             params![now()?, id.to_string()],
         )
         .await?;
-        bounded(read(&tx, id).await?)
-    }
-    .await;
-    finish(tx, outcome).await
+    bounded(read(tx, id).await?)
 }
 /// Enqueues automatic cleanup once per interval for domains with a bin and retention enabled.
 /// Runs inside the worker's claim transaction.

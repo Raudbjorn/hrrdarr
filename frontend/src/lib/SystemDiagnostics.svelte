@@ -1,7 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import type {EventPage,LogCatalog} from './api.generated';
-  import {downloadFile,installedFiles,systemEvents,diagnosticLog,readLog,logPath,clearDiagnostics} from './api';
+  import {downloadFile,systemEvents,diagnosticLog,readLog,logPath,clearDiagnostics} from './api';
   import {hashFor} from './routes';
   import UpdateChecks from './UpdateChecks.svelte';
 
@@ -10,6 +10,8 @@
   const heading=$derived(view==='events'?'System events':view==='updates'?'Updates':view==='logs'?'Application logs':'Update logs');
   let page=$state<EventPage|null>(null), log=$state<LogCatalog|null>(null);
   let level=$state(''), scope=$state(''), ascending=$state(false);
+  let draft=$state(''), search=$state('');
+  const filtered=$derived(Boolean(level||scope||search||draft.trim()));
   let loading=$state(false), saving=$state(false), message=$state(''), error=$state('');
   let content=$state('');
   const busy=$derived(loading||saving);
@@ -17,10 +19,10 @@
   async function refresh(offset=0){
     if(busy||view==='updates')return;
     loading=true;
-    content=error='';
+    content=error=message='';
     page=null;log=null;
     if(view==='events'){
-      const result=await systemEvents({level,scope,ascending,offset});
+      const result=await systemEvents({search,level,scope,ascending,offset});
       if(result.ok)page=result.data;
       else error=result.error;
     }else{
@@ -30,9 +32,14 @@
     }
     loading=false;
   }
+  function applySearch(value:string){
+    if(busy)return;
+    draft=search=value.trim();
+    void refresh();
+  }
   async function open(){
     if(busy)return;
-    loading=true;error='';
+    loading=true;error=message=content='';
     const result=await readLog(stream);
     loading=false;
     if(result.ok)content=result.data;
@@ -40,13 +47,14 @@
   }
   async function download(){
     if(busy)return;
-    loading=true; error='';
-    if(!await downloadFile(logPath(stream)+'?download=true',stream+'.txt'))error='Log download failed. Check your session and try again.';
+    loading=true; error=message='';
+    if(await downloadFile(logPath(stream)+'?download=true',stream+'.txt'))message='Download started for '+stream+'.txt.';
+    else error='Log download failed. Check your session and try again.';
     loading=false;
   }
   async function clear(){
     const through=page?.through??log?.through;
-    if(!through||busy||view==='updates'||(view==='events'&&(level||scope)))return;
+    if(!through||busy||view==='updates'||(view==='events'&&filtered))return;
     const label=view==='events'?'all system events across all pages and both libraries':view==='logs'?'the application log':'the update log';
     if(!window.confirm('Clear '+label+'? Other diagnostic views will be kept.'))return;
     saving=true;
@@ -58,8 +66,8 @@
       page=null;log=null;content='';
       return;
     }
-    message=heading+' cleared.';
     await refresh();
+    if(!error)message=heading+' cleared.';
   }
   onMount(()=>{void refresh();});
 </script>
@@ -68,6 +76,14 @@
   <h1 id="diagnostic-title">{heading}</h1>
   <div class="controls">
     {#if view==='events'}
+      <form role="search" onsubmit={(event)=>{event.preventDefault();applySearch(draft);}}>
+        <label>Search events<input type="search" bind:value={draft} maxlength="128" disabled={busy}
+          placeholder="Message, source, scope or level" aria-describedby="event-search-help" /></label>
+        <button type="submit" disabled={busy}>Find events</button>
+        {#if search||draft}
+          <button type="button" disabled={busy} onclick={()=>applySearch('')}>Reset search</button>
+        {/if}
+      </form>
       <label>Scope<select disabled={busy} bind:value={scope} onchange={()=>queueMicrotask(()=>refresh())}>
         <option value="">All scopes</option><option value="tv">TV</option><option value="movies">Movies</option><option value="system">System</option>
       </select></label>
@@ -79,7 +95,7 @@
     {#if view!=='updates'}
       <button disabled={busy} onclick={()=>{message='';void refresh();}}>Refresh {heading.toLowerCase()}</button>
     {/if}
-    {#if page?.through && !scope && !level}
+    {#if page?.through && !filtered}
       <button disabled={busy} onclick={clear}>Clear all events</button>
     {:else if log?.through}
       <button disabled={busy} onclick={clear}>Clear {stream} log</button>
@@ -90,10 +106,11 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if view==='events'}
-    <p>The latest 4,096 startup, health and command transitions are retained. Open an event for details.</p>
+    <p id="event-search-help">Search up to 4,096 recent events by message, source, scope or level. Open an event for details.</p>
+    {#if filtered}<p>Reset the search and filters to clear all events.</p>{/if}
     {#if page}
       {#if !page.total}<p>No matching events.</p>{:else}
-        <p>{page.total} events</p>
+        <p role="status">{page.total} {page.total===1?'event':'events'}{search?' matching your search':''}</p>
         {#each page.items as event (event.id)}
           <details>
             <summary><time datetime={new Date(event.recorded_at*1000).toISOString()}>{stamp(event.recorded_at)}</time> · {event.level} · {event.scope} · {event.message}</summary>
@@ -125,11 +142,7 @@
         <p>{log.records} records{log.last_write!==null?' · Last written '+stamp(log.last_write):''}</p>
         <div class="controls">
           <button disabled={busy} onclick={open}>Read log</button>
-          {#if installedFiles()}
-            <button disabled={busy} onclick={download}>Download log</button>
-          {:else}
-            <a href={logPath(stream)+'?download=true'} download>Download log</a>
-          {/if}
+          <button disabled={busy} onclick={download}>Download log</button>
         </div>
         {#if content}<pre>{content}</pre>{/if}
       {:else}<p>No {stream} log records.</p>{/if}
@@ -139,7 +152,9 @@
 
 <style>
   section { min-width: 0; overflow-wrap: anywhere; }
-  .controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+  form { min-width: 0; }
+  input { width: min(28ch, 100%); }
+  .controls, form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
   details { padding-block: .75rem; border-bottom: 1px solid #d7e0e7; }
   summary { cursor: pointer; }
   pre { max-height: 55vh; overflow: auto; white-space: pre-wrap; }

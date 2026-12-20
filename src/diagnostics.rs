@@ -25,6 +25,7 @@ pub(crate) const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_PATCH")
 );
 const MAX_EVENTS: i64 = 4096;
+const MAX_SEARCH_CHARS: usize = 128;
 const MAX_STARTS: i64 = 64;
 pub(crate) const APP_FILE: &str = "application.txt";
 pub(crate) const UPDATE_FILE: &str = "update.txt";
@@ -53,6 +54,10 @@ impl IntoResponse for Error {
             StatusCode::BAD_REQUEST => (
                 "invalid_diagnostics_request",
                 "Check the filters and confirmation.",
+            ),
+            StatusCode::FORBIDDEN => (
+                "operator_required",
+                "Sign in as an administrator to clear diagnostics.",
             ),
             StatusCode::CONFLICT => (
                 "diagnostics_changed",
@@ -86,6 +91,7 @@ fn no_query(raw: RawQuery) -> Result<(), Error> {
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct EventQuery {
+    pub(crate) search: Option<String>,
     pub(crate) scope: Option<String>,
     pub(crate) level: Option<String>,
     pub(crate) offset: Option<u32>,
@@ -217,7 +223,10 @@ pub(crate) async fn events(
 ) -> Result<EventPage, Error> {
     let limit = q.limit.unwrap_or(50);
     let offset = q.offset.unwrap_or(0);
-    if !(1..=200).contains(&limit)
+    let term = q.search.as_deref().unwrap_or_default();
+    if term.chars().count() > MAX_SEARCH_CHARS
+        || term.chars().any(char::is_control)
+        || !(1..=200).contains(&limit)
         || !matches!(q.level.as_deref(), None | Some("info" | "warn" | "error"))
         || !matches!(q.scope.as_deref(), None | Some("tv" | "movies" | "system"))
     {
@@ -234,18 +243,27 @@ pub(crate) async fn events(
     let c = db.connect().await?;
     let tx = c.transaction().await?;
     const FILTER: &str = "visible=1 AND (?1 IS NULL OR scope=?1 OR (?2 AND scope='system')) AND (?3 IS NULL OR level=?3)";
-    let total = tx
-        .query(
-            &format!("SELECT count(*) FROM system_events WHERE {FILTER}"),
-            params![q.scope.clone(), i64::from(include_system), q.level.clone()],
-        )
-        .await?
-        .next()
-        .await?
-        .ok_or_else(unavailable)?
-        .get(0)?;
-    let through = tx
-        .query(
+    let search = term.trim().to_ascii_lowercase();
+    // Project first so a search never touches provider details, paths, error codes,
+    // or future raw fields. The retention cap bounds the scan, and only a page is kept.
+    let (fetch, skip, mut total) = if search.is_empty() {
+        let count: i64 = tx
+            .query(
+                &format!("SELECT count(*) FROM system_events WHERE {FILTER}"),
+                params![q.scope.clone(), i64::from(include_system), q.level.clone()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(unavailable)?
+            .get(0)?;
+        (i64::from(limit), i64::from(offset), count)
+    } else {
+        (MAX_EVENTS, 0, 0)
+    };
+    // Only the unfiltered view can confirm a cross-library clear.
+    let through = if search.is_empty() && q.scope.is_none() && q.level.is_none() {
+        tx.query(
             "SELECT coalesce(max(id),0) FROM system_events WHERE visible=1",
             (),
         )
@@ -253,25 +271,36 @@ pub(crate) async fn events(
         .next()
         .await?
         .ok_or_else(unavailable)?
-        .get(0)?;
+        .get(0)?
+    } else {
+        0
+    };
     let mut rows = tx
         .query(
             &format!(
                 "SELECT id,recorded_at,scope,source,state,level,list_missing_count
             FROM system_events WHERE {FILTER} ORDER BY {order} LIMIT ?4 OFFSET ?5"
             ),
-            params![
-                q.scope,
-                i64::from(include_system),
-                q.level,
-                i64::from(limit),
-                i64::from(offset)
-            ],
+            params![q.scope, i64::from(include_system), q.level, fetch, skip],
         )
         .await?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().await? {
-        items.push(event(&row)?)
+        let projected = event(&row)?;
+        if !search.is_empty() {
+            if !projected.scope.contains(&search)
+                && !projected.level.contains(&search)
+                && !projected.source.contains(&search)
+                && !projected.message.to_ascii_lowercase().contains(&search)
+            {
+                continue;
+            }
+            total += 1;
+            if total <= i64::from(offset) || items.len() >= usize::from(limit) {
+                continue;
+            }
+        }
+        items.push(projected);
     }
     drop(rows);
     tx.commit().await?;
@@ -390,7 +419,17 @@ pub(crate) async fn contents(
         .into_response())
 }
 
-async fn clear(db: &Database, stream: Stream, input: LogClear) -> Result<StatusCode, Error> {
+type Operator = Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>;
+
+async fn clear(
+    db: &Database,
+    stream: Stream,
+    operator: Operator,
+    input: LogClear,
+) -> Result<StatusCode, Error> {
+    if operator.is_none() {
+        return Err(Error(StatusCode::FORBIDDEN));
+    }
     if !input.confirm || input.through <= 0 {
         return Err(invalid());
     }
@@ -432,10 +471,17 @@ type ClearBody = Result<Json<LogClear>, JsonRejection>;
 async fn clear_events(
     State(db): State<Arc<Database>>,
     raw: RawQuery,
+    operator: Operator,
     body: ClearBody,
 ) -> Result<StatusCode, Error> {
     no_query(raw)?;
-    clear(&db, Stream::Events, body.map_err(|_| invalid())?.0).await
+    clear(
+        &db,
+        Stream::Events,
+        operator,
+        body.map_err(|_| invalid())?.0,
+    )
+    .await
 }
 async fn log_list(
     State(db): State<Arc<Database>>,
@@ -449,10 +495,17 @@ async fn clear_log(
     State(db): State<Arc<Database>>,
     Path(name): Path<String>,
     raw: RawQuery,
+    operator: Operator,
     body: ClearBody,
 ) -> Result<StatusCode, Error> {
     no_query(raw)?;
-    clear(&db, Stream::parse(&name)?, body.map_err(|_| invalid())?.0).await
+    clear(
+        &db,
+        Stream::parse(&name)?,
+        operator,
+        body.map_err(|_| invalid())?.0,
+    )
+    .await
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]

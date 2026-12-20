@@ -935,6 +935,16 @@ async fn started_worker_runs_the_recurring_job_once_and_keeps_the_floor() {
         count(&f.c, "quality_reset_commands", "tv").await,
         housekeeping::MIN_KEEP_PER_DOMAIN
     );
+    let settled = f.c.query("SELECT status,detail,next_run_at>completed_at FROM system_task_passes WHERE task='housekeeping'",()).await.unwrap()
+        .next().await.unwrap().unwrap();
+    assert_eq!(settled.get::<String>(0).unwrap(), "succeeded");
+    assert!(
+        settled
+            .get::<String>(1)
+            .unwrap()
+            .starts_with("5 rows pruned")
+    );
+    assert_eq!(settled.get::<i64>(2).unwrap(), 1);
     runtime.shutdown().await;
 }
 

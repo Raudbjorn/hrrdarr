@@ -39,6 +39,7 @@ pub mod rescan;
 pub mod rss;
 pub mod scene_refresh;
 pub mod search;
+pub mod tasks;
 mod worker;
 pub use worker::{
     Driver, IterationFailed, Runtime, start, start_driven, start_driven_with_metadata,
@@ -463,6 +464,7 @@ async fn enqueue_origin(
 }
 
 pub fn router(db: Arc<Database>) -> Router {
+    let tasks = tasks::router(db.clone());
     let metadata = metadata::router(db.clone()).merge(scene_refresh::router(db.clone()));
     let blocklist = blocklist::router(db.clone());
     let rss = rss::router(db.clone());
@@ -493,6 +495,7 @@ pub fn router(db: Arc<Database>) -> Router {
         .with_state(db)
         .merge(metadata)
         .merge(blocklist)
+        .merge(tasks)
         .merge(rss)
         .merge(processing)
         .merge(manual_import)
@@ -573,11 +576,12 @@ async fn cancel(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let result=async{
-        tx.execute("UPDATE commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','running','retry_wait')",params![now()?,id.to_string()]).await?;
-        bounded(read_command(&tx,id).await?)
-    }.await;
+    let result = cancel_in_transaction(&tx, id).await;
     finish(tx, result).await
+}
+async fn cancel_in_transaction(tx: &Connection, id: Uuid) -> Result<Json<Command>> {
+    tx.execute("UPDATE commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','running','retry_wait')",params![now()?,id.to_string()]).await?;
+    bounded(read_command(tx, id).await?)
 }
 async fn delete(
     State(db): State<Arc<Database>>,

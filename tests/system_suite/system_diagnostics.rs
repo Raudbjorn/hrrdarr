@@ -1,30 +1,14 @@
 //! Isolated native and V3 HTTP boundaries with real libSQL trigger writes.
-use axum::Router;
+use super::operator::*;
 use hrrdarr::{
-    api::MediaDomain,
     db::{Database, Error},
-    diagnostics, v3,
+    diagnostics,
+    host::HostConfig,
 };
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::sync::Arc;
 
-struct Temp(PathBuf);
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-struct Server(tokio::task::JoinHandle<()>);
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-async fn get(client: &reqwest::Client, url: &str) -> Value {
-    let response = client.get(url).send().await.unwrap();
-    assert_eq!(response.status(), 200, "{url}");
-    serde_json::from_str(&response.text().await.unwrap()).unwrap()
-}
 async fn clear(client: &reqwest::Client, url: &str, through: &Value, confirm: bool) -> u16 {
     client
         .delete(url)
@@ -51,23 +35,70 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
  UPDATE import_list_runs SET status='failed',completed_at=2,error_code='private_code';
  INSERT INTO system_events(scope,source,state,level) VALUES('tv','search','retry_wait','warn');"
  ).await?;
-    let router = diagnostics::router(db.clone())
-        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
-        .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
+    // Reasoning: clears now require an authenticated operator. Exercise the
+    // installed host, including its real Sonarr and Radarr mounts and scoped keys.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}", listener.local_addr()?);
+    let bound = listener.local_addr()?;
+    let base = format!("http://{bound}");
+    let router = HostConfig::from_values(None, None)?
+        .for_installed_ui()
+        .apply_with_identity(diagnostics::router(db.clone()), bound, db.clone())
+        .await?;
     let _server = Server(tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap()
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
     }));
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .build()?;
+    let anonymous = http(HeaderMap::new())?;
+    let client = operator(&base, &tmp.0.join("instance.db")).await?;
+    let native = keyed(&client, &base, "native").await?;
+    let sonarr = keyed(&client, &base, "sonarr").await?;
+    let radarr = keyed(&client, &base, "radarr").await?;
     let system = format!("{base}/api/v1/system");
     let events = format!("{system}/events");
     let app = format!("{system}/logs/application");
     let updater = format!("{system}/logs/update");
     let updates = format!("{system}/updates");
+    for url in [&events, &app, &updater] {
+        for denied in [&anonymous, &sonarr, &radarr] {
+            assert_eq!(denied.get(url).send().await?.status(), 401);
+        }
+        assert_eq!(get(&native, url).await, get(&client, url).await);
+    }
+    for (root, filename, expected, forbidden) in [
+        (
+            &app,
+            "application.txt",
+            "Release search",
+            "Observed hrrdarr",
+        ),
+        (&updater, "update.txt", "Observed hrrdarr", "Release search"),
+    ] {
+        for download in [false, true] {
+            let url = format!("{root}/{filename}?download={download}");
+            for denied in [&anonymous, &sonarr, &radarr] {
+                assert_eq!(denied.get(&url).send().await?.status(), 401);
+            }
+            let response = native.get(&url).send().await?.error_for_status()?;
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(
+                response.headers()["content-type"],
+                "text/plain; charset=utf-8"
+            );
+            let disposition = if download { "attachment" } else { "inline" };
+            assert_eq!(
+                response.headers()["content-disposition"].to_str()?,
+                format!(r#"{disposition}; filename="{filename}""#)
+            );
+            let text = response.text().await?;
+            assert!(
+                text.contains(expected) && !text.contains(forbidden) && !text.contains("private_")
+            );
+        }
+    }
     let first = get(&client, &events).await;
     assert_eq!(first["total"], 3);
     assert!(!first.to_string().contains("private_"));
@@ -87,13 +118,61 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
             .status(),
         400
     );
-    for (mount, expected, foreign) in [
-        ("sonarr", "Release search", "Import list"),
-        ("radarr", "Import list", "Release search"),
+    for (query, total) in [
+        ("search=+wAItING+for+reTRY+", 1),
+        ("scope=movies&search=Release", 0),
+        ("scope=tv&level=warn&search=release", 1),
+        ("search=private_code", 0),
+        ("search=private_name", 0),
+        ("search=retry_wait", 0),
+        ("search=%25", 0),
+        ("search=_", 0),
+        ("search=%2A", 0),
+        ("search=ERROR", 1),
+    ] {
+        let page = get(&client, &format!("{events}?{query}")).await;
+        assert_eq!(page["total"], total, "{query}");
+        assert_eq!(
+            page["through"], 0,
+            "filtered views cannot confirm clearing all events"
+        );
+        assert!(!page.to_string().contains("private_"));
+    }
+    assert_eq!(
+        get(&client, &format!("{events}?search={}", "x".repeat(128))).await["total"],
+        0
+    );
+    for query in [
+        "search=private%0Dprompt".to_owned(),
+        "search=private%00".into(),
+        "search=private&search=again".into(),
+        format!("search=private{}", "x".repeat(122)),
+    ] {
+        let response = client.get(format!("{events}?{query}")).send().await?;
+        assert_eq!(response.status(), 400);
+        assert!(!response.text().await?.contains("private"));
+    }
+    for (mount, scoped, sibling, expected, foreign) in [
+        ("sonarr", &sonarr, &radarr, "Release search", "Import list"),
+        ("radarr", &radarr, &sonarr, "Import list", "Release search"),
     ] {
         let api = format!("{base}/{mount}/api/v3");
+        for suffix in [
+            "/log",
+            "/log/file",
+            "/log/file/update",
+            "/log/file/application.txt?download=true",
+            "/log/file/update/update.txt",
+        ] {
+            for denied in [&anonymous, &native, sibling] {
+                assert_eq!(
+                    denied.get(format!("{api}{suffix}")).send().await?.status(),
+                    401
+                );
+            }
+        }
         let page = get(
-            &client,
+            scoped,
             &format!("{api}/log?page=1&pageSize=1&sortKey=time&sortDirection=descending"),
         )
         .await;
@@ -105,7 +184,7 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
                 .contains(expected)
         );
         assert_eq!(
-            client
+            scoped
                 .get(format!("{api}/log?page=0"))
                 .send()
                 .await?
@@ -113,11 +192,11 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
             400
         );
         for (suffix, is_update) in [("", false), ("/update", true)] {
-            let list = get(&client, &format!("{api}/log/file{suffix}")).await;
+            let list = get(scoped, &format!("{api}/log/file{suffix}")).await;
             for key in ["contentsUrl", "downloadUrl"] {
                 let url = list[0][key].as_str().unwrap();
                 assert!(url.starts_with(&format!("/{mount}/api/v3/")));
-                let response = client.get(format!("{base}{url}")).send().await?;
+                let response = scoped.get(format!("{base}{url}")).send().await?;
                 assert_eq!(response.status(), 200);
                 assert_eq!(
                     response.headers()["content-disposition"]
@@ -133,7 +212,7 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
             }
         }
         assert_eq!(
-            get(&client, &format!("{api}/update")).await[0]["installable"],
+            get(scoped, &format!("{api}/update")).await[0]["installable"],
             false
         );
     }
@@ -145,29 +224,61 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
     ] {
         assert_eq!(client.get(url).send().await?.status(), 404);
     }
-    assert_eq!(clear(&client, &events, &first["through"], false).await, 400);
-    diagnostics::record_startup(&db).await?;
-    assert_eq!(clear(&client, &events, &first["through"], true).await, 409);
-    let event_log = get(&client, &events).await;
-    assert_eq!(
-        clear(&client, &events, &event_log["through"], true).await,
-        204
-    );
-    assert_eq!(get(&client, &events).await["total"], 0);
-    let log = get(&client, &app).await;
-    assert_eq!(log["records"], 4);
-    assert_eq!(clear(&client, &app, &log["through"], true).await, 204);
-    assert_eq!(get(&client, &app).await["records"], 0);
-    let versions = get(&client, &updater).await;
-    assert_eq!(versions["records"], 2);
-    assert_eq!(
-        clear(&client, &updater, &versions["through"], true).await,
-        204
-    );
-    assert_eq!(get(&client, &updater).await["records"], 0);
+    // Keep both sibling stores populated on every destructive request. A
+    // second startup also covers stale confirmations for each separate stream.
+    let stores = [&events, &app, &updater];
+    for (index, target) in stores.iter().copied().enumerate() {
+        let old = get(&client, target).await;
+        diagnostics::record_startup(&db).await?;
+        assert_eq!(clear(&client, target, &old["through"], true).await, 409);
+        let before = [
+            get(&client, &events).await,
+            get(&client, &app).await,
+            get(&client, &updater).await,
+        ];
+        let through = &before[index]["through"];
+        assert_eq!(clear(&anonymous, target, through, true).await, 401);
+        assert_eq!(clear(&native, target, through, true).await, 403);
+        assert_eq!(clear(&client, target, through, false).await, 400);
+        assert_eq!(
+            clear(&client, &format!("{target}?extra=1"), through, true).await,
+            400
+        );
+        assert_eq!(get(&client, target).await, before[index]);
+        if index == 0 {
+            let older = get(
+                &client,
+                &format!("{events}?search=Application+startup&limit=1&offset=1"),
+            )
+            .await;
+            assert_eq!(older["total"], 2);
+            assert_eq!(older["items"][0]["id"], 1);
+            assert_eq!(before[1]["records"], 4);
+            assert_eq!(before[2]["records"], 2);
+        }
+        assert_eq!(clear(&client, target, through, true).await, 204);
+        assert_eq!(clear(&client, target, through, true).await, 409);
+        for (other, url) in stores.iter().copied().enumerate() {
+            let current = get(&client, url).await;
+            if other == index {
+                assert_eq!(current[if index == 0 { "total" } else { "records" }], 0);
+                if index != 0 {
+                    let name = before[index]["filename"].as_str().unwrap();
+                    assert_eq!(
+                        client.get(format!("{url}/{name}")).send().await?.status(),
+                        404
+                    );
+                }
+            } else {
+                assert_eq!(current, before[other], "clearing {target} changed {url}");
+                assert!(current["through"].as_i64().unwrap() > 0);
+            }
+        }
+    }
     let status = get(&client, &updates).await;
     assert_eq!(status["operator_managed"], true);
-    assert_eq!(status["observations"].as_array().unwrap().len(), 2);
+    // Reasoning: startup was recorded once initially and once per stream above.
+    assert_eq!(status["observations"].as_array().unwrap().len(), 4);
     assert_eq!(client.post(&updates).send().await?.status(), 405);
     c.execute_batch(
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<4100)
@@ -177,6 +288,13 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
     )
     .await?;
     assert_eq!(get(&client, &events).await["total"], 4096);
+    let last = get(
+        &client,
+        &format!("{events}?search=rss+sync+completed&limit=1&offset=4095"),
+    )
+    .await;
+    assert_eq!(last["total"], 4096);
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
     assert_eq!(get(&client, &updater).await["records"], 64);
     Ok(())
 }

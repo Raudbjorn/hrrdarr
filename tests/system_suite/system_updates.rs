@@ -272,6 +272,58 @@ async fn exercise(configured: bool) -> Result<(), Error> {
     } else {
         assert_eq!(completed(true).await?, Value::Null);
     }
+    // These use the actual worker and check slot, including the disabled-source case.
+    let tasks = format!("{origin}/api/v1/system/tasks");
+    let read = async |url: &str| -> Result<Value, Error> {
+        let response = authenticated(http.get(url))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(serde_json::from_slice(&response.bytes().await?)?)
+    };
+    if !configured {
+        assert_eq!(
+            authenticated(http.get(format!("{tasks}/releases")))
+                .send()
+                .await?
+                .status(),
+            404
+        );
+    }
+    let task = if configured {
+        "releases"
+    } else {
+        "housekeeping"
+    };
+    let url = format!("{tasks}/{task}");
+    let schedule = read(&url).await?;
+    let body = json!({"revision":schedule["revision"]}).to_string();
+    let accepted = post(&format!("{url}/run"), &body).await?;
+    assert_eq!(accepted.status(), 202);
+    let run: Value = serde_json::from_slice(&accepted.bytes().await?)?;
+    let receipt = format!("{url}/runs/{}", run["id"].as_str().unwrap());
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let status = read(&receipt).await?;
+            if !status["completed_at"].is_null() {
+                return Ok::<_, Error>(status);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    assert_eq!(result["id"], run["id"]);
+    assert_ne!(result["id"], schedule["command"]["id"]);
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert!(result["detail"].as_str().unwrap().contains(if configured {
+        "2.0.0"
+    } else {
+        "rows pruned"
+    }));
+    assert!(
+        read(&url).await?["next_run_at"].as_i64().unwrap()
+            > result["completed_at"].as_i64().unwrap()
+    );
     let info: Value = serde_json::from_slice(
         &authenticated(http.get(&updates))
             .send()

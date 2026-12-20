@@ -13,10 +13,12 @@ mod import_api;
 mod metadata_consumers;
 mod metadata_lookup;
 mod notifications_api;
+mod operator;
 mod runtime_logging;
 mod standalone_ui;
 mod startup_logging;
 mod system_diagnostics;
 mod system_operations;
+mod system_tasks;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod system_updates;

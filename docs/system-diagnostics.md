@@ -1,11 +1,12 @@
 # System diagnostics
 
-The System navigation exposes four views. The authenticated host serves these
-routes. The operator selects a release by version. Requests cannot choose
+The authenticated host serves the System views below. The operator selects a release by version. Requests cannot choose
 files or supply an installation path.
 
 | View | Native route | Scope |
 | --- | --- | --- |
+| `#/system/status` | `GET /api/v1/system/status` | Process, runtime routes and declared library storage |
+| `#/system/tasks` | `GET /api/v1/system/tasks` | Configured schedules and their command receipts |
 | `#/system/events` | `GET /api/v1/system/events` | Startup, health transitions, download refresh, RSS, search, metadata refresh and import list sync |
 | `#/system/logs/files` | `GET /api/v1/system/logs/application` | Current application export, `application.txt` |
 | `#/system/logs/files/update` | `GET /api/v1/system/logs/update` | Startup version observations, `update.txt` |
@@ -13,9 +14,53 @@ files or supply an installation path.
 | `#/system/updates` | `GET` and `POST /api/v1/system/updates/check` | Signed local release checks, launcher availability and installation history |
 | `#/system/updates` | `POST /api/v1/system/updates/install` | Confirm the latest verified candidate |
 
+## Status and tasks
+
+Status groups up to 256 roots by filesystem device. It identifies unavailable
+roots and flags truncated inventories. A failed refresh leaves prior readings
+marked stale. Signed-in operators can filter the running host's API and feed
+templates by method or path and inspect duplicate registrations. The native
+probe stops before any handler runs. It excludes implicit HEAD and OPTIONS.
+After changing routes, refresh the candidate list with
+`python3 tools/native_routes.py` and verify it with `--check`.
+Restart requires supervisor acknowledgement. Shutdown and accepted restarts
+drain in-flight work. Sign back in after restart to inspect unresolved work.
+
+The Tasks view reads the existing worker schedules, including enabled RSS,
+download, list and recycle jobs, metadata passes, series mappings, collections,
+health, housekeeping, backups and configured signed release checks. Times
+come from the worker. A missing deadline can mean a run is active or there
+has been no first tick. The list accepts `limit` from 1 to 100 and `offset`
+from 0 to 1000000. Paths below are relative to `/api/v1/system/tasks`.
+
+| Request | Result |
+| --- | --- |
+| `GET /{key}` | Current policy revision, interval, last run, deadline and latest command |
+| `POST /{key}/run` | Send the current `{"revision":"..."}` after confirmation. A 202 includes the accepted command ID. |
+| `GET /{key}/runs/{id}` | Read that exact run after reconnecting, even when a newer run exists. |
+| `POST /{key}/runs/{id}/cancel` | Send `{}` for a cancellable run. Completed effects are preserved. |
+
+Both writes require a signed-in administrator and tab proof. On 409, refresh
+and review the new state. A lost acknowledgement without an ID leaves the
+outcome unknown. The browser stores only the task key and command ID in the
+tab and never replays a mutation automatically. An unavailable receipt cannot
+confirm success. Lists and release checks cannot be cancelled. Backups,
+collections, scene mapping and housekeeping can only be cancelled before
+claim. Recycle cleanup can also be cancelled while waiting to retry.
+
+Migration `0154_system_task_passes.sql` keeps active passes and up to 1024
+completed housekeeping, metadata and mapping receipts combined. Other jobs
+use their existing command history. Removing or replacing a mapping retires
+its receipts. Release checks retain only the current process's last 32 results.
+
+## Event search and log files
+
 Event queries accept `level` (`info`, `warn`, `error`), `scope` (`tv`, `movies`,
 `system`), `ascending`, `limit` (1 to 200, default 50) and `offset` (default 0).
-The server reads count and records together, ordered by event ID. Expand
+The optional `search` text accepts up to 128 characters without control
+characters. It matches literal substrings of the displayed scope, source,
+level or redacted message, ignoring ASCII case, before paging. The server
+reads count and records together, ordered by event ID. Expand
 individual rows for source, ID and UTC timestamp.
 
 The two log catalogs each expose one bounded virtual text file when records
@@ -25,7 +70,8 @@ fixed. Input never selects a disk file. Export times are Unix seconds.
 
 ## Clearing a view
 
-Each clear action asks for confirmation. The events clear button only appears
+Each clear action requires administrator sign-in, tab proof and confirmation.
+An application key cannot clear any projection. The events clear button only appears
 without filters because it covers every page and domain. DELETE the events
 or corresponding log catalog route with `{"through":123,"confirm":true}`,
 using the latest `through` from that route. A new record prevents a stale
@@ -201,17 +247,33 @@ order, and `sortDirection` of `ascending` or `descending`. The update endpoint
 reports only the running version with installation disabled. Native clears are
 synchronous and have no V3 command aliases.
 
-Run `cargo test --locked --test system_suite -- system_diagnostics::` for the HTTP and storage
-contract. Against a locally served frontend,
-`UI_URL=http://127.0.0.1:PORT node frontend/tests/system-diagnostics-browser.mjs`
-uses mocked HTTP replies for navigation, filtering, log display, confirmation,
-stale recovery and the operator-managed status.
+## Native System checks
+
+Run the operator journeys from the repository root after installing the locked
+frontend dependencies and Playwright Chromium. Status and diagnostics fixtures
+simulate failure and stale data. Tasks runs a real backup in a disposable
+installation before simulating lost responses and cancellation races.
+
+```sh
+cargo test --locked --test policies_suite -- root_folders::
+cargo test --locked --test commands_suite -- commands_api:: housekeeping_commands::
+cargo test --locked --test system_suite -- filesystem_api:: runtime_logging::
+python3 tools/native_routes.py --check
+cargo build --locked --bin hrrdarr
+npm --prefix frontend run build
+export HRRDARR_TEST_BINARY="$(pwd)/target/debug/hrrdarr"
+npm --prefix frontend run browser:installed
+node frontend/tests/system-tasks-browser.mjs
+node frontend/tests/run-ui-fixture.mjs system-status
+node frontend/tests/run-ui-fixture.mjs system-diagnostics
+```
 
 Run the grouped checks from the repository root.
 
 ```sh
 cargo test --locked --lib -- diagnostics::releases:: backup::upgrade::
-cargo test --locked --test system_suite -- system_updates:: system_operations:: startup_logging::
+cargo test --locked --test system_suite -- system_updates:: system_operations:: startup_logging:: system_tasks:: system_diagnostics::
+cargo test --locked --lib -- root_folders::routes::
 cargo test --locked --test persistence_suite -- backup_restore::
 ```
 

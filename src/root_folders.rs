@@ -1,4 +1,5 @@
 //! Scoped root declarations and bounded, transient local filesystem observations.
+mod routes;
 mod status;
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
@@ -15,6 +16,7 @@ use axum::{
     routing::get,
 };
 use libsql::params;
+pub(crate) use routes::with_route_inventory;
 use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 pub use status::SystemStatus;

@@ -305,8 +305,46 @@ async function check(origin, operation, application) {
     }
   }
   if (firstRun) {
+    phase = 'verify operator route diagnostics on the mounted host';
+    const [status] = await Promise.all([
+      page.waitForResponse(origin + '/api/v1/system/status'),
+      page.goto(origin + '/#/system/status'),
+    ]);
+    assert.equal(status.status(), 200);
+    const {routes} = await status.json();
+    assert.deepEqual(routes.duplicates, []);
+    const templates = new Set(routes.items.map(row => row.method + ' ' + row.path));
+    assert.equal(templates.size, routes.items.length);
+    console.log('Installed runtime inventory', templates.size, 'distinct method and path pairs');
+    for (const expected of [
+      'GET /api/v1/auth/status', 'POST /api/v1/auth/keys/{application}/rotate',
+      'POST /api/v1/commands/{id}/cancel', 'GET /api/v1/tv/root-folders',
+      'GET /api/v1/movies/quality-profiles/{id}', 'GET /feed/v1/calendar/movies.ics',
+      'GET /api/v1/system/status', 'POST /api/v1/system/restart', 'POST /api/v1/system/shutdown',
+      'DELETE /api/v1/system/events', 'GET /api/v1/system/logs/{stream}/{filename}',
+      'DELETE /api/v1/system/logs/{stream}', 'POST /api/v1/system/restore/upload',
+      'GET /api/v1/system/tasks', 'GET /api/v1/system/tasks/{key}',
+      'POST /api/v1/system/tasks/{key}/run', 'GET /api/v1/system/tasks/{key}/runs/{id}',
+      'POST /api/v1/system/tasks/{key}/runs/{id}/cancel',
+      'GET /sonarr/api/v3/system/status', 'GET /radarr/api/v3/system/status',
+      'GET /sonarr/feed/v3/calendar/sonarr.ics', 'GET /radarr/feed/v3/calendar/Radarr.ics',
+      'POST /radarr/api/v3/importlist/movie',
+    ]) assert.ok(templates.has(expected), expected);
+    assert.ok(!templates.has('GET /sonarr/api/v3/importlist/movie'));
+    const inventory = page.getByRole('region', {name:'Runtime routes'});
+    await inventory.getByText('No duplicate routes detected.').waitFor();
+    await inventory.getByText('View routes (' + templates.size + ')').press('Enter');
+    await inventory.getByRole('searchbox', {name:'Filter by method or path'}).fill('system/status');
+    for (const mount of ['/api/v1','/sonarr/api/v3','/radarr/api/v3']) {
+      await inventory.getByText('GET ' + mount + '/system/status', {exact:true}).waitFor();
+    }
+    // A cached operator report must not cross into a native application-key request.
+    const clientStatus = await fetch(origin + '/api/v1/system/status', {
+      headers: { 'X-Api-Key': clientKeys.get('Native') }, redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(clientStatus.status, 200);
+    assert.equal((await clientStatus.json()).routes, null);
     phase = 'verify supervisor availability and cancel shutdown';
-    await page.goto(origin + '/#/system/status');
     await page.getByText('Restart requires a local supervisor.', { exact: false }).waitFor();
     assert.ok(await button('Restart service').isDisabled());
     await button('Shut down service').press('Enter');

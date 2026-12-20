@@ -74,6 +74,7 @@
         <strong>{translate('System')}</strong>
         {@render link('Status', hashFor('status'))}
         {@render link('Health', hashFor('health'))}
+        {@render link('Tasks', hashFor('tasks'))}
         {@render link('Events', hashFor('events'))}
         {@render link('Application logs', hashFor('logs'))}
         {@render link('Update logs', hashFor('update-logs'))}

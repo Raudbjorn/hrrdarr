@@ -9,6 +9,14 @@
   let loading = $state(false);
   let error = $state('');
 
+  const routesPerPage = 50;
+  let filter = $state('');
+  let visibleRoutes = $state(routesPerPage);
+  const query = $derived(filter.trim().toLowerCase());
+  const matchingRoutes = $derived((status?.routes?.items ?? []).filter(
+    row => !query || (row.method + ' ' + row.path).toLowerCase().includes(query),
+  ));
+
   let action = $state<'restart'|'shutdown'>();
   let pending = $state(false);
   let message = $state('');
@@ -117,6 +125,41 @@
       {@render roots(status.unavailable)}
     {/if}
   </section>
+  <section aria-label="Runtime routes">
+    <h2>Runtime routes</h2>
+    {#if !status.routes}
+      <p>Route inventory unavailable. Sign in to the installed service to view routes.</p>
+    {:else}
+      <p>Native API and calendar endpoints, plus Sonarr and Radarr V3 routes.</p>
+      {#if status.routes.duplicates.length}
+        <h3>Duplicate routes</h3>
+        <ul>
+          {#each status.routes.duplicates as row}
+            <li><code>{row.method} {row.path}</code> registered {row.count} times</li>
+          {/each}
+        </ul>
+      {:else}
+        <p>No duplicate routes detected.</p>
+      {/if}
+      <details>
+        <summary>View routes ({status.routes.items.length})</summary>
+        <label>Filter by method or path
+          <input type="search" maxlength="512" bind:value={filter} oninput={() => visibleRoutes = routesPerPage} />
+        </label>
+        <p role="status">Showing {Math.min(visibleRoutes, matchingRoutes.length)} of {matchingRoutes.length} matching routes.</p>
+        <ul>
+          {#each matchingRoutes.slice(0, visibleRoutes) as row}
+            <li><code>{row.method} {row.path}</code></li>
+          {:else}
+            <li>{query ? 'No routes match this filter.' : 'No routes reported.'}</li>
+          {/each}
+        </ul>
+        {#if matchingRoutes.length > visibleRoutes}
+          <button onclick={() => visibleRoutes += routesPerPage}>Show more routes</button>
+        {/if}
+      </details>
+    {/if}
+  </section>
 {/if}
 
 <style>
@@ -128,4 +171,6 @@
   ul { padding-inline-start: 1.25rem; }
   li { margin-block: .4rem; }
   code { white-space: pre-wrap; }
+  summary { cursor: pointer; font-weight: 600; margin-block: 1rem; }
+  input { display: block; margin-top: .35rem; width: min(100%, 26rem); box-sizing: border-box; }
 </style>

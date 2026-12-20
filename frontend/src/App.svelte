@@ -46,6 +46,7 @@
   import ProviderPanel from './lib/ProviderPanel.svelte';
   import HealthPanel from './lib/HealthPanel.svelte';
   import SystemStatusPanel from './lib/SystemStatusPanel.svelte';
+  import SystemTasks from './lib/SystemTasks.svelte';
   import BackupPanel from './lib/BackupPanel.svelte';
   import GeneralSettingsPanel from './lib/GeneralSettingsPanel.svelte';
   import HistoryPanel from './lib/HistoryPanel.svelte';
@@ -103,7 +104,7 @@
   const seasonDirty = $derived(Object.values(seasonChoices).some(Boolean));
   const labels: Partial<Record<ViewId,string>> = {
     events:'System events',logs:'Application logs','update-logs':'Update logs',updates:'Updates',
-    statistics:'Statistics',
+    statistics:'Statistics', tasks:'System tasks',
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
     'import-existing':'Import existing', calendar:'Calendar', collections:'Collections', discover:'Discover movies',
     'wanted-missing':'Missing', 'wanted-cutoff':'Cutoff unmet', activity:'Queue',
@@ -686,6 +687,7 @@
     {#key view}<SystemDiagnostics {view}/>{/key}
   {/if}
   {#if view==='status'}<SystemStatusPanel/>{/if}
+  {#if view==='tasks'}<SystemTasks/>{/if}
   {#if view==='backup'}<BackupPanel/>{/if}
   {#if healthNavigation&&view==='activity'}<p role="status">{healthNavigation}</p>{/if}
   {#if view === 'blocklist'}<BlocklistPanel />{/if}

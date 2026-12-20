@@ -262,6 +262,14 @@ export async function getSystemStatus(): Promise<Result<SystemStatus>> {
   const root = (r: SystemRoot) => r && ['tv','movies'].includes(r.media_type) && validId(r.id)
     && typeof r.path === 'string' && r.path.length > 0;
   const bytes = (n: number | null) => n === null || (Number.isSafeInteger(n) && n >= 0);
+  const route = (r: { method: string; path: string }) => r && ['GET','POST','PATCH','PUT','DELETE'].includes(r.method)
+    && typeof r.path === 'string' && r.path.length <= 512 && /^\/[a-zA-Z0-9_./{}*:-]*$/.test(r.path);
+  const routes = data?.routes;
+  if (routes != null && (!Array.isArray(routes.items) || routes.items.length > 2048 || !routes.items.every(route)
+    || !Array.isArray(routes.duplicates) || routes.duplicates.length > 2048
+    || !routes.duplicates.every(r => route(r) && Number.isSafeInteger(r.count) && r.count >= 2))) {
+    return {ok:false, error:'Invalid system route inventory.'};
+  }
   if (!data || ![data.version,data.os,data.architecture].every(v => typeof v === 'string' && v.length > 0)
       || !['local','remote'].includes(data.database) || !Number.isSafeInteger(data.uptime_seconds)
       || data.uptime_seconds < 0 || typeof data.truncated !== 'boolean'
@@ -1128,8 +1136,9 @@ export function recoverDownloadFailure(input: import('./api.generated').FailureR
 
 import type {EventPage,EventQuery,LogCatalog,LogClear,UpdateStatus,ReleaseChecks} from './api.generated';
 export type DiagnosticLog='application'|'update';
-export function systemEvents({level,scope,ascending,limit=50,offset=0}:EventQuery) {
+export function systemEvents({search,level,scope,ascending,limit=50,offset=0}:EventQuery) {
   const query=new URLSearchParams({offset:String(offset),limit:String(limit)});
+  if(search)query.set('search',search);
   if(level)query.set('level',level);
   if(scope)query.set('scope',scope);
   if(ascending)query.set('ascending','true');
@@ -1165,3 +1174,60 @@ export const submitMove=(domain:MediaDomain,input:MoveConfirmation)=>
 export const readMove=(domain:MediaDomain,id:string,action?:'cancel'|'retry')=>
   validUuid(id) ? request<MoveBatch>(movePath(domain)+'/'+id+(action?'/'+action:''),undefined,action?'POST':undefined,true)
     : Promise.resolve<Result<MoveBatch>>({ok:false,error:'Invalid move receipt ID.'});
+
+// System tasks. A schedule key identifies a task, never the outcome of a particular run.
+import type { SystemTask, SystemTaskRequest, SystemTaskRun } from './api.generated';
+const tasksPath = '/api/v1/system/tasks';
+const tasksPerPage = 50;
+export const validTaskKey = (key: unknown): key is string =>
+  typeof key === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(key);
+const validTaskTime = (time: number | null) => time === null || Number.isSafeInteger(time);
+const validTaskRun = (run: SystemTaskRun) => run && typeof run.id === 'string' && validUuid(run.id)
+  && typeof run.status === 'string' && typeof run.detail === 'string' && typeof run.cancellable === 'boolean'
+  && validTaskTime(run.started_at) && validTaskTime(run.completed_at);
+const validTask = (task: SystemTask) => task && validTaskKey(task.key) && typeof task.name === 'string'
+  && (task.media_type === null || task.media_type === 'tv' || task.media_type === 'movies')
+  && Number.isSafeInteger(task.interval_seconds) && task.interval_seconds >= 0
+  && validTaskTime(task.next_run_at) && validTaskTime(task.last_run_at)
+  && (task.result === null || typeof task.result === 'string') && (task.command === null || validTaskRun(task.command))
+  && typeof task.can_run === 'boolean' && typeof task.revision === 'string' && /^[a-f0-9]{64}$/.test(task.revision);
+
+export async function listSystemTasks(offset = 0): Promise<Result<ApiPage<SystemTask>>> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) return { ok: false, error: 'Invalid task offset.' };
+  const result = await request<ApiPage<SystemTask>>(`${tasksPath}?limit=${tasksPerPage}&offset=${offset}`, undefined, undefined, true);
+  if (!result.ok) return result;
+  const page = result.data;
+  return page && page.limit === tasksPerPage && page.offset === offset && Number.isSafeInteger(page.total)
+    && page.total >= 0 && Array.isArray(page.items) && page.items.length <= tasksPerPage && page.items.every(validTask)
+    ? result : { ok: false, error: 'Invalid task list.' };
+}
+
+export async function getSystemTask(key: string): Promise<Result<SystemTask>> {
+  if (!validTaskKey(key)) return { ok: false, error: 'Invalid task key.' };
+  const result = await request<SystemTask>(tasksPath + '/' + key, undefined, undefined, true);
+  return !result.ok || (validTask(result.data) && result.data.key === key)
+    ? result : { ok: false, error: 'Invalid task detail.' };
+}
+
+async function taskCommand(path: string, body?: SystemTaskRequest | Record<string, never>, id?: string): Promise<Result<SystemTaskRun>> {
+  const result = await request<SystemTaskRun>(tasksPath + '/' + path, body, body ? 'POST' : undefined, true);
+  return !result.ok || (validTaskRun(result.data) && (!id || id === result.data.id))
+    ? result : { ok: false, error: 'Invalid task command.' };
+}
+
+export async function runSystemTask(task: SystemTask): Promise<Result<SystemTaskRun>> {
+  if (!canManageProcess() || !validTask(task) || !task.can_run) return { ok: false, error: 'Task unavailable.' };
+  return taskCommand(task.key + '/run', { revision: task.revision });
+}
+
+export async function getSystemTaskRun(key: string, id: string): Promise<Result<SystemTaskRun>> {
+  if (!validTaskKey(key) || typeof id !== 'string' || !validUuid(id)) return { ok: false, error: 'Invalid task command.' };
+  return taskCommand(key + '/runs/' + id, undefined, id);
+}
+
+export async function cancelSystemTask(key: string, run: SystemTaskRun): Promise<Result<SystemTaskRun>> {
+  if (!canManageProcess() || !validTaskKey(key) || !validTaskRun(run) || !run.cancellable || run.completed_at !== null) {
+    return { ok: false, error: 'Cancellation unavailable.' };
+  }
+  return taskCommand(key + '/runs/' + run.id + '/cancel', {}, run.id);
+}

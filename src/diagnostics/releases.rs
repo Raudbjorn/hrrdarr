@@ -3,7 +3,10 @@
 mod stage;
 mod web;
 use super::{Error, VERSION, invalid, no_query};
-use crate::lifecycle::{Control, ReleaseInstallation};
+use crate::{
+    commands::{CommandStatus, tasks::SystemTaskRun},
+    lifecycle::{Control, ReleaseInstallation},
+};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, RawQuery, State, rejection::JsonRejection},
@@ -22,10 +25,11 @@ use std::{
     time::Duration,
 };
 use tokio::sync::watch;
+use uuid::Uuid;
 pub use web::with_web_ui;
 use web::{validate_web, vite_asset};
 
-const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const HISTORY: usize = 32;
 const MANIFEST_LIMIT: u64 = 16 * 1024;
 const ARTIFACT_LIMIT: u64 = 512 * 1024 * 1024;
@@ -37,6 +41,10 @@ type Checked<T> = Result<T, &'static str>;
 
 #[derive(Clone, Serialize, ts_rs::TS)]
 pub struct ReleaseChecks {
+    #[serde(skip)]
+    active: Option<(Uuid, i64)>,
+    #[serde(skip)]
+    next: i64,
     channel: Option<String>,
     target: String,
     unsupported: Option<&'static str>,
@@ -48,6 +56,10 @@ pub struct ReleaseChecks {
 
 #[derive(Clone, Serialize, ts_rs::TS)]
 struct ReleaseCheck {
+    #[serde(skip)]
+    id: Uuid,
+    #[serde(skip)]
+    started_at: i64,
     checked_at: i64,
     manual: bool,
     result: ReleaseCheckResult,
@@ -288,7 +300,7 @@ fn matches_digest(dir: &File, name: &str, expected: &str) -> bool {
     }
 }
 
-pub(super) struct Checker {
+pub(crate) struct Checker {
     source: Option<Arc<Source>>,
     report: watch::Sender<ReleaseChecks>,
     db: std::sync::Weak<crate::db::Database>,
@@ -297,6 +309,8 @@ pub(super) struct Checker {
 impl Checker {
     fn start(config: Checked<Source>, db: std::sync::Weak<crate::db::Database>) -> Arc<Self> {
         let report = watch::Sender::new(ReleaseChecks {
+            active: None,
+            next: chrono::Utc::now().timestamp() + INTERVAL.as_secs() as i64,
             channel: config.as_ref().ok().map(|source| source.channel.clone()),
             target: platform(),
             unsupported: config.as_ref().err().copied(),
@@ -320,10 +334,17 @@ impl Checker {
                 let mut ticks = tokio::time::interval_at(next, INTERVAL);
                 ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
-                    ticks.tick().await;
+                    let scheduled = ticks.tick().await;
                     let Some(checker) = weak.upgrade() else {
                         break;
                     };
+                    checker.report.send_modify(|report| {
+                        let delay = ticks.period()
+                            - tokio::time::Instant::now()
+                                .saturating_duration_since(scheduled)
+                                .min(ticks.period());
+                        report.next = chrono::Utc::now().timestamp() + delay.as_secs() as i64;
+                    });
                     checker.request(false);
                 }
             });
@@ -333,18 +354,19 @@ impl Checker {
 
     // Launch independently of the HTTP request. Manual and periodic requests
     // share one slot, even if the operator disconnects while hashing files.
-    fn request(self: &Arc<Self>, manual: bool) {
-        let Some(source) = self.source.clone() else {
-            return;
-        };
+    pub(crate) fn request(self: &Arc<Self>, manual: bool) -> Option<Uuid> {
+        let source = self.source.clone()?;
+        let id = Uuid::new_v4();
+        let started_at = chrono::Utc::now().timestamp();
         if !self.report.send_if_modified(|report| {
             if report.checking {
                 return false;
             }
             report.checking = true;
+            report.active = Some((id, started_at));
             true
         }) {
-            return;
+            return None;
         }
         let checker = self.clone();
         tokio::spawn(async move {
@@ -379,9 +401,12 @@ impl Checker {
             }
             checker.report.send_modify(|report| {
                 report.checking = false;
+                report.active = None;
                 report.history.insert(
                     0,
                     ReleaseCheck {
+                        id,
+                        started_at,
                         checked_at: chrono::Utc::now().timestamp(),
                         manual,
                         result,
@@ -392,6 +417,48 @@ impl Checker {
             });
             println!("event=release_check state={state} manual={manual}");
         });
+        Some(id)
+    }
+    pub(crate) fn enabled(&self) -> bool {
+        self.source.is_some()
+    }
+    pub(crate) fn next_check(&self) -> i64 {
+        self.report.borrow().next
+    }
+    pub(crate) fn task_run(&self, wanted: Option<Uuid>) -> Option<SystemTaskRun> {
+        let report = self.report.borrow();
+        if let Some((id, at)) = report.active
+            && wanted.is_none_or(|w| w == id)
+        {
+            return Some(SystemTaskRun {
+                id,
+                status: CommandStatus::Running,
+                started_at: Some(at),
+                completed_at: None,
+                detail: "Checking the signed release.".into(),
+                cancellable: false,
+            });
+        }
+        let run = report
+            .history
+            .iter()
+            .find(|r| wanted.is_none_or(|id| r.id == id))?;
+        let (status, detail) = match &run.result {
+            ReleaseCheckResult::Current => (CommandStatus::Succeeded, "Up to date.".into()),
+            ReleaseCheckResult::Available { version } => (
+                CommandStatus::Succeeded,
+                format!("Version {version} available."),
+            ),
+            ReleaseCheckResult::Failed { reason } => (CommandStatus::Failed, reason.to_string()),
+        };
+        Some(SystemTaskRun {
+            id: run.id,
+            status,
+            started_at: Some(run.started_at),
+            completed_at: Some(run.checked_at),
+            detail,
+            cancellable: false,
+        })
     }
 }
 
