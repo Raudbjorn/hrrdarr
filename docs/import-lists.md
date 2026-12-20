@@ -640,38 +640,77 @@ Inventories over 500 owners, over 500 files per owner or over 2 MiB are refused.
 
 ## Discover movies
 
-Open **Discover movies** at `#/add/discover` to review the latest saved snapshots
-of enabled movie lists, including lists with automatic addition turned off.
-Sync lists from **Import lists**. A failed fetch can leave an older snapshot.
-Discovery does not contact external services. It requires a TMDB movie ID,
-groups duplicates by that ID, and hides existing library members and movie
-exclusions. If the catalog already has metadata, that title and year take
-precedence. Otherwise both come from the first list row ordered by list ID
-and item key. TV rows and TV exclusions have no effect.
+Open **Discover movies** at `#/add/discover` to review movie suggestions from four
+sources:
+
+- **Import lists**: the latest saved snapshots of enabled movie lists, including
+  lists with automatic addition turned off. Sync lists from **Import lists**. A failed
+  fetch can leave an older snapshot.
+- **Trending** and **Popular**: the metadata service's `list/tmdb/trending` and
+  `list/tmdb/popular` lists, at most 100 entries each, in the service's order.
+- **Recommended**: movies that library movies recommend. Each catalog add and movie
+  metadata refresh stores the recommendations of that movie's metadata resource.
+  The feed ranks recommended movies by how many library movies recommend them and
+  resolves the 100 strongest through `movie/bulk` in chunks of 10.
+
+Page reads never contact the metadata service. The three remote sources come from a
+stored feed snapshot that only an explicit **Refresh suggestions** (the
+`refresh_discovery` command) replaces. Each committed refresh advances the feed
+revision and records when each source was last fetched. A source that fails keeps
+its previous entries and fetch time. If every source fails, the command fails with
+`metadata_unavailable` and the snapshot is unchanged. The page shows the revision,
+each source's age and whether the snapshot is more than a day old.
+
+Discovery requires a TMDB movie ID. It merges duplicates from every source into one
+candidate: list memberships are combined and source flags are OR-ed. It hides
+existing library members and movie exclusions. If the catalog already has metadata,
+that title and year take precedence. Otherwise they come from the first list row,
+ordered by list ID and item key, and then from the feed snapshot. TV rows and TV
+exclusions have no effect.
 
 | Route | Behavior |
 | --- | --- |
-| GET `/api/v1/movies/discover` | `q` filters by literal title substring, `sort` accepts `title`, `newest` or `lists`, `limit` defaults to 25 and allows 1 to 100, `offset` starts at zero. |
-| POST `/api/v1/movies/discover` | Submit `action` of `add` or `exclude` and 1 to 25 distinct `movies` containing `tmdb_id`, `title` and `year`. Add requires movie `root_folder_id`, `quality_profile_id`, `minimum_availability` and `monitored`. Returns added library IDs and excluded TMDB IDs separately. |
-| GET `/radarr/api/v3/importlist/movie` | Returns up to 1000 distinct candidates with stable integer source list IDs. Reading a new list records its ID in the existing V3 identity table. Larger sets return 413. Explicit requests for recommendation, trending or popular sources fail with 400. |
+| GET `/api/v1/movies/discover` | `q` filters by literal title substring. `sort` accepts `title`, `newest`, `lists` or `rank` (best position in any remote source, then recommendation count). `limit` defaults to 25 and allows 1 to 100; `offset` starts at zero. Source filters `lists`, `trending`, `popular` and `recommended` each default to `true`. A candidate appears when any selected source offers it, and it still reports every source it belongs to. `revision` is optional: pass the first page's `feed.revision` on later pages. If the feed has been refreshed since, the request returns 409 `discovery_feed_changed` rather than shifting rows between pages. The response adds `feed` with `revision` (0 before the first refresh), `refreshed_at`, `trending_at`, `popular_at`, `recommendations_at`, `stale` and the active `refresh` command. |
+| POST `/api/v1/movies/discover` | Submit `action` of `add` or `exclude`, the feed `revision` the selection came from, and 1 to 25 distinct `movies` containing `tmdb_id`, `title` and `year`. Add requires movie `root_folder_id`, `quality_profile_id`, `minimum_availability` and `monitored`. Optional `tags` (movie tag IDs) and `search_on_add` (requires `monitored`) are also accepted. Returns added library IDs, excluded TMDB IDs and `searches`, the added movies that received a search intent. |
+| POST/GET `/api/v1/movies/discover/refresh-commands`, GET `…/{id}` | Queue a feed refresh, or return the one already queued or running, with 202. List or read refresh commands, including per-source counts (`null` when that source failed). The worker runs one refresh at a time within a 25-second network budget. An interrupted run is retried up to three attempts. The last 20 finished commands are kept. |
+| GET `/radarr/api/v3/importlist/movie` | Returns up to 1000 distinct candidates with stable integer source list IDs. Reading a new list records its ID in the existing V3 identity table. Larger sets return 413. `includeRecommendations`, `includeTrending` and `includePopular` add those remote sources from the snapshot. If the snapshot is missing or older than a day, the request also queues a refresh, and the sources contribute what the snapshot already holds (nothing before the first refresh). `isRecommendation`, `isTrending` and `isPopular` are reported only for requested sources. As in Radarr, library and excluded titles are listed and marked with `isExisting` and `isExcluded`. |
 | POST `/radarr/api/v3/importlist/movie` | Accepts up to 25 movie declarations with `tmdbId`, matching title/year, explicit `path` and `qualityProfileId`. Optional fields are `imdbId`, `monitored`, `tags` and `minimumAvailability`. Unsupported options such as `addOptions` return 400. The response contains the saved movie IDs, paths, catalog identity and settings. |
 
-A batch checks membership, exclusions, title and year again inside one write
-transaction. A stale choice or path conflict rolls back the entire batch.
-Exclusions apply to every movie import list. Native additions use the existing
-import list folder naming rule below the selected root. These are catalog
-declarations only. No folders are checked or created, media transferred,
-metadata fetched or searches queued. After an uncertain response refresh the
-feed and review library membership and exclusions before submitting again.
+A batch runs in one write transaction. Inside it, the feed revision, membership,
+exclusions, title, year and every add default (root folder, quality profile and tags)
+are checked again. A stale revision, a stale choice, a removed default or a path
+conflict rolls back the entire batch. Replaying a batch after a lost response
+returns 409 `discovery_changed` and adds nothing, because the movies are already in
+the library. Exclusions apply to every movie import list. Native additions use the
+existing import list folder naming rule below the selected root. No folders are
+checked or created and no media is transferred. Every discovery addition records
+its provenance and feed revision in `movie_discovery_additions`.
 
-Run `cargo test --locked --test library_api movie_discovery_scopes_snapshots_and_commits_only_current_batches`
-for loopback API coverage. `UI_URL=http://127.0.0.1:PORT node frontend/tests/movie-discovery-browser.mjs`
-exercises the UI against mocked responses. With the [local browser fixture](library-ui.md)
-and `UI_FIXTURE_JSON` set to the full printed `UI_FIXTURE` JSON object,
-the script also syncs a Custom movie list,
-loses the browser response after an add commits, refreshes the feed and excludes the
-other candidate. It verifies membership, path, profile, monitoring, availability
-and exclusions through the running API.
+With `search_on_add`, each movie the committed batch added gets one durable intent
+in the collection search-on-add outbox (#55), in the same transaction. Storage
+refuses an intent without a matching monitored discovery addition. The worker's
+admission refreshes the movie's metadata first and then queues background
+(RSS-authority) searches, so the explicit user-search exception never applies.
+Without `search_on_add`, nothing is queued.
+
+Run `cargo test --locked --test library_suite movie_discovery` for loopback API coverage.
+It covers duplicate sources, partial and total source outages, stale pages and
+batches, changed defaults, lost acknowledgements and search intents only for added
+movies. It drives the real worker against a loopback metadata peer.
+`npm --prefix frontend test` covers the view helpers.
+`UI_URL=http://127.0.0.1:PORT node frontend/tests/movie-discovery-browser.mjs`
+exercises the UI against mocked responses: source toggles and badges, freshness,
+refresh, the defaults preview, tags and search on add. With the
+[local browser fixture](library-ui.md) and `UI_FIXTURE_JSON` set to the full printed
+`UI_FIXTURE` JSON object, the script also syncs a Custom movie list, loses the
+browser response after an add commits, refreshes the feed and excludes the other
+candidate. It verifies membership, path, profile, monitoring, availability and
+exclusions through the running API.
+
+Posters use `GET /api/v1/artwork/movie/{tmdbId}/poster` and fall back to a placeholder
+when that route has no image. The feed snapshot keeps each remote candidate's
+provider poster and fanart URLs privately for the artwork cache. They are never
+returned to clients.
 
 ## List health
 
