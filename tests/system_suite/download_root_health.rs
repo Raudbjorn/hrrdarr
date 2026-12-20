@@ -1,4 +1,4 @@
-//! Independent hc.020 behavior through the real health API/worker and owned HTTP peers.
+//! Independent hc.016-023 client behavior through the real health API/worker and owned HTTP peers.
 use axum::{
     Router,
     extract::{OriginalUri, State},
@@ -22,6 +22,9 @@ use std::{
 };
 
 const KEY: &str = "download_client_root_folder";
+const AUTO: &str = "download_client_automatic_removal";
+const SORT: &str = "download_client_sorting";
+const SAB_KEY: &str = "0123456789abcdef0123456789abcdef";
 const SECRET: &str = "ROOT_HEALTH_CREDENTIAL_SENTINEL";
 const PRIVATE: &str = "ROOT_HEALTH_PRIVATE_SENTINEL";
 struct Scratch(PathBuf);
@@ -55,6 +58,8 @@ async fn serve(app: Router) -> (String, Server) {
 #[derive(Clone)]
 struct Peer {
     paths: Arc<Mutex<(String, Value)>>,
+    sab_config: Arc<Mutex<Value>>,
+    sab_reads: Arc<AtomicUsize>,
     mode: Arc<AtomicUsize>,
     block: Arc<AtomicBool>,
     entered: Arc<tokio::sync::Notify>,
@@ -78,6 +83,23 @@ async fn peer(State(p): State<Peer>, method: Method, OriginalUri(uri): OriginalU
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     match uri.path() {
+        "/sabnzbd/api" => {
+            let query: std::collections::HashMap<_, _> =
+                url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).collect();
+            if query.get("apikey").map(|s| s.as_ref()) != Some(SAB_KEY) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            match query.get("mode").map(|s| s.as_ref()) {
+                Some("get_config") => {
+                    p.sab_reads.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({"config":p.sab_config.lock().unwrap().clone()}))
+                        .into_response()
+                }
+                Some("queue") => axum::Json(json!({"queue":{"slots":[]}})).into_response(),
+                Some("history") => axum::Json(json!({"history":{"slots":[]}})).into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
         "/api/v2/app/webapiVersion" => "2.8.0".into_response(),
         "/api/v2/app/version" => "4.5.0".into_response(),
         "/api/v2/torrents/info" => axum::Json(json!([])).into_response(),
@@ -95,6 +117,11 @@ async fn peer(State(p): State<Peer>, method: Method, OriginalUri(uri): OriginalU
             }
             if mode == 4 {
                 value["save_path"] = json!("");
+            }
+            if matches!(mode, 5 | 6) {
+                value["max_ratio_act"] = json!(1);
+                value["max_seeding_time_enabled"] = json!(true);
+                value["max_seeding_time"] = json!(14 * 24 * 60 - usize::from(mode == 5));
             }
             axum::Json(value).into_response()
         }
@@ -148,6 +175,8 @@ impl Fixture {
         std::fs::set_permissions(path.join("db"), std::fs::Permissions::from_mode(0o600)).unwrap();
         let peer = Peer {
             paths: Arc::new(Mutex::new(("/safe-default".into(), json!({})))),
+            sab_config: Arc::new(Mutex::new(Value::Null)),
+            sab_reads: Arc::new(AtomicUsize::new(0)),
             mode: Arc::new(AtomicUsize::new(0)),
             block: Arc::new(AtomicBool::new(false)),
             entered: Arc::new(tokio::sync::Notify::new()),
@@ -165,6 +194,7 @@ impl Fixture {
         let (routes, refresh) = providers::router_with_refresh(db.clone(), Some(credential_key));
         let app = routes
             .merge(health::router(db.clone()))
+            .merge(hrrdarr::completed_download_handling::router(db.clone()))
             .merge(root_folders::router(db.clone()))
             .merge(remote_paths::router(db.clone()));
         let (base, app) = serve(app).await;
@@ -280,17 +310,24 @@ impl Fixture {
         assert_eq!(status, expected, "{method} {path}: {value}");
         value
     }
-    // Reasoning: 0077 brings the registry to 29 identities, so TV checks move to the second
-    // sixteen-row page; merge both pages (summary/lifecycle come from the first read).
+    // Reasoning: the registry spans multiple 16-entry pages. Fetch the
+    // advertised count and keep summary/lifecycle from the first read.
     async fn health(&self) -> Value {
         let mut value = self.call("GET", "/api/v1/health", None, 200).await;
-        let second = self
-            .call("GET", "/api/v1/health?offset=16", None, 200)
-            .await;
-        for key in ["checks", "issues"] {
-            let rest = second[key].as_array().unwrap().clone();
-            value[key].as_array_mut().unwrap().extend(rest);
+        let total = value["total"].as_u64().unwrap();
+        let limit = value["limit"].as_u64().unwrap();
+        for offset in (limit..total).step_by(limit as usize) {
+            let page = self
+                .call("GET", &format!("/api/v1/health?offset={offset}"), None, 200)
+                .await;
+            for key in ["checks", "issues"] {
+                value[key]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend_from_slice(page[key].as_array().unwrap());
+            }
         }
+        assert_eq!(value["checks"].as_array().unwrap().len() as u64, total);
         value
     }
     async fn settle(&self) -> Value {
@@ -316,9 +353,8 @@ impl Fixture {
     /// Returns the command and its in-flight worker step, parked inside the root probe until
     /// `peer.release`. The probe is still bounded by the client's 5 s read timeout.
     async fn blocked_movie_root(&self) -> (Value, tokio::task::JoinHandle<()>) {
-        // Source-confirmed native order: Movies CDH does not probe status; communication
-        // only requests torrents/info. Thus this categories request is the root evaluator,
-        // after it captured all configured roots, not the TV CDH status request.
+        // Reasoning: Movies CDH does not probe status. Capture all member generations
+        // before the first shared status probe parks on the categories request.
         self.peer.block.store(true, Ordering::SeqCst);
         let command = self
             .call(
@@ -402,7 +438,7 @@ impl Fixture {
     }
     fn redacted(&self, value: &Value) {
         let text = value.to_string();
-        for private in [SECRET, PRIVATE] {
+        for private in [SECRET, PRIVATE, SAB_KEY] {
             assert!(!text.contains(private), "health must redact {private}");
         }
     }
@@ -489,6 +525,34 @@ fn issue<'a>(value: &'a Value, scope: &str) -> Option<&'a Value> {
         .iter()
         .find(|v| v["identity"]["scope"] == scope && v["identity"]["check_key"] == KEY)
 }
+fn by_key<'a>(value: &'a Value, section: &str, scope: &str, key: &str) -> Option<&'a Value> {
+    value[section]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["identity"]["scope"] == scope && v["identity"]["check_key"] == key)
+}
+fn assert_issue(value: &Value, scope: &str, key: &str, severity: Option<&str>) {
+    let check = by_key(value, "checks", scope, key).unwrap();
+    assert_eq!(check["evaluation"], "current", "{scope} {key}: {check}");
+    let finding = by_key(value, "issues", scope, key);
+    assert_eq!(
+        finding.map(|v| v["severity"].as_str().unwrap()),
+        severity,
+        "{scope} {key}: {finding:?}"
+    );
+    if let Some(finding) = finding {
+        match key {
+            AUTO => assert_eq!(
+                finding["compatibility_type"],
+                "DownloadClientRemovesCompletedDownloadsCheck"
+            ),
+            SORT => assert_eq!(finding["compatibility_type"], "DownloadClientSortingCheck"),
+            _ => (),
+        }
+    }
+}
+
 fn generations(value: &Value) -> [i64; 2] {
     [
         check(value, "tv")["generation"].as_i64().unwrap(),
@@ -699,6 +763,29 @@ async fn root_mapping_and_provider_mutations_fence_inflight_health_publication()
             "current",
             "old attempt cannot publish current for mutated inputs"
         );
+        if mutation == "provider" {
+            for key in [
+                AUTO,
+                SORT,
+                "download_client_communication",
+                "download_client_backoff",
+                "remote_path_mapping",
+            ] {
+                let old = stale["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["identity"]["check_key"] == key)
+                    .unwrap();
+                let state = by_key(&pending, "checks", "movies", key).unwrap();
+                assert_ne!(state["evaluation"], "current", "{key}");
+                assert!(
+                    state["generation"].as_i64().unwrap()
+                        > old["captured_generation"].as_i64().unwrap(),
+                    "{key}"
+                );
+            }
+        }
         f.call(
             "POST",
             &format!("/api/v1/health/commands/{id}/cancel"),
@@ -833,6 +920,8 @@ async fn definite_collision_survives_failed_client_in_both_sorted_orders() {
     f.root("tv", &root).await;
     f.peer.outputs(&root, None, None);
     let failed = Peer {
+        sab_config: Arc::new(Mutex::new(Value::Null)),
+        sab_reads: Arc::new(AtomicUsize::new(0)),
         paths: Arc::new(Mutex::new(("/safe".into(), json!({})))),
         mode: Arc::new(AtomicUsize::new(1)),
         block: Arc::new(AtomicBool::new(false)),
@@ -927,5 +1016,231 @@ async fn definite_collision_survives_failed_client_in_both_sorted_orders() {
     );
     assert_eq!(failed.writes.load(Ordering::SeqCst), 0);
     failed_server.stop().await;
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn client_settings_are_scoped_and_read_once_per_attempt_with_fresh_recovery() {
+    let f = Fixture::new().await;
+    let config = json!({
+        "misc":{"complete_dir":"/safe", "history_retention_option":"days-delete", "history_retention_number":13},
+        "categories":[{"name":"tv","dir":"tv"},{"name":"movies","dir":"movies"}],
+        "sorters":[{"is_active":true, "sort_cats":["tv","movies"]}, {"is_active":false, "sort_cats":["movies"]}]
+    });
+    *f.peer.sab_config.lock().unwrap() = config.clone();
+    let mut input = json!({
+        "name":"Scoped SAB client","enabled":true,"priority":1,
+        "settings":{"implementation":"sabnzbd","endpoint":format!("{}/sabnzbd", f.endpoint),
+            "tv":{"category":"tv"},"movies":{"category":"movies"}},
+        "credentials":{"kind":"api_key","api_key":SAB_KEY}
+    });
+    let sab = f
+        .call("POST", "/api/v1/providers", Some(input.clone()), 201)
+        .await;
+    let first = f.evaluate(false, false).await;
+    for scope in ["tv", "movies"] {
+        assert_issue(&first, scope, AUTO, Some("warning"));
+        assert_issue(&first, scope, SORT, (scope == "tv").then_some("warning"));
+    }
+    assert_eq!(
+        f.peer.sab_reads.load(Ordering::SeqCst),
+        2,
+        "all status checks share one observation per domain"
+    );
+
+    let mut legacy = config.clone();
+    legacy["misc"]["history_retention_number"] = json!(14);
+    legacy["misc"]["enable_movie_sorting"] = json!(1);
+    legacy["misc"]["movie_categories"] = json!("movies");
+    legacy["sorters"] = json!([]);
+    *f.peer.sab_config.lock().unwrap() = legacy;
+    let second = f.evaluate(false, false).await;
+    for scope in ["tv", "movies"] {
+        assert_issue(&second, scope, AUTO, None);
+        assert_issue(
+            &second,
+            scope,
+            SORT,
+            (scope == "movies").then_some("warning"),
+        );
+    }
+    assert_eq!(
+        f.peer.sab_reads.load(Ordering::SeqCst),
+        4,
+        "cache cannot survive into the next command"
+    );
+
+    // An active block changes only this client's movie membership. Its
+    // normal status read is skipped while the other unblocked client stays eligible.
+    let c = f.db.connect().await.unwrap();
+    let id = sab["id"].as_str().unwrap();
+    c.execute("INSERT INTO download_client_status(provider_id,media_type,config_revision,escalation_level,initial_failure_at,last_failure_at,disabled_until,next_health_at)
+               SELECT id,'movies',revision,1,1,1,unixepoch()+3600,unixepoch()+3600 FROM providers WHERE id=?", [id]).await.unwrap();
+    let blocked = f.evaluate(false, false).await;
+    assert_issue(
+        &blocked,
+        "movies",
+        "download_client_backoff",
+        Some("warning"),
+    );
+    assert_issue(&blocked, "movies", SORT, None);
+    assert_eq!(f.peer.sab_reads.load(Ordering::SeqCst), 5);
+    c.execute(
+        "DELETE FROM download_client_status WHERE provider_id=? AND media_type='movies'",
+        [id],
+    )
+    .await
+    .unwrap();
+    drop(c);
+    assert_issue(
+        &f.evaluate(false, false).await,
+        "movies",
+        SORT,
+        Some("warning"),
+    );
+
+    let mut malformed = config.clone();
+    malformed["misc"]["enable_movie_sorting"] = json!(true);
+    malformed["misc"]["movie_categories"] = json!({"invalid":PRIVATE});
+    *f.peer.sab_config.lock().unwrap() = malformed;
+    let command = f.enqueue().await;
+    let id = command["command_id"].as_str().unwrap();
+    f.wait_retry(id).await;
+    let failed = f.health().await;
+    assert_ne!(
+        by_key(&failed, "checks", "movies", SORT).unwrap()["evaluation"],
+        "current"
+    );
+    assert!(
+        by_key(&failed, "issues", "movies", SORT).is_some(),
+        "unknown sorting must retain its last warning"
+    );
+    // A retry keeps all selected keys pending. Independent, successful retention
+    // evidence must still advance even when sorting could not be decoded.
+    let auto = by_key(&failed, "checks", "movies", AUTO).unwrap();
+    assert_eq!(auto["observed_generation"], auto["generation"]);
+    assert!(auto["last_error"].is_null());
+    assert_eq!(
+        by_key(&failed, "issues", "movies", AUTO).unwrap()["severity"],
+        "warning"
+    );
+    f.redacted(&failed);
+    f.call(
+        "POST",
+        &format!("/api/v1/health/commands/{id}/cancel"),
+        None,
+        200,
+    )
+    .await;
+
+    // Disabling the only conflicting provider resolves both scopes without probing it.
+    let reads = f.peer.sab_reads.load(Ordering::SeqCst);
+    input.as_object_mut().unwrap().remove("credentials");
+    input["revision"] = sab["revision"].clone();
+    input["enabled"] = json!(false);
+    f.call(
+        "PUT",
+        &format!("/api/v1/providers/{}", sab["id"].as_str().unwrap()),
+        Some(input),
+        200,
+    )
+    .await;
+    let disabled = f.evaluate(false, false).await;
+    assert_eq!(f.peer.sab_reads.load(Ordering::SeqCst), reads);
+    for scope in ["tv", "movies"] {
+        assert_issue(&disabled, scope, AUTO, None);
+        assert_issue(&disabled, scope, SORT, None);
+    }
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn blocked_client_excluded_from_import_conflicts_until_expiry() {
+    let f = Fixture::new().await;
+    let root = f.path("root");
+    f.root("movies", &root).await;
+    f.peer.outputs(&format!("{root}/missing"), None, None);
+    f.peer.mode.store(5, Ordering::SeqCst);
+    for scope in ["tv", "movies"] {
+        let path = format!("/api/v1/{scope}/completed-download-handling");
+        let settings = f.call("GET", &path, None, 200).await;
+        f.call(
+            "PUT",
+            &path,
+            Some(json!({"enabled":true,"revision":settings["revision"]})),
+            200,
+        )
+        .await;
+    }
+    let c = f.db.connect().await.unwrap();
+    let id = f.provider["id"].as_str().unwrap();
+    c.execute("INSERT INTO download_client_status(provider_id,media_type,config_revision,escalation_level,initial_failure_at,last_failure_at,disabled_until,next_health_at)
+               SELECT id,'movies',revision,1,1,1,unixepoch()+3600,unixepoch()+3600 FROM providers WHERE id=?",
+        [id]).await.unwrap();
+    let blocked = f.evaluate(true, false).await;
+    assert_issue(&blocked, "movies", "download_client_backoff", Some("error"));
+    assert_issue(&blocked, "movies", "download_client_communication", None);
+    assert_issue(&blocked, "movies", "remote_path_mapping", None);
+    assert_issue(&blocked, "movies", AUTO, None);
+    assert_issue(&blocked, "tv", "download_client_backoff", None);
+    assert_issue(&blocked, "tv", "remote_path_mapping", Some("error"));
+    assert_issue(&blocked, "tv", AUTO, Some("warning"));
+
+    // Expiry is a scheduled dependency change; no manual command or provider edit.
+    c.execute(
+        "UPDATE download_client_status SET disabled_until=unixepoch(),next_health_at=unixepoch()
+               WHERE provider_id=? AND media_type='movies'",
+        [id],
+    )
+    .await
+    .unwrap();
+    let expired = f
+        .drive(
+            "expired status must recheck affected identities",
+            async || {
+                let health = f.health().await;
+                (check(&health, "movies")["generation"].as_i64().unwrap()
+                    > check(&blocked, "movies")["generation"].as_i64().unwrap()
+                    && check(&health, "movies")["evaluation"] == "current"
+                    && health["active_command"].is_null())
+                .then_some(health)
+            },
+        )
+        .await;
+    for key in [
+        KEY,
+        AUTO,
+        SORT,
+        "remote_path_mapping",
+        "download_client_backoff",
+    ] {
+        let generation = |value: &Value, scope: &str| {
+            by_key(value, "checks", scope, key).unwrap()["generation"]
+                .as_i64()
+                .unwrap()
+        };
+        assert_eq!(
+            generation(&expired, "movies"),
+            generation(&blocked, "movies") + 1,
+            "{key}"
+        );
+        assert_eq!(
+            generation(&expired, "tv"),
+            generation(&blocked, "tv"),
+            "{key}"
+        );
+    }
+    assert_issue(&expired, "movies", "download_client_backoff", None);
+    assert_issue(&expired, "movies", KEY, Some("warning"));
+    assert_issue(&expired, "movies", "remote_path_mapping", Some("error"));
+    assert_issue(&expired, "movies", AUTO, Some("warning"));
+    f.redacted(&expired);
+    // Exactly 14 days of seeding is safe even with the remove action.
+    f.peer.mode.store(6, Ordering::SeqCst);
+    let recovered = f.evaluate(true, true).await;
+    for scope in ["tv", "movies"] {
+        assert_issue(&recovered, scope, AUTO, None);
+    }
+    drop(c);
     f.stop().await;
 }

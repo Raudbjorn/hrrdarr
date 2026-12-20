@@ -1,6 +1,6 @@
 //! Local discovery checks. Only aggregate counts and static recovery advice leave this module.
 use super::{HealthIdentity, HealthIssue, HealthScope, HealthSeverity, library_roots};
-use crate::{db::Database, providers::RefreshClient};
+use crate::{db::Database, import_lists::model::MAX_LISTS, providers::RefreshClient};
 use libsql::{Connection, TransactionBehavior};
 use tokio::sync::Semaphore;
 
@@ -8,16 +8,17 @@ static PROBES: Semaphore = Semaphore::const_new(2);
 
 async fn roots(c: &Connection, media: &str) -> Result<usize, &'static str> {
     // Registry capacity is 64. NULL is one distinct unconfigured group, including disabled lists.
-    let mut rows = c.query("SELECT DISTINCT r.path FROM import_lists l LEFT JOIN root_folders r ON r.id=l.root_folder_id AND r.media_type=l.media_type WHERE l.media_type=? LIMIT 65", [media]).await.map_err(|_| "storage_error")?;
+    let mut rows = c.query("SELECT DISTINCT r.path FROM import_lists l LEFT JOIN root_folders r ON r.id=l.root_folder_id AND r.media_type=l.media_type WHERE l.media_type=? LIMIT ?", libsql::params![media, MAX_LISTS + 1]).await.map_err(|_| "storage_error")?;
     let mut paths = Vec::new();
     let mut invalid = 0;
     while let Some(row) = rows.next().await.map_err(|_| "storage_error")? {
-        if paths.len() + invalid >= 64 {
+        if paths.len() + invalid >= MAX_LISTS as usize {
             return Err("check_failed");
         }
-        match row.get::<Option<String>>(0).map_err(|_| "storage_error")? {
-            Some(path) if path.starts_with('/') => paths.push(path),
-            _ => invalid += 1,
+        let path = row.get::<Option<String>>(0).map_err(|_| "storage_error")?;
+        match path.as_deref().and_then(crate::library::normalized_path) {
+            Some(path) => paths.push(path),
+            None => invalid += 1,
         }
     }
     drop(rows);
@@ -104,23 +105,47 @@ fn file_dependent(raw: &str) -> bool {
         .skip(1)
         .filter_map(|rest| rest.split_once('}'))
         .any(|(token, _)| {
-            let name: String = token
+            // Legacy tokens allow a single delimiter on either side. Keep
+            // language selectors such as {MediaInfo AudioLanguages:EN} working.
+            let token = token
+                .strip_prefix(['-', ' ', '.', '_', '[', '('])
+                .unwrap_or(token);
+            let token = token
+                .strip_suffix(['-', ' ', '.', '_', ']', ')'])
+                .unwrap_or(token);
+            let name = token
                 .split(':')
                 .next()
                 .unwrap_or_default()
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .map(|c| c.to_ascii_lowercase())
-                .collect();
+                .to_ascii_lowercase();
+            let Some((field, variant)) = name.split_once(['-', ' ', '.', '_']) else {
+                return false;
+            };
             matches!(
-                name.as_str(),
-                "originaltitle"
-                    | "originalfilename"
-                    | "releasegroup"
-                    | "editiontags"
-                    | "qualitytitle"
-                    | "qualityfull"
-            ) || name.starts_with("mediainfo")
+                (field, variant),
+                ("original", "title" | "filename")
+                    | ("release", "group")
+                    | ("edition", "tags")
+                    | ("quality", "title" | "full" | "proper" | "real")
+                    | (
+                        "mediainfo",
+                        "video"
+                            | "videocodec"
+                            | "videobitdepth"
+                            | "audio"
+                            | "audiocodec"
+                            | "audiochannels"
+                            | "audiolanguages"
+                            | "audiolanguagesall"
+                            | "subtitlelanguages"
+                            | "subtitlelanguagesall"
+                            | "3d"
+                            | "simple"
+                            | "full"
+                            | "videodynamicrange"
+                            | "videodynamicrangetype"
+                    )
+            )
         })
 }
 
@@ -237,7 +262,11 @@ pub(super) async fn evaluate(
             )
         }
         "jackett_all" => {
-            let row=c.query("SELECT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON p.id=s.provider_id WHERE p.enabled=1 AND p.implementation='torznab' AND s.media_type=? AND (instr(lower(p.endpoint),'/torznab/all/api') OR instr(lower(p.endpoint),'/api/v2.0/indexers/all/results/torznab')))",[media]).await.map_err(|_|"storage_error")?.next().await.map_err(|_|"storage_error")?.ok_or("check_failed")?;
+            // hrrdarr stores the complete Torznab endpoint, including the API path.
+            let row=c.query("SELECT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON p.id=s.provider_id
+                WHERE p.enabled=1 AND p.implementation='torznab' AND s.media_type=?
+                AND (s.enable_rss OR s.enable_automatic_search OR s.enable_interactive_search)
+                AND (instr(lower(p.endpoint),'/torznab/all/api') OR instr(lower(p.endpoint),'/api/v2.0/indexers/all/results/torznab')))",[media]).await.map_err(|_|"storage_error")?.next().await.map_err(|_|"storage_error")?.ok_or("check_failed")?;
             if row.get::<i64>(0).map_err(|_| "storage_error")? == 0 {
                 return Ok(None);
             }
@@ -287,7 +316,10 @@ pub(super) async fn status(
             "notifications-are-unavailable-due-to-failures",
         ),
         "import_list_status" => (
-            "SELECT count(*),count(o.list_id) FROM import_lists l LEFT JOIN import_list_outages o ON o.list_id=l.id AND o.media_type=l.media_type AND o.disabled_until>? WHERE l.enabled=1 AND l.media_type=?",
+            // TV lists require automatic add. Movies include membership-only lists.
+            "SELECT count(*),count(o.list_id) FROM import_lists l LEFT JOIN import_list_outages o
+             ON o.list_id=l.id AND o.media_type=l.media_type AND o.disabled_until>?
+             WHERE l.enabled=1 AND l.media_type=? AND (l.media_type='movies' OR l.enable_automatic_add=1)",
             "import lists",
             "ImportListStatusCheck",
             "import_lists_unavailable",
@@ -327,6 +359,33 @@ pub(super) async fn status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn movie_folder_only_flags_known_file_dependent_tokens() {
+        for token in [
+            "{Quality Proper}",
+            "{[Quality.Real]}",
+            "{(quality_title)}",
+            "{MediaInfo-VideoDynamicRangeType}",
+            "{mediainfo_AudioLanguagesAll:EN}",
+            "{MediaInfo 3D}",
+            "{MediaInfo SubtitleLanguagesAll}",
+        ] {
+            assert!(file_dependent(token), "missed {token}");
+        }
+        for literal in [
+            "Quality Proper",
+            "{Release Year}",
+            "{Quality Real",
+            "{Quality Rating}",
+            "{MediaInfo}",
+            "{MediaInfo Unknown}",
+            "{MediaInfoVideo}",
+            "{Original+Title}",
+        ] {
+            assert!(!file_dependent(literal), "misidentified {literal}");
+        }
+    }
+
     #[test]
     fn app_data_location_checks_canonical_components_and_equal_directories() {
         let base = std::env::temp_dir().join(format!("health-install-{}", uuid::Uuid::new_v4()));

@@ -203,6 +203,7 @@ pub(crate) async fn client_status_snapshot(
     let info = wire.open_session().await;
     wire.finish().await;
     Ok(ClientStatusSnapshot::Status(ClientStatus {
+        sorting_applies: Some(false),
         domain,
         remote_root: root(&info?, category)?,
         root_source: RootSource::Category,

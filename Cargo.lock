@@ -1022,6 +1022,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "fancy-regex",
+ "futures-util",
  "html-escape",
  "hyper 0.14.32",
  "icu_normalizer",

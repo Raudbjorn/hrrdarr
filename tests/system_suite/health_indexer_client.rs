@@ -105,6 +105,21 @@ async fn both_domains_relationship_matrix_is_pure_and_ignores_transport_and_endp
         .await
         .unwrap();
         warning(&db, domain).await;
+        // No search or RSS operation can dispatch through this missing binding.
+        c.execute(
+            "UPDATE provider_scopes SET enable_rss=0,enable_automatic_search=0,enable_interactive_search=0 WHERE provider_id=?",
+            [indexer.as_str()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(evaluate_indexer_client(&db, domain).await, Ok(None));
+        c.execute(
+            "UPDATE provider_scopes SET enable_rss=1 WHERE provider_id=?",
+            [indexer.as_str()],
+        )
+        .await
+        .unwrap();
+        warning(&db, domain).await;
         c.execute(
             "UPDATE provider_scopes SET download_client_id=? WHERE provider_id=?",
             params![client.as_str(), indexer.as_str()],
@@ -151,6 +166,7 @@ async fn malformed_catalog_is_unevaluated_even_alongside_known_results() {
         "UPDATE providers SET enabled=0.5 WHERE name='corrupt'",
         "UPDATE providers SET enabled='invalid' WHERE name='corrupt'",
         "UPDATE providers SET enabled=x'01' WHERE name='corrupt'",
+        "UPDATE provider_scopes SET enable_rss=2 WHERE provider_id IN (SELECT id FROM providers WHERE name='corrupt')",
         "UPDATE providers SET settings_version=2 WHERE name='corrupt'",
         "UPDATE providers SET enabled=0,settings_version=2 WHERE name='corrupt'",
         "UPDATE providers SET settings_version=1.5 WHERE name='corrupt'",

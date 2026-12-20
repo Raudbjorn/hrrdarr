@@ -9,6 +9,7 @@ ipnet = "=2.12.2"
 lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
 fancy-regex = "=0.19.2"
+futures-util = { version = "=0.3.34", default-features = false }
 html-escape = { version = "=0.2.15", default-features = false }
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }

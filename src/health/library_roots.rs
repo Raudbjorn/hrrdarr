@@ -310,8 +310,13 @@ async fn scan(db: &Database, kind: Kind, limits: &Limits) -> Result<Scan, &'stat
             "SELECT substr(m.path,1,?),substr(mm.title,1,?) FROM movies m LEFT JOIN movie_metadata mm ON mm.id=m.metadata_id ORDER BY m.id LIMIT ?",
         ),
         Kind::Collections => (
-            "SELECT count(*) FROM movie_collection_settings WHERE root_folder_id IS NOT NULL",
-            "SELECT substr(r.path,1,?),substr(c.title,1,?) FROM movie_collection_settings s JOIN movie_collections c ON c.id=s.collection_id JOIN root_folders r ON r.id=s.root_folder_id ORDER BY c.id LIMIT ?",
+            // The catalogue includes collections without local settings. A missing
+            // setting or registration is an unassigned root, even when unmonitored.
+            "SELECT count(*) FROM movie_collections",
+            "SELECT substr(r.path,1,?),substr(c.title,1,?) FROM movie_collections c
+             LEFT JOIN movie_collection_settings s ON s.collection_id=c.id
+             LEFT JOIN root_folders r ON r.id=s.root_folder_id AND r.media_type='movies'
+             ORDER BY c.id LIMIT ?",
         ),
     };
     let c = db.connect().await.map_err(storage)?;
@@ -363,10 +368,10 @@ async fn scan(db: &Database, kind: Kind, limits: &Limits) -> Result<Scan, &'stat
     let mut scanned: u64 = 0;
     while let Some(row) = rows.next().await.map_err(storage)? {
         scanned += 1;
-        let path: String = row.get(0).map_err(storage)?;
+        let path: Option<String> = row.get(0).map_err(storage)?;
         let title: Option<String> = row.get(1).map_err(storage)?;
         let title = display(title.as_deref().unwrap_or("(untitled)"), TITLE_BYTES);
-        let group = match crate::library::normalized_path(&path) {
+        let group = match path.as_deref().and_then(crate::library::normalized_path) {
             None => &mut scan.invalid,
             Some(item) => {
                 let root = if kind == Kind::Collections {
@@ -439,7 +444,11 @@ pub(super) async fn evaluate_with(
     }
     if scan.invalid.items > 0 {
         problems.push((
-            "(invalid library paths)".into(),
+            if kind == Kind::Collections {
+                "(unassigned or invalid collection roots)".into()
+            } else {
+                "(invalid library paths)".into()
+            },
             RootState::Invalid,
             std::mem::take(&mut scan.invalid),
         ));

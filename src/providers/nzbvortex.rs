@@ -373,9 +373,12 @@ pub(crate) async fn client_status_snapshot(
     sabnzbd::scope(settings, domain)?;
     test_connection(op, settings, credentials).await?;
     // The group response has no stable output root.
-    Ok(ClientStatusSnapshot::OutputMissing(endpoint_locality(
-        settings.endpoint(),
-    )?))
+    Ok(ClientStatusSnapshot::OutputMissing(
+        super::qbittorrent::StatusWithoutOutput::new(
+            endpoint_locality(settings.endpoint())?,
+            false,
+        ),
+    ))
 }
 
 pub async fn refresh_pages(

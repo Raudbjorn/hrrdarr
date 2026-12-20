@@ -148,7 +148,7 @@ pub(super) async fn apply(
             let duration = BACKOFF_SECONDS[(count - 1) as usize].max(i64::from(minimum_seconds)).min(MAX_SECONDS);
             let until = timestamp.checked_add(duration).filter(|v| *v <= MAX_INTEGER).ok_or_else(corrupt)?;
             let threshold = initial.checked_add(LONG_TERM_SECONDS).ok_or_else(corrupt)?;
-            let next_health_at = if threshold > timestamp { until.min(threshold) } else { until };
+            let next_health_at = if threshold > timestamp { until.min(threshold) } else if threshold == timestamp { timestamp + 1 } else { until };
             c.execute("INSERT INTO indexer_status(provider_id,media_type,config_revision,failure_count,initial_failure_at,last_failure_at,disabled_until,next_health_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(provider_id,media_type) DO UPDATE SET config_revision=excluded.config_revision,failure_count=excluded.failure_count,initial_failure_at=excluded.initial_failure_at,last_failure_at=excluded.last_failure_at,disabled_until=excluded.disabled_until,next_health_at=excluded.next_health_at",params![provider.id.to_string(),media_name(media),provider.revision,count,initial,timestamp,until,next_health_at]).await?;
             true
         }

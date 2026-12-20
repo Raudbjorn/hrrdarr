@@ -181,7 +181,7 @@ async fn selection_upgrade51_preserves_legacy_children_and_late_failure_rolls_ba
             } else if *table == "health_checks" {
                 // 0053 and 0059 add two identities each; all schema51 observations remain exact.
                 // Reasoning: 0080 and 0127 register root, mount and discovery checks after this predecessor; they are excluded like other later registrations.
-                " WHERE check_key NOT IN ('remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all','notification_status','import_list_status','ptp_old_settings','movie_folder_naming','app_data_location','allowed_hosts')"
+                " WHERE check_key NOT IN ('remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all','notification_status','import_list_status','ptp_old_settings','movie_folder_naming','app_data_location','allowed_hosts','api_key','download_client_automatic_removal','download_client_sorting','package_message','update','proxy','system_time','oidc','sqlite_version','release_branch','password_reset_token')"
             } else {
                 ""
             };

@@ -663,14 +663,18 @@ async fn generations(c: &libsql::Connection) -> Vec<(String, String, i64)> {
 // 0127 adds list roots, Slack and Jackett checks. Only Jackett follows indexer edits.
 // 0129 adds scoped outage checks. Provider edits must leave these generations alone.
 // 0136 adds six readiness checks. These fixtures do not change PassThePopcorn settings.
-const IDENTITIES: [(&str, &str); 44] = [
+// 0153 adds deployment checks and two client-status predicates per scope.
+const IDENTITIES: [(&str, &str); 63] = [
     ("movies", "allowed_hosts"),
+    ("movies", "api_key"),
     ("movies", "app_data_location"),
     ("movies", "collection_root_folder"),
     ("movies", "completed_download_handling"),
+    ("movies", "download_client_automatic_removal"),
     ("movies", "download_client_backoff"),
     ("movies", "download_client_communication"),
     ("movies", "download_client_root_folder"),
+    ("movies", "download_client_sorting"),
     ("movies", "import_list_root"),
     ("movies", "import_list_status"),
     ("movies", "indexer_download_client"),
@@ -682,18 +686,28 @@ const IDENTITIES: [(&str, &str); 44] = [
     ("movies", "mount_read_only"),
     ("movies", "movie_folder_naming"),
     ("movies", "notification_status"),
+    ("movies", "oidc"),
+    ("movies", "package_message"),
+    ("movies", "proxy"),
     ("movies", "ptp_old_settings"),
     ("movies", "recycle_bin"),
+    ("movies", "release_branch"),
     ("movies", "remote_path_mapping"),
     ("movies", "removed_metadata"),
     ("movies", "root_folder"),
     ("movies", "slack_url"),
+    ("movies", "sqlite_version"),
+    ("movies", "system_time"),
+    ("movies", "update"),
     ("tv", "allowed_hosts"),
+    ("tv", "api_key"),
     ("tv", "app_data_location"),
     ("tv", "completed_download_handling"),
+    ("tv", "download_client_automatic_removal"),
     ("tv", "download_client_backoff"),
     ("tv", "download_client_communication"),
     ("tv", "download_client_root_folder"),
+    ("tv", "download_client_sorting"),
     ("tv", "import_list_root"),
     ("tv", "import_list_status"),
     ("tv", "indexer_download_client"),
@@ -704,10 +718,16 @@ const IDENTITIES: [(&str, &str); 44] = [
     ("tv", "jackett_all"),
     ("tv", "mount_read_only"),
     ("tv", "notification_status"),
+    ("tv", "oidc"),
+    ("tv", "package_message"),
+    ("tv", "password_reset_token"),
+    ("tv", "proxy"),
     ("tv", "recycle_bin"),
     ("tv", "remote_path_mapping"),
     ("tv", "removed_metadata"),
     ("tv", "root_folder"),
+    ("tv", "system_time"),
+    ("tv", "update"),
 ];
 /// Indexer edits invalidate capability, binding and backoff checks for their domain.
 fn indexer_keys(domains: &[&'static str]) -> Vec<(&'static str, &'static str)> {
@@ -732,7 +752,9 @@ fn client_keys(domains: &[&'static str]) -> Vec<(&'static str, &'static str)> {
         .flat_map(|d| {
             [
                 (*d, "completed_download_handling"),
+                (*d, "download_client_automatic_removal"),
                 (*d, "download_client_backoff"),
+                (*d, "download_client_sorting"),
                 (*d, "download_client_communication"),
                 (*d, "download_client_root_folder"),
                 // 0053: client configuration also invalidates its scoped path evidence.

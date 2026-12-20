@@ -1,4 +1,4 @@
-import { assertIssue, checkAdmission, healthRow, readHealth, observed } from './health-inventory.mjs';
+import { assertIssue, assertTransition, checkAdmission, healthRow, readHealth, observed, openCheckPage } from './health-inventory.mjs';
 // Owned loopback HTTP failure -> persisted backoff -> Health UI -> saved-Test recovery. No overlays.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
@@ -44,7 +44,9 @@ async function runHealth(domain){
 
  checkAdmission(admission,domain);
  const snapshot=await until(()=>readHealth(get,domain),s=>observed(s,admission),'Requested health observations did not settle');
- await health.getByRole('button',{name:'Refresh health',exact:true}).click();await idle();return snapshot;
+ await health.getByRole('button',{name:'Refresh health',exact:true}).click();await idle();
+ await openCheckPage(health,snapshot,'indexer_status');
+ return snapshot;
 }
 try{
  await mode(0);
@@ -59,7 +61,7 @@ try{
   assert.equal(JSON.stringify(snapshot).includes('PRIVATE_FIXTURE_INDEXER_FAILURE'),false);assert.equal(JSON.stringify(snapshot).includes(remote),false);
   const row=healthRow(health,domain,'indexer_status');await assertIssue(row,issue);
   assert.equal(await row.getByRole('link',{name:'Check help'}).getAttribute('href'),`https://wiki.servarr.com/${domain==='tv'?'sonarr':'radarr'}/system#indexers-are-unavailable-due-to-failures`);
-  await health.getByRole('region',{name:'Health diagnostic transitions'}).getByText(new RegExp(`issue — ${domain}:indexer_status`)).first().waitFor();
+  await assertTransition(health,'issue',domain,'indexer_status');
  }
  // Saved Test bypasses the still-active ten-minute fixture Retry-After to restore both scopes immediately.
  await mode(0);await testSaved(provider,true);
@@ -67,7 +69,7 @@ try{
   const snapshot=await runHealth(domain);
   assert.equal(snapshot.issues.some(i=>['indexer_status','indexer_failures'].includes(i.identity.check_key)),false);
   const row=healthRow(health,domain,'indexer_status');await row.getByText('No cached issue.',{exact:true}).waitFor();
-  await health.getByRole('region',{name:'Health diagnostic transitions'}).getByText(new RegExp(`restored — ${domain}:indexer_status`)).first().waitFor();
+  await assertTransition(health,'restored',domain,'indexer_status');
  }
  // All registered tokens must be observed even though the first visible page holds only sixteen checks.
  await health.getByLabel('Health scope').selectOption('all');await idle();
@@ -79,6 +81,6 @@ try{
  await allRequest.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();
  assert.equal(await health.getByRole('region',{name:'Registered check coverage'}).getByRole('article').count(),16);
  assert.deepEqual(errors,[]);
- console.log('PASS real saved-Test HTTP429 produces both-domain transient backoff and Health issue; no persistent misclassification/private response leakage; successful saved Test restores both scopes before Retry-After expiry; Health issue/restored transitions visible; all20 request tokens observed while16 rows are displayed.');
+ console.log('PASS real saved-Test HTTP429 produces both-domain transient backoff and Health issue; no persistent misclassification/private response leakage; successful saved Test restores both scopes before Retry-After expiry; Health issue/restored transitions visible; all registered request tokens observed while 16 rows are displayed.');
 }catch(error){console.error('PAGESTATE',(await page.locator('body').innerText()).slice(0,10000));throw error;}
 finally{try{await mode(0);}finally{await browser.close();}}

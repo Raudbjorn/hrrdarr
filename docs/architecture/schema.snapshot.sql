@@ -2819,6 +2819,13 @@ BEGIN
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.status IN ('running','succeeded') AND NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.revision=NEW.provider_revision AND p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'stale refresh command') END;
 END;
+CREATE TRIGGER credential_health_rotate AFTER UPDATE OF revision ON application_credentials
+WHEN NEW.revision<>OLD.revision BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE check_key='api_key' AND (NEW.application='native' OR scope=CASE NEW.application WHEN 'sonarr' THEN 'tv' ELSE 'movies' END) AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE check_key='api_key' AND (NEW.application='native' OR scope=CASE NEW.application WHEN 'sonarr' THEN 'tv' ELSE 'movies' END) AND generation<9007199254740991;
+END;
 CREATE TRIGGER custom_filter_limit BEFORE INSERT ON custom_filters
 WHEN (SELECT count(*) FROM custom_filters WHERE media_type = NEW.media_type) >= 256
 BEGIN SELECT RAISE(ABORT, 'custom filter limit reached'); END;
@@ -3112,6 +3119,13 @@ WHEN NEW.phase NOT IN ('preview','staging')
 BEGIN SELECT RAISE(ABORT,'new import must begin before transfer'); END;
 CREATE TRIGGER import_list_exclusions_capacity BEFORE INSERT ON import_list_exclusions
 WHEN (SELECT count(*) FROM import_list_exclusions)>=20000 BEGIN SELECT RAISE(ABORT,'import list exclusion capacity reached'); END;
+CREATE TRIGGER import_list_health_eligibility AFTER UPDATE OF enable_automatic_add ON import_lists
+WHEN NEW.media_type='tv' AND NEW.revision=OLD.revision AND NEW.enable_automatic_add<>OLD.enable_automatic_add BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='import_list_status' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='import_list_status' AND generation<9007199254740991;
+END;
 CREATE TRIGGER import_list_items_capacity BEFORE INSERT ON import_list_items
 WHEN (SELECT count(*) FROM import_list_items WHERE list_id=NEW.list_id)>=5000
 BEGIN SELECT RAISE(ABORT,'import list item capacity reached'); END;
@@ -3135,6 +3149,13 @@ CREATE TRIGGER import_list_outage_delete AFTER DELETE ON import_list_outages BEG
   SELECT 1 FROM health_checks WHERE scope=OLD.media_type AND check_key='import_list_status' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope=OLD.media_type AND check_key='import_list_status' AND generation<9007199254740991;
+END;
+CREATE TRIGGER import_list_outage_extend AFTER UPDATE OF disabled_until ON import_list_outages
+WHEN NEW.disabled_until<>OLD.disabled_until BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope=NEW.media_type AND check_key='import_list_status' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope=NEW.media_type AND check_key='import_list_status' AND generation<9007199254740991;
 END;
 CREATE TRIGGER import_list_outage_insert AFTER INSERT ON import_list_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
@@ -3518,6 +3539,21 @@ END;
 CREATE TRIGGER movie_import_exclusions_revision BEFORE UPDATE ON movie_import_exclusions BEGIN
  SELECT CASE WHEN NEW.tmdb_id IS NOT OLD.tmdb_id OR (OLD.local_edit=1 AND NEW.local_edit=0) OR OLD.revision=9007199254740991 OR NEW.revision!=OLD.revision+1 THEN RAISE(ABORT,'collection_intent_revision') END;
 END;
+CREATE TRIGGER movies_health_added AFTER INSERT ON movies BEGIN
+ UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,
+  due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
+ WHERE scope='movies' AND check_key IN ('root_folder','import_list_root','mount_read_only');
+END;
+CREATE TRIGGER movies_health_deleted AFTER DELETE ON movies BEGIN
+ UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,
+  due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
+ WHERE scope='movies' AND check_key IN ('root_folder','import_list_root','mount_read_only');
+END;
+CREATE TRIGGER movies_health_moved AFTER UPDATE OF path ON movies WHEN NEW.path IS NOT OLD.path BEGIN
+ UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,
+  due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
+ WHERE scope='movies' AND check_key IN ('root_folder','import_list_root','mount_read_only');
+END;
 CREATE TRIGGER naming_settings_revision_step BEFORE UPDATE ON naming_settings
 WHEN NEW.revision IS NOT OLD.revision+1
 BEGIN SELECT RAISE(ABORT,'naming settings update requires the next revision'); END;
@@ -3712,6 +3748,13 @@ CREATE TRIGGER notification_outage_delete AFTER DELETE ON notification_outages B
   SELECT 1 FROM health_checks WHERE scope=OLD.media_type AND check_key='notification_status' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope=OLD.media_type AND check_key='notification_status' AND generation<9007199254740991;
+END;
+CREATE TRIGGER notification_outage_extend AFTER UPDATE OF disabled_until ON notification_outages
+WHEN NEW.disabled_until<>OLD.disabled_until BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope=NEW.media_type AND check_key='notification_status' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope=NEW.media_type AND check_key='notification_status' AND generation<9007199254740991;
 END;
 CREATE TRIGGER notification_outage_insert AFTER INSERT ON notification_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
@@ -4303,6 +4346,12 @@ BEGIN
  -- so this should be unreachable in practice, but a worker must never start scanning unprotected.
  SELECT CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND ((NEW.media_type='tv' AND o.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=NEW.series_id)) OR (NEW.media_type='movies' AND o.media_type='movie' AND o.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'rescan target has an in-flight import') END;
  SELECT CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM download_processing dp JOIN rss_candidates r ON r.id=dp.candidate_id WHERE dp.status IN ('checking','importing') AND ((NEW.media_type='tv' AND r.media_type='tv' AND r.series_id=NEW.series_id) OR (NEW.media_type='movies' AND r.media_type='movies' AND r.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'rescan target has in-flight download processing') END;
+END;
+CREATE TRIGGER reset_health_consumed AFTER DELETE ON administrator_reset BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='password_reset_token' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='password_reset_token' AND generation<9007199254740991;
 END;
 CREATE TRIGGER retire_custom_formats_id AFTER DELETE ON custom_formats WHEN OLD.id > 0 BEGIN
     INSERT INTO retired_resource_ids(resource, high_water) VALUES ('custom_formats', OLD.id)
@@ -4938,6 +4987,21 @@ BEGIN SELECT RAISE(ABORT,'selected or active search results must be retained'); 
 CREATE TRIGGER search_results_immutable BEFORE UPDATE ON search_results BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.command_id IS NOT OLD.command_id OR NEW.ordinal IS NOT OLD.ordinal OR NEW.fingerprint IS NOT OLD.fingerprint OR NEW.title IS NOT OLD.title OR NEW.metadata_json IS NOT OLD.metadata_json OR NEW.decision_json IS NOT OLD.decision_json OR NEW.created_at IS NOT OLD.created_at OR NEW.expires_at IS NOT OLD.expires_at OR OLD.selected_candidate_id IS NOT NULL THEN RAISE(ABORT,'search result facts are immutable') END;
  SELECT CASE WHEN NEW.private_payload IS NOT NULL OR NOT ((NEW.selected_candidate_id IS NULL AND OLD.expires_at<=unixepoch()) OR (NEW.selected_candidate_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=NEW.selected_candidate_id AND r.search_result_id=OLD.id AND r.command_id IS NULL AND r.status='pending'))) THEN RAISE(ABORT,'search payload can only expire or transfer once') END;
+END;
+CREATE TRIGGER series_health_added AFTER INSERT ON series BEGIN
+ UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,
+  due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
+ WHERE scope='tv' AND check_key IN ('root_folder','import_list_root','mount_read_only');
+END;
+CREATE TRIGGER series_health_deleted AFTER DELETE ON series BEGIN
+ UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,
+  due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
+ WHERE scope='tv' AND check_key IN ('root_folder','import_list_root','mount_read_only');
+END;
+CREATE TRIGGER series_health_moved AFTER UPDATE OF path ON series WHEN NEW.path IS NOT OLD.path BEGIN
+ UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,
+  due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
+ WHERE scope='tv' AND check_key IN ('root_folder','import_list_root','mount_read_only');
 END;
 CREATE TRIGGER snapshot_history_immutable BEFORE UPDATE ON snapshot_history_events
 BEGIN SELECT RAISE(ABORT,'source history is immutable'); END;

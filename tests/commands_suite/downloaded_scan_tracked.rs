@@ -449,9 +449,8 @@ async fn path_check(h: &Harness, domain: &str) -> Value {
     let (status, value) = h
         .call(
             "GET",
-            // 0129 moves remote_path_mapping across the first page boundary. Request an
-            // overlapping window so the check and its issue share a single snapshot.
-            &format!("/api/v1/health?scope={domain}&offset=8"),
+            // 0153 places remote_path_mapping and its issue on the second page in both domains.
+            &format!("/api/v1/health?scope={domain}&offset=16"),
             Value::Null,
         )
         .await;

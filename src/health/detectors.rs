@@ -7,6 +7,101 @@ use crate::{
 use libsql::TransactionBehavior;
 const MAX_HEALTH_CLIENTS: usize = 256;
 
+// Item probes and TV import-mechanism probes deliberately include blocked clients.
+// Status-based conflict checks follow only current, unblocked provider revisions.
+pub(super) const UNBLOCKED: &str = "NOT EXISTS (
+    SELECT 1 FROM download_client_status b
+    WHERE b.provider_id=p.id AND b.media_type=s.media_type
+      AND b.config_revision=p.revision AND b.disabled_until>?2
+)";
+
+pub(super) async fn client_setting(
+    db: &Database,
+    client: &RefreshClient,
+    identity: &super::HealthIdentity,
+) -> Result<Option<super::HealthIssue>, &'static str> {
+    use super::{HealthIssue, HealthScope, HealthSeverity};
+    if !client.matches_database(db) {
+        return Err("check_failed");
+    }
+    let (domain, media, app) = match identity.scope {
+        HealthScope::Tv => (MediaDomain::Tv, "tv", "sonarr"),
+        HealthScope::Movies => (MediaDomain::Movies, "movies", "radarr"),
+        _ => return Err("check_failed"),
+    };
+    let (sorting, compatibility, message, anchor) = match identity.check_key.as_str() {
+        "download_client_automatic_removal" => (
+            false,
+            "DownloadClientRemovesCompletedDownloadsCheck",
+            "A download client automatically removes completed items. Keep completed items available until import finishes.",
+            "download-client-removes-completed-downloads",
+        ),
+        "download_client_sorting" => (
+            true,
+            "DownloadClientSortingCheck",
+            "A download client automatically sorts downloads in this category. Disable sorting so imports can find completed files.",
+            "download-folder-and-library-folder-not-different-folders",
+        ),
+        _ => return Err("check_failed"),
+    };
+    let c = db.connect().await.map_err(|_| "storage_error")?;
+    let query = format!(
+        "SELECT p.id,p.revision FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+         WHERE p.enabled=1 AND s.media_type=?1 AND {UNBLOCKED}
+         AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client')
+         ORDER BY p.id LIMIT ?3"
+    );
+    let timestamp = super::now().map_err(|_| "check_failed")?;
+    let mut rows = c
+        .query(
+            &query,
+            libsql::params![media, timestamp, (MAX_HEALTH_CLIENTS + 1) as i64],
+        )
+        .await
+        .map_err(|_| "storage_error")?;
+    let mut providers = Vec::new();
+    while let Some(row) = rows.next().await.map_err(|_| "storage_error")? {
+        if providers.len() == MAX_HEALTH_CLIENTS {
+            return Err("check_failed");
+        }
+        providers.push((
+            row.get::<String>(0).map_err(|_| "storage_error")?,
+            row.get::<i64>(1).map_err(|_| "storage_error")?,
+        ));
+    }
+    drop(rows);
+    drop(c);
+    let mut failed = None;
+    for (id, revision) in providers {
+        match client
+            .inspect_client_setting(&id, revision, domain, sorting)
+            .await
+        {
+            Ok(false) => (),
+            Ok(true) => {
+                return Ok(Some(HealthIssue {
+                    identity: identity.clone(),
+                    severity: HealthSeverity::Warning,
+                    reason: identity.check_key.clone(),
+                    message: message.to_owned(),
+                    wiki_url: format!("https://wiki.servarr.com/{app}/system#{anchor}"),
+                    compatibility_type: compatibility.into(),
+                }));
+            }
+            Err(error) => {
+                // Later positive evidence is conclusive. Partial success alone
+                // cannot resolve a previously observed client conflict.
+                failed.get_or_insert(match error.code {
+                    "refresh_timeout" => "check_timeout",
+                    "storage_error" => "storage_error",
+                    _ => "check_failed",
+                });
+            }
+        }
+    }
+    failed.map_or(Ok(None), Err)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
     Sabnzbd,
@@ -355,6 +450,9 @@ pub async fn evaluate_indexer_client(
           AND typeof(p.implementation)='text' AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato','qbittorrent','sabnzbd','transmission','vuze','nzbget','deluge','rtorrent','utorrent','aria2','flood','downloadstation','rqbit','freebox','hadouken','tribler','torrentblackhole','usenetblackhole','pneumatic','usenetdownloadstation','nzbvortex')
           AND typeof(p.settings_version)='integer' AND p.settings_version=1
           AND typeof(p.enabled)='integer' AND p.enabled IN (0,1)
+          AND typeof(s.enable_rss)='integer' AND s.enable_rss IN (0,1)
+          AND typeof(s.enable_automatic_search)='integer' AND s.enable_automatic_search IN (0,1)
+          AND typeof(s.enable_interactive_search)='integer' AND s.enable_interactive_search IN (0,1)
           AND typeof(s.implementation)='text' AND s.implementation=p.implementation
           AND (s.download_client_id IS NULL OR (typeof(s.download_client_id)='text'
            AND length(CAST(s.download_client_id AS BLOB))=36 AND instr(s.download_client_id,char(0))=0))
@@ -365,7 +463,8 @@ pub async fn evaluate_indexer_client(
           AND typeof(t.enabled)='integer' AND t.enabled IN (0,1)
          THEN 1 ELSE 0 END,
          t.enabled, ts.provider_id IS NOT NULL,
-         CASE WHEN ts.provider_id IS NULL OR (typeof(ts.implementation)='text' AND ts.implementation=t.implementation) THEN 1 ELSE 0 END
+         CASE WHEN ts.provider_id IS NULL OR (typeof(ts.implementation)='text' AND ts.implementation=t.implementation) THEN 1 ELSE 0 END,
+         s.enable_rss OR s.enable_automatic_search OR s.enable_interactive_search
          FROM provider_scopes s LEFT JOIN providers p ON p.id=s.provider_id
          LEFT JOIN providers t ON t.id=s.download_client_id
          LEFT JOIN provider_scopes ts ON ts.provider_id=t.id AND ts.media_type=s.media_type
@@ -445,7 +544,8 @@ pub async fn evaluate_indexer_client(
         {
             continue;
         }
-        if binding.is_none() {
+        // A master-enabled indexer with no enabled operations cannot use its binding.
+        if binding.is_none() || row.get::<i64>(11).map_err(|_| "check_failed")? == 0 {
             continue;
         }
         let exists = row.get::<i64>(6).map_err(|_| "check_failed")? == 1;

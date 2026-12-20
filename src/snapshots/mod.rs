@@ -319,9 +319,8 @@ async fn import_inner(
         profiles::finish(&tx, prepared, &mut report).await?;
         tags::write(&tx, &tag_plan, &mut report).await?;
         let collections_changed = collections::write(&tx, &collection_plan, &mut report).await?;
-        // Imported library items, root declarations and collection policy share this transaction;
-        // avoid invalidating library-root health checks on idempotent replays that wrote nothing.
-        if (report.mapped > 0 || collections_changed)
+        // Owner paths have their own triggers. Only changed collection policy needs a second mark.
+        if collections_changed
             && tx
                 .query(
                     "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='health_checks'",
@@ -332,7 +331,7 @@ async fn import_inner(
                 .await?
                 .is_some()
         {
-            crate::health::library_roots_changed(&tx)
+            crate::health::collection_roots_changed(&tx)
                 .await
                 .map_err(|_| ImportError("snapshot health invalidation failed"))?;
         }
@@ -850,6 +849,11 @@ async fn write(
             Application::Sonarr => crate::api::MediaDomain::Tv,
             Application::Radarr => crate::api::MediaDomain::Movies,
         };
+        if roots_changed {
+            crate::health::library_roots_changed(conn, media)
+                .await
+                .map_err(|_| ImportError("snapshot health invalidation failed"))?;
+        }
         crate::health::download_roots_changed(conn, if roots_changed { None } else { Some(media) })
             .await
             .map_err(|_| ImportError("snapshot health invalidation failed"))?;

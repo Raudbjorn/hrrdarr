@@ -894,7 +894,7 @@ pub async fn test_connection(
         if optional_text(category, "dir", 4096)?.ends_with('*') {
             return Err(problem(SabnzbdProblem::JobFoldersDisabled));
         }
-        if sorting_applies(misc, config, &configured.category)? {
+        if sorting_applies(misc, config, &configured.category, true)? {
             return Err(problem(SabnzbdProblem::SortingEnabled));
         }
         // Authentication must also authorize scoped job reads.
@@ -951,7 +951,12 @@ fn listed_category(value: Option<&Value>, category: &str) -> Result<bool> {
     };
     Ok(names.is_empty() || names.iter().any(|name| same_category(name, category)))
 }
-fn sorting_applies(misc: &Value, config: &Value, category: &str) -> Result<bool> {
+fn sorting_applies(
+    misc: &Value,
+    config: &Value,
+    category: &str,
+    include_sorters: bool,
+) -> Result<bool> {
     for (enabled, categories) in [
         ("enable_tv_sorting", "tv_categories"),
         ("enable_movie_sorting", "movie_categories"),
@@ -961,7 +966,7 @@ fn sorting_applies(misc: &Value, config: &Value, category: &str) -> Result<bool>
             return Ok(true);
         }
     }
-    if let Some(sorters) = config.get("sorters") {
+    if include_sorters && let Some(sorters) = config.get("sorters") {
         let sorters = sorters.as_array().ok_or(QbitError::InvalidResponse)?;
         for sorter in sorters {
             if flag(sorter, "is_active")? && listed_category(sorter.get("sort_cats"), category)? {
@@ -1410,9 +1415,38 @@ pub(crate) async fn client_status_snapshot(
     let config = config.get("config").ok_or(QbitError::InvalidResponse)?;
     let misc = config.get("misc").ok_or(QbitError::InvalidResponse)?;
     let removes = removes_completed_downloads(misc)?;
+    let listed = config
+        .get("categories")
+        .and_then(Value::as_array)
+        .ok_or(QbitError::InvalidResponse)?;
+    let mut partial = super::qbittorrent::StatusWithoutOutput::new(locality, removes);
+    let Some(category) = listed
+        .iter()
+        .find(|c| {
+            c.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| same_category(n, &configured.category))
+        })
+        .or_else(|| {
+            listed
+                .iter()
+                .find(|c| c.get("name").and_then(Value::as_str) == Some("*"))
+        })
+    else {
+        return Ok(ClientStatusSnapshot::OutputMissing(partial));
+    };
+    // Both pinned status implementations use the wildcard category as fallback.
+    // Only Sonarr also checks modern sorters. Native provider Test remains stricter.
+    partial.sorting_applies = sorting_applies(
+        misc,
+        config,
+        &configured.category,
+        domain == MediaDomain::Tv,
+    )
+    .ok();
     let complete = optional_text(misc, "complete_dir", 4096)?.to_owned();
     if complete.is_empty() {
-        return Ok(ClientStatusSnapshot::OutputMissing(locality));
+        return Ok(ClientStatusSnapshot::OutputMissing(partial));
     }
     let rooted = |p: &str| {
         p.starts_with('/') || p.starts_with("\\\\") || (p.len() >= 3 && p.as_bytes()[1] == b':')
@@ -1431,28 +1465,18 @@ pub(crate) async fn client_status_snapshot(
             .unwrap_or("")
             .to_owned();
         if absolute.is_empty() {
-            return Ok(ClientStatusSnapshot::OutputMissing(locality));
+            return Ok(ClientStatusSnapshot::OutputMissing(partial));
         }
         absolute
-    };
-    let listed = config
-        .get("categories")
-        .and_then(Value::as_array)
-        .ok_or(QbitError::InvalidResponse)?;
-    let Some(category) = listed.iter().find(|c| {
-        c.get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|n| same_category(n, &configured.category))
-    }) else {
-        return Ok(ClientStatusSnapshot::OutputMissing(locality));
     };
     let dir = optional_text(category, "dir", 4096)?
         .trim_end_matches('*')
         .to_owned();
     let Ok((remote_root, root_source)) = remote_root(&complete, Some(&dir)) else {
-        return Ok(ClientStatusSnapshot::OutputInvalid(locality));
+        return Ok(ClientStatusSnapshot::OutputInvalid(partial));
     };
     Ok(ClientStatusSnapshot::Status(ClientStatus {
+        sorting_applies: partial.sorting_applies,
         domain,
         remote_root,
         root_source: if dir.trim().is_empty() {

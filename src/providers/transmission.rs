@@ -1332,20 +1332,27 @@ pub(crate) async fn client_status_snapshot(
         TorrentPlacement::Directory { directory } => directory.clone(),
         TorrentPlacement::Category { category } => {
             if session.download_dir.is_empty() {
-                return Ok(ClientStatusSnapshot::OutputMissing(locality));
+                return Ok(ClientStatusSnapshot::OutputMissing(
+                    super::qbittorrent::StatusWithoutOutput::new(locality, false),
+                ));
             }
             if validate_remote_path(&session.download_dir).is_err()
                 || !rooted(&session.download_dir)
             {
-                return Ok(ClientStatusSnapshot::OutputInvalid(locality));
+                return Ok(ClientStatusSnapshot::OutputInvalid(
+                    super::qbittorrent::StatusWithoutOutput::new(locality, false),
+                ));
             }
             join(&session.download_dir, category)
         }
     };
     if validate_remote_path(&remote_root).is_err() {
-        return Ok(ClientStatusSnapshot::OutputInvalid(locality));
+        return Ok(ClientStatusSnapshot::OutputInvalid(
+            super::qbittorrent::StatusWithoutOutput::new(locality, false),
+        ));
     }
     Ok(ClientStatusSnapshot::Status(ClientStatus {
+        sorting_applies: Some(false),
         domain,
         remote_root,
         root_source: RootSource::Category,

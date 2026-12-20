@@ -6,22 +6,22 @@ The TV and movie detectors independently consume the existing per-domain `enable
 
 TV first obtains fresh status for every enabled TV-scoped download client, including when the master setting is explicitly true or false. Undefined settings produce migration guidance for non-loopback endpoints, otherwise all-SABnzbd, all-NZBGet, or other/mixed local clients. Empty clients follow vacuous `all`, giving the SABnzbd guidance. An explicit equal-value save resolves undefinedness without changing effective authority. Movies only consult `enabled`; they do not probe clients or warn on undefined default-on settings.
 
-Status reads use the existing qBittorrent transport, credential snapshot, provider revision check, request deadlines and shared operation permits. The read transaction closes before network requests. Unsupported clients, status failures and limit overflow return unevaluated errors, never invented OK. The caller owns the 30-second whole-batch deadline, cancellation and atomic generation-fenced publication. A probe future owns its transport permit and releases it when dropped. Client selection is bounded to 256; excess is an explicit failure. Serial probing may time out before reaching that ceiling; larger deployments require resumable batches before raising the budget.
+Status reads use the registered client transport, credential snapshot, provider revision check, request deadlines and shared operation permits. The read transaction closes before network requests. Unsupported clients, status failures and limit overflow return unevaluated errors, never invented OK. The caller owns the 30-second whole-batch deadline, cancellation and atomic generation-fenced publication. A probe future owns its transport permit and releases it when dropped. Client selection is bounded to 256; excess is an explicit failure. Serial probing may time out before reaching that ceiling; larger deployments require resumable batches before raising the budget.
 
 `Loopback` establishes the native endpoint classification; `Unknown` selects conservative non-local path guidance without asserting that the server is physically remote. This is deliberately not DNS or local-interface discovery. Failed observations remain failed/stale rather than reproducing the upstream TV exception-to-OK behavior. Persisted results, generation fences and timed startup-grace handling belong to the health engine, not the detector.
 
-Reference requirements: Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr `c90668a520664ad0c91812cfee57c41928ad2148`, `src/NzbDrone.Core/HealthCheck/Checks/ImportMechanismCheck.cs` and `HealthCheck.cs`. Sources establish requirements only; implementation is native Rust, not translated upstream code. Domain help links and compatibility type are retained for future notification consumers; no notification delivery is implemented here.
+Reference requirements: Sonarr `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5` and Radarr `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`, `src/NzbDrone.Core/HealthCheck/Checks/ImportMechanismCheck.cs` and `HealthCheck.cs`. Sources establish requirements only; implementation is native Rust, not translated upstream code. Domain help links and compatibility type are retained for future notification consumers; no notification delivery is implemented here.
 
 Each observation's client kind comes from the provider's implementation after its status probe succeeds: `sabnzbd` and `nzbget` select their specific guidance, every other implementation is `Other`. A failed probe yields no observation, so it cannot select kind-specific guidance.
 
-`tests/health_detectors.rs` covers the pure domain/client/status matrix and owned qBittorrent HTTP fixtures for status-first behavior, movie independence, scoped selection, equal-value save, configuration revision fencing and cancellation/permit release. Owned loopback SABnzbd (`get_config`) and NZBGet (`config`) status fixtures cover SABnzbd-only and NZBGet-only TV guidance, mixed usenet and usenet+torrent generic guidance, failed probes as unevaluated errors, movie-only clients of either kind neither probed nor counted for TV, and (Linux only, via the unspecified address `0.0.0.0` reaching the loopback fixture) non-loopback precedence over a uniform client kind. The wider health catalog and notification/script delivery remain incomplete.
+`tests/system_suite/health_detectors.rs` covers the pure domain/client/status matrix and owned qBittorrent HTTP fixtures for status-first behavior, movie independence, scoped selection, equal-value save, configuration revision fencing and cancellation/permit release. Owned loopback SABnzbd (`get_config`) and NZBGet (`config`) status fixtures cover SABnzbd-only and NZBGet-only TV guidance, mixed usenet and usenet+torrent generic guidance, failed probes as unevaluated errors, movie-only clients of either kind neither probed nor counted for TV, and (Linux only, via the unspecified address `0.0.0.0` reaching the loopback fixture) non-loopback precedence over a uniform client kind. The wider health catalog and notification/script delivery remain incomplete.
 
 
 ## Download client communication
 
 TV and movies independently evaluate enabled download clients in their own scope under `download_client_communication`, with compatibility type `DownloadClientCheck`. No enabled scoped client produces a warning (`download_client_none_available`); indexers, disabled clients and other-domain scopes do not count. Successful scoped item retrieval, including an empty list, produces OK. A current remote failure produces an error (`download_client_communication_failed`), not a no-client warning. The error identifies the failed configured provider by its validated display name (at most 128 bytes, no control characters) and UUID. Messages never include endpoints, credentials, item names or remote response bodies. The no-client message remains static.
 
-The detector reuses `RefreshClient::probe_download_communication` and qBittorrent `refresh_pages`; it does not create a second HTTP client or write queue state. This is a decoded, paginated item observation. The existing `qbittorrent::test_connection` already checks versions, preferences, categories and a scoped `raw_list(limit=1)` authorization read; describing it as a version-only test would be incorrect. That small connection-test read does not replace the bounded full item observation.
+The detector reuses `RefreshClient::probe_download_communication` and the client-specific `refresh_items` implementation. It reads and decodes items without writing queue state. The existing `qbittorrent::test_connection` already checks versions, preferences, categories and a scoped `raw_list(limit=1)` authorization read; describing it as a version-only test would be incorrect. That small connection-test read does not replace the bounded full item observation.
 
 Selection reads at most 257 rows to reject more than 256 clients explicitly, closes its read transaction, and probes serially. Each scoped item observation uses 500-item pages, at most 1,000 items and a 1 MiB serialized result; the transport also caps each response body at 1 MiB. Overflow remains unevaluated, never a healthy truncated prefix. Existing transport limits are eight concurrent operations, 256 provider lanes, one active operation per provider, a 100 ms request interval, a 30-second operation deadline, 10-second request timeout, 3-second connect timeout and 5-second read timeout. Requests leave a 5-second operation reserve. Credential/configuration snapshot acquisition has a 5-second timeout; the engine additionally owns the aggregate batch deadline and cancellation. Dropping the probe future releases its operation permit.
 
@@ -29,7 +29,11 @@ Remote authentication, connection refusal, dispatched request timeout, rejected 
 
 Configuration writes select communication and completed-download checks for the old/new domain union. Authoritative provider-test writes compare normalized `(status, error_code)` at the current configuration revision: the first or changed result marks communication dirty for its configured domains in the same transaction, while repeated identical results only update the test timestamp. Indexer tests do not mark download health. Marker due times are not postponed by repeated changes. Ordinary marker failure rolls back the test write; the engine helper handles exact generation exhaustion by retaining the authoritative outcome and recording `health_invariant`. Direct health probes do not write provider-test outcomes or recursively mark themselves dirty. Repeated download-client failure/backoff health (`hc.018`) is outside this change.
 
-Reference requirements are the same pinned Sonarr/Radarr revisions above, `HealthCheck/Checks/DownloadClientCheck.cs`; native implementation retains both no-client and communication-failure outcomes. `tests/health_client_communication.rs` contains owned-loopback fixtures for domain selection, empty/nonempty items, actual remote failures versus cached cooldown, configuration revision changes/deletion, cancellation and permit release, normalized status-marker deduplication/rollback/exhaustion, local credential/configuration failures, enumeration/item/body limits, and safe attribution among multiple clients. Transport unit tests separately distinguish pre-dispatch pacing from dispatched timeout. These test cases describe the verification scope, not a claim that an unrecorded run passed. Engine tests own aggregate deadlines, mixed evaluated/unevaluated publication and generation rejection. No live client, SABnzbd/NZBGet transport, root-folder/path detector, full health catalog, notification delivery or failure-backoff closure is established here.
+Reference requirements are the same pinned Sonarr/Radarr revisions above, `HealthCheck/Checks/DownloadClientCheck.cs`; native implementation retains both no-client and communication-failure outcomes. `tests/system_suite/health_client_communication.rs` contains owned-loopback fixtures for domain selection, empty/nonempty items, actual remote failures versus cached cooldown, configuration revision changes/deletion, cancellation and permit release, normalized status-marker deduplication/rollback/exhaustion, local credential/configuration failures, enumeration/item/body limits, and safe attribution among multiple clients. Transport unit tests separately distinguish pre-dispatch pacing from dispatched timeout. These test cases describe the verification scope, not a claim that an unrecorded run passed. Engine tests own aggregate deadlines, mixed evaluated/unevaluated publication and generation rejection. No live client, SABnzbd/NZBGet transport, root-folder/path detector, full health catalog, notification delivery or failure-backoff closure is established here.
+
+## Status conflicts
+
+The worker reuses a status response only within one attempt for the same domain, provider ID and revision. Item requests and TV CDH still include blocked clients. Client output, path mapping, automatic completed-item removal and nonblank sorting conflicts use unblocked clients. The latter two independently report warnings under `download_client_automatic_removal` and `download_client_sorting`. An unavailable output path does not hide a reported retention conflict. Sorting follows the domain-specific SABnzbd configuration. Unsupported facts are never inferred from a client name.
 
 ## Recycling bin
 
@@ -65,16 +69,18 @@ Native behaviour (`src/health/library_roots.rs`):
 
 - TV and movies are evaluated independently from their own `series`/`movies` rows and
   same-domain `root_folders`; numeric IDs never cross domains. Collections are evaluated only in
-  the movies scope and only when `movie_collection_settings.root_folder_id` is set (deleting a root clears
-  it, disables collection monitoring and advances the settings revision, so there is no dangling
-  reference to report).
+  the movies scope. Unmonitored collections and missing settings still participate. An unset,
+  invalid or unregistered collection root groups affected titles in one diagnostic. Deleting a
+  root clears its assignment, disables collection monitoring and advances the settings revision.
 - Items are aggregated per root: each listed root shows its state, affected item count and up to
   three titles, e.g. `Missing root folder: /media/tv (not found; 3 series, e.g. A, B, C). …`. At
   most five roots are listed; the rest are counted (`N more root folders not listed`). Paths are
   shown up to 256 bytes and titles up to 48 bytes with control characters replaced; the message
   never exceeds the stored 4096-byte bound.
 - Each root is probed with the same anchored, read-only walk the importer uses (every component
-  opened `O_DIRECTORY|O_NOFOLLOW`). Nothing is created, written, enumerated or probe-written.
+  opened `O_DIRECTORY|O_NOFOLLOW`). TV inspects directory entries through that descriptor until
+  the first real entry. Empty series roots warn only after every root is present and the scan
+  is complete. Movie roots do not require an entry. Neither detector writes to the root.
   States are reported distinctly where the kernel distinguishes them, with reason
   `{root_folder|collection_root_folder}_{state}` for a single root and `…_multiple_missing` for
   several: `missing` (ENOENT; an unmounted mount point whose stub folder was removed is
@@ -91,10 +97,9 @@ Native behaviour (`src/health/library_roots.rs`):
   retaining the previous observation) while both permits are held. Any bounded-out item is
   reported: appended to an Error ("Evaluation was bounded: N series were not evaluated."), or, when
   nothing missing was found, a **Notice** `…_check_truncated` — never a healthy result.
-- Root folder create/delete and snapshot imports mark the root checks of both domains in the
-  same transaction (`health::library_roots_changed`), with the usual five-second debounce. Collection-policy edits, association adoption, cleanup and graph adds mark collection-root
-  health in the same transaction. Library item add/move/delete do not independently mark library
-  root checks; the six-hour schedule and manual runs cover those.
+- Root additions and deletions mark the matching library and list roots plus both client destinations.
+  Collection edits, refreshes including title changes, association adoption and cleanup mark collection-root
+  health in the same transaction. Adding, moving or deleting an owner marks the affected library, import-list root and mount identities. Import failures recheck previously healthy root and bin statuses. Successful imports recheck previously reported issues.
 
 ## Read-only library mounts (hc.035)
 
@@ -145,21 +150,15 @@ nothing. `frontend/tests/health-browser.mjs` asserts a real missing TV root (own
 
 ### Not claimed
 
-- Sonarr's empty-root-folder Warning (`RootFolderEmpty`, `#empty-root-folder`) is not
-  implemented; it would require enumerating library roots.
-- An unmounted mount point whose empty stub folder still exists is reported healthy (it is a
-  present folder); one whose stub is missing is reported `missing`, not `unmounted`. Read-only
-  detection after an unmount only sees the parent filesystem.
-- Upstream's collection checks for blank roots or roots no longer configured are not reproduced:
-  the schema's root reference and root deletion make those states unrepresentable here.
+- An empty mount stub can trigger the TV warning. A missing stub is reported as missing.
+  Read-only detection after an unmount sees only the parent filesystem.
 - Symlinked roots are reported as unusable by design; this deliberately differs from upstream.
 - Mount resolution is lexical on the resolved path against `mountinfo`; overmounting a parent
   after a child mount, mount namespaces other than the process's own, and per-file `chattr +i`
   or ACL write denial are not modelled. Writable mounts that are full or have quota limits are
   not reported. Network filesystems that report `rw` but reject writes on the server are not
   detected (no write probe is made, by design).
-- Library item add/move/delete do not invalidate these checks immediately; detection latency is
-  up to the six-hour schedule unless a manual run or a root-folder mutation occurs.
+- A physical mount change without a library edit is detected by a manual or scheduled check.
 - A probe thread stuck on a hung mount cannot be cancelled; at most two such threads per detector
   family are tolerated before evaluations become explicitly unevaluated.
 - These detector tests do not establish notification delivery. Health transitions use the shared

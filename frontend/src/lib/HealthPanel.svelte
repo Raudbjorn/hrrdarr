@@ -2,12 +2,15 @@
   import {onMount,untrack,tick} from 'svelte';
   import {getHealth,getHealthOverview,getHealthRequestObservation,healthRequestObserved,listHealthCommands,getHealthCommand,createHealthCommand,cancelHealthCommand,getHealthTransitions} from './api';
   import type {HealthRequestObservation} from './api';
+  import {distinctTransitions,watchHealthEvents,type HealthStreamStatus} from './health-stream.ts';
   import type {ApiPage,HealthSnapshot,HealthCommand,HealthAdmission,HealthTransitions,HealthScope,HealthIdentity,CommandStatus,MediaDomain} from './api.generated';
   let {active=true,onsettings=()=>{}}:{active?:boolean;onsettings?:(domain:MediaDomain)=>void}=$props();
   let scope=$state<HealthScope>('all'),offset=$state(0),historyOffset=$state(0),status=$state<CommandStatus|''>('');
   let snapshot=$state<HealthSnapshot|null>(null),history=$state<ApiPage<HealthCommand>|null>(null),detail=$state<HealthCommand|null>(null),detailId=$state('');
   let requestObservation=$state<HealthRequestObservation|null>(null),requestReadError=$state('');
   let transitions=$state<HealthTransitions|null>(null),cursor=$state(0),gap=$state(false);
+  let streamStatus=$state<HealthStreamStatus>('connecting');
+  let streamCursor:number|undefined, stopStream:(()=>void)|undefined, refreshPending=false;
   let snapshotError=$state(''),historyError=$state(''),detailError=$state(''),transitionError=$state(''),mutationError=$state(''),notice=$state('');
   let reading=$state(false),mutating=$state(false),unknown=$state<'admission'|'cancel'|null>(null),unknownId=$state('');
   // ponytail: eight retained manual requests; explicitly dismiss reviewed tracking before adding more.
@@ -33,12 +36,13 @@
   const issueFor=(key:HealthIdentity)=>snapshot?.issues.find(issue=>identity(issue.identity)===identity(key));
   function priority(check:HealthSnapshot['checks'][number]) {
     const issue=issueFor(check.identity);
-    if (check.last_error || check.evaluation==='failed' || issue?.severity==='error') return 0;
-    if (issue) return 1;
-    return check.evaluation==='current' ? 3 : 2;
+    if (check.last_error || check.evaluation==='failed') return 0;
+    if (issue && check.evaluation==='current') return issue.severity==='error' ? 0 : 1;
+    if (issue) return 2;
+    return check.evaluation==='current' ? 4 : 3;
   }
   const orderedChecks=$derived((snapshot?.checks ?? [])
-    .filter(check=>!displayedIssuesOnly || priority(check)<=1)
+    .filter(check=>!displayedIssuesOnly || priority(check)<=2)
     .sort((a,b)=>priority(a)-priority(b)));
   function tokenStatus(admission:HealthAdmission){
     if(!snapshot||snapshotError)return 'Unverified — refresh the requested checks.';
@@ -46,10 +50,36 @@
     return healthRequestObserved(admission,requestObservation,snapshot.lifecycle.epoch)
       ? 'Requested generations observed in the current epoch.' : 'Not yet verified — requested checks are pending, stale, failed, or not yet observed.';
   }
-  function schedule(){clearTimeout(timer);if(alive&&active&&!document.hidden)timer=setTimeout(()=>void refresh(),5000);}
+  function stopReading(){
+    ++version;
+    clearTimeout(timer);
+    stopStream?.();
+    stopStream=undefined;
+    refreshPending=false;
+  }
+  function subscribe(after:number){
+    if(stopStream)return;
+    streamCursor??=after;
+    stopStream=watchHealthEvents(streamCursor,state=>streamStatus=state,(next,missed)=>{
+      streamCursor=next;
+      if(missed){
+        gap=true;
+        // A restore can invalidate even the manually selected history page.
+        if(cursor!==0){cursor=0;transitions=null;++version;}
+      }
+      // Coalesce replay bursts without dropping an event that arrived between
+      // reading the first snapshot page and the last. Never replay a mutation.
+      if(reading||mutating)refreshPending=true;
+      else void refresh();
+    });
+  }
+  function schedule(){
+    clearTimeout(timer);
+    if(alive&&active&&!document.hidden)timer=setTimeout(()=>void refresh(),refreshPending?0:5000);
+  }
   async function refresh(){
     if(!alive||!active||document.hidden||reading||mutating)return;
-    clearTimeout(timer);reading=true;const ticket=version,id=detailId;
+    clearTimeout(timer);refreshPending=false;reading=true;const ticket=version,id=detailId;
     const [health,commands,events,selected]=await Promise.all([issuesOnly?getHealthOverview(scope):getHealth(scope,offset),listHealthCommands(scope,historyOffset,status),getHealthTransitions(cursor),id?getHealthCommand(id):Promise.resolve(null)]);
     const observed=requests.length&&health.ok&&ticket===version
       ? issuesOnly && scope==='all'
@@ -62,7 +92,10 @@
     if(health.ok){snapshot=health.data;displayedIssuesOnly=issuesOnly;snapshotError='';}else snapshotError=health.error;
     requestObservation=observed?.ok?observed.data:null;requestReadError=observed&&!observed.ok?observed.error:'';
     if(commands.ok){history=commands.data;historyError='';}else historyError=commands.error;
-    if(events.ok){transitions=events.data;gap=gap||events.data.gap;transitionError='';}else transitionError=events.error;
+    const journal=events.ok?distinctTransitions(events.data):null;
+    if(journal){transitions=journal;gap=gap||journal.gap;transitionError='';}
+    else transitionError=events.ok?'Invalid event page':events.error;
+    subscribe(journal?.latest_sequence??0);
     if(selected){
       if(selected.ok){detail=selected.data;detailError='';if(unknown==='cancel'&&unknownId===id&&terminal(selected.data)){notice=`Cancellation outcome was unknown; recorded batch now ${selected.data.status}. This is readback, not a replay.`;unknown=null;unknownId='';}}
       else detailError=selected.status===404?'Batch unknown or pruned; cancellation is not confirmed.':selected.error;
@@ -96,13 +129,27 @@
     else{mutationError=`${result.error}${result.code?` (${result.code})`:''}`;if(result.status===undefined||result.status>=500){unknown='cancel';unknownId=command.id;}}
     changed();
   }
-  $effect(()=>{const shown=active;untrack(()=>{++version;clearTimeout(timer);if(shown)void refresh();});});
-  onMount(()=>{alive=true;void refresh();const visibility=()=>{++version;clearTimeout(timer);if(!document.hidden&&active)void refresh();};document.addEventListener('visibilitychange',visibility);return()=>{alive=false;++version;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);};});
+  $effect(()=>{const shown=active;untrack(()=>{stopReading();if(shown)void refresh();});});
+  onMount(()=>{
+    alive=true;
+    void refresh();
+    const visibility=()=>{stopReading();if(!document.hidden&&active)void refresh();};
+    document.addEventListener('visibilitychange',visibility);
+    return()=>{alive=false;stopReading();document.removeEventListener('visibilitychange',visibility);};
+  });
 </script>
 
 <section aria-labelledby="health-heading" aria-busy={reading||mutating}>
   <h1 id="health-heading">Health</h1>
   <p>Cached results cover registered checks only. Refresh reads results without running checks.</p>
+  {#if streamStatus==='stale'}
+    <div role="alert">
+      <p>Live health updates have been disconnected for over three minutes. Results may be stale. Polling and reconnect attempts continue.</p>
+      <button onclick={()=>window.location.reload()}>Reload page</button>
+    </div>
+  {:else}
+    <p role="status" aria-label="Health connection">{streamStatus==='live'?'Live health updates connected.':streamStatus==='retrying'?'Live health updates interrupted. Polling every five seconds while reconnecting.':'Connecting to live health updates…'}</p>
+  {/if}
   <div class="controls"><label>Health scope<select value={scope} onchange={event=>changeScope(event.currentTarget.value as HealthScope)} disabled={mutating}><option value="all">All registered scopes</option><option value="tv">TV</option><option value="movies">Movies</option><option value="system">System</option></select></label><button disabled={reading||mutating} onclick={()=>void refresh()}>Refresh health</button><button disabled={reading||mutating||!!unknown||requests.length>=8} onclick={admit}>Run {scope} health checks</button></div>
   <label class="issue-filter"><input type="checkbox" checked={issuesOnly} disabled={mutating}
     onchange={event=>{issuesOnly=event.currentTarget.checked;checkPage(0);}} />
@@ -141,7 +188,7 @@
     <div class="checks">
       {#each orderedChecks as check (identity(check.identity))}
         {@const issue=issueFor(check.identity)}
-        <article aria-label={checkName(check.identity)} class:problem={priority(check)<=1} class:critical={priority(check)===0}>
+        <article aria-label={checkName(check.identity)} class:problem={priority(check)<=2} class:critical={priority(check)===0 || issue?.severity==='error'}>
           <h3>{checkName(check.identity)} — {check.evaluation.replaceAll('_',' ')}</h3>
           {#if check.last_error}<p role="alert">Evaluation error: {check.last_error}. Any previous observation is retained.</p>{/if}
           {#if issue}

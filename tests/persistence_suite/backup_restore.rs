@@ -1879,6 +1879,18 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            "domain_health" => "DROP TRIGGER series_health_added;
+                DROP TRIGGER series_health_moved;
+                DROP TRIGGER series_health_deleted;
+                DROP TRIGGER movies_health_added;
+                DROP TRIGGER movies_health_moved;
+                DROP TRIGGER movies_health_deleted;
+                DROP TRIGGER notification_outage_extend;
+                DROP TRIGGER import_list_outage_extend;
+                DROP TRIGGER import_list_health_eligibility;
+                DROP TRIGGER credential_health_rotate;
+                DROP TRIGGER reset_health_consumed;
+                DELETE FROM health_checks WHERE check_key IN ('api_key','download_client_automatic_removal','download_client_sorting','package_message','update','proxy','system_time','oidc','sqlite_version','release_branch','password_reset_token');",
             "retired_resource_ids" => "DROP INDEX snapshot_resource_ids;
                 DROP TRIGGER retire_series_id;
                 DROP TRIGGER retire_episodes_id;

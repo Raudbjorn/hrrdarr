@@ -142,11 +142,51 @@ pub fn router_with_refresh(
         .route("/api/v1/providers/{id}/path-preview", post(path_preview))
         .layer(DefaultBodyLimit::max(32 * 1024))
         .with_state(context.clone());
-    (router, RefreshClient(context))
+    (router, RefreshClient(context, None))
 }
 
+// Scoped to one serial health command. Keep only protocol observations, never
+// settings, credentials, provider names or transport sessions. The provider and
+// revision are reloaded on every use so edits cannot reuse an earlier observation.
+type HealthStatusCache = std::sync::Mutex<
+    std::collections::BTreeMap<
+        (Uuid, i64, &'static str),
+        std::result::Result<qbittorrent::ClientStatusSnapshot, RefreshError>,
+    >,
+>;
+
 #[derive(Clone)]
-pub struct RefreshClient(Context);
+pub struct RefreshClient(Context, Option<Arc<HealthStatusCache>>);
+
+impl RefreshClient {
+    pub(crate) fn for_health_attempt(&self) -> Self {
+        Self(self.0.clone(), Some(Arc::new(HealthStatusCache::default())))
+    }
+
+    pub(crate) async fn inspect_client_setting(
+        &self,
+        provider_id: &str,
+        revision: i64,
+        domain: MediaDomain,
+        sorting: bool,
+    ) -> std::result::Result<bool, AutomationError> {
+        let (_, status, _) = self
+            .inspect_client_status_snapshot(provider_id, revision, domain)
+            .await?;
+        use qbittorrent::ClientStatusSnapshot;
+        let (removes, sorts) = match status {
+            ClientStatusSnapshot::Status(s) => (s.removes_completed_downloads, s.sorting_applies),
+            ClientStatusSnapshot::OutputMissing(s) | ClientStatusSnapshot::OutputInvalid(s) => {
+                (s.removes_completed_downloads, s.sorting_applies)
+            }
+        };
+        if sorting {
+            sorts.ok_or_else(|| RefreshError::new("status_unavailable", false))
+        } else {
+            Ok(removes)
+        }
+    }
+}
 
 impl RefreshClient {
     pub(crate) async fn control_download(
@@ -292,7 +332,7 @@ impl Context {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RefreshError {
     pub code: &'static str,
     pub retryable: bool,
@@ -619,8 +659,8 @@ impl RefreshClient {
             .inspect_client_status_snapshot(provider_id, revision, domain)
             .await?;
         let (locality, output) = match status {
-            ClientStatusSnapshot::OutputMissing(locality) => (locality, PathOutput::Missing),
-            ClientStatusSnapshot::OutputInvalid(locality) => (locality, PathOutput::Invalid),
+            ClientStatusSnapshot::OutputMissing(status) => (status.locality, PathOutput::Missing),
+            ClientStatusSnapshot::OutputInvalid(status) => (status.locality, PathOutput::Invalid),
             ClientStatusSnapshot::Status(status) => (
                 status.locality,
                 self.resolve_download_root(&provider, status.remote_root, domain, deadline)
@@ -705,6 +745,28 @@ impl RefreshClient {
         }
         if !provider.enabled || !provider.settings.is_download_client() {
             return Err(RefreshError::new("provider_unavailable", false));
+        }
+        let key = (
+            provider.id,
+            revision,
+            match domain {
+                MediaDomain::Tv => "tv",
+                MediaDomain::Movies => "movies",
+            },
+        );
+        if let Some(cache) = &self.1
+            && let Some(status) = cache
+                .lock()
+                .map_err(|_| RefreshError::new("status_unavailable", false))?
+                .get(&key)
+                .cloned()
+        {
+            // Mapping resolution still gets a fresh bounded database deadline.
+            return Ok((
+                provider,
+                status?,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            ));
         }
         let transport = context
             .transport
@@ -793,8 +855,18 @@ impl RefreshClient {
         let deadline = operation.deadline();
         let status = tokio::time::timeout_at(deadline, work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))??;
-        Ok((provider, status, deadline))
+            .map_err(|_| RefreshError::new("refresh_timeout", true))
+            .and_then(|result| result);
+        if let Some(cache) = &self.1 {
+            let mut cache = cache
+                .lock()
+                .map_err(|_| RefreshError::new("status_unavailable", false))?;
+            // Two scopes, each limited to 256 clients. Churn cannot grow the cache.
+            if cache.len() < 512 {
+                cache.insert(key, status.clone());
+            }
+        }
+        Ok((provider, status?, deadline))
     }
     pub(crate) async fn inspect_download(
         &self,

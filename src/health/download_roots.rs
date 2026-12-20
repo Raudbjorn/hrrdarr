@@ -66,10 +66,14 @@ pub(super) async fn evaluate(
     // `INSPECTABLE_CLIENTS` is a closed list of literals, so interpolating it is injection-free.
     let clients = INSPECTABLE_CLIENTS.map(|c| format!("'{c}'")).join(",");
     let query = format!(
-        "SELECT p.id,p.revision,p.implementation FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.enabled=1 AND s.media_type=? AND p.implementation IN ({clients}) ORDER BY p.id LIMIT 257"
+        "SELECT p.id,p.revision,p.implementation FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.enabled=1 AND s.media_type=?1 AND {} AND p.implementation IN ({clients}) ORDER BY p.id LIMIT 257",
+        super::detectors::UNBLOCKED
     );
     let mut rows = tx
-        .query(&query, [media])
+        .query(
+            &query,
+            libsql::params![media, super::now().map_err(|_| "check_failed")?],
+        )
         .await
         .map_err(|_| "storage_error")?;
     while let Some(row) = rows.next().await.map_err(|_| "storage_error")? {

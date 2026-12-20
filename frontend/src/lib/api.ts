@@ -776,6 +776,18 @@ export const listHealthCommands = (scope:HealthScope='all',offset=0,status:Comma
 };
 export const getHealthCommand = (id:string) => validOperation(id)?request<HealthCommand>(`/api/v1/health/commands/${id}`,undefined,undefined,true):invalidHealth<HealthCommand>();
 export const cancelHealthCommand = (id:string) => validOperation(id)?request<HealthCommand>(`/api/v1/health/commands/${id}/cancel`,undefined,'POST',true):invalidHealth<HealthCommand>();
+// Native EventSource cannot send the installed session's tab proof. Use the
+// same authenticated GET as the snapshot and keep credentials out of the URL.
+export async function openHealthEvents(after:number,signal:AbortSignal):Promise<Result<Response>> {
+  if(!healthOffset(after,Number.MAX_SAFE_INTEGER))return invalidHealth<Response>();
+  const path='/api/v1/health/events?'+new URLSearchParams({after_sequence:String(after)});
+  try {
+    // The server closes each stream after 30s to recheck the session.
+    return await fetchApi(path,{signal,headers:{Accept:'text/event-stream'},cache:'no-store',mode:'same-origin',redirect:'error'},45_000);
+  } catch {
+    return {ok:false,error:'Health event connection interrupted.'};
+  }
+}
 export const getHealthTransitions = (after=0) => healthOffset(after,Number.MAX_SAFE_INTEGER)?request<HealthTransitions>(`/api/v1/health/transitions?${new URLSearchParams({after_sequence:String(after),limit:'16'})}`,undefined,undefined,true):invalidHealth<HealthTransitions>();
 
 export const getMovieRenamePreview = (movieIds: number[]): Promise<Result<import('./api.generated').MovieRenamePreview>> => {

@@ -27,7 +27,7 @@ async fn request(
     let text = r.text().await.unwrap();
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
-// TV now has 20 checks. Equal-value CDH saves also invalidate the second page.
+// TV now has 29 checks. Equal-value CDH saves also invalidate the second page.
 async fn tv_checks(client: &reqwest::Client, base: &str) -> Value {
     let mut checks = Vec::new();
     for offset in [0, 16] {
@@ -42,7 +42,7 @@ async fn tv_checks(client: &reqwest::Client, base: &str) -> Value {
         assert_eq!(status, 200);
         checks.extend_from_slice(page["checks"].as_array().unwrap());
     }
-    assert_eq!(checks.len(), 20);
+    assert_eq!(checks.len(), 29);
     Value::Array(checks)
 }
 async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
@@ -51,35 +51,26 @@ async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
             let (status, v) =
                 request(client, base, reqwest::Method::GET, "/api/v1/health", None).await;
             assert_eq!(status, 200);
-            // Reasoning: 0136 adds six readiness checks which must also settle.
-            if v["summary"]["current"] == 44 {
-                // Reasoning: forty-four checks span three pages; issue assertions cover both complete domains.
-                let (_, second) = request(
-                    client,
-                    base,
-                    reqwest::Method::GET,
-                    "/api/v1/health?offset=16",
-                    None,
-                )
-                .await;
-                let (_, third) = request(
-                    client,
-                    base,
-                    reqwest::Method::GET,
-                    "/api/v1/health?offset=32",
-                    None,
-                )
-                .await;
+            // Reasoning: 0153 adds 19 client and deployment checks which must also settle.
+            if v["summary"]["current"] == 63 {
+                // All 63 checks span four pages. Assertions need both complete domains.
                 let mut v = v;
-                for key in ["checks", "issues"] {
-                    v[key].as_array_mut().unwrap().extend(
-                        second[key]
-                            .as_array()
+                for offset in [16, 32, 48] {
+                    let (status, page) = request(
+                        client,
+                        base,
+                        reqwest::Method::GET,
+                        &format!("/api/v1/health?offset={offset}"),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(status, 200);
+                    for key in ["checks", "issues"] {
+                        v[key]
+                            .as_array_mut()
                             .unwrap()
-                            .iter()
-                            .chain(third[key].as_array().unwrap())
-                            .cloned(),
-                    );
+                            .extend_from_slice(page[key].as_array().unwrap());
+                    }
                 }
                 return v;
             }
@@ -111,7 +102,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
     assert_eq!(status, 200);
     // Reasoning: 0051 adds download_client_backoff per domain to the eighteen existing identities.
-    assert_eq!(fresh["summary"]["never_run"], 44); // Reasoning: 0136 adds six readiness checks.
+    assert_eq!(fresh["summary"]["never_run"], 63); // Reasoning: 0153 adds 19 client and deployment checks.
     let identities = |rows: &Value| {
         rows.as_array()
             .unwrap()
@@ -135,6 +126,14 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
                 "download_client_root_folder",
                 "allowed_hosts",
                 "app_data_location",
+                "api_key",
+                "download_client_automatic_removal",
+                "download_client_sorting",
+                "package_message",
+                "update",
+                "proxy",
+                "system_time",
+                "oidc",
                 "notification_status",
                 "import_list_status",
                 "jackett_all",
@@ -159,31 +158,27 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
             ("movies".to_owned(), "slack_url".to_owned()),
             ("movies".to_owned(), "ptp_old_settings".to_owned()),
             ("movies".to_owned(), "movie_folder_naming".to_owned()),
+            ("movies".to_owned(), "sqlite_version".to_owned()),
+            ("movies".to_owned(), "release_branch".to_owned()),
+            ("tv".to_owned(), "password_reset_token".to_owned()),
         ])
         .collect::<std::collections::BTreeSet<_>>();
-    // Reasoning: 0136 spans three API pages (16 + 16 + 12).
-    let (_, second_page) = request(
-        &client,
-        &base,
-        reqwest::Method::GET,
-        "/api/v1/health?offset=16",
-        None,
-    )
-    .await;
+    // 0153 spans four API pages. Check every exact identity, including domain-only predicates.
     assert_eq!(fresh["checks"].as_array().unwrap().len(), 16);
-    assert_eq!(second_page["checks"].as_array().unwrap().len(), 16);
-    let (_, third) = request(
-        &client,
-        &base,
-        reqwest::Method::GET,
-        "/api/v1/health?offset=32",
-        None,
-    )
-    .await;
-    assert_eq!(third["checks"].as_array().unwrap().len(), 12);
     let mut actual = identities(&fresh["checks"]);
-    actual.extend(identities(&second_page["checks"]));
-    actual.extend(identities(&third["checks"]));
+    for (offset, size) in [(16, 16), (32, 16), (48, 15)] {
+        let (status, page) = request(
+            &client,
+            &base,
+            reqwest::Method::GET,
+            &format!("/api/v1/health?offset={offset}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(page["checks"].as_array().unwrap().len(), size);
+        actual.extend(identities(&page["checks"]));
+    }
     assert_eq!(actual, expected);
     assert_eq!(fresh["summary"]["current"], 0);
     assert_eq!(fresh["coverage"]["registered_only"], true);
@@ -254,8 +249,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         None,
     )
     .await;
-    // Reasoning: 0136 adds six identities. Compare all forty-four members exactly.
-    assert_eq!(detail["members"].as_array().unwrap().len(), 44); // Reasoning: 0136 adds six readiness checks.
+    // Reasoning: 0153 adds 19 identities. Compare all 63 members exactly.
+    assert_eq!(detail["members"].as_array().unwrap().len(), 63); // Reasoning: 0153 adds 19 client and deployment checks.
     assert_eq!(identities(&detail["members"]), expected);
     let (_, filtered) = request(
         &client,
@@ -401,10 +396,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     let runtime = commands::start(db.clone(), refresh.clone()).await.unwrap();
     assert!(commands::start(db.clone(), refresh).await.is_err());
     let result = wait_current(&client, &base).await;
-    // Two communication warnings now coexist with the original TV CDH warning.
-    // Reasoning: the fixture configures no indexer, so each domain's indexer_search check now also reports the
-    // none-enabled Error (indexer_rss reports nothing without an enabled indexer): 3 + 2 = 5 issues.
-    assert_eq!(result["issues"].as_array().unwrap().len(), 5);
+    // No indexers gives a search warning and RSS error per domain, plus two client warnings and TV CDH.
+    assert_eq!(result["issues"].as_array().unwrap().len(), 7);
     assert!(
         result["issues"]
             .as_array()
@@ -475,10 +468,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         pending_generations
     );
     let healthy = wait_current(&client, &base).await;
-    // Reasoning: the fixture has no indexer, so after the CDH warning is restored the remaining issues are the two
-    // communication warnings plus each domain's none-enabled indexer_search Error (0048): 2 + 2 = 4. Intent is kept
-    // by asserting no CDH issue remains and that exactly the expected keys are present.
-    assert_eq!(healthy["issues"].as_array().unwrap().len(), 4);
+    // Only the CDH warning is restored. Both domains still lack a client, search and RSS.
+    assert_eq!(healthy["issues"].as_array().unwrap().len(), 6);
     let mut keys = healthy["issues"]
         .as_array()
         .unwrap()
@@ -491,6 +482,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         [
             "download_client_communication",
             "download_client_communication",
+            "indexer_rss",
+            "indexer_rss",
             "indexer_search",
             "indexer_search"
         ]
@@ -503,8 +496,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         None,
     )
     .await;
-    // Reasoning: two additional "issue" transitions record the none-enabled indexer_search Errors (one per domain).
-    assert_eq!(transitions["items"].as_array().unwrap().len(), 6);
+    // Seven issue transitions plus exactly one restoration.
+    assert_eq!(transitions["items"].as_array().unwrap().len(), 8);
     let restored = transitions["items"]
         .as_array()
         .unwrap()
@@ -537,6 +530,24 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     assert_eq!(gap["gap"], true);
     assert_eq!(gap["items"].as_array().unwrap().len(), 16);
     assert_eq!(gap["next_cursor"], gap["items"][15]["sequence"]);
+    // A reconnect behind retention sees the same bounded journal page and explicit gap as HTTP.
+    let mut stream = client
+        .get(format!("{base}/api/v1/health/events?after_sequence=1"))
+        .send()
+        .await
+        .unwrap();
+    let mut frame = Vec::new();
+    while !frame.ends_with(b"\n\n") {
+        frame.extend_from_slice(&stream.chunk().await.unwrap().unwrap());
+        assert!(frame.len() <= 1024 * 1024 + 128);
+    }
+    let frame = String::from_utf8(frame).unwrap();
+    let data = frame
+        .lines()
+        .find_map(|s| s.strip_prefix("data: "))
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(data).unwrap(), gap);
+    drop(stream);
     assert_eq!(
         request(
             &client,
@@ -553,7 +564,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     let message = "\u{0001}".repeat(4096);
     let wiki = "\u{0001}".repeat(2048);
     c.execute("UPDATE health_checks SET severity=2,reason='bounded',message=?,wiki_url=? WHERE scope='tv' AND check_key='completed_download_handling'",libsql::params![message,wiki]).await.unwrap();
-    // With 24 movie checks ahead of TV, page the domain whose payload we seeded.
+    // With 34 movie checks ahead of TV, page the domain whose payload we seeded.
     let response = client
         .get(format!("{base}/api/v1/health?scope=tv"))
         .send()
@@ -632,19 +643,8 @@ async fn indexer_download_client_binding_is_reported_and_cleared_through_the_own
     )
     .await;
     assert_eq!(status, 200, "{saved}");
-    let cleared = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let (_, v) =
-                request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
-            // Reasoning: 0060 recycle_bin identities are healthy while no bin is configured; 0136 adds six readiness checks.
-            if v["summary"]["current"] == 44 && issues(&v).is_empty() {
-                return v;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("clearing the binding must publish a healthy binding check");
+    // A binding on a later page must clear too.
+    let cleared = wait_current(&client, &base).await;
     assert!(issues(&cleared).is_empty());
     runtime.shutdown().await;
     server.abort();

@@ -1,4 +1,4 @@
-import { assertIssue, checkAdmission, healthRow, readHealth, observed } from './health-inventory.mjs';
+import { assertIssue, assertTransition, checkAdmission, healthRow, readHealth, observed } from './health-inventory.mjs';
 // Real owned metadata404 -> persisted lifecycle -> Health API/UI -> restoration. No overlays.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
@@ -58,12 +58,12 @@ try{
   const snapshot=await run(domain),issue=removed(snapshot);assert.ok(issue);assert.equal(issue.severity,'error');assert.equal(issue.reason,domain==='tv'?'removed_series_single':'removed_movie_single');
   assert.ok(issue.message.includes('Removed <img src=x onerror=alert(1)> '+(domain==='tv'?'series':'movie')));assert.ok(issue.message.includes(`${domain==='tv'?'TVDB':'TMDb'} ID 101`));
   const row=healthRow(health,domain,'removed_metadata');await assertIssue(row,issue);assert.equal(await row.locator('img,script').count(),0);
-  await health.getByRole('region',{name:'Health diagnostic transitions'}).getByText(new RegExp(`issue — ${domain}:removed_metadata`)).first().waitFor();
+  await assertTransition(health,'issue',domain,'removed_metadata');
  }
  await mode(5);for(const domain of ['tv','movies'])await metadataRefresh(domain,owners[domain].id,'succeeded');
  for(const domain of ['tv','movies']){
   assert.equal(removed(await run(domain)),undefined);
-  await health.getByRole('region',{name:'Health diagnostic transitions'}).getByText(new RegExp(`restored — ${domain}:removed_metadata`)).first().waitFor();
+  await assertTransition(health,'restored',domain,'removed_metadata');
   const item=await get(`${collection(domain)}/${owners[domain].id}`);assert.equal(item.id,owners[domain].id);assert.equal(item.path,owners[domain].path);assert.equal(item.monitored,owners[domain].monitored);
  }
  assert.deepEqual(errors,[]);

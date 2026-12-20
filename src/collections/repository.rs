@@ -209,7 +209,7 @@ pub async fn adopt(
         changed = true;
     }
     if changed {
-        crate::health::library_roots_changed(c)
+        crate::health::collection_roots_changed(c)
             .await
             .map_err(|_| Error::Storage)?;
     }
@@ -270,7 +270,7 @@ pub async fn cleanup_without_library(c: &Connection, id: i64) -> Result<bool> {
         .await?
         > 0;
     if removed {
-        crate::health::library_roots_changed(c)
+        crate::health::collection_roots_changed(c)
             .await
             .map_err(|_| Error::Storage)?;
     }

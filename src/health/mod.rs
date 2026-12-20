@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod api;
 mod client_backoff;
+pub(crate) mod deployment;
 pub mod detectors;
 mod discovery;
 mod download_roots;
@@ -402,15 +403,20 @@ pub(crate) async fn movie_slack_changed(c: &Connection) -> Result<()> {
     mark(c, &keys, CONFIG, now()?).await
 }
 
-/// Root folder declarations change hc.034 best-root derivation and collection roots, both domains.
-/// Shares the authoritative root mutation's transaction; marking never touches the filesystem.
-pub(crate) async fn library_roots_changed(c: &Connection) -> Result<()> {
-    if c.is_autocommit() {
-        return Err(invariant());
-    }
+pub(crate) async fn collection_roots_changed(c: &Connection) -> Result<()> {
+    let keys = selection(c, HealthScope::Movies, "check_key='collection_root_folder'").await?;
+    mark(c, &keys, CONFIG, now()?).await
+}
+
+/// Library owners and declared roots share a domain. Client destinations can cross domains.
+pub(crate) async fn library_roots_changed(c: &Connection, media: MediaDomain) -> Result<()> {
+    let scope = match media {
+        MediaDomain::Tv => HealthScope::Tv,
+        MediaDomain::Movies => HealthScope::Movies,
+    };
     let keys = selection(
         c,
-        HealthScope::All,
+        scope,
         "check_key IN ('root_folder','collection_root_folder','import_list_root')",
     )
     .await?;
@@ -429,7 +435,7 @@ pub(crate) async fn provider_configuration_changed(
     let keys = selection(
         c,
         scope,
-        "check_key IN ('completed_download_handling','download_client_communication','download_client_root_folder','download_client_backoff','remote_path_mapping')",
+        "check_key IN ('completed_download_handling','download_client_communication','download_client_root_folder','download_client_backoff','remote_path_mapping','download_client_automatic_removal','download_client_sorting')",
     )
     .await?;
     mark(c, &keys, CONFIG, now()?).await
@@ -477,9 +483,11 @@ pub(crate) async fn client_backoff_changed(c: &Connection, media: MediaDomain) -
         MediaDomain::Tv => HealthScope::Tv,
         MediaDomain::Movies => HealthScope::Movies,
     };
-    status_at(c, scope, now()?, "check_key='download_client_backoff'", 1)
-        .await
-        .map(|_| ())
+    client_status_at(c, scope, now()?).await.map(|_| ())
+}
+async fn client_status_at(c: &Connection, scope: HealthScope, timestamp: i64) -> Result<bool> {
+    status_at(c, scope, timestamp,
+        "check_key IN ('download_client_backoff','download_client_root_folder','remote_path_mapping','download_client_automatic_removal','download_client_sorting')",5).await
 }
 async fn status_at(
     c: &Connection,
@@ -512,16 +520,7 @@ async fn status_at(
 async fn client_backoff_expiry(c: &Connection, timestamp: i64) -> Result<()> {
     for scope in [HealthScope::Tv, HealthScope::Movies] {
         let due = c.query("SELECT 1 FROM download_client_status WHERE media_type=? AND next_health_at<=? LIMIT 1",params![scope.text(),timestamp]).await?.next().await?.is_some();
-        if due
-            && status_at(
-                c,
-                scope,
-                timestamp,
-                "check_key='download_client_backoff'",
-                1,
-            )
-            .await?
-        {
+        if due && client_status_at(c, scope, timestamp).await? {
             c.execute("UPDATE download_client_status SET next_health_at=NULL WHERE media_type=? AND next_health_at<=?",params![scope.text(),timestamp]).await?;
         }
     }
@@ -541,7 +540,8 @@ async fn indexer_status_expiry(c: &Connection, timestamp: i64) -> Result<()> {
             .await?
             .is_some();
         if due && indexer_status_at(c, scope, timestamp).await? {
-            c.execute("UPDATE indexer_status SET next_health_at=CASE WHEN disabled_until>? THEN disabled_until ELSE NULL END WHERE media_type=? AND next_health_at<=?",params![timestamp,scope.text(),timestamp]).await?;
+            // At exactly six hours both checks include the outage. Drop the recent one a second later.
+            c.execute("UPDATE indexer_status SET next_health_at=CASE WHEN disabled_until<=?1 THEN NULL WHEN initial_failure_at+21600=?1 THEN ?1+1 ELSE disabled_until END WHERE media_type=?2 AND next_health_at<=?1",params![timestamp,scope.text()]).await?;
         }
     }
     Ok(())
@@ -635,6 +635,17 @@ pub(crate) async fn path_diagnostics_changed(
         MediaDomain::Tv => HealthScope::Tv,
         MediaDomain::Movies => HealthScope::Movies,
     };
+    // Import errors recheck previously healthy paths. Success rechecks previously reported problems.
+    if matches!(
+        change,
+        PathDiagnosticChange::Failure | PathDiagnosticChange::Completion
+    ) {
+        let recovery = matches!(change, PathDiagnosticChange::Completion);
+        c.execute("UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,
+                   due_at=CASE WHEN due_at IS NULL THEN unixepoch()+5 ELSE min(due_at,unixepoch()+5) END
+                   WHERE scope=? AND check_key IN ('root_folder','import_list_root','recycle_bin')
+                     AND (severity>0)=?", params![scope.text(), recovery]).await?;
+    }
     let row = c.query("SELECT generation,checked_at IS NOT NULL AND observed_generation IS NOT NULL AND severity=0 FROM health_checks WHERE scope=? AND check_key='remote_path_mapping'", [scope.text()]).await?.next().await?.ok_or_else(invariant)?;
     let generation: i64 = row.get(0)?;
     if generation >= MAX_INTEGER {

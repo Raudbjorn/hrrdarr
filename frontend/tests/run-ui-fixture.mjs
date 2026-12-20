@@ -8,7 +8,8 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const journey = process.argv[2];
-assert.ok(process.argv.length === 3 && ['scn007', 'calendar', 'display', 'statistics', 'ui-settings', 'library-preferences', 'tv-source', 'library-editor', 'library-filters', 'workspace-filters'].includes(journey),
+assert.ok(process.argv.length === 3 && ['scn007', 'calendar', 'display', 'statistics', 'ui-settings', 'library-preferences', 'tv-source', 'library-editor', 'library-filters', 'workspace-filters',
+  'health', 'indexer-backoff', 'client-backoff', 'path-diagnostics', 'removed-metadata-health'].includes(journey),
   'Expected a supported UI fixture journey');
 process.umask(0o077);
 const frontend = dirname(import.meta.dirname);
@@ -43,6 +44,7 @@ async function runJourney(fixture) {
         ...process.env, UI_URL: `http://127.0.0.1:${address.port}`,
         UI_FIXTURE_JSON: JSON.stringify(fixture), UI_SCRATCH: fixture.scratch,
         UI_TV_ROOT: fixture.tv_path, UI_MOVIE_ROOT: fixture.movie_path,
+        UI_PROVIDER_ORIGIN: fixture.provider_origin, UI_METADATA_ORIGIN: fixture.metadata,
       },
     });
     const [code, signal] = await once(browser, 'exit');
@@ -72,7 +74,7 @@ try {
     assert.equal(fixture.shutdown, join(fixture.scratch, 'shutdown'));
     assert.equal(fixture.tv_path, join(fixture.scratch, 'tv'));
     assert.equal(fixture.movie_path, join(fixture.scratch, 'movies'));
-    for (const url of [fixture.api, fixture.provider_origin]) assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    for (const url of [fixture.api, fixture.provider_origin, fixture.metadata]) assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
     shutdown = fixture.shutdown;
     await runJourney(fixture);
     break;

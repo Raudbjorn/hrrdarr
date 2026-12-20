@@ -1371,15 +1371,22 @@ pub(crate) async fn client_status_snapshot(
         .iter()
         .find(|c| same_category(&c.name, &configured.category))
     else {
-        return Ok(ClientStatusSnapshot::OutputMissing(locality));
+        return Ok(ClientStatusSnapshot::OutputMissing(
+            super::qbittorrent::StatusWithoutOutput::new(locality, removes),
+        ));
     };
     if category.dest_dir.is_empty() {
-        return Ok(ClientStatusSnapshot::OutputMissing(locality));
+        return Ok(ClientStatusSnapshot::OutputMissing(
+            super::qbittorrent::StatusWithoutOutput::new(locality, removes),
+        ));
     }
     let Ok((remote_root, _)) = remote_root(&category.dest_dir, None) else {
-        return Ok(ClientStatusSnapshot::OutputInvalid(locality));
+        return Ok(ClientStatusSnapshot::OutputInvalid(
+            super::qbittorrent::StatusWithoutOutput::new(locality, removes),
+        ));
     };
     Ok(ClientStatusSnapshot::Status(ClientStatus {
+        sorting_applies: Some(false),
         domain,
         remote_root,
         root_source: if category.explicit_dest {
