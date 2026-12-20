@@ -1887,6 +1887,24 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            // 0166 adds nullable fact columns and their element-shape triggers only.
+            "movie_detail_facts" => "DROP TRIGGER movie_metadata_ratings_insert;
+                DROP TRIGGER movie_metadata_ratings_update;
+                DROP TRIGGER movie_metadata_translations_insert;
+                DROP TRIGGER movie_metadata_translations_update;
+                DROP TRIGGER collection_member_ratings_insert;
+                DROP TRIGGER collection_member_ratings_update;
+                DROP TRIGGER collection_member_translations_insert;
+                DROP TRIGGER collection_member_translations_update;
+                ALTER TABLE movie_metadata DROP COLUMN original_title;
+                ALTER TABLE movie_metadata DROP COLUMN overview;
+                ALTER TABLE movie_metadata DROP COLUMN ratings_json;
+                ALTER TABLE movie_metadata DROP COLUMN translations_json;
+                ALTER TABLE movie_collection_members DROP COLUMN original_title;
+                ALTER TABLE movie_collection_members DROP COLUMN overview;
+                ALTER TABLE movie_collection_members DROP COLUMN certification;
+                ALTER TABLE movie_collection_members DROP COLUMN ratings_json;
+                ALTER TABLE movie_collection_members DROP COLUMN translations_json;",
             // 0163 only replaces the two implementation guards; the 0096 versions are restored
             // verbatim below.
             "import_list_account_grants" => {
