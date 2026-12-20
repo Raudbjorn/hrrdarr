@@ -70,21 +70,30 @@ and test results use stable codes and omit remote URLs, tokens and response bodi
 
 ## Synchronisation
 
-A sync is a durable run (`import_list_runs`): `queued -> running -> succeeded | failed`. Scheduled
-runs are queued by the background worker (`import_lists::start`, a 5 s tick) when the list's
-recurring clock plus its effective interval has elapsed; "Sync now" queues a manual run and is
-idempotent while a run is active (the active run is returned). A disabled list is not scheduled and
-a manual sync of it is refused (`409`).
+The five-second worker tick services durable runs and retries. A separate
+five-minute deadline controls dispatch across both libraries. The first due
+worker commits one bounded cycle and its children together. Missed intervals
+coalesce after restart. Check import lists in System tasks respects each
+provider's freshness and interruption rules. The explicit Sync all action
+still requests every enabled list. Both full actions advance the dispatch
+deadline. A targeted sync leaves that deadline alone.
+
+Each `import_list_runs` record moves from `queued` to `running` to `succeeded`
+or `failed`. A due list has elapsed its effective interval since its recurring
+clock (below). A disabled list
+is skipped and a manual request for it receives 409. A second request for an
+active list returns that run. The dispatch receipt counts queued and skipped
+lists. Use the individual run to check the fetch and any library changes.
 
 * **Recurring clock.** `scheduled_sync_at` records when the last *scheduled* run finished. Only
   scheduled runs advance it, so a targeted "Sync now" (or "Sync all") neither delays nor brings
   forward the next scheduled poll; the manual run still records `last_sync_at`. A list that has
   never had a scheduled run starts its clock at its last sync, so a list synced by hand right after
-  it was added is not polled again seconds later. Migration 0155 backfilled the clock from
+  it was added is not polled again seconds later. Migration 0162 backfilled the clock from
   `last_sync_at`, so existing due times did not change.
 * **Effective interval.** The stored `interval_minutes` raised to the provider minimum for the
-  list's *current* settings (the implementation minimum, raised by an option that carries its own,
-  such as a Trakt Smart List). Saving and scheduling use the same `store::minimum_interval`, so a row
+  list's *current* settings and domain (the implementation minimum, raised for its domain, such as
+  RSS movie lists at 12 hours, and by an option that carries its own, such as a Trakt Smart List). Saving and scheduling use the same `store::minimum_interval`, so a row
   stored before a minimum was raised never polls early.
 * **Failures.** After a failed run a list is retried after at most 30 minutes, but never sooner
   than its provider minimum, except after an `interrupted` run (see below).

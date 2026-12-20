@@ -14,7 +14,7 @@ Commands share the global 1,024-row admission cap and priority ordering with dow
 
 `GET /rss/candidates/{id}` reads a single retained receipt, including a search selection that has aged off the first page. It returns the same public fields and never submits or retries a download. A missing UUID returns `404 rss_candidate_not_found`.
 
-`GET/POST /rss/schedules` manages at most 64 persisted schedules. Intervals are 60–86,400 seconds. Creates omit `revision`; updates supply the exact returned revision. `DELETE /rss/schedules/{id}?revision=N` also fences concurrent changes. Provider edits disable stale schedules visibly; provider deletion removes its schedules but retains command and submission history. Missed intervals coalesce into one due run. Admission failures are recorded and the next due time advances.
+`GET/POST /rss/schedules` manages at most 64 persisted schedules. Intervals are 60–86,400 seconds. Creates omit `revision`; updates supply the exact returned revision. `DELETE /rss/schedules/{id}?revision=N` also fences concurrent changes. Provider edits disable stale schedules visibly; provider deletion removes its schedules but retains command and submission history. Missed intervals coalesce into one due run. A matching manual or scheduled run moves the next deadline from completion. A pre-start cancellation or policy replacement leaves the deadline intact. Admission failures record a one-minute retry and stale providers disable the schedule.
 
 All paths above have the `/api/v1` prefix. Request bodies are at most 8 KiB, responses at most 1 MiB, and API I/O has a five-second deadline. A timeout is an unknown request outcome: read back commands/schedules before deciding whether to issue another request.
 

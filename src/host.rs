@@ -14,6 +14,7 @@ use axum::{
 pub mod auth;
 pub(crate) mod credentials;
 mod forwarding;
+pub mod preferences;
 pub use forwarding::EffectiveRequestContext;
 use forwarding::{TrustedNetworks, format_authority};
 use serde::Serialize;
@@ -36,6 +37,7 @@ const MAX_AUTHORITY_BYTES: usize = MAX_HOST_BYTES + 7;
 pub enum HostSettingSource {
     Default,
     Environment,
+    Stored,
 }
 #[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +81,7 @@ pub struct HostSettings {
 
 #[derive(Clone, Debug)]
 pub struct HostConfig {
+    choices: preferences::Choices,
     sign_in: auth::SignIn,
     deployment: Option<Arc<crate::health::deployment::Settings>>,
     bind: SocketAddr,
@@ -100,6 +103,7 @@ impl HostConfig {
             hosts.as_deref(),
             networks.as_deref(),
         )?;
+        config.choices.capture()?;
         config.sign_in = auth::SignIn::from_env()?;
         config.deployment = Some(Arc::new(crate::health::deployment::Settings::from_env(
             config.sign_in.clone(),
@@ -141,6 +145,7 @@ impl HostConfig {
             }
         }
         Ok(Self {
+            choices: preferences::Choices::new(bind, hosts, networks),
             sign_in: auth::SignIn::default(),
             deployment: None,
             bind: bind_address,
@@ -213,9 +218,16 @@ impl HostConfig {
                 .set(settings)
                 .map_err(|_| "deployment already initialized")?;
         }
+        if !self.url_base().is_empty() {
+            db.url_base
+                .set(self.url_base().to_owned())
+                .map_err(|_| "URL base already initialized")?;
+        }
         // Only an authenticated operator may request a local release check.
         let app = if auth.is_some() {
-            crate::diagnostics::releases::mount(app, &db)
+            let app = app.merge(preferences::router(db.clone(), self.choices.clone()));
+            crate::diagnostics::releases::mount(app, &db, &self.choices.active.update_channel)
+                .await?
         } else {
             app
         };
@@ -260,9 +272,9 @@ impl HostConfig {
             mutability: HostMutability::Deployment,
             apply_mode: HostApplyMode::ProcessRestart,
             capabilities: HostCapabilities {
-                persisted_edits: false,
+                persisted_edits: auth.is_some(),
                 tls: false,
-                url_base: false,
+                url_base: auth.is_some(),
                 trusted_forwarding: true,
             },
         });
@@ -275,15 +287,17 @@ impl HostConfig {
             Some(auth) => auth.protect(app),
             None => app,
         };
-        app.layer(middleware::from_fn_with_state(
+        let app = app.layer(middleware::from_fn_with_state(
             Arc::new(HostPolicy {
+                require_https: self.choices.active.tls == "proxy",
                 settings,
                 local_port: local_default.then_some(bound.port()),
                 installed_ui: self.installed_ui,
                 trusted_networks: self.trusted_networks,
             }),
             enforce_authority,
-        ))
+        ));
+        preferences::mount(app, self.choices.active)
     }
 }
 
@@ -416,6 +430,7 @@ fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
 }
 
 struct HostPolicy {
+    require_https: bool,
     settings: Arc<HostSettings>,
     local_port: Option<u16>,
     installed_ui: bool,
@@ -460,6 +475,13 @@ async fn enforce_authority(
             );
         }
     };
+    if policy.require_https && context.scheme != "https" {
+        return host_error(
+            StatusCode::FORBIDDEN,
+            "https_required",
+            "Use the trusted HTTPS proxy.",
+        );
+    }
     if settings.filtering_enabled {
         let allowed = context
             .authority

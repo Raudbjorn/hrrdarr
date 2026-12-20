@@ -71,6 +71,9 @@ impl TrustedNetworks {
     pub(super) fn enabled(&self) -> bool {
         !self.0.is_empty()
     }
+    pub(super) fn probe_peer(&self) -> Option<IpAddr> {
+        self.0.first().map(|network| network.addr())
+    }
     pub(super) fn strings(&self) -> Vec<String> {
         self.0.iter().map(ToString::to_string).collect()
     }

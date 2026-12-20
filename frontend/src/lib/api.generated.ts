@@ -515,9 +515,17 @@ export type HostCapabilities = { persisted_edits: boolean, tls: boolean, url_bas
 
 export type HostMutability = "deployment";
 
-export type HostSettingSource = "default" | "environment";
+export type HostPreferences = { revision: number, stored: HostValues, effective: HostValues, active: HostValues, sources: HostSources, restart_required: boolean, };
+
+export type HostSettingSource = "default" | "environment" | "stored";
 
 export type HostSettings = { authentication: HostAuthentication, configured_bind: string, bound_address: string, bind_source: HostSettingSource, allowed_hosts: Array<string>, allowed_hosts_source: HostSettingSource, filtering_enabled: boolean, trusted_networks: Array<string>, trusted_networks_source: HostSettingSource, forwarding_enabled: boolean, mutability: HostMutability, apply_mode: HostApplyMode, capabilities: HostCapabilities, };
+
+export type HostSources = { bind: HostSettingSource, allowed_hosts: HostSettingSource, trusted_networks: HostSettingSource, url_base: HostSettingSource, proxy: HostSettingSource, tls: HostSettingSource, log_level: HostSettingSource, update_channel: HostSettingSource, };
+
+export type HostValues = { bind: string, allowed_hosts: string, trusted_networks: string, url_base: string, proxy: string, tls: string, log_level: string, update_channel: string, };
+
+export type HostWrite = { revision: number, stored: HostValues, };
 
 export type ImportInput = ManualImportRequest | ImportRequest;
 
@@ -1511,7 +1519,7 @@ export type SystemTaskQuery = { limit?: number, offset?: number, };
 
 export type SystemTaskRequest = { revision: string, };
 
-export type SystemTaskRun = { id: string, status: CommandStatus, started_at: number | null, completed_at: number | null, detail: string, cancellable: boolean, };
+export type SystemTaskRun = { id: string, priority: CommandPriority, progress: number | null, status: CommandStatus, started_at: number | null, completed_at: number | null, detail: string, cancellable: boolean, };
 
 export type Tag = { id: number, media_type: MediaDomain, label: string, };
 

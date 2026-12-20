@@ -60,6 +60,7 @@ pub fn with_web_ui(
     app: Router,
     bound: std::net::SocketAddr,
     root: &std::path::Path,
+    base: &str,
 ) -> std::io::Result<Router> {
     use axum::{
         extract::Request,
@@ -73,7 +74,13 @@ pub fn with_web_ui(
     }
     let html = validate_web(root)?;
     let assets = root.join("assets");
-    let marker = r#"<meta name="hrrdarr-auth" content="required">"#;
+    let mut marker = String::from(r#"<meta name="hrrdarr-auth" content="required">"#);
+    let html = if base.is_empty() {
+        html
+    } else {
+        marker.push_str(&format!(r#"<meta name="hrrdarr-base" content="{base}">"#));
+        html.replace("/assets/", &format!("{base}/assets/"))
+    };
     let html = if html.contains("<head>") {
         html.replacen("<head>", &format!("<head>{marker}"), 1)
     } else {

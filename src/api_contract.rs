@@ -32,6 +32,8 @@ pub fn render() -> String {
         declarations: BTreeMap::new(),
     };
     registry.visit::<crate::host::HostSettings>();
+    registry.visit::<crate::host::preferences::HostPreferences>();
+    registry.visit::<crate::host::preferences::HostWrite>();
     registry.visit::<crate::root_folders::SystemStatus>();
     registry.visit::<crate::host::auth::AuthStatus>();
     registry.visit::<crate::host::auth::OidcStart>();

@@ -332,7 +332,9 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     .await?;
     let mut rows = c
         .query(
-            "SELECT media_type FROM recycle_bin_settings WHERE path IS NOT NULL AND cleanup_days>0 AND next_cleanup_at<=? ORDER BY media_type",
+            "SELECT media_type FROM recycle_bin_settings s WHERE path IS NOT NULL AND cleanup_days>0 AND next_cleanup_at<=?
+               AND NOT EXISTS (SELECT 1 FROM recycle_bin_cleanup_commands r WHERE r.media_type=s.media_type AND r.completed_at IS NULL)
+             ORDER BY media_type",
             [timestamp],
         )
         .await?;
@@ -346,11 +348,6 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
             Ok(_) | Err(Error(_, "command_history_full")) => {}
             Err(e) => return Err(e),
         }
-        c.execute(
-            "UPDATE recycle_bin_settings SET next_cleanup_at=? WHERE media_type=?",
-            params![timestamp + interval, domain(media)],
-        )
-        .await?;
     }
     Ok(())
 }

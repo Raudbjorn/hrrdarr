@@ -3,6 +3,13 @@
 use crate::import_lists_support::Harness;
 use serde_json::json;
 
+/// One scheduled sweep with the five-minute dispatch deadline made due, so the count (including
+/// zero) reflects only the per-list clocks.
+async fn sweep(h: &Harness) -> usize {
+    h.sql("UPDATE import_list_schedule SET next_run_at=1").await;
+    h.engine.schedule_due().await.unwrap()
+}
+
 /// Simulates `seconds` of elapsed time for every list: both the last sync and the recurring
 /// clock move back together, as they would on a real clock.
 async fn elapse(h: &Harness, seconds: i64) {
@@ -37,7 +44,7 @@ async fn targeted_manual_sync_preserves_the_recurring_clock() {
     );
     input["interval_minutes"] = json!(360);
     let id = h.create(input).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     let (last, anchor) = clocks(&h, &id).await;
     assert_eq!(last, anchor, "a scheduled run starts the recurring clock");
@@ -57,11 +64,11 @@ async fn targeted_manual_sync_preserves_the_recurring_clock() {
         "a manual sync must not reset the clock"
     );
     assert!(last > after);
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     // One hour and a minute later the scheduled poll is due, although the manual sync was
     // only an hour ago: the clock was neither delayed nor brought forward.
     elapse(&h, 3660).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     let (last, anchor) = clocks(&h, &id).await;
     assert_eq!(last, anchor, "the scheduled run advances the clock again");
@@ -81,10 +88,10 @@ async fn a_manual_sync_before_any_scheduled_run_starts_the_clock() {
     let id = h.create(input).await;
     h.sync(&id).await;
     // Without this fallback the list would poll again seconds after its first sync.
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-21660")
         .await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
 }
 
 #[tokio::test]
@@ -98,15 +105,15 @@ async fn the_provider_minimum_applies_at_schedule_time_and_to_failure_retries() 
         json!({"url": format!("{}/m.json", h.feed_base)}),
     );
     let id = h.create(input).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     // A row saved before the provider minimum was raised (or edited outside the API) keeps
     // a shorter stored interval. The scheduler still waits the 12 h provider minimum.
     h.sql("UPDATE import_lists SET interval_minutes=60").await;
     elapse(&h, 61 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     elapse(&h, 659 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
 
     // A failing list retries sooner than its own interval, but never below the provider
@@ -114,7 +121,7 @@ async fn the_provider_minimum_applies_at_schedule_time_and_to_failure_retries() 
     h.feed.set("/m.json", 400, "text/plain", "no");
     h.sql("UPDATE import_lists SET interval_minutes=2880").await;
     elapse(&h, 2880 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     assert!(
         h.count(&format!(
@@ -124,9 +131,9 @@ async fn the_provider_minimum_applies_at_schedule_time_and_to_failure_retries() 
             == 1
     );
     elapse(&h, 31 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     elapse(&h, 690 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! Contract tests for bounded terminal command-history pruning (job.005).
+//! Maintenance ownership, durable recurrence and bounded retention (job.005, job.007, job.014).
 //!
 //! Fixtures insert rows directly in their final state. The admit and transition triggers of the
 //! eight pool tables are dropped from the temporary fixture database only so rows can be seeded
@@ -7,7 +7,7 @@
 use hrrdarr::{
     commands::{
         self,
-        housekeeping::{self, Policy, Schedule},
+        housekeeping::{self, Policy},
     },
     db::Database,
     providers,
@@ -736,77 +736,93 @@ async fn interrupted_run_and_process_restart_resume_without_overdeleting() {
 }
 
 #[tokio::test]
-async fn schedule_runs_once_per_interval_and_retries_backlog_sooner() {
+async fn startup_preserves_deadlines_and_recovers_only_maintenance_it_owns() {
     let f = fixture().await;
-    let old = NOW - 100_000;
-    let mut schedule = Schedule::new(NOW);
-    assert_eq!(
-        schedule.next_run_at(),
-        NOW + housekeeping::STARTUP_DELAY_SECONDS
-    );
-    let p = policy(1000, 0);
-    assert!(
-        housekeeping::tick(
-            &f.db,
-            &mut schedule,
-            &p,
-            NOW + housekeeping::STARTUP_DELAY_SECONDS - 1
-        )
-        .await
-        .is_none()
-    );
-    for n in 0..4 {
-        seed(&f.c, "rescan_commands", "tv", old + n, "cancelled", old).await;
-    }
-    let due = NOW + housekeeping::STARTUP_DELAY_SECONDS;
-    let bounded = Policy {
-        batch_rows: 3,
-        max_batches: 1,
-        ..p
-    };
-    let report = housekeeping::tick(&f.db, &mut schedule, &bounded, due)
-        .await
-        .unwrap();
-    assert_eq!(report.deleted(), 3);
-    // Backlog remains: the follow-up is soon, and exactly one run happens per due tick.
-    assert_eq!(
-        schedule.next_run_at(),
-        due + housekeeping::BACKLOG_INTERVAL_SECONDS
-    );
-    assert!(
-        housekeeping::tick(&f.db, &mut schedule, &bounded, due + 1)
-            .await
-            .is_none()
-    );
-    let report = housekeeping::tick(
-        &f.db,
-        &mut schedule,
-        &bounded,
-        due + housekeeping::BACKLOG_INTERVAL_SECONDS,
+    // The old test drove an in-memory-only timer. The production worker now
+    // initializes missing deadlines once and leaves all persisted deadlines
+    // intact. The clock-driven backlog and race cases live beside the scheduler.
+    let lost = Uuid::new_v4().to_string();
+    let queued = Uuid::new_v4().to_string();
+    f.c.execute(
+        "UPDATE maintenance_schedules SET next_run_at=? WHERE task='trim-commands'",
+        [NOW],
     )
     .await
     .unwrap();
-    assert_eq!(report.deleted(), 1);
-    let drained = due + housekeeping::BACKLOG_INTERVAL_SECONDS;
-    assert_eq!(
-        schedule.next_run_at(),
-        drained + housekeeping::RUN_INTERVAL_SECONDS
-    );
-    assert!(
-        housekeeping::tick(&f.db, &mut schedule, &bounded, drained + 1)
-            .await
-            .is_none()
-    );
-    assert!(
-        housekeeping::tick(
-            &f.db,
-            &mut schedule,
-            &bounded,
-            drained + housekeeping::RUN_INTERVAL_SECONDS
-        )
+    f.c.execute(
+        "INSERT INTO system_task_passes(id,task,status,created_at,started_at)
+        VALUES(?,'trim-commands','running',1,2)",
+        [lost.clone()],
+    )
+    .await
+    .unwrap();
+    f.c.execute(
+        "INSERT INTO system_task_passes(id,task,status,created_at,priority)
+        VALUES(?,'housekeeping','queued',1,1)",
+        [queued.clone()],
+    )
+    .await
+    .unwrap();
+    let (_router, client) = providers::router_with_refresh(f.db.clone(), None);
+    let driver = commands::start_driven(f.db.clone(), client.clone())
         .await
-        .is_some()
+        .unwrap();
+    assert!(
+        commands::start_driven(f.db.clone(), client.clone())
+            .await
+            .is_err()
     );
+    assert_eq!(
+        scalar(
+            &f.c,
+            "SELECT count(*) FROM maintenance_schedules WHERE next_run_at IS NOT NULL"
+        )
+        .await,
+        3
+    );
+    let due = scalar(
+        &f.c,
+        "SELECT next_run_at FROM maintenance_schedules WHERE task='housekeeping'",
+    )
+    .await;
+    // Release the actual database and provider handles. A second owner of
+    // the same in-memory object would not prove on-disk restart behavior.
+    drop((driver, _router, client));
+    let Fx {
+        path,
+        db,
+        c,
+        _scratch,
+    } = f;
+    drop((c, db));
+    let db = Arc::new(Database::open_local(&path).await.unwrap());
+    let c = db.connect().await.unwrap();
+    let (_router, client) = providers::router_with_refresh(db.clone(), None);
+    let _again = commands::start_driven(db, client).await.unwrap();
+    let deadline = "SELECT next_run_at FROM maintenance_schedules WHERE task=?";
+    for (task, expected) in [("housekeeping", due), ("trim-commands", NOW)] {
+        let row = c
+            .query(deadline, [task])
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), expected);
+    }
+    let recoveries = "SELECT count(*) FROM system_task_passes
+        WHERE (id=? AND status='failed' AND detail LIKE 'Interrupted.%')
+           OR (id=? AND status='queued' AND priority=1)";
+    let row = c
+        .query(recoveries, [lost, queued])
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get::<i64>(0).unwrap(), 2);
 }
 
 /// A prune that has to wait behind another connection's IMMEDIATE (claim-style) transaction
@@ -929,13 +945,14 @@ async fn started_worker_runs_the_recurring_job_once_and_keeps_the_floor() {
         assert!(std::time::Instant::now() < deadline, "worker never pruned");
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    // Wait past another worker tick: the next run is hours away, and the floor holds regardless.
+    // Wait past another worker tick. The next trim is five minutes away and the floor still holds.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(
         count(&f.c, "quality_reset_commands", "tv").await,
         housekeeping::MIN_KEEP_PER_DOMAIN
     );
-    let settled = f.c.query("SELECT status,detail,next_run_at>completed_at FROM system_task_passes WHERE task='housekeeping'",()).await.unwrap()
+    // The previous housekeeping key now belongs to daily orphan maintenance.
+    let settled = f.c.query("SELECT status,detail,next_run_at-completed_at FROM system_task_passes WHERE task='trim-commands'",()).await.unwrap()
         .next().await.unwrap().unwrap();
     assert_eq!(settled.get::<String>(0).unwrap(), "succeeded");
     assert!(
@@ -944,7 +961,10 @@ async fn started_worker_runs_the_recurring_job_once_and_keeps_the_floor() {
             .unwrap()
             .starts_with("5 rows pruned")
     );
-    assert_eq!(settled.get::<i64>(2).unwrap(), 1);
+    assert_eq!(
+        settled.get::<i64>(2).unwrap(),
+        housekeeping::RUN_INTERVAL_SECONDS
+    );
     runtime.shutdown().await;
 }
 
@@ -1038,4 +1058,157 @@ async fn nonpositive_batch_policy_preserves_history_receipts_and_targets() {
         2
     );
     assert!(!exists(&f.c, "rescan_commands", &history).await);
+}
+
+#[tokio::test]
+async fn legacy_prune_receipts_keep_identity_order_and_a_separate_first_daily_run() {
+    let f = fixture().await;
+    let c = &f.c;
+    // Recreate just the real 0154 pass schema in this disposable fixture so
+    // completed, active and unrelated rows all exercise the actual migration.
+    c.execute_batch(concat!(
+        "DROP TRIGGER maintenance_movie_detached;
+        DROP TRIGGER maintenance_movie_attached;
+        DROP TABLE maintenance_retired_movies;
+        DROP TABLE maintenance_schedules;
+        DROP INDEX system_cleanup_runs;
+        DROP INDEX system_rss_runs;
+        DROP INDEX system_download_runs;
+        DROP TRIGGER system_scene_removed;
+        DROP TRIGGER system_scene_reset;
+        DROP TRIGGER system_scene_finish;
+        DROP TRIGGER system_pass_finish;
+        DROP TRIGGER system_pass_start;
+        DROP TABLE system_task_passes;",
+        include_str!("../../migrations/0154_system_task_passes.sql")
+    ))
+    .await
+    .unwrap();
+    c.execute_batch("
+        INSERT INTO system_task_passes(rowid,id,task,status,created_at,started_at,completed_at,next_run_at,detail) VALUES
+        (12,'00000000-0000-4000-8000-000000000012','housekeeping','succeeded',10,11,20,21620,'12 rows pruned'),
+        (26,'00000000-0000-4000-8000-000000000026','metadata-tv','failed',14,15,22,NULL,'Interrupted'),
+        (37,'00000000-0000-4000-8000-000000000037','housekeeping','queued',30,NULL,NULL,21620,'');
+        INSERT INTO movie_metadata(id,title) VALUES(99,'Preexisting catalog');
+    ").await.unwrap();
+    c.execute_batch(include_str!(
+        "../../migrations/0156_maintenance_schedules.sql"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        scalar(
+            c,
+            "SELECT count(*) FROM system_task_passes WHERE task='trim-commands' AND legacy=1"
+        )
+        .await,
+        2
+    );
+    assert_eq!(scalar(c,"SELECT rowid FROM system_task_passes WHERE id='00000000-0000-4000-8000-000000000012' AND detail='12 rows pruned' AND status='succeeded'").await,12);
+    assert_eq!(scalar(c,"SELECT rowid FROM system_task_passes WHERE task='metadata-tv' AND legacy=0 AND detail='Interrupted'").await,26);
+    assert_eq!(scalar(c,"SELECT rowid FROM system_task_passes WHERE task='trim-commands' AND status='queued' AND priority=1").await,37);
+    assert_eq!(
+        scalar(
+            c,
+            "SELECT next_run_at FROM maintenance_schedules WHERE task='trim-commands'"
+        )
+        .await,
+        20 + housekeeping::RUN_INTERVAL_SECONDS
+    );
+    assert_eq!(scalar(c,"SELECT count(*) FROM maintenance_schedules WHERE next_run_at IS NULL AND last_id IS NULL").await,2);
+    assert_eq!(
+        scalar(c, "SELECT count(*) FROM maintenance_retired_movies").await,
+        0
+    );
+    assert_eq!(
+        scalar(c, "SELECT count(*) FROM pragma_foreign_key_check").await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_pass_discards_expired_offers_and_previews_without_erasing_receipts() {
+    let f = fixture().await;
+    let c = &f.c;
+    // Use the installed worker's clock only to choose old versus live
+    // offers. Prepare the offers after startup recovery's separate sweep.
+    c.execute(
+        "UPDATE maintenance_schedules SET next_run_at=unixepoch()+86400",
+        (),
+    )
+    .await
+    .unwrap();
+    let (_router, client) = providers::router_with_refresh(f.db.clone(), None);
+    let runtime = commands::start(f.db.clone(), client).await.unwrap();
+    let at = scalar(c, "SELECT unixepoch()").await;
+    c.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+    for domain in DOMAINS {
+        for (n, created) in [at - 3600, at].into_iter().enumerate() {
+            let id = seed(c, "search_commands", domain, created, "succeeded", created).await;
+            c.execute("INSERT INTO search_results(id,command_id,ordinal,fingerprint,title,metadata_json,decision_json,private_payload,created_at,expires_at)
+                VALUES(?,?,0,?,'Offer','{}','{}',zeroblob(32),?,?)",params![Uuid::new_v4().to_string(),id,format!("{n:064x}"),created,created+1800]).await.unwrap();
+        }
+    }
+    // Creating another list invalidates all same-domain previews through
+    // list_cleanup_epoch. Establish both participants before either preview.
+    let lists = [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()];
+    for (i, id) in lists.iter().enumerate() {
+        c.execute("INSERT INTO import_lists(id,media_type,name,implementation,minimum_availability,settings_json,created_at,updated_at,enabled)
+            VALUES(?,'movies',?,'tmdb','released','{}',1,1,0)",params![id.as_str(),format!("Disabled {i}")]).await.unwrap();
+    }
+    for (id, expires) in lists.into_iter().zip([at - 10, at + 3600]) {
+        c.execute(
+            "INSERT INTO list_cleanup_previews(list_id,token,digest,expires_at) VALUES(?,?,?,?)",
+            params![id, Uuid::new_v4().to_string(), "a".repeat(64), expires],
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        scalar(c, "SELECT count(*) FROM list_cleanup_previews").await,
+        2
+    );
+    c.execute("INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at)
+        VALUES(?,'tv',zeroblob(32),0,0,0,1,2)",[Uuid::new_v4().to_string()]).await.unwrap();
+    c.execute(
+        "UPDATE maintenance_schedules SET next_run_at=0 WHERE task='clear-cache'",
+        (),
+    )
+    .await
+    .unwrap();
+    c.execute("COMMIT", ()).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while scalar(c,"SELECT count(*) FROM system_task_passes WHERE task='clear-cache' AND completed_at IS NOT NULL").await==0{
+        assert!(std::time::Instant::now()<deadline,"cache job never settled");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    runtime.drain().await;
+    assert_eq!(scalar(c,"SELECT count(*) FROM system_task_passes WHERE task='clear-cache' AND status='succeeded' AND detail LIKE '3 rows expired%'").await,1);
+    assert_eq!(scalar(c, "SELECT count(*) FROM search_commands").await, 4);
+    // Existing search expiry removes the unselected terminal offer, preserving its command receipt.
+    assert_eq!(
+        scalar(
+            c,
+            "SELECT count(*) FROM search_results WHERE expires_at<=unixepoch()"
+        )
+        .await,
+        0
+    );
+    assert_eq!(scalar(c,"SELECT count(*) FROM search_results WHERE private_payload IS NOT NULL AND expires_at>unixepoch()").await,2);
+    assert_eq!(
+        scalar(c, "SELECT count(*) FROM list_cleanup_previews").await,
+        1
+    );
+    assert_eq!(
+        scalar(
+            c,
+            "SELECT count(*) FROM list_cleanup_previews WHERE expires_at>unixepoch()"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar(c, "SELECT count(*) FROM wanted_search_receipts").await,
+        1
+    );
 }

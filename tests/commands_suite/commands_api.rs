@@ -612,7 +612,7 @@ async fn durable_refresh_preserves_domains_retries_cancellation_schedules_and_re
     let done = until(&base, interrupted["id"].as_str().unwrap(), "succeeded").await;
     assert_eq!(done["attempts"], 2);
     runtime.shutdown().await;
-    // Schedule last_run_at records admission, not completion. Capture history first,
+    // The schedule moves at completion. Capture the matching command first,
     // then wait for the actual new command in each domain before stopping the worker.
     let (code, prior_history) =
         request(&base, "GET", "/api/v1/commands?limit=100", Value::Null).await;

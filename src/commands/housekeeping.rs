@@ -1,15 +1,19 @@
-//! Bounded, retention-driven pruning of terminal command history.
+//! Bounded maintenance for command history, expiring caches and orphan records.
 //!
-//! Only `succeeded`/`failed`/`cancelled` rows are ever selected, and each table-domain keeps
-//! its newest [`MIN_KEEP_PER_DOMAIN`] terminal rows regardless of age. Rows that replay,
+//! Command pruning considers terminal rows, including skipped rescans. Each table-domain
+//! keeps its newest [`MIN_KEEP_PER_DOMAIN`] terminal rows regardless of age. Rows that replay,
 //! offer or snapshot state still points at are excluded (see [`TABLES`]). Each batch is one
 //! short IMMEDIATE transaction with no network or filesystem work, so it serialises with the
 //! worker's own IMMEDIATE claim transactions and cannot delete a row mid-claim.
 //!
-//! A receipt records each worker pass. Pruning remains idempotent: a restart
-//! schedules one early run, and an interrupted batch rolls back as a unit.
+//! A durable schedule and a bounded receipt identify each pass. A restart
+//! coalesces missed deadlines, and an interrupted batch rolls back as a unit.
+mod schedule;
+mod sweep;
 use super::*;
+pub(crate) use schedule::{cancel, enqueue, is_task, startup, worker_tick};
 use std::time::{Duration, Instant};
+use sweep::run;
 
 /// Terminal rows younger than this (by `completed_at`) are retained. It must exceed the
 /// 30-minute search-offer lifetime; see the const assertion below.
@@ -23,11 +27,13 @@ pub const BATCH_ROWS: i64 = 100;
 pub const MAX_BATCHES_PER_GROUP: u32 = 20;
 /// Wall-clock budget per run, checked between batches (never wrapped around a transaction).
 pub const RUN_BUDGET: Duration = Duration::from_secs(5);
-/// Delay between runs when the backlog is drained.
-pub const RUN_INTERVAL_SECONDS: i64 = 6 * 60 * 60;
+/// Command retention and cache eviction share a cadence, but not a receipt.
+pub const RUN_INTERVAL_SECONDS: i64 = 5 * 60;
+/// Orphan scans are intentionally infrequent.
+pub const DAILY_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
 /// Delay before the follow-up run when a run stopped on its batch or time bound.
 pub const BACKLOG_INTERVAL_SECONDS: i64 = 60;
-/// Delay before the first run after worker start.
+/// Delay until the first run of a schedule without an existing deadline.
 pub const STARTUP_DELAY_SECONDS: i64 = 10;
 /// Search offers stay grabbable for 1800 seconds after creation.
 const SEARCH_OFFER_SECONDS: i64 = 1800;
@@ -179,316 +185,58 @@ fn select_sql(table: &Table) -> String {
     )
 }
 
-/// Deletes one batch in one transaction; returns rows deleted.
-async fn batch(
-    c: &Connection,
+/// The caller holds an immediate transaction through selection and deletion.
+async fn command_batch(
+    tx: &Connection,
     table: &Table,
     domain: &str,
     policy: &Policy,
     now: i64,
 ) -> Result<u64> {
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
+    let mut rows = tx
+        .query(
+            &select_sql(table),
+            params![
+                domain,
+                policy.min_keep,
+                now.saturating_sub(policy.retention_seconds),
+                now,
+                policy.batch_rows
+            ],
+        )
         .await?;
-    let result = async {
-        let mut rows = tx
-            .query(
-                &select_sql(table),
-                params![
-                    domain,
-                    policy.min_keep,
-                    now.saturating_sub(policy.retention_seconds),
-                    now,
-                    policy.batch_rows
-                ],
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(row.get::<String>(0)?);
+    }
+    drop(rows);
+    let mut deleted = 0u64;
+    for id in ids {
+        if table.name == "search_commands" {
+            // The FK is RESTRICT; only unselected offers can be here (selected ones are
+            // excluded by the selection predicate and by the database trigger).
+            tx.execute(
+                "DELETE FROM search_results WHERE command_id=? AND selected_candidate_id IS NULL",
+                [id.clone()],
             )
             .await?;
-        let mut ids = Vec::new();
-        while let Some(row) = rows.next().await? {
-            ids.push(row.get::<String>(0)?);
         }
-        drop(rows);
-        let mut deleted = 0u64;
-        for id in ids {
-            if table.name == "search_commands" {
-                // The FK is RESTRICT; only unselected offers can be here (selected ones are
-                // excluded by the selection predicate and by the database trigger).
-                tx.execute(
-                    "DELETE FROM search_results WHERE command_id=? AND selected_candidate_id IS NULL",
-                    [id.clone()],
-                )
-                .await?;
-            }
-            // The status guard is re-asserted inside the deleting transaction.
-            deleted += tx
-                .execute(
-                    &format!(
-                        "DELETE FROM {} WHERE id=? AND status IN {}",
-                        table.name, table.terminal
-                    ),
-                    [id],
-                )
-                .await?;
-        }
-        Ok(deleted)
-    }
-    .await;
-    finish(tx, result).await
-}
-
-/// Deletes one batch of expired Wanted admission receipts (targets cascade). An unexpired
-/// receipt is never selected, whatever the state of its child commands.
-async fn receipt_batch(c: &Connection, domain: &str, policy: &Policy, now: i64) -> Result<u64> {
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
-    let result = async {
-        Ok(tx
+        // The status guard is re-asserted inside the deleting transaction.
+        deleted += tx
             .execute(
-                "DELETE FROM wanted_search_receipts WHERE request_id IN (SELECT request_id FROM wanted_search_receipts WHERE media_type=? AND expires_at<=? ORDER BY expires_at,request_id LIMIT ?)",
-                params![domain, now, policy.batch_rows],
+                &format!(
+                    "DELETE FROM {} WHERE id=? AND status IN {}",
+                    table.name, table.terminal
+                ),
+                [id],
             )
-            .await?)
+            .await?;
     }
-    .await;
-    finish(tx, result).await
+    Ok(deleted)
 }
 
-/// Runs one bounded pass over every table and domain. A failing group is reported and does
-/// not stop the others. Rerunning deletes only what remains eligible.
+/// Run the command-history policy directly. Admission receipts retain their
+/// own independent expiration. This entry point never launches another job.
 pub async fn prune(db: &Database, policy: &Policy, now: i64) -> Result<Report> {
-    // SQLite treats a negative LIMIT as unbounded. Reject invalid policies before
-    // either command history or admission receipts can be changed.
-    if policy.batch_rows <= 0 {
-        return Err(Error(
-            StatusCode::BAD_REQUEST,
-            "invalid_housekeeping_policy",
-        ));
-    }
-    let c = connection(db).await?;
-    let started = Instant::now();
-    let mut report = Report::default();
-    for table in &TABLES {
-        for domain in DOMAINS {
-            let media_type = if domain == "tv" { "tv" } else { "movies" };
-            let mut group = GroupReport {
-                table: table.name,
-                media_type,
-                deleted: 0,
-                failed: false,
-            };
-            let mut last_full = false;
-            for _ in 0..policy.max_batches {
-                if started.elapsed() >= policy.budget {
-                    // Time bound reached before this group was proven drained.
-                    report.more_pending = true;
-                    last_full = false;
-                    break;
-                }
-                match batch(&c, table, domain, policy, now).await {
-                    Ok(n) => {
-                        group.deleted += n;
-                        last_full = n >= policy.batch_rows as u64;
-                        if !last_full {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        group.failed = true;
-                        report.failed_groups += 1;
-                        last_full = false;
-                        eprintln!(
-                            "event=housekeeping_error table={} media_type={media_type} code=storage_error",
-                            table.name
-                        );
-                        break;
-                    }
-                }
-            }
-            // The batch bound ended on a full batch: more rows may remain.
-            if last_full {
-                report.more_pending = true;
-            }
-            if group.deleted > 0 {
-                eprintln!(
-                    "event=housekeeping_pruned table={} media_type={media_type} rows={}",
-                    table.name, group.deleted
-                );
-            }
-            report.groups.push(group);
-        }
-    }
-    // Receipts are not command history: they expire on their own horizon, not `retention_seconds`.
-    for domain in DOMAINS {
-        let media_type = if domain == "tv" { "tv" } else { "movies" };
-        let mut group = GroupReport {
-            table: "wanted_search_receipts",
-            media_type,
-            deleted: 0,
-            failed: false,
-        };
-        let mut last_full = false;
-        for _ in 0..policy.max_batches {
-            if started.elapsed() >= policy.budget {
-                report.more_pending = true;
-                last_full = false;
-                break;
-            }
-            match receipt_batch(&c, domain, policy, now).await {
-                Ok(n) => {
-                    group.deleted += n;
-                    last_full = n >= policy.batch_rows as u64;
-                    if !last_full {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    group.failed = true;
-                    report.failed_groups += 1;
-                    last_full = false;
-                    eprintln!(
-                        "event=housekeeping_error table=wanted_search_receipts media_type={media_type} code=storage_error"
-                    );
-                    break;
-                }
-            }
-        }
-        if last_full {
-            report.more_pending = true;
-        }
-        if group.deleted > 0 {
-            eprintln!(
-                "event=housekeeping_pruned table=wanted_search_receipts media_type={media_type} rows={}",
-                group.deleted
-            );
-        }
-        report.groups.push(group);
-    }
-    Ok(report)
-}
-
-/// In-process recurrence state. Not persisted: pruning is idempotent, so a restart just
-/// schedules an early run.
-#[derive(Clone, Copy, Debug)]
-pub struct Schedule {
-    next_run_at: i64,
-}
-impl Schedule {
-    pub fn new(now: i64) -> Self {
-        Self {
-            next_run_at: now + STARTUP_DELAY_SECONDS,
-        }
-    }
-    pub fn next_run_at(&self) -> i64 {
-        self.next_run_at
-    }
-    pub fn due(&self, now: i64) -> bool {
-        now >= self.next_run_at
-    }
-}
-
-/// Only the owner enters this function. No write transaction spans pruning.
-pub(super) async fn worker_tick(
-    db: &Database,
-    schedule: &mut Schedule,
-    policy: &Policy,
-    at: i64,
-) -> Result<()> {
-    let c = connection(db).await?;
-    if !schedule.due(at)
-        && c.query(
-            "SELECT 1 FROM system_task_passes WHERE task='housekeeping' AND completed_at IS NULL",
-            (),
-        )
-        .await?
-        .next()
-        .await?
-        .is_none()
-    {
-        return Ok(());
-    }
-    // A running receipt left behind by the previous tick lost its completion
-    // write or its process. Neither case proves that no batches ran.
-    c.execute("UPDATE system_task_passes SET status='failed',completed_at=?,detail='Interrupted. Some batches may have completed.'
-        WHERE task='housekeeping' AND status='running'",[at]).await?;
-    if schedule.due(at) {
-        c.execute("INSERT INTO system_task_passes(id,task,status,created_at)
-            VALUES(?,'housekeeping','queued',?) ON CONFLICT(task) WHERE completed_at IS NULL DO NOTHING",
-            params![Uuid::new_v4().to_string(),at]).await?;
-    }
-    let Some(row) = c
-        .query(
-            "UPDATE system_task_passes SET status='running',started_at=?
-        WHERE task='housekeeping' AND status='queued' RETURNING id",
-            [at],
-        )
-        .await?
-        .next()
-        .await?
-    else {
-        return Ok(());
-    };
-    let id = row.get::<String>(0)?;
-    // A libSQL RETURNING row owns the write statement. Pruning uses another connection.
-    drop(row);
-    schedule.next_run_at = at;
-    let (status, detail) = match tick(db, schedule, policy, at).await {
-        Some(report) => (
-            if report.failed_groups == 0 {
-                "succeeded"
-            } else {
-                "failed"
-            },
-            format!(
-                "{} rows pruned, {} groups failed{}",
-                report.deleted(),
-                report.failed_groups,
-                if report.more_pending {
-                    ", more pending"
-                } else {
-                    ""
-                }
-            ),
-        ),
-        None => ("failed", "Could not finish pruning.".into()),
-    };
-    c.execute(
-        "UPDATE system_task_passes SET status=?,completed_at=?,next_run_at=?,detail=? WHERE id=?",
-        params![status, now()?, schedule.next_run_at(), detail, id],
-    )
-    .await?;
-    Ok(())
-}
-
-/// Runs the job if due and reschedules it; never returns an error to the worker loop.
-pub async fn tick(
-    db: &Database,
-    schedule: &mut Schedule,
-    policy: &Policy,
-    now: i64,
-) -> Option<Report> {
-    if !schedule.due(now) {
-        return None;
-    }
-    // Advance first so a failure cannot make the worker retry every second.
-    schedule.next_run_at = now + RUN_INTERVAL_SECONDS;
-    match prune(db, policy, now).await {
-        Ok(report) => {
-            if report.more_pending || report.failed_groups > 0 {
-                schedule.next_run_at = now + BACKLOG_INTERVAL_SECONDS;
-            }
-            eprintln!(
-                "event=housekeeping_run deleted={} more_pending={} failed_groups={}",
-                report.deleted(),
-                report.more_pending,
-                report.failed_groups
-            );
-            Some(report)
-        }
-        Err(_) => {
-            eprintln!("event=housekeeping_error code=storage_error");
-            schedule.next_run_at = now + BACKLOG_INTERVAL_SECONDS;
-            None
-        }
-    }
+    run(&connection(db).await?, "trim-commands", None, policy, now).await
 }

@@ -48,7 +48,7 @@ Selection decrypts the retained offer and re-encrypts it for the existing candid
 
 ## Storage and retention
 
-Migration 0027 retains request UUID, server-owned context, captured target facts and provider revisions. Unselected offers expire after 1800 seconds. The shared worker deletes at most 1024 expired, unselected terminal offers per sweep; selected provenance is never expired back into dispatch authority. A command's `fetched` count records capture, while a results page's total counts currently retained offers.
+Migration 0027 retains request UUID, server-owned context, captured target facts and provider revisions. Unselected offers expire after 1800 seconds. Startup deletes at most 1024 expired, unselected terminal offers. The five-minute [cache job](housekeeping.md) repeats expiry in bounded per-domain batches and selected provenance is never expired back into dispatch authority. A command's `fetched` count records capture, while a results page's total counts currently retained offers.
 
 The 1,024 active command slots are independent of two other limits: 1,024 unselected offers with encrypted payloads and 1,024 live dispatch candidates. Expired offers release their payloads before admission. Selection transfers payload ownership atomically under the combined 16 MiB encrypted-payload cap. A configured encryption key is required; there is no plaintext fallback. Selected offers and their commands retain the original receipt identity after expiry. Reading it back never starts another grab.
 
