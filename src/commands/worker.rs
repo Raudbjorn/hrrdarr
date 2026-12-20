@@ -1481,7 +1481,15 @@ mod tests {
             .await,
             2
         );
-        assert_eq!(scalar(&c, "SELECT count(*) FROM download_refresh_schedules WHERE next_run_at=last_run_at+interval_seconds").await, 2);
+        // Admission leaves both clocks due until the matching command settles.
+        assert_eq!(
+            scalar(
+                &c,
+                &format!("SELECT count(*) FROM download_refresh_schedules WHERE last_run_at IS NULL AND next_run_at={timestamp}")
+            )
+            .await,
+            2
+        );
         // A saturated minute of polls must not postpone the same ready command forever.
         assert!(matches!(
             claim(&db).await.unwrap(),
@@ -1497,6 +1505,16 @@ mod tests {
             publish(&db, command, Ok(vec![]), true).await.unwrap();
         }
         assert_eq!(claimed, HashSet::from(["tv", "movies"]));
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM download_refresh_schedules s JOIN commands r
+                 ON r.provider_id=s.provider_id AND r.media_type=s.media_type
+                 WHERE s.last_run_at=r.started_at AND s.next_run_at=r.completed_at+s.interval_seconds"
+            )
+            .await,
+            2
+        );
         assert!(matches!(
             claim(&db).await.unwrap(),
             Some(Claimed::QualityReset(_))
@@ -1600,6 +1618,21 @@ mod tests {
         }
         schedule_due(&c, timestamp).await.unwrap();
         assert_eq!(scalar(&c, "SELECT count(*) FROM commands").await, 1);
+        // A queued poll has not run yet, including the one eligible client.
+        assert_eq!(
+            scalar(
+                &c,
+                "SELECT count(*) FROM download_refresh_schedules WHERE last_run_at IS NULL"
+            )
+            .await,
+            65
+        );
+        let Some(Claimed::Downloads(eligible)) = claim(&db).await.unwrap() else {
+            panic!("eligible schedule starved behind blocked rows")
+        };
+        assert_eq!(eligible.target.provider_id, provider);
+        publish(&db, eligible, Ok(vec![]), true).await.unwrap();
+        // Only the completed client advances. All 64 blocked schedules stay untouched.
         assert_eq!(
             scalar(
                 &c,
@@ -1608,11 +1641,6 @@ mod tests {
             .await,
             64
         );
-        let Some(Claimed::Downloads(eligible)) = claim(&db).await.unwrap() else {
-            panic!("eligible schedule starved behind blocked rows")
-        };
-        assert_eq!(eligible.target.provider_id, provider);
-        publish(&db, eligible, Ok(vec![]), true).await.unwrap();
         blocked_client(&c, provider, MediaDomain::Tv, timestamp).await;
         let mut high = refresh_input(provider, MediaDomain::Tv);
         high.priority = CommandPriority::High;

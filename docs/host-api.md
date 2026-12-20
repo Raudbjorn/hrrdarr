@@ -33,7 +33,9 @@ The identity requirement persists after removing the optional settings.
 First complete administrator setup locally. To add a second way to sign in to that account,
 register a confidential authorization-code client using `client_secret_basic`, the
 `openid` scope, a query response and a single HTTPS callback at
-`/api/v1/auth/oidc/callback` on the public origin. Set all five variables in the server's
+`/api/v1/auth/oidc/callback` under the configured URL base on the public origin.
+For a base of `/media/tools`, register `/media/tools/api/v1/auth/oidc/callback`.
+Keep the origin variable free of paths. Set all five variables in the server's
 private deployment environment and restart. Leave all five unset to disable external sign-in.
 
 | Environment variable | Value |
@@ -122,6 +124,14 @@ together. The editor shows the stored draft, running and next-start values,
 source and restart requirement. Saving leaves the running listener unchanged.
 The address and port must still be available when the service restarts. Verify
 the new public address, callback registration and proxy routes before restarting.
+
+Complete [administrator setup](../README.md#create-the-local-administrator)
+on direct loopback before enabling proxy-only HTTPS. Setup and
+[account recovery](../README.md#recover-the-local-administrator) reject forwarded
+requests. For recovery in proxy mode, isolate the listener from the proxy,
+temporarily set `HRRDARR_TLS=off`, bind to loopback and allow the local host.
+Append the URL base to the printed listener URL. Restore the deployment settings
+and restart before reconnecting the proxy.
 
 | Stored field | Override | Default and allowed values |
 | --- | --- | --- |
