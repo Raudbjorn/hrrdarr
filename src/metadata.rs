@@ -88,12 +88,14 @@ impl From<HttpError> for MetadataError {
     }
 }
 pub mod collections;
+pub mod description;
 pub(crate) mod scene;
 pub mod tv_source;
 pub use collections::{
     CollectionAssociation, CollectionDetails, CollectionMember, CollectionSummary,
     MovieWithCollection,
 };
+pub use description::{MovieDescription, MovieRating, TitleTranslation};
 
 type Result<T> = std::result::Result<T, MetadataError>;
 /// An identity of another catalog that the TV catalog can map to a TVDB series.
@@ -163,6 +165,9 @@ pub struct MovieDetails {
     // Absent preserves stored membership; Clear (wire null) removes it; Present sets it.
     #[serde(default)]
     pub collection: CollectionAssociation,
+    /// Original title, overview, ratings and title translations; each group is sparse.
+    #[serde(default)]
+    pub description: MovieDescription,
 }
 pub use collections::CollectionSummary as CollectionRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -812,6 +817,12 @@ struct Movie {
     original_language: Option<String>,
     alternative_titles: Option<Vec<AlternativeTitle>>,
     credits: Option<WireCredits>,
+    original_title: Option<String>,
+    overview: Option<String>,
+    #[serde(default, deserialize_with = "collections::rating_map")]
+    movie_ratings: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    ratings: Option<Vec<collections::CollectionRating>>,
+    translations: Option<Vec<description::WireTranslation>>,
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -869,7 +880,7 @@ impl Movie {
     fn details(self) -> Result<MovieDetails> {
         self.details_for("us")
     }
-    fn details_for(self, country: &str) -> Result<MovieDetails> {
+    fn details_for(mut self, country: &str) -> Result<MovieDetails> {
         // Older sources published one US certification. Never relabel that value
         // as a selected foreign region when the array is absent.
         let selected = match self.certifications {
@@ -882,6 +893,13 @@ impl Movie {
             None => None,
         };
         let collection = self.collection.normalize()?;
+        let description = movie_description(
+            self.original_title.take(),
+            self.overview.take(),
+            self.movie_ratings.take(),
+            self.ratings.take(),
+            self.translations.take(),
+        )?;
         identity(self.tmdb_id)?;
         text(&self.title, 1024, false)?;
         let year = self.year.filter(|year| *year != 0);
@@ -991,8 +1009,31 @@ impl Movie {
             alternative_titles,
             credits: credits.map(validate_credits).transpose()?,
             collection,
+            description,
         })
     }
+}
+/// Descriptive facts never decide whether a movie can be added or refreshed: a malformed group
+/// is dropped (treated as absent, so stored values stay) instead of rejecting the response.
+fn movie_description(
+    original_title: Option<String>,
+    overview: Option<String>,
+    keyed: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    legacy: Option<Vec<collections::CollectionRating>>,
+    translations: Option<Vec<description::WireTranslation>>,
+) -> Result<MovieDescription> {
+    use description::{MAX_ORIGINAL_TITLE_BYTES, MAX_OVERVIEW_BYTES, blank_is_none};
+    let ratings = collections::validate_ratings(keyed.as_ref(), legacy.as_deref())
+        .ok()
+        .and_then(|()| description::ratings(keyed.as_ref(), legacy.as_deref()));
+    MovieDescription {
+        original_title: blank_is_none(original_title, MAX_ORIGINAL_TITLE_BYTES, false)
+            .unwrap_or_default(),
+        overview: blank_is_none(overview, MAX_OVERVIEW_BYTES, true).unwrap_or_default(),
+        ratings,
+        translations: description::translations(translations).unwrap_or_default(),
+    }
+    .validated()
 }
 fn validate_year(value: Option<i64>) -> Result<()> {
     if value.is_some_and(|year| !(1..=9999).contains(&year)) {
@@ -1153,6 +1194,7 @@ impl MovieDetails {
         self.genres = canonical_set(self.genres)?;
         self.keywords = canonical_set(self.keywords)?;
         self.credits = self.credits.map(validate_credits).transpose()?;
+        self.description = self.description.validated()?;
         if self.runtime.is_some_and(|v| !(0..=10080).contains(&v))
             || self
                 .original_language
