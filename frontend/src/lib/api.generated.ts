@@ -568,6 +568,22 @@ export type ImportListAuthorizationSessionStatus = "pending" | "approved" | "den
 
 export type ImportListAuthorizationState = "none" | "connected" | "refreshing" | "reconnect_required";
 
+export type ImportListBulkDelete = { lists: Array<ImportListRef>, };
+
+export type ImportListBulkEdit = { lists: Array<ImportListRef>, enabled?: boolean, enable_automatic_add?: boolean, search_on_add?: boolean, monitor?: ImportListMonitor, quality_profile_id?: number, root_folder_id?: number,
+/**
+ * Movies only.
+ */
+minimum_availability?: MinimumAvailability,
+/**
+ * TV only.
+ */
+series_type?: SeriesType,
+/**
+ * TV only.
+ */
+season_folder?: boolean, interval_minutes?: number, tags?: ImportListTagChange, };
+
 export type ImportListCollection = { items: Array<ImportList>, };
 
 export type ImportListExclusion = { id: number, media_type: MediaDomain, external_id: number, title: string, year: number | null, created_at: number, };
@@ -666,6 +682,8 @@ export type ImportListItemPage = { items: Array<ImportListItem>, total: number, 
 
 export type ImportListMonitor = "all" | "none" | "first_season" | "last_season";
 
+export type ImportListRef = { id: string, revision: number, };
+
 export type ImportListRun = { id: string, list_id: string, media_type: MediaDomain,
 /**
  * `manual` (Sync now) or `scheduled`.
@@ -696,6 +714,10 @@ export type ImportListSyncAll = { runs: Array<ImportListRun>,
  * Lists skipped because they are disabled or already have an active run.
  */
 skipped: number, };
+
+export type ImportListTagChange = { mode: ImportListTagMode, ids: Array<number>, };
+
+export type ImportListTagMode = "add" | "remove" | "replace";
 
 export type ImportListTestInput = {
 /**

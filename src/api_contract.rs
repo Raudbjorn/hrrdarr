@@ -85,6 +85,8 @@ pub fn render() -> String {
     registry.visit::<crate::import_lists::model::ImportListInput>();
     registry.visit::<crate::import_lists::model::ImportList>();
     registry.visit::<crate::import_lists::model::ImportListCollection>();
+    registry.visit::<crate::import_lists::bulk::BulkEdit>();
+    registry.visit::<crate::import_lists::bulk::BulkDelete>();
     registry.visit::<crate::import_lists::model::ImplementationList>();
     registry.visit::<crate::import_lists::model::TestInput>();
     registry.visit::<crate::import_lists::model::TestResult>();
