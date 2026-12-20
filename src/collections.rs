@@ -848,19 +848,22 @@ mod tests {
         for commit in [false, true] {
             let tx = c.transaction().await?;
             super::apply_patch(&tx, 1, &patch).await.unwrap();
-            let invalidated: i64 = tx.query("SELECT count(*) FROM health_checks WHERE check_key IN ('root_folder','collection_root_folder') AND generation=1 AND pending_reasons=8",()).await?.next().await?.unwrap().get(0)?;
+            let invalidated: i64 = tx.query("SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key='collection_root_folder' AND generation=1 AND pending_reasons=8",()).await?.next().await?.unwrap().get(0)?;
             assert_eq!(
-                invalidated, 3,
-                "collection policy invalidates root checks in the same transaction"
+                invalidated, 1,
+                "collection policy invalidates the collection root check in the same transaction"
             );
+            // A collection's root policy cannot change whether declared roots exist.
+            let untouched: i64 = tx.query("SELECT count(*) FROM health_checks WHERE check_key='root_folder' AND generation=0 AND pending_reasons=0",()).await?.next().await?.unwrap().get(0)?;
+            assert_eq!(untouched, 2, "domain root checks stay valid");
             if commit {
                 tx.commit().await?;
             } else {
                 tx.rollback().await?;
             }
             let policy: i64 = c.query("SELECT count(*) FROM movie_collection_settings WHERE collection_id=1 AND root_folder_id=1",()).await?.next().await?.unwrap().get(0)?;
-            let health: i64 = c.query("SELECT count(*) FROM health_checks WHERE check_key IN ('root_folder','collection_root_folder') AND generation=1 AND pending_reasons=8",()).await?.next().await?.unwrap().get(0)?;
-            assert_eq!((policy, health), if commit { (1, 3) } else { (0, 0) });
+            let health: i64 = c.query("SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key='collection_root_folder' AND generation=1 AND pending_reasons=8",()).await?.next().await?.unwrap().get(0)?;
+            assert_eq!((policy, health), if commit { (1, 1) } else { (0, 0) });
         }
         drop(c);
         drop(db);
