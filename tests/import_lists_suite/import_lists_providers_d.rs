@@ -632,13 +632,31 @@ async fn sync_with(h: &Harness, engine: &import_lists::sync::Engine, id: &str) -
     runs["items"][0].clone()
 }
 
-async fn imdb_item_title(h: &Harness, id: &str) -> String {
+/// Titles of the list's added items, keyed by item key.
+async fn added_titles(h: &Harness, id: &str) -> BTreeMap<String, String> {
     h.items(id, "added")
         .await
         .iter()
-        .find(|i| i["key"] == "imdb:tt0800002")
-        .map(|i| i["title"].as_str().unwrap().to_owned())
-        .unwrap()
+        .map(|i| {
+            (
+                i["key"].as_str().unwrap().to_owned(),
+                i["title"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+/// Titleless items take the catalog title once resolved, by TMDb (keyed by its TMDb id) or by
+/// IMDb; titles the source supplied are kept.
+fn expected_titles() -> BTreeMap<String, String> {
+    [
+        ("tmdb-tv:7001", "Mapped By Tmdb"),
+        ("imdb:tt0800002", "Mapped By Imdb"),
+        ("imdb:tt0800003", "Whatever"),
+        ("tvdb:806", "Has Tvdb"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
 }
 
 #[tokio::test]
@@ -786,8 +804,8 @@ async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
         .map(|i| i["title"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(unresolved, ["Conflict", "Title Twin"]);
-    // The list item itself also takes the catalog title in place of its IMDb-id placeholder.
-    assert_eq!(imdb_item_title(&h, &id).await, "Mapped By Imdb");
+    // The list items themselves take the catalog title in place of their stand-ins.
+    assert_eq!(added_titles(&h, &id).await, expected_titles());
     // TMDb is asked first, then IMDb; a TVDB id needs no mapping; no title search is made.
     let terms = catalog.terms();
     assert_eq!(
@@ -811,9 +829,9 @@ async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
     );
     assert_eq!(h.count("SELECT count(*) FROM series").await, 4);
     assert_eq!(
-        imdb_item_title(&h, &id).await,
-        "Mapped By Imdb",
-        "a refetch keeps the resolved title"
+        added_titles(&h, &id).await,
+        expected_titles(),
+        "a refetch keeps the resolved titles"
     );
     // Custom lists refresh at most every 6 hours.
     let mut fast = named(

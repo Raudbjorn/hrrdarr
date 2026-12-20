@@ -662,8 +662,9 @@ impl Engine {
             {
                 match self.resolve_tv_ids(item).await {
                     Ok(Some(found)) => {
-                        // A titleless item's IMDb id stood in for its title; record the real one.
-                        if item.imdb_id.as_deref() == Some(item.title.as_str()) {
+                        // A titleless item carries an id-derived stand-in; record the real title.
+                        // A title the source supplied is kept.
+                        if is_untitled(item) {
                             item.title.clone_from(&found.title);
                         }
                         catalog_name = Some((found.title, found.year));
@@ -885,6 +886,12 @@ impl Engine {
     }
 }
 
+/// Whether an item's title is the stand-in its list gave it for a missing title.
+fn is_untitled(item: &PendingItem) -> bool {
+    super::providers::untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref()).as_deref()
+        == Some(item.title.as_str())
+}
+
 /// TV sources whose items may carry only a TMDb or IMDb id. Those ids are mapped to a TVDB series
 /// through the catalog; the list's title is never used for such an item.
 fn id_mapped_tv(implementation: &str) -> bool {
@@ -1083,10 +1090,10 @@ async fn persist_snapshot(
                 };
                 let next = if keep { state.as_str() } else { "pending" };
                 tx.execute(
-                    // A titleless item's placeholder (its IMDb id) never replaces the catalog
-                    // title recorded when it was resolved.
+                    // A titleless item's id-derived stand-in never replaces the catalog title
+                    // recorded when it was resolved.
                     "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=CASE WHEN ?=? THEN title ELSE ? END,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
-                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.imdb_id.clone(), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
+                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), super::providers::untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref()), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
                 )
                 .await?;
             }

@@ -360,9 +360,7 @@ pub fn finish(media: MediaDomain, items: Vec<ListItem>) -> Fetched {
         }
         let mut item = item;
         if item.title.is_empty() {
-            item.title = item
-                .imdb_id
-                .clone()
+            item.title = untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref())
                 .unwrap_or_else(|| format!("untitled {}", out.len() + 1));
         }
         if !seen.insert(item_key(media, &item)) {
@@ -374,6 +372,15 @@ pub fn finish(media: MediaDomain, items: Vec<ListItem>) -> Fetched {
         out.push(item);
     }
     Ok(out)
+}
+
+/// The stand-in title of an item its source left untitled, derived from its ids (the IMDb id, else
+/// `TMDb N`, else `TVDB N`) so the sync can recognise it later and replace it with the catalog's
+/// title. A source that titles an item exactly so names nothing more than the stand-in does.
+pub fn untitled(tvdb: Option<i64>, tmdb: Option<i64>, imdb: Option<&str>) -> Option<String> {
+    imdb.map(str::to_owned)
+        .or_else(|| tmdb.map(|id| format!("TMDb {id}")))
+        .or_else(|| tvdb.map(|id| format!("TVDB {id}")))
 }
 
 /// Canonical identity of an item inside its list. A TV list prefers the TVDB id and a movie list the
