@@ -1887,6 +1887,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            // 0163 only replaces the two implementation guards; the 0096 versions are restored
+            // verbatim below.
+            "import_list_account_grants" => {
+                "DROP TRIGGER import_list_oauth_connections_implementation; \
+                 DROP TRIGGER import_list_oauth_sessions_implementation;"
+            }
+            // 0162 adds one column with a column CHECK and no index or trigger on it.
+            "import_list_schedule_anchor" => "ALTER TABLE import_lists DROP COLUMN scheduled_sync_at;",
             "episode_file_history_indexes" => "DROP INDEX import_history_member_file; DROP INDEX import_history_file;",
             "release_check_runs" => "DROP TABLE release_check_runs;",
             "command_deadlines" => "DROP TRIGGER downloads_schedule_bind;
@@ -2392,6 +2400,20 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             ] {
                 let start = source.find(&format!("CREATE TRIGGER {trigger} ")).unwrap();
                 let end = start + source[start..].find("\nEND;").unwrap() + 5;
+                c.execute_batch(&source[start..end]).await?;
+            }
+        }
+        if name == "import_list_account_grants" {
+            // Restore the Trakt-only guards exactly as 0096 created them (one-line bodies).
+            let source = include_str!("../../migrations/0096_import_list_authorization.sql");
+            for trigger in [
+                "import_list_oauth_connections_implementation",
+                "import_list_oauth_sessions_implementation",
+            ] {
+                let start = source
+                    .find(&format!("CREATE TRIGGER {trigger} "))
+                    .expect("0096 defines the guard");
+                let end = start + source[start..].find("END;").expect("the guard ends") + 4;
                 c.execute_batch(&source[start..end]).await?;
             }
         }

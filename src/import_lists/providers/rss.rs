@@ -4,20 +4,33 @@
 //! or `Movie.Name.2020.1080p`), otherwise used as is with a trailing `(YYYY)` split into the year.
 //! An IMDb id (`tt1234567`) found in the entry's link, id or description becomes the identity.
 //! The document is bounded in size and nesting; a document that is not RSS or Atom fails the fetch.
+//!
+//! Movie feeds follow the movie RSS import: entries titled as a TV series, mini-series or TV
+//! episode are skipped. The `imdb_list` and `imdb_watchlist` presets (movies only) build the IMDb
+//! RSS URL from a list (`ls…`) or user (`ur…`) id instead of a configured URL; their entries are
+//! RSS 2.0 `channel/item`s whose IMDb id comes only from the title or the `link` (`tt` + 7 or 8
+//! digits). An entry without such an id keeps its title and is resolved by it.
 use super::*;
 use crate::import_lists::model::ListItem;
 use roxmltree::{Document, Node};
 
 const MAX_DEPTH: usize = 24;
+const IMDB_RSS: &str = "https://rss.imdb.com";
+const PRESETS: &[&str] = &["custom", "imdb_list", "imdb_watchlist"];
+/// The TV RSS list import's 6 hour minimum, the lower of the two domains' references.
+const TV_MINIMUM_MINUTES: i64 = 360;
+/// Movie RSS imports may not poll more often than every 12 hours. The catalog applies it per
+/// domain; the IMDb presets, which are movie-only, also declare it through their options.
+const MOVIE_MINIMUM_MINUTES: u32 = 720;
 
 pub fn implementation() -> Implementation {
     Implementation {
         name: "rss",
         label: "RSS list",
-        description: "Titles from an RSS or Atom feed; release-style titles are parsed to a name and year.",
+        description: "Titles from an RSS or Atom feed, or (movies) an IMDb list or watchlist RSS preset; release-style titles are parsed to a name and year.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
-        default_interval_minutes: 360,
-        min_interval_minutes: 5,
+        default_interval_minutes: TV_MINIMUM_MINUTES,
+        min_interval_minutes: TV_MINIMUM_MINUTES,
         fields: fields,
         available: true,
     }
@@ -25,14 +38,82 @@ pub fn implementation() -> Implementation {
 fn fields() -> Vec<Field> {
     vec![
         field(
+            "preset",
+            "Preset",
+            FieldKind::Select,
+            "custom reads the feed URL; imdb_list and imdb_watchlist (movies) read IMDb's RSS for the IMDb ID below.",
+        )
+        .options(PRESETS)
+        .option_minimum("imdb_list", MOVIE_MINIMUM_MINUTES)
+        .option_minimum("imdb_watchlist", MOVIE_MINIMUM_MINUTES)
+        .with_default(text_default("custom")),
+        field(
             "url",
             "Feed URL",
             FieldKind::Url,
-            "An RSS 2.0 or Atom feed.",
+            "An RSS 2.0 or Atom feed; required for the custom preset.",
         )
-        .required()
         .max_length(2048),
+        field(
+            "imdb_id",
+            "IMDb ID",
+            FieldKind::Text,
+            "The list id (ls…) for imdb_list, or the user id (ur…) for imdb_watchlist.",
+        )
+        .max_length(32),
     ]
+}
+
+/// `prefix` followed by 1 to 12 digits.
+fn imdb_scoped_id(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|digits| {
+        (1..=12).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Cross-field rules: the custom preset needs a URL, an IMDb preset a matching IMDb id, a movie list
+/// and no URL of its own.
+pub fn validate(
+    media: MediaDomain,
+    settings: &BTreeMap<String, SettingValue>,
+) -> Result<(), &'static str> {
+    let text = |name: &str| match settings.get(name) {
+        Some(SettingValue::Text(t)) if !t.is_empty() => Some(t.as_str()),
+        _ => None,
+    };
+    match text("preset").unwrap_or("custom") {
+        "custom" if text("url").is_none() => Err("Setting url is required"),
+        "custom" if text("imdb_id").is_some() => Err("IMDb ID applies only to the IMDb presets"),
+        "custom" => Ok(()),
+        _ if media != MediaDomain::Movies => Err("IMDb presets apply to movie lists"),
+        _ if text("url").is_some() => Err("Feed URL applies only to the custom preset"),
+        "imdb_list" if text("imdb_id").is_some_and(|id| imdb_scoped_id(id, "ls")) => Ok(()),
+        "imdb_list" => Err("IMDb list preset requires a list id (ls followed by digits)"),
+        "imdb_watchlist" if text("imdb_id").is_some_and(|id| imdb_scoped_id(id, "ur")) => Ok(()),
+        "imdb_watchlist" => Err("IMDb watchlist preset requires a user id (ur followed by digits)"),
+        _ => Err("Unknown preset"),
+    }
+}
+
+/// The feed URL a list reads, and whether it is an IMDb preset.
+pub fn feed_url(list: &ListRuntime) -> Result<(String, bool), FetchError> {
+    let id = || {
+        list.text("imdb_id")
+            .filter(|_| list.media == MediaDomain::Movies && list.text("url").is_none())
+            .ok_or(FetchError::InvalidSettings)
+    };
+    match list.text("preset").unwrap_or("custom") {
+        "custom" => Ok((list.need_text("url")?.to_owned(), false)),
+        "imdb_list" => match id()? {
+            id if imdb_scoped_id(id, "ls") => Ok((format!("{IMDB_RSS}/list/{id}"), true)),
+            _ => Err(FetchError::InvalidSettings),
+        },
+        "imdb_watchlist" => match id()? {
+            id if imdb_scoped_id(id, "ur") => Ok((format!("{IMDB_RSS}/user/{id}/watchlist"), true)),
+            _ => Err(FetchError::InvalidSettings),
+        },
+        _ => Err(FetchError::InvalidSettings),
+    }
 }
 
 fn depth_ok(input: &str) -> bool {
@@ -98,6 +179,20 @@ fn find_imdb(text: &str) -> Option<String> {
     None
 }
 
+/// An IMDb title id the way the movie RSS import reads one: `tt` and 7 or 8 digits, not part of a
+/// longer word or number.
+fn find_strict_imdb(text: &str) -> Option<String> {
+    find_imdb(text).filter(|id| (9..=10).contains(&id.len()))
+}
+
+/// Titles the movie RSS import treats as television rather than a movie.
+fn is_tv_title(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    ["tv series", "mini-series", "tv episode"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
 /// Name and year from a feed title.
 fn name_and_year(media: MediaDomain, raw: &str) -> (String, Option<i64>) {
     let tv = media == MediaDomain::Tv;
@@ -139,6 +234,37 @@ fn document(input: &str) -> Result<Document<'_>, FetchError> {
     Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)
 }
 
+/// An IMDb list or watchlist feed: RSS 2.0 `channel/item` entries, IMDb ids from the title or link.
+pub fn parse_imdb(input: &str) -> Fetched {
+    let doc = document(input)?;
+    let root = doc.root_element();
+    if !root.has_tag_name("rss") {
+        return Err(FetchError::InvalidResponse);
+    }
+    let channel = root
+        .children()
+        .find(|n| n.has_tag_name("channel"))
+        .ok_or(FetchError::InvalidResponse)?;
+    let mut items = Vec::new();
+    for entry in channel.children().filter(|n| n.has_tag_name("item")) {
+        let title = child_text(entry, "title").unwrap_or_default();
+        if is_tv_title(&title) {
+            continue;
+        }
+        let imdb = find_strict_imdb(&title)
+            .or_else(|| child_text(entry, "link").and_then(|link| find_strict_imdb(&link)));
+        let (name, year) = name_and_year(MediaDomain::Movies, &title);
+        items.push(ListItem {
+            tvdb_id: None,
+            tmdb_id: None,
+            imdb_id: imdb,
+            title: name,
+            year,
+        });
+    }
+    finish(MediaDomain::Movies, items)
+}
+
 pub fn parse(media: MediaDomain, input: &str) -> Fetched {
     let doc = document(input)?;
     let root = doc.root_element();
@@ -158,6 +284,9 @@ pub fn parse(media: MediaDomain, input: &str) -> Fetched {
         let Some(title) = child_text(entry, "title") else {
             continue;
         };
+        if media == MediaDomain::Movies && is_tv_title(&title) {
+            continue;
+        }
         let (name, year) = name_and_year(media, &title);
         let mut imdb = None;
         for candidate in [
@@ -188,10 +317,14 @@ pub fn parse(media: MediaDomain, input: &str) -> Fetched {
 }
 
 pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
-    let url = list.need_text("url")?.to_owned();
+    let (url, imdb) = feed_url(list)?;
     let body = get(transport, url, &[]).await?;
     let text = std::str::from_utf8(&body).map_err(|_| FetchError::InvalidResponse)?;
-    parse(list.media, text)
+    if imdb {
+        parse_imdb(text)
+    } else {
+        parse(list.media, text)
+    }
 }
 
 /// Unlike ordinary RSS, the URL itself is a bearer capability. Keep it sealed.

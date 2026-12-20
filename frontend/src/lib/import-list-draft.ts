@@ -25,6 +25,12 @@ export type ImportListDraft = {
   secrets: Record<string, string>;
   /** Secrets to clear on save. */
   cleared: string[];
+  /**
+   * Settings the saved list did not have, filled from schema defaults when it was opened, with the
+   * value filled in. An edit omits each while it still holds that value, so the server keeps its
+   * own behaviour for it (for example a list saved before a provider gained new filters).
+   */
+  defaulted?: Record<string, ImportListSettingValue>;
 };
 
 export const MONITOR_LABELS: Readonly<Record<ImportListMonitor, string>> = {
@@ -60,16 +66,24 @@ export function blankDraft(impl: ImportListImplementation, media: MediaDomain = 
     name: impl.label, implementation: impl.implementation, media,
     enabled: true, enableAutomaticAdd: true, searchOnAdd: false, monitor: 'all',
     qualityProfileId: '', rootFolderId: '', minimumAvailability: 'released', seriesType: 'standard', seasonFolder: true,
-    intervalMinutes: impl.default_interval_minutes, tagIds: [], settings, secrets: {}, cleared: [],
+    // Never below the minimum for this domain and the default settings (RSS movie lists: 12 h).
+    intervalMinutes: Math.max(impl.default_interval_minutes, minimumInterval(impl, settings, media)),
+    tagIds: [], settings, secrets: {}, cleared: [], defaulted: {},
   };
 }
 
-/** Switching domain drops everything scoped to the old domain (tags, profile, root, tv-only monitor modes). */
-export function withDomain(draft: ImportListDraft, media: MediaDomain): ImportListDraft {
+/**
+ * Switching domain drops everything scoped to the old domain (tags, profile, root, tv-only monitor
+ * modes). Given the implementation, an interval below the new domain's minimum is raised to it.
+ */
+export function withDomain(draft: ImportListDraft, media: MediaDomain, impl?: ImportListImplementation): ImportListDraft {
   if (draft.media === media) return draft;
+  const floor = impl ? minimumInterval(impl, draft.settings, media) : 0;
+  const current = Number(draft.intervalMinutes);
   return {
     ...draft, media, tagIds: [], qualityProfileId: '', rootFolderId: '',
     monitor: media === 'movies' && draft.monitor !== 'all' && draft.monitor !== 'none' ? 'all' : draft.monitor,
+    intervalMinutes: Number.isFinite(current) && current < floor ? floor : draft.intervalMinutes,
   };
 }
 
@@ -84,7 +98,25 @@ export function draftFromList(list: ImportList, impl: ImportListImplementation):
     seriesType: list.series_type ?? base.seriesType, seasonFolder: list.season_folder ?? base.seasonFolder,
     intervalMinutes: list.interval_minutes, tagIds: [...list.tag_ids],
     settings: { ...base.settings, ...list.settings }, secrets: {}, cleared: [],
+    defaulted: Object.fromEntries(Object.entries(base.settings).filter(([name]) => !(name in list.settings))),
   };
+}
+
+/** Settings an edit still holds at the default it was filled with; they are not submitted. */
+const stillDefaulted = (draft: ImportListDraft, name: string, value: ImportListSettingValue | undefined): boolean =>
+  draft.defaulted !== undefined && name in draft.defaulted && draft.defaulted[name] === value;
+
+/**
+ * AniList lists saved before the airing filters existed import every airing status. That holds
+ * while the edit leaves every airing filter at its filled-in default; changing one submits it, and
+ * the server then applies the airing filters.
+ */
+export function legacyAiringNote(draft: ImportListDraft, impl: ImportListImplementation): string {
+  if (impl.implementation !== 'anilist') return '';
+  const airing = impl.fields.filter(f => f.name.startsWith('airing_')).map(f => f.name);
+  return airing.length > 0 && airing.every(name => stillDefaulted(draft, name, draft.settings[name]))
+    ? 'This list was saved before airing filters existed and imports every airing status until you change one.'
+    : '';
 }
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -101,12 +133,16 @@ export function validHttpUrl(text: string): boolean {
   return !!match && !match[1].includes('@');
 }
 
-/** The generated schema declares mode-specific provider polling limits. */
-export function minimumInterval(impl: ImportListImplementation, draft: ImportListDraft): number {
+/**
+ * The generated schema declares provider, domain and option polling limits. Works for drafts
+ * and saved lists alike: only the settings and domain choose the minimum.
+ */
+export function minimumInterval(impl: ImportListImplementation, settings: Readonly<Record<string, unknown>>, media: MediaDomain): number {
+  const domain = (impl.domain_min_interval_minutes ?? []).find(d => d.media_type === media)?.minutes ?? 0;
   return impl.fields.reduce((minimum, field) => {
-    const value = draft.settings[field.name];
+    const value = settings[field.name];
     return typeof value === 'string' ? Math.max(minimum, field.option_minimum_minutes?.[value] ?? 0) : minimum;
-  }, impl.min_interval_minutes);
+  }, Math.max(impl.min_interval_minutes, domain));
 }
 
 /** Client mirror of server validation; the server stays authoritative. */
@@ -118,7 +154,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
   const tv = draft.media === 'tv';
   if (!monitorOptions(draft.media).some(o => o.value === draft.monitor)) return fail('Movie lists monitor either all or none.');
   const interval = typeof draft.intervalMinutes === 'number' ? draft.intervalMinutes : Number(draft.intervalMinutes);
-  const minimum = minimumInterval(impl, draft);
+  const minimum = minimumInterval(impl, draft.settings, draft.media);
   if (draft.intervalMinutes === '' || !Number.isSafeInteger(interval) || interval < minimum || interval > MAX_INTERVAL_MINUTES)
     return fail(`Interval must be a whole number from ${minimum} to ${MAX_INTERVAL_MINUTES} minutes.`);
   const profile = draft.qualityProfileId === '' ? null : positiveId(draft.qualityProfileId);
@@ -152,7 +188,8 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
       settings[f.name] = n; continue;
     }
     const text = typeof value === 'string' ? value : '';
-    if (text === '') { if (f.required) return fail(`${f.label} is required.`); if (f.kind !== 'select') continue; }
+    // An empty optional field, select included, is omitted: the server applies its own default.
+    if (text === '') { if (f.required) return fail(`${f.label} is required.`); continue; }
     if (text !== text.trim() || CONTROL.test(text)) return fail(`${f.label} must not contain control characters or surrounding whitespace.`);
     if (bytes(text) > (f.max_length ?? 512)) return fail(`${f.label} is too long.`);
     if (f.kind === 'select' && !f.options.includes(text)) return fail(`${f.label} must be one of ${f.options.join(', ')}.`);
@@ -175,7 +212,10 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
       ...(profile !== null ? { quality_profile_id: profile } : {}),
       ...(root !== null ? { root_folder_id: root } : {}),
       ...(tv ? { series_type: draft.seriesType, season_folder: draft.seasonFolder } : { minimum_availability: draft.minimumAvailability }),
-      interval_minutes: interval, tag_ids: [...draft.tagIds], settings, secrets,
+      interval_minutes: interval, tag_ids: [...draft.tagIds],
+      // Validated above with their values; still-defaulted settings are left to the server.
+      settings: Object.fromEntries(Object.entries(settings).filter(([name, value]) => !stillDefaulted(draft, name, value))),
+      secrets,
       ...(draft.revision !== undefined ? { revision: draft.revision } : {}),
     },
   };
@@ -203,8 +243,8 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   search_on_add_target_limit: 'More automatic-search indexers are enabled than one search step can queue. Disable some for this media type; the search then continues.',
   command_history_full: 'The search queue is full. The request will retry when capacity is available.',
   provider_changed: 'Search provider settings changed. The request will retry with the current settings.',
-  reconnect_required: 'The Trakt authorization must be renewed. Open Authorization and reconnect; nothing was removed.',
-  authorization_refreshing: 'The Trakt token is being refreshed by another worker. The sync will retry.',
+  reconnect_required: 'The account authorization must be renewed. Open Authorization and reconnect; nothing was removed.',
+  authorization_refreshing: 'The account token is being refreshed by another worker. The sync will retry.',
 };
 export const describeError = (code: string | null | undefined): string =>
   !code ? '' : ERROR_MESSAGES[code] ?? 'The sync failed for an unrecognised reason.';
@@ -288,14 +328,23 @@ export function buildExclusion(media: MediaDomain, externalId: string, title: st
 
 export const pageCount = (total: number, size: number): number => Math.max(1, Math.ceil(total / size));
 
-// Device authorization (Trakt). Every value shown comes from the status endpoint; tokens never do.
+// Account grants (Trakt and Simkl device codes, plex.tv PINs, MyAnimeList redirects). Every value
+// shown comes from the status endpoint; tokens never do.
+
+/** Display name of the service an implementation's grant belongs to. */
+export const GRANT_LABELS: Readonly<Record<string, string>> = {
+  trakt: 'Trakt', plex: 'Plex', simkl: 'Simkl', mal: 'MyAnimeList',
+};
+export const grantLabel = (implementation: string): string => GRANT_LABELS[implementation] ?? 'the service';
+/** Says a service name in place of Trakt in the shared messages below. */
+const named = (text: string, label: string): string => text.replaceAll('Trakt', label);
 
 /** Why a connection needs the user again, in plain language. */
 export const RECONNECT_REASONS: Readonly<Record<string, string>> = {
   refresh_rejected: 'Trakt refused the stored refresh token (it was revoked, expired or replaced).',
   refresh_ambiguous: 'A token refresh was sent but its answer was lost or unusable, so the old token may already be spent.',
   refresh_interrupted: 'A token refresh was interrupted before its answer was saved, so the old token may already be spent.',
-  credentials_unreadable: 'The stored tokens could not be read with the current key.',
+  credentials_unreadable: 'The stored tokens could not be read with the current key, or belong to another list or service.',
 };
 /** Outcome classes of a finished device session. */
 export const SESSION_ERRORS: Readonly<Record<string, string>> = {
@@ -310,7 +359,17 @@ export const SESSION_ERRORS: Readonly<Record<string, string>> = {
   timeout: 'Trakt did not answer in time; checking continues at the interval.',
   transport: 'Trakt could not be reached; checking continues at the interval.',
   rejected: 'Trakt refused the check; checking continues at the interval.',
+  account_mismatch: 'Trakt approved a different account than the user name this list names. Nothing was changed; sign in with that account or edit the user name.',
+  account_unavailable: 'Trakt did not say which account was approved, so the approval was discarded. Start again.',
+  code_rejected: 'Trakt refused the approval code (it was used, expired or does not match this client and redirect URL). Start again.',
+  rate_limited: 'Trakt asked to slow down; start again in a moment.',
+  completion_interrupted: "The exchange of Trakt's approval answer was interrupted; it may already be spent, so it is not sent again. Start again.",
 };
+
+/** Whether a completion outcome for `listId` belongs in the open authorization section (`open`).
+ * Otherwise it is reported at the top of the panel, which is always visible. */
+export const completionInSection = (open: string | null, listId: string | null): boolean =>
+  listId !== null && open === listId;
 
 /** Remaining whole seconds, measured on the server clock the status reported. */
 export const secondsLeft = (until: number, serverTime: number): number => Math.max(0, Math.floor(until - serverTime));
@@ -333,29 +392,59 @@ export function authorizationPollDelay(a: ImportListAuthorization): number {
   return Math.max(AUTH_POLL_MIN_MS, Math.min(until, 3600) * 1000 + 250);
 }
 
-/** One sentence for the connection state. */
-export function describeAuthorization(a: ImportListAuthorization): string {
+/** One sentence for the connection state. `label` names the service (Trakt by default). */
+export function describeAuthorization(a: ImportListAuthorization, label = 'Trakt'): string {
   switch (a.state) {
-    case 'connected': return `Connected with Trakt. The token is refreshed automatically after ${formatTime(a.refresh_after)}.`;
-    case 'refreshing': return 'Connected with Trakt; the token is being refreshed.';
-    case 'reconnect_required': return `Reconnect required: ${RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.'} The list keeps its items and library additions.`;
-    default: return 'Not connected. Syncs use the static access token, if one is saved, or only public lists.';
+    case 'connected': return a.refresh_after === null
+      ? `Connected with ${label}. This authorization does not expire; disconnect to stop using it.`
+      : `Connected with ${label}. The token is refreshed automatically after ${formatTime(a.refresh_after)}.`;
+    case 'refreshing': return `Connected with ${label}; the token is being refreshed.`;
+    case 'reconnect_required': return `Reconnect required: ${named(RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.', label)} The list keeps its items and library additions.`;
+    default: return a.method === 'device' && label === 'Trakt'
+      ? 'Not connected. Syncs use the static access token, if one is saved, or only public lists.'
+      : `Not connected. Syncs use a saved ${label} token or public list, if any.`;
   }
 }
 
-/** One sentence for the device session, if any. */
-export function describeSession(a: ImportListAuthorization): string {
+/** One sentence for the session, if any. */
+export function describeSession(a: ImportListAuthorization, label = 'Trakt'): string {
   const s = a.session;
   if (!s) return '';
   switch (s.status) {
-    case 'pending':
-      if (a.server_time >= s.expires_at) return 'The code expired before it was approved. Start again.';
-      return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${s.error_code ? ` ${SESSION_ERRORS[s.error_code] ?? ''}` : ''}`.trim();
+    case 'pending': {
+      if (a.server_time >= s.expires_at) return a.method === 'redirect'
+        ? 'The authorization expired before it was completed. Start again.'
+        : 'The code expired before it was approved. Start again.';
+      const extra = s.error_code ? ` ${named(SESSION_ERRORS[s.error_code] ?? '', label)}` : '';
+      if (a.method === 'redirect') return `Approve access on ${label}, then complete it here. Waiting for ${label} to send you back.${extra}`.trim();
+      if (a.method === 'pin') return `Sign in on ${label} and approve PIN ${s.user_code}. Waiting for approval.${extra}`.trim();
+      return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${extra}`.trim();
+    }
     // An approval only describes the current state while its connection lasts; after a later
     // reconnect requirement or disconnect the status line above is the whole story.
     case 'approved': return a.state === 'connected' || a.state === 'refreshing' ? 'Authorization approved. The list is connected.' : '';
-    case 'denied': return 'Authorization was denied on Trakt. Start again to retry.';
+    case 'denied': return `Authorization was denied on ${label}. Start again to retry.`;
     case 'expired': return 'The code expired before it was approved. Start again.';
-    default: return SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.';
+    default: return named(SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.', label);
   }
 }
+
+/** The `state` and `code` a MyAnimeList redirect carried, from a pasted address or a query
+ * string; null unless both are present and the state has this server's shape (64 hex). */
+export function redirectAnswer(input: string): { state: string; code: string } | null {
+  const text = input.trim();
+  if (!text || text.length > 4096) return null;
+  let query = text;
+  try { query = new URL(text).search; } catch { /* a bare query string */ }
+  const params = new URLSearchParams(query.startsWith('?') ? query.slice(1) : query);
+  const state = params.get('state') ?? '';
+  const code = params.get('code') ?? '';
+  if (!/^[0-9a-f]{64}$/i.test(state) || !/^[\x21-\x7e]{1,2048}$/.test(code)) return null;
+  return { state, code };
+}
+
+/** Whether a fresh page load carries a MyAnimeList answer that the import lists should complete.
+ * MyAnimeList redirects without a fragment, so the answer lands on the app root; a page already
+ * routed elsewhere is left alone. */
+export const landsAuthorizationAnswer = (search: string, hash: string): boolean =>
+  (hash === '' || hash === '#' || hash === '#/') && redirectAnswer(search) !== null;

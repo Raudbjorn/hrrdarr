@@ -4,15 +4,45 @@
 //! URL). Pages are requested with `page`; fetching stops at `limit` items, at `total_pages`, or on an
 //! empty page. A list needing more than [`MAX_REQUESTS`] requests before reaching the limit fails with
 //! `resource_limit`. Items carry the TMDb id, title and the year of `release_date` (absent or empty
-//! dates give no year).
+//! dates give no year). TMDb lists poll at most every 12 hours.
+//!
+//! The chart lists (popular, top rated, now playing, upcoming) read TMDb's dedicated endpoints. With
+//! any filter set (minimum rating or votes, a US certification, included or excluded genres, an
+//! original language) they read `/3/discover/movie` instead: popular sorts by popularity, top rated
+//! by rating, and now playing and upcoming select primary release dates from three months ago to
+//! today and from today to three months ahead (UTC).
+//!
+//! `/3/discover/movie` results (person, company, keyword and filtered charts) are read strictly: each
+//! page must echo its number and keep the announced `total_pages`/`total_results`, an empty page is
+//! accepted only as the whole of an empty result (never one announcing results), and a page
+//! repeating an earlier page's movies fails the fetch with `invalid_response` instead of being
+//! counted again.
 use super::*;
 use crate::import_lists::model::{ListItem, SettingValue};
+use chrono::{Months, NaiveDate, Utc};
 
 pub(super) const ORIGIN: &str = "https://api.themoviedb.org";
 const LIMIT_DEFAULT: i64 = 200;
 /// 25 requests of 20 results: a larger limit could never be satisfied within the request budget.
 const LIMIT_MAX: i64 = 500;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
+/// Radarr's TMDb lists refresh at most every 12 hours.
+const MIN_INTERVAL_MINUTES: i64 = 12 * 60;
+const CHARTS: &[&str] = &["popular", "top_rated", "upcoming", "now_playing"];
+/// Release window of the filtered now-playing and upcoming lists.
+const RELEASE_WINDOW_MONTHS: u32 = 3;
+const CERTIFICATIONS: &[&str] = &["NR", "G", "PG", "PG-13", "R", "NC-17"];
+const GENRE_IDS_MAX: usize = 50;
+const VOTE_COUNT_MAX: i64 = 1_000_000_000;
+/// Settings that turn a chart list into a filtered discover query.
+const FILTERS: &[&str] = &[
+    "vote_average_min",
+    "vote_count_min",
+    "certification",
+    "with_genres",
+    "without_genres",
+    "original_language",
+];
 
 pub fn implementation() -> Implementation {
     Implementation {
@@ -21,8 +51,8 @@ pub fn implementation() -> Implementation {
         description: "Popular, top rated, upcoming or now-playing movies, a TMDb list, or movies by person, company or keyword. \
             Needs a TMDb v4 read access token.",
         domains: &[MediaDomain::Movies],
-        default_interval_minutes: 360,
-        min_interval_minutes: 15,
+        default_interval_minutes: MIN_INTERVAL_MINUTES,
+        min_interval_minutes: MIN_INTERVAL_MINUTES,
         fields: fields,
         available: true,
     }
@@ -62,6 +92,48 @@ fn fields() -> Vec<Field> {
         .range(1, LIMIT_MAX)
         .with_default(SettingValue::Int(LIMIT_DEFAULT)),
         field(
+            "vote_average_min",
+            "Minimum rating",
+            FieldKind::Text,
+            "Chart lists: minimum TMDb vote average from 0 to 10 with at most one decimal, for example 6.5.",
+        )
+        .max_length(4),
+        field(
+            "vote_count_min",
+            "Minimum votes",
+            FieldKind::Number,
+            "Chart lists: minimum number of TMDb votes.",
+        )
+        .range(1, VOTE_COUNT_MAX),
+        field(
+            "certification",
+            "Certification",
+            FieldKind::Select,
+            "Chart lists: one US certification.",
+        )
+        .options(CERTIFICATIONS),
+        field(
+            "with_genres",
+            "Include genre IDs",
+            FieldKind::Text,
+            "Chart lists: TMDb genre IDs separated by commas (all must match) or pipes (any may match).",
+        )
+        .max_length(512),
+        field(
+            "without_genres",
+            "Exclude genre IDs",
+            FieldKind::Text,
+            "Chart lists: TMDb genre IDs separated by commas or pipes; movies with any of them are left out.",
+        )
+        .max_length(512),
+        field(
+            "original_language",
+            "Original language",
+            FieldKind::Text,
+            "Chart lists: two lowercase letters (ISO 639-1), for example en or is.",
+        )
+        .max_length(2),
+        field(
             "access_token",
             "Read access token",
             FieldKind::Text,
@@ -72,29 +144,158 @@ fn fields() -> Vec<Field> {
     ]
 }
 
-/// Request path and fixed query for the list type, without the `page` parameter.
-fn endpoint(list: &ListRuntime, list_type: &str) -> Result<(String, String), FetchError> {
+fn text<'a>(settings: &'a BTreeMap<String, SettingValue>, key: &str) -> Option<&'a str> {
+    match settings.get(key) {
+        Some(SettingValue::Text(t)) if !t.is_empty() => Some(t),
+        _ => None,
+    }
+}
+fn filtered(settings: &BTreeMap<String, SettingValue>) -> bool {
+    FILTERS.iter().any(|key| match settings.get(*key) {
+        Some(SettingValue::Text(t)) => !t.is_empty(),
+        Some(_) => true,
+        None => false,
+    })
+}
+/// `0` to `10` with at most one decimal and no leading zero (`6`, `6.5`, `10`, `0.5`).
+fn valid_vote_average(value: &str) -> bool {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(whole)
+        && (whole == "0" || !whole.starts_with('0'))
+        && ((fraction.is_empty() && !value.ends_with('.'))
+            || (fraction.len() == 1 && digits(fraction)))
+        && value
+            .parse::<f64>()
+            .is_ok_and(|n| (0.0..=10.0).contains(&n))
+}
+/// Positive genre ids joined by one kind of separator, `,` (all) or `|` (any), without repeats.
+fn valid_genre_ids(value: &str) -> bool {
+    let separator = if value.contains('|') { '|' } else { ',' };
+    let mut seen = BTreeSet::new();
+    value.split(separator).all(|id| {
+        id.bytes().all(|b| b.is_ascii_digit())
+            && id
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (1..=MAX_SAFE).contains(n) && id == n.to_string())
+                .is_some_and(|n| seen.insert(n))
+    }) && seen.len() <= GENRE_IDS_MAX
+}
+
+/// Combinations and formats the field schema cannot express. Run when a list is saved and again
+/// before every fetch.
+pub fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), &'static str> {
+    let list_type = text(settings, "list_type").unwrap_or("popular");
+    if filtered(settings) && !CHARTS.contains(&list_type) {
+        return Err(
+            "Rating, vote, certification, genre and language filters apply to popular, top_rated, now_playing and upcoming",
+        );
+    }
+    if text(settings, "vote_average_min").is_some_and(|v| !valid_vote_average(v)) {
+        return Err("Minimum rating must be from 0 to 10 with at most one decimal");
+    }
+    for key in ["with_genres", "without_genres"] {
+        if text(settings, key).is_some_and(|v| !valid_genre_ids(v)) {
+            return Err(
+                "Genre IDs must be distinct positive TMDb IDs separated by commas or by pipes (at most 50)",
+            );
+        }
+    }
+    if text(settings, "original_language")
+        .is_some_and(|v| v.len() != 2 || !v.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return Err("Original language must be two lowercase letters");
+    }
+    Ok(())
+}
+
+/// The discover query for a filtered chart list, without `page` and `sort_by`, ending in `&`.
+fn chart_query(
+    list: &ListRuntime,
+    list_type: &str,
+    today: NaiveDate,
+) -> Result<String, FetchError> {
+    let window = Months::new(RELEASE_WINDOW_MONTHS);
+    let (from, to) = match list_type {
+        "now_playing" => (today.checked_sub_months(window), Some(today)),
+        "upcoming" => (Some(today), today.checked_add_months(window)),
+        _ => (None, None),
+    };
+    let mut query = String::new();
+    if matches!(list_type, "now_playing" | "upcoming") {
+        let (from, to) = from.zip(to).ok_or(FetchError::InvalidSettings)?;
+        query.push_str(&format!(
+            "primary_release_date.gte={from}&primary_release_date.lte={to}&"
+        ));
+    }
+    if let Some(value) = list.text("vote_average_min") {
+        query.push_str(&format!("vote_average.gte={}&", encode(value)));
+    }
+    if let Some(value) = list.int("vote_count_min") {
+        query.push_str(&format!("vote_count.gte={value}&"));
+    }
+    if let Some(value) = list.text("certification") {
+        query.push_str(&format!(
+            "certification_country=US&certification={}&",
+            encode(value)
+        ));
+    }
+    for (setting, param) in [
+        ("with_genres", "with_genres"),
+        ("without_genres", "without_genres"),
+        ("original_language", "with_original_language"),
+    ] {
+        if let Some(value) = list.text(setting) {
+            query.push_str(&format!("{param}={}&", encode(value)));
+        }
+    }
+    Ok(query)
+}
+
+/// Request path, fixed query (ending in `&` when present), the `sort_by` value, and whether the
+/// endpoint is `/3/discover/movie` (read strictly).
+struct Endpoint {
+    path: String,
+    fixed: String,
+    sort: Option<&'static str>,
+    discover: bool,
+}
+fn endpoint(list: &ListRuntime, list_type: &str, today: NaiveDate) -> Result<Endpoint, FetchError> {
     let target = || match list.int("target_id") {
         Some(id) if (1..=MAX_SAFE).contains(&id) => Ok(id),
         _ => Err(FetchError::InvalidSettings),
     };
+    let discover = |fixed: String, sort: &'static str| Endpoint {
+        path: "/3/discover/movie".into(),
+        fixed,
+        sort: Some(sort),
+        discover: true,
+    };
     Ok(match list_type {
-        "popular" | "top_rated" | "upcoming" | "now_playing" => {
-            (format!("/3/movie/{list_type}"), String::new())
+        "popular" | "top_rated" | "upcoming" | "now_playing" if filtered(&list.settings) => {
+            let sort = if list_type == "top_rated" {
+                "vote_average.desc"
+            } else {
+                "popularity.desc"
+            };
+            discover(chart_query(list, list_type, today)?, sort)
         }
-        "list" => (format!("/3/list/{}", target()?), String::new()),
-        "person" => (
-            "/3/discover/movie".into(),
-            format!("with_cast={}&", target()?),
-        ),
-        "company" => (
-            "/3/discover/movie".into(),
-            format!("with_companies={}&", target()?),
-        ),
-        "keyword" => (
-            "/3/discover/movie".into(),
-            format!("with_keywords={}&", target()?),
-        ),
+        "popular" | "top_rated" | "upcoming" | "now_playing" => Endpoint {
+            path: format!("/3/movie/{list_type}"),
+            fixed: String::new(),
+            sort: None,
+            discover: false,
+        },
+        "list" => Endpoint {
+            path: format!("/3/list/{}", target()?),
+            fixed: String::new(),
+            sort: None,
+            discover: false,
+        },
+        "person" => discover(format!("with_cast={}&", target()?), "popularity.desc"),
+        "company" => discover(format!("with_companies={}&", target()?), "popularity.desc"),
+        "keyword" => discover(format!("with_keywords={}&", target()?), "popularity.desc"),
         _ => return Err(FetchError::InvalidSettings),
     })
 }
@@ -151,25 +352,93 @@ pub fn parse_page(document: &Value) -> Result<(Vec<ListItem>, Option<i64>, usize
     Ok((items, total_pages, entries.len()))
 }
 
+/// Strict page accounting for `/3/discover/movie`: the page echoes its number, the announced totals
+/// stay put, an empty page ends nothing but an empty result, and no page repeats an earlier one.
+#[derive(Default)]
+struct DiscoverPages {
+    total_pages: Option<i64>,
+    total_results: Option<i64>,
+    pages: BTreeSet<Vec<Option<i64>>>,
+}
+impl DiscoverPages {
+    fn check(
+        &mut self,
+        page: usize,
+        document: &Value,
+        items: &[ListItem],
+        raw: usize,
+    ) -> Result<(), FetchError> {
+        let number = |key: &str| match document.get(key) {
+            Some(Value::Number(n)) => n.as_i64().filter(|n| *n >= 0),
+            _ => None,
+        };
+        if number("page") != Some(page as i64) {
+            return Err(FetchError::InvalidResponse);
+        }
+        let total = number("total_pages").ok_or(FetchError::InvalidResponse)?;
+        if self.total_pages.replace(total).is_some_and(|t| t != total) {
+            return Err(FetchError::InvalidResponse);
+        }
+        if let Some(value) = document.get("total_results") {
+            let results = match value {
+                Value::Number(n) => n.as_i64().filter(|n| *n >= 0),
+                _ => None,
+            }
+            .ok_or(FetchError::InvalidResponse)?;
+            if self
+                .total_results
+                .replace(results)
+                .is_some_and(|r| r != results)
+            {
+                return Err(FetchError::InvalidResponse);
+            }
+            // A page and its announced count must agree on whether there is anything at all: an
+            // empty page claiming results would otherwise replace the snapshot with nothing.
+            if (raw == 0) != (results == 0) {
+                return Err(FetchError::InvalidResponse);
+            }
+        }
+        if (raw == 0 && (page > 1 || total > 1)) || (raw > 0 && total == 0) {
+            return Err(FetchError::InvalidResponse);
+        }
+        let mut ids: Vec<Option<i64>> = items.iter().map(|i| i.tmdb_id).collect();
+        ids.sort_unstable();
+        if raw > 0 && !self.pages.insert(ids) {
+            return Err(FetchError::InvalidResponse);
+        }
+        Ok(())
+    }
+}
+
 pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
+    validate(&list.settings).map_err(|_| FetchError::InvalidSettings)?;
     let token = list.need_secret("access_token")?;
     let limit = list.int("limit").unwrap_or(LIMIT_DEFAULT);
     if !(1..=LIMIT_MAX).contains(&limit) {
         return Err(FetchError::InvalidSettings);
     }
     let limit = limit as usize;
-    let (path, fixed) = endpoint(list, list.text("list_type").unwrap_or("popular"))?;
+    let Endpoint {
+        path,
+        fixed,
+        sort,
+        discover,
+    } = endpoint(
+        list,
+        list.text("list_type").unwrap_or("popular"),
+        Utc::now().date_naive(),
+    )?;
     let bearer = format!("Bearer {token}");
-    let sort = if fixed.is_empty() {
-        ""
-    } else {
-        "&sort_by=popularity.desc"
-    };
+    let sort = sort.map_or(String::new(), |s| format!("&sort_by={s}"));
+    let mut pages = DiscoverPages::default();
     let mut items: Vec<ListItem> = Vec::new();
     for page in 1..=MAX_REQUESTS {
         let url = format!("{ORIGIN}{path}?{fixed}page={page}{sort}");
         let document = get_json(transport, url, &[("authorization", &bearer)]).await?;
         let (parsed, total_pages, raw) = parse_page(&document)?;
+        if discover {
+            pages.check(page, &document, &parsed, raw)?;
+        }
         items.extend(parsed);
         let last = total_pages.is_some_and(|total| page as i64 >= total);
         if items.len() >= limit || raw == 0 || last {

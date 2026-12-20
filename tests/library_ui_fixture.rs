@@ -170,6 +170,80 @@ async fn list_feed(Path(name): Path<String>) -> Response {
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
+// Owned plex.tv fake for the Plex sign-in browser flow (#121). A PIN is approved through
+// `/api/fixture/plex`, as a user signing in on plex.tv would; the watchlist needs the issued token.
+#[derive(Default)]
+struct PlexFixture {
+    approved: bool,
+    pins: i64,
+    issued: u32,
+    identifiers: std::collections::BTreeSet<String>,
+    tokens: std::collections::HashSet<String>,
+}
+type PlexState = Arc<Mutex<PlexFixture>>;
+async fn plex_pin(State(p): State<PlexState>, headers: HeaderMap) -> Response {
+    let mut p = p.lock().unwrap();
+    let Some(identifier) = headers
+        .get("x-plex-client-identifier")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    p.identifiers.insert(identifier.to_owned());
+    p.pins += 1;
+    let id = p.pins;
+    (
+        StatusCode::CREATED,
+        Json(json!({"id":id,"code":format!("fixturepin{id}"),"expiresIn":600,"authToken":null})),
+    )
+        .into_response()
+}
+async fn plex_pin_check(
+    State(p): State<PlexState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    let mut p = p.lock().unwrap();
+    if let Some(identifier) = headers
+        .get("x-plex-client-identifier")
+        .and_then(|v| v.to_str().ok())
+    {
+        p.identifiers.insert(identifier.to_owned());
+    }
+    if id != p.pins || !p.approved {
+        return Json(json!({"id":id,"authToken":null})).into_response();
+    }
+    p.approved = false;
+    p.issued += 1;
+    let token = format!("fixture-plex-token-{}", p.issued);
+    p.tokens.insert(token.clone());
+    Json(json!({"id":id,"authToken":token})).into_response()
+}
+async fn plex_watchlist(State(p): State<PlexState>, headers: HeaderMap) -> Response {
+    let token = headers
+        .get("x-plex-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !p.lock().unwrap().tokens.contains(token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(json!({"MediaContainer":{"totalSize":1,"Metadata":[
+        {"type":"show","title":"Search series 202","year":2021,"Guid":[{"id":"tvdb://202"},{"id":"plex://show/fixture"}]}
+    ]}}))
+    .into_response()
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlexControl {
+    approve: Option<bool>,
+}
+async fn plex_control(State(p): State<PlexState>, Json(control): Json<PlexControl>) -> Response {
+    let mut p = p.lock().unwrap();
+    if let Some(approve) = control.approve {
+        p.approved = approve;
+    }
+    Json(json!({"pins":p.pins,"issued":p.issued,"identifiers":p.identifiers.len()})).into_response()
+}
 // Owned Trakt fake for the import-list authorization browser flow (#71). A device code is approved
 // through `/api/fixture/trakt` (as a user approving on trakt.tv would), refresh tokens are
 // single-use, and private watchlists require a currently issued access token.
@@ -1704,6 +1778,15 @@ async fn library_ui_fixture() {
             .with_state(trakt.clone()),
     )
     .await;
+    let plex = PlexState::default();
+    let (plex_origin, _plex) = serve(
+        Router::new()
+            .route("/api/v2/pins", post(plex_pin))
+            .route("/api/v2/pins/{id}", get(plex_pin_check))
+            .route("/library/sections/watchlist/all", get(plex_watchlist))
+            .with_state(plex.clone()),
+    )
+    .await;
     let list_deps = hrrdarr::import_lists::Deps {
         transport: Arc::new(
             hrrdarr::notifications::transport::Transport::new()
@@ -1711,6 +1794,11 @@ async fn library_ui_fixture() {
                 .with_origin_map(vec![
                     ("https://api.trakt.tv".into(), trakt_origin.clone()),
                     ("https://auth.trakt.tv".into(), trakt_origin.clone()),
+                    ("https://plex.tv".into(), plex_origin.clone()),
+                    (
+                        "https://metadata.provider.plex.tv".into(),
+                        plex_origin.clone(),
+                    ),
                 ]),
         ),
         metadata: client.clone(),
@@ -1732,6 +1820,11 @@ async fn library_ui_fixture() {
                 Router::new()
                     .route("/api/fixture/trakt", post(trakt_control))
                     .with_state((trakt.clone(), db.clone())),
+            )
+            .merge(
+                Router::new()
+                    .route("/api/fixture/plex", post(plex_control))
+                    .with_state(plex.clone()),
             )
             .merge(
                 Router::new()

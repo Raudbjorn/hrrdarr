@@ -272,8 +272,9 @@ async fn access(tv: bool) -> Result<(), Error> {
         db: db.clone(),
         key: None,
     };
+    // Custom lists now have the reference's 6 hour minimum (#121), so the interval is 360, not 90.
     let list=store.create(&serde_json::from_value(json!({
-        "name":"Schedule test","implementation":"custom","media_type":domain,"interval_minutes":90,
+        "name":"Schedule test","implementation":"custom","media_type":domain,"interval_minutes":360,
         "enable_automatic_add":false,"settings":{"url":"http://127.0.0.1:9/private-list"}
     }))?).await.unwrap();
     connection
@@ -294,9 +295,9 @@ async fn access(tv: bool) -> Result<(), Error> {
         .iter()
         .find(|t| t["taskName"] == "ImportListSync")
         .unwrap();
-    assert_eq!(sync["interval"], 90);
+    assert_eq!(sync["interval"], 360);
     assert_eq!(sync["lastExecution"], "1970-01-01T01:00:00Z");
-    assert_eq!(sync["nextExecution"], "1970-01-01T02:30:00Z");
+    assert_eq!(sync["nextExecution"], "1970-01-01T07:00:00Z");
     // Introducing two new tasks must not shift a previously issued ID.
     assert_eq!(
         response(&client, &format!("{api}/system/task/{task_id}"), 200).await,

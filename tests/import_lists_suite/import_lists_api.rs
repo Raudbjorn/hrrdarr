@@ -1250,7 +1250,8 @@ async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_c
         "tv",
         json!({"url": format!("{}/s.json", h.feed_base)}),
     );
-    input["interval_minutes"] = json!(60);
+    // Custom lists now have the reference's 6 hour minimum (#121); offsets below scale with it.
+    input["interval_minutes"] = json!(360);
     let id = h.create(input).await;
     let mut disabled = h.input(
         "Off",
@@ -1281,21 +1282,22 @@ async fn scheduler_queues_due_enabled_lists_and_respects_intervals_and_failure_c
     // Age both clocks for each check. The five-minute aggregate sweep must
     // still respect the longer per-list interval and failure cooldown.
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-3500")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-21500,scheduled_sync_at=scheduled_sync_at-21500")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-200")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-200,scheduled_sync_at=scheduled_sync_at-200")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
     h.engine.drain().await.unwrap();
     // After a failure the list is retried sooner than its (long) interval, but not immediately.
     h.feed.set("/s.json", 400, "text/plain", "no");
-    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET interval_minutes=1440,last_sync_at=0")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET interval_minutes=1440,last_sync_at=0,scheduled_sync_at=0")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
     h.engine.drain().await.unwrap();
     assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
-    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-1900")
+    // A failing list retries after min(interval, max(30 min, 6 h minimum)) = 6 h (#121).
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=last_sync_at-21700,scheduled_sync_at=scheduled_sync_at-21700")
         .await;
     assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
 }
@@ -1768,7 +1770,7 @@ async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_li
     // when the list is due, while the healthy list keeps being scheduled.
     // The aggregate clock must also be due after a worker restart.
     assert_eq!(h.restarted().tick(4).await.unwrap(), 0);
-    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=0")
+    h.sql("UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET last_sync_at=0,scheduled_sync_at=0")
         .await;
     assert_eq!(h.restarted().tick(4).await.unwrap(), 1);
     assert_eq!(
@@ -1810,6 +1812,11 @@ async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_li
         "a run is addressed through its own list"
     );
     h.meta.release(7002);
+    // Resuming a manual run does not move the recurring clock, which the step above left
+    // overdue; start it fresh so this drain observes the resumed run alone. The clock's own
+    // behaviour after a resume is asserted at the end.
+    h.sql(&format!("UPDATE import_lists SET scheduled_sync_at=CAST(strftime('%s','now') AS INTEGER) WHERE id='{crashing}'"))
+        .await;
     let fetches = h.feed.requests().len();
     let (status, resumed) = h
         .call(
@@ -1877,6 +1884,15 @@ async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_li
         )
         .await;
     assert_eq!(status, 409);
+    // The resumed run was manual, so the recurring clock stays where it was: once overdue,
+    // the scheduler polls the list again with a fresh fetch.
+    h.sql("UPDATE import_list_schedule SET next_run_at=1").await;
+    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    h.sql(&format!(
+        "UPDATE import_list_schedule SET next_run_at=1; UPDATE import_lists SET scheduled_sync_at=0 WHERE id='{crashing}'"
+    ))
+    .await;
+    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
 }
 
 #[tokio::test]

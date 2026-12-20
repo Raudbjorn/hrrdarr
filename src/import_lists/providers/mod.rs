@@ -15,12 +15,16 @@ pub mod anilist;
 pub mod arr;
 pub mod couchpotato;
 pub mod custom;
+pub mod grant;
 pub mod hosted;
 pub mod imdb;
 pub mod mal;
+pub mod mal_auth;
 pub mod plex;
+pub mod plex_auth;
 pub mod rss;
 pub mod simkl;
+pub mod simkl_auth;
 pub mod stevenlu;
 pub mod tmdb;
 pub mod tmdb_scoped;
@@ -356,9 +360,7 @@ pub fn finish(media: MediaDomain, items: Vec<ListItem>) -> Fetched {
         }
         let mut item = item;
         if item.title.is_empty() {
-            item.title = item
-                .imdb_id
-                .clone()
+            item.title = untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref())
                 .unwrap_or_else(|| format!("untitled {}", out.len() + 1));
         }
         if !seen.insert(item_key(media, &item)) {
@@ -372,8 +374,18 @@ pub fn finish(media: MediaDomain, items: Vec<ListItem>) -> Fetched {
     Ok(out)
 }
 
+/// The stand-in title of an item its source left untitled, derived from its ids (the IMDb id, else
+/// `TMDb N`, else `TVDB N`) so the sync can recognise it later and replace it with the catalog's
+/// title. A source that titles an item exactly so names nothing more than the stand-in does.
+pub fn untitled(tvdb: Option<i64>, tmdb: Option<i64>, imdb: Option<&str>) -> Option<String> {
+    imdb.map(str::to_owned)
+        .or_else(|| tmdb.map(|id| format!("TMDb {id}")))
+        .or_else(|| tvdb.map(|id| format!("TVDB {id}")))
+}
+
 /// Canonical identity of an item inside its list. A TV list prefers the TVDB id and a movie list the
-/// TMDb id; ids that belong to the other domain are not an identity for this one.
+/// TMDb id, then the IMDb id; a TV item's TMDb (TV) id comes next. The title is the identity only
+/// of an item without any external id, so two same-titled items with different ids stay distinct.
 pub fn item_key(media: MediaDomain, item: &ListItem) -> String {
     let primary = match media {
         MediaDomain::Tv => item.tvdb_id.map(|id| format!("tvdb:{id}")),
@@ -381,6 +393,10 @@ pub fn item_key(media: MediaDomain, item: &ListItem) -> String {
     };
     primary
         .or_else(|| item.imdb_id.as_ref().map(|id| format!("imdb:{id}")))
+        .or_else(|| match media {
+            MediaDomain::Tv => item.tmdb_id.map(|id| format!("tmdb-tv:{id}")),
+            MediaDomain::Movies => None,
+        })
         .unwrap_or_else(|| {
             let title: String = item
                 .title

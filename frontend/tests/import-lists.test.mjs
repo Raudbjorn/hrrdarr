@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount} from '../src/lib/import-list-draft.ts';
+import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount,minimumInterval} from '../src/lib/import-list-draft.ts';
 import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS} from '../src/lib/routes.ts';
 
@@ -363,4 +363,46 @@ test('TMDb approval uses POST bodies and keeps credentials out of API URLs',asyn
     ['/api/v1/importlist/tmdb/request','POST',{app_token:'read'}],
     ['/api/v1/importlist/tmdb/complete','POST',{app_token:'read',request_token:'approval',draft}],
   ]);
+});
+
+test('RSS movie lists take the longer Radarr minimum; TV lists keep the provider floor',()=>{
+  const rss={...custom,implementation:'rss',label:'RSS list',min_interval_minutes:360,domain_min_interval_minutes:[{media_type:'movies',minutes:720}]};
+  assert.equal(minimumInterval(rss,{},'movies'),720);
+  assert.equal(minimumInterval(rss,{},'tv'),360);
+  // Schemas from older servers without the field fall back to the provider minimum.
+  assert.equal(minimumInterval(custom,{},'movies'),5);
+  const draft=blankDraft(rss);draft.media='movies';draft.monitor='none';draft.enableAutomaticAdd=false;draft.settings.url='https://example.com/feed.xml';
+  draft.intervalMinutes=360;
+  const rejected=buildInput(draft,rss);
+  assert.equal(rejected.ok,false);
+  assert.match(rejected.error,/from 720 to/);
+  draft.intervalMinutes=720;
+  assert.equal(buildInput(draft,rss).ok,true,JSON.stringify(buildInput(draft,rss)));
+});
+
+test('an unset optional select is omitted rather than rejected; a required one still needs a choice',()=>{
+  const spec={...custom,fields:[field({name:'url',label:'URL',kind:'url',required:true}),field({name:'period',label:'Period',kind:'select',options:['weekly','monthly'],default:null}),field({name:'mode',label:'Mode',kind:'select',required:true,options:['a','b'],default:null})]};
+  const d=blankDraft(spec);d.enableAutomaticAdd=false;d.settings.url='https://example.com/list.json';
+  assert.match(buildInput(d,spec).error,/^Mode is required/);
+  d.settings.mode='a';
+  const ok=buildInput(d,spec);
+  assert.equal(ok.ok,true,JSON.stringify(ok));
+  assert.deepEqual(ok.data.settings,{url:'https://example.com/list.json',mode:'a'});
+  d.settings.period='';
+  assert.deepEqual(buildInput(d,spec).data.settings,{url:'https://example.com/list.json',mode:'a'});
+  d.settings.period='yearly';
+  assert.match(buildInput(d,spec).error,/^Period must be one of weekly, monthly/);
+});
+
+test('a new or re-domained draft starts at the domain minimum, so the default interval saves',()=>{
+  const rss={...custom,implementation:'rss',label:'RSS list',default_interval_minutes:360,min_interval_minutes:360,domain_min_interval_minutes:[{media_type:'movies',minutes:720}]};
+  assert.equal(blankDraft(rss,'tv').intervalMinutes,360);
+  const movie=blankDraft(rss,'movies');
+  assert.equal(movie.intervalMinutes,720);
+  movie.monitor='none';movie.enableAutomaticAdd=false;movie.settings.url='https://example.com/feed.xml';
+  assert.equal(buildInput(movie,rss).ok,true,'the untouched default interval validates');
+  const tv=blankDraft(rss,'tv');
+  assert.equal(withDomain(tv,'movies',rss).intervalMinutes,720,'switching to movies raises it');
+  assert.equal(withDomain({...tv,intervalMinutes:1440},'movies',rss).intervalMinutes,1440,'a longer interval is kept');
+  assert.equal(withDomain(withDomain(tv,'movies',rss),'tv',rss).intervalMinutes,720,'switching back never lowers it');
 });

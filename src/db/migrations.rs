@@ -601,4 +601,12 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "episode_file_history_indexes",
         include_str!("../../migrations/0161_episode_file_history_indexes.sql"),
     ),
+    (
+        "import_list_schedule_anchor",
+        include_str!("../../migrations/0162_import_list_schedule_anchor.sql"),
+    ),
+    (
+        "import_list_account_grants",
+        include_str!("../../migrations/0163_import_list_account_grants.sql"),
+    ),
 ];

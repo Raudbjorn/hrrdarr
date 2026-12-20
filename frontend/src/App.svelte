@@ -24,7 +24,7 @@
   import LibraryMoves from './lib/LibraryMoves.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
-  import { AVAILABILITIES } from './lib/import-list-draft';
+  import { AVAILABILITIES, landsAuthorizationAnswer } from './lib/import-list-draft';
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import type { EpisodeMonitoringPreset } from './lib/api.generated';
   import LibraryDestination from './lib/LibraryDestination.svelte';
@@ -641,6 +641,9 @@
   onMount(() => {
     alive=true;
     resetView();
+    // A MyAnimeList answer on the app root opens the import lists: their panel completes it once
+    // and removes it from the address. No other view reads it.
+    if (landsAuthorizationAnswer(location.search, location.hash)) history.replaceState(history.state,'',location.pathname+location.search+hashFor('import-lists'));
     applyHash();
     if (!loading) void load();
     window.addEventListener('hashchange',applyHash);

@@ -63,6 +63,19 @@ pub struct Validated {
 
 /// An unchanged credential may only be reused with the account or peer it
 /// was saved for. Apply the same rule to an unsaved test and a committed edit.
+/// An edit keeps a list that was saved before a provider gained defaulted filters behaving as it
+/// was saved: defaults `validate` filled in for filters the edit does not choose are dropped again.
+/// New lists, and edits that submit the filters, keep them.
+fn keep_legacy_settings(
+    draft: &mut Validated,
+    submitted: &BTreeMap<String, SettingValue>,
+    previous: &BTreeMap<String, SettingValue>,
+) {
+    if draft.implementation == "anilist" {
+        super::providers::anilist::keep_legacy_airing(previous, submitted, &mut draft.settings);
+    }
+}
+
 fn check_credential_binding(
     draft: &Validated,
     previous: &BTreeMap<String, SettingValue>,
@@ -129,6 +142,36 @@ fn validate_setting(field: &Field, value: &SettingValue) -> Result<()> {
         }
         _ => Err(bad("has the wrong type")),
     }
+}
+
+/// The shortest interval a list with these settings may poll at: the provider minimum, raised
+/// by its domain (RSS movie lists) and by any option that carries its own (Trakt Smart Lists,
+/// for example). Saving and scheduling both use it, so a stored interval below a minimum raised
+/// later never polls early.
+pub(crate) fn minimum_interval(
+    implementation: &super::providers::Implementation,
+    fields: &[Field],
+    settings: &BTreeMap<String, SettingValue>,
+    media: MediaDomain,
+) -> i64 {
+    let base = super::catalog::domain_minimum(implementation.name, media)
+        .map_or(implementation.min_interval_minutes, |m| {
+            m.max(implementation.min_interval_minutes)
+        });
+    fields
+        .iter()
+        .filter_map(|field| {
+            let SettingValue::Text(option) = settings.get(field.name)? else {
+                return None;
+            };
+            field
+                .option_minimum_minutes
+                .as_ref()?
+                .get(option)
+                .copied()
+                .map(i64::from)
+        })
+        .fold(base, i64::max)
 }
 
 /// `stored_secrets` are the secret names already configured (empty on create).
@@ -261,20 +304,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             None => {}
         }
     }
-    let minimum = fields
-        .iter()
-        .filter_map(|field| {
-            let SettingValue::Text(option) = settings.get(field.name)? else {
-                return None;
-            };
-            field
-                .option_minimum_minutes
-                .as_ref()?
-                .get(option)
-                .copied()
-                .map(i64::from)
-        })
-        .fold(implementation.min_interval_minutes, i64::max);
+    let minimum = minimum_interval(&implementation, &fields, &settings, media);
     let interval = input
         .interval_minutes
         .unwrap_or(implementation.default_interval_minutes.max(minimum));
@@ -290,9 +320,15 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             "Use popular, top250 or an IMDb ur user ID",
         ));
     }
-    if implementation.name == "trakt" {
-        super::providers::trakt::validate(&settings).map_err(ApiError::invalid)?;
+    match implementation.name {
+        "trakt" => super::providers::trakt::validate(media, &settings),
+        "tmdb" => super::providers::tmdb::validate(&settings),
+        "anilist" => super::providers::anilist::validate(&settings),
+        "rss" => super::providers::rss::validate(media, &settings),
+        "mal" => super::providers::mal::validate(&settings),
+        _ => Ok(()),
     }
+    .map_err(ApiError::invalid)?;
     super::providers::tmdb_scoped::validate(implementation.name, &settings)
         .map_err(ApiError::invalid)?;
     let secret_changes: BTreeMap<String, Option<String>> = input
@@ -508,10 +544,11 @@ impl Store {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let v = validate(input, &stored)?;
+        let mut v = validate(input, &stored)?;
         let previous = serde_json::from_str(&previous_settings)
             .map_err(|_| ApiError::invalid("Invalid stored list settings"))?;
         check_credential_binding(&v, &previous)?;
+        keep_legacy_settings(&mut v, &input.settings, &previous);
         let existing = match (&blob, v.secret_changes.is_empty()) {
             (_, true) => None,
             (Some(blob), false) => Some(self.open(&id, &implementation, blob)?),
@@ -664,9 +701,10 @@ impl Store {
             }
             None => (BTreeMap::new(), BTreeSet::new(), Uuid::nil(), None),
         };
-        let v = validate(input, &stored)?;
+        let mut v = validate(input, &stored)?;
         if let Some(previous) = previous {
             check_credential_binding(&v, &previous)?;
+            keep_legacy_settings(&mut v, &input.settings, &previous);
         }
         for (name, change) in &v.secret_changes {
             match change {
@@ -846,4 +884,53 @@ pub async fn read(c: &Connection, id: &str) -> Result<Option<ImportList>> {
         list.tag_ids.push(row.get::<i64>(0)?);
     }
     Ok(Some(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import_lists::providers::{Implementation, field, text_default};
+
+    fn synthetic_fields() -> Vec<Field> {
+        vec![
+            field("mode", "Mode", FieldKind::Select, "")
+                .options(&["fast", "slow"])
+                .option_minimum("slow", 720)
+                .with_default(text_default("fast")),
+        ]
+    }
+
+    /// Catalog minimums no longer show an option raising the floor (Trakt's base equals its
+    /// Smart List option), so a synthetic implementation pins that rule here.
+    #[test]
+    fn a_selected_option_raises_the_provider_minimum() {
+        let implementation = Implementation {
+            name: "synthetic-option-minimum",
+            label: "Synthetic",
+            description: "",
+            domains: &[MediaDomain::Tv],
+            default_interval_minutes: 15,
+            min_interval_minutes: 15,
+            fields: synthetic_fields,
+            available: true,
+        };
+        let fields = synthetic_fields();
+        let with = |mode: Option<&str>| {
+            let settings: BTreeMap<String, SettingValue> = mode
+                .map(|m| ("mode".to_owned(), SettingValue::Text(m.to_owned())))
+                .into_iter()
+                .collect();
+            minimum_interval(&implementation, &fields, &settings, MediaDomain::Tv)
+        };
+        assert_eq!(with(None), 15);
+        assert_eq!(with(Some("fast")), 15);
+        assert_eq!(with(Some("slow")), 720);
+        // Another field's value never borrows the option's minimum.
+        let other: BTreeMap<String, SettingValue> =
+            [("other".to_owned(), SettingValue::Text("slow".to_owned()))].into();
+        assert_eq!(
+            minimum_interval(&implementation, &fields, &other, MediaDomain::Tv),
+            15
+        );
+    }
 }

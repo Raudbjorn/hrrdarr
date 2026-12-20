@@ -23,6 +23,7 @@ All routes are under `/api/v1/importlist` (generated types: `ImportList*` in
 | `POST /{id}/runs/{run_id}/resume` | Re-queue the list's newest run when it stopped as `interrupted`; `202` with the run |
 | `GET /{id}/items?state=&limit=&offset=` | The list's membership snapshot and what happened to each item |
 | `GET/POST /exclusions`, `GET/DELETE /exclusions/{id}`, `DELETE /exclusions/bulk` | Exclusions |
+| `PUT /bulk`, `DELETE /bulk` | Bulk edit / delete of up to 64 lists, each named with the revision the caller read; see [Bulk edit](#bulk-edit) |
 | `POST /tmdb/request` | Begin TMDb account approval with an application token. Returns a temporary approval code with caching disabled. |
 | `POST /tmdb/complete` | Exchange an approved code and create a TV or movie list with the granted account ID and encrypted user token. |
 | `GET /{id}/authorization` | Device-authorization status of a list (no network); see [Trakt authorization](#trakt-authorization) |
@@ -78,11 +79,25 @@ still requests every enabled list. Both full actions advance the dispatch
 deadline. A targeted sync leaves that deadline alone.
 
 Each `import_list_runs` record moves from `queued` to `running` to `succeeded`
-or `failed`. A due list has elapsed its interval since `last_sync_at`. Failed
-runs retry after at most 30 minutes except when interrupted. A disabled list
+or `failed`. A due list has elapsed its effective interval since its recurring
+clock (below). A disabled list
 is skipped and a manual request for it receives 409. A second request for an
 active list returns that run. The dispatch receipt counts queued and skipped
 lists. Use the individual run to check the fetch and any library changes.
+
+* **Recurring clock.** `scheduled_sync_at` records when the last *scheduled* run finished. Only
+  scheduled runs advance it, so a targeted "Sync now" (or "Sync all") neither delays nor brings
+  forward the next scheduled poll; the manual run still records `last_sync_at`. A list that has
+  never had a scheduled run starts its clock at its last sync, so a list synced by hand right after
+  it was added is not polled again seconds later. Migration 0162 backfilled the clock from
+  `last_sync_at`, so existing due times did not change.
+* **Effective interval.** The stored `interval_minutes` raised to the provider minimum for the
+  list's *current* settings and domain (the implementation minimum, raised for its domain, such as
+  RSS movie lists at 12 hours, and by an option that carries its own, such as a Trakt Smart List). Saving and scheduling use the same `store::minimum_interval`, so a row
+  stored before a minimum was raised never polls early.
+* **Failures.** After a failed run a list is retried after at most 30 minutes, but never sooner
+  than its provider minimum, except after an `interrupted` run (see below).
+* V3 `GET /system/task` reports each list's interval and next execution from the same calculation.
 
 A claimed run does this, with no database transaction held across any network call:
 
@@ -219,6 +234,19 @@ external request runs outside the admission transaction.
 Exclusions are keyed by TVDB id (TV) or TMDb id (movies) and are domain-scoped: TV 100 and movie
 100 are different rows.
 
+## Bulk edit
+
+`PUT /bulk` takes `{"lists":[{"id","revision"}...]}` (1 to 64 distinct lists) and any of
+`enabled`, `enable_automatic_add`, `search_on_add`, `monitor`, `quality_profile_id`,
+`root_folder_id`, `minimum_availability` (movies), `series_type` and `season_folder` (TV),
+`interval_minutes` and `tags: {"mode":"add"|"remove"|"replace","ids":[...]}`. Fields left out keep
+each list's own value; names, settings and secrets are per list and are not bulk-editable. It
+returns the updated lists in request order. `DELETE /bulk` takes the same `lists`.
+
+Both run in one transaction through the same store paths as single edits, so domain, reference,
+provider minimum and revision checks are identical. Any failure (an unknown list `404`, a list
+changed since it was read `409`, a change one list's domain rejects `400`) applies nothing.
+
 ## Providers
 
 Every provider uses `notifications::transport::Transport`: http(s) only, no redirects (a redirect
@@ -232,27 +260,27 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 
 | Implementation | Domains | Source |
 | --- | --- | --- |
-| `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. |
+| `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. TV items without a TVDB id resolve by TMDb, then IMDb, through the catalog, never by title; ids that disagree stay unresolved. Items are keyed by their external id, so same-titled entries stay distinct. Six-hour minimum. |
 | `radarr_custom` | movies | A JSON movie list with a positive numeric TMDb `id` on every entry. Conflicting IDs or TV rows reject the feed. Twelve-hour minimum. |
-| `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. DTDs are refused; size, nesting and node counts are bounded. |
-| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, user watchlist, user list and `smart_list`. Smart Lists require a lowercase slug, an authorized list or static token, and a 12-hour minimum interval. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
+| `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. Movie lists may use an IMDb list (`ls…`) or watchlist (`ur…`) preset, which builds the `rss.imdb.com` URL and takes each IMDb id from the item title or link only; TV-titled items are skipped. DTDs are refused; size, nesting and node counts are bounded. Six-hour minimum for TV, twelve hours for movies (Radarr `RSSImport`). |
+| `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, `recommended`, `boxoffice` (movies), user watchlist (with sort), watched history (TV: all, in progress or completed), collection, user list and `smart_list`. Watched and recommended take a weekly, monthly or all-time period; charts take years, rating, genre and (movies) certification filters, and TV user and named lists take years, rating and genres. Invalid combinations are refused on save and before each fetch. A full page that brings no new title fails the fetch. Smart Lists require a lowercase slug and an authorized list or static token. Every list polls at most every 12 hours. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
 | `tmdb_tv_list` | TV | Choose exactly one public or account list ID. Mixed lists skip movies. Six-hour minimum. |
 | `tmdb_tv_discover` | TV | Filter by rolling air dates, genres, language, votes and networks. Six-hour minimum. |
 | `tmdb_tv_person`, `tmdb_movie_person` | TV or movies | Select cast or crew departments for a given person. Six-hour TV minimum and twelve-hour movie minimum. |
 | `tmdb_tv_account` | TV | TMDb v4 account favorites (0), rated (1), recommendations (2), watchlist (3). Six-hour minimum. |
 | `tmdb_movie_user` | movies | TMDb v4 user watchlist (1), recommendations (2), rated (3), favorites (4). Twelve-hour minimum. |
-| `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. v4 read token as bearer; at most 500 items (20 per page, 25 requests). |
-| `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. |
+| `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. Charts take minimum rating and votes, a US certification, genre include/exclude and original language; any filter switches to `/3/discover/movie` with rating or popularity sorting and three-month release windows for now playing and upcoming. Discover pages must echo their page number with stable totals; empty or repeated pages fail. v4 read token as bearer; at most 500 items (20 per page, 25 requests). Twelve-hour minimum. |
+| `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. Twelve-hour minimum. |
 | `couchpotato` | movies | Peer origin, port, optional URL base and encrypted API key. Only active by default. Done and seeding releases are excluded. 30 minute minimum. |
 | `imdb_hosted` | movies | Radarr metadata charts (popular, top250) or public user watchlist (ur ID), 12 hour minimum. |
 | `stevenlu_hosted` | movies | Radarr metadata standard chart or IMDb, Metacritic or Rotten Tomatoes scores. 5 through 8, scaled to tens for the latter two. 12 hour minimum. |
-| `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. |
+| `stevenlu` | movies | The popular-movies JSON array (default URL overridable); IMDb ids resolved through the catalog. 24-hour minimum. |
 | `plex_rss` | TV, movies | Private Plex watchlist RSS URL in `secrets.url`, six-hour minimum. Every item requires one GUID. Movies use TMDb or IMDb and TV uses TVDB or IMDb. TV TMDb-only entries stay unresolved without a TVDB mapping. Invalid or mixed-domain GUIDs fail the fetch and preserve the previous snapshot. |
-| `plex` | TV, movies | The account watchlist (`X-Plex-Token` header, paged by container start/size); GUIDs `tvdb://`, `tmdb://`, `imdb://`. |
-| `mal` | TV | A user's anime list by status (`X-MAL-CLIENT-ID`); title and start year only — MAL ids are not mapped to TVDB ids, so items resolve by exact title. |
-| `anilist` | TV | A public user's anime list (GraphQL, no auth); movies/music formats skipped; resolved by exact title. |
-| `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token); TVDB/TMDb ids carried. |
-| `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. |
+| `plex` | TV, movies | The account watchlist (paged by container start/size); GUIDs `tvdb://`, `tmdb://`, `imdb://`. Connect through plex.tv PIN sign-in (see [Account grants](#account-grants-plex-simkl-and-myanimelist)) or paste a static `X-Plex-Token`. Six-hour minimum. |
+| `mal` | TV | A user's anime list by status (`X-MAL-CLIENT-ID`), with an optional minimum score (entries below it are skipped). A connected list reads `@me`; a list naming a user refuses a grant for another account. Title and start year only: MAL ids are not mapped to TVDB ids, so items resolve by exact title and an ambiguous title stays unresolved. Six-hour minimum. |
+| `anilist` | TV | A public user's anime list (GraphQL, no auth). Several list statuses combine in one query and each entry is rechecked; airing filters (finished, releasing, not yet released, cancelled, hiatus) default as upstream, and entries without an airing status are dropped. Movies/music formats skipped; resolved by exact title, and an ambiguous title stays unresolved. Twelve-hour minimum. |
+| `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token from PIN sign-in or a static token); TVDB/TMDb ids carried. The `anime` catalog keeps TV, ONA, OVA and special entries for TV lists and films for movie lists; an anime film without a TMDb id stays unresolved, as in Radarr. A series row's TMDb id is never used. Six-hour minimum. |
+| `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. A Sonarr list may copy each series' per-season monitoring from the source (`sync_season_monitoring`, read when the series is added; a source series with no seasons falls back to the list monitor). |
 
 TV lists from TMDb keep the source TMDb ID and look up the TVDB ID for each title.
 A missing TVDB match leaves the title unresolved. If separate shows have the same
@@ -356,6 +384,38 @@ Status (`GET .../authorization`, type `ImportListAuthorization`) reports `state`
 clock. Tokens, device codes and Trakt response bodies are never part of a DTO, a stored error or a
 log line; logs carry the list id and a stable reason only.
 
+## Account grants: Plex, Simkl and MyAnimeList
+
+Plex, Simkl and MyAnimeList lists can be connected to an account the same way a Trakt list can,
+through one shared grant store: each provider's tokens are sealed under that provider's own
+context and bound to one list, so a grant cannot be replayed by another list or provider. The
+schema's `authorization` field names the method: `device` (Trakt, and Simkl's PIN, which the
+user enters on Simkl's page), `pin` (Plex, whose sign-in page already carries the PIN) or
+`redirect` (MyAnimeList). No token appears in an API response, a stored plaintext column or a
+request URL.
+
+* **Plex (plex.tv PIN).** The panel creates a PIN, shows the plex.tv sign-in link and polls the
+  PIN every 3 s until it is approved or expires (`expiresIn`, 900 s when absent; a `404` means
+  expired). The client identifier is stable per install and derived from the credential key, so no
+  new state is stored. Plex tokens do not expire: the grant records no expiry, is never refreshed,
+  and a refused token reports an error while keeping the grant.
+* **Simkl (PIN).** Uses the list's own Simkl client id. A denied or expired PIN leaves an existing
+  static token and grant unchanged and says why. Simkl tokens do not expire either.
+* **MyAnimeList (authorization code with PKCE).** MAL accepts only `plain` PKCE, so the verifier is
+  visible in the authorize URL; this is a MAL limitation. The session cookie is `SameSite=Strict`,
+  so MAL's redirect cannot complete the grant on its own: the page it lands on posts `{state,
+  code}` to `POST /api/v1/importlist/authorization/complete`. When that page is this app it
+  completes automatically and removes the parameters from the address bar; otherwise the panel
+  accepts the pasted address. The state is the list id plus a nonce, compared in constant time,
+  single-use and valid for 10 minutes. Refresh tokens rotate and are never replayed. The
+  `redirect_uri` setting must be an absolute http(s) URL without credentials or a fragment; it is
+  never fetched by the server, so loopback and private addresses are allowed.
+
+Disconnect forgets the grant here; it does not revoke it at the provider. Only MyAnimeList records
+which account a grant belongs to, so an account mismatch is detected for MAL usernames only.
+Upstream signs in to MAL and Simkl through hosted Servarr services with a bundled client id; that
+service is not reused, so each list supplies its own client credentials.
+
 ## Migration numbering
 
 The registry is migration **file** `0080_import_lists.sql`. Filename prefixes are historical
@@ -453,7 +513,9 @@ nav button and is mounted lazily.
 * Search on add: each item shows whether its search is waiting, partly submitted (targets of the
   capture and searches queued so far, with the current wait reason), submitted, or blocked by
   configuration. A partly submitted search is never shown as submitted.
-* Authorization (Trakt lists only, from the implementation schema's `authorization: device`): an
+* Authorization (from the implementation schema's `authorization`: `device` for Trakt and Simkl with
+  the code to enter, `pin` for Plex with the sign-in link and PIN, `redirect` for MyAnimeList with the approval link
+  and a labelled paste-the-address form): an
   "Authorization" toggle per list opens a group with the connection state (`role=status`), a
   `role=alert` when a reconnect is required, Connect / Reconnect, Disconnect (confirm), and while a
   code is pending the user code (with Copy), the verification address as a link opened in a new
@@ -465,7 +527,10 @@ nav button and is mounted lazily.
 * Messages use `role=status` / `role=alert`; no `innerHTML`; no horizontal overflow at 390 px
   (browser-verified).
 
-Verification: `frontend/tests/import-lists.test.mjs` (draft building per domain, secret handling,
+Verification: `frontend/tests/import-lists.test.mjs`, `frontend/tests/import-lists-bulk.test.mjs` and
+`frontend/tests/import-list-grants.test.mjs`; real-browser scripts `import-lists-bulk-browser.mjs`,
+`import-lists-trakt-browser.mjs` and `import-lists-plex-browser.mjs` (plex.tv faked by the fixture)
+alongside the main flow. Unit coverage: `frontend/tests/import-lists.test.mjs` (draft building per domain, secret handling,
 error-message map, API URLs/methods/validation, route) and the real-browser script
 `frontend/tests/import-lists-browser.mjs` against the owned `library_ui_fixture` (which merges the
 import-list router and runs the real scheduler; see [library-ui.md](library-ui.md)). The script
@@ -489,6 +554,16 @@ are exercised in the browser only through Custom.
   API as understood by the implementer (not captured from the live service). Real-service drift
   (field names, paging, rate limits, anti-bot measures — IMDb in particular may refuse the CSV
   export to non-browser clients) is unobserved.
+* **Plex, Simkl and MyAnimeList sign-in are verified against owned fakes only.** Assumed from
+  service documentation, not observed: Simkl's PIN response and error shapes, MyAnimeList's token
+  form fields, its plain-only PKCE and refresh-token rotation, and plex.tv's PIN expiry (`404`,
+  900 s default). Providers are not asked to revoke a grant on Disconnect.
+* **Deliberate deviations from upstream.** Trakt TV watched progress counts a show as completed when
+  regular-season episodes watched are at least `aired_episodes` (Sonarr requires equality). TMDb
+  `original_language` accepts any two lowercase letters (Radarr uses a fixed list). Custom TV items
+  resolve TMDb before IMDb and require both ids to agree (Sonarr tries IMDb first and takes the first
+  match). A source Sonarr's season monitoring is read when a series is added, not stored in the
+  fetch snapshot. The RSS IMDb presets and `rss.imdb.com` were not checked live.
 * **Trakt authorization is verified against an owned fake, not live Trakt.** The device flow,
   status codes and refresh rotation are implemented from Trakt's published OpenAPI document and
   authentication guide and exercised against an in-process fake that enforces single-use refresh
@@ -510,7 +585,7 @@ are exercised in the browser only through Custom.
   chunked ones. A request with more than 256 automatic-search indexers in its domain waits as
   `search_on_add_target_limit`.
 * The remaining work includes external recommendations, trending and popular feeds,
-  per-season monitoring copied from a source Sonarr, "tag existing items", list
+  "tag existing items", list
   physical cleanup and per-run confirmation of whole-library changes, snapshot import of
   existing lists/exclusions and a Sonarr-V3-wire-compatible
   route. Folder names do not use the naming templates.

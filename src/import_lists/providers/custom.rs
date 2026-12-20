@@ -3,7 +3,9 @@
 //! Accepted keys per object (snake_case or camelCase): `tvdb_id`, `tmdb_id`, `imdb_id`, `title`,
 //! `year`. An optional bearer token is sent as `Authorization: Bearer`. The whole document must be
 //! a JSON array of objects: any other shape, or a present-but-malformed identity, fails the fetch
-//! so a corrupt document never authorises additions.
+//! so a corrupt document never authorises additions. A TV item without a TVDB id is resolved by its
+//! TMDb, then IMDb id through the catalog (see the sync), never by its title; ids that map to
+//! different series leave it unresolved.
 use super::*;
 use crate::import_lists::model::{ListItem, SettingValue};
 
@@ -13,8 +15,9 @@ pub fn implementation() -> Implementation {
         label: "Custom list",
         description: "A JSON array of items from any HTTP(S) URL, with tvdb_id/tmdb_id/imdb_id/title/year keys.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
+        // The custom list import's six hour minimum.
         default_interval_minutes: 360,
-        min_interval_minutes: 5,
+        min_interval_minutes: 360,
         fields: fields,
         available: true,
     }

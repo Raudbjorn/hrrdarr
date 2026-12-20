@@ -1,4 +1,12 @@
-//! OAuth device authorization and durable refresh-token rotation for import lists (Trakt).
+//! Account grants for import lists: Trakt device authorization, plex.tv and Simkl PINs, and the
+//! MyAnimeList authorization code grant (PKCE), with durable refresh-token rotation where the
+//! service has refresh tokens (Trakt, MyAnimeList). Plex and Simkl tokens do not expire; their
+//! connections store a never-due refresh time and are never refreshed.
+//!
+//! Every grant is per list and per provider: its tokens are sealed under the list's identity and a
+//! provider-specific context, so a blob cannot be opened for another list or another provider, and
+//! the database only admits connections and sessions for implementations that have a grant flow.
+//! A MyAnimeList list with a user name only accepts (and only uses) a grant for that account.
 //!
 //! A list without a connection keeps the static-token behaviour. Once a device authorization is
 //! approved, the list's connection (`import_list_oauth_connections`) is the only credential its
@@ -29,6 +37,8 @@ use super::{
     model::{Authorization, AuthorizationSession, AuthorizationState, SessionStatus},
     providers::{
         FetchError, Fetched, ListRuntime,
+        grant::{Issued, PollOutcome, Started},
+        mal_auth, plex_auth, simkl_auth,
         trakt_auth::{self, App, Poll, Refresh},
     },
     store::{Store, now},
@@ -42,13 +52,78 @@ use std::{
     sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-/// Implementations with a device authorization flow.
-pub const DEVICE_IMPLEMENTATIONS: &[&str] = &["trakt"];
-/// Sealing contexts, distinct from the list's own secrets so blobs cannot be swapped.
-const TOKEN_CONTEXT: &str = "trakt-oauth-tokens";
-const DEVICE_CONTEXT: &str = "trakt-oauth-device";
+/// Implementations with an account grant flow (the database admits exactly these).
+pub const DEVICE_IMPLEMENTATIONS: &[&str] = &["trakt", "plex", "simkl", "mal"];
+/// Stored expiry and refresh time of a grant that never expires (the largest stored integer).
+const NEVER: i64 = 9_007_199_254_740_991;
+
+/// The service a grant belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Provider {
+    Trakt,
+    Plex,
+    Simkl,
+    Mal,
+}
+impl Provider {
+    pub fn of(implementation: &str) -> Option<Self> {
+        match implementation {
+            "trakt" => Some(Self::Trakt),
+            "plex" => Some(Self::Plex),
+            "simkl" => Some(Self::Simkl),
+            "mal" => Some(Self::Mal),
+            _ => None,
+        }
+    }
+    /// How the user completes it: `device` (enter a code), `pin` (sign in on a page that already
+    /// carries the code) or `redirect` (approve, then the service redirects back with a code).
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Trakt | Self::Simkl => "device",
+            Self::Plex => "pin",
+            Self::Mal => "redirect",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trakt => "Trakt",
+            Self::Plex => "Plex",
+            Self::Simkl => "Simkl",
+            Self::Mal => "MyAnimeList",
+        }
+    }
+    /// Sealing contexts, distinct per provider and from the list's own secrets, so blobs cannot be
+    /// swapped between providers or into the list's static credentials.
+    fn token_context(self) -> &'static str {
+        match self {
+            Self::Trakt => "trakt-oauth-tokens",
+            Self::Plex => "plex-oauth-tokens",
+            Self::Simkl => "simkl-oauth-tokens",
+            Self::Mal => "mal-oauth-tokens",
+        }
+    }
+    fn device_context(self) -> &'static str {
+        match self {
+            Self::Trakt => "trakt-oauth-device",
+            Self::Plex => "plex-oauth-pin",
+            Self::Simkl => "simkl-oauth-pin",
+            Self::Mal => "mal-oauth-pkce",
+        }
+    }
+    /// The runtime secret a provider fetch reads its token from.
+    fn token_secret(self) -> &'static str {
+        match self {
+            Self::Plex => "token",
+            Self::Trakt | Self::Simkl | Self::Mal => "access_token",
+        }
+    }
+    fn refreshable(self) -> bool {
+        matches!(self, Self::Trakt | Self::Mal)
+    }
+}
 /// A refresh claim older than this has lost its outcome (crash, cancellation, a stuck write).
 pub const CLAIM_STALE_SECONDS: i64 = 120;
 /// Last-resort bound on one refresh exchange, well inside the claim's lifetime. The transport
@@ -64,14 +139,32 @@ const REFRESH_MARGIN_SECONDS: i64 = 86_400;
 const REACTIVE_REFRESH_MIN_AGE_SECONDS: i64 = 3600;
 
 pub fn supported(implementation: &str) -> bool {
-    DEVICE_IMPLEMENTATIONS.contains(&implementation)
+    Provider::of(implementation).is_some()
+}
+/// The grant method a saved list of this implementation offers, if any.
+pub fn method(implementation: &str) -> Option<&'static str> {
+    Provider::of(implementation).map(Provider::method)
 }
 
-/// The sealed token pair. Never `Debug`, never logged.
+/// The sealed grant. Never `Debug`, never logged. Trakt pairs sealed before other providers
+/// existed always carry a refresh token and no account.
 #[derive(Serialize, Deserialize)]
 struct Pair {
     access_token: String,
-    refresh_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+}
+
+/// A stable plex.tv client identifier for this install, derived from the credential key so it
+/// needs no stored state and changes only with the key.
+fn plex_identifier(store: &Store) -> Result<String> {
+    let key = store.key.as_ref().ok_or_else(ApiError::key_unavailable)?;
+    Ok(format!(
+        "hrrdarr-{}",
+        key.delivery_part_id(b"hrrdarr/import-lists/plex-client-identifier/v1")
+    ))
 }
 
 /// When a token issued at `issued` with the service's `expires_in` is refreshed and expires.
@@ -79,6 +172,10 @@ pub fn schedule(issued: i64, expires_in: i64) -> (i64, i64) {
     let expires_at = issued.saturating_add(expires_in);
     let margin = REFRESH_MARGIN_SECONDS.min(expires_in / 2);
     (expires_at - margin, expires_at)
+}
+/// The stored schedule of a grant: a non-expiring token is never due.
+fn schedule_of(issued: i64, expires_in: Option<i64>) -> (i64, i64) {
+    expires_in.map_or((NEVER, NEVER), |e| schedule(issued, e))
 }
 
 struct ConnectionRow {
@@ -163,33 +260,61 @@ fn seal(store: &Store, id: &str, context: &str, plain: &[u8]) -> Result<Vec<u8>>
 fn open(store: &Store, id: &str, context: &str, blob: &[u8]) -> Option<Vec<u8>> {
     store.key.as_ref()?.open_import_list(id, context, blob).ok()
 }
-fn open_pair(store: &Store, id: &str, blob: Option<&[u8]>) -> Option<Pair> {
-    serde_json::from_slice(&open(store, id, TOKEN_CONTEXT, blob?)?).ok()
+fn open_pair(store: &Store, provider: Provider, id: &str, blob: Option<&[u8]>) -> Option<Pair> {
+    let pair: Pair =
+        serde_json::from_slice(&open(store, id, provider.token_context(), blob?)?).ok()?;
+    // A refreshable provider's grant without its refresh token cannot be renewed: unusable.
+    (!provider.refreshable() || pair.refresh_token.is_some()).then_some(pair)
 }
-fn seal_pair(store: &Store, id: &str, tokens: &trakt_auth::Tokens) -> Result<Vec<u8>> {
-    let plain = serde_json::to_vec(&Pair {
-        access_token: tokens.access_token.clone(),
-        refresh_token: tokens.refresh_token.clone(),
-    })
-    .map_err(|_| ApiError::key_unavailable())?;
-    seal(store, id, TOKEN_CONTEXT, &plain)
+fn seal_pair(store: &Store, provider: Provider, id: &str, pair: &Pair) -> Result<Vec<u8>> {
+    let plain = serde_json::to_vec(pair).map_err(|_| ApiError::key_unavailable())?;
+    seal(store, id, provider.token_context(), &plain)
+}
+fn issued_from(tokens: trakt_auth::Tokens) -> Issued {
+    Issued {
+        access_token: tokens.access_token,
+        refresh_token: Some(tokens.refresh_token),
+        expires_in: Some(tokens.expires_in),
+        account: None,
+    }
 }
 
-/// Application credentials from the list's decrypted secrets and settings.
+/// Application credentials from the list's decrypted secrets and settings. Plex needs none (its
+/// client identifier is per install); the others need the user's client id, and MyAnimeList also
+/// the redirect URL registered for that client.
 struct OwnedApp {
+    provider: Provider,
     client_id: String,
     client_secret: Option<String>,
     redirect_uri: String,
+    /// The account a MyAnimeList list names, if any.
+    account: Option<String>,
 }
 impl OwnedApp {
-    fn of(runtime: &ListRuntime) -> Option<Self> {
-        Some(Self {
-            client_id: runtime.secret("client_id")?.to_owned(),
-            client_secret: runtime.secret("client_secret").map(str::to_owned),
-            redirect_uri: runtime
+    fn of(provider: Provider, runtime: &ListRuntime) -> Option<Self> {
+        let client_id = match provider {
+            Provider::Plex => String::new(),
+            _ => runtime.secret("client_id")?.to_owned(),
+        };
+        let redirect_uri = match provider {
+            Provider::Trakt => runtime
                 .text("redirect_uri")
                 .unwrap_or(trakt_auth::DEFAULT_REDIRECT_URI)
                 .to_owned(),
+            Provider::Mal => runtime
+                .text("redirect_uri")
+                .filter(|u| mal_auth::redirect_ok(u))?
+                .to_owned(),
+            Provider::Plex | Provider::Simkl => String::new(),
+        };
+        Some(Self {
+            provider,
+            client_id,
+            client_secret: runtime.secret("client_secret").map(str::to_owned),
+            redirect_uri,
+            account: (provider == Provider::Mal)
+                .then(|| runtime.text("username").map(str::to_owned))
+                .flatten(),
         })
     }
     fn app(&self) -> App<'_> {
@@ -197,6 +322,22 @@ impl OwnedApp {
             client_id: &self.client_id,
             client_secret: self.client_secret.as_deref(),
         }
+    }
+    fn mal(&self) -> mal_auth::App<'_> {
+        mal_auth::App {
+            client_id: &self.client_id,
+            client_secret: self.client_secret.as_deref(),
+        }
+    }
+}
+
+/// Whether a granted account is the one a list names (MyAnimeList user names are
+/// case-insensitive). A list that names no account accepts any grant.
+fn same_account(named: Option<&str>, granted: Option<&str>) -> bool {
+    match (named, granted) {
+        (Some(named), Some(granted)) => named.eq_ignore_ascii_case(granted),
+        (Some(_), None) => false,
+        (None, _) => true,
     }
 }
 
@@ -227,9 +368,9 @@ fn session_lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
     list_lock(LockKind::Session, Uuid::parse_str(id).unwrap_or_default())
 }
 
-fn with_token(runtime: &ListRuntime, token: &str) -> ListRuntime {
+fn with_token(runtime: &ListRuntime, provider: Provider, token: &str) -> ListRuntime {
     let mut secrets = runtime.secrets.clone();
-    secrets.insert("access_token".into(), token.to_owned());
+    secrets.insert(provider.token_secret().into(), token.to_owned());
     ListRuntime {
         id: runtime.id,
         media: runtime.media,
@@ -241,15 +382,19 @@ fn with_token(runtime: &ListRuntime, token: &str) -> ListRuntime {
 
 /// Fetches a list with its current credentials. Lists without a connection fetch exactly as
 /// before. A connected list refreshes first when due and, when the service rejects a token that is
-/// not brand new, refreshes once more and retries once. The outer error is a storage failure.
+/// not brand new, refreshes once more and retries once (services with refresh tokens only; a
+/// rejected non-expiring token is reported and the grant kept, so a transient rejection never
+/// drops it). A MyAnimeList list that names an account is never read with another account's grant.
+/// The outer error is a storage failure.
 pub async fn fetch(
     store: &Arc<Store>,
     transport: &Arc<Transport>,
     runtime: &ListRuntime,
 ) -> Result<Fetched> {
-    if !supported(&runtime.implementation) || runtime.id.is_nil() {
-        return Ok(catalog::fetch(transport, runtime).await);
-    }
+    let provider = match Provider::of(&runtime.implementation) {
+        Some(provider) if !runtime.id.is_nil() => provider,
+        _ => return Ok(catalog::fetch(transport, runtime).await),
+    };
     let connected = {
         let c = store.db.connect().await?;
         load_connection(&c, &runtime.id.to_string())
@@ -259,31 +404,49 @@ pub async fn fetch(
     if !connected {
         return Ok(catalog::fetch(transport, runtime).await);
     }
-    let (token, revision) = match access(store, transport, runtime, None).await? {
+    let current = match access(store, transport, runtime, provider, None).await? {
         Ok(found) => found,
         Err(error) => return Ok(Err(error)),
     };
-    let first = catalog::fetch(transport, &with_token(runtime, &token)).await;
-    if !matches!(first, Err(FetchError::Authentication)) {
+    // Checked on every use: a draft or an edit may name another account than the one granted.
+    let named = (provider == Provider::Mal)
+        .then(|| runtime.text("username"))
+        .flatten();
+    if !same_account(named, current.account.as_deref()) {
+        return Ok(Err(FetchError::InvalidSettings));
+    }
+    let first = catalog::fetch(transport, &with_token(runtime, provider, &current.token)).await;
+    if !provider.refreshable() || !matches!(first, Err(FetchError::Authentication)) {
         return Ok(first);
     }
-    match access(store, transport, runtime, Some(revision)).await? {
-        Ok((fresh, current)) if current != revision => {
-            Ok(catalog::fetch(transport, &with_token(runtime, &fresh)).await)
+    match access(store, transport, runtime, provider, Some(current.revision)).await? {
+        Ok(fresh) if fresh.revision != current.revision => {
+            // The grant may have been replaced meanwhile: the retry is held to the same account.
+            if !same_account(named, fresh.account.as_deref()) {
+                return Ok(Err(FetchError::InvalidSettings));
+            }
+            Ok(catalog::fetch(transport, &with_token(runtime, provider, &fresh.token)).await)
         }
         Ok(_) => Ok(first),
         Err(error) => Ok(Err(error)),
     }
 }
 
-type Access = std::result::Result<(String, i64), FetchError>;
+/// The token to use now, the connection revision it was read at and the granted account.
+struct Current {
+    token: String,
+    revision: i64,
+    account: Option<String>,
+}
+type Access = std::result::Result<Current, FetchError>;
 
-/// The access token to use now and the connection revision it was read at, refreshing first when
-/// due. `rejected` is the revision whose token the service just refused.
+/// The access token to use now, refreshing first when due. `rejected` is the revision whose token
+/// the service just refused.
 async fn access(
     store: &Arc<Store>,
     transport: &Arc<Transport>,
     runtime: &ListRuntime,
+    provider: Provider,
     rejected: Option<i64>,
 ) -> Result<Access> {
     let id = runtime.id.to_string();
@@ -318,7 +481,8 @@ async fn access(
             }
             _ => {}
         }
-        let Some(pair) = open_pair(store, &id, row.credentials.as_deref()) else {
+        // Sealed under this provider's context: another provider's (or list's) grant never opens.
+        let Some(pair) = open_pair(store, provider, &id, row.credentials.as_deref()) else {
             if give_up(
                 &c,
                 &id,
@@ -336,8 +500,23 @@ async fn access(
         let issued = row.refreshed_at.unwrap_or(row.connected_at);
         let reactive =
             rejected == Some(row.revision) && t - issued >= REACTIVE_REFRESH_MIN_AGE_SECONDS;
+        let Some(refresh_token) = pair
+            .refresh_token
+            .clone()
+            .filter(|_| provider.refreshable())
+        else {
+            return Ok(Ok(Current {
+                token: pair.access_token,
+                revision: row.revision,
+                account: pair.account,
+            }));
+        };
         if !due && !reactive {
-            return Ok(Ok((pair.access_token, row.revision)));
+            return Ok(Ok(Current {
+                token: pair.access_token,
+                revision: row.revision,
+                account: pair.account,
+            }));
         }
         // The saved list's application credentials, never a draft's: a test of unsaved edits must
         // not be able to spend (or get rejected) the saved connection's refresh token.
@@ -359,7 +538,8 @@ async fn access(
             id.clone(),
             row.connection_id.clone(),
             row.revision + 1,
-            pair.refresh_token,
+            refresh_token,
+            pair.account,
         ));
         return match task.await {
             Ok(result) => result,
@@ -400,6 +580,7 @@ async fn give_up(
 }
 
 /// Sends the claimed refresh once and records its outcome under the claimed revision.
+#[allow(clippy::too_many_arguments)]
 async fn rotate(
     store: Arc<Store>,
     transport: Arc<Transport>,
@@ -408,19 +589,30 @@ async fn rotate(
     grant: String,
     claimed: i64,
     refresh_token: String,
+    account: Option<String>,
 ) -> Result<Access> {
-    let outcome = tokio::time::timeout(
-        REFRESH_DEADLINE,
-        trakt_auth::refresh(&transport, &app.app(), &app.redirect_uri, &refresh_token),
-    )
-    .await
-    .unwrap_or(Refresh::Ambiguous);
+    let exchange = async {
+        match app.provider {
+            Provider::Mal => mal_auth::refresh(&transport, &app.mal(), &refresh_token).await,
+            _ => {
+                trakt_auth::refresh(&transport, &app.app(), &app.redirect_uri, &refresh_token).await
+            }
+        }
+    };
+    let outcome = tokio::time::timeout(REFRESH_DEADLINE, exchange)
+        .await
+        .unwrap_or(Refresh::Ambiguous);
     let c = store.db.connect().await?;
     match outcome {
         Refresh::Rotated(tokens) => {
             let t = now();
             let (refresh_after, expires_at) = schedule(t, tokens.expires_in);
-            let blob = seal_pair(&store, &id, &tokens)?;
+            let pair = Pair {
+                access_token: tokens.access_token,
+                refresh_token: Some(tokens.refresh_token),
+                account,
+            };
+            let blob = seal_pair(&store, app.provider, &id, &pair)?;
             let stored = c.execute(
                 "UPDATE import_list_oauth_connections SET state='connected',credentials=?,expires_at=?,refresh_after=?,refresh_claimed_at=NULL,refreshed_at=?,updated_at=?,revision=revision+1 WHERE list_id=? AND connection_id=? AND revision=? AND state='refreshing'",
                 params![blob, expires_at, refresh_after, t, t, id.clone(), grant, claimed],
@@ -428,7 +620,11 @@ async fn rotate(
             .await?;
             if stored == 1 {
                 eprintln!("event=import_list_token_refreshed list_id={id}");
-                Ok(Ok((tokens.access_token, claimed + 1)))
+                Ok(Ok(Current {
+                    token: pair.access_token,
+                    revision: claimed + 1,
+                    account: pair.account,
+                }))
             } else {
                 // Disconnected or reconnected meanwhile: the user's action wins; the pair is dropped.
                 eprintln!("event=import_list_token_refresh_superseded list_id={id}");
@@ -467,6 +663,10 @@ fn unsupported() -> ApiError {
         "This import list has no authorization flow",
     )
 }
+/// A shown expiry: a grant that never expires has none.
+fn shown(at: Option<i64>) -> Option<i64> {
+    at.filter(|at| *at != NEVER)
+}
 
 /// Status of one list; no network access.
 pub async fn status(store: &Store, id: &str) -> Result<Authorization> {
@@ -489,13 +689,13 @@ async fn read_status(c: &Connection, id: &str) -> Result<Authorization> {
     };
     Ok(Authorization {
         list_id: list.id,
-        method: supported(&list.implementation).then(|| "device".to_owned()),
+        method: method(&list.implementation).map(str::to_owned),
         state,
         reason: connection.as_ref().and_then(|r| r.reason.clone()),
         connected_at: connection.as_ref().map(|r| r.connected_at),
         refreshed_at: connection.as_ref().and_then(|r| r.refreshed_at),
-        expires_at: connection.as_ref().and_then(|r| r.expires_at),
-        refresh_after: connection.as_ref().and_then(|r| r.refresh_after),
+        expires_at: shown(connection.as_ref().and_then(|r| r.expires_at)),
+        refresh_after: shown(connection.as_ref().and_then(|r| r.refresh_after)),
         session: session.map(|s| AuthorizationSession {
             status: SessionStatus::parse(&s.status),
             user_code: s.user_code,
@@ -516,19 +716,95 @@ async fn app_of(store: &Store, c: &Connection, id: &str) -> Result<OwnedApp> {
         .runtime(c, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    if !supported(&list.implementation) {
-        return Err(unsupported());
-    }
-    OwnedApp::of(&runtime).ok_or_else(|| {
-        ApiError::invalid("Save the list with its Trakt client id before authorizing")
+    let provider = Provider::of(&list.implementation).ok_or_else(unsupported)?;
+    OwnedApp::of(provider, &runtime).ok_or_else(|| {
+        ApiError::invalid(match provider {
+            Provider::Trakt => "Save the list with its Trakt client id before authorizing",
+            Provider::Simkl => "Save the list with its Simkl client id before authorizing",
+            Provider::Mal => {
+                "Save the list with its MyAnimeList client id and registered redirect URL before authorizing"
+            }
+            Provider::Plex => "Save the list before authorizing",
+        })
     })
 }
 
-/// Starts (or restarts) a device authorization. An existing connection keeps working until the
-/// new authorization is approved.
+/// The MyAnimeList session secret: the PKCE verifier and the state it was issued with.
+#[derive(Serialize, Deserialize)]
+struct Pkce {
+    verifier: String,
+    state: String,
+}
+
+/// Asks the provider to start an authorization (MyAnimeList starts locally).
+async fn begin(store: &Store, transport: &Transport, app: &OwnedApp, id: &str) -> Result<Started> {
+    let failed = |error: FetchError| {
+        let message = match (error, app.provider) {
+            // Trakt and Simkl start with the list's own client id; a rejection names what to fix,
+            // as a rejected client on a later check does.
+            (FetchError::Authentication, Provider::Trakt | Provider::Simkl) => format!(
+                "{} rejected this list's client id. Check it, save the list, and start again.",
+                app.provider.label()
+            ),
+            (error, _) => format!(
+                "The service did not start an authorization ({})",
+                error.code()
+            ),
+        };
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "authorization_start_failed",
+            message,
+        )
+    };
+    match app.provider {
+        Provider::Trakt => {
+            let device = trakt_auth::device_code(transport, &app.app())
+                .await
+                .map_err(failed)?;
+            Ok(Started {
+                secret: device.device_code,
+                user_code: device.user_code,
+                verification_url: device.verification_url,
+                expires_in: device.expires_in,
+                interval: device.interval,
+            })
+        }
+        Provider::Simkl => simkl_auth::start(transport, &app.client_id)
+            .await
+            .map_err(failed),
+        Provider::Plex => plex_auth::start(transport, &plex_identifier(store)?)
+            .await
+            .map_err(failed),
+        Provider::Mal => {
+            let list = Uuid::parse_str(id)
+                .map_err(|_| ApiError::invalid("Import list ID must be a UUID"))?;
+            let (verifier, state) = mal_auth::new_session(list);
+            let verification_url =
+                mal_auth::authorize_url(&app.client_id, &app.redirect_uri, &state, &verifier);
+            if verification_url.len() > 512 {
+                return Err(ApiError::invalid(
+                    "The MyAnimeList client id and redirect URL are too long to authorize with",
+                ));
+            }
+            let secret = serde_json::to_string(&Pkce { verifier, state })
+                .map_err(|_| ApiError::key_unavailable())?;
+            Ok(Started {
+                secret,
+                user_code: mal_auth::USER_CODE.to_owned(),
+                verification_url,
+                expires_in: mal_auth::LIFETIME_SECONDS,
+                interval: mal_auth::STATUS_INTERVAL_SECONDS,
+            })
+        }
+    }
+}
+
+/// Starts (or restarts) an authorization. An existing connection keeps working until the new
+/// authorization is approved.
 pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Authorization> {
     let id = parse_id(id)?;
-    // Held across the device-code exchange: a cancel, disconnect or newer start issued meanwhile
+    // Held across the start exchange: a cancel, disconnect or newer start issued meanwhile
     // takes effect after this one, so a slow start can never resurrect or replace a later action.
     let lock = session_lock(&id);
     let _serial = lock.lock().await;
@@ -540,19 +816,13 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
         return Err(ApiError::key_unavailable());
     }
     let app = app_of(store, &c, &id).await?;
-    let device = trakt_auth::device_code(transport, &app.app())
-        .await
-        .map_err(|error| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "authorization_start_failed",
-                format!(
-                    "The service did not start an authorization ({})",
-                    error.code()
-                ),
-            )
-        })?;
-    let sealed = seal(store, &id, DEVICE_CONTEXT, device.device_code.as_bytes())?;
+    let started = begin(store, transport, &app, &id).await?;
+    let sealed = seal(
+        store,
+        &id,
+        app.provider.device_context(),
+        started.secret.as_bytes(),
+    )?;
     let t = now();
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -568,18 +838,21 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
             id.clone(),
             Uuid::new_v4().to_string(),
             sealed,
-            device.user_code,
-            device.verification_url,
-            device.interval,
-            t + device.expires_in,
-            t + device.interval,
+            started.user_code,
+            started.verification_url,
+            started.interval,
+            t + started.expires_in,
+            t + started.interval,
             t,
             t
         ],
     )
     .await?;
     tx.commit().await?;
-    eprintln!("event=import_list_authorization_started list_id={id}");
+    eprintln!(
+        "event=import_list_authorization_started list_id={id} provider={}",
+        app.provider.label()
+    );
     read_status(&c, &id).await
 }
 
@@ -598,8 +871,24 @@ async fn finish_session(
     Ok(())
 }
 
+fn from_trakt(poll: Poll) -> PollOutcome {
+    match poll {
+        Poll::Approved(tokens) => PollOutcome::Approved(issued_from(tokens)),
+        Poll::Pending => PollOutcome::Pending,
+        Poll::SlowDown => PollOutcome::SlowDown,
+        Poll::Denied => PollOutcome::Denied,
+        Poll::Expired => PollOutcome::Expired,
+        Poll::AlreadyUsed => PollOutcome::Failed("already_used"),
+        Poll::InvalidCode => PollOutcome::Failed("invalid_code"),
+        Poll::ClientRejected => PollOutcome::Failed("client_rejected"),
+        Poll::InvalidResponse => PollOutcome::Failed("invalid_response"),
+        Poll::Unavailable(code) => PollOutcome::Unavailable(code),
+    }
+}
+
 /// Polls the service once if the session is pending and its interval has elapsed; otherwise only
-/// reports. Never polls after expiry.
+/// reports. Never polls after expiry. A MyAnimeList session is completed by its redirect, so its
+/// poll only reports (and expires it).
 pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Authorization> {
     let id = parse_id(id)?;
     let c = store.db.connect().await?;
@@ -624,7 +913,10 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         .await?;
         return read_status(&c, &id).await;
     }
-    if t < session.next_poll_at {
+    let provider = super::store::read(&c, &id)
+        .await?
+        .and_then(|list| Provider::of(&list.implementation));
+    if t < session.next_poll_at || matches!(provider, None | Some(Provider::Mal)) {
         return read_status(&c, &id).await;
     }
     // Claim this poll until its outcome is recorded: concurrent callers that read the same
@@ -652,12 +944,12 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         }
         Err(error) => return Err(error),
     };
-    let device_code = session
+    let secret = session
         .device_code
         .as_deref()
-        .and_then(|blob| open(store, &id, DEVICE_CONTEXT, blob))
+        .and_then(|blob| open(store, &id, app.provider.device_context(), blob))
         .and_then(|plain| String::from_utf8(plain).ok());
-    let Some(device_code) = device_code else {
+    let Some(secret) = secret else {
         finish_session(
             &c,
             &id,
@@ -668,18 +960,25 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         .await?;
         return read_status(&c, &id).await;
     };
-    let outcome = trakt_auth::poll(transport, &app.app(), &device_code).await;
+    let outcome = match app.provider {
+        Provider::Trakt => from_trakt(trakt_auth::poll(transport, &app.app(), &secret).await),
+        Provider::Simkl => simkl_auth::poll(transport, &app.client_id, &secret).await,
+        Provider::Plex => plex_auth::poll(transport, &plex_identifier(store)?, &secret).await,
+        Provider::Mal => PollOutcome::Pending,
+    };
     let session_id = session.session_id.as_str();
     match outcome {
-        Poll::Approved(tokens) => approve(store, &c, &id, session_id, &tokens).await?,
-        Poll::Pending => {
+        PollOutcome::Approved(issued) => {
+            approve(store, &c, app.provider, &id, session_id, &issued).await?
+        }
+        PollOutcome::Pending => {
             c.execute(
                 "UPDATE import_list_oauth_sessions SET error_code=NULL,poll_claimed_at=NULL WHERE list_id=? AND session_id=? AND status='pending'",
                 params![id.clone(), session_id],
             )
             .await?;
         }
-        Poll::SlowDown => {
+        PollOutcome::SlowDown => {
             let interval = (session.interval_seconds + trakt_auth::SLOW_DOWN_STEP_SECONDS)
                 .min(trakt_auth::MAX_POLL_INTERVAL_SECONDS);
             c.execute(
@@ -688,21 +987,12 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
             )
             .await?;
         }
-        Poll::Denied => finish_session(&c, &id, session_id, "denied", None).await?,
-        Poll::Expired => finish_session(&c, &id, session_id, "expired", None).await?,
-        Poll::AlreadyUsed => {
-            finish_session(&c, &id, session_id, "failed", Some("already_used")).await?
+        PollOutcome::Denied => finish_session(&c, &id, session_id, "denied", None).await?,
+        PollOutcome::Expired => finish_session(&c, &id, session_id, "expired", None).await?,
+        PollOutcome::Failed(code) => {
+            finish_session(&c, &id, session_id, "failed", Some(code)).await?
         }
-        Poll::InvalidCode => {
-            finish_session(&c, &id, session_id, "failed", Some("invalid_code")).await?
-        }
-        Poll::ClientRejected => {
-            finish_session(&c, &id, session_id, "failed", Some("client_rejected")).await?
-        }
-        Poll::InvalidResponse => {
-            finish_session(&c, &id, session_id, "failed", Some("invalid_response")).await?
-        }
-        Poll::Unavailable(code) => {
+        PollOutcome::Unavailable(code) => {
             c.execute(
                 "UPDATE import_list_oauth_sessions SET error_code=?,poll_claimed_at=NULL WHERE list_id=? AND session_id=? AND status='pending'",
                 params![code, id.clone(), session_id],
@@ -713,20 +1003,143 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
     read_status(&c, &id).await
 }
 
-/// Stores an approved pair as the list's connection and closes the session, atomically. A session
-/// replaced meanwhile (restarted or cancelled) discards the pair.
+/// Completes a MyAnimeList authorization from the redirect's `state` and `code`. The state names
+/// one list and is accepted once: the session is claimed before the code is exchanged and closed
+/// whatever the outcome, and a state for another list, an expired or finished session, or a
+/// mismatching state is refused without contacting MyAnimeList. A claimed session whose completion
+/// never finished fails rather than being reclaimed: its code is never exchanged twice. A grant for another account than
+/// the list names is discarded and leaves the list unchanged.
+pub async fn complete(
+    store: &Store,
+    transport: &Transport,
+    state: &str,
+    code: &str,
+) -> Result<Authorization> {
+    let invalid = || {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "authorization_state_invalid",
+            "This authorization answer is not valid, has expired or was already used. Start again.",
+        )
+    };
+    let list = mal_auth::state_list(state).ok_or_else(invalid)?;
+    if !mal_auth::code_ok(code) {
+        return Err(invalid());
+    }
+    let id = list.to_string();
+    let c = store.db.connect().await?;
+    let provider = super::store::read(&c, &id)
+        .await?
+        .and_then(|list| Provider::of(&list.implementation));
+    if provider != Some(Provider::Mal) {
+        return Err(invalid());
+    }
+    let Some(session) = load_session(&c, &id).await? else {
+        return Err(invalid());
+    };
+    let t = now();
+    if session.status != "pending" || t >= session.expires_at {
+        return Err(invalid());
+    }
+    if let Some(claimed_at) = session.poll_claimed_at {
+        // A completion owns the session. Once its claim is stale its outcome is lost, but its
+        // exchange may already have spent the code: the session fails and the answer is never
+        // exchanged again, so a new authorization is needed.
+        if t - claimed_at >= POLL_CLAIM_STALE_SECONDS {
+            c.execute(
+                "UPDATE import_list_oauth_sessions SET status='failed',device_code=NULL,error_code='completion_interrupted',poll_claimed_at=NULL,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND poll_claimed_at=?",
+                params![t, id.clone(), session.session_id.clone(), claimed_at],
+            )
+            .await?;
+        }
+        return Err(invalid());
+    }
+    let pkce: Option<Pkce> = session
+        .device_code
+        .as_deref()
+        .and_then(|blob| open(store, &id, Provider::Mal.device_context(), blob))
+        .and_then(|plain| serde_json::from_slice(&plain).ok());
+    let Some(pkce) = pkce else {
+        return Err(invalid());
+    };
+    if !bool::from(pkce.state.as_bytes().ct_eq(state.as_bytes())) {
+        return Err(invalid());
+    }
+    // Single use: only the caller that claims the unclaimed pending session exchanges its code.
+    let claimed = c.execute(
+        "UPDATE import_list_oauth_sessions SET poll_claimed_at=?,polls=polls+1,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND poll_claimed_at IS NULL",
+        params![t, t, id.clone(), session.session_id.clone()],
+    )
+    .await?;
+    if claimed != 1 {
+        return Err(invalid());
+    }
+    let session_id = session.session_id.as_str();
+    let app = match app_of(store, &c, &id).await {
+        Ok(app) => app,
+        Err(error) if error.status == StatusCode::BAD_REQUEST => {
+            finish_session(&c, &id, session_id, "failed", Some("invalid_settings")).await?;
+            return read_status(&c, &id).await;
+        }
+        Err(error) => return Err(error),
+    };
+    let tokens = match mal_auth::exchange(
+        transport,
+        &app.mal(),
+        code,
+        &pkce.verifier,
+        &app.redirect_uri,
+    )
+    .await
+    {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            finish_session(&c, &id, session_id, "failed", Some(error)).await?;
+            return read_status(&c, &id).await;
+        }
+    };
+    let account = match mal_auth::account(transport, &tokens.access_token).await {
+        Ok(account) => account,
+        Err(_) => {
+            finish_session(&c, &id, session_id, "failed", Some("account_unavailable")).await?;
+            return read_status(&c, &id).await;
+        }
+    };
+    if !same_account(app.account.as_deref(), Some(&account)) {
+        eprintln!("event=import_list_authorization_account_mismatch list_id={id}");
+        finish_session(&c, &id, session_id, "failed", Some("account_mismatch")).await?;
+        return read_status(&c, &id).await;
+    }
+    let mut issued = issued_from(tokens);
+    issued.account = Some(account);
+    approve(store, &c, Provider::Mal, &id, session_id, &issued).await?;
+    read_status(&c, &id).await
+}
+
+/// Stores an approved grant as the list's connection and closes the session, atomically. A session
+/// replaced meanwhile (restarted or cancelled) discards the grant.
 async fn approve(
     store: &Store,
     c: &Connection,
+    provider: Provider,
     id: &str,
     session_id: &str,
-    tokens: &trakt_auth::Tokens,
+    issued: &Issued,
 ) -> Result<()> {
-    let blob = seal_pair(store, id, tokens)?;
+    let blob = seal_pair(
+        store,
+        provider,
+        id,
+        &Pair {
+            access_token: issued.access_token.clone(),
+            refresh_token: issued.refresh_token.clone(),
+            account: issued.account.clone(),
+        },
+    )?;
     // A new grant identity: refreshes claimed against any earlier grant can no longer match.
     let grant = Uuid::new_v4().to_string();
     let t = now();
-    let (refresh_after, expires_at) = schedule(t, tokens.expires_in);
+    let (refresh_after, expires_at) = schedule_of(t, issued.expires_in);
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -753,7 +1166,10 @@ async fn approve(
         .await?;
     }
     tx.commit().await?;
-    eprintln!("event=import_list_authorized list_id={id}");
+    eprintln!(
+        "event=import_list_authorized list_id={id} provider={}",
+        provider.label()
+    );
     Ok(())
 }
 
@@ -817,5 +1233,45 @@ mod tests {
         // Short lifetimes refresh at half-life, never after expiry.
         assert_eq!(schedule(1000, 60), (1030, 1060));
         assert_eq!(schedule(1000, 1), (1001, 1001));
+        // Plex and Simkl grants do not expire: never due, and shown without an expiry.
+        assert_eq!(schedule_of(1000, None), (NEVER, NEVER));
+        assert_eq!(schedule_of(1000, Some(60)), (1030, 1060));
+        assert_eq!((shown(Some(NEVER)), shown(Some(5))), (None, Some(5)));
+    }
+
+    #[test]
+    fn grant_implementations_match_their_providers_and_the_database_trigger() {
+        let trigger = include_str!("../../migrations/0163_import_list_account_grants.sql");
+        for name in DEVICE_IMPLEMENTATIONS {
+            let provider = Provider::of(name).unwrap();
+            assert!(trigger.contains(&format!("'{name}'")), "{name}");
+            assert!(supported(name) && method(name) == Some(provider.method()));
+        }
+        for name in ["anilist", "imdb", "tmdb_tv_account", "rss", ""] {
+            assert!(
+                Provider::of(name).is_none() && method(name).is_none(),
+                "{name}"
+            );
+        }
+        // Every provider seals under its own contexts.
+        let providers = [
+            Provider::Trakt,
+            Provider::Plex,
+            Provider::Simkl,
+            Provider::Mal,
+        ];
+        let contexts: std::collections::HashSet<_> = providers
+            .iter()
+            .flat_map(|p| [p.token_context(), p.device_context()])
+            .collect();
+        assert_eq!(contexts.len(), providers.len() * 2);
+    }
+
+    #[test]
+    fn a_list_naming_an_account_accepts_only_that_account() {
+        assert!(same_account(None, None) && same_account(None, Some("a")));
+        assert!(same_account(Some("Alice"), Some("alice")));
+        assert!(!same_account(Some("alice"), Some("bob")));
+        assert!(!same_account(Some("alice"), None));
     }
 }

@@ -956,7 +956,8 @@ CREATE TABLE import_lists (
  last_success_at INTEGER CHECK(last_success_at IS NULL OR typeof(last_success_at)='integer'),
  last_error TEXT CHECK(last_error IS NULL OR (length(last_error) BETWEEN 1 AND 64 AND last_error NOT GLOB '*[^a-z0-9_]*')),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
- updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
+ updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991), scheduled_sync_at INTEGER
+    CHECK(scheduled_sync_at IS NULL OR typeof(scheduled_sync_at)='integer'),
  UNIQUE(id,media_type)
 );
 CREATE TABLE import_policies (
@@ -3287,7 +3288,7 @@ CREATE TRIGGER import_list_oauth_connections_identity BEFORE UPDATE ON import_li
 WHEN NEW.list_id IS NOT OLD.list_id
 BEGIN SELECT RAISE(ABORT,'import list connection identity is immutable'); END;
 CREATE TRIGGER import_list_oauth_connections_implementation BEFORE INSERT ON import_list_oauth_connections
-WHEN (SELECT implementation FROM import_lists WHERE id=NEW.list_id) IS NOT 'trakt'
+WHEN coalesce((SELECT implementation FROM import_lists WHERE id=NEW.list_id),'') NOT IN ('trakt','plex','simkl','mal')
 BEGIN SELECT RAISE(ABORT,'import list implementation has no authorization flow'); END;
 CREATE TRIGGER import_list_oauth_connections_revision BEFORE UPDATE ON import_list_oauth_connections
 WHEN NEW.revision!=OLD.revision+1
@@ -3296,7 +3297,7 @@ CREATE TRIGGER import_list_oauth_sessions_identity BEFORE UPDATE ON import_list_
 WHEN NEW.list_id IS NOT OLD.list_id OR NEW.session_id IS NOT OLD.session_id OR NEW.created_at IS NOT OLD.created_at
 BEGIN SELECT RAISE(ABORT,'import list authorization session identity is immutable'); END;
 CREATE TRIGGER import_list_oauth_sessions_implementation BEFORE INSERT ON import_list_oauth_sessions
-WHEN (SELECT implementation FROM import_lists WHERE id=NEW.list_id) IS NOT 'trakt'
+WHEN coalesce((SELECT implementation FROM import_lists WHERE id=NEW.list_id),'') NOT IN ('trakt','plex','simkl','mal')
 BEGIN SELECT RAISE(ABORT,'import list implementation has no authorization flow'); END;
 CREATE TRIGGER import_list_outage_delete AFTER DELETE ON import_list_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(

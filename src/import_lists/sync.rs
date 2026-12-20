@@ -22,8 +22,8 @@ use super::{
 };
 use crate::{
     api::MediaDomain,
-    library::{self, AddFailure, Change, ListAdd, NewItems, Patch, SeasonMonitor},
-    metadata::MetadataClient,
+    library::{self, AddFailure, Change, ListAdd, NewItems, Patch, SeasonInput, SeasonMonitor},
+    metadata::{LookupResult, MetadataClient, MetadataError, TvExternalId},
     notifications::transport::Transport,
     search::parser::normalize,
 };
@@ -50,6 +50,37 @@ const BACKOFF_BASE_SECONDS: i64 = 60;
 const FAILED_RETRY_SECONDS: i64 = 3600;
 const UNRESOLVED_RETRY_SECONDS: i64 = 86_400;
 pub(crate) const FAILURE_RESYNC_CAP_SECONDS: i64 = 1800;
+/// Advances the recurring clock (`?1` = now) only when run `?3` was scheduled.
+const SCHEDULE_ANCHOR: &str = "scheduled_sync_at=CASE WHEN (SELECT origin FROM import_list_runs WHERE id=?3)='scheduled' THEN ?1 ELSE scheduled_sync_at END";
+
+/// Seconds after its recurring clock that a list is due. Unknown implementations or settings
+/// fall back to the stored interval; such a list cannot fetch and fails visibly instead.
+pub fn due_after(
+    implementation: &str,
+    media: MediaDomain,
+    settings_json: &str,
+    interval: i64,
+    failing: bool,
+) -> i64 {
+    let minimum = super::catalog::find(implementation)
+        .and_then(|imp| {
+            let settings = serde_json::from_str(settings_json).ok()?;
+            Some(super::store::minimum_interval(
+                &imp,
+                &(imp.fields)(),
+                &settings,
+                media,
+            ))
+        })
+        .unwrap_or(0)
+        .saturating_mul(60);
+    let interval = interval.saturating_mul(60).max(minimum);
+    if failing {
+        interval.min(FAILURE_RESYNC_CAP_SECONDS.max(minimum))
+    } else {
+        interval
+    }
+}
 
 #[derive(Clone)]
 pub struct Engine {
@@ -213,28 +244,45 @@ impl Engine {
             Cycle::Scheduled => "scheduled",
             Cycle::Check | Cycle::SyncAll => "manual",
         };
+        // Eligibility is decided per list in Rust: the wait depends on the provider, domain and
+        // option minimums for the list's current settings, which SQL cannot see. The recurring
+        // clock is `scheduled_sync_at`, which only scheduled runs advance, so a targeted manual
+        // sync neither delays nor brings forward the next poll; a list with no scheduled run yet
+        // starts from its last sync. A list whose last run ended `interrupted` waits for an
+        // explicit Sync now or resume, except under Sync all.
         let mut rows = tx
             .query(
-                "SELECT id, enabled=1
-                AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id
-                               AND r.status IN ('queued','running'))
-                AND (?1 OR (coalesce(last_error,'')!=?2 AND (last_sync_at IS NULL
-                    OR last_sync_at+CASE WHEN last_error IS NULL THEN interval_minutes*60
-                       ELSE min(interval_minutes*60,?3) END<=?4)))
-             FROM import_lists l ORDER BY coalesce(last_sync_at,0),created_at,id LIMIT ?5",
-                params![
-                    i64::from(matches!(mode, Cycle::SyncAll)),
-                    INTERRUPTED,
-                    FAILURE_RESYNC_CAP_SECONDS,
-                    at,
-                    MAX_LISTS
-                ],
+                "SELECT id, enabled=1 AND NOT EXISTS(SELECT 1 FROM import_list_runs r
+                    WHERE r.list_id=l.id AND r.status IN ('queued','running')),
+                    implementation, media_type, settings_json, interval_minutes,
+                    coalesce(scheduled_sync_at,last_sync_at), coalesce(last_error,'')
+             FROM import_lists l
+             ORDER BY coalesce(scheduled_sync_at,last_sync_at,0),created_at,id LIMIT ?1",
+                params![MAX_LISTS],
             )
             .await?;
         let mut ids = Vec::new();
         let mut skipped = 0;
         while let Some(row) = rows.next().await? {
-            if row.get::<i64>(1)? == 1 {
+            let runnable = row.get::<i64>(1)? == 1;
+            let error = row.get::<String>(7)?;
+            let anchor = row.get::<Option<i64>>(6)?;
+            let wait = match MediaDomain::parse(&row.get::<String>(3)?) {
+                Ok(media) => Some(due_after(
+                    &row.get::<String>(2)?,
+                    media,
+                    &row.get::<String>(4)?,
+                    row.get::<i64>(5)?,
+                    !error.is_empty(),
+                )),
+                Err(_) => None,
+            };
+            let due = matches!(mode, Cycle::SyncAll)
+                || (error != INTERRUPTED
+                    && wait.is_some_and(|wait| {
+                        anchor.is_none_or(|anchor| anchor.saturating_add(wait) <= at)
+                    }));
+            if runnable && due {
                 ids.push(row.get::<String>(0)?);
             } else {
                 skipped += 1;
@@ -567,7 +615,7 @@ impl Engine {
                 }
             }
             let outcome = self
-                .process_item(&list, &runtime, &target, run_id, &item)
+                .process_item(&list, &runtime, &target, run_id, &mut item)
                 .await;
             settle(&c, run_id, list_id, &item, &outcome).await?;
         }
@@ -590,9 +638,11 @@ impl Engine {
         runtime: &ListRuntime,
         target: &AddTarget,
         run_id: &str,
-        item: &PendingItem,
+        item: &mut PendingItem,
     ) -> Outcome {
         let media = list.media_type;
+        // The catalog's name for an item identified by a mapped id; the list's may be a placeholder.
+        let mut catalog_name = None;
         // 1. Library identity: the list's own id, else exact-match metadata resolution.
         let external = match media {
             // Missing TMDb mappings cannot safely fall back to a same-title show.
@@ -604,7 +654,32 @@ impl Engine {
             MediaDomain::Tv if runtime.implementation == "plex_rss" && item.tmdb_id.is_some() => {
                 return Outcome::Unresolved;
             }
+            // A TMDb or IMDb id is an identity: map it, never fall back to the list's title.
+            MediaDomain::Tv
+                if item.tvdb_id.is_none()
+                    && id_mapped_tv(&runtime.implementation)
+                    && (item.tmdb_id.is_some() || item.imdb_id.is_some()) =>
+            {
+                match self.resolve_tv_ids(item).await {
+                    Ok(Some(found)) => {
+                        // A titleless item carries an id-derived stand-in; record the real title.
+                        // A title the source supplied is kept.
+                        if is_untitled(item) {
+                            item.title.clone_from(&found.title);
+                        }
+                        catalog_name = Some((found.title, found.year));
+                        Some(found.external_id)
+                    }
+                    Ok(None) => return Outcome::Unresolved,
+                    Err(code) => return Outcome::Failed(code),
+                }
+            }
             MediaDomain::Tv => item.tvdb_id,
+            MediaDomain::Movies
+                if item.tmdb_id.is_none() && super::providers::simkl::needs_tmdb(runtime) =>
+            {
+                return Outcome::Unresolved;
+            }
             MediaDomain::Movies => item.tmdb_id,
         };
         let external = match external {
@@ -634,19 +709,48 @@ impl Engine {
         }
         // 3. The one safe add path, with provenance and the exclusion fence inside its transaction.
         let search = list.search_on_add && list.monitor != Monitor::None;
+        let mut patch = target.patch(list);
+        let mut season_monitor = match list.monitor {
+            Monitor::All => SeasonMonitor::All,
+            Monitor::None => SeasonMonitor::None,
+            Monitor::FirstSeason => SeasonMonitor::FirstSeason,
+            Monitor::LastSeason => SeasonMonitor::LastSeason,
+        };
+        // A peer Sonarr list can carry the source's per-season monitoring instead.
+        if media == MediaDomain::Tv
+            && runtime.implementation == "sonarr"
+            && runtime.flag("sync_season_monitoring")
+        {
+            match super::providers::arr::source_seasons(&self.transport, runtime, external).await {
+                Ok(Some(seasons)) if !seasons.is_empty() => {
+                    patch.seasons = Some(
+                        seasons
+                            .into_iter()
+                            .map(|(number, monitored)| SeasonInput { number, monitored })
+                            .collect(),
+                    );
+                    season_monitor = SeasonMonitor::Source;
+                }
+                // A source series without seasons has nothing to copy; the list's setting applies.
+                Ok(Some(_)) => {}
+                // The series left the source since the fetch: its monitoring is unknown.
+                Ok(None) => return Outcome::Failed("source_series_missing"),
+                Err(error) => return Outcome::Failed(error.code()),
+            }
+        }
         let add = ListAdd {
             list_id: list.id.to_string(),
             list_name: list.name.clone(),
             run_id: run_id.to_owned(),
-            season_monitor: match list.monitor {
-                Monitor::All => SeasonMonitor::All,
-                Monitor::None => SeasonMonitor::None,
-                Monitor::FirstSeason => SeasonMonitor::FirstSeason,
-                Monitor::LastSeason => SeasonMonitor::LastSeason,
-            },
+            season_monitor,
             search_requested: search,
         };
-        let mut folder = folder_name(&item.title, item.year);
+        let (name, year) = catalog_name
+            .as_ref()
+            .map_or((item.title.as_str(), item.year), |(title, year)| {
+                (title.as_str(), *year)
+            });
+        let mut folder = folder_name(name, year);
         let mut path = format!("{}/{}", target.root_path, folder);
         // TMDb can publish distinct shows with identical names and premiere years.
         // Only disambiguate an exact path owned by a different known TVDB identity.
@@ -676,7 +780,7 @@ impl Engine {
             media,
             external,
             path,
-            target.patch(list),
+            patch,
             Some(&add),
         )
         .await
@@ -690,6 +794,43 @@ impl Engine {
                 _ => Outcome::Failed("add_rejected"),
             },
         }
+    }
+
+    /// Maps an item's TMDb id, then its IMDb id, to one TVDB series. An id the catalog maps to
+    /// several series, or two ids mapped to different series, leave the item unresolved; an id the
+    /// catalog does not know is skipped.
+    async fn resolve_tv_ids(
+        &self,
+        item: &PendingItem,
+    ) -> std::result::Result<Option<LookupResult>, &'static str> {
+        let ids = [
+            item.tmdb_id.map(TvExternalId::Tmdb),
+            item.imdb_id.as_deref().map(TvExternalId::Imdb),
+        ];
+        let mut found: Option<LookupResult> = None;
+        for id in ids.into_iter().flatten() {
+            let results = match self
+                .metadata
+                .lookup_tv_external_configured(&self.store.db, id)
+                .await
+            {
+                Ok(results) => results,
+                // An id the catalog cannot express identifies nothing there.
+                Err(MetadataError::InvalidInput) => Vec::new(),
+                Err(_) => return Err("metadata_unavailable"),
+            };
+            let one = match results.as_slice() {
+                [] => continue,
+                [only] => only.clone(),
+                _ => return Ok(None),
+            };
+            match &found {
+                Some(previous) if previous.external_id != one.external_id => return Ok(None),
+                Some(_) => {}
+                None => found = Some(one),
+            }
+        }
+        Ok(found)
     }
 
     /// Exact normalised-title (and, when both sides know it, year) match against the metadata
@@ -743,6 +884,18 @@ impl Engine {
             _ => None,
         })
     }
+}
+
+/// Whether an item's title is the stand-in its list gave it for a missing title.
+fn is_untitled(item: &PendingItem) -> bool {
+    super::providers::untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref()).as_deref()
+        == Some(item.title.as_str())
+}
+
+/// TV sources whose items may carry only a TMDb or IMDb id. Those ids are mapped to a TVDB series
+/// through the catalog; the list's title is never used for such an item.
+fn id_mapped_tv(implementation: &str) -> bool {
+    implementation == "custom"
 }
 
 /// Where and how this list's items are added.
@@ -937,8 +1090,10 @@ async fn persist_snapshot(
                 };
                 let next = if keep { state.as_str() } else { "pending" };
                 tx.execute(
-                    "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=?,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
-                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
+                    // A titleless item's id-derived stand-in never replaces the catalog title
+                    // recorded when it was resolved.
+                    "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=CASE WHEN ?=? THEN title ELSE ? END,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
+                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), super::providers::untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref()), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
                 )
                 .await?;
             }
@@ -980,8 +1135,8 @@ async fn settle(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     tx.execute(
-        "UPDATE import_list_items SET state=?,error_code=?,library_id=?,tvdb_id=?,updated_at=? WHERE list_id=? AND key=?",
-        params![state,error,library,item.tvdb_id,now(),list_id,item.key.clone()],
+        "UPDATE import_list_items SET state=?,error_code=?,library_id=?,tvdb_id=?,title=?,updated_at=? WHERE list_id=? AND key=?",
+        params![state,error,library,item.tvdb_id,item.title.clone(),now(),list_id,item.key.clone()],
     )
     .await?;
     // A settled item is never redone, so it restores the interruption budget in the same commit.
@@ -1020,9 +1175,31 @@ async fn finish_attempt(
             params![attempts, run_id],
         )
         .await?;
-        // Match schedule_due's capped resync interval. Manual sync remains available.
+        // The outage lasts until the scheduler's next retry of a failing list: the failure cap,
+        // never below the provider minimum (`due_after`). Manual sync remains available.
         if attempts >= MAX_ATTEMPTS && result.is_err_and(crate::health::transport_failure) {
-            tx.execute("INSERT INTO import_list_outages(list_id,media_type,disabled_until) SELECT id,media_type,?+min(interval_minutes*60,?) FROM import_lists WHERE id=? AND revision=? AND enabled=1 AND revision=(SELECT outage_revision FROM import_list_runs WHERE id=? AND list_id=import_lists.id) ON CONFLICT(list_id) DO UPDATE SET disabled_until=excluded.disabled_until",params![t,FAILURE_RESYNC_CAP_SECONDS,list_id,revision,run_id]).await?;
+            let retry = {
+                let mut rows = tx
+                    .query(
+                        "SELECT implementation,media_type,settings_json,interval_minutes FROM import_lists WHERE id=?",
+                        [list_id],
+                    )
+                    .await?;
+                match rows.next().await? {
+                    Some(r) => match MediaDomain::parse(&r.get::<String>(1)?) {
+                        Ok(media) => due_after(
+                            &r.get::<String>(0)?,
+                            media,
+                            &r.get::<String>(2)?,
+                            r.get::<i64>(3)?,
+                            true,
+                        ),
+                        Err(_) => FAILURE_RESYNC_CAP_SECONDS,
+                    },
+                    None => FAILURE_RESYNC_CAP_SECONDS,
+                }
+            };
+            tx.execute("INSERT INTO import_list_outages(list_id,media_type,disabled_until) SELECT id,media_type,?+? FROM import_lists WHERE id=? AND revision=? AND enabled=1 AND revision=(SELECT outage_revision FROM import_list_runs WHERE id=? AND list_id=import_lists.id) ON CONFLICT(list_id) DO UPDATE SET disabled_until=excluded.disabled_until",params![t,retry,list_id,revision,run_id]).await?;
         }
     }
     match result {
@@ -1033,8 +1210,8 @@ async fn finish_attempt(
             )
             .await?;
             tx.execute(
-                "UPDATE import_lists SET last_sync_at=?,last_success_at=?,last_error=NULL WHERE id=?",
-                params![t, t, list_id],
+                &format!("UPDATE import_lists SET last_sync_at=?1,last_success_at=?1,last_error=NULL,{SCHEDULE_ANCHOR} WHERE id=?2"),
+                params![t, list_id, run_id],
             )
             .await?;
         }
@@ -1045,8 +1222,8 @@ async fn finish_attempt(
             )
             .await?;
             tx.execute(
-                "UPDATE import_lists SET last_sync_at=?,last_error=? WHERE id=?",
-                params![t, code, list_id],
+                &format!("UPDATE import_lists SET last_sync_at=?1,last_error=?4,{SCHEDULE_ANCHOR} WHERE id=?2"),
+                params![t, list_id, run_id, code],
             )
             .await?;
         }

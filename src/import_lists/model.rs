@@ -173,9 +173,20 @@ pub struct ImplementationSchema {
     pub domains: Vec<MediaDomain>,
     pub default_interval_minutes: i64,
     pub min_interval_minutes: i64,
+    /// Domains whose minimum exceeds `min_interval_minutes`; empty for most implementations.
+    pub domain_min_interval_minutes: Vec<DomainMinimum>,
     pub fields: Vec<Field>,
-    /// `device` when a saved list can be connected through the service's device authorization.
+    /// How a saved list connects to an account: `device` (enter a code on the service's site:
+    /// Trakt, Simkl), `pin` (sign in on a page that carries the code: plex.tv) or `redirect`
+    /// (approve, then the service redirects back: MyAnimeList); null without a grant flow.
     pub authorization: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "ImportListDomainMinimum")]
+pub struct DomainMinimum {
+    pub media_type: MediaDomain,
+    pub minutes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
@@ -408,13 +419,14 @@ impl SessionStatus {
     }
 }
 
-/// A device authorization the user completes on the service's own site. The device code itself
-/// stays server-side.
+/// An authorization the user completes on the service's own site. The device code, PIN id or
+/// PKCE verifier stays server-side.
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[ts(rename = "ImportListAuthorizationSession")]
 pub struct AuthorizationSession {
     pub status: SessionStatus,
-    /// Code the user enters at `verification_url`.
+    /// Code the user enters at `verification_url` (`device`), the PIN the sign-in page shows
+    /// (`pin`), or the placeholder `browser` (`redirect`: there is no code).
     pub user_code: String,
     pub verification_url: String,
     /// Seconds between polls the service asked for (raised after a slow-down answer).
@@ -432,7 +444,7 @@ pub struct AuthorizationSession {
 #[ts(rename = "ImportListAuthorization")]
 pub struct Authorization {
     pub list_id: Uuid,
-    /// `device` when the implementation offers device authorization, otherwise null.
+    /// `device`, `pin` or `redirect` (see the schema's `authorization`), otherwise null.
     pub method: Option<String>,
     pub state: AuthorizationState,
     /// Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
@@ -440,8 +452,9 @@ pub struct Authorization {
     pub reason: Option<String>,
     pub connected_at: Option<i64>,
     pub refreshed_at: Option<i64>,
+    /// Null for grants that do not expire (Plex, Simkl).
     pub expires_at: Option<i64>,
-    /// The token is refreshed by the first sync after this time.
+    /// The token is refreshed by the first sync after this time; null when it is never refreshed.
     pub refresh_after: Option<i64>,
     pub session: Option<AuthorizationSession>,
     /// Server clock (seconds) when this status was read, for countdowns independent of the client clock.

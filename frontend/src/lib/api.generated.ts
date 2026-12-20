@@ -537,16 +537,20 @@ secrets_configured: Array<string>, last_sync_at: number | null, last_success_at:
 
 export type ImportListAuthorization = { list_id: string,
 /**
- * `device` when the implementation offers device authorization, otherwise null.
+ * `device`, `pin` or `redirect` (see the schema's `authorization`), otherwise null.
  */
 method: string | null, state: ImportListAuthorizationState,
 /**
  * Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
  * `refresh_interrupted` or `credentials_unreadable`.
  */
-reason: string | null, connected_at: number | null, refreshed_at: number | null, expires_at: number | null,
+reason: string | null, connected_at: number | null, refreshed_at: number | null,
 /**
- * The token is refreshed by the first sync after this time.
+ * Null for grants that do not expire (Plex, Simkl).
+ */
+expires_at: number | null,
+/**
+ * The token is refreshed by the first sync after this time; null when it is never refreshed.
  */
 refresh_after: number | null, session: ImportListAuthorizationSession | null,
 /**
@@ -556,7 +560,8 @@ server_time: number, };
 
 export type ImportListAuthorizationSession = { status: ImportListAuthorizationSessionStatus,
 /**
- * Code the user enters at `verification_url`.
+ * Code the user enters at `verification_url` (`device`), the PIN the sign-in page shows
+ * (`pin`), or the placeholder `browser` (`redirect`: there is no code).
  */
 user_code: string, verification_url: string,
 /**
@@ -576,7 +581,25 @@ export type ImportListAuthorizationSessionStatus = "pending" | "approved" | "den
 
 export type ImportListAuthorizationState = "none" | "connected" | "refreshing" | "reconnect_required";
 
+export type ImportListBulkDelete = { lists: Array<ImportListRef>, };
+
+export type ImportListBulkEdit = { lists: Array<ImportListRef>, enabled?: boolean, enable_automatic_add?: boolean, search_on_add?: boolean, monitor?: ImportListMonitor, quality_profile_id?: number, root_folder_id?: number,
+/**
+ * Movies only.
+ */
+minimum_availability?: MinimumAvailability,
+/**
+ * TV only.
+ */
+series_type?: SeriesType,
+/**
+ * TV only.
+ */
+season_folder?: boolean, interval_minutes?: number, tags?: ImportListTagChange, };
+
 export type ImportListCollection = { items: Array<ImportList>, };
+
+export type ImportListDomainMinimum = { media_type: MediaDomain, minutes: number, };
 
 export type ImportListExclusion = { id: number, media_type: MediaDomain, external_id: number, title: string, year: number | null, created_at: number, };
 
@@ -602,9 +625,15 @@ option_minimum_minutes?: { [key in string]: number }, min: number | null, max: n
 
 export type ImportListFieldKind = "text" | "url" | "number" | "boolean" | "select";
 
-export type ImportListImplementation = { implementation: string, label: string, description: string, domains: Array<MediaDomain>, default_interval_minutes: number, min_interval_minutes: number, fields: Array<ImportListField>,
+export type ImportListImplementation = { implementation: string, label: string, description: string, domains: Array<MediaDomain>, default_interval_minutes: number, min_interval_minutes: number,
 /**
- * `device` when a saved list can be connected through the service's device authorization.
+ * Domains whose minimum exceeds `min_interval_minutes`; empty for most implementations.
+ */
+domain_min_interval_minutes: Array<ImportListDomainMinimum>, fields: Array<ImportListField>,
+/**
+ * How a saved list connects to an account: `device` (enter a code on the service's site:
+ * Trakt, Simkl), `pin` (sign in on a page that carries the code: plex.tv) or `redirect`
+ * (approve, then the service redirects back: MyAnimeList); null without a grant flow.
  */
 authorization: string | null, };
 
@@ -674,6 +703,8 @@ export type ImportListItemPage = { items: Array<ImportListItem>, total: number, 
 
 export type ImportListMonitor = "all" | "none" | "first_season" | "last_season";
 
+export type ImportListRef = { id: string, revision: number, };
+
 export type ImportListRun = { id: string, list_id: string, media_type: MediaDomain,
 /**
  * `manual` (Sync now) or `scheduled`.
@@ -704,6 +735,10 @@ export type ImportListSyncAll = { runs: Array<ImportListRun>,
  * Lists skipped because they are disabled or already have an active run.
  */
 skipped: number, };
+
+export type ImportListTagChange = { mode: ImportListTagMode, ids: Array<number>, };
+
+export type ImportListTagMode = "add" | "remove" | "replace";
 
 export type ImportListTestInput = {
 /**

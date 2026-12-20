@@ -2,11 +2,13 @@
   import {startTmdbGrant,createTmdbList} from './api';
   import {onMount} from 'svelte';
   import ListCleanup from './ListCleanup.svelte';
+  import ImportListsBulk from './ImportListsBulk.svelte';
   let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
-  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
+  import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,completeImportListAuthorization,type SettingsWriteState,type Result} from './api';
+  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,legacyAiringNote,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,completionInSection,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
+  import {bulkReadback,describeBulkReadback,type BulkPending} from './import-list-bulk';
   import {createTagSections,validImportLists} from './settings-reads';
 
   const PAGE=25,LOOKUP_MAX_PAGES=20,RUN_HISTORY=10;
@@ -23,15 +25,19 @@
   let exFilter=$state<''|MediaDomain>(''),exPage=$state(0),exRows=$state<ImportListExclusion[]>([]),exTotal=$state(0),exLoading=$state(false),exError=$state(''),exNotice=$state(''),exSelected=$state<number[]>([]),exBusy=$state(false);
   let exAdd=$state({media:'tv' as MediaDomain,id:'',title:'',year:''});
   let exLoaded=$state(false),refreshPending=$state(false);
+  let selected=$state<string[]>([]),bulkOpen=$state(false);
   // A revision conflict requires a fresh snapshot even though the rejection is definite.
-  let pending=$state.raw<PendingWrite|null>(null);
+  let pending=$state.raw<PendingWrite|BulkPending|null>(null);
+  let bulkBusy=$state(false);
   let authFor=$state<string|null>(null),auth=$state<ImportListAuthorization|null>(null),authBusy=$state(false),authError=$state(''),authNotice=$state('');
+  // MyAnimeList redirects back without this app's session cookie; the answer is relayed from here.
+  let authAnswer=$state('');
   // Countdown clock: the server time a status reported and the client time it arrived.
   let authAt=$state(0),authTick=$state(0);
   let alive=true,itemVersion=0,exVersion=0,listVersion=0,lookupVersion=0,authToken=0,authPaused=false;
   let tagSections=$state(createTagSections(()=>alive));
   const pollTokens=new Map<string,number>(),paused=new Set<string>();
-  const inFlight=$derived(write==='busy'||testing);
+  const inFlight=$derived(write==='busy'||testing||bulkBusy);
   const writeLocked=$derived(loading||inFlight||pending!==null);
   const staleEdit=$derived(editing!==null&&!lists.some(l=>l.id===editing!.id&&l.revision===editing!.revision));
   const draftBlocked=$derived(staleEdit||write==='review');
@@ -39,9 +45,15 @@
   const pickable=$derived(schema.find(s=>s.implementation===pickImpl)??null);
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
   const implLabel=(name:string)=>schema.find(s=>s.implementation===name)?.label??name;
-  const authSupported=(l:ImportList)=>schema.find(s=>s.implementation===l.implementation)?.authorization==='device';
+  const authSupported=(l:ImportList)=>!!schema.find(s=>s.implementation===l.implementation)?.authorization;
+  const authLabel=(id:string)=>grantLabel(lists.find(l=>l.id===id)?.implementation??'');
   const authRemaining=$derived(auth?.session?secondsLeft(auth.session.expires_at,auth.server_time+Math.max(0,authTick-authAt)/1000):0);
   const linkable=(url:string)=>/^https?:\/\//i.test(url);
+  const selectedLists=$derived(lists.filter(l=>selected.includes(l.id)));
+  const bulkDomain=$derived.by(()=>{const d=new Set(selectedLists.map(l=>l.media_type));return d.size===1?[...d][0]:null;});
+  const listMinimum=(l:ImportList)=>{const s=schema.find(x=>x.implementation===l.implementation);return s?minimumInterval(s,l.settings,l.media_type):5;};
+  function toggleSelected(id:string,on:boolean){selected=on?[...selected,id]:selected.filter(x=>x!==id);if(!selected.length)bulkOpen=false;}
+  function bulkFinished(message:string){bulkOpen=false;selected=[];notice=message;void load();}
   $effect(()=>{
     if(!auth||!sessionActive(auth))return;
     const timer=setInterval(()=>{authTick=Date.now();},1000);
@@ -90,7 +102,7 @@
     lists=l.data.items;
     return true;
   }
-  async function load(target:PendingWrite|null=null) {
+  async function load(target:PendingWrite|BulkPending|null=null) {
     if(loading)return;
     loading=true;error='';
     if(!target){
@@ -124,7 +136,13 @@
   }
   // Explicit readback after an unknown write outcome. A failed read keeps the lock and the draft;
   // a complete saved list decides, by stable identity, whether the pending write took effect.
-  function reconcile(target:PendingWrite) {
+  function reconcile(target:PendingWrite|BulkPending) {
+    if(target.kind==='bulk_update'||target.kind==='bulk_delete'){
+      const outcome=bulkReadback(target,lists);
+      pending=null;write='idle';error='';selected=[];
+      if(target.kind==='bulk_delete'&&outcome==='applied')for(const id of target.ids)forget(id);
+      notice=describeBulkReadback(target,outcome);return;
+    }
     const found=readback(target,lists);
     if(write==='conflict'&&found.kind==='not_applied'){error='The saved revision is still out of date. Reload import lists again.';return;}
     pending=null;write='idle';error='';testNote='';
@@ -280,7 +298,7 @@
 
   // Device authorization: the server paces polls; this loop only waits for the time it reports.
   function setAuth(a:ImportListAuthorization) {auth=a;authAt=Date.now();authTick=authAt;}
-  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authPaused=false;}
+  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authAnswer='';authPaused=false;}
   async function toggleAuth(l:ImportList) {
     if(authFor===l.id){closeAuth();return;}
     closeAuth();authFor=l.id;
@@ -298,7 +316,7 @@
     authNotice='';
     if(a.state!=='connected'||a.session?.status!=='approved')return;
     await loadLists();
-    if(alive&&authFor===id)authNotice='Connected with Trakt. Syncs now use this authorization.';
+    if(alive&&authFor===id)authNotice=`Connected with ${authLabel(id)}. Syncs now use this authorization.`;
   }
   async function pollAuth(id:string) {
     const token=++authToken;
@@ -356,15 +374,48 @@
     setAuth(r.data);authNotice='Authorization cancelled. The existing connection, if any, is unchanged.';
   }
   async function disconnectAuth(l:ImportList) {
-    if(authBusy||!window.confirm(`Disconnect "${l.name}" from Trakt? Its stored tokens are forgotten here (revoke the app on Trakt to end the grant there). Items and library additions stay.`))return;
+    const label=grantLabel(l.implementation);
+    if(authBusy||!window.confirm(`Disconnect "${l.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there). Items and library additions stay.`))return;
     authBusy=true;authError='';authToken++;
     const r=await disconnectImportListAuthorization(l.id);
     authBusy=false;
     if(!alive||authFor!==l.id)return;
     if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(l.id);return;}
-    setAuth(r.data);authNotice='Disconnected. Syncs use the static access token, if one is saved.';
+    setAuth(r.data);authNotice='Disconnected. Syncs use a saved static token or public list, if any.';
     await loadLists();
   }
+  async function completeAuth(id:string|null,text:string) {
+    const answer=redirectAnswer(text);
+    if(!answer){authError='Paste the full address MyAnimeList sent you to; it must contain its code and state.';return;}
+    if(authBusy)return;
+    authBusy=true;authError='';authNotice='';authToken++;
+    const r=await completeImportListAuthorization(answer.state,answer.code);
+    authBusy=false;
+    if(!alive)return;
+    // A lost or failed answer may hide a completed grant: an open section reads its status again;
+    // the single-use answer is never sent again.
+    if(!r.ok){
+      if(id!==null&&completionInSection(authFor,id)){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);}
+      else error=r.error;
+      return;
+    }
+    authAnswer='';
+    // The answer's state names its list, which need not be the section it was submitted from.
+    const done=r.data.list_id;
+    if(completionInSection(authFor,done)){setAuth(r.data);await settled(done,r.data);if(!authNotice)authNotice=describeSession(r.data,authLabel(done));return;}
+    await loadLists();
+    notice=r.data.state==='connected'&&r.data.session?.status==='approved'
+      ?'Connected with MyAnimeList. Syncs now use this authorization.'
+      :`MyAnimeList authorization not completed: ${describeSession(r.data,'MyAnimeList')}`;
+  }
+  /** A MyAnimeList redirect that landed on this app: complete it once, then drop it from the address. */
+  async function completeFromAddress() {
+    if(!redirectAnswer(location.search))return;
+    const text=location.search;
+    window.history.replaceState(window.history.state,'',location.pathname+location.hash);
+    await completeAuth(null,text);
+  }
+  const suggestedRedirect=()=>`${location.origin}/`;
   async function copyCode(code:string) {
     try{await navigator.clipboard.writeText(code);authNotice='Code copied.';}
     catch{authNotice='Copying is not available here; select the code and copy it instead.';}
@@ -487,6 +538,7 @@
 
   onMount(()=>{
     void load();
+    void completeFromAddress();
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{alive=false;document.removeEventListener('visibilitychange',onVisibility);};
   });
@@ -508,12 +560,26 @@
   {#if !draft}
     <div class="toolbar">
       <button type="button" disabled={writeLocked||lists.length===0} onclick={syncAll}>Sync all</button>
+      <button type="button" disabled={writeLocked||selectedLists.length===0||bulkOpen} onclick={()=>{bulkOpen=true;}}>Edit selected ({selectedLists.length})</button>
     </div>
+    {#if bulkOpen&&selectedLists.length}
+      <ImportListsBulk lists={selectedLists}
+        profiles={bulkDomain?lookups.profiles[bulkDomain].map(p=>({id:p.id,name:p.name})):[]}
+        roots={bulkDomain?lookups.roots[bulkDomain].map(r=>({id:r.id,path:r.path})):[]}
+        tags={bulkDomain?tagSections[bulkDomain].items.map(t=>({id:t.id,label:t.label})):[]}
+        minimumFor={listMinimum}
+        onapplied={updated=>bulkFinished(`Updated ${updated.length} import ${updated.length===1?'list':'lists'}.`)}
+        ondeleted={ids=>bulkFinished(`Deleted ${ids.length} import ${ids.length===1?'list':'lists'}. Series and movies they added stay in the library.`)}
+        oncancel={()=>{bulkOpen=false;}}
+        onbusy={b=>{bulkBusy=b;}}
+        onuncertain={(target,message)=>{pending=target;write='uncertain';bulkOpen=false;error=message;}} />
+    {/if}
     <ul class="list-items" aria-label="Configured import lists">
       {#each lists as l (l.id)}
         {@const run=runs[l.id]}
         <li>
           <div class="head">
+            <input type="checkbox" aria-label={`Select ${l.name}`} disabled={writeLocked} checked={selected.includes(l.id)} onchange={e=>toggleSelected(l.id,e.currentTarget.checked)}/>
             <strong>{l.name}</strong>
             <span class="badge">{implLabel(l.implementation)}</span>
             <span class="badge" aria-label={`Media type ${DOMAIN_LABELS[l.media_type]}`}>{DOMAIN_LABELS[l.media_type]}</span>
@@ -544,23 +610,35 @@
               {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}
               {#if !auth&&!authError}<p role="status">Loading authorization…</p>{/if}
               {#if auth}
-                <p role="status" aria-label={`Authorization status ${l.name}`}>{describeAuthorization(auth)}</p>
+                <p role="status" aria-label={`Authorization status ${l.name}`}>{describeAuthorization(auth,authLabel(l.id))}</p>
                 {#if auth.state==='reconnect_required'}<p role="alert" aria-label={`Reconnect required ${l.name}`}>Syncs of this list fail until it is connected again.</p>{/if}
                 {#if auth.session&&sessionActive(auth)}
                   <div class="device">
-                    <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to Trakt and enter this code:</p>
-                    <p class="code-row"><code class="user-code" aria-label="Trakt user code">{auth.session.user_code}</code>
-                      <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
-                    <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    {#if auth.method==='redirect'}
+                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Approve access on MyAnimeList (opens a new tab)</a>{/if}. MyAnimeList then sends you to the redirect URL saved on this list. If that is this app, opening Import lists there completes the authorization; otherwise paste the full address you were sent to:</p>
+                      <form class="code-row" onsubmit={e=>{e.preventDefault();void completeAuth(l.id,authAnswer);}}>
+                        <label>Address after approval<input type="url" autocomplete="off" spellcheck="false" maxlength="4096" bind:value={authAnswer} aria-describedby={`auth-expiry-${l.id}`}/></label>
+                        <button type="submit" disabled={authBusy||!authAnswer.trim()}>Complete authorization</button>
+                      </form>
+                      <p id={`auth-expiry-${l.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>, once.</p>
+                    {:else if auth.method==='pin'}
+                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Sign in with plex.tv (opens a new tab)</a>{/if} and approve this device. The page shows PIN <code class="user-code" aria-label="Plex PIN">{auth.session.user_code}</code>.</p>
+                      <p>The PIN expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    {:else}
+                      <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to {authLabel(l.id)} and enter this code:</p>
+                      <p class="code-row"><code class="user-code" aria-label={`${authLabel(l.id)} user code`}>{auth.session.user_code}</code>
+                        <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
+                      <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    {/if}
                   </div>
                 {/if}
-                {#if auth.session&&describeSession(auth)}<p role="status" aria-label={`Authorization progress ${l.name}`}>{describeSession(auth)}</p>{/if}
+                {#if auth.session&&describeSession(auth,authLabel(l.id))}<p role="status" aria-label={`Authorization progress ${l.name}`}>{describeSession(auth,authLabel(l.id))}</p>{/if}
                 <div class="actions">
                   {#if sessionActive(auth)}
-                    <button type="button" disabled={authBusy} onclick={()=>checkAuth(l.id)}>Check approval now</button>
+                    {#if auth.method!=='redirect'}<button type="button" disabled={authBusy} onclick={()=>checkAuth(l.id)}>Check approval now</button>{/if}
                     <button type="button" disabled={authBusy} onclick={()=>cancelAuth(l.id)}>Cancel authorization</button>
                   {:else}
-                    <button type="button" disabled={authBusy} onclick={()=>startAuth(l)}>{auth.state==='none'?'Connect with Trakt':'Reconnect with Trakt'}</button>
+                    <button type="button" disabled={authBusy} onclick={()=>startAuth(l)}>{auth.state==='none'?`Connect with ${authLabel(l.id)}`:`Reconnect with ${authLabel(l.id)}`}</button>
                   {/if}
                   {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(l)}>Disconnect</button>{/if}
                 </div>
@@ -629,7 +707,7 @@
         <label class="inline"><input type="checkbox" bind:checked={draft.enabled}/> Enabled</label>
         {#if !editing&&supportedDomains(impl).length>1}
           <label>Media type
-            <select aria-label="Media type" value={draft.media} onchange={e=>{if(draft)draft=withDomain(draft,e.currentTarget.value==='movies'?'movies':'tv');}}>
+            <select aria-label="Media type" value={draft.media} onchange={e=>{if(draft)draft=withDomain(draft,e.currentTarget.value==='movies'?'movies':'tv',impl??undefined);}}>
               {#each supportedDomains(impl) as d (d)}<option value={d}>{DOMAIN_LABELS[d]}</option>{/each}
             </select>
           </label>
@@ -647,6 +725,7 @@
             {/if}
           {/if}
         {/if}
+        {#if legacyAiringNote(draft,impl)}<p class="meta" role="note">{legacyAiringNote(draft,impl)}</p>{/if}
         {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>impl?.implementation!=='trakt'||f.name!=='smart_list_id'||draft?.settings.list_type==='smart_list') as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
@@ -658,16 +737,20 @@
           {:else if f.kind==='select'}
             <label>{f.label}<select aria-label={f.label} value={String(draft.settings[f.name]??"")} onchange={e=>{
                 if(!draft||!impl)return;
-                draft.settings[f.name]=e.currentTarget.value;
-                const minimum=minimumInterval(impl,draft);
+                const value=e.currentTarget.value;
+                if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=value;
+                const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
-              }}>{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
+              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
             <label>{f.label}{f.required?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
           {:else}
             <label>{f.label}{f.required?' *':''}<input type={f.kind==='url'?'url':'text'} autocomplete="off" spellcheck="false" bind:value={draft.settings[f.name]}/></label>
           {/if}
           {#if f.help}<small>{f.help}</small>{/if}
+          {#if impl.implementation==='mal'&&f.name==='redirect_uri'&&draft.settings.redirect_uri!==suggestedRedirect()}
+            <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>Use {suggestedRedirect()}</button>
+          {/if}
         {/each}
         <fieldset class="scope" aria-label="Defaults for added items">
           <legend>Defaults for added {draft.media==='tv'?'series':'movies'}</legend>
@@ -695,8 +778,8 @@
           {/if}
           <label class="inline"><input type="checkbox" bind:checked={draft.enableAutomaticAdd}/> Enable automatic add</label>
           <label class="inline"><input type="checkbox" bind:checked={draft.searchOnAdd}/> Search on add</label>
-          <label>Sync interval (minutes, at least {minimumInterval(impl,draft)})
-            <input type="number" min={minimumInterval(impl,draft)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
+          <label>Sync interval (minutes, at least {minimumInterval(impl,draft.settings,draft.media)})
+            <input type="number" min={minimumInterval(impl,draft.settings,draft.media)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
           </label>
           <div role="group" aria-label="Tags">
             <small>Tags applied to added {draft.media==='tv'?'series':'movies'}</small>

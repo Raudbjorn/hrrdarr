@@ -5,7 +5,10 @@
 //! prefix. Redirects are never followed (so the key cannot leave the configured host): a wrong URL
 //! base surfaces as `redirect`. Optional filters combine with AND; inside one filter any value
 //! matches (quality profile id membership, any shared tag, case-insensitive root-path substring).
-//! The remote row `id` is never an identity; the TVDB/TMDb id is. Remote "monitored" is ignored.
+//! The remote row `id` is never an identity; the TVDB/TMDb id is. Remote "monitored" is ignored,
+//! except that a Sonarr list with `sync_season_monitoring` copies each added series' per-season
+//! monitoring from the source: [`source_seasons`] reads it (`GET {url}/api/v3/series?tvdbId=N`) when
+//! the series is about to be added, because the snapshot stores identities only.
 use super::*;
 use crate::import_lists::model::ListItem;
 
@@ -13,7 +16,7 @@ pub fn sonarr() -> Implementation {
     Implementation {
         name: "sonarr",
         label: "Sonarr (another instance)",
-        description: "Series of another Sonarr instance, optionally filtered by quality profile, tag and root folder.",
+        description: "Series of another Sonarr instance, optionally filtered by quality profile, tag and root folder, optionally copying its per-season monitoring.",
         domains: &[MediaDomain::Tv],
         default_interval_minutes: 360,
         min_interval_minutes: 5,
@@ -49,10 +52,21 @@ fn common(root_label: &'static str, root_help: &'static str) -> Vec<Field> {
     ]
 }
 fn sonarr_fields() -> Vec<Field> {
-    common(
+    let mut fields = common(
         "Root folder filter",
         "Comma separated text; a series matches when its root folder contains any of them (case-insensitive); empty means any.",
-    )
+    );
+    fields.insert(
+        1,
+        field(
+            "sync_season_monitoring",
+            "Sync season monitoring",
+            FieldKind::Boolean,
+            "Added series monitor exactly the seasons monitored on the other instance; off applies this list's monitor setting.",
+        )
+        .with_default(SettingValue::Bool(false)),
+    );
+    fields
 }
 fn radarr_fields() -> Vec<Field> {
     common(
@@ -168,4 +182,63 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let filters = Filters::from_list(list)?;
     let document = get_json(transport, join(base, path), &[("x-api-key", key)]).await?;
     parse(list.media, &filters, &document)
+}
+
+/// Most seasons accepted for one source series.
+const MAX_SEASONS: usize = 1000;
+
+/// Per-season monitoring of series `tvdb` in a Sonarr series document: `Ok(None)` when the document
+/// has no such series. Season numbers must be distinct non-negative integers with a boolean flag;
+/// anything else is a corrupt document.
+pub fn parse_seasons(document: &Value, tvdb: i64) -> Result<Option<Vec<(i64, bool)>>, FetchError> {
+    let rows = document.as_array().ok_or(FetchError::InvalidResponse)?;
+    let mut found = None;
+    for row in rows {
+        let object = row.as_object().ok_or(FetchError::InvalidResponse)?;
+        if sentinel_id(object.get("tvdbId"))? != Some(tvdb) {
+            continue;
+        }
+        if found.is_some() {
+            // Two source rows claim the same series: which monitoring to copy is unknowable.
+            return Err(FetchError::InvalidResponse);
+        }
+        let seasons = match object.get("seasons") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(seasons)) if seasons.len() <= MAX_SEASONS => seasons
+                .iter()
+                .map(|season| {
+                    let number = season
+                        .get("seasonNumber")
+                        .and_then(Value::as_i64)
+                        .filter(|n| (0..=MAX_SAFE).contains(n));
+                    let monitored = season.get("monitored").and_then(Value::as_bool);
+                    number.zip(monitored).ok_or(FetchError::InvalidResponse)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(Value::Array(_)) => return Err(FetchError::ResourceLimit),
+            Some(_) => return Err(FetchError::InvalidResponse),
+        };
+        let distinct: BTreeSet<i64> = seasons.iter().map(|(n, _)| *n).collect();
+        if distinct.len() != seasons.len() {
+            return Err(FetchError::InvalidResponse);
+        }
+        found = Some(seasons);
+    }
+    Ok(found)
+}
+
+/// Reads the source's current per-season monitoring for one series (Sonarr lists only).
+pub async fn source_seasons(
+    transport: &Transport,
+    list: &ListRuntime,
+    tvdb: i64,
+) -> Result<Option<Vec<(i64, bool)>>, FetchError> {
+    if list.implementation != "sonarr" || list.media != MediaDomain::Tv {
+        return Err(FetchError::Unsupported);
+    }
+    let base = list.need_text("url")?;
+    let key = list.need_secret("api_key")?;
+    let url = join(base, &format!("api/v3/series?tvdbId={tvdb}"));
+    let document = get_json(transport, url, &[("x-api-key", key)]).await?;
+    parse_seasons(&document, tvdb)
 }
