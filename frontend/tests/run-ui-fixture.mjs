@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const journey = process.argv[2];
-assert.ok(process.argv.length === 3 && ['scn007', 'library-editor', 'library-filters', 'workspace-filters'].includes(journey),
+assert.ok(process.argv.length === 3 && ['scn007', 'calendar', 'display', 'statistics', 'ui-settings', 'library-preferences', 'tv-source', 'library-editor', 'library-filters', 'workspace-filters'].includes(journey),
   'Expected a supported UI fixture journey');
 process.umask(0o077);
 const frontend = dirname(import.meta.dirname);

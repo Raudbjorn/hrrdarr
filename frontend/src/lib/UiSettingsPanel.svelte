@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DisplayControls from './DisplayControls.svelte';
   import type { UiSettings, MediaDomain } from './api.generated';
   import { certificationCountries, getUiSettings, saveUiSettings, type Result } from './api';
   import { tick, untrack } from 'svelte';
@@ -85,6 +86,7 @@
           <label>Sort by<select bind:value={view.sort}><option value="title">Title</option><option value="added">Date added</option><option value="year">Year</option></select></label>
           <label><input type="checkbox" bind:checked={view.descending}/>Descending</label>
         </div>
+        <DisplayControls {domain} value={view.display} onchange={display=>{view.display=display;edit();}} />
         <label><input type="checkbox"
           checked={draft.color_impaired_domains?.includes(domain) ?? false}
           onchange={event=>setCalendar(domain,event.currentTarget.checked)}/>

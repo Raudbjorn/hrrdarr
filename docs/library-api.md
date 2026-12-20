@@ -354,7 +354,9 @@ The downloaded-scan worker consumes this helper while it evaluates each candidat
 
 `GET /api/v1/{tv,movies}/statistics` accepts `q` and the same saved filter
 ID and revision pair as the library list. Totals and breakdowns use one read
-transaction and include all matching titles before pagination. Status, profile,
+transaction and include all matching titles before pagination. Each title is
+assigned to the deepest configured root that strictly contains its path
+in its own library. Unmatched paths use the null group. Root, status, profile,
 tag and file quality groups report distinct titles, active files and recorded
 bytes. A missing size makes its group's byte count unknown. A title can occur
 in multiple tag or quality groups. Unknown values use a null group name. The

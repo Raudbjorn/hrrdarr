@@ -13,11 +13,14 @@
 
   let editing=$state<LibrarySavedFilter|null|undefined>(undefined);
   let notice=$state('');
+  function ordered(items:LibrarySavedFilter[]){
+    return items.sort((a,b)=>a.label.localeCompare(b.label) || a.id-b.id);
+  }
   function finish(saved:LibrarySavedFilter|null) {
     const original=editing;
     editing=undefined;
     choices=(choices??[]).filter(item=>item.id!==original?.id);
-    if(saved)choices.push(saved);
+    if(saved)choices=ordered([...choices,saved]);
     selected=saved?String(saved.id):'';
     notice=saved?'List filter saved.':'List filter deleted.';
     if(original && original.id===active?.id)onapply(saved);
@@ -38,7 +41,8 @@
     const result=await listSavedFilters(domain);
     busy=false;
     if (!result.ok) { error=result.error; return; }
-    choices=result.data.filter(item=>statistics || item.view!=='statistics');
+    const views=domain==='tv'?['series','seriesIndex']:['movie','movies','movieIndex'];
+    choices=ordered(result.data.filter(item=>views.includes(item.view) || (statistics && item.view==='statistics')));
     if(active && choices.some(item=>item.id===active?.id && !item.unsupported)) selected=String(active.id);
   }
 </script>

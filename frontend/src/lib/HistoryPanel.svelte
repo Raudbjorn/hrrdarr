@@ -1,11 +1,12 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import {getHistory} from './api';
+  import SavedViews from './SavedViews.svelte';
   import type {HistoryQuery} from './api.generated';
-  import {buildHistoryQuery,describeHistoryFailure,describeHistoryPage,emptyHistoryForm,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_LIMIT,HISTORY_MAX_OFFSET,HISTORY_NOTES,type HistoryErrorView,type HistoryPageView} from './history-view';
+  import {buildHistoryQuery,describeHistoryFailure,describeHistoryPage,emptyHistoryForm,savedHistoryView,SOURCE_EVENT_LABELS,type HistoryForm,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_LIMIT,HISTORY_MAX_OFFSET,HISTORY_NOTES,type HistoryErrorView,type HistoryPageView} from './history-view';
   let form=$state(emptyHistoryForm()),formErrors=$state<string[]>([]);
   let applied=$state<HistoryQuery|null>(null),page=$state<HistoryPageView|null>(null),failure=$state<HistoryErrorView|null>(null),loading=$state(false);
-  let alive=true,epoch=0;
+  let alive=true,epoch=0,attempted:HistoryQuery={limit:HISTORY_DEFAULT_LIMIT,offset:0};
   let eventType=$state(''), quality=$state(''), languages=$state('');
   const events=$derived(page?.events ?? []);
   const types=$derived([...new Set(events.map(event=>event.eventLabel))].sort());
@@ -19,6 +20,7 @@
   function clearPageFilters(){eventType=quality=languages='';}
   async function run(query:HistoryQuery){
     const version=++epoch;
+    attempted=query;
     loading=true;failure=null;
     const result=await getHistory(query);
     if(!alive||version!==epoch)return;
@@ -28,8 +30,8 @@
     if(described.kind==='error'){page=null;failure={code:'invalid_response',status:null,title:'Unrecognised response',advice:'The response did not match the history contract and was not displayed.',retryable:true,message:described.message};return;}
     applied=query;page=described.view;clearPageFilters();
   }
-  function apply(event:SubmitEvent){
-    event.preventDefault();
+  function apply(event?:SubmitEvent){
+    event?.preventDefault();
     const built=buildHistoryQuery(form);
     if(!built.ok){formErrors=built.errors;return;}
     formErrors=[];
@@ -38,7 +40,8 @@
   }
   function reset(){form=emptyHistoryForm();formErrors=[];void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});}
   function go(offset:number|null){if(offset===null||!applied||loading)return;form.offset=String(offset);void run({...applied,offset});}
-  function retry(){void run(applied??{limit:HISTORY_DEFAULT_LIMIT,offset:0});}
+  function retry(){void run(attempted);}
+  function restore(saved:HistoryForm){form=saved;apply();}
   onMount(()=>{void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});return()=>{alive=false;++epoch;};});
 </script>
 <section class="history" aria-label="History" aria-busy={loading}>
@@ -63,6 +66,19 @@
     <label>Media type
       <select bind:value={form.mediaType}><option value="">Any</option><option value="tv">TV</option><option value="movies">Movies</option></select>
     </label>
+    <label>History order<select bind:value={form.order}>
+      <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+    </select></label>
+    <label>Event origin<select bind:value={form.origin}>
+      <option value="">All origins</option><option value="native_import">Native imports</option>
+      <option value="native_deletion">Native deletions</option><option value="source_snapshot">Source snapshots</option>
+    </select></label>
+    <label>Snapshot event<select bind:value={form.sourceEvent}>
+      <option value="">Any recorded event</option>
+      {#each Object.entries(SOURCE_EVENT_LABELS) as [key,label] (key)}<option value={key}>{label}</option>{/each}
+    </select></label>
+    <label>Snapshot quality ID<input bind:value={form.qualityId} inputmode="numeric" /></label>
+    <label>Snapshot language ID<input bind:value={form.languageId} inputmode="numeric" /></label>
     <label>Series ID<input bind:value={form.seriesId} inputmode="numeric" autocomplete="off" /></label>
     <label>Season (requires series)<input bind:value={form.season} inputmode="numeric" autocomplete="off" /></label>
     <label>Episode ID<input bind:value={form.episodeId} inputmode="numeric" autocomplete="off" /></label>
@@ -76,6 +92,8 @@
     <button type="submit" disabled={loading}>Apply filters</button>
     <button type="button" disabled={loading} onclick={reset}>Reset</button>
   </form>
+  <SavedViews label="History" scope={`history.${form.mediaType||'all'}`} disabled={loading}
+    current={()=>form} decode={raw=>savedHistoryView(raw,form.mediaType)} apply={restore} {reset}/>
   {#if page}
     {#if page.events.length}
       <fieldset disabled={loading}>

@@ -690,6 +690,30 @@ async fn ical_feeds_are_valid_stable_and_fail_closed() {
         ),
     )
     .await;
+    let (status, _, premieres) = fetch(
+        &app.base,
+        "/feed/v1/calendar/tv.ics?premieres_only=true&all_day=true",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_wire_format(&premieres);
+    let starts = format!("DTSTART;VALUE=DATE:{}", tomorrow.replace('-', ""));
+    assert_eq!(vevents(&premieres).len(), 2);
+    assert_eq!(premieres.matches(&starts).count(), 2);
+    assert!(!premieres.contains("episode-2@hrrdarr") && !premieres.contains("DURATION:"));
+    let window = format!("start={tomorrow}&end={}&premieres_only=true", ymd(2));
+    let openers = ok(&app.base, &format!("/api/v1/tv/calendar?{window}")).await;
+    assert_eq!(events(&openers), ["episode-1", "episode-3"]);
+    assert_eq!(openers["active_search_ids"], serde_json::json!([]));
+    assert_eq!(openers["queued_ids"], serde_json::json!([]));
+    for path in [
+        format!("/api/v1/movies/calendar?{window}"),
+        format!("/api/v1/tv/calendar?{window}&all_day=true"),
+        "/feed/v1/calendar/movies.ics?all_day=true".into(),
+        "/feed/v1/calendar/tv.ics?all_day=maybe".into(),
+    ] {
+        assert_eq!(fetch(&app.base, &path).await.0, 400, "{path}");
+    }
     let (status, kind, tv) = fetch(&app.base, "/feed/v1/calendar/tv.ics").await;
     assert_eq!(
         (status, kind.as_str()),

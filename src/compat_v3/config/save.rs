@@ -267,7 +267,7 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             .await?;
         }
         Section::Usability => {
-            unchanged(v, "uiLanguage", 1i32)?;
+            unchanged(v, "uiLanguage", ui_language_id(c, domain).await?)?;
             let mode = v
                 .remove("enableColorImpairedMode")
                 .and_then(|v| v.as_bool())

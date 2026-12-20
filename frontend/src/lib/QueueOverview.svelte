@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import PendingReleases from './PendingReleases.svelte';
+  import SavedViews from './SavedViews.svelte';
+  import {savedQueueView, type QueueView} from './saved-views';
   import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
@@ -43,22 +45,34 @@
       refresh++;
     } finally { marking = false; }
   }
-  let media = $state<MediaDomain | ''>(''), search = $state('');
-  const visible = $derived(scopes.filter(scope => !media || scope.domain === media));
-  const term = $derived(search.trim().toLocaleLowerCase());
+  function defaults():QueueView{return {media:'',search:'',sort:'name',descending:false};}
+  let view=$state<QueueView>(defaults()), search=$state('');
+  const media=$derived(view.media);
+  const term=$derived(view.search.toLowerCase());
+  function applyView(next:QueueView) {
+    page(0);
+    view=next;
+    search=next.search;
+  }
+  $effect(()=>{
+    const query=search.trim();
+    if(query===view.search)return;
+    const timer=setTimeout(()=>applyView({...view,search:query}),200);
+    return ()=>clearTimeout(timer);
+  });
   const positions = new Map<string, number>();
   const domains: MediaDomain[] = ['tv', 'movies'];
   function page(next: number) { positions.clear(); scopes = []; offset = next; }
   function move(key: string, next: number) { positions.set(key, next); refresh++; }
 
   $effect(() => {
-    const start = offset;
+    const start = offset, filters = view, query = term;
     refresh; providerVersion;
     let stopped = false, reading = false, timer: ReturnType<typeof setTimeout>;
     async function read() {
       if (reading || stopped || document.hidden) return;
       reading = busy = true;
-      const clients = await listQueueClients(start);
+      const clients = await listQueueClients(start, filters.media||undefined);
       if (stopped) return;
       if (!clients.ok) {
         error = clients.error;
@@ -69,12 +83,17 @@
         total = result.total; limit = result.limit; error = '';
         // The client page is capped at four, each with at most two independent scopes.
         const observations = await Promise.all(result.items.flatMap(client => domains
-          .filter(domain => client.settings[domain])
+          .filter(domain => (!filters.media || domain===filters.media) && client.settings[domain])
           .map(async (domain): Promise<Scope> => {
             const key = `${client.id}:${client.revision}:${domain}`;
             const scope = { domain, key, name: client.name, media: domain === 'tv' ? 'TV' : 'Movies',
               target: { provider_id: client.id, media_type: domain }, provider_revision: client.revision };
-            const response = await getQueueSnapshot(scope.target, positions.get(key));
+            // Matching a client name includes all of its observations. Other terms
+            // filter the complete native snapshot before paging and receipt lookup.
+            const response = await getQueueSnapshot(scope.target, positions.get(key), {
+              q:client.name.toLowerCase().includes(query)?undefined:filters.search,
+              sort:filters.sort,descending:filters.descending
+            });
             if (!response.ok) return response.code === 'queue_snapshot_unavailable' ? scope : { ...scope, error: response.error };
             const snapshot = response.data;
             if (snapshot.provider_revision !== client.revision || snapshot.target.provider_id !== client.id || snapshot.target.media_type !== domain)
@@ -104,10 +123,20 @@
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
   <div role="search" aria-label="Queue filters">
-    <label>Queue media<select bind:value={media}><option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option></select></label>
-    <label>Search this queue page<input type="search" maxlength="120" bind:value={search} /></label>
-    <button onclick={()=>{media='';search='';}}>Clear queue filters</button>
+    <label>Queue media<select value={media} onchange={event=>applyView({...view,media:event.currentTarget.value as QueueView['media'],search:search.trim()})}>
+      <option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option>
+    </select></label>
+    <label>Search client downloads<input type="search" maxlength="120" bind:value={search} /></label>
+    <label>Sort downloads by<select value={view.sort} onchange={event=>applyView({...view,sort:event.currentTarget.value as QueueView['sort'],search:search.trim()})}>
+      <option value="name">Name</option><option value="progress">Progress</option><option value="status">Client status</option>
+    </select></label>
+    <label>Download order<select value={view.descending?'desc':'asc'} onchange={event=>applyView({...view,descending:event.currentTarget.value==='desc',search:search.trim()})}>
+      <option value="asc">Ascending</option><option value="desc">Descending</option>
+    </select></label>
+    <button onclick={()=>applyView(defaults())}>Clear queue filters</button>
   </div>
+  <SavedViews label="Queue" scope={`queue.${media||'all'}`} disabled={disabled||marking}
+    current={()=>({...view,search})} decode={raw=>savedQueueView(raw,media)} apply={applyView} reset={()=>applyView(defaults())}/>
   {#if error}<p role="alert">Cannot read enabled clients: {error}</p>
   {:else if !scopes.length}
     {#if busy}<p role="status">Reading client downloads…</p>
@@ -115,8 +144,7 @@
   {:else}
     <p>Reload reads saved results. Refresh checks the client and can start enabled imports.
       Actions depend on client support and transfer state. Removal requires a completed import or a confirmed failure.</p>
-    {#if !visible.length}<p role="status">No matching clients on this page.</p>{/if}
-    {#each visible as scope (scope.key)}
+    {#each scopes as scope (scope.key)}
       {@const snapshot = scope.snapshot}
       {@const label = `${scope.name} · ${scope.media}`}
       <header class="scope">
@@ -127,11 +155,11 @@
       {#if scope.error}<p role="alert">{label} unavailable: {scope.error}</p>
       {:else if !snapshot}<p>{label}: no successful observation yet.</p>
       {:else}
-        {@const matches = snapshot.items.filter(item => !term || [scope.name,item.download.name,item.download.status,item.download.category].some(value => value?.toLocaleLowerCase().includes(term)))}
-        {#if matches.length}
+        {#if snapshot.items.length}
+          <p role="status">Showing {snapshot.offset+1}–{snapshot.offset+snapshot.items.length} of {snapshot.total} {term?'matching ':''}downloads.</p>
           <table aria-label={label}>
             <thead><tr><th>Download</th><th>Client status</th><th>Library</th><th>Client actions</th></tr></thead>
-            <tbody>{#each matches as item (item.download.hash)}
+            <tbody>{#each snapshot.items as item (item.download.hash)}
               <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
@@ -144,7 +172,7 @@
               </tr>
             {/each}</tbody>
           </table>
-        {:else if snapshot.items.length}<p>No matching downloads on this page.</p>
+        {:else if term && !snapshot.total}<p>No matching downloads for this client.</p>
         {:else}<p>{snapshot.total ? 'Queue changed. Returning to the first page…' : 'No downloads observed.'}</p>{/if}
         {#if snapshot.total > snapshot.limit || snapshot.offset}
           <div role="group" aria-label={label}>

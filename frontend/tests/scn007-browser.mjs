@@ -302,8 +302,15 @@ try{
  assert.equal((await commandsFor('episode',regatta)).length,0,'Unselected future episode was not searched');
  assert.equal((await commandsFor('movie',rerun.id)).length,0,'Unselected cutoff movie was not searched');
 
- // ---- 4. Activity: polled transitions queued -> running -> failed(no_eligible_release). ----
- await navigate(page, 'Queue');
+ // ---- 4. Follow actual queued Calendar searches into Activity without submitting a second one. ----
+ const queuedTv=await api('get',`/api/v1/tv/calendar?start=${addDays(today,-7)}&end=${addDays(today,14)}`);
+ const queuedMovies=await api('get',`/api/v1/movies/calendar?start=${addDays(today,-7)}&end=${addDays(today,14)}`);
+ assert.deepEqual(queuedTv.active_search_ids,[arrival,storm].sort((a,b)=>a-b));
+ assert.deepEqual(queuedMovies.active_search_ids,[premiere.id]);
+ await navigate(page,'Calendar');
+ await showMonthOf(airDay[arrival]);
+ const queueLink=cal.locator('li.entry.tv').filter({hasText:'Harbor arrival'}).getByRole('link',{name:'Search in progress'});
+ await queueLink.press('Enter');
  for(const id of commandIds)await until(()=>searchState(id),s=>s?.status==='queued'&&s.text.includes('Queued'),`Activity shows queued ${id}`);
  assert.ok((await searchState(tvReceipt.commands[0].command_id)).text.includes(`Episode ${arrival}`));
  assert.ok((await searchState(movieReceipt.commands.find(c=>c.target.id===premiere.id).command_id)).text.includes(`Movie ${premiere.id}`),'Equal numeric IDs keep their typed target labels');

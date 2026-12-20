@@ -17,7 +17,8 @@ const panels = `<script>
   let version = $state(0);
 </script>
 <button onclick={() => version++}>Change provider version</button>
-<QueueOverview providerVersion={version} />
+{#snippet clientControls()}{/snippet}
+<QueueOverview providerVersion={version} {clientControls} disabled={false} onrefresh={() => {}} />
 <WantedPanel kind="missing" onkind={() => {}} />`;
 const server = await createServer({
   root, cacheDir, configFile:false, logLevel:'error',
@@ -44,6 +45,10 @@ try {
     const request=route.request();
     const {pathname,searchParams:q}=new URL(request.url());
     const offset=Number(q.get('offset')??0);
+    if(pathname==='/api/v1/config/ui'){
+      const defaults={layout:'table',sort:'title',descending:false,limit:25,filters:[]};
+      return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:defaults,movies:defaults}}});
+    }
     if(pathname.endsWith('/providers')){
       const clients=q.has('enabled_clients');
       const provider={id:clients?clientId:indexerId,revision:1,name:clients?'Fixture client':'Fixture indexer',
@@ -60,12 +65,17 @@ try {
       return route.fulfill({json:{media_type:'tv',kind:'missing',items:n===3?[]:[row],total:n>=3?50:51,offset,limit:50,
         sort:'air_date',direction:'asc',monitored:'monitored',evaluated_at:1,diagnostics:{}}});
     }
+    if(pathname==='/api/v1/rss/candidates'){
+      return route.fulfill({json:{items:[],total:0,limit:25,offset}});
+    }
     if(pathname.endsWith('/queue')){
       const n=queueOffsets.push(offset);
       if(n===3) await queueGate;
-      const download={name:'Download '+n,status:'downloading',progress:0.5,category:'tv'};
+      const download={hash:'a'.repeat(40),domain:'tv',name:'Download '+n,status:'downloading',progress:0.5,category:'tv'};
+      const observation={download,association:null,receipt_id:null,client_actions:[],last_control:null,
+        processing:null,failed:false,can_mark_failed:false};
       return route.fulfill({json:{target:{provider_id:clientId,media_type:'tv'},provider_revision:1,
-        items:[3,6].includes(n)?[]:[{download}],total:26,limit:25,offset,updated_at:1}});
+        items:[3,6].includes(n)?[]:[observation],total:26,limit:25,offset,observed_at:1,command_id:null}});
     }
     errors.push(pathname);
     return route.fulfill({status:404,json:{}});

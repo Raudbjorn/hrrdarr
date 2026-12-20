@@ -1,6 +1,8 @@
 <script lang="ts">
   import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibrarySavedFilter, LibraryPatch, LibraryUpdate, MediaDomain} from './api.generated';
-  import {fileBlob, installedFiles} from './api';
+  import {fileBlob, installedFiles, listLibrary} from './api';
+  import {completeSelection} from './saved-views';
+  import {columnKeys} from './display';
   import {formatBytes} from './backup-view';
   import LibraryBulkEditor from './LibraryBulkEditor.svelte';
   import SelectedSeasons from './SelectedSeasons.svelte';
@@ -8,15 +10,17 @@
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor} from './routes';
 
-  let {domain,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
-    domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
-    onmove:(ids:number[])=>void;
+  let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+    columns?:typeof columnKeys;domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
+    onmove:(ids:number[],owners:LibraryItem[])=>void;
     savedFilter:LibrarySavedFilter|null;onfilter:(value:LibrarySavedFilter|null)=>void;
     ontags:(ids:number[])=>void;
-    onrefresh:(ids:number[])=>Promise<void>;refreshingTitles:boolean;
-    onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch | LibraryUpdate[])=>Promise<boolean>;
+    onrefresh:(ids:number[],owners:LibraryItem[])=>Promise<void>;refreshingTitles:boolean;
+    onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch | LibraryUpdate[],owners:LibraryItem[])=>Promise<boolean>;
     query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
   }=$props();
+  const showDetails=$derived(columns.includes('profile') || columns.includes('size'));
+  const showFacts=$derived(columns.includes('files') || columns.includes('monitoring'));
   function poster(node: HTMLImageElement, path: string) {
     if (!installedFiles()) { node.src = path; return; }
     const abort = new AbortController();
@@ -42,18 +46,56 @@
   let checked=$state<number[]>([]);
   let search=$state('');
   const collection=$derived(domain==='tv'?'Series':'Movies');
-  const ids=$derived(checked.filter(id=>page?.items.some(item=>item.id===id)));
-  function load(offset=0) {checked=[];onload(offset);}
+  // The editor accepts up to 200 titles in one atomic write. Capture them in
+  // one server read with the same revision, title term and order as the visible page.
+  const editorLimit=200;
+  let choosing=$state(false), selectionError=$state(''), selectionVersion=0;
+  let captured=$state.raw<{scope:string;result:LibraryPage}|null>(null);
+  const signature=$derived(JSON.stringify([domain,query,savedFilter?.id,savedFilter?.revision,sort,descending]));
+  function identity(item:LibraryItem){return item?.media_type===domain?item.id:undefined;}
+  const complete=$derived(captured && page && captured.scope===signature &&
+    completeSelection(page,captured.result,editorLimit,identity));
+  const owners=$derived(captured ? (complete ? captured.result.items : []) : page?.items??[]);
+  const ids=$derived(checked.filter(id=>owners.some(item=>item.id===id)));
+  function clearSelection() {++selectionVersion;checked=[];captured=null;preset='';selectionError='';}
+  function load(offset=0, paging=false) {
+    if(!paging||!captured)clearSelection();
+    onload(offset);
+  }
+  $effect(()=>{
+    if(captured && !complete){
+      clearSelection();
+      selectionError='The matches changed. Select the current titles again.';
+    }
+  });
+  async function selectMatches(){
+    if(!page||locked||loading||page.total>editorLimit)return;
+    clearSelection();
+    const previous=page, scope=signature, version=selectionVersion;
+    choosing=true;
+    const response=await listLibrary(domain,0,{q:query,saved_filter:savedFilter?.id,
+      filter_revision:savedFilter?.revision,sort,descending,limit:editorLimit});
+    choosing=false;
+    if(version!==selectionVersion || previous!==page || scope!==signature)return;
+    if(!response.ok){selectionError=response.error;return;}
+    const matches=completeSelection(previous,response.data,editorLimit,identity);
+    if(!matches){selectionError='The result changed or was incomplete. Refresh the library and select again.';return;}
+    captured={scope,result:response.data};
+    checked=matches;
+  }
+  function toggle(item:LibraryItem){
+    checked=checked.includes(item.id)?checked.filter(id=>id!==item.id):[...checked,item.id];
+  }
   let preset=$state<EpisodeMonitoringPreset | ''>('');
   let pending=$state(false);
-  const locked=$derived(parentLocked||pending);
+  const locked=$derived(parentLocked||pending||choosing);
   async function monitor(patch:LibraryPatch | LibraryUpdate[]){
     const targets = Array.isArray(patch) ? patch.map(item => item.id) : ids;
-    if(locked || !targets.length || !targets.every(id => ids.includes(id))) return false;
+    if(locked || targets.length>editorLimit || !targets.length || !targets.every(id => ids.includes(id))) return false;
     pending=true;
     try {
-      const saved=await onmonitor(targets,patch);
-      if(saved){checked=[];preset='';}
+      const saved=await onmonitor(targets,patch,owners);
+      if(saved)clearSelection();
       return saved;
     } finally {pending=false;}
   }
@@ -62,7 +104,7 @@
 <aside aria-label="Library collection" aria-busy={loading}>
   <div class="row"><h2>{collection}</h2><button disabled={loading} onclick={()=>load(page?.offset??0)}>Refresh library</button></div>
   <LibraryFilters {domain} active={savedFilter} disabled={loading||locked}
-    onapply={next=>{checked=[];preset='';onfilter(next);}} />
+    onapply={next=>{clearSelection();onfilter(next);}} />
   {#if loading}<p role="status">Loading library…</p>{/if}
   {#if page && (page.total || query || savedFilter)}
     <form class="row" role="search" onsubmit={e=>{e.preventDefault();query=search.trim();load();}}>
@@ -90,14 +132,21 @@
     </div>
     <p class="muted" aria-live="polite">{page.total} {query||savedFilter?'matches':'in library'}</p>
     {#if page.items.length}
-      <button disabled={locked||loading} onclick={()=>checked=page.items.map(item=>item.id)}>Select titles on this page</button>
+      <button disabled={locked||loading||page.items.length>editorLimit} onclick={()=>{clearSelection();checked=page.items.map(item=>item.id);}}>Select titles on this page</button>
+      {#if page.total>page.items.length && page.total<=editorLimit}
+        <button disabled={locked||loading} onclick={selectMatches}>Select all {page.total} matches</button>
+      {:else if page.total>editorLimit}
+        <p>Bulk edits accept up to {editorLimit} titles. Narrow the results or select individual titles.</p>
+      {/if}
+      {#if choosing}<p role="status">Checking all matches…</p>{/if}
+      {#if selectionError}<p role="alert">{selectionError}</p>{/if}
     {/if}
     {#if ids.length}
       <div class="actions" role="group" aria-label="Selected titles">
-        <strong>{ids.length} selected</strong>
-        <button disabled={locked||loading||ids.length>20} onclick={()=>onmove(ids)}>Move selected folders</button>
+        <strong>{ids.length} selected{captured?' across all pages':''}</strong>
+        <button disabled={locked||loading||ids.length>20} onclick={()=>onmove(ids,owners)}>Move selected folders</button>
         {#if ids.length>20}<span>Select at most 20 titles for a folder move.</span>{/if}
-        <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids);checked=[];preset='';}}>Refresh selected metadata</button>
+        <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids,owners);clearSelection();}}>Refresh selected metadata</button>
         <button disabled={locked} onclick={()=>monitor({monitored:true})}>Monitor selected</button>
         <button disabled={locked} onclick={()=>monitor({monitored:false})}>Unmonitor selected</button>
         {#if domain==='tv'}
@@ -107,10 +156,10 @@
         {/if}
         <button disabled={locked||loading||ids.length>25} onclick={()=>ontags(ids)}>Edit tags for selection</button>
         {#if ids.length>25}<p>Choose at most 25 titles for a tag edit.</p>{/if}
-        <button disabled={locked} onclick={()=>checked=[]}>Clear selection</button>
+        <button disabled={locked} onclick={clearSelection}>Clear selection</button>
         {#key ids.join(',')}
           {#if domain==='tv' && ids.length<=25}
-            <SelectedSeasons owners={page.items.filter(item=>ids.includes(item.id))}
+            <SelectedSeasons owners={owners.filter(item=>ids.includes(item.id))}
               disabled={locked||loading||presetLocked||refreshingTitles} apply={monitor}/>
           {/if}
           <LibraryBulkEditor {domain} count={ids.length} disabled={locked||loading||presetLocked||refreshingTitles} apply={async patch=>{await monitor(patch);}}/>
@@ -118,31 +167,33 @@
       </div>
     {/if}
     {#snippet checkbox(item:LibraryItem)}
-      <input type="checkbox" disabled={locked} value={item.id} bind:group={checked} aria-label={`Select ${item.title}`} />
+      <input type="checkbox" disabled={locked||(!checked.includes(item.id)&&ids.length>=editorLimit)} value={item.id} checked={checked.includes(item.id)} onchange={()=>toggle(item)} aria-label={`Select ${item.title}`} />
     {/snippet}
     {#snippet title(item:LibraryItem)}
-      <span class="name" id={`title-${domain}-${item.id}`}>{item.title}<small>{item.year??'Year unknown'}</small></span>
+      <span class="name" id={`title-${domain}-${item.id}`}>{item.title}{#if columns.includes('year')}<small>{item.year??'Year unknown'}</small>{/if}</span>
     {/snippet}
     {#snippet details(item:LibraryItem)}
       <span class="metadata">
-        <span>{item.settings.profile_name ?? 'No profile'}</span>
-        <small>{item.statistics.size_on_disk===null?'Size unknown':formatBytes(item.statistics.size_on_disk)}</small>
+        {#if columns.includes('profile')}<span>{item.settings.profile_name ?? 'No profile'}</span>{/if}
+        {#if columns.includes('size')}<small>{item.statistics.size_on_disk===null?'Size unknown':formatBytes(item.statistics.size_on_disk)}</small>{/if}
       </span>
     {/snippet}
     {#snippet facts(item:LibraryItem)}
-      <span class="facts" id={`facts-${domain}-${item.id}`}>{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}<small>{item.monitored?'Monitored':'Unmonitored'}</small></span>
+      <span class="facts" id={`facts-${domain}-${item.id}`}>{#if columns.includes('files')}{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}{/if}{#if columns.includes('monitoring')}<small>{item.monitored?'Monitored':'Unmonitored'}</small>{/if}</span>
     {/snippet}
     {#if layout==='table'}
       <table aria-label={collection}>
-        <thead><tr><th scope="col">Select</th><th scope="col">Title</th><th scope="col" class="extra">Profile and size</th><th scope="col">Files</th></tr></thead>
+        <thead><tr><th scope="col">Select</th><th scope="col">Title</th>
+          {#if showDetails}<th scope="col" class="extra">{columns.includes('profile')?(columns.includes('size')?'Profile and size':'Profile'):'Size'}</th>{/if}
+          {#if showFacts}<th scope="col">{columns.includes('files')?'Files':'Monitoring'}</th>{/if}</tr></thead>
         <tbody>
           {#each page.items as item (item.id)}
             <tr>
               <td>{@render checkbox(item)}</td>
               <td><button class="item" disabled={locked} aria-current={selected===item.id?'true':undefined}
-                aria-labelledby={`title-${domain}-${item.id} facts-${domain}-${item.id}`} onclick={()=>onselect(item.id)}>{@render title(item)}</button></td>
-              <td class="extra">{@render details(item)}</td>
-              <td>{@render facts(item)}</td>
+                aria-labelledby={`title-${domain}-${item.id}`+(showFacts?` facts-${domain}-${item.id}`:'')} onclick={()=>onselect(item.id)}>{@render title(item)}</button></td>
+              {#if showDetails}<td class="extra">{@render details(item)}</td>{/if}
+              {#if showFacts}<td>{@render facts(item)}</td>{/if}
             </tr>
           {/each}
         </tbody>
@@ -160,16 +211,16 @@
                 {/if}
               </span>
               {@render title(item)}
-              {@render facts(item)}
-              {@render details(item)}
+              {#if showFacts}{@render facts(item)}{/if}
+              {#if showDetails}{@render details(item)}{/if}
             </button>
           </li>
         {/each}
       </ul>
     {/if}
     {#if page.total>page.limit}
-      <div class="row"><button disabled={loading||!page.offset} onclick={()=>load(Math.max(0,page!.offset-page!.limit))}>Previous library page</button>
-      <button disabled={loading||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit)}>Next library page</button></div>
+      <div class="row"><button disabled={loading||!page.offset} onclick={()=>load(Math.max(0,page!.offset-page!.limit),true)}>Previous library page</button>
+      <button disabled={loading||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit,true)}>Next library page</button></div>
     {/if}
   {:else if page && !loading}
     <div class="empty">

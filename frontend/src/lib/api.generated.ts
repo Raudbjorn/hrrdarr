@@ -108,11 +108,11 @@ export type BlocklistTarget = { "media_type": "tv", series_id: number, episode_i
 
 export type CalendarDiagnostics = { invalid_dates: number, date_only_air_dates: number | null, };
 
-export type CalendarFeedQuery = { past_days?: number, future_days?: number, unmonitored?: boolean, tags?: string, specials?: boolean, release_types?: string, };
+export type CalendarFeedQuery = { past_days?: number, future_days?: number, all_day?: boolean, unmonitored?: boolean, tags?: string, specials?: boolean, premieres_only?: boolean, release_types?: string, };
 
-export type CalendarPage<T> = { media_type: MediaDomain, start: string, end: string, first_date: string, end_date: string, include_unmonitored: boolean, include_specials: boolean, release_types: Array<MovieReleaseType>, tags: Array<number>, items: Array<T>, total: number, limit: number, evaluated_at: number, diagnostics: CalendarDiagnostics, };
+export type CalendarPage<T> = { media_type: MediaDomain, start: string, end: string, first_date: string, end_date: string, include_unmonitored: boolean, include_specials: boolean, release_types: Array<MovieReleaseType>, tags: Array<number>, items: Array<T>, active_search_ids: Array<number>, queued_ids: Array<number>, total: number, limit: number, evaluated_at: number, diagnostics: CalendarDiagnostics, };
 
-export type CalendarQuery = { start: string, end: string, unmonitored?: boolean, tags?: string, specials?: boolean, release_types?: string, };
+export type CalendarQuery = { start: string, end: string, unmonitored?: boolean, tags?: string, specials?: boolean, premieres_only?: boolean, release_types?: string, };
 
 export type CalendarRuntimeSource = "series" | "episode";
 
@@ -288,6 +288,8 @@ export type CustomFormatPreset = { label: string, specification: CustomFormatSpe
 export type CustomFormatSchema = { version: number, media_type: MediaDomain, conditions: Array<CustomFormatCondition>, presets: { [key in string]: Array<CustomFormatPreset> }, choices: { [key in string]: Array<CustomFormatChoice> }, max_formats: number, max_specifications: number, regex: string, };
 
 export type CustomFormatSpecification = { name: string, negate: boolean, required: boolean, condition: CustomFormatCondition, };
+
+export type DateStyle = "short" | "medium" | "long" | "full";
 
 export type DelayProfile = { id: number, media_type: MediaDomain, is_global: boolean, position: number, tag_ids: Array<number>, settings: DelaySettings, };
 
@@ -499,7 +501,9 @@ export type HistoryEvent = { "origin": "native_import" } & NativeHistoryEvent | 
 
 export type HistoryEventType = "file_imported";
 
-export type HistoryQuery = { media_type?: MediaDomain, episode_id?: number, movie_id?: number, series_id?: number, season?: number, from?: string, to?: string, limit?: number, offset?: number, };
+export type HistoryOrigin = "native_import" | "native_deletion" | "source_snapshot";
+
+export type HistoryQuery = { media_type?: MediaDomain, episode_id?: number, movie_id?: number, series_id?: number, season?: number, from?: string, to?: string, origin?: HistoryOrigin, source_event?: SourceHistoryEventType, quality_id?: number, language_id?: number, oldest_first?: boolean, limit?: number, offset?: number, };
 
 export type HostApplyMode = "process_restart";
 
@@ -735,6 +739,8 @@ export type IndexerSearch = { "kind": "rss", media_type: MediaDomain, offset?: n
 
 export type IndexerTest = { capabilities: Capabilities, domains: Array<MediaDomain>, };
 
+export type InterfaceLanguage = "en" | "is";
+
 export type KeyApplication = "native" | "sonarr" | "radarr";
 
 export type LabelClientTest = { client_version: string, domains: Array<MediaDomain>, warnings: Array<LabelTestWarning>, };
@@ -791,7 +797,11 @@ export type LibraryBreakdown = { id: number | null, name: string | null, titles:
 
 export type LibraryBulk = { items: Array<LibraryUpdate>, };
 
+export type LibraryColumn = "year" | "profile" | "size" | "files" | "monitoring";
+
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
+
+export type LibraryDisplay = { language: InterfaceLanguage, locale: string, time_zone: string, date_style: DateStyle, time_style: TimeStyle, theme: Theme, columns: Array<LibraryColumn>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
@@ -825,13 +835,13 @@ export type LibrarySort = "title" | "year" | "added";
 
 export type LibraryStatistics = { total_episode_count: number | null, episode_count: number | null, episode_file_count: number | null, file_count: number, known_size_file_count: number, size_on_disk: number | null, season_count: number | null, };
 
-export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, seasons: number | null, completed_seasons: number | null, completed_series: number | null, monitored_episodes: number | null, downloaded_episodes: number | null, missing_episodes: number | null, unaired_episodes: number | null, files: number, bytes: number | null, profiles: Array<LibraryBreakdown>, qualities: Array<LibraryBreakdown>, tags: Array<LibraryBreakdown>, statuses: Array<LibraryBreakdown>, series_types: Array<LibraryBreakdown>, };
+export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, seasons: number | null, completed_seasons: number | null, completed_series: number | null, monitored_episodes: number | null, downloaded_episodes: number | null, missing_episodes: number | null, unaired_episodes: number | null, files: number, bytes: number | null, profiles: Array<LibraryBreakdown>, qualities: Array<LibraryBreakdown>, tags: Array<LibraryBreakdown>, statuses: Array<LibraryBreakdown>, series_types: Array<LibraryBreakdown>, roots: Array<LibraryBreakdown>, };
 
 export type LibraryTotalsQuery = { saved_filter?: number, filter_revision?: string, q?: string, };
 
 export type LibraryUpdate = { id: number, patch: LibraryPatch, expected_season_revision?: string, };
 
-export type LibraryView = { layout: LibraryLayout, limit: number, sort: LibrarySort, descending: boolean, filters: Array<string>, };
+export type LibraryView = { display?: LibraryDisplay, layout: LibraryLayout, limit: number, sort: LibrarySort, descending: boolean, filters: Array<string>, };
 
 export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, };
 
@@ -1194,9 +1204,11 @@ export type QualityResetInput = { media_type: MediaDomain, reset_titles: boolean
 
 export type QueueObservation = { can_mark_failed: boolean, failed: boolean, association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
 
-export type QueueQuery = { provider_id: string, media_type: MediaDomain, limit?: number, offset?: number, };
+export type QueueQuery = { provider_id: string, media_type: MediaDomain, q?: string, sort?: QueueSort, descending?: boolean, limit?: number, offset?: number, };
 
 export type QueueSnapshot = { target: RefreshTarget, provider_revision: number, observed_at: number, command_id: string | null, items: Array<QueueObservation>, total: number, limit: number, offset: number, };
+
+export type QueueSort = "name" | "progress" | "status";
 
 export type RecycleBinCleanupCommand = { id: string, name: RecycleBinCleanupName, target: RecycleBinCleanupTarget, origin: RecycleBinCleanupOrigin, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number,
 /**
@@ -1471,6 +1483,10 @@ export type TagOwnersQuery = { limit?: number, offset?: number, };
 
 export type TestStatus = "never_tested" | "success" | "failure";
 
+export type Theme = "light" | "dark" | "system";
+
+export type TimeStyle = "locale" | "twelve" | "twenty_four";
+
 export type TorrentLabelScope = { imported_category?: string, directory?: string, completed_directory?: string, utorrent_initial_state?: string, seed_ratio_percent?: number, category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 
 export type TorrentPlacement = { "strategy": "category", category: string, } | { "strategy": "directory", directory: string, };
@@ -1488,6 +1504,8 @@ export type TransmissionTestWarning = "labels_unsupported" | "queue_disabled";
 export type TvCalendarEntry = { event_id: string, target: MediaTarget, series_id: number, series_title: string, series_type: SeriesType | null, series_monitored: boolean, network: string | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, title: string, overview: string | null, finale_type: string | null, monitored: boolean, effective_monitored: boolean, air_date: string | null, starts_at: string, runtime_minutes: number | null, runtime_source: CalendarRuntimeSource | null, ends_at: string | null, has_file: boolean, };
 
 export type TvFileResource = { series_id: number, season_number: number | null, release_type: number | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: null, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
+
+export type TvFolderPreview = { series_id: number, revision: number, naming_revision: number, language: string, title: string, folder: string | null, };
 
 export type TvIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, anime_categories: Array<number>, anime_standard_format_search?: boolean, minimum_seeders?: number | null, };
 

@@ -207,15 +207,9 @@ struct TvSettings {
     standard: Option<Template>,
     daily: Option<Template>,
     anime: Option<Template>,
-    #[allow(
-        dead_code,
-        reason = "parsed so invalid stored settings fail closed; not planned on yet"
-    )]
     series_folder: Option<Template>,
     season_folder: Option<Template>,
     specials_folder: Option<Template>,
-    #[allow(dead_code, reason = "stored series folder text; not planned on yet")]
-    series_folder_text: Option<String>,
     style: Option<MultiEpisodeStyle>,
 }
 impl TvSettings {
@@ -245,7 +239,6 @@ async fn tv_settings(c: &Connection) -> Result<TvSettings> {
     let custom = row.get::<Option<String>>(4)?;
     super::validate_common(colon, custom.as_deref()).map_err(|_| config_error())?;
     let enabled = row.get::<i64>(1)? == 1;
-    let series_folder_text = row.get::<Option<String>>(8)?;
     let style = row
         .get::<Option<i64>>(11)?
         .map(MultiEpisodeStyle::try_from)
@@ -272,10 +265,9 @@ async fn tv_settings(c: &Connection) -> Result<TvSettings> {
         } else {
             None
         },
-        series_folder: parse_opt(TemplateField::SeriesFolder, series_folder_text.clone())?,
+        series_folder: parse_opt(TemplateField::SeriesFolder, row.get(8)?)?,
         season_folder: parse_opt(TemplateField::SeasonFolder, row.get(9)?)?,
         specials_folder: parse_opt(TemplateField::SpecialsFolder, row.get(10)?)?,
-        series_folder_text,
         style,
     })
 }
@@ -766,6 +758,46 @@ pub(crate) async fn compute_tv(
 
 // ---- folders -------------------------------------------------------------------------------
 
+fn series_folder_name(
+    template: &Template,
+    title: String,
+    config: &RenderConfig<'_>,
+) -> std::result::Result<String, render::RenderError> {
+    // SeriesFolder accepts only series-title tokens, including when no episodes exist yet.
+    let facts = EpisodeNamingFacts {
+        series_title: title,
+        anime: false,
+        season: 0,
+        episode: 0,
+        episode_title: None,
+        quality_title: String::new(),
+        revision: None,
+        custom_formats: vec![],
+        air_date: None,
+    };
+    render::render(template, RenderFacts::Episode(&facts), config)
+}
+
+/// Preview the saved template with a provider title, without creating a move plan.
+pub(crate) async fn translated_series_folder(
+    c: &Connection,
+    title: &str,
+) -> Result<Option<String>> {
+    let settings = tv_settings(c).await?;
+    settings
+        .series_folder
+        .as_ref()
+        .map(|template| series_folder_name(template, title.to_owned(), &settings.config()))
+        .transpose()
+        .map_err(|_| {
+            err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "tv_folder_render_failed",
+                "The translated title cannot be rendered with the saved TV naming settings.",
+            )
+        })
+}
+
 pub(crate) async fn folder_destination_in_use(
     c: &Connection,
     path: &str,
@@ -830,20 +862,9 @@ pub(crate) async fn render_folder(
                 .await?
                 .ok_or_else(not_found)?;
             let (title, path) = (row.get::<String>(0)?, row.get::<String>(1)?);
-            let r = template.as_ref().map(|t| {
-                let facts = EpisodeNamingFacts {
-                    series_title: title.clone(),
-                    anime: false,
-                    season: 0,
-                    episode: 0,
-                    episode_title: None,
-                    quality_title: String::new(),
-                    revision: None,
-                    custom_formats: vec![],
-                    air_date: None,
-                };
-                render::render(t, RenderFacts::Episode(&facts), &config)
-            });
+            let r = template
+                .as_ref()
+                .map(|t| series_folder_name(t, title, &config));
             (path, r)
         } else {
             let row=c.query("SELECT d.title,d.year,m.path,(SELECT f.edition FROM movie_files f WHERE f.movie_id=m.id) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await?.ok_or(err(StatusCode::NOT_FOUND,"movie_not_found","One or more selected movies were not found"))?;

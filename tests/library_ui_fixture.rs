@@ -356,6 +356,14 @@ async fn metadata_mode(
     state.store(value, Ordering::SeqCst);
     StatusCode::NO_CONTENT
 }
+async fn translated_calendar_show(Path(id): Path<i64>) -> Response {
+    let title = match id {
+        97101 => "Port:été/Nord?",
+        97102 => "Journal:été/Nord?",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    Json(json!({"tvdbId":id,"title":title,"seasons":[],"episodes":[]})).into_response()
+}
 async fn tv_detail(State(state): State<Arc<AtomicU8>>, Path(id): Path<String>) -> Response {
     if let Ok(id @ (202 | 203)) = id.parse::<u32>() {
         return Json(search_show(id)).into_response();
@@ -875,6 +883,7 @@ async fn seed_calendar(State(db): State<Arc<Database>>) -> Response {
           ({second},{id},1,2,'Calendar second',1,'{d2}','{d2} 20:00:00',{id}),
           ({hidden},{daily},2026,1,'Calendar hidden',1,'{d1}','{d1}T12:00:00Z',NULL),
           ({date_only},{id},1,3,'Calendar date only',1,'{d3}',NULL,NULL);
+         UPDATE episodes SET finale_type='season' WHERE id={second};
          INSERT INTO movie_metadata(id,tmdb_id,title,year,in_cinemas,digital_release,physical_release,studio) VALUES
           ({id},97101,'Calendar Movie',2026,'{d0} 00:00:00','{d0} 00:00:00','{d5} 00:00:00','Harbor Studio'),
           ({quiet},97102,'Calendar Unmonitored Movie',2026,NULL,'{d1} 00:00:00',NULL,NULL);
@@ -1638,6 +1647,7 @@ async fn library_ui_fixture() {
                 }),
             )
             .route("/shows/en/{id}", get(tv_detail))
+            .route("/shows/fr/{id}", get(translated_calendar_show))
             .route("/movie/{id}", get(movie_detail))
             .route("/movie/collection/{id}", get(collection_detail))
             .route("/search/en", get(search))

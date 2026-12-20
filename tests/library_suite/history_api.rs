@@ -299,6 +299,12 @@ async fn committed_import_history_is_typed_filtered_bounded_and_retained() {
         "?from=2025-01-01T00:00:00.0000000001Z",
         "?to=2025-01-01T00:00:00.1234567890Z",
         "?quality=1",
+        "?quality_id=-1",
+        "?language_id=9007199254740992",
+        "?origin=native_import&language_id=2",
+        "?origin=native_deletion&source_event=grabbed",
+        "?source_event=unknown",
+        "?oldest_first=abc",
         "?event_type=grabbed",
         "?media_type=episode",
     ] {
@@ -566,6 +572,36 @@ async fn snapshot_history_and_native_receipts_share_truthful_scoped_pages() {
         assert!(item.get("occurred_at").is_none());
     }
     assert_eq!(&mixed["items"].as_array().unwrap()[2..], items.as_slice());
+    // A TV rename and a movie deletion share source code 6. Filter by their
+    // recorded meaning and exact IDs across all origins before counting or paging.
+    let source = page(&base, "?quality_id=7&language_id=2&limit=1&offset=1").await;
+    assert_eq!(source["total"], 2);
+    assert_eq!(source["items"][0], items[3]);
+    assert_eq!(page(&base, "?language_id=12").await["total"], 0);
+    assert_eq!(
+        page(&base, "?media_type=movies&source_event=file_renamed").await["total"],
+        0
+    );
+    assert_eq!(
+        page(&base, "?source_event=file_renamed").await["items"],
+        json!([items[3]])
+    );
+    assert_eq!(
+        page(&base, "?source_event=file_deleted").await["items"],
+        json!([items[1]])
+    );
+    assert_eq!(page(&base, "?origin=native_import").await["total"], 2);
+    assert_eq!(page(&base, "?origin=native_deletion").await["total"], 0);
+    assert_eq!(page(&base, "?origin=source_snapshot").await["total"], 4);
+    for (offset, expected) in items.iter().enumerate() {
+        let oldest = page(
+            &base,
+            &format!("?oldest_first=true&offset={offset}&limit=1"),
+        )
+        .await;
+        assert_eq!(oldest["total"], 6);
+        assert_eq!(&oldest["items"][0], expected);
+    }
     for offset in 0..6 {
         let p = page(&base, &format!("?offset={offset}&limit=1")).await;
         assert_eq!(p["total"], 6);

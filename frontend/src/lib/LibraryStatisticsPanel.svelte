@@ -7,6 +7,7 @@
   const breakdowns = [
     ['statuses','Status','Unknown status'],
     ['series_types','Series types','Unknown type'],
+    ['roots','Root folders','No matching root'],
     ['profiles','Quality profiles','No profile'],
     ['qualities','File qualities','Unknown quality'],
     ['tags','Tags','Untagged'],
@@ -71,8 +72,9 @@
             <p>No files recorded.</p>
           {:else}
             {#if key==='tags'}<p>Titles with multiple tags count once under each tag.</p>
-            {:else if key==='qualities'}<p>A title can have files of different qualities.</p>{/if}
-            <table aria-label={label}>
+            {:else if key==='qualities'}<p>A title can have files of different qualities.</p>
+            {:else if key==='roots'}<p>Each title counts once, under its most specific root folder.</p>{/if}
+            <table aria-label={label} class:roots={key==='roots'}>
               <thead><tr><th scope="col">Name</th><th scope="col">Titles</th><th scope="col">Files</th><th scope="col">Size</th></tr></thead>
               <tbody>
                 {#each data[key] as group (group.id??group.name)}
@@ -92,6 +94,8 @@
   table{width:100%;border-collapse:collapse;overflow-wrap:anywhere}
   td,th{text-align:end;padding:.35rem;border-bottom:1px solid #d7e0e7;font-variant-numeric:tabular-nums}
   th:first-child{text-align:start}
+  .roots th[scope="row"]{font-weight:500;white-space:pre-wrap}
+  @media(max-width:560px){.roots td,.roots th{padding:.3rem .2rem}.roots th:first-child{width:42%}}
 
   form,dl{display:flex;gap:1rem;flex-wrap:wrap;align-items:end}label{min-width:0}section{background:white;border:1px solid #cbd5de;margin-block:1rem;padding:1rem}h2{font-size:1.2rem;margin:0}a{color:#164f95}dl{margin-bottom:0}dl div{flex:1 1 8rem}dt{color:#485f72}dd{margin:0;font-weight:650;font-size:1.35rem;font-variant-numeric:tabular-nums}
 </style>

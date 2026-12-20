@@ -7,7 +7,14 @@
   import { createWantedSearch, getWantedProgress, listProviders, listWanted, monitorEpisodes, monitorMovies } from './api';
   import { eligibleDownloadClient, indexerScope, isIndexer, mergeProviderPages } from './provider-draft';
   import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, savedWantedOptions, wantedQuery, type WantedOptions } from './wanted-view';
+  import SavedViews from './SavedViews.svelte';
+  import {completeSelection} from './saved-views';
   type Item = TvWantedItem | MovieWantedItem;
+  // The native monitor request accepts at most 100 distinct IDs in one operation.
+  const monitorLimit = 100;
+  let captured = $state<number[] | null>(null), choosing = $state(false);
+  function clearSelection() { selection = new Set(); captured = null; }
+
   let { kind, onkind }: { kind: WantedKind; onkind: (kind: WantedKind) => void } = $props();
 
   let domain = $state<MediaDomain>('tv');
@@ -37,8 +44,9 @@
   const indexers = $derived(knownProviders.filter((p) => p.enabled && isIndexer(p) && indexerScope(p, domain)?.enable_automatic_search !== false && indexerScope(p, domain) !== null));
   const clients = $derived(knownProviders.filter((p) => eligibleDownloadClient(p, domain, indexer)));
   const currentQuery = $derived(wantedQuery(domain, kind, options));
-  const busy = $derived(loading || searching || monitoring);
-  const searchReady = $derived(!!indexer && (!clientId || !!client) && !busy && !uncertain && pending === null && loadedQuery === currentQuery);
+  const busy = $derived(loading || searching || monitoring || choosing);
+  const currentResults = $derived(!!page && !loadError && currentQuery === loadedQuery);
+  const searchReady = $derived(!!indexer && (!clientId || !!client) && !busy && !uncertain && pending === null && currentResults);
 
   async function load() {
     const version = ++readVersion, scope = domain, list = kind, query = wantedQuery(scope, list, options);
@@ -55,7 +63,12 @@
     }
     page = result.data;
     loadedQuery = query;
-    selection = retainVisible(selection, result.data.items.map((item) => item.target.id));
+    if (captured) {
+      if (page.total!==captured.length || !page.items.every((item,i)=>item.target.id===captured?.[page!.offset+i])) {
+        clearSelection();
+        monitorError='The result changed. Select the current matches again.';
+      }
+    } else selection = retainVisible(selection, result.data.items.map((item) => item.target.id));
   }
   async function loadProviders(offset = 0) {
     providerLoading = true; providerError = '';
@@ -68,7 +81,7 @@
     } else providerError = result.error;
   }
   function resetScope() {
-    ++readVersion; page = null; selection = new Set(); confirmAll = false; monitorNotice = ''; monitorError = '';
+    ++readVersion; page = null; clearSelection(); choosing = false; confirmAll = false; monitorNotice = ''; monitorError = '';
   }
   function changeDomain(next: MediaDomain) {
     // An unreconciled request keeps its own domain; switching would retarget a retained body.
@@ -79,40 +92,38 @@
   function update(patch: Partial<WantedOptions>, keepOffset = false) {
     if (busy) return;
     options = { ...options, ...patch, ...(keepOffset ? {} : { offset: 0 }) };
-    if (!keepOffset) selection = new Set();
+    if (!keepOffset) { clearSelection(); monitorError=monitorNotice=''; page=null; }
     confirmAll = false;
     void load();
   }
-  let presetNotice = $state(''), presetError = $state('');
-  const presetKey = $derived(`hrrdarr.wanted.v1.${domain}.${kind}`);
-  function preset(action:'save'|'apply'|'forget') {
-    if (busy || pending || uncertain) return;
-    presetNotice = presetError = '';
-    try {
-      if (action === 'save') {
-        localStorage.setItem(presetKey, JSON.stringify({...options,offset:0}));
-        presetNotice = 'Filters saved in this browser.';
-      } else if (action === 'forget') {
-        localStorage.removeItem(presetKey);
-        presetNotice = 'Saved filters removed.';
-      } else {
-        const raw = localStorage.getItem(presetKey);
-        if (!raw) {presetNotice = 'No saved filters for this list.';return;}
-        const saved = savedWantedOptions(raw,domain,kind);
-        if (!saved) {presetError = 'Saved filters are invalid. Save a new set or remove them.';return;}
-        update(saved);
-        presetNotice = 'Saved filters applied.';
-      }
-    } catch {presetError = 'Browser storage unavailable. You can still filter this list.';}
+  async function selectMatches() {
+    if(busy || !currentResults || !page || page.total>monitorLimit)return;
+    const visible=page, scope=domain, list=kind, version=readVersion;
+    choosing=true;
+    monitorError=monitorNotice='';
+    clearSelection();
+    const result=await listWanted<Item>(scope,list,wantedQuery(scope,list,{...options,offset:0,limit:monitorLimit}));
+    if(!alive || version!==readVersion || scope!==domain || list!==kind)return;
+    choosing=false;
+    if(!result.ok){monitorError=result.error;return;}
+    const full=result.data;
+    const ids=full.media_type===scope && full.kind===list && full.monitored===options.monitored &&
+      full.sort===options.sort && full.direction===options.direction
+      ? completeSelection(visible,full,monitorLimit,item=>
+        item?.target?.media_type===(scope==='tv'?'episode':'movie') ? item.target.id : undefined) : null;
+    if(!ids){monitorError='The result changed or was incomplete. Reload the list and select again.';return;}
+    captured=ids;
+    selection=new Set(ids);
   }
-  $effect(() => { presetKey; presetNotice = presetError = ''; });
   function toggle(id: number) {
     const next = new Set(selection);
     if (next.has(id)) next.delete(id); else next.add(id);
     selection = next;
   }
   function toggleAll() {
-    selection = allVisibleSelected ? new Set() : new Set(visibleIds);
+    const next=new Set(selection);
+    for(const id of visibleIds) { if(allVisibleSelected)next.delete(id);else next.add(id); }
+    selection=next;
   }
   function clientSelection(): ClientSelection {
     return client ? { kind: 'explicit', provider_id: client.id, provider_revision: client.revision } : { kind: 'default' };
@@ -128,7 +139,7 @@
     if (!alive) return;
     searching = false;
     if (result.ok) {
-      statuses = []; statusOffset = 0; receipt = result.data; pending = null; uncertain = false; discarded = null; selection = new Set();
+      statuses = []; statusOffset = 0; receipt = result.data; pending = null; uncertain = false; discarded = null; clearSelection();
       await readStatuses(); void load();
       return;
     }
@@ -183,14 +194,23 @@
   }
   async function setMonitored(monitored: boolean) {
     const ids = selectedIds(selection);
-    if (!ids.length || busy) return;
+    if (!ids.length || ids.length>monitorLimit || busy || !currentResults) return;
     monitoring = true; monitorNotice = ''; monitorError = '';
     const result = domain === 'tv' ? await monitorEpisodes(ids, monitored) : await monitorMovies(ids, monitored);
     if (!alive) return;
     monitoring = false;
     if (!result.ok) { monitorError = `${result.error} Reload the list before another change.`; return; }
+    // A successful status alone does not establish that every requested owner
+    // was updated. Never report a partial or wrong-domain receipt as a full save.
+    if(!Array.isArray(result.data) || result.data.length!==ids.length ||
+       !ids.every(id=>result.data.some(row=>row?.id===id && row.monitored===monitored &&
+         (domain==='tv' ? 'series_id' in row : 'media_type' in row && row.media_type==='movies')))){
+      clearSelection();
+      monitorError='The update returned unexpected targets. Reload the list and verify monitoring before retrying.';
+      return;
+    }
     monitorNotice = `${monitored ? 'Monitored' : 'Unmonitored'} ${ids.length} ${ids.length === 1 ? noun.slice(0, -1) : noun}.${domain === 'tv' && monitored ? ' Episodes under an unmonitored series stay effectively unmonitored.' : ''}`;
-    selection = new Set(); void load();
+    clearSelection(); void load();
   }
   const statusCounts = $derived(statuses.reduce<Record<string, number>>((counts, row) => ({ ...counts, [row.status ?? 'history unavailable']: (counts[row.status ?? 'history unavailable'] ?? 0) + 1 }), {}));
   const tv = (item: Item): item is TvWantedItem => item.target.media_type === 'episode';
@@ -225,28 +245,20 @@
     <button type="button" disabled={busy} onclick={() => load()}>Reload list</button>
   </form>
 
-  <details class="saved">
-    <summary>Saved Wanted filters</summary>
-    <p>Save one set per library and list in this browser. Saving replaces the previous set.</p>
-    <div class="actions">
-      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('save')}>Save filters</button>
-      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('apply')}>Apply saved filters</button>
-      <button disabled={busy || uncertain || !!pending} onclick={()=>preset('forget')}>Remove saved filters</button>
-      <button disabled={busy || uncertain || !!pending} onclick={()=>update(defaultOptions(domain))}>Reset filters</button>
-    </div>
-    {#if presetNotice}<p role="status">{presetNotice}</p>{/if}
-    {#if presetError}<p role="alert">{presetError}</p>{/if}
-  </details>
+  <SavedViews label="Wanted" scope={`wanted.${domain}.${kind}`} legacyKey={`hrrdarr.wanted.v1.${domain}.${kind}`}
+    disabled={busy || uncertain || !!pending} current={()=>options}
+    decode={value=>savedWantedOptions(JSON.stringify(value)??'',domain,kind)}
+    apply={saved=>update(saved)} reset={()=>update(defaultOptions(domain))}/>
   {#if loading}<p role="status">Loading {listName.toLowerCase()}…</p>{/if}
   {#if loadError}<p role="alert" class="error">{loadError}</p><button disabled={busy} onclick={() => load()}>Retry loading list</button>{/if}
   {#if diagnostics.length}<p role="note">Not listed because a required fact is unknown: {diagnostics.map(([count, label]) => `${count} with ${label}`).join('; ')}.</p>{/if}
 
   {#if page}
-    <p class="muted" aria-live="polite">{page.total === 0 ? `No ${listName.toLowerCase()} for this filter.` : `Showing ${page.offset + 1}–${Math.min(page.offset + page.items.length, page.total)} of ${page.total} ${listName.toLowerCase()}.`} {selection.size} selected on this page.</p>
+    <p class="muted" aria-live="polite">{page.total === 0 ? `No ${listName.toLowerCase()} for this filter.` : `Showing ${page.offset + 1}–${Math.min(page.offset + page.items.length, page.total)} of ${page.total} ${listName.toLowerCase()}.`} {selection.size} selected {captured ? 'across all pages' : 'on this page'}.</p>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll across columns.) -->
     <div class="table-scroll" role="region" aria-label={`${listName} results`} tabindex="0"><table aria-label={listName} aria-busy={loading}>
       <thead><tr>
-        <th scope="col"><label><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} indeterminate={selection.size > 0 && !allVisibleSelected} disabled={busy || !visibleIds.length} onchange={toggleAll} /><span class="narrow">Select all on this page</span></label></th>
+        <th scope="col"><label><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} indeterminate={visibleIds.some(id=>selection.has(id)) && !allVisibleSelected} disabled={busy || !currentResults || !visibleIds.length} onchange={toggleAll} /><span class="narrow">Select all on this page</span></label></th>
         {#if domain === 'tv'}<th scope="col">Series</th><th scope="col">Episode</th><th scope="col">Title</th><th scope="col">Air date</th>
         {:else}<th scope="col">Title</th><th scope="col">Year</th><th scope="col">Releases</th>{#if kind === 'missing'}<th scope="col">Availability</th>{/if}{/if}
         <th scope="col">Last searched</th><th scope="col">Monitoring</th>{#if kind === 'cutoff'}<th scope="col">Current quality</th>{/if}
@@ -254,7 +266,7 @@
       <tbody>
         {#each page.items as item (`${item.target.media_type}:${item.target.id}`)}
           <tr>
-            <td><label><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy} onchange={() => toggle(item.target.id)} /><span class="narrow">Select</span></label></td>
+            <td><label><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy||!currentResults} onchange={() => toggle(item.target.id)} /><span class="narrow">Select</span></label></td>
             {#if tv(item)}
               <td data-label="Series">{item.series_title}</td><td data-label="Episode">{episodeLabel(item)}</td><td data-label="Title">{item.title}</td><td data-label="Air date">{formatDate(item.air_date_utc)}</td>
             {:else if movie(item)}
@@ -275,8 +287,17 @@
       </div>
     {/if}
     <div class="actions" aria-label="Selection actions" role="group">
-      <button disabled={busy || !selection.size} onclick={() => setMonitored(true)}>Monitor selected</button>
-      <button disabled={busy || !selection.size} onclick={() => setMonitored(false)}>Unmonitor selected</button>
+      {#if page.total>page.limit}
+        {#if page.total<=monitorLimit}
+          <button disabled={busy||!currentResults} onclick={selectMatches}>Select all {page.total} matches</button>
+        {:else}
+          <p>Monitoring accepts up to {monitorLimit} items at once. Narrow this list or select a page.</p>
+        {/if}
+      {/if}
+      {#if choosing}<p role="status">Checking all matches…</p>{/if}
+      {#if captured}<button disabled={busy} onclick={clearSelection}>Clear selection</button>{/if}
+      <button disabled={busy || !currentResults || !selection.size} onclick={() => setMonitored(true)}>Monitor selected</button>
+      <button disabled={busy || !currentResults || !selection.size} onclick={() => setMonitored(false)}>Unmonitor selected</button>
     </div>
     {#if monitoring}<p role="status">Saving monitoring…</p>{/if}{#if monitorNotice}<p role="status">{monitorNotice}</p>{/if}{#if monitorError}<p role="alert" class="error">{monitorError}</p>{/if}
   {/if}
@@ -348,7 +369,6 @@
   .filters button{justify-self:stretch;min-height:2.75rem}
   .filters label,.search label{min-width:0;grid-template-columns:minmax(0,1fr)}
   select{min-width:0}
-  .saved summary{cursor:pointer;padding-block:.7rem}
   .narrow{display:none}
   .table-scroll{overflow-x:auto;container-type:inline-size}
   table{border-collapse:collapse;width:100%;min-width:44rem;text-align:left}

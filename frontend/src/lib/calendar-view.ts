@@ -3,6 +3,7 @@
 // every string as text. Local dates are `YYYY-MM-DD` strings computed with UTC arithmetic so
 // DST transitions never skip or repeat a day; only TV instants are converted to local time.
 import type {
+	LibraryDisplay,
 	MediaDomain,
 	MovieCalendarEntry,
 	MovieReleaseType,
@@ -16,6 +17,9 @@ export type DateRange = { first: LocalDate; end: LocalDate };
 export type CalendarOptions = {
 	tags: Record<MediaDomain, number[]>;
 	unmonitored: boolean;
+	moviesUnmonitored?: boolean;
+	premieresOnly?: boolean;
+	allDay?: boolean;
 	specials: boolean;
 	releaseTypes: MovieReleaseType[];
 };
@@ -96,13 +100,13 @@ const pad = (value: number, width = 2) =>
 export function defaultOptions(): CalendarOptions {
 	return {
 		tags: { tv: [], movies: [] },
-	unmonitored: false,
+		unmonitored: false,
 		specials: true,
 		releaseTypes: [...RELEASE_TYPES],
 	};
 }
 
-export type CalendarDefaults = Pick<CalendarOptions, "unmonitored" | "specials" | "releaseTypes"> & {
+export type CalendarDefaults = Omit<CalendarOptions, "tags"> & {
 	mode: CalendarView;
 	scope: CalendarScope;
 };
@@ -123,7 +127,14 @@ export function readCalendarDefaults(raw: string): CalendarDefaults | null {
 		new Set(value.releaseTypes).size !== value.releaseTypes.length ||
 		!value.releaseTypes.every(type => RELEASE_TYPES.includes(type))) return null;
 	const {mode, scope, unmonitored, specials, releaseTypes} = value;
-	return {mode, scope, unmonitored, specials, releaseTypes};
+	const result: CalendarDefaults = {mode, scope, unmonitored, specials, releaseTypes};
+	for (const name of ["moviesUnmonitored","premieresOnly","allDay"] as const) {
+		if (value[name] !== undefined) {
+			if (typeof value[name] !== "boolean") return null;
+			result[name] = value[name];
+		}
+	}
+	return result;
 }
 
 /** Strict `YYYY-MM-DD` (years 1–9999, real calendar day). */
@@ -191,6 +202,58 @@ export function startOfWeek(date: LocalDate): LocalDate {
 export function startOfMonth(date: LocalDate): LocalDate {
 	return `${date.slice(0, 8)}01`;
 }
+/** Reuse one set of formatters across all entries on the page. */
+export function calendarClock(display: LibraryDisplay) {
+	const requested = display.time_zone === "local" ? undefined : display.time_zone;
+	let timeZone = requested;
+	// A newer editor may have a newer time-zone database. Keep the original setting editable.
+	try { new Intl.DateTimeFormat("en", {timeZone}); }
+	catch (error) {
+		if (!(error instanceof RangeError)) throw error;
+		timeZone = "UTC";
+	}
+	const day = new Intl.DateTimeFormat("en-CA", {
+		timeZone, year:"numeric", month:"2-digit", day:"2-digit", calendar:"gregory",
+	});
+	const time = new Intl.DateTimeFormat(display.locale, {
+		timeZone, hour:"2-digit", minute:"2-digit",
+		hourCycle: display.time_style === "locale" ? undefined : display.time_style === "twelve" ? "h12" : "h23",
+	});
+	const date = new Intl.DateTimeFormat(display.locale, {
+		timeZone:"UTC", dateStyle:display.date_style, calendar:"gregory",
+	});
+	const month = new Intl.DateTimeFormat(display.locale, {timeZone:"UTC", month:"long", year:"numeric"});
+	const weekday = new Intl.DateTimeFormat(display.locale, {timeZone:"UTC", weekday:"long"});
+	const civil = (at: Date) => {
+		const parts = Object.fromEntries(day.formatToParts(at).map(p => [p.type, p.value]));
+		return parts.year.padStart(4, "0") + "-" + parts.month + "-" + parts.day;
+	};
+	return {
+		civil,
+		fallback: timeZone !== requested,
+		time: (at: Date) => time.format(at),
+		label: (d: LocalDate) => date.format(utcMs(d)),
+		month: (d: LocalDate) => month.format(utcMs(d)),
+		weekdays: WEEKDAYS.map((_, i) => weekday.format(Date.UTC(2023, 0, 1 + i))),
+		midnight(d: LocalDate) {
+			if (!timeZone) return localMidnight(d);
+			// Find the first instant on the requested civil day, including midnight gaps.
+			let lo = utcMs(d) / 1000 - 86400, hi = lo + 2 * 86400;
+			while (lo < hi) {
+				const middle = Math.floor((lo + hi) / 2);
+				if (civil(new Date(middle * 1000)) < d) lo = middle + 1;
+				else hi = middle;
+			}
+			const instant = new Date(lo * 1000);
+			const offset = new Intl.DateTimeFormat("en-US", {timeZone, timeZoneName:"longOffset"})
+				.formatToParts(instant).find(p => p.type === "timeZoneName")!.value.slice(3) || "+00:00";
+			const minutes = (Number(offset.slice(1,3)) * 60 + Number(offset.slice(4,6))) * (offset[0] === "-" ? -1 : 1);
+			return new Date((lo + minutes * 60) * 1000).toISOString().slice(0,19) + offset;
+		},
+	};
+}
+type CalendarClock = ReturnType<typeof calendarClock>;
+
 /** The viewer's local civil date for an instant. */
 export function localDateOf(instant: Date): LocalDate {
 	return `${pad(instant.getFullYear(), 4)}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())}`;
@@ -257,15 +320,16 @@ export function localMidnight(date: LocalDate): string {
 	return `${pad(at.getFullYear(), 4)}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}${sign}${pad(offset / 60)}:${pad(offset % 60)}`;
 }
 /** TV: local-midnight instants, so each air time lands on the viewer's local day. */
-export function tvQuery(range: DateRange, options: CalendarOptions): string {
+export function tvQuery(range: DateRange, options: CalendarOptions, clock?: CalendarClock): string {
 	const params = new URLSearchParams({
-		start: localMidnight(range.first),
-		end: localMidnight(range.end),
+		start: (clock?.midnight ?? localMidnight)(range.first),
+		end: (clock?.midnight ?? localMidnight)(range.end),
 	});
 	const tags = options.tags["tv"];
 	if (tags.length) params.set("tags", tags.join(","));
 	if (options.unmonitored) params.set("unmonitored", "true");
 	if (!options.specials) params.set("specials", "false");
+	if (options.premieresOnly) params.set("premieres_only", "true");
 	return params.toString();
 }
 /** Movies: plain dates, because release dates are floating all-day dates. `null` when no
@@ -281,7 +345,7 @@ export function movieQuery(
 	const params = new URLSearchParams({ start: range.first, end: range.end });
 	const tags = options.tags["movies"];
 	if (tags.length) params.set("tags", tags.join(","));
-	if (options.unmonitored) params.set("unmonitored", "true");
+	if (options.moviesUnmonitored ?? options.unmonitored) params.set("unmonitored", "true");
 	if (types.length < RELEASE_TYPES.length)
 		params.set("release_types", types.join(","));
 	return params.toString();
@@ -296,8 +360,11 @@ export function feedPath(
 	});
 	const tags = options.tags[domain];
 	if (tags.length) params.set("tags", tags.join(","));
-	if (options.unmonitored) params.set("unmonitored", "true");
+	if (domain === "movies" ? options.moviesUnmonitored ?? options.unmonitored : options.unmonitored)
+		params.set("unmonitored", "true");
 	if (domain === "tv" && !options.specials) params.set("specials", "false");
+	if (domain === "tv" && options.premieresOnly) params.set("premieres_only", "true");
+	if (domain === "tv" && options.allDay) params.set("all_day", "true");
 	if (domain === "movies") {
 		const types = RELEASE_TYPES.filter((type) =>
 			options.releaseTypes.includes(type),
@@ -352,7 +419,7 @@ export function episodeMarker(entry: TvCalendarEntry): string | null {
 	return labels.join(" · ") || null;
 }
 
-export function tvItem(entry: TvCalendarEntry, now: number): CalendarItem {
+export function tvItem(entry: TvCalendarEntry, now: number, clock?: CalendarClock): CalendarItem {
 	const at = new Date(entry.starts_at),
 		status = tvStatus(entry, now);
 	return {
@@ -360,8 +427,8 @@ export function tvItem(entry: TvCalendarEntry, now: number): CalendarItem {
 		domain: "tv",
 		libraryId: entry.series_id,
 		marker: episodeMarker(entry),
-		date: localDateOf(at),
-		time: `${pad(at.getHours())}:${pad(at.getMinutes())}`,
+		date: clock ? clock.civil(at) : localDateOf(at),
+		time: clock ? clock.time(at) : `${pad(at.getHours())}:${pad(at.getMinutes())}`,
 		sort: at.getTime(),
 		title: entry.series_title,
 		detail: `${episodeCode(entry)} · ${entry.title}`,

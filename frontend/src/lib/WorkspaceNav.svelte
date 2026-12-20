@@ -1,11 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { MediaDomain } from './api.generated';
+  import icelandic from './is.json';
+  import type { InterfaceLanguage, MediaDomain } from './api.generated';
   import { hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
 
-  let { route, domain, importHref }: { route: Route; domain: MediaDomain; importHref: string } = $props();
+  let { route, domain, importHref, language='en' }: { language?: InterfaceLanguage; route: Route; domain: MediaDomain; importHref: string } = $props();
   // A keyboard user can activate a link before the queued toggle event.
   // Keep the native disclosure as the only source of its open state.
+  function translate(text: string) {
+    return language === 'is' ? (icelandic as Record<string,string>)[text] ?? text : text;
+  }
   let disclosure: HTMLDetailsElement;
   let compact = $state(false);
   onMount(() => {
@@ -29,12 +33,12 @@
 </script>
 
 {#snippet link(label: string, href: string)}
-  <a {href} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) disclosure.open = false; }}>{label}</a>
+  <a {href} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) disclosure.open = false; }}>{translate(label)}</a>
 {/snippet}
 
-<nav aria-label="Workspace">
+<nav lang={language} aria-label={translate('Workspace')}>
   <details bind:this={disclosure} open>
-    <summary>Workspace</summary>
+    <summary>{translate('Workspace')}</summary>
     <div class="links">
       <div class="section">
         {@render link('Library', hashFor('library'))}
@@ -50,12 +54,12 @@
         {@render link('Calendar', hashFor('calendar'))}
       </div>
       <div class="section">
-        <strong>Wanted</strong>
+        <strong>{translate('Wanted')}</strong>
         {@render link('Missing', hashFor('wanted-missing'))}
         {@render link('Cutoff', hashFor('wanted-cutoff'))}
       </div>
       <div class="section">
-        <strong>Activity</strong>
+        <strong>{translate('Activity')}</strong>
         {@render link('Queue', hashFor('activity'))}
         {@render link('History', hashFor('history'))}
         {@render link('Blocklist', hashFor('blocklist'))}
@@ -67,7 +71,7 @@
         {/each}
       </div>
       <div class="section">
-        <strong>System</strong>
+        <strong>{translate('System')}</strong>
         {@render link('Status', hashFor('status'))}
         {@render link('Health', hashFor('health'))}
         {@render link('Events', hashFor('events'))}

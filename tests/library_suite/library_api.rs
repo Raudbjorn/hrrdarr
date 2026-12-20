@@ -1,3 +1,6 @@
+mod display;
+mod statistics;
+
 use hrrdarr::{
     db::{Database, Error},
     library,
@@ -561,7 +564,14 @@ async fn native_library_domains_monitoring_statistics_and_atomicity() -> Result<
     let (_, empty) = request(address, "GET", "/api/v1/movies/statistics?q=absent-919", "").await;
     assert_eq!(empty["titles"], 0);
     assert_eq!(empty["bytes"], 0);
-    for key in ["profiles", "qualities", "tags", "statuses", "series_types"] {
+    for key in [
+        "profiles",
+        "qualities",
+        "tags",
+        "statuses",
+        "series_types",
+        "roots",
+    ] {
         assert_eq!(empty[key], json!([]));
     }
     let (status, updated) = request(address,"PUT",&format!("{movies}/bulk"),&json!({"items":[{"id":mid,"patch":{"minimum_availability":null}},{"id":second_id,"patch":{"minimum_availability":"in_cinemas"}}]}).to_string()).await;
@@ -958,15 +968,16 @@ async fn saved_selections_match_library_pages_and_statistics() -> Result<(), Err
            ('tv',1,NULL,'daily',1),('tv',2,NULL,'daily',1),('movies',NULL,1,NULL,2),('movies',NULL,2,NULL,2);
          INSERT INTO tags(id,media_type,label) VALUES(1,'tv','a'),(2,'tv','b'),(3,'movies','a'),(4,'movies','b');
          INSERT INTO series_tags(series_id,tag_id) VALUES(1,1),(1,2),(2,2);
-         INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,3),(1,4),(2,4);"
+         INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,3),(1,4),(2,4);
+         INSERT INTO root_folders(id,media_type,path) VALUES(11,'tv','/tv/%_'),(12,'movies','/movies/%_');"
     ).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let app = library::router(db);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    for (domain, path, profile, tags, status_name) in [
-        ("tv", "tv/series", 1, [1, 2], "continuing"),
-        ("movies", "movies", 2, [3, 4], "released"),
+    for (domain, path, profile, root_id, tags, status_name) in [
+        ("tv", "tv/series", 1, 11, [1, 2], "continuing"),
+        ("movies", "movies", 2, 12, [3, 4], "released"),
     ] {
         let catalog = format!("/api/v1/{domain}/custom-filters");
         for (mode, target) in [("includes", 1), ("excludes", 3)] {
@@ -1002,6 +1013,14 @@ async fn saved_selections_match_library_pages_and_statistics() -> Result<(), Err
             .await;
             assert_eq!(status, 200, "{stats}");
             assert_eq!(stats["titles"], page["total"]);
+            // Matching multiple tags must not duplicate a root. Excluded,
+            // unassigned owners remain visible in their own group.
+            let root = if target == 1 {
+                json!({"id":root_id,"name":format!("/{domain}/%_"),"titles":1,"files":0,"bytes":0})
+            } else {
+                json!({"id":null,"name":null,"titles":1,"files":0,"bytes":0})
+            };
+            assert_eq!(stats["roots"], json!([root]));
             if target == 1 {
                 assert_eq!(stats["statuses"][0]["name"], status_name);
                 assert_eq!(stats["tags"].as_array().unwrap().len(), 2);

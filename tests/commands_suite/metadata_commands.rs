@@ -135,7 +135,15 @@ async fn remote(
     let version = s.version.load(Ordering::SeqCst);
     let id = if mode == 3 { 999 } else { 101 };
     if series {
-        axum::Json(json!({"tvdbId":id,"title":format!("Series {version}"),"firstAired":"2020-01-01","status":"continuing","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":format!("Episode {version}"),"airDate":"2020-01-01"}]})).into_response()
+        let (title, episode) = if uri.path() == "/shows/fr/101" {
+            (
+                format!("Été:{version}/Nord?"),
+                format!("Le phare {version}"),
+            )
+        } else {
+            (format!("Series {version}"), format!("Episode {version}"))
+        };
+        axum::Json(json!({"tvdbId":id,"title":title,"firstAired":"2020-01-01","status":"continuing","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":episode,"airDate":"2020-01-01"}]})).into_response()
     } else {
         axum::Json(json!({"tmdbId":id,"title":format!("Movie {version}"),"year":2021}))
             .into_response()
@@ -1133,7 +1141,23 @@ async fn tv_language_settings_control_search_add_and_worker_refresh() {
             // The shared HTTP builder can append a bare query delimiter to detail URLs.
             .any(|path| path.strip_suffix('?').unwrap_or(path) == "/shows/fr/101")
     );
-    assert_eq!(title(&db, "tv").await, "Series 1");
+    // The localized fixture distinguishes a translated write from an English fallback.
+    assert_eq!(title(&db, "tv").await, "Été:1/Nord?");
+    let episode = db
+        .connect()
+        .await
+        .unwrap()
+        .query(
+            "SELECT title FROM episodes WHERE series_id=1 AND tvdb_id=501",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(episode.get::<String>(0).unwrap(), "Le phare 1");
     // The request already in flight will deliver French text after the override clears.
     state.mode.store(2, Ordering::SeqCst);
     state.version.store(2, Ordering::SeqCst);
@@ -1156,7 +1180,8 @@ async fn tv_language_settings_control_search_add_and_worker_refresh() {
         until(&base, &stale["id"], "failed").await["error_code"],
         "target_changed"
     );
-    assert_eq!(title(&db, "tv").await, "Series 1");
+    // Preserve the last published French title, even after the stale response arrives.
+    assert_eq!(title(&db, "tv").await, "Été:1/Nord?");
 
     // Missing localized metadata must never mark the series deleted.
     assert_eq!(
@@ -1171,6 +1196,266 @@ async fn tv_language_settings_control_search_add_and_worker_refresh() {
     until(&base, &missing["id"], "retry_wait").await;
     assert_eq!(lifecycle(&db).await, original);
     runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[tokio::test]
+async fn tv_language_folder_preview_uses_draft_title_and_rejects_stale_results() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, _refresh) = app(db.clone(), client).await;
+    seed(&base, &scratch).await;
+    let c = db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO series(id,title,path) VALUES(2,'Legacy','/legacy')",
+        (),
+    )
+    .await
+    .unwrap();
+    let source = "/api/v1/tv/metadata-source";
+    let series = format!("{source}/1");
+    let folder = format!("{series}/folder");
+    state.calls.lock().unwrap().clear();
+    for (selector, expected) in [
+        ("1/folder", 400),
+        ("1/folder?language=fr&revision=0", 400),
+        ("1/folder?language=fr&revision=9007199254740992", 400),
+        ("1/folder?language=fr&revision=2", 409),
+        ("1/folder?language=..%2Ffr&revision=1", 400),
+        ("1/folder?language=fr&revision=1&language=is", 400),
+        ("1/folder?language=fr&revision=1&title=Override", 400),
+        ("0/folder?language=fr&revision=1", 400),
+        ("2/folder?language=fr&revision=1", 422),
+        ("3/folder?language=fr&revision=1", 404),
+    ] {
+        let (status, _) = request(&base, "GET", &format!("{source}/{selector}"), Value::Null).await;
+        assert_eq!(status, expected, "{selector}");
+    }
+    assert!(state.calls.lock().unwrap().is_empty());
+
+    let draft = format!("{folder}?language=fr&revision=1");
+    let (status, empty) = request(&base, "GET", &draft, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(empty["title"], "Été:0/Nord?");
+    assert!(
+        empty["folder"].is_null(),
+        "An unset format must not invent a destination"
+    );
+    c.execute("UPDATE naming_settings SET series_folder_format='TV - {Series Title}',
+        colon_replacement='custom',custom_colon_replacement='+',revision=revision+1 WHERE domain='tv'", ()).await.unwrap();
+    let (status, preview) = request(&base, "GET", &draft, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        preview,
+        json!({"series_id":1,"revision":1,"naming_revision":2,
+        "language":"fr","title":"Été:0/Nord?","folder":"TV - Été+0-Nord"})
+    );
+    let (_, saved) = request(&base, "GET", &series, Value::Null).await;
+    assert_eq!(saved["effective_language"], "en");
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        request(&base, "PUT", source, json!({"language":"is","revision":1}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        request(&base, "PUT", &series, json!({"language":"fr","revision":2}))
+            .await
+            .0,
+        200
+    );
+    let (status, preview) = request(
+        &base,
+        "GET",
+        &format!("{folder}?language=inherit&revision=3"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(preview["language"], "is");
+    assert_eq!(preview["folder"], "TV - Series 0");
+
+    // Neither a naming edit nor changing and restoring the language may revive a delayed read.
+    state.mode.store(2, Ordering::SeqCst);
+    let delayed = format!("{folder}?language=fr&revision=3");
+    for change_language in [false, true] {
+        let (response, ()) = tokio::join!(request(&base, "GET", &delayed, Value::Null), async {
+            tokio::time::timeout(Duration::from_secs(4), state.started.notified())
+                .await
+                .unwrap();
+            if change_language {
+                for (revision, language) in [(3, "inherit"), (4, "fr")] {
+                    assert_eq!(
+                        request(
+                            &base,
+                            "PUT",
+                            &series,
+                            json!({ "revision":revision, "language":language })
+                        )
+                        .await
+                        .0,
+                        200
+                    );
+                }
+            } else {
+                c.execute("UPDATE naming_settings SET series_folder_format='{Series Title}',revision=revision+1 WHERE domain='tv'", ()).await.unwrap();
+            }
+            state.release.add_permits(1);
+        });
+        assert_eq!(response.0, 409);
+        assert!(response.1.get("title").is_none());
+    }
+    state.mode.store(5, Ordering::SeqCst);
+    let missing = format!("{folder}?language=fr&revision=5");
+    assert_eq!(request(&base, "GET", &missing, Value::Null).await.0, 502);
+    assert_eq!(title(&db, "tv").await, "Series 0");
+    assert_eq!(title(&db, "movies").await, "Movie 0");
+    assert!(scratch.0.join("tv").is_dir());
+    assert_eq!(std::fs::read_dir(scratch.0.join("tv")).unwrap().count(), 0);
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[tokio::test]
+async fn tv_language_changes_retire_only_affected_in_flight_refreshes_even_when_reversed() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO series(id,tvdb_id,title,path) VALUES(2,102,'Other','/other')",
+            (),
+        )
+        .await
+        .unwrap();
+    let global = "/api/v1/tv/metadata-source";
+    let series = "/api/v1/tv/metadata-source/1";
+    let other = "/api/v1/tv/metadata-source/2";
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&base, "PUT", series, json!({"revision":1,"language":"fr"}))
+            .await
+            .0,
+        200
+    );
+    state.mode.store(2, Ordering::SeqCst);
+    let kept = enqueue(&base, &targets[0], "normal").await;
+    tokio::time::timeout(Duration::from_secs(5), state.started.notified())
+        .await
+        .unwrap();
+    // This read has its own override. A changed default and a different series do not affect it.
+    for (path, revision) in [(global, 2), (other, 3)] {
+        assert_eq!(
+            request(
+                &base,
+                "PUT",
+                path,
+                json!({"revision":revision,"language":"is"})
+            )
+            .await
+            .0,
+            200
+        );
+    }
+    state.release.add_permits(1);
+    until(&base, &kept["id"], "succeeded").await;
+    assert_eq!(title(&db, "tv").await, "Été:0/Nord?");
+
+    state.version.store(1, Ordering::SeqCst);
+    let stale = enqueue(&base, &targets[0], "normal").await;
+    tokio::time::timeout(Duration::from_secs(5), state.started.notified())
+        .await
+        .unwrap();
+    for (revision, language) in [(4, "inherit"), (5, "fr")] {
+        assert_eq!(
+            request(
+                &base,
+                "PUT",
+                series,
+                json!({"revision":revision,"language":language})
+            )
+            .await
+            .0,
+            200
+        );
+    }
+    state.release.add_permits(1);
+    assert_eq!(
+        until(&base, &stale["id"], "failed").await["error_code"],
+        "target_changed"
+    );
+    assert_eq!(title(&db, "tv").await, "Été:0/Nord?");
+
+    // A delayed English 404 could mark a series deleted even if its default has been restored.
+    for (path, revision, language) in [(series, 6, "inherit"), (global, 7, "en")] {
+        assert_eq!(
+            request(
+                &base,
+                "PUT",
+                path,
+                json!({"revision":revision,"language":language})
+            )
+            .await
+            .0,
+            200
+        );
+    }
+    let lifecycle_before = lifecycle(&db).await;
+    let (arrived, release) = state.hold404();
+    state.mode.store(6, Ordering::SeqCst);
+    let missing = enqueue(&base, &targets[0], "normal").await;
+    tokio::time::timeout(Duration::from_secs(5), arrived)
+        .await
+        .unwrap()
+        .unwrap();
+    for (revision, language) in [(8, "is"), (9, "en")] {
+        assert_eq!(
+            request(
+                &base,
+                "PUT",
+                global,
+                json!({"revision":revision,"language":language})
+            )
+            .await
+            .0,
+            200
+        );
+    }
+    let _ = release.send(());
+    assert_eq!(
+        until(&base, &missing["id"], "failed").await["error_code"],
+        "target_changed"
+    );
+    runtime.shutdown().await;
+    assert_eq!(lifecycle(&db).await, lifecycle_before);
+    assert_eq!(title(&db, "tv").await, "Été:0/Nord?");
     stop(server).await;
     stop(upstream).await;
 }
