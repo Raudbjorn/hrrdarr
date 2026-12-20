@@ -739,13 +739,22 @@ struct Pkce {
 /// Asks the provider to start an authorization (MyAnimeList starts locally).
 async fn begin(store: &Store, transport: &Transport, app: &OwnedApp, id: &str) -> Result<Started> {
     let failed = |error: FetchError| {
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "authorization_start_failed",
-            format!(
+        let message = match (error, app.provider) {
+            // Trakt and Simkl start with the list's own client id; a rejection names what to fix,
+            // as a rejected client on a later check does.
+            (FetchError::Authentication, Provider::Trakt | Provider::Simkl) => format!(
+                "{} rejected this list's client id. Check it, save the list, and start again.",
+                app.provider.label()
+            ),
+            (error, _) => format!(
                 "The service did not start an authorization ({})",
                 error.code()
             ),
+        };
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "authorization_start_failed",
+            message,
         )
     };
     match app.provider {

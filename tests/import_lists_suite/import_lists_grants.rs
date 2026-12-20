@@ -963,6 +963,12 @@ async fn a_denied_simkl_pin_keeps_the_static_token_and_says_why() {
         (502, json!("authorization_start_failed")),
         "{body}"
     );
+    // Like a rejected client on a PIN check, the start says which setting to fix.
+    assert_eq!(
+        body["error"]["message"],
+        "Simkl rejected this list's client id. Check it, save the list, and start again.",
+        "{body}"
+    );
     assert_eq!(status(&h, &bad).await["session"], Value::Null);
     assert_no_leaks(&h, &fake, &id).await;
 }
