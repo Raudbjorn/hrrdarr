@@ -31,6 +31,47 @@ Collection adoption retains local removal intent and protects it from stale snap
   whose admitted searches are still queued, running or waiting to retry. Detail members that a collection added
   with search-on-add carry `search_request` `{status, skip_reason, error_code, next_attempt_at, active_searches}`.
 
+## Detail facts, progress and artwork (#122)
+
+Every collection, in list and detail responses, carries `progress` and artwork routes:
+
+* `progress` `{total, in_library, monitored, downloaded, no_file, excluded, announced, available, unknown}`.
+  Each member has exactly one `state`, and the six state counts sum to `total`: `downloaded` (in the library
+  with a movie file), `no_file` (in the library without a file), `excluded` (not in the library and blocked by
+  an exclusion), `announced`, `available` (in cinemas or released) and `unknown` (no release state, e.g. legacy
+  or discovery-only membership) for the remaining members. `monitored` counts monitored library members.
+  `movie_count`, `library_movie_count` and `missing_movie_count` (not in the library) keep their meaning.
+* `poster` and `fanart` are `/api/v1/artwork/collection/{tmdbId}/{poster|fanart}`; members carry `poster`
+  `/api/v1/artwork/movie/{tmdbId}/poster`. The routes may answer 404 until artwork is cached; the UI falls
+  back to text. Detail reads never fetch or store image URLs.
+
+Detail members also carry `state`, `has_file`, `exclusion` (`{list_exclusion_id, imported}` or null),
+`original_title`, `translated_title`, `overview`, `certification` and `ratings`
+(`[{source, value, votes, rating_type}]`, sorted by source). These facts come from the latest collection
+graph:
+
+* Migration `0166_movie_detail_facts.sql` adds the member columns `original_title`, `overview`,
+  `certification`, `ratings_json` and `translations_json`. They are written only with the member rows when a
+  graph is applied, so they share the graph's `metadata_revision`; the existing member triggers reject any
+  write at another revision. A graph that omits a fact clears it for that member. Element-shape triggers fence
+  the two JSON columns.
+* Certifications follow the configured movie certification country (`/api/v1/config/ui`), as lookups do.
+* Ratings combine the part's keyed `movieRatings` with the legacy `ratings` list the way Radarr does: the first
+  legacy entry stands in for a missing TMDb rating. Sources are normalised to snake case
+  (`rottenTomatoes` becomes `rotten_tomatoes`).
+* Translations keep at most one title per language (64 languages). `translated_title` is the title in the
+  movies interface language when the graph translated it into something other than `title`.
+* The metadata proxy's collection resource has no original title or ratings for the collection itself; only
+  its title, overview and images exist, so those collection-level facts are not offered.
+
+### Exclusion editor
+
+Collection detail lists each member's exclusion. Import-list exclusions are added and removed through the
+existing `POST /api/v1/importlist/exclusions` and `DELETE /api/v1/importlist/exclusions/{id}`; the next detail
+read reflects the change. Exclusions imported from a Radarr snapshot (`movie_import_exclusions`) are reported
+with `imported: true` and have no edit API. Reading detail or editing exclusions adds no movies, queues no
+searches or refreshes, and never changes membership.
+
 ## Search on add
 
 When a monitored collection with `search_on_add=true` adds a movie, through `PUT` monitoring or a
@@ -145,10 +186,14 @@ Collections and import exclusions can be reconstructed from supported Radarr 206
   outstanding work, and a backfill would search existing library members.
 * A deferred intent retries every 60 seconds with no limit or backoff. Only collection detail members and pending
   counts expose it; it is not shown in the generic Activity/command views.
-* No artwork/poster delivery, no import-exclusion editor, no TV analogue, and no discovery/"popular" collection lists.
-  Private image facts and supported snapshot exclusions are retained; they do not authorize artwork downloads.
+* Artwork is referenced only through the `/api/v1/artwork/...` routes; whether an image is served depends on the
+  artwork cache, which these detail fields neither fill nor check. No TV analogue and no discovery/"popular"
+  collection lists. Snapshot-imported exclusions are read-only in the exclusion editor.
 * The command table is not part of the shared 1024-row command pool and is not covered by housekeeping; it prunes
   itself to 100 terminal rows. It does not appear in the generic Activity/command views.
 * Added movies use a simple portable folder name (not the naming-template engine), and are added monitored.
-* Collection graph parts carry identity only (title/year/IMDb); richer facts arrive when the movie is refreshed.
+* Collection graph parts add identity (title/year/IMDb) to the catalog; their descriptive facts (original title,
+  overview, certification, ratings, translations) stay on the membership row and do not change the movie's own
+  catalog facts, which arrive when the movie is refreshed.
+* Translated overviews are not stored; only translated titles are.
 * Verified against mock metadata and an owned fixture only; no live TMDB/SkyHook access.
