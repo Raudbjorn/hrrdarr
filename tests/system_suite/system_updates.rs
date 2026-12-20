@@ -293,7 +293,8 @@ async fn exercise(configured: bool) -> Result<(), Error> {
     let task = if configured {
         "releases"
     } else {
-        "housekeeping"
+        // Command retention is the five-minute trim job, independent of daily orphan cleanup.
+        "trim-commands"
     };
     let url = format!("{tasks}/{task}");
     let schedule = read(&url).await?;
@@ -320,9 +321,13 @@ async fn exercise(configured: bool) -> Result<(), Error> {
     } else {
         "rows pruned"
     }));
-    assert!(
-        read(&url).await?["next_run_at"].as_i64().unwrap()
-            > result["completed_at"].as_i64().unwrap()
+    // Both manual operations advance their own persisted deadline from completion.
+    let interval = if configured { 21600 } else { 300 };
+    assert_eq!(schedule["interval_seconds"], interval);
+    assert_eq!(result["priority"], "high");
+    assert_eq!(
+        read(&url).await?["next_run_at"].as_i64().unwrap(),
+        result["completed_at"].as_i64().unwrap() + interval
     );
     let info: Value = serde_json::from_slice(
         &authenticated(http.get(&updates))

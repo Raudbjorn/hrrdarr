@@ -2,6 +2,7 @@
   import {startTmdbGrant,createTmdbList} from './api';
   import {onMount} from 'svelte';
   import ListCleanup from './ListCleanup.svelte';
+  import ImportListsBulk from './ImportListsBulk.svelte';
   let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,type SettingsWriteState,type Result} from './api';
@@ -23,6 +24,7 @@
   let exFilter=$state<''|MediaDomain>(''),exPage=$state(0),exRows=$state<ImportListExclusion[]>([]),exTotal=$state(0),exLoading=$state(false),exError=$state(''),exNotice=$state(''),exSelected=$state<number[]>([]),exBusy=$state(false);
   let exAdd=$state({media:'tv' as MediaDomain,id:'',title:'',year:''});
   let exLoaded=$state(false),refreshPending=$state(false);
+  let selected=$state<string[]>([]),bulkOpen=$state(false);
   // A revision conflict requires a fresh snapshot even though the rejection is definite.
   let pending=$state.raw<PendingWrite|null>(null);
   let authFor=$state<string|null>(null),auth=$state<ImportListAuthorization|null>(null),authBusy=$state(false),authError=$state(''),authNotice=$state('');
@@ -42,6 +44,11 @@
   const authSupported=(l:ImportList)=>schema.find(s=>s.implementation===l.implementation)?.authorization==='device';
   const authRemaining=$derived(auth?.session?secondsLeft(auth.session.expires_at,auth.server_time+Math.max(0,authTick-authAt)/1000):0);
   const linkable=(url:string)=>/^https?:\/\//i.test(url);
+  const selectedLists=$derived(lists.filter(l=>selected.includes(l.id)));
+  const bulkDomain=$derived.by(()=>{const d=new Set(selectedLists.map(l=>l.media_type));return d.size===1?[...d][0]:null;});
+  const listMinimum=(l:ImportList)=>{const s=schema.find(x=>x.implementation===l.implementation);return s?minimumInterval(s,l.settings,l.media_type):5;};
+  function toggleSelected(id:string,on:boolean){selected=on?[...selected,id]:selected.filter(x=>x!==id);if(!selected.length)bulkOpen=false;}
+  function bulkFinished(message:string){bulkOpen=false;selected=[];notice=message;void load();}
   $effect(()=>{
     if(!auth||!sessionActive(auth))return;
     const timer=setInterval(()=>{authTick=Date.now();},1000);
@@ -508,12 +515,24 @@
   {#if !draft}
     <div class="toolbar">
       <button type="button" disabled={writeLocked||lists.length===0} onclick={syncAll}>Sync all</button>
+      <button type="button" disabled={writeLocked||selectedLists.length===0||bulkOpen} onclick={()=>{bulkOpen=true;}}>Edit selected ({selectedLists.length})</button>
     </div>
+    {#if bulkOpen&&selectedLists.length}
+      <ImportListsBulk lists={selectedLists}
+        profiles={bulkDomain?lookups.profiles[bulkDomain].map(p=>({id:p.id,name:p.name})):[]}
+        roots={bulkDomain?lookups.roots[bulkDomain].map(r=>({id:r.id,path:r.path})):[]}
+        tags={bulkDomain?tagSections[bulkDomain].items.map(t=>({id:t.id,label:t.label})):[]}
+        minimumFor={listMinimum}
+        onapplied={updated=>bulkFinished(`Updated ${updated.length} import ${updated.length===1?'list':'lists'}.`)}
+        ondeleted={ids=>bulkFinished(`Deleted ${ids.length} import ${ids.length===1?'list':'lists'}. Series and movies they added stay in the library.`)}
+        oncancel={()=>{bulkOpen=false;}} />
+    {/if}
     <ul class="list-items" aria-label="Configured import lists">
       {#each lists as l (l.id)}
         {@const run=runs[l.id]}
         <li>
           <div class="head">
+            <input type="checkbox" aria-label={`Select ${l.name}`} disabled={writeLocked} checked={selected.includes(l.id)} onchange={e=>toggleSelected(l.id,e.currentTarget.checked)}/>
             <strong>{l.name}</strong>
             <span class="badge">{implLabel(l.implementation)}</span>
             <span class="badge" aria-label={`Media type ${DOMAIN_LABELS[l.media_type]}`}>{DOMAIN_LABELS[l.media_type]}</span>
@@ -658,10 +677,11 @@
           {:else if f.kind==='select'}
             <label>{f.label}<select aria-label={f.label} value={String(draft.settings[f.name]??"")} onchange={e=>{
                 if(!draft||!impl)return;
-                draft.settings[f.name]=e.currentTarget.value;
-                const minimum=minimumInterval(impl,draft);
+                const value=e.currentTarget.value;
+                if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=value;
+                const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
-              }}>{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
+              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
             <label>{f.label}{f.required?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
           {:else}
@@ -695,8 +715,8 @@
           {/if}
           <label class="inline"><input type="checkbox" bind:checked={draft.enableAutomaticAdd}/> Enable automatic add</label>
           <label class="inline"><input type="checkbox" bind:checked={draft.searchOnAdd}/> Search on add</label>
-          <label>Sync interval (minutes, at least {minimumInterval(impl,draft)})
-            <input type="number" min={minimumInterval(impl,draft)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
+          <label>Sync interval (minutes, at least {minimumInterval(impl,draft.settings,draft.media)})
+            <input type="number" min={minimumInterval(impl,draft.settings,draft.media)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
           </label>
           <div role="group" aria-label="Tags">
             <small>Tags applied to added {draft.media==='tv'?'series':'movies'}</small>

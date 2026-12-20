@@ -26,7 +26,7 @@
   const stamp = (seconds: number | null) => seconds === null ? 'Unknown' : new Date(seconds * 1000).toLocaleString();
   const scope = (row: SystemTask) => row.media_type === 'tv' ? 'TV' : row.media_type === 'movies' ? 'Movies' : 'System';
   function interval(seconds: number) {
-    if (!seconds) return 'Unscheduled';
+    if (!seconds) return 'Manual only';
     for (const [size, unit] of [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']] as const) {
       if (seconds % size === 0) return (seconds / size) + ' ' + unit + (seconds === size ? '' : 's');
     }
@@ -35,7 +35,7 @@
     let effect = '';
     if (row.key.startsWith('recycle-')) effect = ' This permanently removes eligible files from the recycle bin.';
     if (row.key.startsWith('rss-')) effect = ' This may grab releases and start downloads.';
-    if (row.key.startsWith('list-')) effect = ' This may add titles, apply list policies, search for releases and start downloads.';
+    if (row.key === 'lists' || row.key.startsWith('list-')) effect = ' This may add titles, apply list policies, search for releases and start downloads.';
     if (row.key === 'collections') effect = ' This may add movies, search for releases and start downloads.';
     if (row.key.startsWith('downloads-')) effect = ' This may import completed downloads into your library.';
     if (row.key === 'backup') effect = ' Older backups may be removed under the retention policy.';
@@ -143,6 +143,8 @@
   <p role="status"><strong>{run.status}</strong> {run.detail}</p>
   <dl>
     <dt>Command</dt><dd><code>{run.id}</code></dd>
+    <dt>Priority</dt><dd>{run.priority}</dd>
+    {#if run.progress != null}<dt>Progress</dt><dd><progress aria-label="Command progress" value={run.progress} max="100"></progress> {run.progress}%</dd>{/if}
     <dt>Started</dt><dd>{stamp(run.started_at)}</dd>
     <dt>Completed</dt><dd>{run.completed_at === null ? 'Pending' : stamp(run.completed_at)}</dd>
   </dl>

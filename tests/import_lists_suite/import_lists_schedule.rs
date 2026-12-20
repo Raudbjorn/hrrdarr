@@ -3,6 +3,13 @@
 use crate::import_lists_support::Harness;
 use serde_json::json;
 
+/// One scheduled sweep with the five-minute dispatch deadline made due, so the count (including
+/// zero) reflects only the per-list clocks.
+async fn sweep(h: &Harness) -> usize {
+    h.sql("UPDATE import_list_schedule SET next_run_at=1").await;
+    h.engine.schedule_due().await.unwrap()
+}
+
 /// Simulates `seconds` of elapsed time for every list: both the last sync and the recurring
 /// clock move back together, as they would on a real clock.
 async fn elapse(h: &Harness, seconds: i64) {
@@ -37,7 +44,7 @@ async fn targeted_manual_sync_preserves_the_recurring_clock() {
     );
     input["interval_minutes"] = json!(360);
     let id = h.create(input).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     let (last, anchor) = clocks(&h, &id).await;
     assert_eq!(last, anchor, "a scheduled run starts the recurring clock");
@@ -57,11 +64,11 @@ async fn targeted_manual_sync_preserves_the_recurring_clock() {
         "a manual sync must not reset the clock"
     );
     assert!(last > after);
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     // One hour and a minute later the scheduled poll is due, although the manual sync was
     // only an hour ago: the clock was neither delayed nor brought forward.
     elapse(&h, 3660).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     let (last, anchor) = clocks(&h, &id).await;
     assert_eq!(last, anchor, "the scheduled run advances the clock again");
@@ -81,10 +88,10 @@ async fn a_manual_sync_before_any_scheduled_run_starts_the_clock() {
     let id = h.create(input).await;
     h.sync(&id).await;
     // Without this fallback the list would poll again seconds after its first sync.
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     h.sql("UPDATE import_lists SET last_sync_at=last_sync_at-21660")
         .await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
 }
 
 #[tokio::test]
@@ -98,15 +105,15 @@ async fn the_provider_minimum_applies_at_schedule_time_and_to_failure_retries() 
         json!({"url": format!("{}/m.json", h.feed_base)}),
     );
     let id = h.create(input).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     // A row saved before the provider minimum was raised (or edited outside the API) keeps
     // a shorter stored interval. The scheduler still waits the 12 h provider minimum.
     h.sql("UPDATE import_lists SET interval_minutes=60").await;
     elapse(&h, 61 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     elapse(&h, 659 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
 
     // A failing list retries sooner than its own interval, but never below the provider
@@ -114,7 +121,7 @@ async fn the_provider_minimum_applies_at_schedule_time_and_to_failure_retries() 
     h.feed.set("/m.json", 400, "text/plain", "no");
     h.sql("UPDATE import_lists SET interval_minutes=2880").await;
     elapse(&h, 2880 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
     h.engine.drain().await.unwrap();
     assert!(
         h.count(&format!(
@@ -124,23 +131,72 @@ async fn the_provider_minimum_applies_at_schedule_time_and_to_failure_retries() 
             == 1
     );
     elapse(&h, 31 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    assert_eq!(sweep(&h).await, 0);
     elapse(&h, 690 * 60).await;
-    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
+    assert_eq!(sweep(&h).await, 1);
 }
 
 #[tokio::test]
 async fn the_minimum_follows_the_settings_that_raise_it() {
     // Trakt Smart Lists carry their own 12 h minimum on an option. The scheduler reads the
     // list's current settings, so a short stored interval cannot bypass the option minimum.
-    use hrrdarr::import_lists::sync::due_after;
+    use hrrdarr::{api::MediaDomain::*, import_lists::sync::due_after};
     let smart = json!({"list_type":"smart_list","smart_list_id":"seven"}).to_string();
     let named = json!({"list_type":"user_list","username":"a","list_slug":"b"}).to_string();
-    assert_eq!(due_after("trakt", &smart, 60, false), 720 * 60);
-    assert!(due_after("trakt", &named, 60, false) < 720 * 60);
+    assert_eq!(due_after("trakt", Tv, &smart, 60, false), 720 * 60);
+    assert!(due_after("trakt", Tv, &named, 60, false) < 720 * 60);
     // Unknown implementations or unreadable settings keep the stored interval.
-    assert_eq!(due_after("nonexistent", "{}", 60, false), 3600);
-    assert_eq!(due_after("custom", "not json", 400, false), 400 * 60);
+    assert_eq!(due_after("nonexistent", Tv, "{}", 60, false), 3600);
+    assert_eq!(
+        due_after("custom", Movies, "not json", 400, false),
+        400 * 60
+    );
     // Failure retries: capped at 30 minutes, but never below the minimum.
-    assert_eq!(due_after("trakt", &smart, 1440, true), 720 * 60);
+    assert_eq!(due_after("trakt", Tv, &smart, 1440, true), 720 * 60);
+}
+
+#[tokio::test]
+async fn rss_movie_lists_poll_no_faster_than_radarr_allows() {
+    // One RSS implementation serves both domains: Radarr's RSSImport floor is 12 h, Sonarr's
+    // RssImportBase 6 h. The minimum follows the list's domain, on save and when scheduling.
+    use hrrdarr::{api::MediaDomain::*, import_lists::sync::due_after};
+    assert_eq!(due_after("rss", Movies, "{}", 60, false), 720 * 60);
+    assert!(due_after("rss", Tv, "{}", 60, false) < 720 * 60);
+    assert_eq!(due_after("rss", Movies, "{}", 1440, true), 720 * 60);
+
+    let h = Harness::new().await;
+    let feed = |media: &str, interval: i64| {
+        let mut input = h.input(
+            &format!("Feed {media} {interval}"),
+            "rss",
+            media,
+            json!({"url": "https://example.com/feed.xml"}),
+        );
+        input["interval_minutes"] = json!(interval);
+        if media == "movies" {
+            input["monitor"] = json!("none");
+        }
+        input
+    };
+    let (status, body) = h
+        .call("POST", "/api/v1/importlist", feed("movies", 360))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("720"), "{body}");
+    h.create(feed("movies", 720)).await;
+    h.create(feed("tv", 360)).await;
+
+    let (_, schema) = h
+        .call("GET", "/api/v1/importlist/schema", serde_json::Value::Null)
+        .await;
+    let rss = schema["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["implementation"] == "rss")
+        .unwrap();
+    assert_eq!(
+        rss["domain_min_interval_minutes"],
+        json!([{"media_type":"movies","minutes":720}])
+    );
 }

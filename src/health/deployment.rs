@@ -18,7 +18,7 @@ const INVALID: &str = "invalid_health_configuration";
 type Outcome = Result<Option<HealthIssue>, &'static str>;
 type Finding = (HealthSeverity, &'static str, &'static str);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Settings {
     sign_in: SignIn,
     package: Option<String>,
@@ -51,7 +51,33 @@ fn endpoint(value: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
+pub(crate) fn proxy_url(raw: &str, has_probe: bool) -> Result<Url, &'static str> {
+    let url = endpoint(raw)?;
+    let authority = raw
+        .split_once("://")
+        .map(|(_, rest)| rest.strip_suffix('/').unwrap_or(rest));
+    if !has_probe
+        || url.path() != "/"
+        || authority.is_none_or(|host| {
+            host.is_empty()
+                || host.contains(['/', '@', '\\'])
+                || host.chars().any(char::is_whitespace)
+        })
+    {
+        return Err(INVALID);
+    }
+    Ok(url)
+}
+
 impl Settings {
+    pub(crate) fn set_proxy(&mut self, value: &str) -> Result<(), &'static str> {
+        self.proxy = if value.is_empty() {
+            None
+        } else {
+            Some(proxy_url(value, self.ping.is_some())?)
+        };
+        Ok(())
+    }
     pub(crate) fn from_env(sign_in: SignIn) -> Result<Self, &'static str> {
         let package = environment_value("HRRDARR_PACKAGE_MESSAGE")?;
         let branch = environment_value("HRRDARR_RELEASE_BRANCH")?;
@@ -61,7 +87,8 @@ impl Settings {
             .transpose()?;
         let proxy = environment_value("HRRDARR_PROXY")?
             .as_deref()
-            .map(endpoint)
+            .filter(|v| !v.is_empty())
+            .map(|v| proxy_url(v, ping.is_some()))
             .transpose()?;
         if package
             .as_deref()
@@ -69,9 +96,6 @@ impl Settings {
             || branch
                 .as_deref()
                 .is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
-            || proxy
-                .as_ref()
-                .is_some_and(|p| p.path() != "/" || ping.is_none())
         {
             return Err(INVALID);
         }

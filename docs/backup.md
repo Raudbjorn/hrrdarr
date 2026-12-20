@@ -57,7 +57,9 @@ feature to accept a single file from a form. Native uploads keep their raw body 
 is enqueued by the command worker once per `interval_days` (1–7, default 7); the first slot is one
 interval after the policy is first observed. At most one backup command is active (unique index),
 so the command is independent of the shared 1024-row command pool; a request while one is active
-returns the active command. `GET /api/v1/system/backup-commands[?limit&offset]` and
+returns the active command. Only completion of a started scheduled backup advances that
+policy revision. A manual backup leaves a due slot pending.
+`GET /api/v1/system/backup-commands[?limit&offset]` and
 `/{id}` read history (latest 100 terminal rows retained).
 
 The worker runs each backup inside one iteration:

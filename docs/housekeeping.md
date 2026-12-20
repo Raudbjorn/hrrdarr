@@ -1,79 +1,123 @@
-# Command-history housekeeping
+# Worker maintenance
 
-`src/commands/housekeeping.rs` prunes terminal rows from the ten shared-capacity command
-tables: `commands`, `metadata_refresh_commands`, `blocklist_clear_commands`, `rss_commands`,
-`search_commands`, `manual_import_commands`, `quality_reset_commands`, `rescan_commands`,
-`recycle_bin_cleanup_commands` (0060) and `rename_commands` (0065).
-Since migration 0033 only active rows count toward the 1024-row pool, so history never
-exhausts capacity; this job bounds disk use and query cost instead. `health_commands` already
-retains 128 terminal rows through its own triggers and is not touched.
+The local command worker owns one schedule per operation across both libraries.
+The System tasks panel reads the persisted deadlines and individual receipts at
+`/api/v1/system/tasks`. Each operation can also be run or cancelled by a signed-in operator.
 
-## Policy (named constants)
-
-| Constant | Value | Meaning |
+| Task key | Period | Scope |
 | --- | --- | --- |
-| `RETENTION_SECONDS` | 14 days | Only rows with `completed_at` strictly older than this are eligible. Must exceed the 1800 s search-offer lifetime (compile-time assertion). |
-| `MIN_KEEP_PER_DOMAIN` | 100 | Newest terminal rows (by `created_at,id`, the list order) kept per table and media domain, whatever their age. |
-| `BATCH_ROWS` | 100 | Rows per transaction. |
-| `MAX_BATCHES_PER_GROUP` | 20 | Batches per table-domain per run. |
-| `RUN_BUDGET` | 5 s | Wall-clock budget, checked between batches only. |
-| `RUN_INTERVAL_SECONDS` | 6 h | Interval once drained. |
-| `BACKLOG_INTERVAL_SECONDS` | 60 s | Follow-up delay when a run stopped on a bound or a group failed. |
-| `STARTUP_DELAY_SECONDS` | 10 s | First run after worker start. |
+| `housekeeping` | 24 hours | Detached TV file records, retired movie metadata and empty collections |
+| `trim-commands` | 5 minutes | Eligible terminal command rows and expired Wanted admission receipts |
+| `clear-cache` | 5 minutes | Expired unselected search offers and import-list confirmation previews |
 
-Custom policies must have a positive `batch_rows`; invalid values are rejected before any pruning.
+## Scheduling and recovery
 
-## What is deleted, and what never is
+Migration `0156_maintenance_schedules.sql` keeps recurrence in `maintenance_schedules`.
+The worker initializes missing deadlines ten seconds after first startup. Existing
+deadlines survive restart and eviction of old receipts. When a deadline is past,
+one pass covers all missed intervals. Each tick claims at most one pass and returns
+to the usual command loop. Maintenance can run when all 1024 ordinary work slots
+are occupied. A unique active receipt per task and an immediate transaction around
+the shared claim serialize the three operations.
 
-Only each table's actual terminal statuses: `succeeded`, `failed`, `cancelled`, plus `skipped`
-for rescans. `queued`, `running` and `retry_wait` rows are never selected, and the status
-guard is repeated in the `DELETE` inside the same `BEGIN IMMEDIATE` transaction. Worker claims
-use the same kind of transaction, so a batch and a claim serialise and a claimed row is seen as
-running by the batch.
+A manual request gets priority 1. The worker gives a scheduled pass priority 0.
+A completed manual run resets only its own deadline, just like a scheduled
+completion. This follows the default schedule-update behavior in the pinned
+[Sonarr command](https://github.com/Sonarr/Sonarr/blob/5c6c271fdabaf3f6dda17511672f1f2ad7596ec5/src/NzbDrone.Core/Messaging/Commands/Command.cs)
+and [Radarr command](https://github.com/Radarr/Radarr/blob/6aaf5d3880c5a8bf090c00e437ac3b313c8f2425/src/NzbDrone.Core/Messaging/Commands/Command.cs).
+Withdrawing a manual request preserves the natural deadline. Stopping a scheduled
+pass advances it by one period to avoid immediately restarting it.
+
+Each batch holds one short immediate transaction, rechecks the running receipt,
+applies bounded changes and records progress in the same commit. Cancellation
+waits for that transaction and prevents any further batch from committing.
+Completed batches stand. If a process stops mid-pass, startup reports the
+interruption as a failure, keeps queued work and preserves the prior deadline.
+A group failure rolls back its current batch and allows subsequent groups to run.
+A full final batch, exhausted time budget or failed group schedules a follow-up
+after 60 seconds. The five-second budget is checked between transactions. A slow
+database operation can exceed that budget.
+
+`system_task_passes` keeps all active receipts and the latest completion plus
+1023 other terminal receipts across its task families. Migration preserves the
+IDs, order and details of old command pruning receipts under `trim-commands`.
+A completed legacy receipt can still be read by its original
+`housekeeping/runs/{id}` path. Only the current owner can cancel active work.
+Daily orphan maintenance starts with its own separate history.
+
+## Daily orphan maintenance
+
+The worker changes database records only. It never unlinks or scans media files.
+
+- A TV file record is eligible only when no episode uses it. Shared episode
+  files, snapshot references, import history and recovery handles are preserved.
+  A pending move, rename, import, deletion or rescan can also keep it in place.
+  The worker removes associated file metadata in the same transaction.
+- Movie catalogs support intentional entries without library membership.
+  Migration starts with an empty `maintenance_retired_movies` table.
+  Removing a library movie marks the metadata ID for consideration. Reattachment
+  clears the mark. A current movie, list item, collection membership, refresh
+  identity or snapshot mapping prevents cleanup. Removing eligible metadata
+  also retires its owned credits and alternate titles.
+- Only identified empty collections with no policy, local edit, snapshot
+  reference or pending search ownership are eligible. The collection repository
+  records the retirement intent and invalidates collection health. Active
+  collection refreshes defer both movie cleanup groups.
+
+Foreign keys and startup integrity checks reject missing parent records such
+as a movie whose metadata is absent. This job cannot repair a corrupt database.
+The three query files under `src/commands/housekeeping/` define eligibility.
+The default batch covers at most 100 primary rows and the two movie groups use
+at most four each to bound child cascades. A group stops after 20 batches.
+Counts describe primary rows, excluding cascaded children.
+
+## Cache expiration
+
+The five-minute cache pass deletes expired, unselected offers of terminal
+searches. It keeps the command, selected candidates and provenance intact. It also removes expired import-list confirmation previews
+in both domains, including disabled lists. This has no effect on consent grants,
+current previews, authentication credentials or list membership. Search admission
+and startup retain their independent capacity and recovery checks.
+
+## Command retention
+
+`src/commands/housekeeping.rs` handles `commands`, `metadata_refresh_commands`,
+`blocklist_clear_commands`, `rss_commands`, `search_commands`, `manual_import_commands`,
+`quality_reset_commands`, `rescan_commands`, `recycle_bin_cleanup_commands` and
+`rename_commands`. Health keeps its own 128 terminal commands.
+
+The default policy requires a completion strictly older than 14 days and keeps
+the newest 100 terminal rows per table and domain. This preserves the existing
+native retention policy and the 30-minute offer lifetime. The five-minute period
+controls when eligibility is checked. Rows must be `succeeded`, `failed`,
+`cancelled` or, for rescans, `skipped`. The delete rechecks the terminal state.
+Custom policies reject nonpositive batch sizes or counts and negative retention
+or keep floors before changing a row.
 
 The keep floor and the media domain are applied per `(table, media_type)`. `manual_import_commands`
 has no domain column, so it is derived from the operation (`episode` is tv, `movie` is movies).
 Series/episode/movie numeric ids are never compared, so equal ids in both domains cannot interfere.
 
-Rows protected from deletion (verified against migrations and every reader of these tables):
+The following references and horizons constrain deletion.
 
 | Table | Protected while |
 | --- | --- |
 | `commands` | It is the `command_id` of a `download_refresh_snapshots` row (queue provenance). |
 | `rss_commands` | A referencing `rss_candidates` row is `pending`, `prepared`, `submitting`, `reconciling` or `needs_attention`. Settled candidates keep their own dedup/receipt state and tolerate `ON DELETE SET NULL`, the same path as the existing delete endpoint. |
-| `wanted_search_receipts` (not command history) | Pruned only when `expires_at` has passed (7 days after creation, not `retention_seconds`); an unexpired receipt is never selected, whatever the state of its child commands. Targets cascade. Admission also sweeps up to 256 expired receipts. |
+| `wanted_search_receipts` | Pruned only when `expires_at` has passed (7 days after creation). An unexpired receipt is never selected, whatever the state of its child commands. Targets cascade. Admission also sweeps up to 256 expired receipts. |
 | `search_commands` | Any of its offers is selected, or unexpired. Expired unselected offers are deleted with the command (the `search_results` FK is `RESTRICT`). |
 | `manual_import_commands` | The operation's `import_journal` phase is neither `preview` nor `complete`. |
-| `rename_commands` | A related `rename_items` row is `planned`, or is `failed` with `error_code='rollback_incomplete'`. Other terminal rename commands are eligible under the retention policy; deleting one cascades its item/target journal rows, while the separate `rename_events` outbox remains. |
-| Other command tables | Nothing references them and their dedup indexes are partial on active statuses, so terminal rows are pure history. |
+| `rename_commands` | A related `rename_items` row is `planned`, or is `failed` with `error_code='rollback_incomplete'`. Other terminal rename commands are eligible under the retention policy. Deleting one cascades its item/target journal rows, while the separate `rename_events` outbox remains. |
+| Other command tables | Their feature-specific triggers handle remaining child records, including native refresh batches and command targets. |
 
-Terminal rows are not used for replay deduplication anywhere: dedup is the active-scope unique
-indexes plus candidate/hash-claim rows, which this job never deletes. Rename deduplication is
-enforced in code over active commands only.
+## Verification
 
-## Scheduling and recovery
+`tests/commands_suite/housekeeping_commands.rs` exercises actual worker startup,
+cache expiration, migration of existing receipts, protected history, failure
+isolation and bounded transactions. The controlled clock tests in
+`src/commands/housekeeping/schedule_tests.rs` cover the full shared queue, competing claims, cancellation
+between batches, deadline recovery, missed intervals and orphan eligibility.
 
-No migration and no new table. The job is a worker-owned recurring maintenance step, not a
-persisted command row: `Schedule` lives in the worker task, which calls `housekeeping::tick`
-once per second. It runs once `STARTUP_DELAY_SECONDS` after start, then every `RUN_INTERVAL_SECONDS`
-(or after `BACKLOG_INTERVAL_SECONDS` while work remains). It runs on the existing single worker
-loop, so there is no second scheduler and no concurrent run. Errors are logged with fixed codes
-and never propagate into the worker's recovery path.
-
-The run is stateless and idempotent. A restart schedules one early run; a batch interrupted by
-shutdown or a crash rolls back as a unit; a failing table is reported and skipped without
-blocking the others, and the next run retries it. Logs carry only fixed fields
-(`event=housekeeping_run|housekeeping_pruned|housekeeping_error`, table name, media type, counts).
-
-Residual: housekeeping has no history of its own, no API and no manual trigger. A durable,
-API-visible `HousekeepingCommand` with a persisted next run would need a new command table, its
-capacity-pool admit triggers and `COMMAND_CAPACITY_SQL` changes (a schema-migration task).
-
-## Pagination decision
-
-The command-history list endpoints keep rejecting `offset > MAX_COMMANDS` (1024); the contract is unchanged.
-The legacy rename recovery inventory is separate: it accepts the full `u32` offset range,
-with at most 25 assessed items per page, so protected recovery evidence remains discoverable.
-A hard row ceiling would delete rows inside the retention window, which this job must not do.
-Accepted residual: if a table accumulates more than 1024 terminal rows inside the 14-day window
-(or because of the keep floor), the older ones are unpageable until they age out and are pruned.
+The existing command-history endpoints reject offsets above 1024. A table can
+retain more entries than those endpoints can page through during the retention
+window. Rename recovery has separate pagination for protected evidence.

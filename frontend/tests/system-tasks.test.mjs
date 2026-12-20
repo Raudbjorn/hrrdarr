@@ -7,7 +7,7 @@ import {
 
 const run = {
   id: '10ac8120-6a43-4d58-974f-43228a2a87db', status: 'running',
-  started_at: 1800000000, completed_at: null, detail: 'In progress', cancellable: true,
+  priority: 'high', progress: null, started_at: 1800000000, completed_at: null, detail: 'In progress', cancellable: true,
 };
 const task = {
   key: 'metadata-tv', name: 'Refresh series', media_type: 'tv', interval_seconds: 3600,
@@ -61,6 +61,10 @@ test('system tasks validate paths, permissions, paging and the exact command bef
     [item + '/runs/' + run.id + '/cancel', 'POST', '{}', 'tab-proof'],
   ]);
 
+  for (const invalid of [{ priority: 'urgent' }, { progress: 101 }, { progress: -1 }, { progress: 0.5 }, { status: 'unknown' }]) {
+    reply = { ...run, ...invalid };
+    await rejected(getSystemTaskRun(task.key, run.id));
+  }
   reply = { ...page, items: [{ ...task, can_run: 'true' }] };
   await rejected(listSystemTasks());
   reply = page;

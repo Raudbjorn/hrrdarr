@@ -230,6 +230,9 @@ async fn run() -> Result<(), ProcessFailure> {
     hrrdarr::quality_profiles::initialize_defaults(&db)
         .await
         .map_err(|e| ProcessFailure::at("quality_profile_defaults", e))?;
+    host.load_preferences(&db)
+        .await
+        .map_err(|_| ProcessFailure::at("host_configuration", "invalid_host_preferences"))?;
     let db = Arc::new(db);
     if !control.trial()
         && let Some(snapshot) = db.migration_backup()
@@ -284,8 +287,9 @@ async fn run() -> Result<(), ProcessFailure> {
             Err(e) => return Err(ProcessFailure::at("web_ui", e)),
             Ok(_) => {
                 host = host.for_installed_ui();
+                let base = host.url_base().to_owned();
                 tokio::task::spawn_blocking(move || {
-                    hrrdarr::diagnostics::releases::with_web_ui(app, bound, &web)
+                    hrrdarr::diagnostics::releases::with_web_ui(app, bound, &web, &base)
                 })
                 .await
                 .map_err(|e| ProcessFailure::at("web_ui", e))?
@@ -296,7 +300,7 @@ async fn run() -> Result<(), ProcessFailure> {
         eprintln!("event=web_ui_disabled mode=api_only reason=non_loopback");
         app
     };
-    let authority = host.local_authority(bound);
+    let trial_host = host.clone();
     let app = host
         .apply_with_identity(app, bound, state.db.clone())
         .await
@@ -307,7 +311,7 @@ async fn run() -> Result<(), ProcessFailure> {
         .layer(axum::Extension(refresh.clone()))
         .layer(axum::Extension(dispatcher));
     control
-        .ready(&state.db, &app, bound, &authority)
+        .ready(&state.db, &app, bound, &trial_host)
         .await
         .map_err(|e| ProcessFailure::at("trial_readiness", e))?;
     println!("hrrdarr listening on http://{bound}");

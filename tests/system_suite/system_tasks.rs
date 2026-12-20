@@ -35,7 +35,8 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
     let path = tmp.0.join("instance.db");
     let db = Arc::new(Database::open_local(&path).await?);
     let c = db.connect().await?;
-    let (client, indexer, rss, list, scene) = (
+    let (client, indexer, rss, list, scene, movie_rss) = (
+        Uuid::new_v4(),
         Uuid::new_v4(),
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -49,18 +50,20 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
     INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)
       VALUES('{indexer}','torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/private-indexer'),
             ('{client}','qbittorrent','Client',1,1,1,1,'http://127.0.0.1:1/private-client');
-    INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search)
-      VALUES('{indexer}','torznab','tv','[5000]','[]',0);
+    INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year)
+      VALUES('{indexer}','torznab','tv','[5000]','[]',0,NULL),('{indexer}','torznab','movies','[2000]','[]',NULL,0);
     INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)
       VALUES('{client}','qbittorrent','tv','tv',0,1,'started','default',0,0,0),
             ('{client}','qbittorrent','movies','movies',0,1,'started','default',0,0,0);
     INSERT INTO download_refresh_schedules(provider_id,media_type,provider_revision,enabled,interval_seconds,next_run_at,intent,requested_enabled)
       VALUES('{client}','tv',1,1,60,4102444800,'explicit',1),('{client}','movies',1,1,120,4102444800,'explicit',1);
     INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,client_id,client_revision,interval_seconds,enabled,next_run_at,created_at)
-      VALUES('{rss}','tv','{indexer}',1,'{client}',1,600,1,4102444800,1);
+      VALUES('{rss}','tv','{indexer}',1,'{client}',1,600,1,4102444800,1),
+            ('{movie_rss}','movies','{indexer}',1,'{client}',1,900,1,4102444800,1);
     INSERT INTO import_lists(id,media_type,name,implementation,minimum_availability,settings_json,created_at,updated_at)
       VALUES('{list}','movies','Films','tmdb','released','{{}}',1,1);
-    UPDATE recycle_bin_settings SET path='/fixtures/recycle',cleanup_days=5 WHERE media_type='movies';
+    UPDATE recycle_bin_settings SET path='/fixtures/recycle-'||media_type,cleanup_days=5,next_cleanup_at=4102444800;
+    UPDATE backup_settings SET next_backup_at=4102444800;
     ")).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let bound = listener.local_addr()?;
@@ -94,25 +97,36 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
             400
         );
     }
+    // Each domain shares the five infrastructure jobs and its configured backup.
+    // system_updates.rs exercises the twelfth declaration with a signed local source.
     let mut old_backup = None;
-    for key in [
-        "metadata-tv",
-        "metadata-movies",
-        "health",
-        "housekeeping",
-        "scene-7",
-        "collections",
-        "recycle-movies",
-        "backup",
-        &format!("downloads-tv-{client}"),
-        &format!("downloads-movies-{client}"),
-        &format!("rss-{rss}"),
-        &format!("list-{list}"),
+    for (key, interval) in [
+        ("metadata-tv", 43200),
+        ("metadata-movies", 86400),
+        ("health", 21600),
+        ("housekeeping", 86400),
+        ("trim-commands", 300),
+        ("clear-cache", 300),
+        ("scene-7", 10800),
+        ("collections", 86400),
+        ("recycle-tv", 86400),
+        ("recycle-movies", 86400),
+        ("backup", 7 * 86400),
+        (&format!("downloads-tv-{client}"), 60),
+        (&format!("downloads-movies-{client}"), 120),
+        (&format!("rss-{rss}"), 600),
+        (&format!("rss-{movie_rss}"), 900),
+        (&format!("list-{list}"), 0),
+        ("lists", 300),
     ] {
         let url = format!("{root}/{key}");
         let task = get(&op, &url).await;
         assert_eq!(task["key"], key);
-        assert!(task["interval_seconds"].as_i64().unwrap() > 0);
+        if interval > 0 {
+            assert_eq!(task["interval_seconds"], interval, "{key}");
+        } else {
+            assert!(task["interval_seconds"].as_i64().unwrap() > 0);
+        }
         let body = json!({"revision":task["revision"]});
         let start = format!("{url}/run");
         submit(&native, &start, &body, 403).await;
@@ -139,7 +153,18 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
         .await;
         let stop = format!("{receipt}/cancel");
         submit(&native, &stop, &json!({}), 403).await;
-        if key.starts_with("list-") {
+        if key.starts_with("list-") || key == "lists" {
+            assert_eq!(run["priority"], "high");
+            if key == "lists" {
+                assert_eq!(run["progress"], 100);
+                assert_eq!(run["status"], "succeeded");
+                assert_eq!(
+                    get(&op, &url).await["next_run_at"].as_i64().unwrap(),
+                    run["completed_at"].as_i64().unwrap() + 300
+                );
+            } else {
+                assert!(get(&op, &format!("{root}/lists")).await["next_run_at"].is_null());
+            }
             assert_eq!(run["cancellable"], false);
             submit(&op, &stop, &json!({}), 409).await;
             continue;
@@ -152,10 +177,72 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
         if key == "backup" {
             old_backup = Some((receipt, cancelled));
         }
-        if key == "scene-7" {
-            assert_eq!(get(&op, &url).await["next_run_at"], 4102444800i64);
+        // A pre-start cancellation must not count as a completed scheduled pass.
+        if !key.starts_with("metadata-") {
+            assert_eq!(
+                get(&op, &url).await["next_run_at"],
+                task["next_run_at"],
+                "{key}"
+            );
         }
     }
+
+    // Settle manual receipts under a controlled clock. A settings edit during the
+    // movie poll wins over the old command. Its sibling still advances independently.
+    for key in [
+        &format!("downloads-tv-{client}"),
+        &format!("downloads-movies-{client}"),
+        &format!("rss-{rss}"),
+        &format!("rss-{movie_rss}"),
+        "recycle-tv",
+    ] {
+        let url = format!("{root}/{key}");
+        let task = get(&op, &url).await;
+        submit(
+            &op,
+            &format!("{url}/run"),
+            &json!({"revision":task["revision"]}),
+            202,
+        )
+        .await;
+    }
+    c.execute_batch("UPDATE commands SET status='running',started_at=100,attempts=1 WHERE status='queued';
+        UPDATE rss_commands SET status='running',started_at=100,attempts=1 WHERE status='queued';
+        UPDATE recycle_bin_cleanup_commands SET status='running',started_at=100,attempts=1 WHERE status='queued';
+        UPDATE download_refresh_schedules SET revision=revision+1,next_run_at=12345 WHERE media_type='movies';
+        UPDATE rss_schedules SET enabled=0,revision=revision+1 WHERE media_type='movies';
+        UPDATE commands SET status='succeeded',completed_at=115 WHERE status='running';
+        UPDATE rss_commands SET status='failed',completed_at=115,error_code='refresh_failed' WHERE status='running';
+        UPDATE recycle_bin_cleanup_commands SET status='failed',completed_at=115,error_code='interrupted' WHERE status='running';").await?;
+    for (key, due) in [
+        (&format!("downloads-tv-{client}")[..], 175i64),
+        (&format!("downloads-movies-{client}"), 12345),
+        (&format!("rss-{rss}"), 715),
+        ("recycle-tv", 86515),
+        ("recycle-movies", 4102444800),
+    ] {
+        assert_eq!(
+            get(&op, &format!("{root}/{key}")).await["next_run_at"],
+            due,
+            "{key}"
+        );
+    }
+    assert_eq!(
+        op.get(format!("{root}/rss-{movie_rss}"))
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    assert_eq!(
+        c.query("SELECT count(*) FROM schedule_bindings", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?,
+        0
+    );
     let latest = get(&op, &format!("{root}/backup")).await;
     let fresh = submit(
         &op,
@@ -169,6 +256,25 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
     assert_eq!(get(&op, &url).await, earlier);
     assert_eq!(get(&op, &format!("{root}/backup")).await["command"], fresh);
 
+    // Preserve a pre-upgrade tracking link without allowing it to cancel the new owner's job.
+    let legacy = Uuid::new_v4();
+    c.execute(
+        "INSERT INTO system_task_passes(id,task,status,created_at,legacy)
+        VALUES(?,'trim-commands','queued',1,1)",
+        [legacy.to_string()],
+    )
+    .await?;
+    let alias = format!("{root}/housekeeping/runs/{legacy}");
+    assert_eq!(get(&op, &alias).await["cancellable"], false);
+    submit(&op, &format!("{alias}/cancel"), &json!({}), 409).await;
+    let cancelled = submit(
+        &op,
+        &format!("{root}/trim-commands/runs/{legacy}/cancel"),
+        &json!({}),
+        200,
+    )
+    .await;
+    assert_eq!(get(&op, &alias).await, cancelled);
     // A long TV pass can finish after a full window of quicker passes.
     let metadata = format!("{root}/metadata-tv");
     let schedule = get(&op, &metadata).await;

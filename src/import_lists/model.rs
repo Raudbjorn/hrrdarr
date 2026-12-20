@@ -173,9 +173,18 @@ pub struct ImplementationSchema {
     pub domains: Vec<MediaDomain>,
     pub default_interval_minutes: i64,
     pub min_interval_minutes: i64,
+    /// Domains whose minimum exceeds `min_interval_minutes`; empty for most implementations.
+    pub domain_min_interval_minutes: Vec<DomainMinimum>,
     pub fields: Vec<Field>,
     /// `device` when a saved list can be connected through the service's device authorization.
     pub authorization: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "ImportListDomainMinimum")]
+pub struct DomainMinimum {
+    pub media_type: MediaDomain,
+    pub minutes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]

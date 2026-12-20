@@ -1,6 +1,6 @@
 //! Registry of implementations and the single fetch dispatch.
 use super::{
-    model::{ImplementationSchema, MAX_ITEMS},
+    model::{DomainMinimum, ImplementationSchema, MAX_ITEMS},
     providers::{self, FetchError, Fetched, Implementation, ListRuntime},
 };
 use crate::{api::MediaDomain, notifications::transport::Transport};
@@ -34,6 +34,18 @@ fn registry() -> Vec<Implementation> {
     implementations
 }
 
+/// Provider minimums that differ by the list's domain: one RSS implementation serves Sonarr
+/// (`RssImportBase`, 6 h) and Radarr (`RSSImport`, 12 h), so the movie side polls less often.
+const DOMAIN_MINIMUMS: &[(&str, MediaDomain, i64)] = &[("rss", MediaDomain::Movies, 720)];
+
+/// The minimum interval `name` imposes on a list in `media`, above its domain-free minimum.
+pub(crate) fn domain_minimum(name: &str, media: MediaDomain) -> Option<i64> {
+    DOMAIN_MINIMUMS
+        .iter()
+        .find(|(n, m, _)| *n == name && *m == media)
+        .map(|(_, _, minutes)| *minutes)
+}
+
 pub fn all() -> Vec<Implementation> {
     registry().into_iter().filter(|i| i.available).collect()
 }
@@ -50,6 +62,14 @@ pub fn schemas() -> Vec<ImplementationSchema> {
             domains: i.domains.to_vec(),
             default_interval_minutes: i.default_interval_minutes,
             min_interval_minutes: i.min_interval_minutes,
+            domain_min_interval_minutes: DOMAIN_MINIMUMS
+                .iter()
+                .filter(|(n, _, _)| *n == i.name)
+                .map(|(_, media_type, minutes)| DomainMinimum {
+                    media_type: *media_type,
+                    minutes: *minutes,
+                })
+                .collect(),
             fields: (i.fields)(),
             authorization: super::authorization::supported(i.name).then_some("device"),
         })

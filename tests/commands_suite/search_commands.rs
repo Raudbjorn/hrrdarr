@@ -2402,7 +2402,17 @@ async fn drive_search(
     command_row(base, &row["id"]).await
 }
 
-async fn drive_grab(driver: &commands::Driver) {
+async fn drive_grab(db: &Database, driver: &commands::Driver) {
+    // Seeding the library re-arms health checks, which can take one of the two grab steps.
+    db.connect()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL",
+            (),
+        )
+        .await
+        .unwrap();
     // Preparation commits ownership before a separate iteration may submit.
     assert!(driver.step().await.unwrap());
     assert!(driver.step().await.unwrap());
@@ -2536,7 +2546,7 @@ async fn retained_selections_and_observed_hashes_leave_search_and_grab_capacity(
         let path = grab_path(&base, &direct).await;
         let (code, selected) = request(&base, "POST", &path, json!({})).await;
         assert_eq!(code, 202, "{selected}");
-        drive_grab(&driver).await;
+        drive_grab(&db, &driver).await;
         let (code, replay) = request(&base, "POST", &path, json!({})).await;
         assert_eq!(code, 202, "{replay}");
         assert_eq!(replay["id"], selected["id"]);
@@ -2555,7 +2565,7 @@ async fn retained_selections_and_observed_hashes_leave_search_and_grab_capacity(
         let auto = drive_search(&driver, &base, &indexer, &download, false, "automatic").await;
         assert_eq!(auto["status"], "succeeded", "{auto}");
         assert!(auto["selected_candidate_id"].is_string());
-        drive_grab(&driver).await;
+        drive_grab(&db, &driver).await;
         let done = command_row(&base, &auto["id"]).await;
         assert_eq!(done["selected_candidate_id"], auto["selected_candidate_id"]);
         assert_eq!(done["selected_candidate_status"], "observed", "{done}");
@@ -2658,7 +2668,7 @@ async fn publication_reclaims_expired_payloads_but_rolls_back_on_live_offer_satu
             assert_eq!(command["status"], "succeeded", "{command}");
             assert_eq!(offers(&base, &command["id"]).await.len(), 2);
             assert_eq!(capacity_value(&db, "SELECT count(*) FROM search_results WHERE expires_at<=unixepoch() AND private_payload IS NOT NULL").await, 0);
-            drive_grab(&driver).await;
+            drive_grab(&db, &driver).await;
             assert_eq!(
                 command_row(&base, &command["id"]).await["selected_candidate_status"],
                 "observed"
@@ -2758,12 +2768,12 @@ async fn concurrent_grabs_share_the_last_dispatch_slot_and_leave_the_loser_selec
     );
     assert!(peer.adds.lock().unwrap().is_empty());
 
-    drive_grab(&driver).await;
+    drive_grab(&db, &driver).await;
     assert_eq!(*peer.adds.lock().unwrap(), [hash(tv_won, false)]);
     let (code, selected) = request(&base, "POST", &retry, json!({})).await;
     assert_eq!(code, 202, "{selected}");
     assert_ne!(selected["id"], winner.1["id"]);
-    drive_grab(&driver).await;
+    drive_grab(&db, &driver).await;
     assert_eq!(
         command_row(&base, &unselected["id"]).await["selected_candidate_status"],
         "observed"
@@ -2799,7 +2809,7 @@ async fn full_ciphertext_budget_rejects_new_offers_but_not_an_atomic_transfer() 
         limit,
         "transfer is charged exactly once"
     );
-    drive_grab(&driver).await;
+    drive_grab(&db, &driver).await;
     assert_eq!(
         command_row(&base, &movie["id"]).await["selected_candidate_status"],
         "observed"

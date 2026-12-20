@@ -3641,7 +3641,21 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
     )
     .await
     .unwrap();
+    // The full manual pass finished at 151. Neither the scoped reset nor the config event moves its deadline.
     tick(&c, 21700).await;
+    assert_eq!(
+        lifecycle(&c).await.unwrap().next_scheduled_at,
+        151 + INTERVAL_SECONDS
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE pending_reasons&2<>0"
+        )
+        .await,
+        0
+    );
+    tick(&c, 151 + INTERVAL_SECONDS).await;
     assert_eq!(
         count(
             &c,

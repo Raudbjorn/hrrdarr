@@ -1,10 +1,12 @@
 <script lang="ts">
   import ApplicationKeys from './ApplicationKeys.svelte';
+  import HostPreferencesEditor from './HostPreferencesEditor.svelte';
   import {onMount} from 'svelte';
-  import {getHostSettings} from './api';
+  import {canManageProcess,getHostSettings} from './api';
   import {describeHostResult,type GeneralSettingsState,type HostListView} from './general-settings';
   const { showKeys = false }: { showKeys?: boolean } = $props();
   let model=$state<GeneralSettingsState|null>(null),loading=$state(false);
+  const editable=$derived(model?.kind==='ready' && model.view.supportsPreferences && canManageProcess());
   let alive=true,epoch=0;
   async function load(){
     if(loading)return;
@@ -24,8 +26,10 @@
   </section>
 {/snippet}
 <section class="general-settings" aria-label="General settings" aria-busy={loading}>
-  <p>The host configuration is read-only. Change deployment settings on the server.</p>
-  <button type="button" disabled={loading} onclick={()=>void load()}>{model?'Reload':'Load'} host settings</button>
+  {#if !editable}
+    {#if model?.kind==='ready'}<p>The host configuration is read-only. Change deployment settings on the server.</p>{/if}
+    <button type="button" disabled={loading} onclick={()=>void load()}>{model?'Reload':'Load'} host settings</button>
+  {/if}
   {#if loading}<p role="status">Loading host settings…</p>{/if}
   {#if model?.kind==='error'}
     <p role="alert">Could not load host settings: {model.message}</p>
@@ -34,6 +38,9 @@
     {@const view=model.view}
     <section aria-label="Authentication"><h2>Authentication</h2><p>{view.authentication}</p></section>
     {#if showKeys && view.supportsKeys}<ApplicationKeys />{/if}
+    {#if editable}
+      <HostPreferencesEditor bound={view.bind.bound} activeHosts={view.allowedHosts.entries} />
+    {:else}
     <section aria-label="Bind address">
       <h2>Bind address</h2>
       <dl>
@@ -46,8 +53,11 @@
     {@render list('Allowed hosts',view.allowedHosts)}
     {@render list('Trusted networks',view.trustedNetworks)}
     <section aria-label="How these settings are managed"><h2>Management</h2><ul>{#each view.runtime as line (line)}<li>{line}</li>{/each}</ul></section>
+    {/if}
     <section aria-label="Limits"><h2>Limits</h2><ul>{#each view.limits as line (line)}<li>{line}</li>{/each}</ul></section>
-    <section aria-label="Not available in this build"><h2>Not available in this build</h2><ul>{#each view.unavailable as line (line)}<li>{line}</li>{/each}</ul></section>
+    {#if !editable}
+      <section aria-label="Not available in this build"><h2>Not available in this build</h2><ul>{#each view.unavailable as line (line)}<li>{line}</li>{/each}</ul></section>
+    {/if}
   {:else if !loading}
     <p role="status">Host settings have not been loaded.</p>
   {/if}
