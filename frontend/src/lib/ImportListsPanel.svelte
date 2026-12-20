@@ -392,8 +392,10 @@
     const r=await completeImportListAuthorization(answer.state,answer.code);
     authBusy=false;
     if(!alive)return;
+    // A lost or failed answer may hide a completed grant: an open section reads its status again;
+    // the single-use answer is never sent again.
     if(!r.ok){
-      if(id!==null&&completionInSection(authFor,id)){authError=r.error;}
+      if(id!==null&&completionInSection(authFor,id)){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);}
       else error=r.error;
       return;
     }

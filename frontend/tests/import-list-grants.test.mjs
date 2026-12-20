@@ -98,3 +98,12 @@ test('a completed authorization is shown for the list its answer belongs to, not
   // A pasted answer does not follow the user into another list's section.
   assert.match(panel,/function closeAuth\(\) \{[^}]*authAnswer='';/);
 });
+
+test('an uncertain completion failure rereads the list authorization and never replays the answer',()=>{
+  const panel=readFileSync(new URL('../src/lib/ImportListsPanel.svelte',import.meta.url),'utf8');
+  const body=panel.slice(panel.indexOf('async function completeAuth('),panel.indexOf('async function completeFromAddress('));
+  // A lost answer or a server error may hide a completed grant: the open section reads it again.
+  assert.match(body,/\{authError=r\.error;if\(uncertainFailure\(r\)\)await rereadAuth\(id\);\}/);
+  // The answer is single use: one request per submission, never retried.
+  assert.equal((body.match(/completeImportListAuthorization\(/g)??[]).length,1);
+});
