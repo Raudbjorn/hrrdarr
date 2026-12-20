@@ -362,8 +362,8 @@
   {#if selectedDate && mode !== 'agenda'}
     {@const dayItems = groups.get(selectedDate) ?? []}
     <section class="details" aria-labelledby="calendar-day-heading">
-      <h2 id="calendar-day-heading">{dateLabel(selectedDate)}</h2>
-      {#if dayItems.length}<ul aria-label={`Entries for ${dateLabel(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
+      <h2 id="calendar-day-heading">{label(selectedDate)}</h2>
+      {#if dayItems.length}<ul aria-label={`Entries for ${label(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
       {:else}<p>Nothing scheduled on this day.</p>{/if}
       <button type="button" onclick={() => { const date = selectedDate; selectedDate = null; if (date) focusDay(date); }}>Close day details</button>
     </section>

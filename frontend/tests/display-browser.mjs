@@ -13,7 +13,8 @@ try {
   const seed=await page.request.post(origin+'/api/fixture/calendar-seed');
   assert.equal(seed.status(),200);
   // Keep the pilot in the displayed month even when the fixture runs on the last day.
-  await page.clock.setFixedTime(new Date((await seed.json()).dates.d1+'T12:00:00Z'));
+  const day=(await seed.json()).dates.d1;
+  await page.clock.setFixedTime(new Date(day+'T12:00:00Z'));
   await page.goto(origin+'/#/settings/ui');
   const tv=page.getByRole('group',{name:'TV series',exact:true});
   const films=page.getByRole('group',{name:'Movies',exact:true});
@@ -53,6 +54,13 @@ try {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1440,height:900});
   await cal.getByRole('button',{name:'Month',exact:true}).click();
+  // Chromium and Node can have different ICU versions and short-date conventions.
+  const dayLabel=await page.evaluate(day=>new Intl.DateTimeFormat('is-IS',
+    {dateStyle:'short',timeZone:'UTC',calendar:'gregory'}).format(new Date(day)),day);
+  await cal.locator('button[data-date="'+day+'"]').press('Enter');
+  assert.equal(await cal.locator('#calendar-day-heading').innerText(),dayLabel);
+  const detail=cal.getByRole('region',{name:dayLabel,exact:true});
+  await detail.getByRole('list',{name:'Entries for '+dayLabel,exact:true}).getByText('Calendar pilot',{exact:false}).waitFor();
   // A light adjacent-month cell would hide the dark theme's light foreground.
   const outside=cal.locator('td.outside').first();
   // A four-week February starting on Sunday has no adjacent-month cells.

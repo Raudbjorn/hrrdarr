@@ -247,21 +247,37 @@ async function check(origin, operation, application) {
     }
     phase = 'save and reload preferences';
     await library.selectOption('movies');
+    const movies = page.getByRole('group', {name:'Movies',exact:true});
+    await movies.getByText('Display and Calendar', {exact:true}).click();
+    await movies.getByRole('combobox',{name:'Theme',exact:true}).selectOption('dark');
     await button('Save UI settings').click();
     await page.getByText('Library preferences saved.').waitFor();
     await page.reload();
   }
   phase = 'read saved preference';
   assert.equal(await library.inputValue(), 'movies');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  async function checkConfirmation() {
+    const surface = page.locator('.confirm:visible');
+    await surface.waitFor();
+    // These panels set their own light backgrounds. Verify the foreground and surface together.
+    assert.ok(await surface.evaluate(node => {
+      const style = getComputedStyle(node);
+      return style.backgroundColor === getComputedStyle(node.closest('section')).backgroundColor &&
+        style.color === getComputedStyle(document.body).color;
+    }));
+  }
   phase = 'verify independent installed application clients';
   await page.goto(origin + '/#/settings/general');
   const apps = ['Sonarr', 'Radarr', 'Native'];
   for (const name of apps) {
     if (firstRun) {
       await button('Generate ' + name + ' key').click();
+      await checkConfirmation();
       await button('Confirm generation').click();
       const value = await field('New ' + name + ' key').inputValue();
       assert.ok(/^[a-f0-9]{32}$/.test(value));
+      await checkConfirmation();
       clientKeys.set(name, value);
       await button('Hide key').click();
     }
@@ -317,6 +333,9 @@ async function check(origin, operation, application) {
     await button('Back up now').click();
     const download = page.getByRole('button', {name:/^Download hrrdarr_backup_/}).first();
     await download.waitFor({timeout:60_000});
+    await page.getByRole('button',{name:/^Delete hrrdarr_backup_/}).first().click();
+    await checkConfirmation();
+    await page.getByRole('alertdialog').getByRole('button',{name:'Cancel'}).click();
     const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
     assert.match(file.suggestedFilename(), /^hrrdarr_backup_.*\.zip$/);
     assert.ok((await stat(await file.path())).size > 0);

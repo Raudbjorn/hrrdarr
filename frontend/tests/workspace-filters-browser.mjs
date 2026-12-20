@@ -86,6 +86,12 @@ try {
   await button('Save filters').click();
   await button('Next Wanted page').click();
   await page.getByText(/Showing 26–28 of 28 missing episodes/).waitFor();
+  // At phone width the first Wanted cell has a separate background in light mode.
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+  assert.ok(await page.getByRole('table',{name:'Missing episodes'}).locator('tbody td').first().evaluate(cell=>
+    getComputedStyle(cell).backgroundColor===getComputedStyle(cell.closest('table')).backgroundColor &&
+    getComputedStyle(cell).color===getComputedStyle(document.body).color));
+  await page.evaluate(()=>delete document.documentElement.dataset.theme);
   await page.getByLabel('Wanted filter name',{exact:true}).fill('  all missing  ');
   await button('Save filters').click();
   await page.getByText(/already in use/).waitFor();
