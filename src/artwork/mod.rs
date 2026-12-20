@@ -10,7 +10,8 @@ mod registry;
 mod store;
 
 pub use fetch::{ALLOWED_HOSTS, admit};
-pub(crate) use registry::retire_orphans;
+#[doc(hidden)]
+pub use registry::retire_orphans;
 pub use registry::{ORPHAN_RETENTION_SECONDS, record_sources};
 
 use crate::{api::MediaDomain, db::Database, library::covers};
@@ -328,7 +329,7 @@ pub struct Service {
     cache: Option<PathBuf>,
     fetcher: fetch::Fetcher,
     fetches: Semaphore,
-    reads: Semaphore,
+    reads: Arc<Semaphore>,
     flights: Flights,
 }
 
@@ -376,7 +377,7 @@ impl Service {
             fetcher: fetch::Fetcher::new(transport).map_err(|_| ServiceError)?,
             db,
             fetches: Semaphore::new(MAX_CONCURRENT_FETCHES),
-            reads: Semaphore::new(MAX_CONCURRENT_READS),
+            reads: Arc::new(Semaphore::new(MAX_CONCURRENT_READS)),
             flights: Flights::default(),
         }))
     }
@@ -516,10 +517,16 @@ impl Service {
             (Ok(fetch::Fetched::Body(body)), _) => {
                 self.publish(&c, &dir, owner, cover, &url, body).await
             }
-            (Err(error), stale) => {
+            (Err(error), Some((entry, image))) => {
+                // A copy of the same source beats nothing. Treat it as checked so later requests
+                // do not each wait on the failing provider; the next refresh marks it stale again.
+                log_fetch(owner, cover, "revalidation_failed", Some(error));
+                registry::mark_validated(&c, entry.id).await?;
+                Ok(image)
+            }
+            (Err(error), None) => {
                 log_fetch(owner, cover, "failed", Some(error));
-                // A stale copy of the same source is better than nothing.
-                stale.map(|(_, image)| image).ok_or(Failure::Upstream)
+                Err(Failure::Upstream)
             }
         }
     }
@@ -532,20 +539,27 @@ impl Service {
         let Some(mime) = fetch::known_mime(&entry.mime) else {
             return Ok(None);
         };
-        let permit = self.reads.try_acquire().map_err(|_| Failure::Unavailable)?;
+        // The permit moves into the job, so a timed-out read still counts until it finishes.
+        let permit = self
+            .reads
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Failure::Unavailable)?;
         let (dir, name, length, sha) = (
             dir.to_path_buf(),
             entry.file_name.clone(),
             entry.length,
             entry.sha256.clone(),
         );
-        let job = tokio::task::spawn_blocking(move || store::read(&dir, &name, length, &sha));
+        let job = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            store::read(&dir, &name, length, &sha)
+        });
         let bytes = tokio::time::timeout(READ_BUDGET, job)
             .await
             .map_err(|_| Failure::Unavailable)?
             .map_err(|_| Failure::Unavailable)?
             .map_err(|_| Failure::Unavailable)?;
-        drop(permit);
         Ok(bytes
             .filter(|bytes| fetch::sniff(bytes) == Some(mime))
             .map(|bytes| Image {

@@ -114,7 +114,7 @@ async fn retire(c: &Connection, domain: &str, id: i64, cover: &str) -> libsql::R
 /// Housekeeping, inside the caller's transaction: deletes at most `limit` sources whose owner no
 /// catalog table references and that were last observed before `at - ORPHAN_RETENTION_SECONDS`,
 /// and retires cache rows that no longer match a source. Returns rows affected.
-pub(crate) async fn retire_orphans(c: &Connection, at: i64, limit: i64) -> libsql::Result<u64> {
+pub async fn retire_orphans(c: &Connection, at: i64, limit: i64) -> libsql::Result<u64> {
     let mut rows = c
         .query(
             "SELECT s.id,s.domain,s.owner_id,s.cover_type FROM artwork_sources s
