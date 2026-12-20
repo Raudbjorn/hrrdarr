@@ -10,8 +10,9 @@
 //! optional period, movie box office), a user's watchlist (optionally sorted), watched history
 //! (TV optionally narrowed by watch progress) or collection, a named user list and a Smart List.
 //! Chart lists take the years, rating, genres and (movies) certification filters as Trakt query
-//! parameters; TV user and named lists take years, rating and genres. [`validate`] rejects every
-//! other combination when the list is saved, and the fetch re-checks it.
+//! parameters; TV watchlists, watched history and named lists take years, rating and genres (Trakt
+//! ignores them on collections, so those refuse them). [`validate`] rejects every other
+//! combination when the list is saved, and the fetch re-checks it.
 //!
 //! Identity: shows carry the TVDB id, movies the TMDb id, and both always carry the IMDb id. Pages
 //! are requested with `page`/`limit`; fetching stops at `limit` items or at the first short page, a
@@ -39,13 +40,10 @@ const CHARTS: &[&str] = &[
     "recommended",
     "boxoffice",
 ];
-/// A user's own lists (and named lists) under `/users/{name}/...`.
-const USER_LISTS: &[&str] = &[
-    "user_watchlist",
-    "user_watched",
-    "user_collection",
-    "user_list",
-];
+/// TV user lists whose Trakt routes apply years, rating and genres (as Sonarr sends them). The
+/// collection route is left out: Trakt never reads those filters there (trakt/trakt-api#1077), so
+/// sending them would import the whole collection as if it were filtered.
+const FILTERED_USER_LISTS: &[&str] = &["user_watchlist", "user_watched", "user_list"];
 const PERIODS: &[&str] = &["weekly", "monthly", "all"];
 const WATCHLIST_SORTS: &[&str] = &["rank", "added", "title", "released"];
 const WATCHED_PROGRESS: &[&str] = &["all", "in_progress", "completed"];
@@ -115,21 +113,21 @@ fn fields() -> Vec<Field> {
             "years",
             "Years",
             FieldKind::Text,
-            "A year (2020) or an inclusive range (2015-2020). Chart lists, and TV user and named lists.",
+            "A year (2020) or an inclusive range (2015-2020). Chart lists, and TV watchlists, watched history and named lists.",
         )
         .max_length(9),
         field(
             "rating",
             "Rating",
             FieldKind::Text,
-            "Trakt rating range from 0 to 100, for example 70-100. Chart lists, and TV user and named lists.",
+            "Trakt rating range from 0 to 100, for example 70-100. Chart lists, and TV watchlists, watched history and named lists.",
         )
         .max_length(7),
         field(
             "genres",
             "Genres",
             FieldKind::Text,
-            "Comma-separated Trakt genre slugs, for example action,science-fiction. Chart lists, and TV user and named lists.",
+            "Comma-separated Trakt genre slugs, for example action,science-fiction. Chart lists, and TV watchlists, watched history and named lists.",
         )
         .max_length(FILTER_MAX_BYTES),
         field(
@@ -294,9 +292,9 @@ pub fn validate(
         .iter()
         .any(|key| text(settings, key).is_some());
     let chart = CHARTS.contains(&list_type);
-    if filtered && !(chart || (tv && USER_LISTS.contains(&list_type))) {
+    if filtered && !(chart || (tv && FILTERED_USER_LISTS.contains(&list_type))) {
         return Err(
-            "Years, rating and genres apply to chart lists, and to TV user and named lists",
+            "Years, rating and genres apply to chart lists and to TV watchlists, watched history and named lists; Trakt ignores them on collections",
         );
     }
     if text(settings, "certifications").is_some() && !(chart && !tv) {

@@ -326,15 +326,21 @@ async fn trakt_chart_and_tv_user_list_filters_become_trakt_query_parameters() {
         1
     );
     assert_eq!(targets(&h), [route]);
-    // TV user and named lists take the filters too (Sonarr's user and list settings do).
+    // TV watchlists, watched history and named lists take the filters too (Sonarr's user and list
+    // settings do). Reasoning: the collection case that stood here moved to
+    // `trakt_collections_refuse_filters_trakt_ignores`; Trakt never applies them on that route.
     for (settings, route) in [
         (
             json!({"list_type": "user_list", "username": "jane", "list_slug": "picks", "years": "2001-2003"}),
             "/users/jane/lists/picks/items/shows?page=1&limit=100&years=2001-2003",
         ),
         (
-            json!({"list_type": "user_collection", "username": "jane", "rating": "50-100"}),
-            "/users/jane/collection/shows?page=1&limit=100&ratings=50-100",
+            json!({"list_type": "user_watchlist", "username": "jane", "rating": "50-100"}),
+            "/users/jane/watchlist/shows?page=1&limit=100&ratings=50-100",
+        ),
+        (
+            json!({"list_type": "user_watched", "username": "jane", "genres": "drama"}),
+            "/users/jane/watched/shows?page=1&limit=100&genres=drama",
         ),
     ] {
         h.feed
@@ -387,12 +393,12 @@ async fn trakt_option_combinations_and_filter_formats_are_validated_on_save() {
         (
             "movies",
             json!({"list_type": "user_watchlist", "username": "u", "years": "2020"}),
-            "TV user and named lists",
+            "Years, rating and genres apply",
         ),
         (
             "tv",
             json!({"list_type": "smart_list", "smart_list_id": "x", "genres": "drama"}),
-            "TV user and named lists",
+            "Years, rating and genres apply",
         ),
         ("tv", json!({"years": "2020-2015"}), "Years must be"),
         ("tv", json!({"years": "20"}), "Years must be"),
@@ -469,6 +475,58 @@ async fn trakt_option_combinations_and_filter_formats_are_validated_on_save() {
             .await;
         assert!(status < 300);
     }
+}
+
+#[tokio::test]
+async fn trakt_collections_refuse_filters_trakt_ignores() {
+    // Trakt's collection route never reads the media filters (trakt/trakt-api#1077, closed by
+    // #1088 removing them from its contract): sending them would import the whole collection as
+    // if it were filtered. TV collections therefore refuse them on save and before each fetch.
+    let h = Harness::new().await;
+    for filter in [
+        json!({"years": "2020"}),
+        json!({"rating": "50-100"}),
+        json!({"genres": "drama"}),
+    ] {
+        let mut settings = json!({"list_type": "user_collection", "username": "jane"});
+        settings
+            .as_object_mut()
+            .unwrap()
+            .extend(filter.as_object().unwrap().clone());
+        refused(
+            &h,
+            trakt(&h, "tv", settings),
+            "Trakt ignores them on collections",
+        )
+        .await;
+    }
+    // A collection saved before the rule (or edited in storage) fails its fetch without a request.
+    let id = h
+        .create(trakt(
+            &h,
+            "tv",
+            json!({"list_type": "user_collection", "username": "jane"}),
+        ))
+        .await;
+    h.sql(&format!(
+        "UPDATE import_lists SET settings_json=json_set(settings_json,'$.years','2020') WHERE id='{id}'"
+    ))
+    .await;
+    h.feed.clear();
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/v1/importlist/{id}/test"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (body["ok"].clone(), body["error"].clone()),
+        (json!(false), json!("invalid_settings")),
+        "{body}"
+    );
+    assert!(h.feed.requests().is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------
