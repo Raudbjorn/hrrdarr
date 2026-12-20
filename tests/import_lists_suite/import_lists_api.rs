@@ -1659,6 +1659,11 @@ async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_li
         "a run is addressed through its own list"
     );
     h.meta.release(7002);
+    // Resuming a manual run does not move the recurring clock, which the step above left
+    // overdue; start it fresh so this drain observes the resumed run alone. The clock's own
+    // behaviour after a resume is asserted at the end.
+    h.sql(&format!("UPDATE import_lists SET scheduled_sync_at=CAST(strftime('%s','now') AS INTEGER) WHERE id='{crashing}'"))
+        .await;
     let fetches = h.feed.requests().len();
     let (status, resumed) = h
         .call(
@@ -1726,6 +1731,14 @@ async fn repeated_interruptions_end_in_a_resumable_terminal_state_while_other_li
         )
         .await;
     assert_eq!(status, 409);
+    // The resumed run was manual, so the recurring clock stays where it was: once overdue,
+    // the scheduler polls the list again with a fresh fetch.
+    assert_eq!(h.engine.schedule_due().await.unwrap(), 0);
+    h.sql(&format!(
+        "UPDATE import_lists SET scheduled_sync_at=0 WHERE id='{crashing}'"
+    ))
+    .await;
+    assert_eq!(h.engine.schedule_due().await.unwrap(), 1);
 }
 
 #[tokio::test]
