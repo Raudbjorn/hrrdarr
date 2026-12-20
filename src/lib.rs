@@ -1,4 +1,5 @@
 pub mod api;
+pub mod artwork;
 pub mod autotagging;
 pub mod backup;
 pub mod collections;

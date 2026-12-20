@@ -1,0 +1,735 @@
+//! Artwork for movies, series, collections and people, including titles outside the library.
+//!
+//! Metadata refresh records provider image URLs per owner ([`record_sources`]). A request names
+//! only a provider identity and a cover type, never a URL or path: the service serves local
+//! title-folder artwork first (movies and series), then a validated cached copy of the recorded
+//! source, downloading it at most once per key at a time into a private directory beside the
+//! database. Downloads use HTTPS to allowlisted provider hosts only ([`fetch::ALLOWED_HOSTS`]).
+mod fetch;
+mod registry;
+mod store;
+
+pub use fetch::{ALLOWED_HOSTS, admit};
+pub(crate) use registry::retire_orphans;
+pub use registry::{ORPHAN_RETENTION_SECONDS, record_sources};
+
+use crate::{api::MediaDomain, db::Database, library::covers};
+use axum::{
+    Json, Router,
+    extract::{Path, RawQuery, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::sync::Semaphore;
+
+/// Directory under the database's parent holding cached artwork.
+pub const CACHE_DIRECTORY: &str = "artwork-cache";
+const MAX_PROVIDER_ID: i64 = 9_007_199_254_740_991;
+/// Concurrent remote downloads across all keys.
+const MAX_CONCURRENT_FETCHES: usize = 4;
+/// Longest wait for a download slot before answering busy.
+const FETCH_QUEUE_WAIT: Duration = Duration::from_secs(10);
+/// Concurrent cache file reads; each holds up to one image in memory.
+const MAX_CONCURRENT_READS: usize = 16;
+const READ_BUDGET: Duration = Duration::from_secs(10);
+/// Browser cache lifetime for a cached remote image; its ETag (content digest) revalidates it.
+const CLIENT_MAX_AGE_SECONDS: u32 = 600;
+/// Idle single-flight slots kept before pruning unused ones.
+const MAX_IDLE_FLIGHTS: usize = 1024;
+/// Retired cache files removed per housekeeping pass.
+pub const PURGE_BATCH: i64 = 256;
+/// Directory entries inspected per pass for files without a row.
+const STRAY_SCAN_LIMIT: usize = 10_000;
+/// A file without a row younger than this may belong to an uncommitted download.
+const STRAY_AGE: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ArtworkDomain {
+    Movie,
+    Series,
+    Collection,
+    Person,
+}
+impl ArtworkDomain {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "series",
+            Self::Collection => "collection",
+            Self::Person => "person",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "movie" => Self::Movie,
+            "series" => Self::Series,
+            "collection" => Self::Collection,
+            "person" => Self::Person,
+            _ => return None,
+        })
+    }
+}
+
+/// A provider identity: TMDb for movies, collections and people, TVDB for series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ArtworkOwner {
+    domain: ArtworkDomain,
+    id: i64,
+}
+impl ArtworkOwner {
+    /// `None` unless `id` is a positive provider identity.
+    pub fn new(domain: ArtworkDomain, id: i64) -> Option<Self> {
+        (1..=MAX_PROVIDER_ID)
+            .contains(&id)
+            .then_some(Self { domain, id })
+    }
+    pub fn movie(tmdb_id: i64) -> Option<Self> {
+        Self::new(ArtworkDomain::Movie, tmdb_id)
+    }
+    pub fn series(tvdb_id: i64) -> Option<Self> {
+        Self::new(ArtworkDomain::Series, tvdb_id)
+    }
+    pub fn collection(tmdb_id: i64) -> Option<Self> {
+        Self::new(ArtworkDomain::Collection, tmdb_id)
+    }
+    pub fn person(tmdb_id: i64) -> Option<Self> {
+        Self::new(ArtworkDomain::Person, tmdb_id)
+    }
+    pub fn domain(self) -> ArtworkDomain {
+        self.domain
+    }
+    pub fn id(self) -> i64 {
+        self.id
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CoverType {
+    Poster,
+    Fanart,
+    Banner,
+    Logo,
+    Clearlogo,
+    Landscape,
+    Headshot,
+}
+impl CoverType {
+    pub const ALL: [Self; 7] = [
+        Self::Poster,
+        Self::Fanart,
+        Self::Banner,
+        Self::Logo,
+        Self::Clearlogo,
+        Self::Landscape,
+        Self::Headshot,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Poster => "poster",
+            Self::Fanart => "fanart",
+            Self::Banner => "banner",
+            Self::Logo => "logo",
+            Self::Clearlogo => "clearlogo",
+            Self::Landscape => "landscape",
+            Self::Headshot => "headshot",
+        }
+    }
+    /// Provider documents spell cover types in any case ("Poster", "poster").
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|cover| cover.as_str().eq_ignore_ascii_case(value))
+    }
+    /// People have only headshots; titles and collections never do.
+    pub fn allowed_for(self, domain: ArtworkDomain) -> bool {
+        (domain == ArtworkDomain::Person) == (self == Self::Headshot)
+    }
+    /// Provider `(coverType, url)` pairs as recordable sources; unknown cover types are dropped.
+    pub fn sources<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(Self, String)> {
+        pairs
+            .into_iter()
+            .filter_map(|(cover, url)| Some((Self::parse(cover)?, url.to_owned())))
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Missing,
+    /// No local storage, a full read or download queue, or a storage error.
+    Unavailable,
+    /// The provider could not supply a valid image and nothing cached can stand in.
+    Upstream,
+    /// Local title-folder semantics, unchanged from the per-title routes.
+    TooLarge,
+    Changed,
+}
+impl From<libsql::Error> for Failure {
+    fn from(_: libsql::Error) -> Self {
+        Self::Unavailable
+    }
+}
+impl From<covers::Failure> for Failure {
+    fn from(failure: covers::Failure) -> Self {
+        match failure {
+            covers::Failure::Missing => Self::Missing,
+            covers::Failure::Unavailable => Self::Unavailable,
+            covers::Failure::Changed => Self::Changed,
+            covers::Failure::TooLarge => Self::TooLarge,
+        }
+    }
+}
+impl Failure {
+    pub(crate) fn status(self) -> StatusCode {
+        match self {
+            Self::Missing => StatusCode::NOT_FOUND,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Upstream => StatusCode::BAD_GATEWAY,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Changed => StatusCode::CONFLICT,
+        }
+    }
+    fn envelope(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Missing => ("artwork_missing", "Artwork is not available"),
+            Self::Unavailable => ("artwork_unavailable", "Cannot read artwork at this time"),
+            Self::Upstream => (
+                "artwork_upstream_failed",
+                "The artwork provider did not return a valid image",
+            ),
+            Self::TooLarge => ("artwork_too_large", "Artwork exceeds 8 MiB"),
+            Self::Changed => ("artwork_changed", "Artwork changed during this read"),
+        }
+    }
+}
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let (code, message) = self.envelope();
+        (
+            self.status(),
+            [(header::CACHE_CONTROL, "private, no-store")],
+            Json(crate::api::ApiErrorEnvelope::new(code, message)),
+        )
+            .into_response()
+    }
+}
+
+pub(crate) enum Origin {
+    /// Title-folder companion: re-read on every request, as on the per-title routes.
+    Local,
+    /// Cached provider copy, identified by its content digest.
+    Remote { sha256: String },
+}
+pub(crate) struct Image {
+    pub(crate) mime: &'static str,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) origin: Origin,
+}
+impl Image {
+    /// Serves the image, or `304` when `request` already holds this remote copy.
+    pub(crate) fn respond(self, request: &HeaderMap) -> Response {
+        let mut response = match &self.origin {
+            Origin::Local => (
+                [
+                    (header::CONTENT_TYPE, self.mime.to_owned()),
+                    (header::CACHE_CONTROL, "private, no-store".to_owned()),
+                ],
+                self.bytes,
+            )
+                .into_response(),
+            Origin::Remote { sha256 } => {
+                let etag = format!("\"{}\"", &sha256[..32.min(sha256.len())]);
+                let cache = format!("private, max-age={CLIENT_MAX_AGE_SECONDS}");
+                let matched = request
+                    .get(header::IF_NONE_MATCH)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.split(',').any(|tag| tag.trim() == etag));
+                if matched {
+                    (
+                        StatusCode::NOT_MODIFIED,
+                        [(header::ETAG, etag), (header::CACHE_CONTROL, cache)],
+                    )
+                        .into_response()
+                } else {
+                    (
+                        [
+                            (header::CONTENT_TYPE, self.mime.to_owned()),
+                            (header::ETAG, etag),
+                            (header::CACHE_CONTROL, cache),
+                        ],
+                        self.bytes,
+                    )
+                        .into_response()
+                }
+            }
+        };
+        response.headers_mut().insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            header::HeaderValue::from_static("nosniff"),
+        );
+        response
+    }
+}
+
+type Key = (ArtworkOwner, CoverType);
+
+/// Per-key single flight: concurrent requests for one image wait for the first download
+/// instead of starting their own.
+#[derive(Default)]
+struct Flights(Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>);
+struct Flight<'a> {
+    flights: &'a Flights,
+    key: Key,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+impl Flights {
+    async fn enter(&self, key: Key) -> Flight<'_> {
+        let slot = {
+            let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if map.len() > MAX_IDLE_FLIGHTS {
+                // A cancelled waiter can leave an idle slot behind; drop every unused one.
+                map.retain(|_, slot| Arc::strong_count(slot) > 1);
+            }
+            map.entry(key).or_default().clone()
+        };
+        Flight {
+            flights: self,
+            key,
+            _guard: slot.lock_owned().await,
+        }
+    }
+}
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        let mut map = self
+            .flights
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // The map and this guard hold the only references: nobody else waits on the key.
+        if map
+            .get(&self.key)
+            .is_some_and(|slot| Arc::strong_count(slot) <= 2)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
+pub struct Service {
+    db: Arc<Database>,
+    cache: Option<PathBuf>,
+    fetcher: fetch::Fetcher,
+    fetches: Semaphore,
+    reads: Semaphore,
+    flights: Flights,
+}
+
+#[derive(Debug)]
+pub struct ServiceError;
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("artwork HTTP transport initialization failed")
+    }
+}
+impl std::error::Error for ServiceError {}
+
+/// The private cache directory, only for a locally owned database.
+pub fn cache_dir(db: &Database) -> Option<PathBuf> {
+    if !db.permits_local_imports() {
+        return None;
+    }
+    let parent = db
+        .local_path()?
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    std::path::absolute(parent)
+        .ok()
+        .map(|p| p.join(CACHE_DIRECTORY))
+}
+
+impl Service {
+    /// Production policy: HTTPS to [`ALLOWED_HOSTS`] only.
+    pub fn new(db: Arc<Database>) -> Result<Arc<Self>, ServiceError> {
+        Self::with_transport(db, fetch::Transport::Direct)
+    }
+    /// Test seam: every URL still passes the production admission policy (scheme, host
+    /// allowlist, redirects), but admitted requests are sent to `http://127.0.0.1:{port}/{host}/…`.
+    #[doc(hidden)]
+    pub fn with_loopback_fixture(db: Arc<Database>, port: u16) -> Result<Arc<Self>, ServiceError> {
+        Self::with_transport(db, fetch::Transport::LoopbackFixture(port))
+    }
+    fn with_transport(
+        db: Arc<Database>,
+        transport: fetch::Transport,
+    ) -> Result<Arc<Self>, ServiceError> {
+        Ok(Arc::new(Self {
+            cache: cache_dir(&db),
+            fetcher: fetch::Fetcher::new(transport).map_err(|_| ServiceError)?,
+            db,
+            fetches: Semaphore::new(MAX_CONCURRENT_FETCHES),
+            reads: Semaphore::new(MAX_CONCURRENT_READS),
+            flights: Flights::default(),
+        }))
+    }
+
+    /// The provider owner of a library title, for the per-title V3 media cover route.
+    pub(crate) async fn library_owner(
+        &self,
+        domain: MediaDomain,
+        id: i64,
+    ) -> Result<Option<ArtworkOwner>, Failure> {
+        let sql = match domain {
+            MediaDomain::Movies => {
+                "SELECT d.tmdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?"
+            }
+            MediaDomain::Tv => "SELECT tvdb_id FROM series WHERE id=?",
+        };
+        let c = self.db.connect().await?;
+        let Some(row) = c.query(sql, [id]).await?.next().await? else {
+            return Ok(None);
+        };
+        let provider = row.get::<Option<i64>>(0)?;
+        Ok(provider.and_then(|id| match domain {
+            MediaDomain::Movies => ArtworkOwner::movie(id),
+            MediaDomain::Tv => ArtworkOwner::series(id),
+        }))
+    }
+
+    /// Local title-folder artwork first (library movies and series), then the remote cache.
+    pub(crate) async fn serve(
+        &self,
+        owner: ArtworkOwner,
+        cover: CoverType,
+    ) -> Result<Image, Failure> {
+        if !cover.allowed_for(owner.domain()) {
+            return Err(Failure::Missing);
+        }
+        match self.local(owner, cover).await {
+            Ok(image) => return Ok(image),
+            // A remote database has no local files; a busy reader may still use the cache.
+            Err(Failure::Missing | Failure::Unavailable) => {}
+            Err(failure) => return Err(failure),
+        }
+        self.remote(owner, cover).await
+    }
+
+    async fn local(&self, owner: ArtworkOwner, cover: CoverType) -> Result<Image, Failure> {
+        let (Some(sql), Some(domain)) = (
+            owner.domain().library_sql(),
+            match owner.domain() {
+                ArtworkDomain::Movie => Some(MediaDomain::Movies),
+                ArtworkDomain::Series => Some(MediaDomain::Tv),
+                _ => None,
+            },
+        ) else {
+            return Err(Failure::Missing);
+        };
+        let title = {
+            let c = self.db.connect().await?;
+            let row = c.query(sql, [owner.id()]).await?.next().await?;
+            row.map(|row| row.get::<i64>(0)).transpose()?
+        };
+        let Some(title) = title else {
+            return Err(Failure::Missing);
+        };
+        for extension in ["jpg", "png", "gif"] {
+            let filename = format!("{}.{extension}", cover.as_str());
+            match covers::load(&self.db, domain, title, filename).await {
+                Ok(artwork) => {
+                    return Ok(Image {
+                        mime: artwork.mime,
+                        bytes: artwork.bytes,
+                        origin: Origin::Local,
+                    });
+                }
+                Err(covers::Failure::Missing) => {}
+                Err(failure) => return Err(failure.into()),
+            }
+        }
+        Err(Failure::Missing)
+    }
+
+    /// The cached copy of the recorded source, downloading or revalidating it when needed.
+    pub(crate) async fn remote(
+        &self,
+        owner: ArtworkOwner,
+        cover: CoverType,
+    ) -> Result<Image, Failure> {
+        let dir = self.cache.clone().ok_or(Failure::Unavailable)?;
+        {
+            let c = self.db.connect().await?;
+            if let Some(entry) = registry::entry(&c, owner, cover).await?
+                && !entry.revalidate
+                && let Some(image) = self.read(&dir, &entry).await?
+            {
+                return Ok(image);
+            }
+        }
+        let _flight = self.flights.enter((owner, cover)).await;
+        // Re-read under the flight: the request this one waited for may have filled the cache.
+        let c = self.db.connect().await?;
+        let entry = registry::entry(&c, owner, cover).await?;
+        let mut stale = None;
+        if let Some(entry) = entry {
+            match self.read(&dir, &entry).await? {
+                Some(image) if !entry.revalidate => return Ok(image),
+                Some(image) => stale = Some((entry, image)),
+                // Missing or corrupt bytes are never served; fetch a fresh copy instead.
+                None => registry::retire_entry(&c, entry.id).await?,
+            }
+        }
+        let url = registry::source(&c, owner, cover)
+            .await?
+            .ok_or(Failure::Missing)?;
+        let Some(admitted) = fetch::admit(&url) else {
+            log_fetch(owner, cover, "refused", None);
+            return stale.map(|(_, image)| image).ok_or(Failure::Upstream);
+        };
+        let result = {
+            let _slot = tokio::time::timeout(FETCH_QUEUE_WAIT, self.fetches.acquire())
+                .await
+                .map_err(|_| Failure::Unavailable)?
+                .map_err(|_| Failure::Unavailable)?;
+            self.fetcher
+                .fetch(
+                    &admitted,
+                    stale.as_ref().map(|(entry, _)| &entry.validators),
+                )
+                .await
+        };
+        match (result, stale) {
+            (Ok(fetch::Fetched::NotModified), Some((entry, image))) => {
+                registry::mark_validated(&c, entry.id).await?;
+                log_fetch(owner, cover, "not_modified", None);
+                Ok(image)
+            }
+            (Ok(fetch::Fetched::NotModified), None) => Err(Failure::Upstream),
+            (Ok(fetch::Fetched::Body(body)), _) => {
+                self.publish(&c, &dir, owner, cover, &url, body).await
+            }
+            (Err(error), stale) => {
+                log_fetch(owner, cover, "failed", Some(error));
+                // A stale copy of the same source is better than nothing.
+                stale.map(|(_, image)| image).ok_or(Failure::Upstream)
+            }
+        }
+    }
+
+    async fn read(
+        &self,
+        dir: &std::path::Path,
+        entry: &registry::Entry,
+    ) -> Result<Option<Image>, Failure> {
+        let Some(mime) = fetch::known_mime(&entry.mime) else {
+            return Ok(None);
+        };
+        let permit = self.reads.try_acquire().map_err(|_| Failure::Unavailable)?;
+        let (dir, name, length, sha) = (
+            dir.to_path_buf(),
+            entry.file_name.clone(),
+            entry.length,
+            entry.sha256.clone(),
+        );
+        let job = tokio::task::spawn_blocking(move || store::read(&dir, &name, length, &sha));
+        let bytes = tokio::time::timeout(READ_BUDGET, job)
+            .await
+            .map_err(|_| Failure::Unavailable)?
+            .map_err(|_| Failure::Unavailable)?
+            .map_err(|_| Failure::Unavailable)?;
+        drop(permit);
+        Ok(bytes
+            .filter(|bytes| fetch::sniff(bytes) == Some(mime))
+            .map(|bytes| Image {
+                mime,
+                bytes,
+                origin: Origin::Remote {
+                    sha256: entry.sha256.clone(),
+                },
+            }))
+    }
+
+    async fn publish(
+        &self,
+        c: &libsql::Connection,
+        dir: &std::path::Path,
+        owner: ArtworkOwner,
+        cover: CoverType,
+        url: &str,
+        body: fetch::Body,
+    ) -> Result<Image, Failure> {
+        let sha256 = crate::db::sha256_hex(&body.bytes);
+        let (path, bytes) = (dir.to_path_buf(), body.bytes);
+        let (name, bytes) = tokio::task::spawn_blocking(move || {
+            let name = store::write(&path, &bytes);
+            (name, bytes)
+        })
+        .await
+        .map_err(|_| Failure::Unavailable)?;
+        let name = name.map_err(|e| {
+            eprintln!(
+                "event=artwork_cache_write_failed domain={} owner={} cover={} error_kind={:?}",
+                owner.domain().as_str(),
+                owner.id(),
+                cover.as_str(),
+                e.kind()
+            );
+            Failure::Unavailable
+        })?;
+        let published = registry::publish(
+            c,
+            owner,
+            cover,
+            registry::NewEntry {
+                url,
+                file_name: &name,
+                sha256: &sha256,
+                length: bytes.len(),
+                mime: body.mime,
+                validators: &body.validators,
+            },
+        )
+        .await;
+        if !matches!(published, Ok(true)) {
+            // Never leave an unowned file: the row was not written.
+            let (path, file) = (dir.to_path_buf(), name.clone());
+            let _ = tokio::task::spawn_blocking(move || store::remove(&path, &file)).await;
+        }
+        let published = published?;
+        log_fetch(
+            owner,
+            cover,
+            if published { "cached" } else { "superseded" },
+            None,
+        );
+        Ok(Image {
+            mime: body.mime,
+            bytes,
+            origin: Origin::Remote { sha256 },
+        })
+    }
+}
+
+fn log_fetch(
+    owner: ArtworkOwner,
+    cover: CoverType,
+    outcome: &str,
+    error: Option<fetch::FetchError>,
+) {
+    let status = match error {
+        Some(fetch::FetchError::Status(code)) => code,
+        _ => 0,
+    };
+    let level = if error.is_some() || outcome == "refused" {
+        "WARN"
+    } else {
+        "INFO"
+    };
+    eprintln!(
+        "event=artwork_fetch level={level} domain={} owner={} cover={} outcome={outcome} error={} status={status}",
+        owner.domain().as_str(),
+        owner.id(),
+        cover.as_str(),
+        error.map_or("none", fetch::FetchError::code),
+    );
+}
+
+/// Removes retired cache files and their rows, then files no row owns. Filesystem work runs on
+/// the blocking pool outside any transaction; a failure leaves the row for the next pass.
+pub async fn purge_retired(db: &Database, limit: i64) -> Result<u64, libsql::Error> {
+    let Some(dir) = cache_dir(db) else {
+        return Ok(0);
+    };
+    let c = db.connect().await?;
+    let retired = registry::retired(&c, limit).await?;
+    let mut removed = 0;
+    if !retired.is_empty() {
+        let path = dir.clone();
+        let outcomes = tokio::task::spawn_blocking(move || {
+            retired
+                .into_iter()
+                .map(|(id, name)| (id, store::remove(&path, &name).is_ok()))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (id, ok) in outcomes {
+            if ok {
+                registry::forget(&c, id).await?;
+                removed += 1;
+            }
+        }
+    }
+    let path = dir.clone();
+    let strays =
+        tokio::task::spawn_blocking(move || store::strays(&path, STRAY_AGE, STRAY_SCAN_LIMIT))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+    if !strays.is_empty() {
+        let known = registry::known_files(&c, &strays).await?;
+        let unowned = strays
+            .into_iter()
+            .filter(|name| !known.contains(name))
+            .collect::<Vec<_>>();
+        let path = dir;
+        removed += tokio::task::spawn_blocking(move || {
+            unowned
+                .iter()
+                .filter(|name| store::remove(&path, name).is_ok())
+                .count() as u64
+        })
+        .await
+        .unwrap_or(0);
+    }
+    if removed > 0 {
+        eprintln!("event=artwork_cache_purged level=INFO files={removed}");
+    }
+    Ok(removed)
+}
+
+pub fn router(service: Arc<Service>) -> Router {
+    Router::new()
+        .route("/api/v1/artwork/{kind}/{id}/{cover}", get(read))
+        .with_state(service)
+}
+
+async fn read(
+    State(service): State<Arc<Service>>,
+    Path((kind, id, cover)): Path<(String, String, String)>,
+    query: RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if query.0.is_some_and(|q| !q.is_empty()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(crate::api::ApiErrorEnvelope::new(
+                "invalid_request",
+                "Artwork routes do not accept query parameters",
+            )),
+        )
+            .into_response();
+    }
+    let owner = ArtworkDomain::parse(&kind).and_then(|domain| {
+        // Canonical decimal only, so one owner has one URL.
+        let id = id.parse::<i64>().ok().filter(|n| n.to_string() == id)?;
+        ArtworkOwner::new(domain, id)
+    });
+    let cover = CoverType::ALL.into_iter().find(|c| c.as_str() == cover);
+    let (Some(owner), Some(cover)) = (owner, cover) else {
+        return Failure::Missing.into_response();
+    };
+    match service.serve(owner, cover).await {
+        Ok(image) => image.respond(&headers),
+        Err(failure) => failure.into_response(),
+    }
+}
