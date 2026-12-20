@@ -40,15 +40,13 @@ pub(super) async fn read(c: &Connection, app: &Application, id: Option<i32>) -> 
          FROM (SELECT m.* FROM v3_refresh_members m JOIN v3_wire_ids i ON i.id=m.wire_id
                WHERE i.media_type=?1 AND i.resource='command' AND (?2 IS NULL OR m.wire_id=?2)
                ORDER BY m.wire_id,m.position)
-         GROUP BY wire_id ORDER BY wire_id DESC LIMIT ?3",
-            params![app.media(), id.map(i64::from), commands::MAX_COMMANDS + 1],
+         GROUP BY wire_id
+         ORDER BY count(completed_at)<count(*) DESC,max(completed_at) DESC,wire_id DESC LIMIT ?3",
+            params![app.media(), id.map(i64::from), commands::V3_COMMAND_WINDOW],
         )
         .await?;
     let mut result = Vec::new();
     while let Some(row) = rows.next().await? {
-        if result.len() >= commands::MAX_COMMANDS as usize {
-            return Err(unavailable());
-        }
         result.push(Batch {
             id: wire_id(row.get(0)?)?,
             owners: serde_json::from_str(&row.get::<String>(1)?).map_err(|_| unavailable())?,

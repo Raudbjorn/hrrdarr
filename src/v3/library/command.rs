@@ -173,8 +173,7 @@ pub(in crate::v3) async fn list(State(app): State<Application>, raw: RawQuery) -
     let rows = metadata::scoped_commands(&c, app.media())
         .await
         .map_err(failure)?;
-    // Native history is already bounded. Respect the wire allocator's
-    // smaller batch limit without dropping older commands from the list.
+    // The active and recent history window exceeds the wire allocator's batch limit.
     let mut items = Vec::with_capacity(rows.len());
     for batch in rows.chunks(1000) {
         let keys = batch

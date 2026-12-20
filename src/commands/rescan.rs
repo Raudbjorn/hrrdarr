@@ -365,19 +365,13 @@ pub(crate) async fn scoped_commands(
         .query(
             &format!(
                 "SELECT {COLUMNS} FROM rescan_commands WHERE media_type=?
-                  ORDER BY created_at DESC,id LIMIT ?"
+                  ORDER BY completed_at IS NULL DESC,completed_at DESC,created_at DESC,id LIMIT ?"
             ),
-            params![domain(media), MAX_COMMANDS + 1],
+            params![domain(media), V3_COMMAND_WINDOW],
         )
         .await?;
     let mut items = Vec::new();
     while let Some(r) = rows.next().await? {
-        if items.len() >= MAX_COMMANDS as usize {
-            return Err(Error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "command_history_full",
-            ));
-        }
         items.push(row(r)?);
     }
     Ok(items)

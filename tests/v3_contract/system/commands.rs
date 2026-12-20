@@ -519,7 +519,7 @@ async fn refresh_history_at_native_capacity_includes_every_wire_id() -> Result<(
     std::fs::create_dir(&scratch.0)?;
     let db = Arc::new(Database::open_local(scratch.0.join("instance.db")).await?);
     let c = db.connect().await?;
-    // The native history cap exceeds the allocator's 1,000-ID batch. Use
+    // The native active cap exceeds the allocator's 1,000-ID batch. Use
     // distinct series so all 1,024 queued records are valid simultaneously.
     c.execute_batch(
         "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1024)
@@ -552,6 +552,46 @@ async fn refresh_history_at_native_capacity_includes_every_wire_id() -> Result<(
     assert_eq!(
         response(&http[1], &format!("{origin}/radarr/api/v3/command"), 200).await,
         json!([])
+    );
+    // Capacity bounds active work only. Retained history in either family
+    // must not prevent listing, reading or cancelling older active work.
+    c.execute("UPDATE metadata_refresh_commands SET status='cancelled',completed_at=1025 WHERE series_id>1",()).await?;
+    for generation in 1..=3 {
+        c.execute_batch(&format!(
+            "INSERT INTO metadata_refresh_commands(id,name,media_type,series_id,external_id,next_attempt_at,created_at)
+                 SELECT printf('0000000{generation}-0000-4000-8000-%012x',id),
+                        'refresh_series','tv',id,tvdb_id,id,id FROM series WHERE id>1;
+             UPDATE metadata_refresh_commands SET status='cancelled',completed_at=1026 WHERE series_id>1 AND status='queued';
+             INSERT INTO rescan_commands(id,media_type,series_id,next_attempt_at,created_at)
+                 SELECT printf('1000000{generation}-0000-4000-8000-%012x',id),'tv',id,id,id FROM series WHERE id>1;
+             UPDATE rescan_commands SET status='cancelled',completed_at=1026 WHERE status='queued';"
+        )).await?;
+    }
+    for name in ["RefreshSeries", "RescanSeries"] {
+        for owner in [2, 3] {
+            let queued = write(
+                http[0].post(&url),
+                json!({"name":name,"seriesId":owner}),
+                201,
+            )
+            .await;
+            let detail = format!("{url}/{}", queued["id"]);
+            assert_eq!(response(&http[0], &detail, 200).await, queued);
+            assert_eq!(http[0].delete(&detail).send().await?.status(), 200);
+            assert_eq!(
+                response(&http[0], &detail, 200).await["status"],
+                "cancelled"
+            );
+        }
+    }
+    let active = format!("{url}/{}", rows[0]["id"]);
+    let retained = response(&http[0], &url, 200).await;
+    assert_eq!(retained.as_array().unwrap().len(), 2 * 2048);
+    assert_eq!(retained[0], rows[0]);
+    assert_eq!(http[0].delete(&active).send().await?.status(), 200);
+    assert_eq!(
+        response(&http[0], &active, 200).await["status"],
+        "cancelled"
     );
     Ok(())
 }

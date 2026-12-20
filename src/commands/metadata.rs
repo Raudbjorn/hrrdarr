@@ -130,19 +130,13 @@ pub(crate) async fn scoped_commands(c: &Connection, media: &str) -> Result<Vec<M
                   WHERE media_type=?
                     AND NOT EXISTS(SELECT 1 FROM library_refresh_children WHERE command_id=metadata_refresh_commands.id)
                     AND NOT EXISTS(SELECT 1 FROM v3_refresh_members WHERE command_id=metadata_refresh_commands.id)
-                  ORDER BY created_at DESC,id LIMIT ?"
+                  ORDER BY completed_at IS NULL DESC,completed_at DESC,created_at DESC,id LIMIT ?"
             ),
-            params![media, MAX_COMMANDS + 1],
+            params![media, V3_COMMAND_WINDOW],
         )
         .await?;
     let mut items = vec![];
     while let Some(r) = rows.next().await? {
-        if items.len() >= MAX_COMMANDS as usize {
-            return Err(Error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "command_history_full",
-            ));
-        }
         items.push(row(r)?);
     }
     Ok(items)
