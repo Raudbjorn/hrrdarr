@@ -328,6 +328,7 @@ export const SESSION_ERRORS: Readonly<Record<string, string>> = {
   account_unavailable: 'Trakt did not say which account was approved, so the approval was discarded. Start again.',
   code_rejected: 'Trakt refused the approval code (it was used, expired or does not match this client and redirect URL). Start again.',
   rate_limited: 'Trakt asked to slow down; start again in a moment.',
+  completion_interrupted: "The exchange of Trakt's approval answer was interrupted; it may already be spent, so it is not sent again. Start again.",
 };
 
 /** Remaining whole seconds, measured on the server clock the status reported. */

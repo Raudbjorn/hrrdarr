@@ -1267,6 +1267,64 @@ async fn mal_rejects_a_grant_for_another_account_and_expired_answers() {
     assert_no_leaks(&h, &fake, &id).await;
 }
 
+/// A completion in flight owns the session; one that never finished fails the session rather than
+/// letting the same answer be exchanged again once its claim is old.
+#[tokio::test]
+async fn an_interrupted_mal_completion_is_never_exchanged_again() {
+    let (h, fake) = setup().await;
+    let id = h.create(mal_list(&h, None, 0)).await;
+    let started = start(&h, &id).await;
+    let (state, code) = fake.mal_approve(
+        started["session"]["verification_url"].as_str().unwrap(),
+        "alice",
+    );
+    let claim = |age: i64| {
+        format!(
+            "UPDATE import_list_oauth_sessions SET poll_claimed_at=strftime('%s','now')-{age} WHERE list_id='{id}'"
+        )
+    };
+    fake.clear();
+    // A completion still in flight: a concurrent answer is refused and the session stays pending.
+    h.sql(&claim(5)).await;
+    let (busy, body) = complete(&h, &state, &code).await;
+    assert_eq!(
+        (busy, body["error"]["code"].clone()),
+        (400, json!("authorization_state_invalid"))
+    );
+    assert_eq!(status(&h, &id).await["session"]["status"], "pending");
+    // Its claim went stale without an outcome: the answer may be spent, so it is not exchanged
+    // again; the session fails and a new authorization is needed.
+    h.sql(&claim(3600)).await;
+    let (late, body) = complete(&h, &state, &code).await;
+    assert_eq!(
+        (late, body["error"]["code"].clone()),
+        (400, json!("authorization_state_invalid"))
+    );
+    assert!(fake.seen("/v1/oauth2/token").is_empty(), "never exchanged");
+    let failed = status(&h, &id).await;
+    assert_eq!(
+        (
+            failed["state"].clone(),
+            failed["session"]["status"].clone(),
+            failed["session"]["error_code"].clone()
+        ),
+        (
+            json!("none"),
+            json!("failed"),
+            json!("completion_interrupted")
+        )
+    );
+    let (again, _) = complete(&h, &state, &code).await;
+    assert_eq!(again, 400);
+    assert!(fake.seen("/v1/oauth2/token").is_empty());
+    // A new authorization completes normally.
+    assert_eq!(
+        mal_connect(&h, &fake, &id, "alice").await["state"],
+        "connected"
+    );
+    assert_no_leaks(&h, &fake, &id).await;
+}
+
 /// A list read refused while the grant is replaced is retried only with a grant for the account
 /// the list (or draft) names: a replacement for another account is never used for it.
 #[tokio::test]

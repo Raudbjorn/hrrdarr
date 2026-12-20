@@ -31,7 +31,7 @@ test('sessions describe device codes, plex.tv PINs and MyAnimeList redirects',()
   assert.match(describeSession(authz({method:'redirect',server_time:1600,session:pending()}),'MyAnimeList'),/expired before it was completed/);
   assert.match(describeSession(authz({session:pending({status:'denied'})}),'Simkl'),/denied on Simkl/);
   // Failures state the class in the service's own name and never echo remote content.
-  for(const code of ['account_mismatch','account_unavailable','code_rejected','client_rejected']){
+  for(const code of ['account_mismatch','account_unavailable','code_rejected','client_rejected','completion_interrupted']){
     const text=describeSession(authz({method:'redirect',session:pending({status:'failed',error_code:code})}),'MyAnimeList');
     assert.equal(text,SESSION_ERRORS[code].replaceAll('Trakt','MyAnimeList'));
     assert.doesNotMatch(text,/Trakt/);

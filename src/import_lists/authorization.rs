@@ -997,7 +997,8 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
 /// Completes a MyAnimeList authorization from the redirect's `state` and `code`. The state names
 /// one list and is accepted once: the session is claimed before the code is exchanged and closed
 /// whatever the outcome, and a state for another list, an expired or finished session, or a
-/// mismatching state is refused without contacting MyAnimeList. A grant for another account than
+/// mismatching state is refused without contacting MyAnimeList. A claimed session whose completion
+/// never finished fails rather than being reclaimed: its code is never exchanged twice. A grant for another account than
 /// the list names is discarded and leaves the list unchanged.
 pub async fn complete(
     store: &Store,
@@ -1028,11 +1029,20 @@ pub async fn complete(
         return Err(invalid());
     };
     let t = now();
-    let stale = t - POLL_CLAIM_STALE_SECONDS;
-    if session.status != "pending"
-        || t >= session.expires_at
-        || session.poll_claimed_at.is_some_and(|at| at >= stale)
-    {
+    if session.status != "pending" || t >= session.expires_at {
+        return Err(invalid());
+    }
+    if let Some(claimed_at) = session.poll_claimed_at {
+        // A completion owns the session. Once its claim is stale its outcome is lost, but its
+        // exchange may already have spent the code: the session fails and the answer is never
+        // exchanged again, so a new authorization is needed.
+        if t - claimed_at >= POLL_CLAIM_STALE_SECONDS {
+            c.execute(
+                "UPDATE import_list_oauth_sessions SET status='failed',device_code=NULL,error_code='completion_interrupted',poll_claimed_at=NULL,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND poll_claimed_at=?",
+                params![t, id.clone(), session.session_id.clone(), claimed_at],
+            )
+            .await?;
+        }
         return Err(invalid());
     }
     let pkce: Option<Pkce> = session
@@ -1046,10 +1056,10 @@ pub async fn complete(
     if !bool::from(pkce.state.as_bytes().ct_eq(state.as_bytes())) {
         return Err(invalid());
     }
-    // Single use: only the caller that claims the pending session exchanges its code.
+    // Single use: only the caller that claims the unclaimed pending session exchanges its code.
     let claimed = c.execute(
-        "UPDATE import_list_oauth_sessions SET poll_claimed_at=?,polls=polls+1,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND (poll_claimed_at IS NULL OR poll_claimed_at<?)",
-        params![t, t, id.clone(), session.session_id.clone(), stale],
+        "UPDATE import_list_oauth_sessions SET poll_claimed_at=?,polls=polls+1,updated_at=? WHERE list_id=? AND session_id=? AND status='pending' AND poll_claimed_at IS NULL",
+        params![t, t, id.clone(), session.session_id.clone()],
     )
     .await?;
     if claimed != 1 {
