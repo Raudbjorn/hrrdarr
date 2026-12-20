@@ -203,8 +203,8 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   search_on_add_target_limit: 'More automatic-search indexers are enabled than one search step can queue. Disable some for this media type; the search then continues.',
   command_history_full: 'The search queue is full. The request will retry when capacity is available.',
   provider_changed: 'Search provider settings changed. The request will retry with the current settings.',
-  reconnect_required: 'The Trakt authorization must be renewed. Open Authorization and reconnect; nothing was removed.',
-  authorization_refreshing: 'The Trakt token is being refreshed by another worker. The sync will retry.',
+  reconnect_required: 'The account authorization must be renewed. Open Authorization and reconnect; nothing was removed.',
+  authorization_refreshing: 'The account token is being refreshed by another worker. The sync will retry.',
 };
 export const describeError = (code: string | null | undefined): string =>
   !code ? '' : ERROR_MESSAGES[code] ?? 'The sync failed for an unrecognised reason.';
@@ -288,14 +288,23 @@ export function buildExclusion(media: MediaDomain, externalId: string, title: st
 
 export const pageCount = (total: number, size: number): number => Math.max(1, Math.ceil(total / size));
 
-// Device authorization (Trakt). Every value shown comes from the status endpoint; tokens never do.
+// Account grants (Trakt and Simkl device codes, plex.tv PINs, MyAnimeList redirects). Every value
+// shown comes from the status endpoint; tokens never do.
+
+/** Display name of the service an implementation's grant belongs to. */
+export const GRANT_LABELS: Readonly<Record<string, string>> = {
+  trakt: 'Trakt', plex: 'Plex', simkl: 'Simkl', mal: 'MyAnimeList',
+};
+export const grantLabel = (implementation: string): string => GRANT_LABELS[implementation] ?? 'the service';
+/** Says a service name in place of Trakt in the shared messages below. */
+const named = (text: string, label: string): string => text.replaceAll('Trakt', label);
 
 /** Why a connection needs the user again, in plain language. */
 export const RECONNECT_REASONS: Readonly<Record<string, string>> = {
   refresh_rejected: 'Trakt refused the stored refresh token (it was revoked, expired or replaced).',
   refresh_ambiguous: 'A token refresh was sent but its answer was lost or unusable, so the old token may already be spent.',
   refresh_interrupted: 'A token refresh was interrupted before its answer was saved, so the old token may already be spent.',
-  credentials_unreadable: 'The stored tokens could not be read with the current key.',
+  credentials_unreadable: 'The stored tokens could not be read with the current key, or belong to another list or service.',
 };
 /** Outcome classes of a finished device session. */
 export const SESSION_ERRORS: Readonly<Record<string, string>> = {
@@ -310,6 +319,10 @@ export const SESSION_ERRORS: Readonly<Record<string, string>> = {
   timeout: 'Trakt did not answer in time; checking continues at the interval.',
   transport: 'Trakt could not be reached; checking continues at the interval.',
   rejected: 'Trakt refused the check; checking continues at the interval.',
+  account_mismatch: 'Trakt approved a different account than the user name this list names. Nothing was changed; sign in with that account or edit the user name.',
+  account_unavailable: 'Trakt did not say which account was approved, so the approval was discarded. Start again.',
+  code_rejected: 'Trakt refused the approval code (it was used, expired or does not match this client and redirect URL). Start again.',
+  rate_limited: 'Trakt asked to slow down; start again in a moment.',
 };
 
 /** Remaining whole seconds, measured on the server clock the status reported. */
@@ -333,29 +346,53 @@ export function authorizationPollDelay(a: ImportListAuthorization): number {
   return Math.max(AUTH_POLL_MIN_MS, Math.min(until, 3600) * 1000 + 250);
 }
 
-/** One sentence for the connection state. */
-export function describeAuthorization(a: ImportListAuthorization): string {
+/** One sentence for the connection state. `label` names the service (Trakt by default). */
+export function describeAuthorization(a: ImportListAuthorization, label = 'Trakt'): string {
   switch (a.state) {
-    case 'connected': return `Connected with Trakt. The token is refreshed automatically after ${formatTime(a.refresh_after)}.`;
-    case 'refreshing': return 'Connected with Trakt; the token is being refreshed.';
-    case 'reconnect_required': return `Reconnect required: ${RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.'} The list keeps its items and library additions.`;
-    default: return 'Not connected. Syncs use the static access token, if one is saved, or only public lists.';
+    case 'connected': return a.refresh_after === null
+      ? `Connected with ${label}. This authorization does not expire; disconnect to stop using it.`
+      : `Connected with ${label}. The token is refreshed automatically after ${formatTime(a.refresh_after)}.`;
+    case 'refreshing': return `Connected with ${label}; the token is being refreshed.`;
+    case 'reconnect_required': return `Reconnect required: ${named(RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.', label)} The list keeps its items and library additions.`;
+    default: return a.method === 'device' && label === 'Trakt'
+      ? 'Not connected. Syncs use the static access token, if one is saved, or only public lists.'
+      : `Not connected. Syncs use a saved ${label} token or public list, if any.`;
   }
 }
 
-/** One sentence for the device session, if any. */
-export function describeSession(a: ImportListAuthorization): string {
+/** One sentence for the session, if any. */
+export function describeSession(a: ImportListAuthorization, label = 'Trakt'): string {
   const s = a.session;
   if (!s) return '';
   switch (s.status) {
-    case 'pending':
-      if (a.server_time >= s.expires_at) return 'The code expired before it was approved. Start again.';
-      return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${s.error_code ? ` ${SESSION_ERRORS[s.error_code] ?? ''}` : ''}`.trim();
+    case 'pending': {
+      if (a.server_time >= s.expires_at) return a.method === 'redirect'
+        ? 'The authorization expired before it was completed. Start again.'
+        : 'The code expired before it was approved. Start again.';
+      const extra = s.error_code ? ` ${named(SESSION_ERRORS[s.error_code] ?? '', label)}` : '';
+      if (a.method === 'redirect') return `Approve access on ${label}, then complete it here. Waiting for ${label} to send you back.${extra}`.trim();
+      if (a.method === 'pin') return `Sign in on ${label} and approve PIN ${s.user_code}. Waiting for approval.${extra}`.trim();
+      return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${extra}`.trim();
+    }
     // An approval only describes the current state while its connection lasts; after a later
     // reconnect requirement or disconnect the status line above is the whole story.
     case 'approved': return a.state === 'connected' || a.state === 'refreshing' ? 'Authorization approved. The list is connected.' : '';
-    case 'denied': return 'Authorization was denied on Trakt. Start again to retry.';
+    case 'denied': return `Authorization was denied on ${label}. Start again to retry.`;
     case 'expired': return 'The code expired before it was approved. Start again.';
-    default: return SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.';
+    default: return named(SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.', label);
   }
+}
+
+/** The `state` and `code` a MyAnimeList redirect carried, from a pasted address or a query
+ * string; null unless both are present and the state has this server's shape (64 hex). */
+export function redirectAnswer(input: string): { state: string; code: string } | null {
+  const text = input.trim();
+  if (!text || text.length > 4096) return null;
+  let query = text;
+  try { query = new URL(text).search; } catch { /* a bare query string */ }
+  const params = new URLSearchParams(query.startsWith('?') ? query.slice(1) : query);
+  const state = params.get('state') ?? '';
+  const code = params.get('code') ?? '';
+  if (!/^[0-9a-f]{64}$/i.test(state) || !/^[\x21-\x7e]{1,2048}$/.test(code)) return null;
+  return { state, code };
 }
