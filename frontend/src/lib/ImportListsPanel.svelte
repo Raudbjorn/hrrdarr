@@ -8,6 +8,7 @@
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,completeImportListAuthorization,type SettingsWriteState,type Result} from './api';
   import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
+  import {bulkReadback,describeBulkReadback,type BulkPending} from './import-list-bulk';
   import {createTagSections,validImportLists} from './settings-reads';
 
   const PAGE=25,LOOKUP_MAX_PAGES=20,RUN_HISTORY=10;
@@ -26,14 +27,15 @@
   let exLoaded=$state(false),refreshPending=$state(false);
   let selected=$state<string[]>([]),bulkOpen=$state(false);
   // A revision conflict requires a fresh snapshot even though the rejection is definite.
-  let pending=$state.raw<PendingWrite|null>(null);
+  let pending=$state.raw<PendingWrite|BulkPending|null>(null);
+  let bulkBusy=$state(false);
   let authFor=$state<string|null>(null),auth=$state<ImportListAuthorization|null>(null),authBusy=$state(false),authError=$state(''),authNotice=$state('');
   // Countdown clock: the server time a status reported and the client time it arrived.
   let authAt=$state(0),authTick=$state(0);
   let alive=true,itemVersion=0,exVersion=0,listVersion=0,lookupVersion=0,authToken=0,authPaused=false;
   let tagSections=$state(createTagSections(()=>alive));
   const pollTokens=new Map<string,number>(),paused=new Set<string>();
-  const inFlight=$derived(write==='busy'||testing);
+  const inFlight=$derived(write==='busy'||testing||bulkBusy);
   const writeLocked=$derived(loading||inFlight||pending!==null);
   const staleEdit=$derived(editing!==null&&!lists.some(l=>l.id===editing!.id&&l.revision===editing!.revision));
   const draftBlocked=$derived(staleEdit||write==='review');
@@ -98,7 +100,7 @@
     lists=l.data.items;
     return true;
   }
-  async function load(target:PendingWrite|null=null) {
+  async function load(target:PendingWrite|BulkPending|null=null) {
     if(loading)return;
     loading=true;error='';
     if(!target){
@@ -132,7 +134,13 @@
   }
   // Explicit readback after an unknown write outcome. A failed read keeps the lock and the draft;
   // a complete saved list decides, by stable identity, whether the pending write took effect.
-  function reconcile(target:PendingWrite) {
+  function reconcile(target:PendingWrite|BulkPending) {
+    if(target.kind==='bulk_update'||target.kind==='bulk_delete'){
+      const outcome=bulkReadback(target,lists);
+      pending=null;write='idle';error='';selected=[];
+      if(target.kind==='bulk_delete'&&outcome==='applied')for(const id of target.ids)forget(id);
+      notice=describeBulkReadback(target,outcome);return;
+    }
     const found=readback(target,lists);
     if(write==='conflict'&&found.kind==='not_applied'){error='The saved revision is still out of date. Reload import lists again.';return;}
     pending=null;write='idle';error='';testNote='';
@@ -554,7 +562,9 @@
         minimumFor={listMinimum}
         onapplied={updated=>bulkFinished(`Updated ${updated.length} import ${updated.length===1?'list':'lists'}.`)}
         ondeleted={ids=>bulkFinished(`Deleted ${ids.length} import ${ids.length===1?'list':'lists'}. Series and movies they added stay in the library.`)}
-        oncancel={()=>{bulkOpen=false;}} />
+        oncancel={()=>{bulkOpen=false;}}
+        onbusy={b=>{bulkBusy=b;}}
+        onuncertain={(target,message)=>{pending=target;write='uncertain';bulkOpen=false;error=message;}} />
     {/if}
     <ul class="list-items" aria-label="Configured import lists">
       {#each lists as l (l.id)}

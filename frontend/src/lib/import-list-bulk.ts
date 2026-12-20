@@ -73,3 +73,53 @@ export const describeBulkFailure = (error: string) =>
   /revision|changed since/i.test(error)
     ? 'Another change saved first, so nothing was applied. Reload the lists and try again.'
     : `Nothing was applied: ${error}`;
+
+/**
+ * A bulk write whose outcome is unknown (lost response or a 5xx that can follow the commit). The
+ * server applies a batch to every target or to none, so the saved targets decide it.
+ */
+export type BulkPending =
+  | { kind: 'bulk_update'; targets: readonly ImportListRef[]; count: number }
+  | { kind: 'bulk_delete'; ids: readonly string[]; count: number };
+/** `applied` and `not_applied` are proven by the saved lists; `unconfirmed` means another writer may be involved. */
+export type BulkReadback = 'applied' | 'not_applied' | 'unconfirmed';
+
+export const bulkUpdatePending = (lists: readonly ImportList[]): BulkPending =>
+  ({ kind: 'bulk_update', targets: refsOf(lists), count: lists.length });
+export const bulkDeletePending = (lists: readonly ImportList[]): BulkPending =>
+  ({ kind: 'bulk_delete', ids: lists.map(l => l.id), count: lists.length });
+
+export function bulkReadback(pending: BulkPending, saved: readonly { id: string; revision: number }[]): BulkReadback {
+  if (pending.kind === 'bulk_update') {
+    // Every committed edit bumps the revision. None changed: not applied. Any change, or a
+    // missing target, can't be attributed to this batch alone.
+    const unchanged = pending.targets.every(t => saved.some(s => s.id === t.id && s.revision === t.revision));
+    return unchanged ? 'not_applied' : 'unconfirmed';
+  }
+  const present = pending.ids.filter(id => saved.some(s => s.id === id)).length;
+  if (present === 0) return 'applied';
+  return present === pending.ids.length ? 'not_applied' : 'unconfirmed';
+}
+
+export function describeBulkReadback(pending: BulkPending, outcome: BulkReadback): string {
+  const n = `${pending.count} selected import ${pending.count === 1 ? 'list' : 'lists'}`;
+  if (pending.kind === 'bulk_update') {
+    return outcome === 'not_applied'
+      ? `The ${n} are unchanged, so nothing was applied. Review the change and try again.`
+      : `The ${n} have changed since they were read. We can’t confirm the bulk change was saved; check them before another change.`;
+  }
+  if (outcome === 'applied') return `The ${n} were deleted. Series and movies they added stay in the library.`;
+  return outcome === 'not_applied'
+    ? `The ${n} still exist; nothing was deleted.`
+    : `Some of the ${n} are gone and some remain, so another change may have deleted them. Review the saved lists.`;
+}
+
+/** Values that only make sense for one media type are cleared when the selection's type changes. */
+export const forDomain = (f: BulkForm, single: MediaDomain | null): BulkForm => ({
+  ...f,
+  seriesType: single === 'tv' ? f.seriesType : '',
+  seasonFolder: single === 'tv' ? f.seasonFolder : '',
+  minimumAvailability: single === 'movies' ? f.minimumAvailability : '',
+  monitor: f.monitor === 'all' || f.monitor === 'none' || single === 'tv' ? f.monitor : '',
+  qualityProfileId: '', rootFolderId: '', tagMode: '', tagIds: [],
+});

@@ -2,8 +2,9 @@
   // Bulk edit and delete of the selected import lists (api.014). The server applies the change to every
   // selected list at the revision shown, or to none, so a failure never leaves a partial batch.
   import type {ImportList,ImportListMonitor,ImportListTagMode,MinimumAvailability,SeriesType} from './api.generated';
-  import {bulkEditImportLists,bulkDeleteImportLists} from './api';
-  import {blankBulkForm,buildBulkEdit,refsOf,selectionDomains,describeBulkDone,describeBulkFailure,type BulkForm,type Toggle} from './import-list-bulk';
+  import {bulkEditImportLists,bulkDeleteImportLists,IMPORT_LIST_MAX_BULK} from './api';
+  import {blankBulkForm,buildBulkEdit,refsOf,selectionDomains,describeBulkDone,describeBulkFailure,bulkUpdatePending,bulkDeletePending,forDomain,type BulkForm,type BulkPending,type Toggle} from './import-list-bulk';
+  import {uncertainFailure} from './write-readback';
   import {SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS} from './import-list-draft';
 
   interface Props {
@@ -16,15 +17,23 @@
     onapplied: (updated:ImportList[])=>void;
     ondeleted: (ids:string[])=>void;
     oncancel: ()=>void;
+    /** The parent locks selection and other writes while a request is pending. */
+    onbusy: (busy:boolean)=>void;
+    /** A lost response or 5xx: the parent locks writes until a reload reconciles the batch. */
+    onuncertain: (pending:BulkPending,error:string)=>void;
   }
-  let {lists,profiles,roots,tags,minimumFor,onapplied,ondeleted,oncancel}:Props=$props();
+  let {lists,profiles,roots,tags,minimumFor,onapplied,ondeleted,oncancel,onbusy,onuncertain}:Props=$props();
 
   let form:BulkForm=$state(blankBulkForm());
   let busy=$state(false);
+  function setBusy(value:boolean){busy=value;onbusy(value);}
   let error=$state('');
   let status=$state('');
   const domains=$derived(selectionDomains(lists));
   const single=$derived(domains.length===1?domains[0]:null);
+  // Values for the other media type would be hidden yet still refuse every Apply.
+  let shownFor:typeof single|undefined;
+  $effect(()=>{const now=single;if(shownFor!==undefined&&shownFor!==now)form=forDomain(form,now);shownFor=now;});
   const toggles:{key:'enabled'|'automaticAdd'|'searchOnAdd';label:string}[]=[
     {key:'enabled',label:'Enabled'},{key:'automaticAdd',label:'Add items automatically'},{key:'searchOnAdd',label:'Search on add'},
   ];
@@ -35,30 +44,41 @@
   function setToggle(key:'enabled'|'automaticAdd'|'searchOnAdd'|'seasonFolder',value:string){form[key]=(value==='on'||value==='off'?value:'') as Toggle;}
   function toggleTag(id:number,checked:boolean){form.tagIds=checked?[...form.tagIds,id]:form.tagIds.filter(t=>t!==id);}
 
+  // Each request works on a snapshot of the selection taken before it is sent, so the outcome
+  // reported (or reconciled) is about exactly the lists the server was asked to change.
   async function apply(){
     if(busy)return;
     error='';status='';
-    const built=buildBulkEdit(lists,form,minimumFor);
+    const targets=[...lists];
+    const built=buildBulkEdit(targets,form,minimumFor);
     if(!built.ok){error=built.error;return;}
-    busy=true;
+    setBusy(true);
     try{
       const r=await bulkEditImportLists(built.edit);
-      if(!r.ok){error=describeBulkFailure(r.error);return;}
+      if(!r.ok){
+        if(uncertainFailure(r)){onuncertain(bulkUpdatePending(targets),r.error);return;}
+        error=describeBulkFailure(r.error);return;
+      }
       status=describeBulkDone(r.data.items.length);
       form=blankBulkForm();
       onapplied(r.data.items);
-    }finally{busy=false;}
+    }finally{setBusy(false);}
   }
   async function remove(){
     if(busy)return;
-    const names=lists.map(l=>`"${l.name}"`).join(', ');
-    if(!window.confirm(`Delete ${lists.length} import ${lists.length===1?'list':'lists'} (${names})? Their sync history is discarded; series and movies they added stay in the library.`))return;
-    error='';status='';busy=true;
+    const targets=[...lists];
+    if(targets.length<1||targets.length>IMPORT_LIST_MAX_BULK){error=`Select 1 to ${IMPORT_LIST_MAX_BULK} import lists.`;return;}
+    const names=targets.map(l=>`"${l.name}"`).join(', ');
+    if(!window.confirm(`Delete ${targets.length} import ${targets.length===1?'list':'lists'} (${names})? Their sync history is discarded; series and movies they added stay in the library.`))return;
+    error='';status='';setBusy(true);
     try{
-      const r=await bulkDeleteImportLists(refsOf(lists));
-      if(!r.ok){error=describeBulkFailure(r.error);return;}
-      ondeleted(lists.map(l=>l.id));
-    }finally{busy=false;}
+      const r=await bulkDeleteImportLists(refsOf(targets));
+      if(!r.ok){
+        if(uncertainFailure(r)){onuncertain(bulkDeletePending(targets),r.error);return;}
+        error=describeBulkFailure(r.error);return;
+      }
+      ondeleted(targets.map(l=>l.id));
+    }finally{setBusy(false);}
   }
   function onkeydown(e:KeyboardEvent){if(e.key==='Escape'&&!busy){e.preventDefault();oncancel();}}
 </script>

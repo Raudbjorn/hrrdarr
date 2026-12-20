@@ -81,6 +81,47 @@ try{
  await bulk.getByLabel('Enabled',{exact:true}).focus();await page.keyboard.press('Escape');
  await bulk.waitFor({state:'detached'});
 
+ // Switching the selection to movies clears the hidden TV-only value instead of refusing Apply.
+ await page.reload();await panel.getByRole('checkbox',{name:'Select Bulk M',exact:true}).waitFor();
+ await panel.getByRole('checkbox',{name:'Select Bulk A',exact:true}).check();
+ await edit.click();await bulk.waitFor();
+ await bulk.getByLabel('Series type',{exact:true}).selectOption({label:'Anime'});
+ await panel.getByRole('checkbox',{name:'Select Bulk M',exact:true}).check();
+ await panel.getByRole('checkbox',{name:'Select Bulk A',exact:true}).uncheck();
+ await bulk.getByLabel('Minimum availability',{exact:true}).waitFor();
+ await bulk.getByLabel('Enabled',{exact:true}).selectOption('off');
+ const mBefore=await get(m.id);
+ await bulk.getByRole('button',{name:'Apply to selected',exact:true}).click();
+ await panel.getByRole('status',{name:'Notice',exact:true}).filter({hasText:'Updated 1 import list.'}).waitFor();
+ assert.deepEqual([(await get(m.id)).enabled,(await get(m.id)).revision],[false,mBefore.revision+1],'movie list edited without the hidden series type');
+
+ // A committed bulk edit whose response is lost: selection stays locked while it is pending, the
+ // outcome is reported as unknown (never "nothing was applied"), and Reload reconciles it.
+ const bulkPath=url=>url.pathname==='/api/v1/importlist/bulk';
+ const unknown=panel.getByText('Write outcome unknown. Reload before another write.');
+ const reloadLists=panel.getByRole('button',{name:'Reload import lists',exact:true});
+ let release;const held=new Promise(r=>{release=r;});let committed=0;
+ await page.route(bulkPath,async route=>{await held;const r=await route.fetch();committed=r.status();await route.abort('failed');});
+ for(const n of ['Bulk A','Bulk B renamed'])await panel.getByRole('checkbox',{name:`Select ${n}`,exact:true}).check();
+ await edit.click();await bulk.waitFor();
+ await bulk.getByLabel('Enabled',{exact:true}).selectOption('on');
+ const [aBefore,bBefore]=[await get(a.id),await get(b.id)];
+ await bulk.getByRole('button',{name:'Apply to selected',exact:true}).click();
+ const selectA=panel.getByRole('checkbox',{name:'Select Bulk A',exact:true});
+ await page.waitForFunction(()=>document.querySelector('input[aria-label="Select Bulk A"]')?.disabled===true);
+ assert.equal(await selectA.isDisabled(),true,'selection is locked while the bulk request is pending');
+ release();
+ await unknown.waitFor();
+ assert.equal(committed,200,'the edit committed before its response was lost');
+ assert.equal(await bulk.count(),0,'the editor closes; the panel owns the unknown outcome');
+ assert.equal(await panel.getByText(/nothing was applied/i).count(),0,'a lost response is never reported as a rollback');
+ assert.equal(await selectA.isDisabled(),true,'writes stay locked until reconciled');
+ await page.unroute(bulkPath);
+ await reloadLists.click();
+ await panel.getByRole('status',{name:'Notice',exact:true}).filter({hasText:'can’t confirm the bulk change was saved'}).waitFor();
+ await unknown.waitFor({state:'hidden'});
+ for(const before of [aBefore,bBefore]){const after=await get(before.id);assert.deepEqual([after.enabled,after.revision],[true,before.revision+1]);}
+
  // Mixed selection: domain-specific settings are explained, not offered.
  await page.reload();await panel.getByRole('checkbox',{name:'Select Bulk M',exact:true}).waitFor();
  for(const n of ['Bulk A','Bulk M'])await panel.getByRole('checkbox',{name:`Select ${n}`,exact:true}).check();
@@ -92,14 +133,19 @@ try{
  await page.screenshot({path:join(artifacts,'bulk-mixed-390.png'),fullPage:true});
  await page.setViewportSize({width:1280,height:1000});
 
- // Delete the selection after confirmation; the API confirms both are gone and B survives.
+ // Delete the selection after confirmation, losing the response: Reload proves both were deleted.
+ await page.route(bulkPath,async route=>{const r=await route.fetch();committed=r.status();await route.abort('failed');});
  await bulk.getByRole('button',{name:'Delete selected',exact:true}).click();
- await panel.getByRole('status',{name:'Notice',exact:true}).filter({hasText:'Deleted 2 import lists.'}).waitFor();
+ await unknown.waitFor();
+ assert.equal(committed,204,'the delete committed before its response was lost');
+ await page.unroute(bulkPath);
+ await reloadLists.click();
+ await panel.getByRole('status',{name:'Notice',exact:true}).filter({hasText:'The 2 selected import lists were deleted.'}).waitFor();
  // The confirmation names the selection in the panel's display order, not the click order.
  assert.match(dialogs.at(-1),/^Delete 2 import lists \(/);
  for(const n of ['"Bulk A"','"Bulk M"'])assert.ok(dialogs.at(-1).includes(n),`${n} named in: ${dialogs.at(-1)}`);
  const left=(await api('get','/api/v1/importlist')).items.map(l=>l.name);
  assert.deepEqual(left,['Bulk B renamed']);
  assert.deepEqual(errors,[],'no page errors');
- console.log('Import lists bulk browser passed: keyboard+mouse selection, one change applied to both TV lists (enabled, profile, tag add, interval) with revisions and settings read back, unselected list untouched, concurrent rename made the batch apply nothing, Escape cancel, mixed-domain guidance, 390px no overflow, confirmed bulk delete.');
+ console.log('Import lists bulk browser passed: keyboard+mouse selection, one change applied to both TV lists (enabled, profile, tag add, interval) with revisions and settings read back, unselected list untouched, concurrent rename made the batch apply nothing, Escape cancel, domain switch clears hidden TV values, selection locked while pending, lost edit and delete responses reported unknown and reconciled by Reload, mixed-domain guidance, 390px no overflow.');
 }finally{await browser.close();}
