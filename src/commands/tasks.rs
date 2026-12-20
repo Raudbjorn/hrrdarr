@@ -44,6 +44,8 @@ pub struct SystemTask {
 #[derive(Serialize, TS)]
 pub struct SystemTaskRun {
     pub(crate) id: Uuid,
+    pub(crate) priority: CommandPriority,
+    pub(crate) progress: Option<u8>,
     pub(crate) status: CommandStatus,
     pub(crate) started_at: Option<i64>,
     pub(crate) completed_at: Option<i64>,
@@ -99,8 +101,8 @@ async fn catalog(
                 i64::from(q.limit),
                 i64::from(q.offset),
                 health::INTERVAL_SECONDS,
+                housekeeping::DAILY_INTERVAL_SECONDS,
                 housekeeping::RUN_INTERVAL_SECONDS,
-                housekeeping::STARTUP_DELAY_SECONDS,
                 collection_refresh::INTERVAL_SECONDS,
                 crate::recycle_bin::CLEANUP_INTERVAL_SECONDS,
                 scene_refresh::INTERVAL_SECONDS,
@@ -137,13 +139,11 @@ async fn catalog(
     drop(rows);
     for task in &mut items {
         task.command = runs::read(c, checks, &task.key, None).await?;
-        if task.key == "releases" {
-            task.next_run_at = checks.as_ref().map(|checker| checker.next_check());
-        }
         if let Some(run) = &task.command {
             task.can_run = run.completed_at.is_some();
             if !task.can_run
-                && (matches!(task.key.as_str(), "collections" | "housekeeping")
+                && (task.key == "collections"
+                    || housekeeping::is_task(&task.key)
                     || task.key.starts_with("list-")
                     || task.key.starts_with("scene-"))
             {
@@ -153,6 +153,7 @@ async fn catalog(
                 task.last_run_at = Some(at);
             }
             if task.result.is_none()
+                || housekeeping::is_task(&task.key)
                 || matches!(task.key.as_str(), "metadata-tv" | "metadata-movies")
                 || task.key.starts_with("scene-")
             {
@@ -265,7 +266,11 @@ async fn start(
         )
     }
     .await;
-    Ok((StatusCode::ACCEPTED, finish(tx, result).await?))
+    let run = finish(tx, result).await?;
+    if key == "releases" {
+        checks.ok_or_else(conflict)?.launch(run.id, true, None);
+    }
+    Ok((StatusCode::ACCEPTED, run))
 }
 
 async fn cancel(

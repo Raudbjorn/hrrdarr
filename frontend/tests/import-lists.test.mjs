@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount} from '../src/lib/import-list-draft.ts';
+import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount,minimumInterval} from '../src/lib/import-list-draft.ts';
 import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS} from '../src/lib/routes.ts';
 
@@ -363,4 +363,19 @@ test('TMDb approval uses POST bodies and keeps credentials out of API URLs',asyn
     ['/api/v1/importlist/tmdb/request','POST',{app_token:'read'}],
     ['/api/v1/importlist/tmdb/complete','POST',{app_token:'read',request_token:'approval',draft}],
   ]);
+});
+
+test('RSS movie lists take the longer Radarr minimum; TV lists keep the provider floor',()=>{
+  const rss={...custom,implementation:'rss',label:'RSS list',min_interval_minutes:360,domain_min_interval_minutes:[{media_type:'movies',minutes:720}]};
+  assert.equal(minimumInterval(rss,{},'movies'),720);
+  assert.equal(minimumInterval(rss,{},'tv'),360);
+  // Schemas from older servers without the field fall back to the provider minimum.
+  assert.equal(minimumInterval(custom,{},'movies'),5);
+  const draft=blankDraft(rss);draft.media='movies';draft.monitor='none';draft.enableAutomaticAdd=false;draft.settings.url='https://example.com/feed.xml';
+  draft.intervalMinutes=360;
+  const rejected=buildInput(draft,rss);
+  assert.equal(rejected.ok,false);
+  assert.match(rejected.error,/from 720 to/);
+  draft.intervalMinutes=720;
+  assert.equal(buildInput(draft,rss).ok,true,JSON.stringify(buildInput(draft,rss)));
 });

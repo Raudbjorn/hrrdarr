@@ -266,6 +266,26 @@ CREATE TABLE delay_profiles (
  CHECK((is_global=1 AND position=0 AND torrent_delay_minutes IS NULL AND usenet_delay_minutes IS NULL) OR (is_global=0 AND position>0 AND torrent_delay_minutes IS NOT NULL AND usenet_delay_minutes IS NOT NULL AND semantics='profile')),
  CHECK((semantics='legacy_age_only' AND is_global=1 AND enable_torrent IS NULL AND enable_usenet IS NULL AND preferred_protocol IS NULL AND bypass_if_highest_quality IS NULL AND bypass_if_above_custom_format_score IS NULL AND minimum_custom_format_score IS NULL) OR (semantics='profile' AND enable_torrent IS NOT NULL AND enable_usenet IS NOT NULL AND (enable_torrent=1 OR enable_usenet=1) AND preferred_protocol IS NOT NULL AND bypass_if_highest_quality IS NOT NULL AND bypass_if_above_custom_format_score IS NOT NULL AND minimum_custom_format_score IS NOT NULL))
 );
+CREATE TABLE diagnostic_commands (
+    id TEXT PRIMARY KEY CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-'
+        AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32
+        AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
+    name TEXT NOT NULL CHECK(length(CAST(name AS BLOB)) BETWEEN 1 AND 128),
+    priority INTEGER NOT NULL CHECK(priority IN (0,1)),
+    status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','running','succeeded','failed','cancelled')),
+    created_at INTEGER NOT NULL CHECK(created_at BETWEEN 0 AND 9007199254740991),
+    started_at INTEGER CHECK(started_at BETWEEN 0 AND 9007199254740991),
+    due_at INTEGER CHECK(due_at BETWEEN 0 AND 9007199254740991),
+    completed_at INTEGER CHECK(completed_at BETWEEN 0 AND 9007199254740991),
+    progress INTEGER NOT NULL DEFAULT 0 CHECK(progress BETWEEN 0 AND 100),
+    CHECK((status IN ('queued','running')) = (completed_at IS NULL)),
+    CHECK((status='succeeded') = (progress=100)),
+    CHECK(status!='queued' OR started_at IS NULL),
+    CHECK(status NOT IN ('running','succeeded') OR started_at IS NOT NULL),
+    CHECK(started_at IS NOT NULL OR progress=0),
+    CHECK((started_at IS NULL) = (due_at IS NULL)),
+    CHECK(due_at=started_at+4)
+) STRICT;
 CREATE TABLE download_client_status (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -676,6 +696,11 @@ CREATE TABLE "health_transitions" (
  UNIQUE(event_id),
  UNIQUE(command_id,command_attempt,scope,check_key,kind,in_grace)
 );
+CREATE TABLE host_preferences (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
+    settings TEXT NOT NULL CHECK(length(CAST(settings AS BLOB))<=65536 AND json_valid(settings))
+) STRICT;
 CREATE TABLE import_history (
     operation_id TEXT PRIMARY KEY NOT NULL REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
     media_type TEXT NOT NULL CHECK (media_type IN ('episode','movie')),
@@ -770,6 +795,18 @@ CREATE TABLE import_list_additions (
  added_at INTEGER NOT NULL CHECK(typeof(added_at)='integer'),
  CHECK((media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL) OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL))
 );
+CREATE TABLE import_list_cycles (
+    id TEXT PRIMARY KEY CHECK(length(id)=36),
+    origin TEXT NOT NULL CHECK(origin IN ('scheduled','manual')),
+    priority INTEGER GENERATED ALWAYS AS (origin='manual') STORED,
+    status TEXT NOT NULL DEFAULT 'succeeded' CHECK(status='succeeded'),
+    started_at INTEGER NOT NULL CHECK(started_at BETWEEN 0 AND 9007199254740991),
+    completed_at INTEGER NOT NULL CHECK(completed_at BETWEEN 0 AND 9007199254740991),
+    progress INTEGER NOT NULL DEFAULT 100 CHECK(progress=100),
+    queued INTEGER NOT NULL CHECK(queued BETWEEN 0 AND 64),
+    skipped INTEGER NOT NULL CHECK(skipped BETWEEN 0 AND 64 AND skipped+queued<=64),
+    detail TEXT GENERATED ALWAYS AS (printf('%d queued, %d skipped',queued,skipped)) STORED
+) STRICT;
 CREATE TABLE import_list_exclusions (
  id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(typeof(id)='integer' AND id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -861,6 +898,10 @@ CREATE TABLE import_list_runs (
  CHECK(typeof(interruptions)='integer' AND interruptions BETWEEN 0 AND 64), outage_revision INTEGER,
  CHECK((status IN ('succeeded','failed'))=(completed_at IS NOT NULL))
 );
+CREATE TABLE import_list_schedule (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    next_run_at INTEGER NOT NULL CHECK(next_run_at BETWEEN 0 AND 9007199254740991)
+) STRICT;
 CREATE TABLE import_list_search_commands (
  command_id TEXT PRIMARY KEY REFERENCES search_commands(id) ON DELETE CASCADE,
  addition_id INTEGER REFERENCES import_list_additions(id) ON DELETE SET NULL
@@ -1092,6 +1133,16 @@ CREATE TABLE list_cleanup_runs (
     fetched_at INTEGER,
     members TEXT CHECK(members IS NULL OR (json_valid(members) AND json_type(members)='array')),
     ready INTEGER NOT NULL DEFAULT 0 CHECK(ready IN (0,1))
+) STRICT;
+CREATE TABLE maintenance_retired_movies (
+    metadata_id INTEGER PRIMARY KEY REFERENCES movie_metadata(id) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE maintenance_schedules (
+    task TEXT PRIMARY KEY CHECK(task IN ('housekeeping','trim-commands','clear-cache')),
+    next_run_at INTEGER,
+    last_run_at INTEGER,
+    last_result TEXT CHECK(last_result IN ('succeeded','failed','cancelled')),
+    last_id TEXT CHECK(length(last_id)=36)
 ) STRICT;
 CREATE TABLE manual_import_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -1618,6 +1669,16 @@ CREATE TABLE recycle_bin_settings (
  next_cleanup_at INTEGER CHECK(next_cleanup_at IS NULL OR (typeof(next_cleanup_at)='integer' AND next_cleanup_at BETWEEN 0 AND 9007199254740991)),
  CHECK(path IS NOT NULL OR next_cleanup_at IS NULL)
 );
+CREATE TABLE release_check_runs (
+    id TEXT PRIMARY KEY CHECK(length(id)=36),
+    status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','succeeded','failed')),
+    priority INTEGER NOT NULL CHECK(priority IN (0,1)),
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    next_run_at INTEGER,
+    detail TEXT NOT NULL DEFAULT 'Checking the signed release.' CHECK(length(detail)<=256),
+    CHECK((status='running')=(completed_at IS NULL))
+) STRICT;
 CREATE TABLE release_delay_policies (
  media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
  torrent_delay_minutes INTEGER NOT NULL CHECK(typeof(torrent_delay_minutes)='integer' AND torrent_delay_minutes BETWEEN 0 AND 10080),
@@ -2001,6 +2062,13 @@ CREATE TABLE scene_refresh_schedules (
     CHECK((completed_at IS NULL)=(outcome IS NULL)),
     CHECK(mapped=0 OR outcome='succeeded')
 ) STRICT;
+CREATE TABLE schedule_bindings (
+    kind TEXT NOT NULL CHECK(kind IN ('downloads','rss','backup','recycle')),
+    command_id TEXT NOT NULL CHECK(length(command_id)=36),
+    target TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY(kind,command_id)
+) STRICT;
 CREATE TABLE schema_migrations (
     version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL,
     sql TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -2174,9 +2242,9 @@ CREATE TABLE system_events (
  logged INTEGER NOT NULL DEFAULT 1 CHECK (logged IN (0,1))
 , list_missing_count INTEGER
     CHECK(list_missing_count IS NULL OR (source='list' AND state='issue' AND list_missing_count>0)));
-CREATE TABLE system_task_passes (
+CREATE TABLE "system_task_passes" (
     id TEXT PRIMARY KEY CHECK(length(id)=36),
-    task TEXT NOT NULL CHECK(task IN ('housekeeping','metadata-tv','metadata-movies')
+    task TEXT NOT NULL CHECK(task IN ('housekeeping','trim-commands','clear-cache','metadata-tv','metadata-movies')
         OR (task GLOB 'scene-[1-9]*' AND substr(task,7) NOT GLOB '*[^0-9]*')),
     status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','cancelled')),
     created_at INTEGER NOT NULL,
@@ -2184,6 +2252,8 @@ CREATE TABLE system_task_passes (
     completed_at INTEGER,
     next_run_at INTEGER,
     detail TEXT NOT NULL DEFAULT '' CHECK(length(detail)<=256),
+    priority INTEGER NOT NULL DEFAULT 0 CHECK(priority IN (0,1)),
+    legacy INTEGER NOT NULL DEFAULT 0 CHECK(legacy IN (0,1) AND (legacy=0 OR task='trim-commands')),
     CHECK((status IN ('queued','running')) = (completed_at IS NULL)),
     CHECK(status!='running' OR started_at IS NOT NULL)
 ) STRICT;
@@ -2376,6 +2446,7 @@ CREATE UNIQUE INDEX commands_active_scope ON commands(provider_id,media_type) WH
 CREATE INDEX commands_history ON commands(created_at,id);
 CREATE INDEX commands_ready ON commands(status,next_attempt_at,priority,created_at,id);
 CREATE INDEX custom_format_profile_scores ON quality_profile_format_scores(format_id,media_type);
+CREATE UNIQUE INDEX diagnostic_active ON diagnostic_commands((1)) WHERE completed_at IS NULL;
 CREATE INDEX download_client_status_health_due ON download_client_status(next_health_at) WHERE next_health_at IS NOT NULL;
 CREATE INDEX download_client_tags_tag ON download_client_tags(tag_id,media_type,provider_id);
 CREATE INDEX download_failures_pending ON download_failures(failed_at,candidate_id) WHERE replacement='pending';
@@ -2423,7 +2494,9 @@ CREATE UNIQUE INDEX health_active_batch ON health_commands((1)) WHERE status IN 
 CREATE INDEX health_history ON health_commands(completed_at,id);
 CREATE INDEX health_ready ON health_commands(status,next_attempt_at,priority,created_at,id);
 CREATE INDEX import_history_episode ON import_history(episode_id,imported_at);
+CREATE INDEX import_history_file ON import_history(episode_file_id) WHERE episode_file_id IS NOT NULL;
 CREATE INDEX import_history_member ON import_history_episodes(episode_id,operation_id);
+CREATE INDEX import_history_member_file ON import_history_episodes(episode_file_id);
 CREATE INDEX import_history_movie ON import_history(movie_id,imported_at);
 CREATE INDEX import_history_order ON import_history(imported_at DESC,operation_id DESC);
 CREATE INDEX import_journal_path_unresolved ON import_journal(operation_id)
@@ -2485,6 +2558,7 @@ CREATE INDEX quality_reset_ready ON quality_reset_commands(status,next_attempt_a
 CREATE UNIQUE INDEX recycle_bin_cleanup_active ON recycle_bin_cleanup_commands(media_type) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX recycle_bin_cleanup_history ON recycle_bin_cleanup_commands(created_at,id);
 CREATE INDEX recycle_bin_cleanup_ready ON recycle_bin_cleanup_commands(status,next_attempt_at,priority,created_at,id);
+CREATE UNIQUE INDEX release_check_active ON release_check_runs((1)) WHERE completed_at IS NULL;
 CREATE INDEX release_profile_provider_refs ON release_profile_indexers(provider_id);
 CREATE INDEX release_profile_tag_refs ON release_profile_tags(tag_id);
 CREATE INDEX rename_events_order ON rename_events(occurred_at DESC,id DESC);
@@ -2853,6 +2927,30 @@ CREATE TRIGGER delay_profile_identity BEFORE UPDATE ON delay_profiles WHEN NEW.i
 CREATE TRIGGER delay_profile_tag_capacity BEFORE INSERT ON delay_profile_tags WHEN (SELECT count(*) FROM delay_profile_tags WHERE profile_id=NEW.profile_id)>=200 BEGIN SELECT RAISE(ABORT,'delay tag capacity reached'); END;
 CREATE TRIGGER delay_profile_tag_global BEFORE INSERT ON delay_profile_tags WHEN EXISTS(SELECT 1 FROM delay_profiles WHERE id=NEW.profile_id AND is_global=1) BEGIN SELECT RAISE(ABORT,'global delay profile cannot have tags'); END;
 CREATE TRIGGER delay_profile_tag_identity BEFORE UPDATE ON delay_profile_tags BEGIN SELECT RAISE(ABORT,'replace delay tag membership explicitly'); END;
+CREATE TRIGGER diagnostic_admit BEFORE INSERT ON diagnostic_commands
+WHEN NEW.status!='queued'
+BEGIN SELECT RAISE(ABORT,'diagnostics must be queued'); END;
+CREATE TRIGGER diagnostic_delete_active BEFORE DELETE ON diagnostic_commands
+WHEN OLD.completed_at IS NULL
+BEGIN SELECT RAISE(ABORT,'active diagnostics cannot be deleted'); END;
+CREATE TRIGGER diagnostic_retention AFTER UPDATE OF completed_at ON diagnostic_commands
+WHEN NEW.completed_at IS NOT NULL
+BEGIN
+    -- Preserve the just-completed receipt even after a clock adjustment.
+    DELETE FROM diagnostic_commands WHERE rowid IN (
+        SELECT rowid FROM diagnostic_commands WHERE completed_at IS NOT NULL AND id!=NEW.id
+        ORDER BY rowid DESC LIMIT -1 OFFSET 127
+    );
+END;
+CREATE TRIGGER diagnostic_transition BEFORE UPDATE ON diagnostic_commands
+BEGIN
+    SELECT CASE WHEN NEW.id!=OLD.id OR NEW.name!=OLD.name OR NEW.priority!=OLD.priority
+        OR NEW.created_at!=OLD.created_at OR (OLD.started_at IS NOT NULL AND NEW.started_at IS NOT OLD.started_at)
+        THEN RAISE(ABORT,'diagnostic identity is immutable') END;
+    SELECT CASE WHEN OLD.completed_at IS NOT NULL OR NEW.status='queued' OR NEW.progress<OLD.progress
+        OR (OLD.status='queued' AND NEW.status='succeeded')
+        THEN RAISE(ABORT,'invalid diagnostic transition') END;
+END;
 CREATE TRIGGER directory_client_category_insert BEFORE INSERT ON provider_scopes
 WHEN NEW.implementation IN ('aria2','downloadstation') AND NEW.category IN ('.','..')
 BEGIN SELECT RAISE(ABORT,'invalid directory client category'); END;
@@ -2996,6 +3094,24 @@ CREATE TRIGGER downloaded_scan_transition BEFORE UPDATE ON downloaded_scan_comma
  SELECT CASE WHEN NEW.status IN ('succeeded','failed','cancelled') AND NEW.candidate_id IS NOT NULL AND (NEW.coverage_state NOT IN ('complete','incomplete') OR (NEW.coverage_state='complete')!=(EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=NEW.id) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=NEW.id AND v.credited_operation_id IS NULL))) THEN RAISE(ABORT,'scan coverage must match exact credited set') END;
  SELECT CASE WHEN NEW.coverage_state IN ('complete','incomplete') AND NEW.status NOT IN ('succeeded','failed','cancelled') THEN RAISE(ABORT,'scan coverage settles with parent') END;
 END;
+CREATE TRIGGER downloads_schedule_bind AFTER INSERT ON commands
+BEGIN
+    INSERT INTO schedule_bindings
+    SELECT 'downloads',NEW.id,provider_id,revision FROM download_refresh_schedules
+    WHERE enabled=1 AND provider_id=NEW.provider_id AND media_type=NEW.media_type
+        AND provider_revision=NEW.provider_revision;
+END;
+CREATE TRIGGER downloads_schedule_finish AFTER UPDATE OF status ON commands
+WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL
+BEGIN
+    UPDATE download_refresh_schedules
+    SET next_run_at=NEW.completed_at+interval_seconds,last_run_at=NEW.started_at,error_code=NULL
+    WHERE enabled=1 AND provider_id=NEW.provider_id AND media_type=NEW.media_type
+        AND provider_revision=NEW.provider_revision AND NEW.started_at IS NOT NULL
+        AND NEW.error_code IS NOT 'provider_changed'
+        AND revision=(SELECT revision FROM schedule_bindings WHERE kind='downloads' AND command_id=NEW.id);
+    DELETE FROM schedule_bindings WHERE kind='downloads' AND command_id=NEW.id;
+END;
 CREATE TRIGGER failed_receipt_no_import BEFORE INSERT ON download_processing
 WHEN EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=NEW.candidate_id)
 BEGIN SELECT RAISE(ABORT,'failed receipt cannot import'); END;
@@ -3098,6 +3214,20 @@ WHEN NEW.implementation='passthepopcorn' AND NEW.credentials IS NOT OLD.credenti
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope='movies' AND check_key='ptp_old_settings' AND generation<9007199254740991;
 END;
+CREATE TRIGGER health_schedule_finish BEFORE UPDATE OF status ON health_commands
+WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL AND NEW.started_at IS NOT NULL
+    AND EXISTS(SELECT 1 FROM health_checks WHERE scheduled=1)
+    AND NOT EXISTS(
+        SELECT 1 FROM health_checks h WHERE h.scheduled=1 AND NOT EXISTS(
+            SELECT 1 FROM health_command_checks m WHERE m.command_id=NEW.id
+              AND m.scope=h.scope AND m.check_key=h.check_key
+              AND (m.captured_reasons & 6)!=0
+        )
+    )
+BEGIN
+    UPDATE health_lifecycle SET next_scheduled_at=NEW.completed_at+21600
+    WHERE id=1 AND epoch=NEW.epoch;
+END;
 CREATE TRIGGER health_transition_attempt BEFORE INSERT ON health_transitions WHEN NEW.command_attempt NOT BETWEEN 1 AND 3 BEGIN SELECT RAISE(ABORT,'health transition requires an attempt'); END;
 CREATE TRIGGER health_transition_immutable BEFORE UPDATE ON health_transitions BEGIN SELECT RAISE(ABORT,'health transition is immutable'); END;
 CREATE TRIGGER health_transition_retention AFTER INSERT ON health_transitions BEGIN DELETE FROM health_transitions WHERE sequence IN (SELECT sequence FROM health_transitions ORDER BY sequence DESC LIMIT -1 OFFSET 1024); END;
@@ -3135,6 +3265,12 @@ BEGIN SELECT RAISE(ABORT,'import history ownership mismatch'); END;
 CREATE TRIGGER import_insert_requires_preview BEFORE INSERT ON import_journal
 WHEN NEW.phase NOT IN ('preview','staging')
 BEGIN SELECT RAISE(ABORT,'new import must begin before transfer'); END;
+CREATE TRIGGER import_list_cycle_retention AFTER INSERT ON import_list_cycles
+BEGIN
+    DELETE FROM import_list_cycles WHERE rowid IN (
+        SELECT rowid FROM import_list_cycles ORDER BY rowid DESC LIMIT -1 OFFSET 128
+    );
+END;
 CREATE TRIGGER import_list_exclusions_capacity BEFORE INSERT ON import_list_exclusions
 WHEN (SELECT count(*) FROM import_list_exclusions)>=20000 BEGIN SELECT RAISE(ABORT,'import list exclusion capacity reached'); END;
 CREATE TRIGGER import_list_health_eligibility AFTER UPDATE OF enable_automatic_add ON import_lists
@@ -3484,6 +3620,15 @@ BEGIN
 END;
 CREATE TRIGGER list_cleanup_tv_incarnation AFTER DELETE ON series
 BEGIN DELETE FROM list_cleanup_candidates WHERE media_type='tv' AND owner_id=OLD.id; END;
+CREATE TRIGGER maintenance_movie_attached AFTER INSERT ON movies
+BEGIN
+    DELETE FROM maintenance_retired_movies WHERE metadata_id=NEW.metadata_id;
+END;
+CREATE TRIGGER maintenance_movie_detached AFTER DELETE ON movies
+BEGIN
+    INSERT INTO maintenance_retired_movies(metadata_id) VALUES(OLD.metadata_id)
+        ON CONFLICT(metadata_id) DO NOTHING;
+END;
 CREATE TRIGGER manual_import_commands_admit BEFORE INSERT ON manual_import_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
@@ -4144,6 +4289,19 @@ WHEN NEW.path IS NOT NULL AND NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM 
 BEGIN SELECT RAISE(ABORT,'recycle bin overlaps a library path'); END;
 CREATE TRIGGER recycle_bin_settings_retained BEFORE DELETE ON recycle_bin_settings
 BEGIN SELECT RAISE(ABORT,'recycle bin settings are retained singletons'); END;
+CREATE TRIGGER recycle_schedule_bind AFTER INSERT ON recycle_bin_cleanup_commands
+BEGIN
+    INSERT INTO schedule_bindings SELECT 'recycle',NEW.id,media_type,revision FROM recycle_bin_settings
+    WHERE media_type=NEW.media_type AND path IS NOT NULL AND cleanup_days>0;
+END;
+CREATE TRIGGER recycle_schedule_finish AFTER UPDATE OF status ON recycle_bin_cleanup_commands
+WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL
+BEGIN
+    UPDATE recycle_bin_settings SET next_cleanup_at=NEW.completed_at+86400
+    WHERE media_type=NEW.media_type AND NEW.started_at IS NOT NULL
+        AND revision=(SELECT revision FROM schedule_bindings WHERE kind='recycle' AND command_id=NEW.id);
+    DELETE FROM schedule_bindings WHERE kind='recycle' AND command_id=NEW.id;
+END;
 CREATE TRIGGER refresh_provider_changed AFTER UPDATE ON providers
 BEGIN
  DELETE FROM download_refresh_snapshots WHERE provider_id=OLD.id;
@@ -4191,6 +4349,14 @@ BEGIN
  SELECT CASE WHEN NEW.command_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM commands WHERE id=NEW.command_id AND provider_id=NEW.provider_id AND media_type=NEW.media_type AND provider_revision=NEW.provider_revision AND status='succeeded' AND items_observed=json_array_length(NEW.items_json)) THEN RAISE(ABORT,'snapshot command mismatch') END;
  SELECT CASE WHEN NEW.command_id IS NULL AND (NEW.provider_revision IS NOT OLD.provider_revision OR NEW.observed_at IS NOT OLD.observed_at OR NEW.items_json IS NOT OLD.items_json) THEN RAISE(ABORT,'snapshot replacement requires a command') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.items_json) WHERE type!='object' OR json_extract(value,'$.domain') IS NOT NEW.media_type OR json_type(value,'$.hash') IS NOT 'text' OR length(json_extract(value,'$.hash')) NOT IN (40,64) OR json_extract(value,'$.hash') GLOB '*[^0-9a-f]*') OR (SELECT count(*) FROM json_each(NEW.items_json))!=(SELECT count(DISTINCT json_extract(value,'$.hash')) FROM json_each(NEW.items_json)) THEN RAISE(ABORT,'invalid snapshot domain or download identity') END;
+END;
+CREATE TRIGGER release_check_retention AFTER UPDATE OF completed_at ON release_check_runs
+WHEN NEW.completed_at IS NOT NULL
+BEGIN
+    DELETE FROM release_check_runs WHERE rowid IN (
+        SELECT rowid FROM release_check_runs WHERE completed_at IS NOT NULL AND id<>NEW.id
+        ORDER BY rowid DESC LIMIT -1 OFFSET 31
+    );
 END;
 CREATE TRIGGER release_profile_capacity BEFORE INSERT ON release_profiles WHEN NOT EXISTS(SELECT 1 FROM release_profiles WHERE id=NEW.id) AND (SELECT count(*) FROM release_profiles WHERE media_type=NEW.media_type)>=1024 BEGIN SELECT RAISE(ABORT,'release profile capacity'); END;
 CREATE TRIGGER release_profile_identity BEFORE UPDATE ON release_profiles WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type BEGIN SELECT RAISE(ABORT,'release profile identity is immutable'); END;
@@ -4678,6 +4844,23 @@ BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
 CREATE TRIGGER rss_provider_changed AFTER UPDATE ON providers BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE indexer_id=OLD.id OR client_id=OLD.id;
 END;
+CREATE TRIGGER rss_schedule_bind AFTER INSERT ON rss_commands
+BEGIN
+    INSERT INTO schedule_bindings
+    SELECT 'rss',NEW.id,id,revision FROM rss_schedules
+    WHERE enabled=1 AND media_type=NEW.media_type AND indexer_id=NEW.indexer_id
+        AND indexer_revision=NEW.indexer_revision AND selection_kind=NEW.selection_kind
+        AND client_id IS NEW.client_id AND client_revision IS NEW.client_revision;
+END;
+CREATE TRIGGER rss_schedule_finish AFTER UPDATE OF status ON rss_commands
+WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL
+BEGIN
+    UPDATE rss_schedules
+    SET next_run_at=NEW.completed_at+interval_seconds,last_run_at=NEW.started_at,error_code=NULL
+    WHERE enabled=1 AND NEW.started_at IS NOT NULL AND NEW.error_code IS NOT 'provider_changed'
+        AND (id,revision)=(SELECT target,revision FROM schedule_bindings WHERE kind='rss' AND command_id=NEW.id);
+    DELETE FROM schedule_bindings WHERE kind='rss' AND command_id=NEW.id;
+END;
 CREATE TRIGGER rss_schedules_admit BEFORE INSERT ON rss_schedules BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM rss_schedules)>=64 THEN RAISE(ABORT,'RSS schedule capacity reached') END;
  SELECT CASE WHEN NOT (EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.indexer_id AND p.revision=NEW.indexer_revision AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) AND (NEW.selection_kind='default' OR EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.client_id AND p.revision=NEW.client_revision AND p.implementation IN (SELECT c.implementation FROM provider_implementations c JOIN provider_implementations i ON i.protocol=c.protocol JOIN providers x ON x.implementation=i.implementation WHERE c.kind='download_client' AND x.id=NEW.indexer_id) AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)))) THEN RAISE(ABORT,'invalid RSS schedule provider scope or revision') END;
@@ -4961,6 +5144,19 @@ WHEN NEW.tvdb_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series s JOIN library_
     WHERE s.id=NEW.series_id AND s.tvdb_id=NEW.tvdb_id AND l.use_scene_numbering=1)
 BEGIN
     SELECT RAISE(ABORT,'invalid scene refresh target');
+END;
+CREATE TRIGGER scheduled_backup_bind AFTER INSERT ON backup_commands
+WHEN NEW.backup_type='scheduled'
+BEGIN
+    INSERT INTO schedule_bindings SELECT 'backup',NEW.id,'backup',revision FROM backup_settings WHERE id=1;
+END;
+CREATE TRIGGER scheduled_backup_finish AFTER UPDATE OF status ON backup_commands
+WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL AND NEW.backup_type='scheduled'
+BEGIN
+    UPDATE backup_settings SET next_backup_at=NEW.completed_at+interval_days*86400
+    WHERE id=1 AND NEW.started_at IS NOT NULL
+        AND revision=(SELECT revision FROM schedule_bindings WHERE kind='backup' AND command_id=NEW.id);
+    DELETE FROM schedule_bindings WHERE kind='backup' AND command_id=NEW.id;
 END;
 CREATE TRIGGER search_candidate_origin BEFORE UPDATE OF search_result_id ON rss_candidates
 WHEN NEW.search_result_id IS NOT OLD.search_result_id

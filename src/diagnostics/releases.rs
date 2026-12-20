@@ -1,12 +1,10 @@
 //! Local release checks and explicit, version-bound installation requests.
 //! Only the operator's deployment configuration can select the source or key.
+mod schedule;
 mod stage;
 mod web;
 use super::{Error, VERSION, invalid, no_query};
-use crate::{
-    commands::{CommandStatus, tasks::SystemTaskRun},
-    lifecycle::{Control, ReleaseInstallation},
-};
+use crate::lifecycle::{Control, ReleaseInstallation};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, RawQuery, State, rejection::JsonRejection},
@@ -42,9 +40,7 @@ type Checked<T> = Result<T, &'static str>;
 #[derive(Clone, Serialize, ts_rs::TS)]
 pub struct ReleaseChecks {
     #[serde(skip)]
-    active: Option<(Uuid, i64)>,
-    #[serde(skip)]
-    next: i64,
+    wake: Option<tokio::time::Instant>,
     channel: Option<String>,
     target: String,
     unsupported: Option<&'static str>,
@@ -56,10 +52,6 @@ pub struct ReleaseChecks {
 
 #[derive(Clone, Serialize, ts_rs::TS)]
 struct ReleaseCheck {
-    #[serde(skip)]
-    id: Uuid,
-    #[serde(skip)]
-    started_at: i64,
     checked_at: i64,
     manual: bool,
     result: ReleaseCheckResult,
@@ -91,16 +83,15 @@ fn platform() -> String {
 }
 
 impl Source {
-    fn configured(database: Option<&Path>) -> Checked<Self> {
+    fn configured(database: Option<&Path>, channel: &str) -> Checked<Self> {
         let directory = env::var_os("HRRDARR_UPDATE_DIRECTORY")
             .map(PathBuf::from)
             .ok_or("No local release source configured.")?;
-        let channel = env::var("HRRDARR_UPDATE_CHANNEL").map_err(|_| BAD_CONFIGURATION)?;
         let key = env::var("HRRDARR_UPDATE_PUBLIC_KEY").map_err(|_| BAD_CONFIGURATION)?;
         if platform() == "unsupported" {
             return Err("Release checks require a GNU/Linux deployment.");
         }
-        if !matches!(channel.as_str(), "stable" | "preview") || !directory.is_absolute() {
+        if !matches!(channel, "stable" | "preview") || !directory.is_absolute() {
             return Err(BAD_CONFIGURATION);
         }
         Ok(Self {
@@ -108,7 +99,7 @@ impl Source {
             database: database
                 .ok_or("Release checks require a local database.")?
                 .to_path_buf(),
-            channel,
+            channel: channel.into(),
             key: hex32(&key).ok_or(BAD_CONFIGURATION)?,
         })
     }
@@ -307,10 +298,12 @@ pub(crate) struct Checker {
 }
 
 impl Checker {
-    fn start(config: Checked<Source>, db: std::sync::Weak<crate::db::Database>) -> Arc<Self> {
+    async fn start(
+        config: Checked<Source>,
+        db: &Arc<crate::db::Database>,
+    ) -> Result<Arc<Self>, crate::db::Error> {
         let report = watch::Sender::new(ReleaseChecks {
-            active: None,
-            next: chrono::Utc::now().timestamp() + INTERVAL.as_secs() as i64,
+            wake: None,
             channel: config.as_ref().ok().map(|source| source.channel.clone()),
             target: platform(),
             unsupported: config.as_ref().err().copied(),
@@ -323,51 +316,24 @@ impl Checker {
         });
         let checker = Arc::new(Self {
             source: config.ok().map(Arc::new),
-            db,
+            db: Arc::downgrade(db),
             report,
         });
-        if checker.source.is_some() {
-            checker.request(false);
-            let next = tokio::time::Instant::now() + INTERVAL;
-            let weak = Arc::downgrade(&checker);
-            tokio::spawn(async move {
-                let mut ticks = tokio::time::interval_at(next, INTERVAL);
-                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    let scheduled = ticks.tick().await;
-                    let Some(checker) = weak.upgrade() else {
-                        break;
-                    };
-                    checker.report.send_modify(|report| {
-                        let delay = ticks.period()
-                            - tokio::time::Instant::now()
-                                .saturating_duration_since(scheduled)
-                                .min(ticks.period());
-                        report.next = chrono::Utc::now().timestamp() + delay.as_secs() as i64;
-                    });
-                    checker.request(false);
-                }
-            });
+        if checker.enabled() {
+            checker.activate(db).await?;
         }
-        checker
+        Ok(checker)
     }
 
-    // Launch independently of the HTTP request. Manual and periodic requests
-    // share one slot, even if the operator disconnects while hashing files.
-    pub(crate) fn request(self: &Arc<Self>, manual: bool) -> Option<Uuid> {
-        let source = self.source.clone()?;
-        let id = Uuid::new_v4();
-        let started_at = chrono::Utc::now().timestamp();
-        if !self.report.send_if_modified(|report| {
-            if report.checking {
-                return false;
-            }
+    // The reservation must commit before any file is opened.
+    pub(crate) fn launch(self: &Arc<Self>, id: Uuid, manual: bool, previous: Option<i64>) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        self.report.send_modify(|report| {
             report.checking = true;
-            report.active = Some((id, started_at));
-            true
-        }) {
-            return None;
-        }
+            report.wake = None;
+        });
         let checker = self.clone();
         tokio::spawn(async move {
             let (result, manifest) = match tokio::task::spawn_blocking(move || source.verify())
@@ -399,15 +365,25 @@ impl Checker {
             {
                 eprintln!("event=release_health_invalidation_failed");
             }
+            let checked_at = chrono::Utc::now().timestamp();
+            let due = previous
+                .filter(|&deadline| deadline > checked_at)
+                .unwrap_or(checked_at + INTERVAL.as_secs() as i64);
+            // A storage outage must not strand the active reservation until restart.
+            while checker.settle(id, &result, checked_at, due).await.is_err() {
+                if checker.db.strong_count() == 0 {
+                    return;
+                }
+                eprintln!("event=release_check_storage_failed");
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
             checker.report.send_modify(|report| {
                 report.checking = false;
-                report.active = None;
+                report.wake = Some(schedule::wake(chrono::Utc::now().timestamp(), due));
                 report.history.insert(
                     0,
                     ReleaseCheck {
-                        id,
-                        started_at,
-                        checked_at: chrono::Utc::now().timestamp(),
+                        checked_at,
                         manual,
                         result,
                         manifest,
@@ -417,62 +393,25 @@ impl Checker {
             });
             println!("event=release_check state={state} manual={manual}");
         });
-        Some(id)
     }
     pub(crate) fn enabled(&self) -> bool {
         self.source.is_some()
     }
-    pub(crate) fn next_check(&self) -> i64 {
-        self.report.borrow().next
-    }
-    pub(crate) fn task_run(&self, wanted: Option<Uuid>) -> Option<SystemTaskRun> {
-        let report = self.report.borrow();
-        if let Some((id, at)) = report.active
-            && wanted.is_none_or(|w| w == id)
-        {
-            return Some(SystemTaskRun {
-                id,
-                status: CommandStatus::Running,
-                started_at: Some(at),
-                completed_at: None,
-                detail: "Checking the signed release.".into(),
-                cancellable: false,
-            });
-        }
-        let run = report
-            .history
-            .iter()
-            .find(|r| wanted.is_none_or(|id| r.id == id))?;
-        let (status, detail) = match &run.result {
-            ReleaseCheckResult::Current => (CommandStatus::Succeeded, "Up to date.".into()),
-            ReleaseCheckResult::Available { version } => (
-                CommandStatus::Succeeded,
-                format!("Version {version} available."),
-            ),
-            ReleaseCheckResult::Failed { reason } => (CommandStatus::Failed, reason.to_string()),
-        };
-        Some(SystemTaskRun {
-            id: run.id,
-            status,
-            started_at: Some(run.started_at),
-            completed_at: Some(run.checked_at),
-            detail,
-            cancellable: false,
-        })
-    }
 }
 
-pub(crate) fn mount(app: Router, database: &Arc<crate::db::Database>) -> Router {
-    let checker = Checker::start(
-        Source::configured(database.local_path()),
-        Arc::downgrade(database),
-    );
+pub(crate) async fn mount(
+    app: Router,
+    database: &Arc<crate::db::Database>,
+    channel: &str,
+) -> Result<Router, crate::db::Error> {
+    let checker =
+        Checker::start(Source::configured(database.local_path(), channel), database).await?;
     let routes = Router::new()
         .route("/api/v1/system/updates/check", get(read).post(check))
         .route("/api/v1/system/updates/install", post(install))
         .layer(DefaultBodyLimit::max(1024))
         .with_state(checker.clone());
-    app.merge(routes).layer(Extension(checker))
+    Ok(app.merge(routes).layer(Extension(checker)))
 }
 
 pub(super) async fn installable(
@@ -616,7 +555,10 @@ async fn check(
     if checker.source.is_none() {
         return Ok((StatusCode::OK, Json(report(&checker, control).await?)));
     }
-    checker.request(true);
+    checker
+        .request(true)
+        .await
+        .map_err(|_| super::unavailable())?;
     Ok((StatusCode::ACCEPTED, Json(report(&checker, control).await?)))
 }
 
@@ -638,15 +580,19 @@ mod tests {
     async fn scheduled_checks_repeat_after_six_hours_and_share_the_manual_slot() {
         // A deliberately unusable directory makes every attempt terminate
         // without reading a package, including the periodic retry.
-        let checker = Checker::start(Ok(invalid_source()), std::sync::Weak::new());
+        let root = env::temp_dir().join(format!("release-clock-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("db");
+        let db = Arc::new(crate::db::Database::open_local(&path).await.unwrap());
+        let checker = Checker::start(Ok(invalid_source()), &db).await.unwrap();
         let mut updates = checker.report.subscribe();
         updates.wait_for(|s| s.history.len() == 1).await.unwrap();
         advance(INTERVAL - Duration::from_secs(1)).await;
         assert_eq!(updates.borrow().history.len(), 1);
         advance(Duration::from_secs(1)).await;
         updates.wait_for(|s| s.history.len() == 2).await.unwrap();
-        checker.request(true);
-        checker.request(true);
+        checker.request(true).await.unwrap();
+        checker.request(true).await.unwrap();
         updates.wait_for(|s| !s.checking).await.unwrap();
         let state = updates.borrow();
         assert_eq!(state.history.len(), 3);
@@ -658,6 +604,52 @@ mod tests {
                 reason: BAD_DIRECTORY
             }
         )));
+        drop(state);
+        drop(updates);
+        drop(checker);
+        // Restart revalidates files for installation, but keeps a future deadline and
+        // records the interrupted attempt independently of the new verification.
+        let due = chrono::Utc::now().timestamp() + 3600;
+        let interrupted = Uuid::new_v4().to_string();
+        {
+            let c = db.connect().await.unwrap();
+            c.execute("UPDATE release_check_runs SET next_run_at=?", [due])
+                .await
+                .unwrap();
+            // The next interruption evicts the last settled deadline at the 32-row limit.
+            c.execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<31)
+                 INSERT INTO release_check_runs(id,status,started_at,completed_at,priority)
+                 SELECT printf('%036d',i),'failed',1,2,0 FROM n",
+                (),
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO release_check_runs(id,started_at,priority) VALUES(?,1,1)",
+                [interrupted.clone()],
+            )
+            .await
+            .unwrap();
+        }
+        drop(db);
+        let db = Arc::new(crate::db::Database::open_local(&path).await.unwrap());
+        let checker = Checker::start(Ok(invalid_source()), &db).await.unwrap();
+        let mut updates = checker.report.subscribe();
+        updates.wait_for(|s| s.history.len() == 1).await.unwrap();
+        let c = db.connect().await.unwrap();
+        let row=c.query("SELECT status,detail,next_run_at,(SELECT next_run_at FROM release_check_runs ORDER BY rowid DESC LIMIT 1),
+            (SELECT count(*) FROM release_check_runs)
+            FROM release_check_runs WHERE id=?",[interrupted]).await.unwrap().next().await.unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), "failed");
+        assert_eq!(row.get::<String>(1).unwrap(), "Release check interrupted.");
+        assert_eq!(row.get::<i64>(2).unwrap(), due);
+        assert_eq!(row.get::<i64>(3).unwrap(), due);
+        assert_eq!(row.get::<i64>(4).unwrap(), 32);
+        drop(c);
+        drop(checker);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

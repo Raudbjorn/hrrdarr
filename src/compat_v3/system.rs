@@ -340,15 +340,19 @@ async fn import_list_cadence(
         let Some(id) = id else { continue };
         let mut rows = c
             .query(
-                "SELECT implementation,settings_json,interval_minutes,coalesce(scheduled_sync_at,last_sync_at) FROM import_lists WHERE id=?",
+                "SELECT implementation,settings_json,interval_minutes,coalesce(scheduled_sync_at,last_sync_at),media_type FROM import_lists WHERE id=?",
                 [id.as_str()],
             )
             .await?;
         let Some(r) = rows.next().await? else {
             continue;
         };
+        let Ok(media) = crate::api::MediaDomain::parse(&r.get::<String>(4)?) else {
+            continue;
+        };
         let seconds = crate::import_lists::sync::due_after(
             &r.get::<String>(0)?,
+            media,
             &r.get::<String>(1)?,
             r.get::<i64>(2)?,
             false,

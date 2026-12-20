@@ -32,6 +32,8 @@ pub fn render() -> String {
         declarations: BTreeMap::new(),
     };
     registry.visit::<crate::host::HostSettings>();
+    registry.visit::<crate::host::preferences::HostPreferences>();
+    registry.visit::<crate::host::preferences::HostWrite>();
     registry.visit::<crate::root_folders::SystemStatus>();
     registry.visit::<crate::host::auth::AuthStatus>();
     registry.visit::<crate::host::auth::OidcStart>();
@@ -85,6 +87,8 @@ pub fn render() -> String {
     registry.visit::<crate::import_lists::model::ImportListInput>();
     registry.visit::<crate::import_lists::model::ImportList>();
     registry.visit::<crate::import_lists::model::ImportListCollection>();
+    registry.visit::<crate::import_lists::bulk::BulkEdit>();
+    registry.visit::<crate::import_lists::bulk::BulkDelete>();
     registry.visit::<crate::import_lists::model::ImplementationList>();
     registry.visit::<crate::import_lists::model::TestInput>();
     registry.visit::<crate::import_lists::model::TestResult>();

@@ -26,6 +26,7 @@ type Client = CoreClient<
 
 #[derive(Clone)]
 pub(super) struct Config {
+    pub(super) url_base: String,
     issuer: IssuerUrl,
     origin: String,
     client_id: ClientId,
@@ -106,6 +107,7 @@ impl Config {
             .build()
             .map_err(|_| INVALID)?;
         Ok(Some(Self {
+            url_base: String::new(),
             issuer,
             origin,
             client_id: ClientId::new(id),
@@ -201,9 +203,11 @@ impl Provider {
         {
             return Err(unavailable());
         }
-        let callback =
-            RedirectUrl::new(format!("{}/api/v1/auth/oidc/callback", self.config.origin))
-                .map_err(|_| unavailable())?;
+        let callback = RedirectUrl::new(format!(
+            "{}{}/api/v1/auth/oidc/callback",
+            self.config.origin, self.config.url_base
+        ))
+        .map_err(|_| unavailable())?;
         Ok(CoreClient::from_provider_metadata(
             metadata,
             self.config.client_id.clone(),
@@ -366,7 +370,10 @@ pub(super) async fn callback(
     // This is a browser navigation. Never reflect callback parameters or provider errors.
     let mut redirect = complete(&auth, provider, &ctx, &headers, query)
         .await
-        .unwrap_or_else(|_| Redirect::to("/?signin=oidc-failed").into_response());
+        .unwrap_or_else(|_| {
+            Redirect::to(&format!("{}/?signin=oidc-failed", provider.config.url_base))
+                .into_response()
+        });
     redirect.headers_mut().insert(
         "referrer-policy",
         axum::http::HeaderValue::from_static("no-referrer"),
@@ -412,7 +419,7 @@ async fn complete(
         return Err(denied());
     }
     let mut session = auth.issue_with_proof(owner(auth).await?, ctx, proof).await;
-    let mut redirect = Redirect::to("/").into_response();
+    let mut redirect = Redirect::to(&format!("{}/", provider.config.url_base)).into_response();
     redirect.headers_mut().insert(
         SET_COOKIE,
         session

@@ -23,6 +23,7 @@ All routes are under `/api/v1/importlist` (generated types: `ImportList*` in
 | `POST /{id}/runs/{run_id}/resume` | Re-queue the list's newest run when it stopped as `interrupted`; `202` with the run |
 | `GET /{id}/items?state=&limit=&offset=` | The list's membership snapshot and what happened to each item |
 | `GET/POST /exclusions`, `GET/DELETE /exclusions/{id}`, `DELETE /exclusions/bulk` | Exclusions |
+| `PUT /bulk`, `DELETE /bulk` | Bulk edit / delete of up to 64 lists, each named with the revision the caller read; see [Bulk edit](#bulk-edit) |
 | `POST /tmdb/request` | Begin TMDb account approval with an application token. Returns a temporary approval code with caching disabled. |
 | `POST /tmdb/complete` | Exchange an approved code and create a TV or movie list with the granted account ID and encrypted user token. |
 | `GET /{id}/authorization` | Device-authorization status of a list (no network); see [Trakt authorization](#trakt-authorization) |
@@ -69,12 +70,34 @@ and test results use stable codes and omit remote URLs, tokens and response bodi
 
 ## Synchronisation
 
-A sync is a durable run (`import_list_runs`): `queued -> running -> succeeded | failed`. Scheduled
-runs are queued by the background worker (`import_lists::start`, a 5 s tick) when
-`last_sync_at + interval` has elapsed (after a failed run a list is retried after at most 30
-minutes, except after an `interrupted` run; see below); "Sync now" queues a manual run and is
-idempotent while a run is active (the active run is returned). A disabled list is not scheduled and
-a manual sync of it is refused (`409`).
+The five-second worker tick services durable runs and retries. A separate
+five-minute deadline controls dispatch across both libraries. The first due
+worker commits one bounded cycle and its children together. Missed intervals
+coalesce after restart. Check import lists in System tasks respects each
+provider's freshness and interruption rules. The explicit Sync all action
+still requests every enabled list. Both full actions advance the dispatch
+deadline. A targeted sync leaves that deadline alone.
+
+Each `import_list_runs` record moves from `queued` to `running` to `succeeded`
+or `failed`. A due list has elapsed its effective interval since its recurring
+clock (below). A disabled list
+is skipped and a manual request for it receives 409. A second request for an
+active list returns that run. The dispatch receipt counts queued and skipped
+lists. Use the individual run to check the fetch and any library changes.
+
+* **Recurring clock.** `scheduled_sync_at` records when the last *scheduled* run finished. Only
+  scheduled runs advance it, so a targeted "Sync now" (or "Sync all") neither delays nor brings
+  forward the next scheduled poll; the manual run still records `last_sync_at`. A list that has
+  never had a scheduled run starts its clock at its last sync, so a list synced by hand right after
+  it was added is not polled again seconds later. Migration 0162 backfilled the clock from
+  `last_sync_at`, so existing due times did not change.
+* **Effective interval.** The stored `interval_minutes` raised to the provider minimum for the
+  list's *current* settings and domain (the implementation minimum, raised for its domain, such as
+  RSS movie lists at 12 hours, and by an option that carries its own, such as a Trakt Smart List). Saving and scheduling use the same `store::minimum_interval`, so a row
+  stored before a minimum was raised never polls early.
+* **Failures.** After a failed run a list is retried after at most 30 minutes, but never sooner
+  than its provider minimum, except after an `interrupted` run (see below).
+* V3 `GET /system/task` reports each list's interval and next execution from the same calculation.
 
 A claimed run does this, with no database transaction held across any network call:
 
@@ -210,6 +233,19 @@ external request runs outside the admission transaction.
 
 Exclusions are keyed by TVDB id (TV) or TMDb id (movies) and are domain-scoped: TV 100 and movie
 100 are different rows.
+
+## Bulk edit
+
+`PUT /bulk` takes `{"lists":[{"id","revision"}...]}` (1 to 64 distinct lists) and any of
+`enabled`, `enable_automatic_add`, `search_on_add`, `monitor`, `quality_profile_id`,
+`root_folder_id`, `minimum_availability` (movies), `series_type` and `season_folder` (TV),
+`interval_minutes` and `tags: {"mode":"add"|"remove"|"replace","ids":[...]}`. Fields left out keep
+each list's own value; names, settings and secrets are per list and are not bulk-editable. It
+returns the updated lists in request order. `DELETE /bulk` takes the same `lists`.
+
+Both run in one transaction through the same store paths as single edits, so domain, reference,
+provider minimum and revision checks are identical. Any failure (an unknown list `404`, a list
+changed since it was read `409`, a change one list's domain rejects `400`) applies nothing.
 
 ## Providers
 

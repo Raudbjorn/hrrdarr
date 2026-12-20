@@ -101,12 +101,16 @@ export function validHttpUrl(text: string): boolean {
   return !!match && !match[1].includes('@');
 }
 
-/** The generated schema declares mode-specific provider polling limits. */
-export function minimumInterval(impl: ImportListImplementation, draft: ImportListDraft): number {
+/**
+ * The generated schema declares provider, domain and option polling limits. Works for drafts
+ * and saved lists alike: only the settings and domain choose the minimum.
+ */
+export function minimumInterval(impl: ImportListImplementation, settings: Readonly<Record<string, unknown>>, media: MediaDomain): number {
+  const domain = (impl.domain_min_interval_minutes ?? []).find(d => d.media_type === media)?.minutes ?? 0;
   return impl.fields.reduce((minimum, field) => {
-    const value = draft.settings[field.name];
+    const value = settings[field.name];
     return typeof value === 'string' ? Math.max(minimum, field.option_minimum_minutes?.[value] ?? 0) : minimum;
-  }, impl.min_interval_minutes);
+  }, Math.max(impl.min_interval_minutes, domain));
 }
 
 /** Client mirror of server validation; the server stays authoritative. */
@@ -118,7 +122,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
   const tv = draft.media === 'tv';
   if (!monitorOptions(draft.media).some(o => o.value === draft.monitor)) return fail('Movie lists monitor either all or none.');
   const interval = typeof draft.intervalMinutes === 'number' ? draft.intervalMinutes : Number(draft.intervalMinutes);
-  const minimum = minimumInterval(impl, draft);
+  const minimum = minimumInterval(impl, draft.settings, draft.media);
   if (draft.intervalMinutes === '' || !Number.isSafeInteger(interval) || interval < minimum || interval > MAX_INTERVAL_MINUTES)
     return fail(`Interval must be a whole number from ${minimum} to ${MAX_INTERVAL_MINUTES} minutes.`);
   const profile = draft.qualityProfileId === '' ? null : positiveId(draft.qualityProfileId);

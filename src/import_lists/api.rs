@@ -14,7 +14,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -45,6 +45,10 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/v1/importlist/schema", get(schema))
         .route("/api/v1/importlist/test", post(test_draft))
         .route("/api/v1/importlist/sync", post(sync_all))
+        .route(
+            "/api/v1/importlist/bulk",
+            put(bulk_edit).delete(bulk_delete),
+        )
         .route(
             "/api/v1/importlist/exclusions",
             get(list_exclusions).post(add_exclusion),
@@ -190,6 +194,21 @@ async fn update(
     input: std::result::Result<Json<ImportListInput>, JsonRejection>,
 ) -> Result<Json<ImportList>> {
     Ok(Json(e.store.update(&id, &body(input)?).await?))
+}
+async fn bulk_edit(
+    State(e): S,
+    input: std::result::Result<Json<super::bulk::BulkEdit>, JsonRejection>,
+) -> Result<Json<ImportListCollection>> {
+    Ok(Json(ImportListCollection {
+        items: super::bulk::edit(&e.store, &body(input)?).await?,
+    }))
+}
+async fn bulk_delete(
+    State(e): S,
+    input: std::result::Result<Json<super::bulk::BulkDelete>, JsonRejection>,
+) -> Result<StatusCode> {
+    super::bulk::delete(&e.store, &body(input)?).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 async fn remove(State(e): S, Path(id): Path<String>) -> Result<StatusCode> {
     e.store.delete(&id).await?;

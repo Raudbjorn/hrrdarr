@@ -2120,7 +2120,10 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     // Expiry only retires undispatched payloads; unknown attempts retain reconciliation identity.
     c.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='payload_expired',updated_at=max(updated_at,?) WHERE state IN ('selected','prepared') AND EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=rss_client_attempts.candidate_id AND r.active_attempt=rss_client_attempts.ordinal AND r.status IN ('pending','prepared') AND r.payload_expires_at<=?)",params![timestamp,timestamp]).await?;
     c.execute("UPDATE rss_candidates SET status='rejected',private_payload=NULL,error_code='payload_expired',not_before=NULL,updated_at=? WHERE status IN ('pending','prepared') AND payload_expires_at<=?",params![timestamp,timestamp]).await?;
-    let mut rows=c.query(&format!("SELECT {SCHEDULE_COLUMNS} FROM rss_schedules WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at,id LIMIT 64"),[timestamp]).await?;
+    let mut rows=c.query(&format!("SELECT {SCHEDULE_COLUMNS} FROM rss_schedules s WHERE enabled=1 AND next_run_at<=?
+        AND NOT EXISTS(SELECT 1 FROM rss_commands r WHERE r.media_type=s.media_type AND r.indexer_id=s.indexer_id
+            AND r.client_id IS s.client_id AND r.selection_kind=s.selection_kind AND r.completed_at IS NULL)
+        ORDER BY next_run_at,id LIMIT 64"),[timestamp]).await?;
     let mut due = Vec::new();
     while let Some(r) = rows.next().await? {
         due.push(schedule_row(r)?)
@@ -2136,7 +2139,7 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
                 )) => Some(code),
                 Err(e) => return Err(e),
             };
-        c.execute("UPDATE rss_schedules SET next_run_at=?,last_run_at=CASE WHEN ? IS NULL THEN ? ELSE last_run_at END,error_code=?,enabled=CASE WHEN ?='provider_changed' THEN 0 ELSE enabled END WHERE id=?",params![timestamp+i64::from(schedule.interval_seconds),error,timestamp,error,error,schedule.id.to_string()]).await?;
+        c.execute("UPDATE rss_schedules SET next_run_at=CASE WHEN ? IS NULL THEN next_run_at ELSE ? END,error_code=?,enabled=CASE WHEN ?='provider_changed' THEN 0 ELSE enabled END WHERE id=?",params![error,timestamp+SCHEDULE_RETRY_SECONDS,error,error,schedule.id.to_string()]).await?;
     }
     Ok(())
 }
