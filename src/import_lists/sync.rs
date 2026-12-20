@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     api::MediaDomain,
-    library::{self, AddFailure, Change, ListAdd, NewItems, Patch, SeasonMonitor},
+    library::{self, AddFailure, Change, ListAdd, NewItems, Patch, SeasonInput, SeasonMonitor},
     metadata::{LookupResult, MetadataClient, MetadataError, TvExternalId},
     notifications::transport::Transport,
     search::parser::normalize,
@@ -619,13 +619,35 @@ impl Engine {
         }
         // 3. The one safe add path, with provenance and the exclusion fence inside its transaction.
         let search = list.search_on_add && list.monitor != Monitor::None;
-        let patch = target.patch(list);
-        let season_monitor = match list.monitor {
+        let mut patch = target.patch(list);
+        let mut season_monitor = match list.monitor {
             Monitor::All => SeasonMonitor::All,
             Monitor::None => SeasonMonitor::None,
             Monitor::FirstSeason => SeasonMonitor::FirstSeason,
             Monitor::LastSeason => SeasonMonitor::LastSeason,
         };
+        // A peer Sonarr list can carry the source's per-season monitoring instead.
+        if media == MediaDomain::Tv
+            && runtime.implementation == "sonarr"
+            && runtime.flag("sync_season_monitoring")
+        {
+            match super::providers::arr::source_seasons(&self.transport, runtime, external).await {
+                Ok(Some(seasons)) if !seasons.is_empty() => {
+                    patch.seasons = Some(
+                        seasons
+                            .into_iter()
+                            .map(|(number, monitored)| SeasonInput { number, monitored })
+                            .collect(),
+                    );
+                    season_monitor = SeasonMonitor::Source;
+                }
+                // A source series without seasons has nothing to copy; the list's setting applies.
+                Ok(Some(_)) => {}
+                // The series left the source since the fetch: its monitoring is unknown.
+                Ok(None) => return Outcome::Failed("source_series_missing"),
+                Err(error) => return Outcome::Failed(error.code()),
+            }
+        }
         let add = ListAdd {
             list_id: list.id.to_string(),
             list_name: list.name.clone(),

@@ -2347,6 +2347,9 @@ pub enum SeasonMonitor {
     None,
     FirstSeason,
     LastSeason,
+    /// Exactly the supplied season overrides (a source instance's monitoring): every other catalog
+    /// season starts unmonitored, and overrides for seasons the catalog lacks are ignored.
+    Source,
 }
 
 /// Provenance and list policy for an add that originates from an import list. The exclusion check
@@ -2489,11 +2492,20 @@ async fn add_inner(
                     .into_iter()
                     .map(|number| (number, true)),
             );
+            let source = list.is_some_and(|list| list.season_monitor == SeasonMonitor::Source);
+            if source {
+                monitoring.values_mut().for_each(|flag| *flag = false);
+            }
             for season in req.settings.seasons.take().unwrap_or_default() {
-                let flag = monitoring.get_mut(&season.number).ok_or_else(|| {
-                    bad("Season override is absent from selected catalog").into_response()
-                })?;
-                *flag = season.monitored;
+                match monitoring.get_mut(&season.number) {
+                    Some(flag) => *flag = season.monitored,
+                    None if source => {}
+                    None => {
+                        return Err(
+                            bad("Season override is absent from selected catalog").into_response()
+                        );
+                    }
+                }
             }
             if let Some(list) = list {
                 apply_season_monitor(&mut monitoring, list.season_monitor);
@@ -2702,7 +2714,7 @@ async fn add_inner(
 fn apply_season_monitor(monitoring: &mut BTreeMap<i64, bool>, mode: SeasonMonitor) {
     let regular: Vec<i64> = monitoring.keys().copied().filter(|n| *n >= 1).collect();
     let keep = match mode {
-        SeasonMonitor::All => return,
+        SeasonMonitor::All | SeasonMonitor::Source => return,
         SeasonMonitor::None => None,
         SeasonMonitor::FirstSeason => regular.first().copied(),
         SeasonMonitor::LastSeason => regular.last().copied(),

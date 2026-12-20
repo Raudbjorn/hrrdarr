@@ -285,6 +285,186 @@ async fn anilist_ambiguous_titles_stay_unresolved_and_are_never_guessed() {
     assert_eq!(h.count("SELECT count(*) FROM series").await, 2);
 }
 
+// ----------------------------------------------------------------------- Sonarr season monitoring
+
+fn source_series() -> Value {
+    json!([
+        {"id": 1, "title": "Picked Seasons", "tvdbId": 601, "year": 2019, "qualityProfileId": 4,
+         "tags": [], "rootFolderPath": "/tv/",
+         "seasons": [{"seasonNumber": 0, "monitored": false}, {"seasonNumber": 1, "monitored": false},
+                     {"seasonNumber": 2, "monitored": true}]},
+        {"id": 2, "title": "No Seasons", "tvdbId": 602, "year": 2020, "qualityProfileId": 4,
+         "tags": [], "rootFolderPath": "/tv/", "seasons": []},
+        {"id": 3, "title": "Extra Season", "tvdbId": 603, "year": 2021, "qualityProfileId": 4,
+         "tags": [], "rootFolderPath": "/tv/",
+         "seasons": [{"seasonNumber": 1, "monitored": true}, {"seasonNumber": 7, "monitored": true}]},
+        {"id": 4, "title": "Other Profile", "tvdbId": 604, "year": 2022, "qualityProfileId": 9,
+         "tags": [], "rootFolderPath": "/tv/",
+         "seasons": [{"seasonNumber": 2, "monitored": true}]}
+    ])
+}
+fn register_sources(h: &Harness) {
+    h.meta.show(601, "Picked Seasons", Some(2019));
+    h.meta.show(602, "No Seasons", Some(2020));
+    h.meta.show(603, "Extra Season", Some(2021));
+    h.meta.show(604, "Other Profile", Some(2022));
+}
+/// `season:monitored` pairs of a library series, in season order.
+async fn seasons_of(h: &Harness, tvdb: i64) -> Vec<String> {
+    let c = h.db.connect().await.unwrap();
+    let mut rows = c
+        .query(
+            "SELECT s.number,s.monitored FROM seasons s JOIN series r ON r.id=s.series_id WHERE r.tvdb_id=? ORDER BY s.number",
+            [tvdb],
+        )
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    while let Some(r) = rows.next().await.unwrap() {
+        out.push(format!(
+            "{}:{}",
+            r.get::<i64>(0).unwrap(),
+            r.get::<i64>(1).unwrap()
+        ));
+    }
+    out
+}
+fn peer(h: &Harness, sync: bool) -> Value {
+    let mut input = named(
+        h,
+        "sonarr",
+        "tv",
+        json!({"url": format!("{}/sonarr/", h.feed_base), "quality_profile_ids": "4",
+            "sync_season_monitoring": sync}),
+        json!({"api_key": "remote-key"}),
+    );
+    input["monitor"] = json!("first_season");
+    input
+}
+
+#[tokio::test]
+async fn sonarr_sync_season_monitoring_copies_each_source_series_seasons() {
+    let h = Harness::new().await;
+    register_sources(&h);
+    h.feed.json("/sonarr/api/v3/series", source_series());
+    // The series vanished from the source between the fetch and its add.
+    h.feed.json("/sonarr/api/v3/series?tvdbId=603", json!([]));
+    let id = h.create(peer(&h, true)).await;
+    let run = h.sync(&id).await;
+    // The profile filter still applies: 604 is not on the list.
+    assert_eq!(
+        (
+            run["status"].as_str(),
+            run["items_fetched"].as_i64(),
+            run["added"].as_i64(),
+            run["failed"].as_i64()
+        ),
+        (Some("succeeded"), Some(3), Some(2), Some(1)),
+        "{run}"
+    );
+    // Exactly the source's monitoring: season 2 only, even though the list says first season.
+    assert_eq!(seasons_of(&h, 601).await, ["0:0", "1:0", "2:1"]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM episodes e JOIN series r ON r.id=e.series_id WHERE r.tvdb_id=601 AND e.monitored=1 AND e.season!=2").await,
+        0
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM episodes e JOIN series r ON r.id=e.series_id WHERE r.tvdb_id=601 AND e.monitored=1 AND e.season=2").await,
+        1
+    );
+    // A source series without seasons has nothing to copy: the list's first_season applies.
+    assert_eq!(seasons_of(&h, 602).await, ["0:0", "1:1", "2:0"]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (603,604)")
+            .await,
+        0
+    );
+    let failed = h.items(&id, "failed").await;
+    assert_eq!(
+        (failed[0]["key"].as_str(), failed[0]["error_code"].as_str()),
+        (Some("tvdb:603"), Some("source_series_missing"))
+    );
+    // Each add read that one series from the source, with the key, before adding it.
+    let lookups: Vec<String> = h
+        .feed
+        .requests()
+        .iter()
+        .filter(|r| r.target.contains("tvdbId="))
+        .map(|r| {
+            assert_eq!(r.header("x-api-key"), Some("remote-key"));
+            r.target.clone()
+        })
+        .collect();
+    assert_eq!(
+        lookups,
+        [
+            "/sonarr/api/v3/series?tvdbId=601",
+            "/sonarr/api/v3/series?tvdbId=602",
+            "/sonarr/api/v3/series?tvdbId=603"
+        ]
+    );
+    // A source season the catalog lacks is ignored; catalog seasons the source lacks stay off.
+    h.feed
+        .json("/sonarr/api/v3/series?tvdbId=603", source_series());
+    h.sql(&format!(
+        "UPDATE import_list_items SET updated_at=0 WHERE list_id='{id}' AND state='failed'"
+    ))
+    .await;
+    let run = h.sync(&id).await;
+    assert_eq!(
+        (run["added"].as_i64(), run["failed"].as_i64()),
+        (Some(1), Some(0)),
+        "{run}"
+    );
+    assert_eq!(seasons_of(&h, 603).await, ["0:0", "1:1", "2:0"]);
+    // Reruns never re-add or re-read series that are already in the library.
+    h.feed.clear();
+    let again = h.sync(&id).await;
+    assert_eq!(again["added"], 0, "{again}");
+    assert_eq!(h.count("SELECT count(*) FROM series").await, 3);
+    assert!(
+        h.feed
+            .requests()
+            .iter()
+            .all(|r| !r.target.contains("tvdbId=")),
+        "existing series need no source lookup"
+    );
+}
+
+#[tokio::test]
+async fn sonarr_without_season_sync_applies_the_list_monitor_setting() {
+    let h = Harness::new().await;
+    register_sources(&h);
+    h.feed.json("/sonarr/api/v3/series", source_series());
+    let (status, list) = create_status(&h, peer(&h, false)).await;
+    assert_eq!(status, 201, "{list}");
+    assert_eq!(list["settings"]["sync_season_monitoring"], false);
+    let id = list["id"].as_str().unwrap();
+    let run = h.sync(id).await;
+    assert_eq!(run["added"], 3, "{run}");
+    for tvdb in [601, 602, 603] {
+        assert_eq!(seasons_of(&h, tvdb).await, ["0:0", "1:1", "2:0"], "{tvdb}");
+    }
+    assert!(
+        h.feed
+            .requests()
+            .iter()
+            .all(|r| !r.target.contains("tvdbId=")),
+        "the source is read once per sync when nothing is copied"
+    );
+    // The default is off, and the setting is validated as a boolean.
+    let mut bad = peer(&h, false);
+    bad["settings"]["sync_season_monitoring"] = json!("yes");
+    assert_eq!(create_status(&h, bad).await.0, 400);
+    let mut absent = peer(&h, false);
+    absent["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sync_season_monitoring");
+    let (_, created) = create_status(&h, absent).await;
+    assert_eq!(created["settings"]["sync_season_monitoring"], false);
+}
+
 // -------------------------------------------------------------- custom TV ids through the catalog
 
 /// Title, year, TMDb id and IMDb id of one catalog series.
