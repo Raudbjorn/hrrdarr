@@ -3,7 +3,8 @@
 //! The header row must name at least `Const` and `Title`; `Year` and `Title Type` are optional. Rows
 //! whose title type is television (TV series, mini series, episode) are skipped, everything else is a
 //! movie. Each `Const` must be `tt` + digits. Anything that is not such a CSV (an HTML page, a login
-//! wall) fails the fetch. Only public lists are reachable; no credentials are sent.
+//! wall) fails the fetch. Only public lists are reachable; no credentials are sent. Like Radarr's IMDb
+//! list, it polls at most every 12 hours.
 use super::*;
 use crate::import_lists::model::ListItem;
 
@@ -11,6 +12,7 @@ const ORIGIN: &str = "https://www.imdb.com";
 const MAX_LIST_ID_DIGITS: usize = 20;
 const MAX_COLUMNS: usize = 128;
 const MAX_RECORDS: usize = 2 * crate::import_lists::model::MAX_ITEMS;
+const MIN_INTERVAL_MINUTES: i64 = 12 * 60;
 
 pub fn implementation() -> Implementation {
     Implementation {
@@ -18,8 +20,8 @@ pub fn implementation() -> Implementation {
         label: "IMDb list",
         description: "Movies from a public IMDb list (ls id) through its CSV export.",
         domains: &[MediaDomain::Movies],
-        default_interval_minutes: 720,
-        min_interval_minutes: 60,
+        default_interval_minutes: MIN_INTERVAL_MINUTES,
+        min_interval_minutes: MIN_INTERVAL_MINUTES,
         fields: fields,
         available: true,
     }
