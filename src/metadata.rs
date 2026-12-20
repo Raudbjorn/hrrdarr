@@ -688,7 +688,8 @@ struct Show {
     imdb_id: Option<String>,
     seasons: Option<Vec<Season>>,
     episodes: Option<Vec<Episode>>,
-    images: Option<Vec<WireCreditImage>>,
+    // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
+    images: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -825,7 +826,8 @@ struct Movie {
     original_language: Option<String>,
     alternative_titles: Option<Vec<AlternativeTitle>>,
     credits: Option<WireCredits>,
-    images: Option<Vec<WireCreditImage>>,
+    // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
+    images: Option<serde_json::Value>,
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -851,19 +853,24 @@ struct WireCreditImage {
     cover_type: String,
     url: String,
 }
-/// Recognized cover types only; URLs are admitted by the artwork registry when recorded.
-/// The first `MAX_TITLE_IMAGES` wire entries are considered, so a large list cannot grow work.
+/// `[{coverType,url}]` entries with a recognized cover type; URLs are admitted by the artwork
+/// registry when recorded. A list (even empty) replaces recorded sources; anything that is not
+/// a list (absent, null, another shape) is treated as absent. Only the first
+/// `MAX_TITLE_IMAGES` entries are considered, and malformed entries are skipped.
 fn title_images(
-    images: Option<Vec<WireCreditImage>>,
+    images: Option<serde_json::Value>,
 ) -> Option<Vec<(crate::artwork::CoverType, String)>> {
-    images.map(|images| {
-        crate::artwork::CoverType::sources(
-            images
-                .iter()
-                .take(MAX_TITLE_IMAGES)
-                .map(|image| (image.cover_type.as_str(), image.url.as_str())),
-        )
-    })
+    let serde_json::Value::Array(images) = images? else {
+        return None;
+    };
+    Some(crate::artwork::CoverType::sources(
+        images.iter().take(MAX_TITLE_IMAGES).filter_map(|image| {
+            Some((
+                image.get("coverType")?.as_str()?,
+                image.get("url")?.as_str()?,
+            ))
+        }),
+    ))
 }
 const MAX_TITLE_IMAGES: usize = 64;
 #[derive(Deserialize)]
@@ -1249,6 +1256,44 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn title_images_never_fail_the_document() {
+        use crate::artwork::CoverType;
+        let movie = |images: serde_json::Value| {
+            serde_json::from_value::<Movie>(
+                serde_json::json!({"tmdbId":9,"title":"Fixture","images":images}),
+            )
+            .unwrap()
+            .details()
+            .unwrap()
+            .images
+        };
+        assert_eq!(
+            movie(serde_json::json!([
+                {"coverType":"Poster","url":"https://image.tmdb.org/t/p/original/a.jpg"},
+                {"coverType":"screenshot","url":"https://image.tmdb.org/s.jpg"},
+                {"coverType":"fanart"},
+                {"coverType":"fanart","url":7},
+                "not an object",
+                {"coverType":"Fanart","url":"https://image.tmdb.org/t/p/original/f.jpg","remoteUrl":"x"}
+            ])),
+            Some(vec![
+                (
+                    CoverType::Poster,
+                    "https://image.tmdb.org/t/p/original/a.jpg".into()
+                ),
+                (
+                    CoverType::Fanart,
+                    "https://image.tmdb.org/t/p/original/f.jpg".into()
+                ),
+            ])
+        );
+        // An explicit list (even empty) replaces sources; anything else preserves them.
+        assert_eq!(movie(serde_json::json!([])), Some(vec![]));
+        for absent in [serde_json::Value::Null, serde_json::json!({"poster":"x"})] {
+            assert_eq!(movie(absent), None);
+        }
+    }
     use axum::{
         Router,
         extract::{Path, Query},
