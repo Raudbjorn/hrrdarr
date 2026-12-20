@@ -169,6 +169,43 @@ async fn scheduled_runs_bind_target_revision_and_identity_across_reconnects() ->
     assert_eq!(get(&op, &url).await, earlier);
     assert_eq!(get(&op, &format!("{root}/backup")).await["command"], fresh);
 
+    // A long TV pass can finish after a full window of quicker passes.
+    let metadata = format!("{root}/metadata-tv");
+    let schedule = get(&op, &metadata).await;
+    let active = submit(
+        &op,
+        &format!("{metadata}/run"),
+        &json!({"revision":schedule["revision"]}),
+        202,
+    )
+    .await;
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1024)
+        INSERT INTO system_task_passes(id,task,status,created_at,completed_at)
+        SELECT printf('00000000-0000-4000-8000-%012d',i),'housekeeping','succeeded',1,2 FROM n;
+        UPDATE library_refresh_schedules SET run_id=NULL,upper_id=NULL,completed_at=unixepoch(),
+        last_result='succeeded',refreshed=10 WHERE media_type='tv';",
+    )
+    .await?;
+    let finished = get(
+        &op,
+        &format!("{metadata}/runs/{}", active["id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(finished["detail"], "10 refreshed, 0 failed, 0 skipped");
+    let count = c
+        .query(
+            "SELECT count(*) FROM system_task_passes WHERE completed_at IS NOT NULL",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get::<i64>(0)?;
+    assert_eq!(count, 1024);
+
     // A clock correction can put a cancelled command outside health retention immediately.
     let mut history = String::new();
     for _ in 0..128 {

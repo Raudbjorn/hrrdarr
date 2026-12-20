@@ -5068,8 +5068,9 @@ CREATE TRIGGER system_pass_retention AFTER UPDATE OF completed_at ON system_task
 WHEN NEW.completed_at IS NOT NULL
 BEGIN
     DELETE FROM system_task_passes WHERE rowid IN (
-        SELECT rowid FROM system_task_passes WHERE completed_at IS NOT NULL
-        ORDER BY rowid DESC LIMIT -1 OFFSET 1024
+        -- Keep this completion and 1023 others even after a long run or clock adjustment.
+        SELECT rowid FROM system_task_passes WHERE completed_at IS NOT NULL AND id<>NEW.id
+        ORDER BY completed_at DESC,rowid DESC LIMIT -1 OFFSET 1023
     );
 END;
 CREATE TRIGGER system_pass_start AFTER UPDATE OF run_id ON library_refresh_schedules
