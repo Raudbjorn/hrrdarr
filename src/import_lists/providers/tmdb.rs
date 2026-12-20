@@ -14,8 +14,9 @@
 //!
 //! `/3/discover/movie` results (person, company, keyword and filtered charts) are read strictly: each
 //! page must echo its number and keep the announced `total_pages`/`total_results`, an empty page is
-//! accepted only as the whole of an empty result, and a page repeating an earlier page's movies fails
-//! the fetch with `invalid_response` instead of being counted again.
+//! accepted only as the whole of an empty result (never one announcing results), and a page
+//! repeating an earlier page's movies fails the fetch with `invalid_response` instead of being
+//! counted again.
 use super::*;
 use crate::import_lists::model::{ListItem, SettingValue};
 use chrono::{Months, NaiveDate, Utc};
@@ -389,6 +390,11 @@ impl DiscoverPages {
                 .replace(results)
                 .is_some_and(|r| r != results)
             {
+                return Err(FetchError::InvalidResponse);
+            }
+            // A page and its announced count must agree on whether there is anything at all: an
+            // empty page claiming results would otherwise replace the snapshot with nothing.
+            if (raw == 0) != (results == 0) {
                 return Err(FetchError::InvalidResponse);
             }
         }

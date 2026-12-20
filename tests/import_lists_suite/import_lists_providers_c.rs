@@ -1036,7 +1036,17 @@ async fn tmdb_company_and_keyword_lists_select_their_id_and_page_strictly() {
         // An empty result is a successful empty list.
         h.feed.json(&route(79, 1), tmdb_page(1, 0, vec![]));
         assert_eq!(count_of(&h, &draft(79, 500)).await, 0);
-        h.feed.json(&route(79, 1), tmdb_page(1, 1, vec![]));
+        // Reasoning: the former fixture here was tmdb_page(1, 1, vec![]), which announces 20 results
+        // while carrying none; that contradiction is now rejected below. A true empty page counts 0.
+        h.feed.json(
+            &route(79, 1),
+            json!({"page": 1, "total_pages": 1, "total_results": 0, "results": []}),
+        );
+        assert_eq!(count_of(&h, &draft(79, 500)).await, 0);
+        h.feed.json(
+            &route(79, 1),
+            json!({"page": 1, "total_pages": 1, "results": []}),
+        );
         assert_eq!(count_of(&h, &draft(79, 500)).await, 0);
 
         // Anything else that is empty, repeated or inconsistent fails instead of truncating.
@@ -1090,6 +1100,11 @@ async fn tmdb_company_and_keyword_lists_select_their_id_and_page_strictly() {
             // Results under a zero page count, an empty first page announcing more, no page number.
             tmdb_page(1, 0, tmdb_results(1..=2)),
             tmdb_page(1, 2, vec![]),
+            // An empty page that announces results would replace the snapshot with nothing.
+            json!({"page": 1, "total_pages": 1, "total_results": 20, "results": []}),
+            json!({"page": 1, "total_pages": 0, "total_results": 3, "results": []}),
+            // Results under a zero result count.
+            json!({"page": 1, "total_pages": 1, "total_results": 0, "results": tmdb_results(1..=2)}),
             json!({"total_pages": 1, "results": tmdb_results(1..=2)}),
             json!({"page": "1", "total_pages": 1, "results": tmdb_results(1..=2)}),
         ] {
