@@ -87,3 +87,14 @@ test('a completion outcome shows in the open section of its own list, otherwise 
   assert.match(body,/if\(!r\.ok\)\{\s*if\(id!==null&&completionInSection\(authFor,id\)\)\{authError=r\.error;/);
   assert.match(body,/\}\s*else error=r\.error;\s*return;\s*\}/);
 });
+
+test('a completed authorization is shown for the list its answer belongs to, not the section it was submitted from',()=>{
+  const panel=readFileSync(new URL('../src/lib/ImportListsPanel.svelte',import.meta.url),'utf8');
+  const body=panel.slice(panel.indexOf('async function completeAuth('),panel.indexOf('async function completeFromAddress('));
+  // The answer's state names its list: the outcome is routed by the list the server completed.
+  assert.match(body,/const done=r\.data\.list_id;/);
+  assert.match(body,/if\(completionInSection\(authFor,done\)\)\{setAuth\(r\.data\);await settled\(done,r\.data\);/);
+  assert.doesNotMatch(body,/authFor===id\)\{setAuth/);
+  // A pasted answer does not follow the user into another list's section.
+  assert.match(panel,/function closeAuth\(\) \{[^}]*authAnswer='';/);
+});

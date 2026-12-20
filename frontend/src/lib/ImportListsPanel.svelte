@@ -30,6 +30,8 @@
   let pending=$state.raw<PendingWrite|BulkPending|null>(null);
   let bulkBusy=$state(false);
   let authFor=$state<string|null>(null),auth=$state<ImportListAuthorization|null>(null),authBusy=$state(false),authError=$state(''),authNotice=$state('');
+  // MyAnimeList redirects back without this app's session cookie; the answer is relayed from here.
+  let authAnswer=$state('');
   // Countdown clock: the server time a status reported and the client time it arrived.
   let authAt=$state(0),authTick=$state(0);
   let alive=true,itemVersion=0,exVersion=0,listVersion=0,lookupVersion=0,authToken=0,authPaused=false;
@@ -296,7 +298,7 @@
 
   // Device authorization: the server paces polls; this loop only waits for the time it reports.
   function setAuth(a:ImportListAuthorization) {auth=a;authAt=Date.now();authTick=authAt;}
-  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authPaused=false;}
+  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authAnswer='';authPaused=false;}
   async function toggleAuth(l:ImportList) {
     if(authFor===l.id){closeAuth();return;}
     closeAuth();authFor=l.id;
@@ -382,8 +384,6 @@
     setAuth(r.data);authNotice='Disconnected. Syncs use a saved static token or public list, if any.';
     await loadLists();
   }
-  // MyAnimeList redirects back without this app's session cookie; the answer is relayed from here.
-  let authAnswer=$state('');
   async function completeAuth(id:string|null,text:string) {
     const answer=redirectAnswer(text);
     if(!answer){authError='Paste the full address MyAnimeList sent you to; it must contain its code and state.';return;}
@@ -398,7 +398,9 @@
       return;
     }
     authAnswer='';
-    if(id!==null&&authFor===id){setAuth(r.data);await settled(id,r.data);if(!authNotice)authNotice=describeSession(r.data,authLabel(id));return;}
+    // The answer's state names its list, which need not be the section it was submitted from.
+    const done=r.data.list_id;
+    if(completionInSection(authFor,done)){setAuth(r.data);await settled(done,r.data);if(!authNotice)authNotice=describeSession(r.data,authLabel(done));return;}
     await loadLists();
     notice=r.data.state==='connected'&&r.data.session?.status==='approved'
       ?'Connected with MyAnimeList. Syncs now use this authorization.'
