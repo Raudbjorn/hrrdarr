@@ -193,11 +193,19 @@ pub(in crate::v3) struct Release {
     allow_season_pack_without_all_episodes_aired: Option<bool>,
 }
 impl Release {
-    fn convert(self, tv: bool) -> Result<release::Definition> {
-        if self.indexer_id.unwrap_or(0) != 0 {
-            return Err(invalid());
+    async fn convert(self, app: &Application) -> Result<release::Definition> {
+        use crate::providers::administration::ProviderKind;
+        let mut indexers = Vec::new();
+        if let Some(id) = self.indexer_id.filter(|id| *id != 0) {
+            let item = transport::reference(app, ProviderKind::Indexer, id)
+                .await
+                .map_err(|err| match err {
+                    Failure(StatusCode::NOT_FOUND) => invalid(),
+                    other => other,
+                })?;
+            indexers.push(release::IndexerReference::Provider { id: item.id });
         }
-        let policy = if tv {
+        let policy = if app.is_tv() {
             Some(release::TvPolicy {
                 excluded_tag_ids: tags(self.excluded_tags.unwrap_or_default()),
                 air_date_restriction: self.air_date_restriction.unwrap_or_default(),
@@ -222,7 +230,7 @@ impl Release {
             required: self.required,
             ignored: self.ignored,
             tag_ids: tags(self.tags),
-            indexers: vec![],
+            indexers,
             tv: policy,
         })
     }
@@ -234,7 +242,7 @@ pub(in crate::v3) async fn save_release(
 ) -> Result<(StatusCode, Json<Value>)> {
     let Json(input) = body.map_err(|_| invalid())?;
     let id = path_id(path, input.id)?;
-    let value = input.convert(app.is_tv())?;
+    let value = input.convert(&app).await?;
     let before = release::catalog(&app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
@@ -245,7 +253,8 @@ pub(in crate::v3) async fn save_release(
             .find(|p| p.id() == id)
             .ok_or_else(missing)?;
         // Never turn a restricted or unresolved source profile into an unrestricted rule.
-        if !current.definition().indexers.is_empty() {
+        let bound = current.definition().indexers;
+        if !bound.is_empty() && bound != value.indexers {
             return Err(conflict());
         }
     }

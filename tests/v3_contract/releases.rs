@@ -1,6 +1,13 @@
 use super::*;
 use hrrdarr::{api::MediaDomain, v3};
 
+async fn provider_id(wire: &str, mount: &str, kind: &str) -> i64 {
+    let path = format!("/{mount}/api/v3/{kind}");
+    let (code, rows) = request(wire, "GET", &path, Value::Null).await;
+    assert_eq!(code, 200, "{rows}");
+    rows[0]["id"].as_i64().unwrap()
+}
+
 #[tokio::test]
 async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     let scratch =
@@ -16,7 +23,7 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     )
     .await;
     let (base, server, client) = app(db.clone()).await;
-    providers(&base, &peer).await;
+    let (_, download) = providers(&base, &peer).await;
     let (wire, wire_server) = mount(db.clone(), client.clone()).await;
     let c = db.connect().await.unwrap();
     let runtime = commands::start(db.clone(), client).await.unwrap();
@@ -54,14 +61,38 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         let mut forged = chosen.clone();
         forged["downloadUrl"] = json!("http://127.0.0.1:1/PRIVATE_RSS_LOCATOR");
         assert_eq!(request(&wire, "POST", &path, forged).await.0, 400);
-        let mut relabeled = chosen.clone();
+        assert!(chosen["languages"].is_array());
+        if app == "sonarr" {
+            assert_eq!(chosen["seasonNumber"], 1);
+            assert_eq!(chosen["episodeNumbers"], json!([1]));
+            assert!(chosen.get("edition").is_none());
+        } else {
+            assert!(chosen.get("edition").is_some());
+            assert!(chosen.get("episodeNumbers").is_none());
+        }
+        let client = provider_id(&wire, app, "downloadclient").await;
+        let mut explicit = chosen.clone();
+        for invalid in [
+            provider_id(&wire, other, "downloadclient").await,
+            chosen["indexerId"].as_i64().unwrap(),
+        ] {
+            explicit["downloadClientId"] = json!(invalid);
+            assert_eq!(request(&wire, "POST", &path, explicit.clone()).await.0, 404);
+        }
+        explicit["downloadClientId"] = json!(client);
+        let mut relabeled = explicit.clone();
         relabeled["title"] = json!("not the selected title");
         let (first, replay) = tokio::join!(
             request(&wire, "POST", &path, relabeled),
-            request(&wire, "POST", &path, chosen.clone())
+            request(&wire, "POST", &path, explicit.clone())
         );
         assert_eq!(first.0, 200, "{first:?}");
-        assert_eq!(first, replay);
+        assert_eq!(replay.0, 200, "{replay:?}");
+        // The worker may advance the same receipt between responses.
+        assert!(first.1["receiptId"].is_string());
+        assert_eq!(first.1["receiptId"], replay.1["receiptId"]);
+        assert_eq!(first.1["downloadClientId"], client);
+        assert_eq!(request(&wire, "POST", &path, chosen.clone()).await.0, 409);
         assert_eq!(first.1["title"], chosen["title"]);
         assert_eq!(first.1["downloadAllowed"], false);
         if app == "sonarr" {
@@ -81,7 +112,13 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
             .unwrap()
             .unwrap();
         let id = row.get::<String>(0).unwrap();
-        observed(&base, &id).await;
+        let receipt = observed(&base, &id).await;
+        assert_eq!(receipt["source"]["selection_kind"], "explicit");
+        assert_eq!(receipt["source"]["client_id"], download["id"]);
+        let (code, confirmed) = request(&wire, "POST", &path, explicit).await;
+        assert_eq!(code, 200);
+        assert_eq!(confirmed["receiptId"], first.1["receiptId"]);
+        assert_eq!(confirmed["submissionStatus"], "observed");
         assert_eq!(state.adds.lock().unwrap().len(), before + 1);
     }
     assert_eq!(
@@ -154,6 +191,18 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         wrong_indexer["indexerId"] = json!(indexers[usize::from(tv)]);
         assert_eq!(request(&wire, "POST", &path, wrong_indexer).await.0, 404);
         let mut invalid = body.clone();
+        invalid["downloadClientId"] = json!(provider_id(&wire, other, "downloadclient").await);
+        assert_eq!(request(&wire, "POST", &path, invalid).await.0, 404);
+        body["downloadClientId"] = json!(provider_id(&wire, app, "downloadclient").await);
+        let mut invalid = body.clone();
+        invalid["languages"] = json!([{"id":1,"name":"French"}]);
+        assert_eq!(request(&wire, "POST", &path, invalid).await.0, 400);
+        body["languages"] = json!([{"id":1,"name":"English"}]);
+        body["downloadClient"] = json!("OwNeD");
+        let mut invalid = body.clone();
+        invalid["downloadClient"] = json!("unknown");
+        assert_eq!(request(&wire, "POST", &path, invalid).await.0, 404);
+        let mut invalid = body.clone();
         invalid.as_object_mut().unwrap().remove("magnetUrl");
         invalid["downloadUrl"] = json!("http://other.invalid/PRIVATE_RSS_LOCATOR");
         assert_eq!(request(&wire, "POST", &path, invalid).await.0, 400);
@@ -166,7 +215,30 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         assert_eq!(first.1.as_array().unwrap().len(), 1);
         assert_eq!(first.1[0]["rejected"], false);
         assert_eq!(first.1[0]["title"], body["title"]);
+        assert_eq!(first.1[0]["submissionStatus"], "pending");
+        let mut different = body.clone();
+        different
+            .as_object_mut()
+            .unwrap()
+            .remove("downloadClientId");
+        assert_eq!(request(&wire, "POST", &path, different).await.0, 409);
         assert_eq!(first, replay);
+        // Name-only resolution is unambiguous across provider kinds and uses the same scoped identity.
+        let mut named = body.clone();
+        named.as_object_mut().unwrap().remove("indexerId");
+        named.as_object_mut().unwrap().remove("downloadClientId");
+        named["indexer"] = json!(if tv { "owned" } else { "owned renamed" });
+        named["guid"] = json!("PRIVATE_RSS_GUID-named");
+        named["title"] = json!(if tv {
+            "Harbor.S01E01.480p.WEB-DL"
+        } else {
+            "Harbor.2020.480p.WEB-DL"
+        });
+        let denied = request(&wire, "POST", &path, named.clone()).await;
+        assert_eq!(denied.0, 200, "{denied:?}");
+        assert_eq!(denied.1[0]["indexerId"], body["indexerId"]);
+        assert_eq!(denied.1[0]["rejected"], true);
+        assert!(!denied.1[0]["rejections"].as_array().unwrap().is_empty());
         // The original receipt owns the effect even if the indexer has since changed.
         c.execute(
             "UPDATE providers SET name=name || ' renamed',revision=revision+1 WHERE id=?",
@@ -175,6 +247,7 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         .await
         .unwrap();
         assert_eq!(request(&wire, "POST", &path, body.clone()).await, first);
+        assert_eq!(request(&wire, "POST", &path, named).await, denied);
         let mut changed = body.clone();
         changed["protocol"] = json!("usenet");
         assert_eq!(request(&wire, "POST", &path, changed).await.0, 409);
@@ -182,7 +255,7 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         assert_eq!(request(&wire, "POST", &path, body).await.0, 409);
     }
     // No scheduler is running. The committed receipt owns the pending effect.
-    assert_eq!(c.query("SELECT count(*) FROM release_push_receipts p JOIN rss_candidates c ON c.id=p.candidate_id WHERE c.status='pending'",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap(),2);
+    assert_eq!(c.query("SELECT count(*) FROM release_push_receipts p JOIN rss_candidates c ON c.id=p.candidate_id WHERE c.status='pending' AND c.selection_kind='explicit'",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap(),2);
     wire_server.stop().await;
     server.stop().await;
 }
@@ -231,7 +304,7 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         )
         .await;
         let (base, server, client) = app(db.clone()).await;
-        providers(&base, &peer).await;
+        let (provider, _) = providers(&base, &peer).await;
         let (wire, wire_server) = mount(db.clone(), client.clone()).await;
         let runtime = commands::start(db.clone(), client).await.unwrap();
         let tv = ("/sonarr/api/v3/release", "episodeId=1");
@@ -239,14 +312,33 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         let ((own, own_query), (other, other_query)) =
             if edit_tv { (tv, movie) } else { (movie, tv) };
         let profiles = format!("{own}profile");
-        let (status, mut profile) = request(
-            &wire,
-            "POST",
-            &profiles,
-            json!({"name":"Admission","enabled":true,"required":["Harbor"],"ignored":[],"tags":[]}),
-        )
-        .await;
+        // The shared provider has a different public ID on each application mount.
+        let (own_mount, other_mount) = if edit_tv {
+            ("sonarr", "radarr")
+        } else {
+            ("radarr", "sonarr")
+        };
+        let source = provider_id(&wire, own_mount, "indexer").await;
+        let foreign = provider_id(&wire, other_mount, "indexer").await;
+        assert_ne!(source, foreign);
+        let mut draft = json!({"name":"Admission","enabled":true,"required":["Harbor"],"ignored":[],"tags":[],"indexerId":foreign});
+        assert_eq!(
+            request(&wire, "POST", &profiles, draft.clone()).await.0,
+            400
+        );
+        draft["indexerId"] = json!(source);
+        let (status, mut profile) = request(&wire, "POST", &profiles, draft).await;
         assert_eq!(status, 201, "{profile}");
+        assert_eq!(profile["indexerId"], source);
+        let domain = if edit_tv { "tv" } else { "movies" };
+        let native = format!("/api/v1/{domain}/release-profiles");
+        let (code, catalog) = request(&base, "GET", &native, Value::Null).await;
+        assert_eq!(code, 200, "{catalog}");
+        assert_eq!(catalog["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            catalog["profiles"][0]["indexers"],
+            json!([{"kind":"provider","id":provider["id"]}])
+        );
         let current = listed(&wire, own, own_query).await;
         let unaffected = listed(&wire, other, other_query).await;
         assert_eq!((current.len(), unaffected.len()), (2, 2));
@@ -257,6 +349,11 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
                 .all(|o| o["downloadAllowed"] == true)
         );
         let detail = format!("{profiles}/{}", profile["id"]);
+        // A partial or stale edit must not broaden an indexer-specific restriction.
+        let mut unbound = profile.clone();
+        unbound["indexerId"] = json!(0);
+        assert_eq!(request(&wire, "PUT", &detail, unbound).await.0, 409);
+        assert_eq!(request(&base, "GET", &native, Value::Null).await.1, catalog);
         profile["required"] = json!(["NEVER_MATCH_THIS_TITLE"]);
         assert_eq!(
             request(&wire, "PUT", &detail, profile.clone()).await,
@@ -312,7 +409,12 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
             request(&wire, "GET", &detail, Value::Null).await,
             (200, profile)
         );
-        assert_eq!(request(&wire, "POST", other, chosen).await, selected);
+        // An interrupted dispatch is not a fresh admission, and its uncertainty must be visible.
+        let (code, replay) = request(&wire, "POST", other, chosen).await;
+        assert_eq!(code, 200);
+        assert_eq!(replay["receiptId"], selected.1["receiptId"]);
+        assert_eq!(replay["submissionStatus"], "needs_attention");
+        assert_eq!(replay["submissionError"], "presence_unconfirmed");
         assert_eq!(state.adds.lock().unwrap().len(), 1);
         runtime.shutdown().await;
         wire_server.stop().await;
@@ -344,14 +446,28 @@ async fn interactive_reuse_tracks_the_current_target_identity() {
             "UPDATE movie_metadata SET year=2021 WHERE id=1",
         ),
     ] {
-        // Without a worker the first request stays in flight across the metadata change.
-        for (attempt, count) in [1, 1, 2, 2].into_iter().enumerate() {
+        // A quality edit needs a new decision even while the same title is in flight.
+        for (attempt, count) in [1, 1, 2, 2, 3, 3, 4, 4].into_iter().enumerate() {
             assert_eq!(request(&wire, "GET", path, Value::Null).await.0, 202);
             let row = c.query("SELECT count(*),count(DISTINCT captured_target_json) FROM search_commands WHERE media_type=?", [domain]).await.unwrap().next().await.unwrap().unwrap();
             assert_eq!(row.get::<i64>(0).unwrap(), count);
-            assert_eq!(row.get::<i64>(1).unwrap(), count);
+            assert_eq!(row.get::<i64>(1).unwrap(), count.min(2));
             if attempt == 1 {
                 c.execute(edit, ()).await.unwrap();
+            } else if attempt == 3 {
+                c.execute(
+                    "UPDATE quality_profile_policies SET min_format_score=1 WHERE media_type=?",
+                    [domain],
+                )
+                .await
+                .unwrap();
+            } else if attempt == 5 {
+                let tags = if domain == "tv" {
+                    "INSERT INTO tags VALUES(1,'tv','a'); INSERT INTO series_tags(series_id,tag_id) VALUES(1,1);"
+                } else {
+                    "INSERT INTO tags VALUES(2,'movies','b'); INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,2);"
+                };
+                c.execute_batch(tags).await.unwrap();
             }
         }
     }

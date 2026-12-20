@@ -3,9 +3,9 @@
 use super::*;
 pub(super) mod push;
 use crate::{
-    commands::{self, CommandPriority, CommandStatus, Empty, search},
+    commands::{self, CommandPriority, CommandStatus, search},
     db::MediaTarget,
-    providers::{self as native, ClientSelection, RefreshClient},
+    providers::{self as native, ClientSelection, RefreshClient, administration::ProviderKind},
     search::Disposition,
 };
 use axum::{
@@ -77,7 +77,6 @@ async fn targets(app: &Application, filter: Filter) -> Result<Vec<i64>> {
 struct Source {
     id: Uuid,
     revision: i64,
-    release_profile_revision: i64,
     name: String,
     protocol: String,
 }
@@ -85,10 +84,9 @@ async fn sources(app: &Application) -> Result<Vec<Source>> {
     let c = app.db.connect().await?;
     let mut rows = c
         .query(
-            "SELECT p.id, i.protocol, r.revision FROM providers p
+            "SELECT p.id, i.protocol FROM providers p
          JOIN provider_implementations i ON i.implementation=p.implementation
          JOIN provider_scopes s ON s.provider_id=p.id
-         JOIN release_profile_domains r ON r.media_type=s.media_type
          WHERE p.enabled=1 AND i.kind='indexer' AND s.media_type=?
          ORDER BY p.priority,p.id LIMIT ?",
             params![app.media(), (MAX_PROVIDERS + 1) as i64],
@@ -109,7 +107,6 @@ async fn sources(app: &Application) -> Result<Vec<Source>> {
             sources.push(Source {
                 id: p.id,
                 revision: p.revision,
-                release_profile_revision: row.get(2)?,
                 name: p.name,
                 protocol: row.get(1)?,
             });
@@ -122,11 +119,54 @@ fn request_id(key: &impl serde::Serialize) -> Result<Uuid> {
     Uuid::parse_str(&hash[..32]).map_err(|_| unavailable())
 }
 
+// Each request addresses one movie or episodes of a single series. Snapshot
+// its policy once so a profile edit cannot reuse stale approvals during polling.
+async fn policy_key(app: &Application, target: i64) -> Result<String> {
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let row = tx
+        .query(
+            "SELECT r.revision,d.revision,l.quality_profile_id,
+           CASE r.media_type WHEN 'tv' THEN (SELECT series_id FROM episodes WHERE id=?2) ELSE ?2 END
+         FROM release_profile_domains r
+         JOIN delay_profile_domains d USING(media_type)
+         LEFT JOIN library_settings l ON l.media_type=r.media_type AND
+           (l.movie_id=?2 OR l.series_id=(SELECT series_id FROM episodes WHERE id=?2))
+         WHERE r.media_type=?1",
+            params![app.media(), target],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(unavailable)?;
+    let revisions = (row.get::<i64>(0)?, row.get::<i64>(1)?);
+    let tags = crate::tags::assigned(&tx, app.domain, row.get(3)?)
+        .await
+        .map_err(|_| unavailable())?;
+    let profile = match row.get::<Option<i64>>(2)? {
+        Some(id) => Some(
+            crate::quality_profiles::fetch(&tx, app.media(), id)
+                .await
+                .map_err(|_| unavailable())?,
+        ),
+        None => None,
+    };
+    let qualities = crate::qualities::fetch(&tx, app.media(), false)
+        .await
+        .map_err(|_| unavailable())?;
+    let formats = crate::custom_formats::catalog(&tx, app.domain)
+        .await
+        .map_err(|_| unavailable())?;
+    tx.commit().await?;
+    ids::digest(&(revisions, tags, profile, qualities, formats))
+}
+
 async fn admit(
     app: &Application,
     state: State<search::Context>,
     source: &Source,
     target: i64,
+    policy: &str,
     now: i64,
 ) -> Result<search::SearchCommand> {
     let c = app.db.connect().await?;
@@ -144,9 +184,7 @@ async fn admit(
             &captured,
             source.id,
             source.revision,
-            // A changed rule must take effect on the next listing. A different
-            // application can still poll its original command and offer IDs.
-            source.release_profile_revision,
+            policy,
             bucket,
         ))
     };
@@ -177,7 +215,7 @@ fn wire(
     target: i64,
     offer: search::SearchResult,
     available: bool,
-) -> Value {
+) -> Result<Value> {
     let d = offer.decision;
     let m = offer.metadata;
     let approved = d.disposition == Disposition::Accept;
@@ -186,14 +224,38 @@ fn wire(
  "downloadAllowed":approved && available,"temporarilyRejected":d.disposition==Disposition::Delay,"rejected":!approved,
  "rejections":d.reasons,"customFormatScore":d.custom_formats.map_or(0,|s|s.score),
  "quality":{"quality":{"id":d.quality_id,"name":d.parsed.as_ref().and_then(|p|p.quality_name.as_ref())}}});
+    let mut languages = crate::custom_formats::indexer_languages(&m, app.is_tv());
+    if languages.is_empty()
+        && let Some(parsed) = &d.parsed
+    {
+        languages = crate::custom_formats::parsed(
+            m.title.as_deref().unwrap_or_default(),
+            parsed,
+            app.is_tv(),
+            m.size_bytes,
+        )
+        .languages
+        .unwrap_or_default();
+    }
+    row["languages"] = Value::Array(
+        crate::languages::language_choices(app.domain)
+            .into_iter()
+            .filter(|(id, _)| languages.contains(id))
+            .map(catalog::language_item)
+            .collect(),
+    );
     if app.is_tv() {
+        if let Some(parsed) = d.parsed {
+            library::parse::episode_numbers(&mut row, parsed.numbering)?;
+        }
         row["episodeId"] = json!(target);
         row["episodeRequested"] = json!(true);
     } else {
+        row["edition"] = json!(d.parsed.and_then(|p| p.edition));
         row["movieId"] = json!(target);
         row["movieRequested"] = json!(true);
     }
-    row
+    Ok(row)
 }
 
 pub(super) async fn list(
@@ -210,6 +272,7 @@ pub(super) async fn list(
         return Ok(Json(json!([])).into_response());
     }
     let state = context(&app, client)?;
+    let policy = policy_key(&app, targets[0]).await?;
     let keys = sources
         .iter()
         .map(|s| ids::digest(&s.id))
@@ -220,7 +283,7 @@ pub(super) async fn list(
     let mut pending = false;
     for (source, indexer) in sources.iter().zip(ids) {
         for &target in &targets {
-            let command = admit(&app, state.clone(), source, target, now).await?;
+            let command = admit(&app, state.clone(), source, target, &policy, now).await?;
             match command.status {
                 CommandStatus::Succeeded => commands.push((command, source, indexer, target)),
                 CommandStatus::Failed | CommandStatus::Cancelled => return Err(unavailable()),
@@ -257,7 +320,7 @@ pub(super) async fn list(
                     return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
                 }
                 let available = command.selected_candidate_id.is_none() && offer.expires_at > now;
-                let row = wire(&app, source, indexer, target, offer, available);
+                let row = wire(&app, source, indexer, target, offer, available)?;
                 bytes += serde_json::to_vec(&row).map_err(|_| unavailable())?.len() + 1;
                 if bytes > 4 * 1024 * 1024 {
                     return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
@@ -294,7 +357,6 @@ pub(super) async fn grab(
     catalog::no_parameters(query)?;
     let Json(body) = input.map_err(|_| bad())?;
     if body.should_override == Some(true)
-        || body.download_client_id.unwrap_or(0) != 0
         || body.other.keys().any(|name| {
             !matches!(
                 name.as_str(),
@@ -312,7 +374,18 @@ pub(super) async fn grab(
                     | "rejections"
                     | "customFormatScore"
                     | "quality"
+                    | "languages"
                     | "episodeRequested"
+                    | "episodeNumbers"
+                    | "seasonNumber"
+                    | "seasonNumbers"
+                    | "fullSeason"
+                    | "releaseType"
+                    | "airDate"
+                    | "isDaily"
+                    | "isAbsoluteNumbering"
+                    | "absoluteEpisodeNumbers"
+                    | "edition"
                     | "movieRequested"
             )
         })
@@ -320,26 +393,46 @@ pub(super) async fn grab(
         return Err(bad());
     }
     let c = app.db.connect().await?;
-    let row=c.query("SELECT c.indexer_id,c.requested_episode_id,c.requested_movie_id FROM search_results r JOIN search_commands c ON c.id=r.command_id WHERE r.id=? AND c.media_type=? AND c.mode='interactive' AND c.selection_kind='default'",params![body.guid.to_string(),app.media()]).await?.next().await?.ok_or_else(missing)?;
+    let row=c.query("SELECT c.indexer_id,c.requested_episode_id,c.requested_movie_id,a.client_id,a.client_revision
+        FROM search_results r JOIN search_commands c ON c.id=r.command_id
+        LEFT JOIN rss_candidates a ON a.id=r.selected_candidate_id AND a.selection_kind='explicit'
+        WHERE r.id=? AND c.media_type=? AND c.mode='interactive' AND c.selection_kind='default'",params![body.guid.to_string(),app.media()]).await?.next().await?.ok_or_else(missing)?;
     let source = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
     if body.episode_id.is_some() && body.episode_id != row.get::<Option<i64>>(1)?
         || body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
     {
         return Err(conflict());
     }
-    if c.query("SELECT 1 FROM v3_wire_ids WHERE id=? AND media_type=? AND resource='provider' AND identity_hash=?",params![body.indexer_id,app.media(),ids::digest(&source)?]).await?.next().await?.is_none(){return Err(missing())}
-    let (_, Json(candidate)) = search::grab(
-        context(&app, client)?,
-        Path(body.guid.to_string()),
-        Ok(Query(Empty {})),
-        Ok(Json(Empty {})),
-    )
-    .await
-    .map_err(command_error)?;
+    issued(&c, &app, body.indexer_id, source).await?;
+    // A selected client can be retired before a lost response is retried.
+    let selection = if let Some(client_id) = row.get::<Option<String>>(3)? {
+        let provider_id = Uuid::parse_str(&client_id).map_err(|_| unavailable())?;
+        issued(
+            &c,
+            &app,
+            body.download_client_id.ok_or_else(conflict)?,
+            provider_id,
+        )
+        .await?;
+        ClientSelection::Explicit {
+            provider_id,
+            provider_revision: row.get(4)?,
+        }
+    } else {
+        client_selection(&app, body.download_client_id).await?
+    };
+    let (_, Json(candidate)) =
+        search::grab_with_client(context(&app, client)?.0, body.guid, Some(selection))
+            .await
+            .map_err(command_error)?;
     // Project only the confirmed native selection. Never reflect forged title,
     // metadata or locator fields from a submitted resource.
-    let mut result = json!({"guid":body.guid, "indexerId":body.indexer_id,
-        "title":candidate.title, "downloadAllowed":false});
+    let mut result = receipt(&app, body.indexer_id, &candidate)?;
+    result["guid"] = json!(body.guid);
+    result["downloadAllowed"] = json!(false);
+    if let Some(id) = body.download_client_id {
+        result["downloadClientId"] = json!(id);
+    }
     match candidate.target {
         Some(crate::search::ReleaseTarget::Tv {
             series_id,
@@ -354,4 +447,33 @@ pub(super) async fn grab(
         None => {}
     }
     Ok(Json(result))
+}
+
+async fn issued(c: &libsql::Connection, app: &Application, id: i32, provider: Uuid) -> Result<()> {
+    c.query("SELECT 1 FROM v3_wire_ids WHERE id=? AND media_type=? AND resource='provider' AND identity_hash=?",
+        params![id, app.media(), ids::digest(&provider)?]).await?.next().await?.ok_or_else(missing)?;
+    Ok(())
+}
+
+async fn client_selection(app: &Application, id: Option<i32>) -> Result<ClientSelection> {
+    let Some(id) = id.filter(|id| *id != 0) else {
+        return Ok(ClientSelection::Default {});
+    };
+    let item = transport::reference(app, ProviderKind::DownloadClient, id).await?;
+    Ok(ClientSelection::Explicit {
+        provider_id: item.id,
+        provider_revision: item.revision,
+    })
+}
+
+fn receipt(
+    app: &Application,
+    indexer: i32,
+    candidate: &commands::rss::RssCandidate,
+) -> Result<Value> {
+    // A committed selection can still be pending or need reconciliation at the client.
+    Ok(json!({"indexerId":indexer, "title":candidate.title,
+        "receiptId":request_id(&("v3-receipt",app.media(),candidate.id))?,
+        "submissionStatus":candidate.status, "submissionError":candidate.error_code,
+        "rejected":candidate.status=="rejected", "rejections":candidate.reasons}))
 }

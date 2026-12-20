@@ -39,40 +39,7 @@ pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value
         if let Some(parsed) = matched.parsed {
             let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
             quality_info(app, &parsed, &mut info).await?;
-            match parsed.numbering {
-                Some(Numbering::Episodes { season, episodes }) => {
-                    info["seasonNumber"] = json!(wire_id(season)?);
-                    info["seasonNumbers"] = json!([wire_id(season)?]);
-                    info["episodeNumbers"] = json!(
-                        episodes
-                            .iter()
-                            .copied()
-                            .map(wire_id)
-                            .collect::<Result<Vec<_>>>()?
-                    );
-                    info["releaseType"] = json!(if episodes.len() > 1 {
-                        "multiEpisode"
-                    } else {
-                        "singleEpisode"
-                    });
-                    info["fullSeason"] = json!(false);
-                }
-                Some(Numbering::Season { season }) => {
-                    info["seasonNumber"] = json!(wire_id(season)?);
-                    info["seasonNumbers"] = json!([wire_id(season)?]);
-                    info["fullSeason"] = json!(true);
-                    info["releaseType"] = json!("seasonPack");
-                }
-                Some(Numbering::Daily { date }) => {
-                    info["airDate"] = json!(date);
-                    info["isDaily"] = json!(true);
-                }
-                Some(Numbering::Absolute { episode }) => {
-                    info["absoluteEpisodeNumbers"] = json!([wire_id(episode)?]);
-                    info["isAbsoluteNumbering"] = json!(true);
-                }
-                None => {}
-            }
+            episode_numbers(&mut info, parsed.numbering)?;
             result["parsedEpisodeInfo"] = info;
         }
         if let Some(series) = matched.series {
@@ -119,6 +86,44 @@ async fn quality_info(app: &Application, parsed: &ParsedRelease, info: &mut Valu
                 json!({"version":rev.version,"real":rev.real,"isRepack":rev.is_repack});
         }
         info["quality"] = model;
+    }
+    Ok(())
+}
+
+pub(in crate::v3) fn episode_numbers(info: &mut Value, numbering: Option<Numbering>) -> Result<()> {
+    match numbering {
+        Some(Numbering::Episodes { season, episodes }) => {
+            info["seasonNumber"] = json!(wire_id(season)?);
+            info["seasonNumbers"] = json!([wire_id(season)?]);
+            info["episodeNumbers"] = json!(
+                episodes
+                    .iter()
+                    .copied()
+                    .map(wire_id)
+                    .collect::<Result<Vec<_>>>()?
+            );
+            info["releaseType"] = json!(if episodes.len() > 1 {
+                "multiEpisode"
+            } else {
+                "singleEpisode"
+            });
+            info["fullSeason"] = json!(false);
+        }
+        Some(Numbering::Season { season }) => {
+            info["seasonNumber"] = json!(wire_id(season)?);
+            info["seasonNumbers"] = json!([wire_id(season)?]);
+            info["fullSeason"] = json!(true);
+            info["releaseType"] = json!("seasonPack");
+        }
+        Some(Numbering::Daily { date }) => {
+            info["airDate"] = json!(date);
+            info["isDaily"] = json!(true);
+        }
+        Some(Numbering::Absolute { episode }) => {
+            info["absoluteEpisodeNumbers"] = json!([wire_id(episode)?]);
+            info["isAbsoluteNumbering"] = json!(true);
+        }
+        None => {}
     }
     Ok(())
 }

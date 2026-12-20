@@ -540,6 +540,21 @@ pub(crate) fn language(text: &str, tv: bool) -> Option<i32> {
         .filter(|id| *id >= 0)
 }
 
+pub(crate) fn indexer_languages(
+    metadata: &crate::providers::indexer::ReleaseMetadata,
+    tv: bool,
+) -> Vec<i32> {
+    // Torznab keeps combined values such as "English,French"; unknown tokens are skipped
+    // so they cannot erase recognised indexer or title languages. Duplicates are kept so an
+    // oversized indexer list still fails the MAX_LANGUAGE_FACTS bound.
+    metadata
+        .languages
+        .iter()
+        .flat_map(|s| s.split(','))
+        .filter_map(|s| language(s.trim(), tv))
+        .collect()
+}
+
 pub(crate) fn release(
     release: &crate::providers::indexer::Release,
     parsed: &crate::search::parser::ParsedRelease,
@@ -551,16 +566,7 @@ pub(crate) fn release(
         tv,
         release.metadata.size_bytes,
     );
-    // Torznab keeps combined values such as "English,French"; unknown tokens are skipped
-    // so they cannot erase recognised indexer or title languages. Duplicates are kept so an
-    // oversized indexer list still fails the MAX_LANGUAGE_FACTS bound.
-    let values: Vec<_> = release
-        .metadata
-        .languages
-        .iter()
-        .flat_map(|s| s.split(','))
-        .filter_map(|s| language(s.trim(), tv))
-        .collect();
+    let values = indexer_languages(&release.metadata, tv);
     if !values.is_empty() {
         e.languages = Some(values);
     }

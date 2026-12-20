@@ -121,6 +121,19 @@ pub(super) async fn select(
     })
 }
 
+// A reference may point to a provider shared with the other application.
+pub(super) async fn reference(
+    app: &Application,
+    kind: Kind,
+    id: i32,
+) -> Result<admin::ProviderSelectionItem> {
+    select(app, kind, &[id], false)
+        .await?
+        .items
+        .pop()
+        .ok_or_else(missing)
+}
+
 pub(super) async fn remove(
     State(app): State<Application>,
     Extension(kind): Extension<Kind>,
