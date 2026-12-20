@@ -379,3 +379,17 @@ test('RSS movie lists take the longer Radarr minimum; TV lists keep the provider
   draft.intervalMinutes=720;
   assert.equal(buildInput(draft,rss).ok,true,JSON.stringify(buildInput(draft,rss)));
 });
+
+test('an unset optional select is omitted rather than rejected; a required one still needs a choice',()=>{
+  const spec={...custom,fields:[field({name:'url',label:'URL',kind:'url',required:true}),field({name:'period',label:'Period',kind:'select',options:['weekly','monthly'],default:null}),field({name:'mode',label:'Mode',kind:'select',required:true,options:['a','b'],default:null})]};
+  const d=blankDraft(spec);d.enableAutomaticAdd=false;d.settings.url='https://example.com/list.json';
+  assert.match(buildInput(d,spec).error,/^Mode is required/);
+  d.settings.mode='a';
+  const ok=buildInput(d,spec);
+  assert.equal(ok.ok,true,JSON.stringify(ok));
+  assert.deepEqual(ok.data.settings,{url:'https://example.com/list.json',mode:'a'});
+  d.settings.period='';
+  assert.deepEqual(buildInput(d,spec).data.settings,{url:'https://example.com/list.json',mode:'a'});
+  d.settings.period='yearly';
+  assert.match(buildInput(d,spec).error,/^Period must be one of weekly, monthly/);
+});

@@ -156,7 +156,8 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
       settings[f.name] = n; continue;
     }
     const text = typeof value === 'string' ? value : '';
-    if (text === '') { if (f.required) return fail(`${f.label} is required.`); if (f.kind !== 'select') continue; }
+    // An empty optional field, select included, is omitted: the server applies its own default.
+    if (text === '') { if (f.required) return fail(`${f.label} is required.`); continue; }
     if (text !== text.trim() || CONTROL.test(text)) return fail(`${f.label} must not contain control characters or surrounding whitespace.`);
     if (bytes(text) > (f.max_length ?? 512)) return fail(`${f.label} is too long.`);
     if (f.kind === 'select' && !f.options.includes(text)) return fail(`${f.label} must be one of ${f.options.join(', ')}.`);

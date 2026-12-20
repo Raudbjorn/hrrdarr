@@ -677,10 +677,11 @@
           {:else if f.kind==='select'}
             <label>{f.label}<select aria-label={f.label} value={String(draft.settings[f.name]??"")} onchange={e=>{
                 if(!draft||!impl)return;
-                draft.settings[f.name]=e.currentTarget.value;
+                const value=e.currentTarget.value;
+                if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=value;
                 const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
-              }}>{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
+              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
             <label>{f.label}{f.required?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
           {:else}
