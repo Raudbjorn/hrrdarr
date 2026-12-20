@@ -2494,7 +2494,9 @@ CREATE UNIQUE INDEX health_active_batch ON health_commands((1)) WHERE status IN 
 CREATE INDEX health_history ON health_commands(completed_at,id);
 CREATE INDEX health_ready ON health_commands(status,next_attempt_at,priority,created_at,id);
 CREATE INDEX import_history_episode ON import_history(episode_id,imported_at);
+CREATE INDEX import_history_file ON import_history(episode_file_id) WHERE episode_file_id IS NOT NULL;
 CREATE INDEX import_history_member ON import_history_episodes(episode_id,operation_id);
+CREATE INDEX import_history_member_file ON import_history_episodes(episode_file_id);
 CREATE INDEX import_history_movie ON import_history(movie_id,imported_at);
 CREATE INDEX import_history_order ON import_history(imported_at DESC,operation_id DESC);
 CREATE INDEX import_journal_path_unresolved ON import_journal(operation_id)

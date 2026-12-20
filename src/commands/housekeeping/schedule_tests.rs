@@ -223,6 +223,25 @@ async fn competing_ticks_share_one_claim_and_cancellation_fences_the_next_batch(
 }
 
 #[tokio::test]
+async fn orphan_checks_seek_both_history_tables_by_file() {
+    let (_scratch, _db, c) = fixture().await;
+    let sql = format!("EXPLAIN QUERY PLAN {}", include_str!("episode_files.sql"));
+    let mut rows = c.query(&sql, [BATCH_ROWS]).await.unwrap();
+    let mut plan = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        plan.push(row.get::<String>(3).unwrap());
+    }
+    for table in ["import_history", "import_history_episodes"] {
+        assert!(
+            plan.iter()
+                .any(|step| step.starts_with(&format!("SEARCH {table} "))
+                    && step.contains("episode_file_id=?")),
+            "{plan:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn daily_pass_preserves_intentional_catalog_credits_shared_files_and_recovery_owners() {
     let (_dir, db, c) = fixture().await;
     c.execute_batch("

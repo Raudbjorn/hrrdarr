@@ -597,4 +597,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "release_check_runs",
         include_str!("../../migrations/0160_release_check_runs.sql"),
     ),
+    (
+        "episode_file_history_indexes",
+        include_str!("../../migrations/0161_episode_file_history_indexes.sql"),
+    ),
 ];

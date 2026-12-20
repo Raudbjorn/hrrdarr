@@ -1887,6 +1887,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let undo = match name.as_str() {
+            "episode_file_history_indexes" => "DROP INDEX import_history_member_file; DROP INDEX import_history_file;",
             "release_check_runs" => "DROP TABLE release_check_runs;",
             "command_deadlines" => "DROP TRIGGER downloads_schedule_bind;
                 DROP TRIGGER downloads_schedule_finish;
