@@ -66,6 +66,17 @@ async fn statistics_partition_roots_without_counting_shared_files_twice() -> Res
     let (_, filtered) = request(addr, "GET", "/api/v1/tv/statistics?q=Shared", "").await;
     assert_eq!(filtered["roots"], json!([tv["roots"][3]]));
     assert_eq!(filtered["bytes"], 137);
+    let (status, page) = request(addr, "GET", "/api/v1/tv/statistics/series?q=Shared", "").await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["total"], filtered["titles"]);
+    let series = &page["items"][0]["statistics"];
+    assert_eq!(series["total_episode_count"], filtered["episodes"]);
+    assert_eq!(
+        series["episode_file_count"],
+        filtered["downloaded_episodes"]
+    );
+    assert_eq!(series["file_count"], filtered["files"]);
+    assert_eq!(series["size_on_disk"], filtered["bytes"]);
     let (_, movies) = request(addr, "GET", "/api/v1/movies/statistics", "").await;
     assert_eq!(movies["titles"], 2);
     assert_eq!(movies["bytes"], 218);

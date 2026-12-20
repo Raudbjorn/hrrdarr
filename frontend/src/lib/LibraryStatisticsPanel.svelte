@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SeriesStatistics from './SeriesStatistics.svelte';
   import LibraryFilters from '../features/library/LibraryFilters.svelte';
   import { libraryTotals, type Result } from './api';
   import type { LibraryTotals, LibrarySavedFilter, MediaDomain } from './api.generated';
@@ -13,22 +14,24 @@
     ['tags','Tags','Untagged'],
   ] as const;
   const domains: MediaDomain[] = ['tv', 'movies'];
-  let filter = $state(''), query = $state(''), revision = $state(0);
+  let filter = $state(''), query = $state('');
+  let revision = $state<Record<MediaDomain, number>>({tv: 0, movies: 0});
   let results = $state<Partial<Record<MediaDomain, Result<LibraryTotals>>>>({});
   let selected = $state<Record<MediaDomain, LibrarySavedFilter | null>>({tv: null, movies: null});
-  function apply() { query = filter.trim(); revision++; }
-  $effect(() => {
-    revision;
-    const q = query;
+  function apply() { query = filter.trim(); revision.tv++; revision.movies++; }
+
+  // A movie filter or retry must not discard an open TV series and its page.
+  function load(domain: MediaDomain) {
+    revision[domain];
+    const saved = selected[domain];
     let stopped = false;
-    results = {};
-    for (const domain of domains) {
-      const saved = selected[domain];
-      libraryTotals(domain, {q, saved_filter: saved?.id, filter_revision: saved?.revision})
-        .then(result => { if (!stopped) results[domain] = result; });
-    }
+    results[domain] = undefined;
+    libraryTotals(domain, {q: query, saved_filter: saved?.id, filter_revision: saved?.revision})
+      .then(result => { if (!stopped) results[domain] = result; });
     return () => { stopped = true; };
-  });
+  }
+  $effect(() => load('tv'));
+  $effect(() => load('movies'));
 </script>
 <h1>Statistics</h1>
 <form role="search" onsubmit={e => { e.preventDefault(); apply(); }}>
@@ -44,7 +47,7 @@
     <h2 id={`stats-${domain}`}><a href={libraryHash(domain)}>{domain==='tv'?'TV series':'Movies'}</a></h2>
     <LibraryFilters {domain} statistics active={saved} disabled={false} onapply={next => selected[domain] = next} />
     {#if !result}<p role="status">Loading statistics…</p>
-    {:else if !result.ok}<p role="alert">{result.error}</p><button onclick={()=>revision++}>Retry statistics</button>
+    {:else if !result.ok}<p role="alert">{result.error}</p><button onclick={()=>revision[domain]++}>Retry statistics</button>
     {:else if !result.data.titles}<p role="status">{query||saved?'No matching titles.':'No titles yet.'}</p>
     {:else}
       {@const data = result.data}
@@ -64,7 +67,10 @@
         <div><dt>Files</dt><dd>{data.files}</dd></div>
         <div><dt>Recorded size</dt><dd>{data.bytes===null?'Unknown':formatBytes(data.bytes)}</dd></div>
       </dl>
-      {#if domain==='tv'}<p>Series totals include specials. Season counts exclude specials. Completion requires at least one download and files for every aired monitored episode.</p>{/if}
+      {#if domain==='tv'}
+        <p>Series totals include specials. Season counts exclude specials. Completion requires at least one download and files for every aired monitored episode.</p>
+        {#key data}<SeriesStatistics {query} {saved} />{/key}
+      {/if}
       {#each breakdowns.filter(([key])=>domain==='tv'||key!=='series_types') as [key,label,fallback]}
         <details>
           <summary>{label}</summary>

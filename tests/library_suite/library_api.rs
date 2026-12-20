@@ -940,6 +940,18 @@ async fn saved_filters_are_complete_scoped_and_checked_before_pagination() -> Re
         assert_eq!(status, 200, "{totals}");
         assert_eq!(totals["titles"], 1);
         assert_eq!(totals["monitored"], 0);
+        if domain == "tv" {
+            let (status, page) = request(
+                addr,
+                "GET",
+                &format!("/api/v1/tv/statistics/series?{query}&limit=1"),
+                "",
+            )
+            .await;
+            assert_eq!(status, 200, "{page}");
+            assert_eq!(page["total"], totals["titles"]);
+            assert_eq!(page["items"][0]["monitored"], false);
+        }
         assert_eq!(
             request(addr, "GET", &format!("/api/v1/{path}?{query}"), "")
                 .await

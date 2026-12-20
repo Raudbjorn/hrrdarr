@@ -287,7 +287,12 @@ export function discoverMovies({q,sort='title',offset=0,limit=25}:DiscoveryQuery
 }
 export const applyDiscovery=(input:DiscoveryBatch)=>
   request<DiscoveryResult>('/api/v1/movies/discover',input,'POST',true);
-export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'> = {}) {
+type LibraryFilter = Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'>;
+export const listLibrary = (domain: MediaDomain, offset = 0, filter: LibraryFilter = {}) =>
+  libraryPage(collection(domain),offset,filter);
+export const listSeriesStatistics = (offset = 0, filter: LibraryFilter = {}) =>
+  libraryPage('/api/v1/tv/statistics/series',offset,filter);
+function libraryPage(path:string, offset:number, filter:LibraryFilter) {
   const params = new URLSearchParams({limit:String(filter.limit ?? 25),offset:String(offset)});
   if (filter.q) params.set('q',filter.q);
   if (filter.saved_filter!==undefined) params.set('saved_filter',String(filter.saved_filter));
@@ -295,7 +300,7 @@ export function listLibrary(domain: MediaDomain, offset = 0, filter: Pick<Librar
   if (filter.sort) params.set('sort',filter.sort);
   if (filter.descending) params.set('descending','true');
   if (filter.path) params.set('path',filter.path);
-  return request<LibraryPage>(`${collection(domain)}?${params}`, undefined, undefined, true);
+  return request<LibraryPage>(`${path}?${params}`, undefined, undefined, true);
 }
 export function libraryTotals(domain:MediaDomain, {q,saved_filter,filter_revision}: LibraryTotalsQuery) {
   const params=new URLSearchParams();

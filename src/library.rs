@@ -439,7 +439,8 @@ pub fn router(db: Arc<Database>) -> Router {
             put(filters::save).delete(filters::remove),
         )
         .route("/api/v1/tv/statistics", get(statistics))
-        .route("/api/v1/tv/series", get(list).post(create))
+        .route("/api/v1/tv/statistics/series", get(list::<true>))
+        .route("/api/v1/tv/series", get(list::<false>).post(create))
         .route("/api/v1/tv/series/bulk", put(bulk).delete(removal::handle))
         .route("/api/v1/tv/series/editor", put(editor))
         .route(
@@ -470,7 +471,7 @@ pub fn router(db: Arc<Database>) -> Router {
             get(discovery::page).post(discovery::change),
         )
         .route("/api/v1/movies/statistics", get(statistics))
-        .route("/api/v1/movies", get(list).post(create))
+        .route("/api/v1/movies", get(list::<false>).post(create))
         .route("/api/v1/movies/bulk", put(bulk).delete(removal::handle))
         .route("/api/v1/movies/editor", put(editor))
         .route(
@@ -1071,7 +1072,8 @@ async fn statistics(
     Ok(Json(result))
 }
 
-async fn list(
+// A Statistics-only saved view must never feed the editable library collection.
+async fn list<const STATISTICS: bool>(
     State(ctx): State<Context>,
     q: std::result::Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<LibraryPage>> {
@@ -1146,7 +1148,7 @@ async fn list(
         ctx.domain,
         q.saved_filter,
         q.filter_revision,
-        false,
+        STATISTICS,
         &mut filter,
         &mut values,
     )

@@ -362,6 +362,12 @@ bytes. A missing size makes its group's byte count unknown. A title can occur
 in multiple tag or quality groups. Unknown values use a null group name. The
 response is limited to 4,096 groups across all breakdowns.
 
+`GET /api/v1/tv/statistics/series` pages through the series behind those totals.
+It accepts the library list query with the Statistics filter scope, including
+Statistics-only saved views. The editable collection still rejects those
+views. Follow the individual series and episode links for current season
+counts and episode coverage. Each page uses its own database snapshot.
+
 TV also groups by series type and counts episodes, monitored episodes and
 episodes with files, including specials. Missing episodes have an aired UTC
 date, no file and monitoring enabled on both the episode and its series.
