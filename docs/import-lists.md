@@ -709,8 +709,8 @@ exclusions through the running API.
 
 Posters use `GET /api/v1/artwork/movie/{tmdbId}/poster` and fall back to a placeholder
 when that route has no image. The feed snapshot keeps each remote candidate's
-provider poster and fanart URLs privately for the artwork cache. They are never
-returned to clients.
+provider poster and fanart URLs privately and records them with the artwork cache
+on each feed refresh. They are never returned to clients.
 
 ## List health
 

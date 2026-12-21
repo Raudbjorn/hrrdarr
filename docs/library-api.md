@@ -97,8 +97,11 @@ cached copy of the provider image recorded for that owner and cover:
 
 - **Sources.** Metadata refresh records provider image URLs: movie and series
   refresh and catalog adds, collection refresh (the collection and each member
-  movie) and credit changes (one headshot per person). A refresh replaces the
-  owner's sources. A changed or removed URL retires the cached copy at once. An
+  movie), discovery feed refresh (poster and fanart of each candidate that is not
+  a library title) and credit changes (one headshot per person). A refresh
+  replaces the owner's sources; a discovery refresh replaces only the covers it
+  supplies, and a library title's sources belong to its own refresh. A listed
+  discovery candidate keeps its sources referenced between feed refreshes. A changed or removed URL retires the cached copy at once. An
   unchanged URL marks it for conditional revalidation (`If-None-Match`,
   `If-Modified-Since`) on its next serve. The upgrade to schema 0165 registers
   existing credit headshots. Movie and series images arrive with the next refresh.
