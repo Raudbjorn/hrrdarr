@@ -16,8 +16,9 @@ use axum::{
 use libsql::params;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::{self, Read, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
@@ -34,6 +35,8 @@ mod oidc;
 pub(crate) struct SignIn {
     pub(super) basic: bool,
     oidc: Option<oidc::Config>,
+    /// Absolute session lifetime; `SESSION_LIFETIME` unless a test shortens it.
+    pub(super) session_lifetime: Option<Duration>,
 }
 
 impl std::fmt::Debug for SignIn {
@@ -41,6 +44,7 @@ impl std::fmt::Debug for SignIn {
         f.debug_struct("SignIn")
             .field("basic", &self.basic)
             .field("oidc", &self.oidc.is_some())
+            .field("session_lifetime", &self.session_lifetime)
             .finish()
     }
 }
@@ -68,12 +72,20 @@ impl SignIn {
         Ok(Self {
             basic,
             oidc: oidc::Config::from_env()?,
+            session_lifetime: None,
         })
     }
 }
 
-const SESSION_SECONDS: u64 = 8 * 3600;
+const SESSION_LIFETIME: Duration = Duration::from_secs(8 * 3600);
 const MAX_SESSIONS: usize = 32;
+/// Sign-in attempts (setup, password, Basic, external) each client may start per window.
+const ATTEMPTS_PER_CLIENT: usize = 12;
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+/// Clients remembered at once; past this, the one whose last attempt is oldest is forgotten.
+const MAX_ATTEMPT_CLIENTS: usize = 1024;
+/// Concurrent password hashes, the global bound on sign-in work.
+const MAX_HASHES: usize = 2;
 const USERNAME_LIMIT: usize = 64;
 const PASSWORD_LIMIT: usize = 256;
 const COOKIE_NAME: &str = "hrrdarr_session";
@@ -119,8 +131,9 @@ struct Service {
     db: Arc<Database>,
     sessions: Mutex<VecDeque<Session>>,
     credentials: RwLock<u64>,
-    attempts: Mutex<VecDeque<Instant>>,
+    attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     hashing: Arc<Semaphore>,
+    session_lifetime: Duration,
 }
 #[derive(Clone)]
 pub struct Auth(Arc<Service>);
@@ -351,7 +364,11 @@ impl Auth {
         installed: bool,
         options: SignIn,
     ) -> Result<Option<Self>, crate::db::Error> {
-        let SignIn { basic, oidc } = options;
+        let SignIn {
+            basic,
+            oidc,
+            session_lifetime,
+        } = options;
         let c = db.connect().await?;
         let row = c
             .query(
@@ -379,7 +396,8 @@ impl Auth {
             sessions: Mutex::default(),
             credentials: RwLock::default(),
             attempts: Mutex::default(),
-            hashing: Arc::new(Semaphore::new(2)),
+            hashing: Arc::new(Semaphore::new(MAX_HASHES)),
+            session_lifetime: session_lifetime.unwrap_or(SESSION_LIFETIME),
         }))))
     }
     pub(super) fn protect(self, app: Router) -> Router {
@@ -469,9 +487,10 @@ impl Auth {
             token: token(),
             csrf: proof,
             name: name.clone(),
-            expires: Instant::now() + Duration::from_secs(SESSION_SECONDS),
+            expires: Instant::now() + self.0.session_lifetime,
         };
-        let cookie = cookie(ctx, &session.token, SESSION_SECONDS);
+        // The cookie never outlives the session; round down so it expires first.
+        let cookie = cookie(ctx, &session.token, self.0.session_lifetime.as_secs());
         let response = AuthStatus {
             basic: self.0.basic,
             oidc: self.0.oidc.is_some(),
@@ -498,13 +517,34 @@ impl Auth {
         Ok(guard)
     }
 
-    async fn begin(&self) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
+    /// Budget sign-in work per client, so one client exhausting its attempts cannot lock the
+    /// operator out from elsewhere. The hashing permits bound the total work.
+    async fn begin(
+        &self,
+        ctx: &EffectiveRequestContext,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, Response> {
+        let client = attempt_client(ctx);
+        let now = Instant::now();
         let mut attempts = self.0.attempts.lock().await;
-        attempts.retain(|when| when.elapsed() < Duration::from_secs(60));
-        if attempts.len() >= 12 {
+        attempts.retain(|_, window| {
+            window.retain(|when| now.duration_since(*when) < ATTEMPT_WINDOW);
+            !window.is_empty()
+        });
+        if !attempts.contains_key(&client)
+            && attempts.len() >= MAX_ATTEMPT_CLIENTS
+            && let Some(stalest) = attempts
+                .iter()
+                .min_by_key(|(_, window)| window.back().copied())
+                .map(|(client, _)| *client)
+        {
+            attempts.remove(&stalest);
+        }
+        let window = attempts.entry(client).or_default();
+        if window.len() >= ATTEMPTS_PER_CLIENT {
             return Err(limited());
         }
-        attempts.push_back(Instant::now());
+        window.push_back(now);
+        drop(attempts);
         self.0
             .hashing
             .clone()
@@ -512,6 +552,19 @@ impl Auth {
             .map_err(|_| limited())
     }
 }
+/// The effective client, after trusted forwarding. IPv6 clients are grouped by their /64, the
+/// smallest block a single host is usually given.
+fn attempt_client(ctx: &EffectiveRequestContext) -> IpAddr {
+    match ctx.client_ip.or(ctx.transport_peer.map(|peer| peer.ip())) {
+        Some(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & !((1u128 << 64) - 1))),
+        },
+        Some(v4) => v4,
+        None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    }
+}
+
 fn unique_cookie<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     let mut values = headers
         .get_all(COOKIE)
@@ -736,7 +789,7 @@ async fn setup(
             "Enter a username and a password of 12 to 256 bytes",
         ));
     }
-    let permit = auth.begin().await?;
+    let permit = auth.begin(&ctx).await?;
     let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
     let reset = uri.path() == "/api/v1/auth/reset";
     let sql = if reset {
@@ -886,7 +939,7 @@ async fn login(
         return Err(forbidden());
     }
     let _read = auth.0.credentials.read().await;
-    let permit = auth.begin().await?;
+    let permit = auth.begin(&ctx).await?;
     let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
     let row=c.query("SELECT username,password_hash FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",()).await.map_err(|_|unavailable())?.next().await.map_err(|_|unavailable())?.ok_or_else(denied)?;
     let name: String = row.get(0).map_err(|_| unavailable())?;

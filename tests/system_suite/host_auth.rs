@@ -265,3 +265,163 @@ async fn v3_reset_api_key_needs_the_operator_and_replaces_only_its_own_key() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{app}");
     }
 }
+
+struct Session {
+    cookie: String,
+    csrf: String,
+}
+
+async fn sign_in(server: &Fixture, client: &str, password: &str) -> Result<Session, StatusCode> {
+    let response = server
+        .post(
+            "/api/v1/auth/login",
+            json!({"username":"owner","password":password}),
+        )
+        .header("x-forwarded-for", client)
+        .send()
+        .await
+        .unwrap();
+    if response.status() != StatusCode::OK {
+        let status = response.status();
+        let body = value_of(response).await;
+        // Refusals never echo the attempt.
+        assert!(!body.to_string().contains(password));
+        return Err(status);
+    }
+    let cookie = response.headers()[reqwest::header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let csrf = value(response).await["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    Ok(Session {
+        cookie: cookie.split(';').next().unwrap().to_owned(),
+        csrf,
+    })
+}
+
+async fn signed_in(server: &Fixture, session: &Session) -> StatusCode {
+    server
+        .get("/api/v1/config/host")
+        .header(COOKIE, &session.cookie)
+        .header("x-csrf-token", &session.csrf)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+fn trusted_loopback() -> hrrdarr::host::HostConfig {
+    hrrdarr::host::HostConfig::from_values_with_trusted_networks(None, None, Some("127.0.0.1/32"))
+        .unwrap()
+}
+
+const PASSWORD: &str = "test only password";
+
+/// A session ends when its lifetime does, without a restart or a logout, and its cookie never
+/// outlives it.
+#[tokio::test]
+async fn a_session_ends_when_its_lifetime_does() {
+    let (_root, path) = scratch("session-expiry");
+    let host = hrrdarr::host::HostConfig::from_values(None, None)
+        .unwrap()
+        .with_session_lifetime(std::time::Duration::from_secs(2));
+    let server = Fixture::with_host(&path, host).await;
+    server.admin(Some(&path)).await;
+    let response = server
+        .post(
+            "/api/v1/auth/login",
+            json!({"username":"owner","password":PASSWORD}),
+        )
+        .send()
+        .await
+        .unwrap();
+    let cookie = response.headers()[reqwest::header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.contains("; Max-Age=2;"), "{cookie}");
+    let session = Session {
+        cookie: cookie.split(';').next().unwrap().to_owned(),
+        csrf: value(response).await["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    };
+    assert_eq!(signed_in(&server, &session).await, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(2_300)).await;
+    assert_eq!(signed_in(&server, &session).await, StatusCode::UNAUTHORIZED);
+    let status = value(
+        server
+            .get("/api/v1/auth/status")
+            .header(COOKIE, &session.cookie)
+            .header("x-csrf-token", &session.csrf)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status["authenticated"], false);
+    assert_eq!(status["csrf_token"], serde_json::Value::Null);
+}
+
+/// One client spending its sign-in attempts never locks the operator out from elsewhere.
+/// IPv6 clients share a budget per /64.
+#[tokio::test]
+async fn sign_in_attempts_are_limited_per_client() {
+    let (_root, path) = scratch("attempts");
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    for client in ["192.0.2.10", "2001:db8::1"] {
+        for _ in 0..12 {
+            assert_eq!(
+                sign_in(&server, client, "wrong password!!").await.err(),
+                Some(StatusCode::UNAUTHORIZED),
+                "{client}"
+            );
+        }
+        // Spent: even the right password waits out the window.
+        assert_eq!(
+            sign_in(&server, client, PASSWORD).await.err(),
+            Some(StatusCode::TOO_MANY_REQUESTS),
+            "{client}"
+        );
+    }
+    assert_eq!(
+        sign_in(&server, "2001:db8::2", PASSWORD).await.err(),
+        Some(StatusCode::TOO_MANY_REQUESTS),
+        "same /64"
+    );
+    for client in ["192.0.2.11", "2001:db8:0:1::1", "127.0.0.1"] {
+        let session = sign_in(&server, client, PASSWORD).await.unwrap();
+        assert_eq!(
+            signed_in(&server, &session).await,
+            StatusCode::OK,
+            "{client}"
+        );
+    }
+}
+
+/// Past 32 sessions the oldest is signed out; the others stay signed in.
+#[tokio::test]
+async fn the_oldest_session_is_signed_out_past_the_cap() {
+    let (_root, path) = scratch("session-cap");
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    let mut sessions = vec![];
+    for n in 0..33 {
+        // Spread over clients to stay inside each client's attempt budget.
+        let client = format!("192.0.2.{}", 20 + n / 11);
+        sessions.push(sign_in(&server, &client, PASSWORD).await.unwrap());
+    }
+    // The setup session above was the first; it and the first sign-in are gone.
+    assert_eq!(
+        signed_in(&server, &sessions[0]).await,
+        StatusCode::UNAUTHORIZED
+    );
+    for session in &sessions[1..] {
+        assert_eq!(signed_in(&server, session).await, StatusCode::OK);
+    }
+}

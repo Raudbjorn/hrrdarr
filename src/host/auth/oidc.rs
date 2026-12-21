@@ -342,7 +342,7 @@ pub(super) async fn start(
     {
         return Err(forbidden());
     }
-    let _permit = auth.begin().await?;
+    let _permit = auth.begin(&ctx).await?;
     let generation = *auth.0.credentials.read().await;
     owner(&auth).await?;
     let metadata = provider.discover().await?;

@@ -176,6 +176,13 @@ impl HostConfig {
         self
     }
 
+    /// Shorten the absolute session lifetime, for tests of expiry.
+    #[doc(hidden)]
+    pub fn with_session_lifetime(mut self, lifetime: std::time::Duration) -> Self {
+        self.sign_in.session_lifetime = Some(lifetime);
+        self
+    }
+
     pub fn bind_address(&self) -> SocketAddr {
         self.bind
     }
