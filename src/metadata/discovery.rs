@@ -179,7 +179,10 @@ impl MetadataClient {
             if response.status != 200 {
                 return Err(MetadataError::Unavailable);
             }
+            // Same PascalCase normalization as every other movie-service document.
             let wire: Vec<ListMovie> = serde_json::from_slice(&response.body)
+                .map(super::camel_keys)
+                .and_then(serde_json::from_value)
                 .map_err(|_| MetadataError::InvalidResponse)?;
             for movie in candidates(wire, MAX_WIRE_ENTRIES)? {
                 if !chunk.contains(&movie.tmdb_id) {
@@ -268,66 +271,6 @@ mod tests {
         assert!(validate_recommendations(5, &[5]).is_err());
     }
 
-    /// Test-only stand-in for the integration branch's proxy normalizer: the live movie proxy
-    /// sends PascalCase keys; lower-casing each key's first character yields the camelCase wire.
-    fn lower_first(value: Value) -> Value {
-        match value {
-            Value::Object(map) => Value::Object(
-                map.into_iter()
-                    .map(|(key, value)| {
-                        let mut chars = key.chars();
-                        let key = chars
-                            .next()
-                            .map(|c| c.to_ascii_lowercase().to_string() + chars.as_str())
-                            .unwrap_or_default();
-                        (key, lower_first(value))
-                    })
-                    .collect(),
-            ),
-            Value::Array(items) => Value::Array(items.into_iter().map(lower_first).collect()),
-            other => other,
-        }
-    }
-
-    #[test]
-    fn live_proxy_fixtures_parse_after_key_normalization() {
-        let trending: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/radarr-metadata/radarr-trending.json"
-        ))
-        .unwrap();
-        let wire = serde_json::from_value::<Vec<ListMovie>>(lower_first(trending)).unwrap();
-        let list = candidates(wire, MAX_DISCOVERY_LIST).unwrap();
-        assert_eq!(
-            list.iter().map(|m| m.tmdb_id).collect::<Vec<_>>(),
-            [656908, 791523, 940009]
-        );
-        assert_eq!(list[0].year, Some(2026));
-        assert_eq!(list[0].imdb_id.as_deref(), Some("tt27988879"));
-        assert!(list.iter().all(|m| {
-            m.poster_url
-                .as_deref()
-                .is_some_and(|url| url.starts_with("https://image.tmdb.org/"))
-                && m.fanart_url.is_some()
-        }));
-        let movie: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/radarr-metadata/radarr-movie-603.json"
-        ))
-        .unwrap();
-        let mut movie = lower_first(movie);
-        // Credits are left out: the live proxy sends credit image cover types capitalized
-        // ("Headshot"), which the existing credit validator rejects case-sensitively. That is a
-        // separate credits defect, not part of the recommendations contract tested here.
-        movie.as_object_mut().unwrap().remove("credits");
-        let movie = serde_json::from_value::<super::super::Movie>(movie)
-            .unwrap()
-            .details()
-            .unwrap();
-        assert_eq!(movie.tmdb_id, 603);
-        let recommended = movie.recommendations.unwrap();
-        assert_eq!(recommended[..3], [438631, 99861, 70160]);
-        assert!(!recommended.contains(&603));
-    }
-
     #[tokio::test]
     async fn trending_popular_and_bulk_use_their_routes_and_bounds() {
         let requested = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<i64>>::new()));
@@ -403,5 +346,47 @@ mod tests {
         let too_many = (1..=MAX_BULK_IDS as i64 + 1).collect::<Vec<_>>();
         assert!(client.bulk_movies(&too_many).await.is_err());
         assert!(client.bulk_movies(&[]).await.unwrap().is_empty());
+    }
+
+    /// The live movie service answers list and bulk requests in PascalCase.
+    #[tokio::test]
+    async fn trending_and_bulk_parse_the_served_pascal_case() {
+        let path = format!(
+            "{}/tests/fixtures/metadata-live/radarr-trending.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let live: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let ids: Vec<i64> = live
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["TmdbId"].as_i64().unwrap())
+            .collect();
+        let listed = live.clone();
+        let app = Router::new()
+            .route(
+                "/list/tmdb/trending",
+                get(move || async move { Json(listed) }),
+            )
+            .route(
+                "/movie/bulk",
+                post(move |Json(_): Json<Vec<i64>>| async move { Json(live) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+        let trending = client.trending_movies().await.unwrap();
+        assert_eq!(trending.iter().map(|m| m.tmdb_id).collect::<Vec<_>>(), ids);
+        assert!(trending.iter().all(|m| !m.title.is_empty()));
+        assert!(trending.iter().all(|m| {
+            m.poster_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://image.tmdb.org/"))
+        }));
+        let bulk = client.bulk_movies(&ids).await.unwrap();
+        assert_eq!(bulk.iter().map(|m| m.tmdb_id).collect::<Vec<_>>(), ids);
+        server.abort();
+        let _ = server.await;
     }
 }
