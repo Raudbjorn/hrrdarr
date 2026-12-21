@@ -211,6 +211,11 @@ pub struct ImplementationSchema {
     pub description: &'static str,
     pub kind: ImplementationKind,
     pub domains: Vec<MediaDomain>,
+    /// The events delivered for TV, in matrix order; empty without the TV domain. Triggers for
+    /// any other event are refused when saved.
+    pub tv_events: Vec<super::events::EventKind>,
+    /// The events delivered for movies, in matrix order; empty without the movie domain.
+    pub movie_events: Vec<super::events::EventKind>,
     pub fields: Vec<Field>,
 }
 

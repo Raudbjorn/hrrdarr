@@ -147,6 +147,34 @@ pub fn validate(input: &NotificationInput, stored_secrets: &BTreeSet<String>) ->
             )));
         }
     }
+    for (flags, domain, label) in [
+        (
+            input.tv.as_ref().map(|s| Flags::from(&s.triggers)),
+            MediaDomain::Tv,
+            "tv",
+        ),
+        (
+            input.movies.as_ref().map(|s| Flags::from(&s.triggers)),
+            MediaDomain::Movies,
+            "movies",
+        ),
+    ] {
+        let Some(flags) = flags else { continue };
+        if let Some((_, kind)) = catalog::flag_kinds(&flags)
+            .into_iter()
+            .find(|(on, kind)| *on && !catalog::supports(implementation.name, domain, *kind))
+        {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "notification_event_unsupported",
+                format!(
+                    "{} does not deliver {} events for {label}",
+                    implementation.label,
+                    kind.as_str()
+                ),
+            ));
+        }
+    }
     if let Some(tv) = &input.tv {
         check_flags(Flags::from(&tv.triggers), "tv")?;
         check_tags(&tv.tag_ids, "tv")?;
@@ -684,8 +712,10 @@ pub(crate) async fn read(c: &Connection, id: &str) -> Result<Option<Notification
         )
         .await?;
     while let Some(r) = rows.next().await? {
-        let f = flags_from(&r)?;
         let media: String = r.get(0)?;
+        let domain = MediaDomain::parse(&media).map_err(|_| libsql::Error::InvalidColumnType)?;
+        // Triggers saved before the event table existed are reported as they deliver: off.
+        let f = catalog::mask(&n.implementation, domain, flags_from(&r)?);
         let mut tags = Vec::new();
         let mut t = c
             .query(
