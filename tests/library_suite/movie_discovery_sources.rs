@@ -271,7 +271,9 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
     assert_eq!(h.peer.lock().unwrap()["bulk"], json!([]));
 
     // Artwork ownership: a trending library title keeps the sources its own refresh recorded, a
-    // candidate keeps covers recorded elsewhere, and an unreferenced stale owner is swept.
+    // candidate keeps covers recorded elsewhere, and an unreferenced stale owner is swept. Review
+    // threads 14 and 20: 505 has catalog-only metadata (as a collection member without images
+    // leaves) and still receives the feed's poster, because it is not a library title.
     h.peer.lock().unwrap()["trending"] = json!([
         film(501, "Shared", 2001),
         film(505, "Trend", 2005),
@@ -281,7 +283,8 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
         "INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES
            ('movie',101,'banner','https://image.tmdb.org/t/p/original/101-banner.jpg',unixepoch()),
            ('movie',506,'logo','https://image.tmdb.org/t/p/original/506-logo.png',unixepoch()),
-           ('movie',999,'poster','https://image.tmdb.org/t/p/original/999.jpg',0);",
+           ('movie',999,'poster','https://image.tmdb.org/t/p/original/999.jpg',0);
+         INSERT INTO movie_metadata(tmdb_id,title,year) VALUES(505,'Trend',2005);",
     )
     .await?;
     let run = h.refresh_feed("succeeded").await;
@@ -464,6 +467,37 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
         h.get("/api/v1/movies/discover").await["feed"]["revision"],
         2
     );
+    // Review thread 15: with nothing to recommend no bulk request is made, so an empty
+    // recommendation set is not a successful fetch; the outage still fails and freshness holds.
+    let refreshed_at = h.get("/api/v1/movies/discover").await["feed"]["refreshed_at"].clone();
+    c.execute("DELETE FROM movie_recommendations", ()).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let failed = h.refresh_feed("failed").await;
+    assert_eq!(failed["error_code"], "metadata_unavailable");
+    let feed = h.get("/api/v1/movies/discover").await["feed"].clone();
+    assert_eq!(
+        (&feed["revision"], &feed["refreshed_at"]),
+        (&json!(2), &refreshed_at)
+    );
+    // Review thread 12: a stale snapshot after a failed refresh is retried once per day, not on
+    // every compatibility read.
+    c.execute(
+        "UPDATE movie_discovery_feed SET refreshed_at=refreshed_at-86400",
+        (),
+    )
+    .await?;
+    let queued = "SELECT count(*) FROM discovery_refresh_commands WHERE status='queued'";
+    h.get("/radarr/api/v3/importlist/movie?includeTrending=true")
+        .await;
+    assert_eq!(h.scalar(queued).await, 0);
+    c.execute(
+        "UPDATE discovery_refresh_commands SET created_at=created_at-86400,started_at=started_at-86400,completed_at=completed_at-86400",
+        (),
+    )
+    .await?;
+    h.get("/radarr/api/v3/importlist/movie?includeTrending=true")
+        .await;
+    assert_eq!(h.scalar(queued).await, 1);
     Ok(())
 }
 
@@ -693,5 +727,48 @@ async fn an_interrupted_refresh_recovers_without_a_partial_snapshot() -> Result<
     .await?;
     driver.step().await.unwrap();
     assert_eq!(h.scalar(automatic).await, 1);
+
+    // Review thread 13: a refresh that recovery fails as interrupted is pruned like any settled
+    // run, so the terminal history stays bounded.
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25)
+         INSERT INTO discovery_refresh_commands(id,name,origin,status,attempts,next_attempt_at,created_at,started_at,completed_at)
+         SELECT printf('00000000-0000-0000-0000-%012d',i),'refresh_discovery','manual','succeeded',1,i,i,i,i FROM n;
+         INSERT INTO interrupt_once VALUES(1);",
+    )
+    .await?;
+    let terminal =
+        "SELECT count(*) FROM discovery_refresh_commands WHERE status IN ('succeeded','failed')";
+    assert!(h.scalar(terminal).await > 20);
+    let (status, queued) = h
+        .call(
+            "POST",
+            "/api/v1/movies/discover/refresh-commands",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, 202, "{queued}");
+    let mut gave_up = Value::Null;
+    for _ in 0..16 {
+        let _ = driver.step().await;
+        gave_up = h
+            .get("/api/v1/movies/discover/refresh-commands?limit=1")
+            .await;
+        if h.scalar(
+            "SELECT count(*) FROM discovery_refresh_commands WHERE error_code='interrupted'",
+        )
+        .await
+            == 1
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM discovery_refresh_commands WHERE error_code='interrupted' AND attempts=3")
+            .await,
+        1,
+        "{gave_up}"
+    );
+    assert_eq!(h.scalar(terminal).await, 20);
     Ok(())
 }

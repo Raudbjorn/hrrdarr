@@ -135,8 +135,9 @@ pub(crate) async fn enqueue(
     .await?;
     read(c, id).await
 }
-/// Queues an automatic refresh when the snapshot is missing or stale and none is active. Used by
-/// compatibility reads that must not contact the service themselves.
+/// Queues an automatic refresh when the snapshot is missing or stale and none is active or started
+/// within the stale interval, so a failing source is retried once per interval rather than on every
+/// read. Used by compatibility reads that must not contact the service themselves.
 pub(crate) async fn request_if_stale(db: &Database) -> Result<()> {
     let c = connection(db).await?;
     let tx = c
@@ -146,7 +147,7 @@ pub(crate) async fn request_if_stale(db: &Database) -> Result<()> {
         let timestamp = now()?;
         let stale = tx
             .query(
-                "SELECT NOT EXISTS(SELECT 1 FROM movie_discovery_feed WHERE refreshed_at>?)",
+                "SELECT NOT EXISTS(SELECT 1 FROM movie_discovery_feed WHERE refreshed_at>?1) AND NOT EXISTS(SELECT 1 FROM discovery_refresh_commands WHERE status IN ('queued','running') OR started_at>?1)",
                 [timestamp - STALE_SECONDS],
             )
             .await?
@@ -269,11 +270,21 @@ pub(super) async fn claim(
     read(c, id).await
 }
 /// A run interrupted before its snapshot commit is repeated from the start; nothing was written.
+/// A run that exhausts its attempts settles as failed and is pruned like any other settled run.
 pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Result<()> {
     let _ = code;
     c.execute(
         "UPDATE discovery_refresh_commands SET status=CASE WHEN attempts<?1 THEN 'queued' ELSE 'failed' END,next_attempt_at=?2,completed_at=CASE WHEN attempts<?1 THEN NULL ELSE ?2 END,error_code=CASE WHEN attempts<?1 THEN NULL ELSE 'interrupted' END WHERE status='running'",
         params![MAX_ATTEMPTS, timestamp],
+    )
+    .await?;
+    retain(c).await
+}
+/// Keeps the newest [`RETAINED_TERMINAL`] settled commands.
+async fn retain(c: &Connection) -> Result<()> {
+    c.execute(
+        "DELETE FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') AND id NOT IN (SELECT id FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') ORDER BY created_at DESC,id DESC LIMIT ?)",
+        [RETAINED_TERMINAL],
     )
     .await?;
     Ok(())
@@ -307,6 +318,9 @@ struct Fetched {
     trending: Option<Vec<DiscoveryCandidate>>,
     popular: Option<Vec<DiscoveryCandidate>>,
     recommendations: Option<Vec<(DiscoveryCandidate, i64)>>,
+    /// Some provider request succeeded. An empty recommendation set needs no request, so it
+    /// alone never makes a run successful.
+    contacted: bool,
 }
 fn source<T>(name: &str, result: std::result::Result<T, MetadataError>) -> Option<T> {
     match result {
@@ -350,6 +364,7 @@ async fn fetch(
     if started.elapsed() < RUN_BUDGET {
         fetched.popular = source("popular", client.popular_movies().await);
     }
+    fetched.contacted = fetched.trending.is_some() || fetched.popular.is_some();
     let ranked = recommended(c).await?;
     let ids = ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     let strength = ranked.into_iter().collect::<BTreeMap<_, _>>();
@@ -362,7 +377,10 @@ async fn fetch(
             break;
         }
         match source("recommendations", client.bulk_movies(chunk).await) {
-            Some(movies) => resolved.extend(movies),
+            Some(movies) => {
+                fetched.contacted = true;
+                resolved.extend(movies);
+            }
             None => {
                 complete = false;
                 break;
@@ -390,11 +408,14 @@ async fn candidate_artwork(c: &Connection, tmdb_id: i64, row: &Row) -> Result<()
     let Some(owner) = ArtworkOwner::movie(tmdb_id) else {
         return Ok(());
     };
-    if c.query("SELECT 1 FROM movie_metadata WHERE tmdb_id=?", [tmdb_id])
-        .await?
-        .next()
-        .await?
-        .is_some()
+    if c.query(
+        "SELECT 1 FROM movie_metadata d JOIN movies m ON m.metadata_id=d.id WHERE d.tmdb_id=?",
+        [tmdb_id],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
     {
         return Ok(());
     }
@@ -543,7 +564,7 @@ pub(super) async fn run(
         count(fetched.popular.as_ref().map(Vec::len)),
         count(fetched.recommendations.as_ref().map(Vec::len)),
     );
-    let outage = counts == (None, None, None);
+    let outage = !fetched.contacted;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -577,11 +598,7 @@ pub(super) async fn run(
             ],
         )
         .await?;
-        tx.execute(
-            "DELETE FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') AND id NOT IN (SELECT id FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') ORDER BY created_at DESC,id DESC LIMIT ?)",
-            [RETAINED_TERMINAL],
-        )
-        .await?;
+        retain(&tx).await?;
         Ok(())
     }
     .await;

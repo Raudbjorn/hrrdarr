@@ -14,10 +14,11 @@ try {
   const movies=[1,2,3].map(tmdb_id=>({tmdb_id,title:'Movie '+tmdb_id,year:2000+tmdb_id}));
   let current=movies;
   let stale=true;
-  let revision=3,refreshStatus='queued';
+  let revision=3,refreshStatus='queued',pending=null;
   const now=Math.floor(Date.now()/1000);
-  const command=()=>({id:'00000000-0000-4000-8000-000000000001',name:'refresh_discovery',origin:'manual',status:refreshStatus,attempts:1,created_at:now,started_at:now,completed_at:null,error_code:null,trending:null,popular:null,recommendations:null});
-  const feed=()=>({revision,refreshed_at:now-7200,trending_at:now-7200,popular_at:now-7200,recommendations_at:null,stale:false,refresh:null});
+  const AUTOMATIC='00000000-0000-4000-8000-000000000002';
+  const command=(id='00000000-0000-4000-8000-000000000001',origin='manual')=>({id,name:'refresh_discovery',origin,status:refreshStatus,attempts:1,created_at:now,started_at:now,completed_at:null,error_code:null,trending:null,popular:null,recommendations:null});
+  const feed=()=>({revision,refreshed_at:now-7200,trending_at:now-7200,popular_at:now-7200,recommendations_at:null,stale:false,refresh:pending});
   await page.route('**/api/**',async route=>{
     const request=route.request(),url=new URL(request.url());
     const send=items=>route.fulfill({json:{items,total:items.length,limit:25,offset:0}});
@@ -32,6 +33,9 @@ try {
       case '/api/v1/movies/discover/refresh-commands/'+command().id:
         refreshStatus='succeeded';revision++;
         return route.fulfill({json:command()});
+      case '/api/v1/movies/discover/refresh-commands/'+AUTOMATIC:
+        pending=null;refreshStatus='succeeded';revision++;
+        return route.fulfill({json:command(AUTOMATIC,'automatic')});
       case '/api/v1/movies/discover':{
         if(request.method()==='GET'){
           reads.push(url.searchParams);
@@ -66,6 +70,18 @@ try {
   assert.equal(reads.at(-1).has('trending'),false);
   await page.getByRole('checkbox',{name:'Import lists'}).check();
   await page.getByText(/^3 available/).waitFor();
+  // With every source off nothing stays listed or selected; turning one on again reloads.
+  const sourceBoxes=['Import lists','Trending','Popular','Recommended'].map(name=>page.getByRole('checkbox',{name,exact:true}));
+  for(const box of sourceBoxes.slice(0,3))await box.uncheck();
+  await page.getByText(/^1 available/).waitFor();
+  await page.getByRole('checkbox',{name:/Movie 3/}).check();
+  await page.getByText(/1 selected/).waitFor();
+  await sourceBoxes[3].uncheck();
+  await page.getByText('Choose at least one source.').waitFor();
+  assert.equal(await page.getByRole('checkbox',{name:/Movie \d/}).count(),0);
+  assert.equal(await page.getByText(/ available · /).count(),0);
+  for(const box of sourceBoxes)await box.check();
+  await page.getByText(/^3 available · 0 selected/).waitFor();
   // An explicit refresh runs as a command; discovery reloads at the new revision when it settles.
   const fetching=page.getByText('Fetching trending, popular and recommended movies…');
   await button('Refresh suggestions').click();
@@ -113,6 +129,14 @@ try {
   await button('Exclude selected movies').click();
   await page.getByText(/No new movies/).waitFor();
   assert.deepEqual(writes[2],{action:'exclude',movies:movies.slice(2),revision:4});
+  // A refresh queued elsewhere (here an automatic one) is followed, and discovery reloads after it.
+  refreshStatus='queued';pending=command(AUTOMATIC,'automatic');
+  await button('Refresh discovery').click();
+  await fetching.waitFor();
+  await fetching.waitFor({state:'detached'});
+  await page.getByText(/Suggestions refreshed 2 h ago/).waitFor();
+  assert.equal(revision,5);
+  assert.equal(pending,null);
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}
 
