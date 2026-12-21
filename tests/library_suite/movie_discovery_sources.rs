@@ -708,5 +708,48 @@ async fn an_interrupted_refresh_recovers_without_a_partial_snapshot() -> Result<
     .await?;
     driver.step().await.unwrap();
     assert_eq!(h.scalar(automatic).await, 1);
+
+    // Review thread 13: a refresh that recovery fails as interrupted is pruned like any settled
+    // run, so the terminal history stays bounded.
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25)
+         INSERT INTO discovery_refresh_commands(id,name,origin,status,attempts,next_attempt_at,created_at,started_at,completed_at)
+         SELECT printf('00000000-0000-0000-0000-%012d',i),'refresh_discovery','manual','succeeded',1,i,i,i,i FROM n;
+         INSERT INTO interrupt_once VALUES(1);",
+    )
+    .await?;
+    let terminal =
+        "SELECT count(*) FROM discovery_refresh_commands WHERE status IN ('succeeded','failed')";
+    assert!(h.scalar(terminal).await > 20);
+    let (status, queued) = h
+        .call(
+            "POST",
+            "/api/v1/movies/discover/refresh-commands",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, 202, "{queued}");
+    let mut gave_up = Value::Null;
+    for _ in 0..16 {
+        let _ = driver.step().await;
+        gave_up = h
+            .get("/api/v1/movies/discover/refresh-commands?limit=1")
+            .await;
+        if h.scalar(
+            "SELECT count(*) FROM discovery_refresh_commands WHERE error_code='interrupted'",
+        )
+        .await
+            == 1
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM discovery_refresh_commands WHERE error_code='interrupted' AND attempts=3")
+            .await,
+        1,
+        "{gave_up}"
+    );
+    assert_eq!(h.scalar(terminal).await, 20);
     Ok(())
 }

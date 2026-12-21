@@ -269,11 +269,21 @@ pub(super) async fn claim(
     read(c, id).await
 }
 /// A run interrupted before its snapshot commit is repeated from the start; nothing was written.
+/// A run that exhausts its attempts settles as failed and is pruned like any other settled run.
 pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Result<()> {
     let _ = code;
     c.execute(
         "UPDATE discovery_refresh_commands SET status=CASE WHEN attempts<?1 THEN 'queued' ELSE 'failed' END,next_attempt_at=?2,completed_at=CASE WHEN attempts<?1 THEN NULL ELSE ?2 END,error_code=CASE WHEN attempts<?1 THEN NULL ELSE 'interrupted' END WHERE status='running'",
         params![MAX_ATTEMPTS, timestamp],
+    )
+    .await?;
+    retain(c).await
+}
+/// Keeps the newest [`RETAINED_TERMINAL`] settled commands.
+async fn retain(c: &Connection) -> Result<()> {
+    c.execute(
+        "DELETE FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') AND id NOT IN (SELECT id FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') ORDER BY created_at DESC,id DESC LIMIT ?)",
+        [RETAINED_TERMINAL],
     )
     .await?;
     Ok(())
@@ -587,11 +597,7 @@ pub(super) async fn run(
             ],
         )
         .await?;
-        tx.execute(
-            "DELETE FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') AND id NOT IN (SELECT id FROM discovery_refresh_commands WHERE status IN ('succeeded','failed') ORDER BY created_at DESC,id DESC LIMIT ?)",
-            [RETAINED_TERMINAL],
-        )
-        .await?;
+        retain(&tx).await?;
         Ok(())
     }
     .await;
