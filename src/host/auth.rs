@@ -616,12 +616,20 @@ async fn require(
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
             Ok(true) => {
-                // Backups and process controls affect both libraries.
-                let backup_write = !request.method().is_safe()
+                // Backups and process controls affect both libraries. A backup also holds the
+                // administrator's password hash, so neither downloading one nor staging a
+                // restore may rest on an application key alone: together they would let a key
+                // install its own administrator.
+                let safe = request.method().is_safe();
+                let backup_write = (!safe
                     && (path.starts_with("/sonarr/api/v3/system/backup/")
                         || path.starts_with("/radarr/api/v3/system/backup/")
                         || path.starts_with("/sonarr/api/v3/config/host/")
-                        || path.starts_with("/radarr/api/v3/config/host/"));
+                        || path.starts_with("/radarr/api/v3/config/host/")
+                        || path.starts_with("/api/v1/system/backups/")
+                        || path.starts_with("/api/v1/system/restore")
+                        || path == "/api/v1/system/backup-settings"))
+                    || (path.starts_with("/api/v1/system/backups/") && path.ends_with("/download"));
                 let process_control = matches!(
                     path,
                     "/sonarr/api/v3/system/restart"

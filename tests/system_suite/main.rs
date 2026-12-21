@@ -9,6 +9,7 @@ mod health_engine;
 mod health_indexer_client;
 mod health_path_diagnostics;
 mod host_api;
+mod host_auth;
 mod host_forwarding;
 mod host_preferences;
 mod import_api;
