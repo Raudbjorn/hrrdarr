@@ -23,7 +23,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -70,6 +70,9 @@ struct Fixture {
     replies: Mutex<HashMap<String, Reply>>,
     hits: Mutex<Vec<(String, Option<String>)>>,
     delay_ms: AtomicU64,
+    /// While set, every provider request waits for `release` before answering.
+    held: AtomicBool,
+    release: tokio::sync::Notify,
 }
 impl Fixture {
     fn set(&self, path: &str, reply: Reply) {
@@ -117,6 +120,9 @@ async fn provider(State(f): State<Arc<Fixture>>, uri: Uri, headers: HeaderMap) -
         .lock()
         .unwrap()
         .push((path.clone(), condition.clone()));
+    if f.held.load(Ordering::SeqCst) {
+        f.release.notified().await;
+    }
     let delay = f.delay_ms.load(Ordering::SeqCst);
     if delay > 0 {
         tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -958,7 +964,8 @@ async fn a_source_replaced_during_its_download_is_not_served() -> TestResult {
     let owner = ArtworkOwner::movie(60).unwrap();
     let url = format!("{}/api/v1/artwork/movie/60/poster", env.base);
     env.fixture.image(POSTER_PATH, gif(60));
-    env.fixture.delay_ms.store(1_500, Ordering::SeqCst);
+    // The provider holds the download until the replacement has committed, however long that takes.
+    env.fixture.held.store(true, Ordering::SeqCst);
     env.record(owner, &[(CoverType::Poster, POSTER)]).await;
     let request = tokio::spawn(env.client.get(url).send());
     // The provider has the request; a refresh now records a different poster.
@@ -970,11 +977,14 @@ async fn a_source_replaced_during_its_download_is_not_served() -> TestResult {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    env.fixture.delay_ms.store(0, Ordering::SeqCst);
     let next = "https://image.tmdb.org/t/p/original/next.gif";
     env.fixture
         .image("/image.tmdb.org/t/p/original/next.gif", gif(61));
     env.record(owner, &[(CoverType::Poster, next)]).await;
+    // Only now does the old download get its bytes. `notify_one` keeps the permit if the
+    // provider has not reached its wait yet.
+    env.fixture.held.store(false, Ordering::SeqCst);
+    env.fixture.release.notify_one();
     // The superseded bytes are neither served nor cached.
     assert_eq!(request.await??.status(), 409);
     assert!(env.cache_files().is_empty());
