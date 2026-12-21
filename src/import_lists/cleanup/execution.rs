@@ -64,11 +64,17 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
             return Ok(true);
         }
     };
-    // Each batch removes its files' records, so the owner's remaining files shrink every turn.
+    // Each batch removes its files' records, so the claimed files remaining shrink every turn.
     // The bound stops a batch that keeps reporting success without removing anything.
     let mut batches = 0;
     loop {
-        let ids = files(db, p.owner).await?;
+        let ids = match files(db, &p).await? {
+            Some(ids) => ids,
+            None => {
+                finish(db, &p, "blocked", "claimed_files_unknown").await?;
+                return Ok(true);
+            }
+        };
         if ids.is_empty() {
             break;
         }
@@ -86,6 +92,20 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
                 return Ok(true);
             }
         }
+    }
+    // A file the claim did not see (a replacement imported meanwhile) means the owner is wanted
+    // again or changed; keep it and the owner.
+    let c = db.connect().await?;
+    let unclaimed = scalar(
+        &c,
+        "SELECT count(*) FROM movie_files WHERE movie_id=?",
+        [p.owner],
+    )
+    .await?;
+    drop(c);
+    if unclaimed != 0 {
+        finish(db, &p, "blocked", "owner_changed").await?;
+        return Ok(true);
     }
     retire(db, &p).await?;
     Ok(true)
@@ -155,7 +175,9 @@ async fn claim(db: &Database, p: &Pending) -> Result<Option<&'static str>> {
     }
     let claimed = tx
         .execute(
-            "UPDATE list_cleanup_effects SET result='running',updated_at=? WHERE media_type='movies' AND generation=? AND owner_id=? AND result='admitted'",
+            "UPDATE list_cleanup_effects SET result='running',updated_at=?,
+               claimed_files=(SELECT json_group_array(json_array(id,path)) FROM (SELECT id,path FROM movie_files WHERE movie_id=?3 ORDER BY id))
+             WHERE media_type='movies' AND generation=?2 AND owner_id=?3 AND result='admitted'",
             params![now(), p.generation, p.owner],
         )
         .await?;
@@ -182,22 +204,40 @@ async fn claim(db: &Database, p: &Pending) -> Result<Option<&'static str>> {
     Ok(None)
 }
 
-async fn files(db: &Database, owner: i64) -> Result<Vec<i64>> {
+/// The claimed files still recorded for the owner under the same id and path. `None` when the
+/// effect has no claimed set, so nothing may be deleted.
+async fn files(db: &Database, p: &Pending) -> Result<Option<Vec<i64>>> {
     let c = db.connect().await?;
+    let claimed: Option<String> = c
+        .query(
+            "SELECT claimed_files FROM list_cleanup_effects WHERE media_type='movies' AND generation=? AND owner_id=?",
+            params![p.generation, p.owner],
+        )
+        .await?
+        .next()
+        .await?
+        .map(|row| row.get(0))
+        .transpose()?
+        .flatten();
+    let Some(claimed) = claimed else {
+        return Ok(None);
+    };
     let mut rows = c
         .query(
             &format!(
-                "SELECT id FROM movie_files WHERE movie_id=? ORDER BY id LIMIT {}",
+                "SELECT f.id FROM movie_files f JOIN json_each(?2) j
+                   ON f.id=json_extract(j.value,'$[0]') AND f.path=json_extract(j.value,'$[1]')
+                 WHERE f.movie_id=?1 ORDER BY f.id LIMIT {}",
                 deletion::MAX_DELETE_IDS
             ),
-            [owner],
+            params![p.owner, claimed],
         )
         .await?;
     let mut ids = Vec::new();
     while let Some(row) = rows.next().await? {
         ids.push(row.get(0)?);
     }
-    Ok(ids)
+    Ok(Some(ids))
 }
 
 async fn retire(db: &Database, p: &Pending) -> Result<()> {

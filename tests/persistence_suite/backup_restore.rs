@@ -1934,6 +1934,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE list_cleanup_effects DROP COLUMN digest;
                  ALTER TABLE list_cleanup_effects DROP COLUMN file_mode;
                  ALTER TABLE list_cleanup_effects DROP COLUMN reason;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN claimed_files;
                  ALTER TABLE list_cleanup_effects DROP COLUMN updated_at;"
             }
             // 0165 adds two tables with their indexes and one index on movie_credits; its

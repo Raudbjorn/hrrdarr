@@ -53,6 +53,10 @@ ALTER TABLE list_cleanup_effects ADD COLUMN epoch INTEGER;
 ALTER TABLE list_cleanup_effects ADD COLUMN digest TEXT;
 ALTER TABLE list_cleanup_effects ADD COLUMN file_mode TEXT CHECK(file_mode IS NULL OR file_mode IN ('recycle','permanent'));
 ALTER TABLE list_cleanup_effects ADD COLUMN reason TEXT;
+-- The owner's files as [id,path] pairs when the claim committed. A resumed removal deletes only
+-- these, so a file imported after the claim is never removed.
+ALTER TABLE list_cleanup_effects ADD COLUMN claimed_files TEXT
+  CHECK(claimed_files IS NULL OR (json_valid(claimed_files) AND json_type(claimed_files)='array'));
 ALTER TABLE list_cleanup_effects ADD COLUMN updated_at INTEGER;
 CREATE INDEX list_cleanup_effects_pending ON list_cleanup_effects(media_type,generation,owner_id)
   WHERE result IN ('admitted','running');

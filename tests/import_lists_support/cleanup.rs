@@ -566,8 +566,7 @@ async fn a_claimed_removal_resumes_after_a_restart_and_recycles() {
     sync(&h, &id).await;
     sync(&h, &id).await;
     // The process stopped after the claim, before any file left.
-    h.sql("UPDATE list_cleanup_effects SET result='running' WHERE result='admitted'")
-        .await;
+    h.sql(CLAIM).await;
     assert_eq!(drain(&h).await, 1);
     assert_eq!(effect(&h).await, ("applied".into(), None));
     assert!(!file.exists());
@@ -971,4 +970,44 @@ async fn a_log_policy_never_holds_up_a_confirmed_wipe() {
             .await,
         1
     );
+}
+
+/// What the worker's claim writes, for tests that stop the process right after it.
+const CLAIM: &str = "UPDATE list_cleanup_effects SET result='running',claimed_files=(SELECT json_group_array(json_array(id,path)) FROM movie_files WHERE movie_id=list_cleanup_effects.owner_id) WHERE result='admitted'";
+
+/// A removal claimed before a restart deletes only the files it claimed. A replacement imported
+/// after the claim survives, and so does its owner.
+#[tokio::test]
+async fn a_resumed_removal_never_deletes_a_file_imported_after_its_claim() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let old = movie_file(&h, 81, "Film.mkv", b"old").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    h.sql(CLAIM).await;
+    // While stopped, a replacement import swaps the owner's file record.
+    let new = old.with_file_name("Film.Proper.mkv");
+    std::fs::write(&new, b"replacement").unwrap();
+    h.sql(&format!(
+        "UPDATE movie_files SET path='{}' WHERE path='{}'",
+        new.display(),
+        old.display()
+    ))
+    .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(
+        effect(&h).await,
+        ("blocked".into(), Some("owner_changed".into()))
+    );
+    assert_eq!(std::fs::read(&new).unwrap(), b"replacement");
+    assert_eq!(tmdb_count(&h, 81).await, 1);
+    assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+    let status = operator.call("GET", &path, Value::Null, 200).await;
+    assert_eq!(status["blocked_reason"], "owner_changed");
 }
