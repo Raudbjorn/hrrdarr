@@ -624,5 +624,16 @@ async fn an_interrupted_refresh_recovers_without_a_partial_snapshot() -> Result<
         .await,
         0
     );
+    // A day-old snapshot is refreshed automatically (once per day, even after an outage).
+    driver.step().await.unwrap();
+    let automatic = "SELECT count(*) FROM discovery_refresh_commands WHERE origin='automatic'";
+    assert_eq!(h.scalar(automatic).await, 0);
+    c.execute_batch(
+        "UPDATE movie_discovery_feed SET refreshed_at=refreshed_at-86400;
+         UPDATE discovery_refresh_commands SET created_at=created_at-86400,started_at=started_at-86400,completed_at=completed_at-86400;",
+    )
+    .await?;
+    driver.step().await.unwrap();
+    assert_eq!(h.scalar(automatic).await, 1);
     Ok(())
 }

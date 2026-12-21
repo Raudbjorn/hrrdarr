@@ -1,0 +1,877 @@
+[
+  {
+    "TmdbId": 656908,
+    "ImdbId": "tt27988879",
+    "Title": "Ramayana: Rise of a Legend",
+    "Overview": "An ancient epic follows a young prince and princess whose marriage and subsequent exile mark the beginning of a legendary journey. Their story of love, duty and destiny sets the stage for greater challenges ahead.",
+    "OriginalTitle": "रामायणम्",
+    "OriginalLanguage": "hi",
+    "TitleSlug": "656908",
+    "Runtime": 195,
+    "Popularity": 105.0675,
+    "Softcore": false,
+    "Year": 2026,
+    "Premier": "2026-10-27T00:00:00Z",
+    "InCinema": "2026-11-05T00:00:00Z",
+    "DigitalRelease": "2026-12-17T00:00:00Z",
+    "PhysicalRelease": null,
+    "Images": [
+      {
+        "CoverType": "Poster",
+        "Url": "https://image.tmdb.org/t/p/original/vBQ7wks68OhJKlb3RnXSl2yXBXK.jpg"
+      },
+      {
+        "CoverType": "Fanart",
+        "Url": "https://image.tmdb.org/t/p/original/prbMZ3DPf8taS6JYQd6igPnm2mA.jpg"
+      },
+      {
+        "CoverType": "ClearLogo",
+        "Url": "https://image.tmdb.org/t/p/w500/xsMGmNELfdLQrzbCcgaGgbBYv7B.png"
+      }
+    ],
+    "Ratings": [
+      {
+        "Count": 102,
+        "Value": 7.3,
+        "Origin": "Tmdb",
+        "Type": "User"
+      }
+    ],
+    "MovieRatings": {
+      "Tmdb": {
+        "Count": 102,
+        "Value": 7.3,
+        "Type": "User"
+      },
+      "Imdb": {
+        "Count": 49258,
+        "Value": 8.1,
+        "Type": "User"
+      },
+      "Metacritic": null,
+      "RottenTomatoes": {
+        "Count": 0,
+        "Value": 79,
+        "Type": "User"
+      },
+      "Trakt": null
+    },
+    "Genres": [
+      "Action",
+      "Adventure",
+      "Fantasy"
+    ],
+    "Keywords": [
+      "awestruck",
+      "based on myths, legends or folklore",
+      "celebratory",
+      "epic",
+      "epic fantasy",
+      "exuberant",
+      "high fantasy",
+      "hindu mythology",
+      "joyful",
+      "ramayana",
+      "ravana"
+    ],
+    "Collection": {
+      "TmdbId": 1389156,
+      "Name": "World of Ramayana"
+    },
+    "YoutubeTrailerId": "AYkPRN874m8",
+    "Homepage": "http://ramayanariseofalegend.com/",
+    "AlternativeTitles": [
+      {
+        "Language": "en",
+        "Title": "ராமாயணம்",
+        "Type": "Tmdb"
+      }
+    ],
+    "Translations": [
+      {
+        "Language": "af-ZA",
+        "Title": "Ramayana",
+        "Overview": "In een era van gode en konings hang die lot van wêrelde aan een sydraad. Rama, een prins gedryf deur plig, opoffering en geregtigheid, moet die stryd aanknoop met Ravana – een onsterflike heerser wat deur hoogmoed en wraaksug aangevuur word, en wat kragtig genoeg is om die heelal te verwoes.",
+        "Images": []
+      }
+    ],
+    "Recommendations": [
+      {
+        "TmdbId": 120,
+        "Title": "The Lord of the Rings: The Fellowship of the Ring"
+      },
+      {
+        "TmdbId": 122,
+        "Title": "The Lord of the Rings: The Return of the King"
+      },
+      {
+        "TmdbId": 121,
+        "Title": "The Lord of the Rings: The Two Towers"
+      },
+      {
+        "TmdbId": 2493,
+        "Title": "The Princess Bride"
+      },
+      {
+        "TmdbId": 68735,
+        "Title": "Warcraft"
+      },
+      {
+        "TmdbId": 81005,
+        "Title": "Jack the Giant Slayer"
+      },
+      {
+        "TmdbId": 763215,
+        "Title": "Damsel"
+      },
+      {
+        "TmdbId": 1729,
+        "Title": "The Forbidden Kingdom"
+      },
+      {
+        "TmdbId": 123,
+        "Title": "The Lord of the Rings"
+      },
+      {
+        "TmdbId": 779782,
+        "Title": "The School for Good and Evil"
+      }
+    ],
+    "Credits": {
+      "Cast": [
+        {
+          "Name": "Ranbir Kapoor",
+          "Order": 0,
+          "Character": "Rama / Parashurama",
+          "TmdbId": 85034,
+          "CreditId": "637dba3fefe37c0083756eef",
+          "Images": [
+            {
+              "CoverType": "Headshot",
+              "Url": "https://image.tmdb.org/t/p/h632/ymYNHV9luwgyrw17NXHqbOWTQkg.jpg"
+            }
+          ]
+        }
+      ],
+      "Crew": [
+        {
+          "Name": "Nitesh Tiwari",
+          "Order": 0,
+          "Job": "Director",
+          "Department": "Directing",
+          "TmdbId": 1042010,
+          "CreditId": "5dfc9f9665686e0018905767",
+          "Images": [
+            {
+              "CoverType": "Headshot",
+              "Url": "https://image.tmdb.org/t/p/h632/h80yPI8rDKlUk29dWFFl6Is8J0P.jpg"
+            }
+          ]
+        }
+      ]
+    },
+    "Studio": "Monster Mind Creations",
+    "Studios": [
+      {
+        "TmdbId": 215476,
+        "Name": "Monster Mind Creations"
+      },
+      {
+        "TmdbId": 264230,
+        "Name": "Prime Focus Studios"
+      },
+      {
+        "TmdbId": 31922,
+        "Name": "DNEG"
+      }
+    ],
+    "Certifications": [
+      {
+        "Country": "AR",
+        "Certification": "ATP"
+      },
+      {
+        "Country": "AU",
+        "Certification": "M"
+      },
+      {
+        "Country": "BR",
+        "Certification": "12"
+      },
+      {
+        "Country": "CL",
+        "Certification": "TE+7"
+      },
+      {
+        "Country": "CZ",
+        "Certification": "U"
+      },
+      {
+        "Country": "DE",
+        "Certification": "12"
+      },
+      {
+        "Country": "GB",
+        "Certification": "12A"
+      },
+      {
+        "Country": "HK",
+        "Certification": "IIB"
+      },
+      {
+        "Country": "IE",
+        "Certification": "12A"
+      },
+      {
+        "Country": "IN",
+        "Certification": "U"
+      },
+      {
+        "Country": "LT",
+        "Certification": "N-13"
+      },
+      {
+        "Country": "LV",
+        "Certification": "16+"
+      },
+      {
+        "Country": "MX",
+        "Certification": "B"
+      },
+      {
+        "Country": "PH",
+        "Certification": "PG"
+      },
+      {
+        "Country": "PL",
+        "Certification": "16"
+      },
+      {
+        "Country": "SE",
+        "Certification": "11"
+      },
+      {
+        "Country": "SG",
+        "Certification": "PG13"
+      },
+      {
+        "Country": "SK",
+        "Certification": "12"
+      },
+      {
+        "Country": "TR",
+        "Certification": "10+"
+      },
+      {
+        "Country": "UA",
+        "Certification": "12+"
+      },
+      {
+        "Country": "US",
+        "Certification": "PG-13"
+      }
+    ]
+  },
+  {
+    "TmdbId": 791523,
+    "ImdbId": "tt2056785",
+    "Title": "Wildwood",
+    "Overview": "Prue and her classmate Curtis are drawn into a magical forest filled with enchanted creatures, loyal allies, and formidable adversaries as they embark on a desperate quest to rescue Prue's abducted baby brother from a murder of crows led by a mysterious woman named Alexandra.",
+    "OriginalTitle": "Wildwood",
+    "OriginalLanguage": "en",
+    "TitleSlug": "791523",
+    "Runtime": 132,
+    "Popularity": 68.6935,
+    "Softcore": false,
+    "Year": 2026,
+    "Premier": "2026-10-11T00:00:00Z",
+    "InCinema": "2026-10-22T00:00:00Z",
+    "DigitalRelease": "2026-12-08T00:00:00Z",
+    "PhysicalRelease": "2027-01-12T00:00:00Z",
+    "Images": [
+      {
+        "CoverType": "Poster",
+        "Url": "https://image.tmdb.org/t/p/original/snFM00mpNAfUzUtkdEW0uDEvXA0.jpg"
+      },
+      {
+        "CoverType": "Fanart",
+        "Url": "https://image.tmdb.org/t/p/original/cf7cL3raEGYTGa3qT8LOas7QWgN.jpg"
+      },
+      {
+        "CoverType": "ClearLogo",
+        "Url": "https://image.tmdb.org/t/p/w500/g9MoyXHtNgaR1UC2MoztL80iZl3.png"
+      }
+    ],
+    "Ratings": [
+      {
+        "Count": 528,
+        "Value": 8.268,
+        "Origin": "Tmdb",
+        "Type": "User"
+      }
+    ],
+    "MovieRatings": {
+      "Tmdb": {
+        "Count": 528,
+        "Value": 8.268,
+        "Type": "User"
+      },
+      "Imdb": {
+        "Count": 44215,
+        "Value": 8.4,
+        "Type": "User"
+      },
+      "Metacritic": {
+        "Count": 0,
+        "Value": 88,
+        "Type": "User"
+      },
+      "RottenTomatoes": {
+        "Count": 0,
+        "Value": 97,
+        "Type": "User"
+      },
+      "Trakt": null
+    },
+    "Genres": [
+      "Animation",
+      "Fantasy",
+      "Adventure"
+    ],
+    "Keywords": [
+      "based on novel or book",
+      "bewildered",
+      "coyote",
+      "enchanted forest",
+      "epic adventure",
+      "fairytale",
+      "forest",
+      "horse",
+      "incredulous",
+      "intense",
+      "kidnapped baby",
+      "magic",
+      "oregon, usa",
+      "owl",
+      "portland, oregon",
+      "rescue mission",
+      "satanism",
+      "stop motion"
+    ],
+    "Collection": null,
+    "YoutubeTrailerId": "bJQGtSeLPII",
+    "Homepage": "https://wildwoodmovie.com",
+    "AlternativeTitles": [
+      {
+        "Language": "uk",
+        "Title": "Дикий ліс",
+        "Type": "Tmdb"
+      }
+    ],
+    "Translations": [
+      {
+        "Language": "af-ZA",
+        "Title": "Wildwood",
+        "Overview": "Prue en haar klasmaat Curtis word meegevoer na een verbode, magiese woud – een ryk wat wemel van betowerde wesens, lojale bondgenote en gedugte teenstanders – terwyl hulle een desperate sending aanpak om Prue se bababoetie, Mac, te red; hy is ontvoer deur kraaie wat onder bevel staan ​​van een geheimsinnige vrou genaamd Alexandra.",
+        "Images": []
+      }
+    ],
+    "Recommendations": [
+      {
+        "TmdbId": 1007757,
+        "Title": "Swapped"
+      },
+      {
+        "TmdbId": 10315,
+        "Title": "Fantastic Mr. Fox"
+      },
+      {
+        "TmdbId": 9325,
+        "Title": "The Jungle Book"
+      },
+      {
+        "TmdbId": 1140521,
+        "Title": "The Magic Faraway Tree"
+      },
+      {
+        "TmdbId": 116711,
+        "Title": "Epic"
+      },
+      {
+        "TmdbId": 10539,
+        "Title": "James and the Giant Peach"
+      },
+      {
+        "TmdbId": 15139,
+        "Title": "The Pagemaster"
+      },
+      {
+        "TmdbId": 13225,
+        "Title": "FernGully: The Last Rainforest"
+      },
+      {
+        "TmdbId": 10837,
+        "Title": "DuckTales: The Movie - Treasure of the Lost Lamp"
+      },
+      {
+        "TmdbId": 575094,
+        "Title": "Abigail"
+      }
+    ],
+    "Credits": {
+      "Cast": [
+        {
+          "Name": "Peyton Elizabeth Lee",
+          "Order": 0,
+          "Character": "Prue McKeel (voice)",
+          "TmdbId": 1768964,
+          "CreditId": "6307937e18864b0080e39cd8",
+          "Images": [
+            {
+              "CoverType": "Headshot",
+              "Url": "https://image.tmdb.org/t/p/h632/ligDkFcgi5dE5SQpiaPX67FU1wy.jpg"
+            }
+          ]
+        }
+      ],
+      "Crew": [
+        {
+          "Name": "Travis Knight",
+          "Order": 0,
+          "Job": "Director",
+          "Department": "Directing",
+          "TmdbId": 1033661,
+          "CreditId": "6142816d2bcf6700926357f2",
+          "Images": [
+            {
+              "CoverType": "Headshot",
+              "Url": "https://image.tmdb.org/t/p/h632/5JmhiYsF0H1geSwbX5NtByZuJjC.jpg"
+            }
+          ]
+        }
+      ]
+    },
+    "Studio": "LAIKA",
+    "Studios": [
+      {
+        "TmdbId": 11537,
+        "Name": "LAIKA"
+      }
+    ],
+    "Certifications": [
+      {
+        "Country": "AR",
+        "Certification": "ATP"
+      },
+      {
+        "Country": "AU",
+        "Certification": "M"
+      },
+      {
+        "Country": "BE",
+        "Certification": "9"
+      },
+      {
+        "Country": "BR",
+        "Certification": "14"
+      },
+      {
+        "Country": "CA",
+        "Certification": "PG"
+      },
+      {
+        "Country": "CL",
+        "Certification": "TE+7"
+      },
+      {
+        "Country": "CZ",
+        "Certification": "12+"
+      },
+      {
+        "Country": "DE",
+        "Certification": "12"
+      },
+      {
+        "Country": "ES",
+        "Certification": "12"
+      },
+      {
+        "Country": "FR",
+        "Certification": "TP"
+      },
+      {
+        "Country": "GB",
+        "Certification": "12A"
+      },
+      {
+        "Country": "IE",
+        "Certification": "12A"
+      },
+      {
+        "Country": "IL",
+        "Certification": "12"
+      },
+      {
+        "Country": "IN",
+        "Certification": "U/A 13+"
+      },
+      {
+        "Country": "IT",
+        "Certification": "6+"
+      },
+      {
+        "Country": "KR",
+        "Certification": "12"
+      },
+      {
+        "Country": "LV",
+        "Certification": "7+"
+      },
+      {
+        "Country": "MX",
+        "Certification": "B"
+      },
+      {
+        "Country": "NL",
+        "Certification": "9"
+      },
+      {
+        "Country": "NO",
+        "Certification": "12"
+      },
+      {
+        "Country": "NZ",
+        "Certification": "M"
+      },
+      {
+        "Country": "PH",
+        "Certification": "R-13"
+      },
+      {
+        "Country": "PL",
+        "Certification": "12"
+      },
+      {
+        "Country": "PR",
+        "Certification": "PG-13"
+      },
+      {
+        "Country": "PT",
+        "Certification": "M/12"
+      },
+      {
+        "Country": "RO",
+        "Certification": "AP"
+      },
+      {
+        "Country": "RU",
+        "Certification": "12+"
+      },
+      {
+        "Country": "SE",
+        "Certification": "11"
+      },
+      {
+        "Country": "SG",
+        "Certification": "PG13"
+      },
+      {
+        "Country": "UA",
+        "Certification": "0+"
+      },
+      {
+        "Country": "US",
+        "Certification": "PG-13"
+      },
+      {
+        "Country": "ZA",
+        "Certification": "10-12PG"
+      }
+    ]
+  },
+  {
+    "TmdbId": 940009,
+    "ImdbId": "tt18270542",
+    "Title": "Ray Gunn",
+    "Overview": "In Metropia, a gigantic city in an alternate future as seen from 1939, private eye Raymond Gunn is drawn into a case involving aliens, murder and a multimedia star named Venus Nova.",
+    "OriginalTitle": "Ray Gunn",
+    "OriginalLanguage": "en",
+    "TitleSlug": "940009",
+    "Runtime": 120,
+    "Popularity": 136.2251,
+    "Softcore": false,
+    "Year": 2026,
+    "Premier": "2026-09-23T00:00:00Z",
+    "InCinema": "2026-12-02T00:00:00Z",
+    "DigitalRelease": "2026-12-18T00:00:00Z",
+    "PhysicalRelease": null,
+    "Images": [
+      {
+        "CoverType": "Poster",
+        "Url": "https://image.tmdb.org/t/p/original/rpP29aOKpHy1FhX8OZQdUICEs2j.jpg"
+      },
+      {
+        "CoverType": "Fanart",
+        "Url": "https://image.tmdb.org/t/p/original/hhBoWDKmq9u8V2qi0Rtm3XGiydn.jpg"
+      },
+      {
+        "CoverType": "ClearLogo",
+        "Url": "https://image.tmdb.org/t/p/w500/eddnqbuR4wCD8qLwHbtuDIgoCTE.png"
+      }
+    ],
+    "Ratings": [
+      {
+        "Count": 95,
+        "Value": 7.853,
+        "Origin": "Tmdb",
+        "Type": "User"
+      }
+    ],
+    "MovieRatings": {
+      "Tmdb": {
+        "Count": 95,
+        "Value": 7.853,
+        "Type": "User"
+      },
+      "Imdb": {
+        "Count": 1261,
+        "Value": 7.6,
+        "Type": "User"
+      },
+      "Metacritic": {
+        "Count": 0,
+        "Value": 72,
+        "Type": "User"
+      },
+      "RottenTomatoes": {
+        "Count": 0,
+        "Value": 90,
+        "Type": "User"
+      },
+      "Trakt": null
+    },
+    "Genres": [
+      "Animation",
+      "Science Fiction",
+      "Crime",
+      "Mystery"
+    ],
+    "Keywords": [
+      "3d animation",
+      "adult animation",
+      "alien",
+      "aliens",
+      "alternate history",
+      "caper",
+      "detective",
+      "dystopia",
+      "fictional language",
+      "flying car",
+      "future noir",
+      "futuristic city",
+      "hologram",
+      "infidelity",
+      "jetpack",
+      "laser gun",
+      "murder mystery",
+      "neo-noir",
+      "photographer",
+      "plot twist",
+      "pop star",
+      "popstar",
+      "private detective",
+      "private eye",
+      "ray gun",
+      "retrofuturism",
+      "robot",
+      "robots",
+      "whiskey"
+    ],
+    "Collection": null,
+    "YoutubeTrailerId": "oAmCTknTA6I",
+    "Homepage": "https://www.netflix.com/title/81756797",
+    "AlternativeTitles": [
+      {
+        "Language": "ja",
+        "Title": "レイ・ガン",
+        "Type": "Tmdb"
+      }
+    ],
+    "Translations": [
+      {
+        "Language": "ar-AE",
+        "Title": "راي قن",
+        "Overview": "",
+        "Images": []
+      }
+    ],
+    "Recommendations": [
+      {
+        "TmdbId": 1084242,
+        "Title": "Zootopia 2"
+      },
+      {
+        "TmdbId": 698687,
+        "Title": "Transformers One"
+      },
+      {
+        "TmdbId": 38055,
+        "Title": "Megamind"
+      },
+      {
+        "TmdbId": 75612,
+        "Title": "Oblivion"
+      },
+      {
+        "TmdbId": 158852,
+        "Title": "Tomorrowland"
+      },
+      {
+        "TmdbId": 9928,
+        "Title": "Robots"
+      },
+      {
+        "TmdbId": 1267,
+        "Title": "Meet the Robinsons"
+      },
+      {
+        "TmdbId": 16577,
+        "Title": "Astro Boy"
+      },
+      {
+        "TmdbId": 7450,
+        "Title": "Titan A.E."
+      },
+      {
+        "TmdbId": 14919,
+        "Title": "Batman: Mask of the Phantasm"
+      }
+    ],
+    "Credits": {
+      "Cast": [
+        {
+          "Name": "Sam Rockwell",
+          "Order": 0,
+          "Character": "Ray Gunn (voice)",
+          "TmdbId": 6807,
+          "CreditId": "690da99b2b00e0796477dd6e",
+          "Images": [
+            {
+              "CoverType": "Headshot",
+              "Url": "https://image.tmdb.org/t/p/h632/afYhNpLwpa65Yy0Q0g00FNFhzx5.jpg"
+            }
+          ]
+        }
+      ],
+      "Crew": [
+        {
+          "Name": "Brad Bird",
+          "Order": 0,
+          "Job": "Director",
+          "Department": "Directing",
+          "TmdbId": 7087,
+          "CreditId": "620e98d03f4833001c8ac0ca",
+          "Images": [
+            {
+              "CoverType": "Headshot",
+              "Url": "https://image.tmdb.org/t/p/h632/uk7cGqV5MYnbXmR6KDpN8iJ3O1x.jpg"
+            }
+          ]
+        }
+      ]
+    },
+    "Studio": "Skydance Animation",
+    "Studios": [
+      {
+        "TmdbId": 115416,
+        "Name": "Skydance Animation"
+      },
+      {
+        "TmdbId": 179998,
+        "Name": "Skydance Animation East"
+      },
+      {
+        "TmdbId": 179999,
+        "Name": "Skydance Animation"
+      },
+      {
+        "TmdbId": 59778,
+        "Name": "A113"
+      }
+    ],
+    "Certifications": [
+      {
+        "Country": "AR",
+        "Certification": "ATP"
+      },
+      {
+        "Country": "AU",
+        "Certification": "PG"
+      },
+      {
+        "Country": "BR",
+        "Certification": "12"
+      },
+      {
+        "Country": "DE",
+        "Certification": "12"
+      },
+      {
+        "Country": "GB",
+        "Certification": "PG"
+      },
+      {
+        "Country": "IE",
+        "Certification": "PG"
+      },
+      {
+        "Country": "IL",
+        "Certification": "All"
+      },
+      {
+        "Country": "JP",
+        "Certification": "G"
+      },
+      {
+        "Country": "KR",
+        "Certification": "12"
+      },
+      {
+        "Country": "MX",
+        "Certification": "A"
+      },
+      {
+        "Country": "NL",
+        "Certification": "6"
+      },
+      {
+        "Country": "PL",
+        "Certification": "12"
+      },
+      {
+        "Country": "PR",
+        "Certification": "PG"
+      },
+      {
+        "Country": "SE",
+        "Certification": "11"
+      },
+      {
+        "Country": "SG",
+        "Certification": "PG"
+      },
+      {
+        "Country": "TR",
+        "Certification": "10+"
+      },
+      {
+        "Country": "US",
+        "Certification": "PG"
+      },
+      {
+        "Country": "ZA",
+        "Certification": "PG"
+      }
+    ]
+  }
+]
