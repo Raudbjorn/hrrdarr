@@ -224,6 +224,32 @@ pub struct MetadataClient {
     tv: String,
     movies: String,
 }
+/// The movie service serves PascalCase keys (`TmdbId`, `Images[].CoverType`) while the
+/// wire structs are camelCase. Lower the first character of every object key; camelCase
+/// documents pass through unchanged. serde_json already bounds the nesting depth.
+fn camel_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .map(|(key, value)| {
+                let mut chars = key.chars();
+                let key = match chars.next() {
+                    Some(first) if first.is_ascii_uppercase() => {
+                        let mut lowered = String::with_capacity(key.len());
+                        lowered.push(first.to_ascii_lowercase());
+                        lowered.push_str(chars.as_str());
+                        lowered
+                    }
+                    _ => key,
+                };
+                (key, camel_keys(value))
+            })
+            .collect(),
+        serde_json::Value::Array(items) => items.into_iter().map(camel_keys).collect(),
+        other => other,
+    }
+}
+
 impl MetadataClient {
     pub fn new() -> Result<Self> {
         Self::with_origins(TV_ORIGIN, MOVIE_ORIGIN)
@@ -261,9 +287,15 @@ impl MetadataClient {
         path: &str,
         query: &[(String, String)],
     ) -> Result<T> {
-        let (lane, origin) = if tv { (1, &self.tv) } else { (2, &self.movies) };
-        self.fetch_service(lane, &format!("{origin}{path}"), query)
-            .await
+        if tv {
+            return self
+                .fetch_service(1, &format!("{}{path}", self.tv), query)
+                .await;
+        }
+        let document: serde_json::Value = self
+            .fetch_service(2, &format!("{}{path}", self.movies), query)
+            .await?;
+        serde_json::from_value(camel_keys(document)).map_err(|_| MetadataError::InvalidResponse)
     }
     async fn fetch_service<T: serde::de::DeserializeOwned>(
         &self,
@@ -1161,6 +1193,8 @@ pub(crate) fn validate_credits(credits: Vec<CreditDetails>) -> Result<Vec<Credit
             credit.job = credit_text(credit.job, 256)?;
             credit.character = credit_text(credit.character, 1024)?;
             for image in &mut credit.images {
+                // The movie service capitalizes values (`Headshot`); storage is lowercase.
+                image.cover_type.make_ascii_lowercase();
                 if !CREDIT_COVER_TYPES.contains(&image.cover_type.as_str()) {
                     return Err(MetadataError::InvalidResponse);
                 }
@@ -1657,6 +1691,62 @@ mod tests {
             )
             .is_err()
         );
+        server.abort();
+        let _ = server.await;
+    }
+
+    /// The live movie service serves PascalCase keys; the parsers must accept them.
+    #[tokio::test]
+    async fn movie_service_documents_parse_in_the_served_pascal_case() {
+        let fixture = |name: &str| -> serde_json::Value {
+            let path = format!(
+                "{}/tests/fixtures/metadata-live/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let movie = fixture("radarr-movie-603.json");
+        let collection = fixture("radarr-collection-2344.json");
+        let search = fixture("radarr-search-matrix.json");
+        let by_imdb = movie.clone();
+        let router = axum::Router::new()
+            .route("/movie/603", get(move || async move { Json(movie) }))
+            .route(
+                "/movie/collection/2344",
+                get(move || async move { Json(collection) }),
+            )
+            .route("/search", get(move || async move { Json(search) }))
+            .route(
+                "/movie/imdb/tt0133093",
+                get(move || async move { Json(by_imdb) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+
+        let details = client.movie_for_country(603, "US").await.unwrap();
+        assert_eq!(
+            (details.tmdb_id, details.title.as_str(), details.year),
+            (603, "The Matrix", Some(1999))
+        );
+        assert_eq!(details.imdb_id.as_deref(), Some("tt0133093"));
+        assert_eq!(details.certification.as_deref(), Some("R"));
+        assert!(details.credits.as_ref().is_some_and(|c| !c.is_empty()));
+        assert!(details.images.as_ref().is_some_and(|i| {
+            i.iter()
+                .any(|(_, url)| url.starts_with("https://image.tmdb.org/"))
+        }));
+
+        let graph = client.collection(2344).await.unwrap();
+        assert_eq!(graph.title, "The Matrix Collection");
+        assert_eq!(graph.movies.len(), 4);
+        assert!(graph.movies.iter().any(|m| m.movie.tmdb_id == 603));
+
+        let found = client.lookup_movie("the matrix").await.unwrap();
+        assert!(found.iter().any(|r| r.external_id == 603));
+        let found = client.lookup_movie("imdb:tt0133093").await.unwrap();
+        assert_eq!(found[0].external_id, 603);
         server.abort();
         let _ = server.await;
     }

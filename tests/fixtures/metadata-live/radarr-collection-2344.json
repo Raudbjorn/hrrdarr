@@ -1,0 +1,606 @@
+{
+  "TmdbId": 2344,
+  "Name": "The Matrix Collection",
+  "Images": [
+    {
+      "CoverType": "Poster",
+      "Url": "https://image.tmdb.org/t/p/original/bV9qTVHTVf0gkW0j7p7M0ILD4pG.jpg"
+    },
+    {
+      "CoverType": "Fanart",
+      "Url": "https://image.tmdb.org/t/p/original/bRm2DEgUiYciDw3myHuYFInD7la.jpg"
+    }
+  ],
+  "Overview": "The Matrix collection depicts a complex science fiction story incorporating many philosophical elements. Written and directed by the Wachowskis and produced by Joel Silver.",
+  "Translations": [
+    {
+      "Language": "ar-SA",
+      "Title": "مجموعة : ماتريكس",
+      "Overview": "تصور مجموعة ماتريكس قصة خيال علمي معقدة تتضمن العديد من العناصر الفلسفية.  الفيلم من تأليف وإخراج Wachowskis وإنتاج جويل سيلفر.",
+      "Images": []
+    }
+  ],
+  "Parts": [
+    {
+      "TmdbId": 603,
+      "ImdbId": "tt0133093",
+      "Title": "The Matrix",
+      "Overview": "The Matrix tells the story of a computer hacker who joins a group of underground insurgents fighting the vast and powerful computers who now rule the earth.",
+      "OriginalTitle": "The Matrix",
+      "OriginalLanguage": "en",
+      "TitleSlug": "603",
+      "Runtime": 136,
+      "Popularity": 49.7522,
+      "Softcore": false,
+      "Year": 1999,
+      "Premier": "1999-03-24T00:00:00Z",
+      "InCinema": "1999-03-31T00:00:00Z",
+      "DigitalRelease": "2001-03-19T00:00:00Z",
+      "PhysicalRelease": "1999-11-25T00:00:00Z",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/dXNAPwY7VrqMAo51EKhhCJfaGb5.jpg"
+        },
+        {
+          "CoverType": "Fanart",
+          "Url": "https://image.tmdb.org/t/p/original/tlm8UkiQsitc8rSuIAscQDCnP8d.jpg"
+        },
+        {
+          "CoverType": "ClearLogo",
+          "Url": "https://image.tmdb.org/t/p/w500/xslT5YyQOaqcVKAZxcoq2YbcbEf.svg"
+        }
+      ],
+      "Ratings": [
+        {
+          "Count": 29538,
+          "Value": 8.267,
+          "Origin": "Tmdb",
+          "Type": "User"
+        }
+      ],
+      "MovieRatings": {
+        "Tmdb": {
+          "Count": 29538,
+          "Value": 8.267,
+          "Type": "User"
+        },
+        "Imdb": {
+          "Count": 2300263,
+          "Value": 8.7,
+          "Type": "User"
+        },
+        "Metacritic": {
+          "Count": 0,
+          "Value": 73,
+          "Type": "User"
+        },
+        "RottenTomatoes": {
+          "Count": 0,
+          "Value": 83,
+          "Type": "User"
+        },
+        "Trakt": {
+          "Count": 54916,
+          "Value": 8.78249,
+          "Type": "User"
+        }
+      },
+      "Genres": [
+        "Action",
+        "Science Fiction"
+      ],
+      "Keywords": [
+        "allegory"
+      ],
+      "Collection": {
+        "TmdbId": 2344,
+        "Name": "The Matrix Collection"
+      },
+      "YoutubeTrailerId": "FVI84Dfx2-I",
+      "Homepage": "http://www.warnerbros.com/matrix",
+      "AlternativeTitles": [
+        {
+          "Language": "th",
+          "Title": "เพาะพันธุ์มนุษย์เหนือโลก",
+          "Type": "Tmdb"
+        }
+      ],
+      "Translations": [
+        {
+          "Language": "ar-SA",
+          "Title": "الماتريكس",
+          "Overview": "يدرك أحد قراصنة الكمبيوتر أن ما يعتبره معظم الناس واقعًا هو في الحقيقة محاكاة يتم إنشاؤها بواسطة آلات، فينضم إلى المتمردين ليتحرر.",
+          "Images": [
+            {
+              "CoverType": "Poster",
+              "Url": "https://image.tmdb.org/t/p/original/nrTnHdza19bagccAj9LX5VCsU7g.jpg"
+            },
+            {
+              "CoverType": "ClearLogo",
+              "Url": "https://image.tmdb.org/t/p/w500/vfXXrHQliify4botngyLhgov2gY.png"
+            }
+          ]
+        }
+      ],
+      "Recommendations": [
+        {
+          "TmdbId": 76341,
+          "Title": "Mad Max: Fury Road"
+        }
+      ],
+      "Credits": {
+        "Cast": [
+          {
+            "Name": "Keanu Reeves",
+            "Order": 0,
+            "Character": "Neo",
+            "TmdbId": 6384,
+            "CreditId": "52fe425bc3a36847f80181c1",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/h632/8RZLOyYGsoRe9p44q3xin9QkMHv.jpg"
+              }
+            ]
+          }
+        ],
+        "Crew": [
+          {
+            "Name": "Lana Wachowski",
+            "Order": 0,
+            "Job": "Director",
+            "Department": "Directing",
+            "TmdbId": 9340,
+            "CreditId": "6969712e4643f373c87f1c5f",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/h632/4nE4ttPQBuw1virOz0LYT08c1Vm.jpg"
+              }
+            ]
+          }
+        ]
+      },
+      "Studio": "Village Roadshow Pictures",
+      "Studios": [
+        {
+          "TmdbId": 79,
+          "Name": "Village Roadshow Pictures"
+        },
+        {
+          "TmdbId": 372,
+          "Name": "Groucho II Film Partnership"
+        },
+        {
+          "TmdbId": 1885,
+          "Name": "Silver Pictures"
+        },
+        {
+          "TmdbId": 174,
+          "Name": "Warner Bros. Pictures"
+        }
+      ],
+      "Certifications": [
+        {
+          "Country": "US",
+          "Certification": "R"
+        }
+      ]
+    },
+    {
+      "TmdbId": 604,
+      "ImdbId": "tt0234215",
+      "Title": "The Matrix Reloaded",
+      "Overview": "The Resistance builds in numbers as humans are freed from the Matrix and brought to the city of Zion. Neo discovers his superpowers, including the ability to see the code inside the Matrix. With machine sentinels digging to Zion in 72 hours, Neo, Morpheus and Trinity must find the Keymaker to ultimately reach the Source.",
+      "OriginalTitle": "The Matrix Reloaded",
+      "OriginalLanguage": "en",
+      "TitleSlug": "604",
+      "Runtime": 138,
+      "Popularity": 17.1854,
+      "Softcore": false,
+      "Year": 2003,
+      "Premier": "2003-05-07T00:00:00Z",
+      "InCinema": "2003-05-15T00:00:00Z",
+      "DigitalRelease": "2003-05-16T00:00:00Z",
+      "PhysicalRelease": "2003-10-10T00:00:00Z",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/8xEVAe84zlL9rkfYT6dZXero4KK.jpg"
+        },
+        {
+          "CoverType": "Fanart",
+          "Url": "https://image.tmdb.org/t/p/original/ihOJcrorpDQtHTzIOrobbOhpJsj.jpg"
+        }
+      ],
+      "Ratings": [
+        {
+          "Count": 12642,
+          "Value": 7.088,
+          "Origin": "Tmdb",
+          "Type": "User"
+        }
+      ],
+      "MovieRatings": {
+        "Tmdb": {
+          "Count": 12642,
+          "Value": 7.088,
+          "Type": "User"
+        },
+        "Imdb": {
+          "Count": 680631,
+          "Value": 7.2,
+          "Type": "User"
+        },
+        "Metacritic": {
+          "Count": 0,
+          "Value": 62,
+          "Type": "User"
+        },
+        "RottenTomatoes": {
+          "Count": 0,
+          "Value": 73,
+          "Type": "User"
+        },
+        "Trakt": {
+          "Count": 24439,
+          "Value": 7.55767,
+          "Type": "User"
+        }
+      },
+      "Genres": [
+        "Action",
+        "Thriller",
+        "Science Fiction"
+      ],
+      "Keywords": [
+        "action hero"
+      ],
+      "Collection": {
+        "TmdbId": 2344,
+        "Name": "The Matrix Collection"
+      },
+      "YoutubeTrailerId": "zmYE3tg26Qc",
+      "Homepage": "https://www.warnerbros.com/movies/matrix-reloaded",
+      "AlternativeTitles": [
+        {
+          "Language": "en",
+          "Title": "The Matrix 2",
+          "Type": "Tmdb"
+        }
+      ],
+      "Translations": [
+        {
+          "Language": "en-US",
+          "Title": "The Matrix Reloaded",
+          "Overview": "The Resistance builds in numbers as humans are freed from the Matrix and brought to the city of Zion. Neo discovers his superpowers, including the ability to see the code inside the Matrix. With machine sentinels digging to Zion in 72 hours, Neo, Morpheus and Trinity must find the Keymaker to ultimately reach the Source.",
+          "Images": null
+        }
+      ],
+      "Recommendations": [
+        {
+          "TmdbId": 603,
+          "Title": "The Matrix"
+        }
+      ],
+      "Credits": {
+        "Cast": [
+          {
+            "Name": "Keanu Reeves",
+            "Order": 0,
+            "Character": "Neo",
+            "TmdbId": 6384,
+            "CreditId": "52fe425cc3a36847f801836f",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/8RZLOyYGsoRe9p44q3xin9QkMHv.jpg"
+              }
+            ]
+          }
+        ],
+        "Crew": [
+          {
+            "Name": "Lana Wachowski",
+            "Order": 0,
+            "Job": "Director",
+            "Department": "Directing",
+            "TmdbId": 9340,
+            "CreditId": "52fe425cc3a36847f80183c1",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/4nE4ttPQBuw1virOz0LYT08c1Vm.jpg"
+              }
+            ]
+          }
+        ]
+      },
+      "Studio": "",
+      "Studios": null,
+      "Certifications": [
+        {
+          "Country": "US",
+          "Certification": "R"
+        }
+      ]
+    },
+    {
+      "TmdbId": 605,
+      "ImdbId": "tt0242653",
+      "Title": "The Matrix Revolutions",
+      "Overview": "The human city of Zion defends itself against the massive invasion of the machines as Neo fights to end the war at another front while also opposing the rogue Agent Smith.",
+      "OriginalTitle": "The Matrix Revolutions",
+      "OriginalLanguage": "en",
+      "TitleSlug": "605",
+      "Runtime": 129,
+      "Popularity": 12.8607,
+      "Softcore": false,
+      "Year": 2003,
+      "Premier": "2003-10-27T00:00:00Z",
+      "InCinema": "2003-11-05T00:00:00Z",
+      "DigitalRelease": "2003-11-05T00:00:00Z",
+      "PhysicalRelease": "2004-04-02T00:00:00Z",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/qEWiBXJGXK28jGBAm8oFKKTB0WD.jpg"
+        },
+        {
+          "CoverType": "Fanart",
+          "Url": "https://image.tmdb.org/t/p/original/533xAMhhVyjTy8hwMUFEt5TuDfR.jpg"
+        }
+      ],
+      "Ratings": [
+        {
+          "Count": 11431,
+          "Value": 6.765,
+          "Origin": "Tmdb",
+          "Type": "User"
+        }
+      ],
+      "MovieRatings": {
+        "Tmdb": {
+          "Count": 11431,
+          "Value": 6.765,
+          "Type": "User"
+        },
+        "Imdb": {
+          "Count": 583366,
+          "Value": 6.8,
+          "Type": "User"
+        },
+        "Metacritic": {
+          "Count": 0,
+          "Value": 47,
+          "Type": "User"
+        },
+        "RottenTomatoes": {
+          "Count": 0,
+          "Value": 34,
+          "Type": "User"
+        },
+        "Trakt": {
+          "Count": 20870,
+          "Value": 7.16703,
+          "Type": "User"
+        }
+      },
+      "Genres": [
+        "Action",
+        "Thriller",
+        "Science Fiction"
+      ],
+      "Keywords": [
+        "action hero"
+      ],
+      "Collection": {
+        "TmdbId": 2344,
+        "Name": "The Matrix Collection"
+      },
+      "YoutubeTrailerId": "hMbexEPAOQI",
+      "Homepage": "",
+      "AlternativeTitles": [
+        {
+          "Language": "en",
+          "Title": "The Matrix 3",
+          "Type": "Tmdb"
+        }
+      ],
+      "Translations": [
+        {
+          "Language": "en-US",
+          "Title": "The Matrix Revolutions",
+          "Overview": "The human city of Zion defends itself against the massive invasion of the machines as Neo fights to end the war at another front while also opposing the rogue Agent Smith.",
+          "Images": null
+        }
+      ],
+      "Recommendations": [
+        {
+          "TmdbId": 603,
+          "Title": "The Matrix"
+        }
+      ],
+      "Credits": {
+        "Cast": [
+          {
+            "Name": "Keanu Reeves",
+            "Order": 0,
+            "Character": "Neo",
+            "TmdbId": 6384,
+            "CreditId": "52fe425cc3a36847f80184f5",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/8RZLOyYGsoRe9p44q3xin9QkMHv.jpg"
+              }
+            ]
+          }
+        ],
+        "Crew": [
+          {
+            "Name": "Lana Wachowski",
+            "Order": 0,
+            "Job": "Director",
+            "Department": "Directing",
+            "TmdbId": 9340,
+            "CreditId": "52fe425cc3a36847f801853b",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/4nE4ttPQBuw1virOz0LYT08c1Vm.jpg"
+              }
+            ]
+          }
+        ]
+      },
+      "Studio": "",
+      "Studios": null,
+      "Certifications": [
+        {
+          "Country": "US",
+          "Certification": "R"
+        }
+      ]
+    },
+    {
+      "TmdbId": 624860,
+      "ImdbId": "tt10838180",
+      "Title": "The Matrix Resurrections",
+      "Overview": "Plagued by strange memories, Neo's life takes an unexpected turn when he finds himself back inside the Matrix.",
+      "OriginalTitle": "The Matrix Resurrections",
+      "OriginalLanguage": "en",
+      "TitleSlug": "624860",
+      "Runtime": 148,
+      "Popularity": 14.6504,
+      "Softcore": false,
+      "Year": 2021,
+      "Premier": "2021-12-18T00:00:00Z",
+      "InCinema": "2021-12-16T00:00:00Z",
+      "DigitalRelease": "2021-12-22T00:00:00Z",
+      "PhysicalRelease": "2022-03-08T00:00:00Z",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/8c4a8kE7PizaGQQnditMmI1xbRp.jpg"
+        },
+        {
+          "CoverType": "Fanart",
+          "Url": "https://image.tmdb.org/t/p/original/eNI7PtK6DEYgZmHWP9gQNuff8pv.jpg"
+        }
+      ],
+      "Ratings": [
+        {
+          "Count": 6947,
+          "Value": 6.297,
+          "Origin": "Tmdb",
+          "Type": "User"
+        }
+      ],
+      "MovieRatings": {
+        "Tmdb": {
+          "Count": 6947,
+          "Value": 6.297,
+          "Type": "User"
+        },
+        "Imdb": {
+          "Count": 309211,
+          "Value": 5.6,
+          "Type": "User"
+        },
+        "Metacritic": {
+          "Count": 0,
+          "Value": 63,
+          "Type": "User"
+        },
+        "RottenTomatoes": {
+          "Count": 0,
+          "Value": 63,
+          "Type": "User"
+        },
+        "Trakt": {
+          "Count": 20332,
+          "Value": 6.12271,
+          "Type": "User"
+        }
+      },
+      "Genres": [
+        "Science Fiction",
+        "Action",
+        "Adventure"
+      ],
+      "Keywords": [
+        "aftercreditsstinger"
+      ],
+      "Collection": {
+        "TmdbId": 2344,
+        "Name": "The Matrix Collection"
+      },
+      "YoutubeTrailerId": "nNpvWBuTfrc",
+      "Homepage": "https://www.whatisthematrix.com",
+      "AlternativeTitles": [
+        {
+          "Language": "en",
+          "Title": "The Matrix 4",
+          "Type": "Tmdb"
+        }
+      ],
+      "Translations": [
+        {
+          "Language": "en-US",
+          "Title": "The Matrix Resurrections",
+          "Overview": "Plagued by strange memories, Neo's life takes an unexpected turn when he finds himself back inside the Matrix.",
+          "Images": null
+        }
+      ],
+      "Recommendations": [
+        {
+          "TmdbId": 603,
+          "Title": "The Matrix"
+        }
+      ],
+      "Credits": {
+        "Cast": [
+          {
+            "Name": "Keanu Reeves",
+            "Order": 0,
+            "Character": "Neo / Thomas Anderson",
+            "TmdbId": 6384,
+            "CreditId": "5d5c58dbc4904800167c7da0",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/8RZLOyYGsoRe9p44q3xin9QkMHv.jpg"
+              }
+            ]
+          }
+        ],
+        "Crew": [
+          {
+            "Name": "Lana Wachowski",
+            "Order": 0,
+            "Job": "Director",
+            "Department": "Directing",
+            "TmdbId": 9340,
+            "CreditId": "5d5c5827a3d02700170aae23",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/4nE4ttPQBuw1virOz0LYT08c1Vm.jpg"
+              }
+            ]
+          }
+        ]
+      },
+      "Studio": "",
+      "Studios": null,
+      "Certifications": [
+        {
+          "Country": "US",
+          "Certification": "R"
+        }
+      ]
+    }
+  ]
+}
