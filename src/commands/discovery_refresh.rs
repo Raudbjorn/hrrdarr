@@ -397,11 +397,14 @@ async fn candidate_artwork(c: &Connection, tmdb_id: i64, row: &Row) -> Result<()
     let Some(owner) = ArtworkOwner::movie(tmdb_id) else {
         return Ok(());
     };
-    if c.query("SELECT 1 FROM movie_metadata WHERE tmdb_id=?", [tmdb_id])
-        .await?
-        .next()
-        .await?
-        .is_some()
+    if c.query(
+        "SELECT 1 FROM movie_metadata d JOIN movies m ON m.metadata_id=d.id WHERE d.tmdb_id=?",
+        [tmdb_id],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
     {
         return Ok(());
     }

@@ -271,7 +271,9 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
     assert_eq!(h.peer.lock().unwrap()["bulk"], json!([]));
 
     // Artwork ownership: a trending library title keeps the sources its own refresh recorded, a
-    // candidate keeps covers recorded elsewhere, and an unreferenced stale owner is swept.
+    // candidate keeps covers recorded elsewhere, and an unreferenced stale owner is swept. Review
+    // threads 14 and 20: 505 has catalog-only metadata (as a collection member without images
+    // leaves) and still receives the feed's poster, because it is not a library title.
     h.peer.lock().unwrap()["trending"] = json!([
         film(501, "Shared", 2001),
         film(505, "Trend", 2005),
@@ -281,7 +283,8 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
         "INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES
            ('movie',101,'banner','https://image.tmdb.org/t/p/original/101-banner.jpg',unixepoch()),
            ('movie',506,'logo','https://image.tmdb.org/t/p/original/506-logo.png',unixepoch()),
-           ('movie',999,'poster','https://image.tmdb.org/t/p/original/999.jpg',0);",
+           ('movie',999,'poster','https://image.tmdb.org/t/p/original/999.jpg',0);
+         INSERT INTO movie_metadata(tmdb_id,title,year) VALUES(505,'Trend',2005);",
     )
     .await?;
     let run = h.refresh_feed("succeeded").await;
