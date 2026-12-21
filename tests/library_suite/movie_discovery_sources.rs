@@ -35,7 +35,7 @@ impl Drop for Task {
 type Peer = Arc<Mutex<Value>>;
 fn film(id: i64, title: &str, year: i64) -> Value {
     json!({"tmdbId":id,"title":title,"year":year,
-        "images":[{"coverType":"poster","url":format!("https://image.example.org/{id}/poster.jpg")}]})
+        "images":[{"coverType":"poster","url":format!("https://image.tmdb.org/t/p/original/{id}.jpg")}]})
 }
 fn listing(p: &Peer, key: &str) -> Response {
     match p.lock().unwrap()[key].clone() {
@@ -270,8 +270,66 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
     assert!(before["feed"]["refresh"].is_null());
     assert_eq!(h.peer.lock().unwrap()["bulk"], json!([]));
 
+    // Artwork ownership: a trending library title keeps the sources its own refresh recorded, a
+    // candidate keeps covers recorded elsewhere, and an unreferenced stale owner is swept.
+    h.peer.lock().unwrap()["trending"] = json!([
+        film(501, "Shared", 2001),
+        film(505, "Trend", 2005),
+        film(101, "Library A", 2000)
+    ]);
+    c.execute_batch(
+        "INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES
+           ('movie',101,'banner','https://image.tmdb.org/t/p/original/101-banner.jpg',unixepoch()),
+           ('movie',506,'logo','https://image.tmdb.org/t/p/original/506-logo.png',unixepoch()),
+           ('movie',999,'poster','https://image.tmdb.org/t/p/original/999.jpg',0);",
+    )
+    .await?;
     let run = h.refresh_feed("succeeded").await;
-    assert_eq!(run["trending"], 2);
+    assert_eq!(run["trending"], 3);
+    let sources = |owner: i64| {
+        format!(
+            "SELECT group_concat(cover_type||'='||remote_url,' ') FROM (SELECT cover_type,remote_url FROM artwork_sources WHERE domain='movie' AND owner_id={owner} ORDER BY cover_type)"
+        )
+    };
+    let text = |sql: String| {
+        let c = &c;
+        async move {
+            c.query(&sql, ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<Option<String>>(0)
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        text(sources(505)).await.as_deref(),
+        Some("poster=https://image.tmdb.org/t/p/original/505.jpg")
+    );
+    assert_eq!(
+        text(sources(101)).await.as_deref(),
+        Some("banner=https://image.tmdb.org/t/p/original/101-banner.jpg")
+    );
+    assert_eq!(
+        text(sources(506)).await.as_deref(),
+        Some(
+            "logo=https://image.tmdb.org/t/p/original/506-logo.png poster=https://image.tmdb.org/t/p/original/506.jpg"
+        )
+    );
+    let later = h.scalar("SELECT unixepoch()+8*24*60*60").await;
+    hrrdarr::artwork::retire_orphans(&c, later, 100).await?;
+    assert_eq!(
+        text(sources(999)).await,
+        None,
+        "unreferenced stale owner is swept"
+    );
+    assert!(
+        text(sources(505)).await.is_some(),
+        "a listed candidate stays referenced past the orphan retention"
+    );
     assert_eq!(run["popular"], 2);
     assert_eq!(run["recommendations"], 3);
     // Library titles are never resolved; the strongest recommendation is requested first.
@@ -298,9 +356,9 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
     );
     assert_eq!(page["items"][5]["recommended_by"], 2);
     // Remote image URLs stay private snapshot facts for the artwork cache.
-    assert!(!page.to_string().contains("image.example.org"));
+    assert!(!page.to_string().contains("image.tmdb.org"));
     assert_eq!(
-        h.scalar("SELECT count(*) FROM movie_discovery_candidates WHERE poster_url='https://image.example.org/505/poster.jpg'").await,
+        h.scalar("SELECT count(*) FROM movie_discovery_candidates WHERE poster_url='https://image.tmdb.org/t/p/original/505.jpg'").await,
         1
     );
 
@@ -624,16 +682,5 @@ async fn an_interrupted_refresh_recovers_without_a_partial_snapshot() -> Result<
         .await,
         0
     );
-    // A day-old snapshot is refreshed automatically (once per day, even after an outage).
-    driver.step().await.unwrap();
-    let automatic = "SELECT count(*) FROM discovery_refresh_commands WHERE origin='automatic'";
-    assert_eq!(h.scalar(automatic).await, 0);
-    c.execute_batch(
-        "UPDATE movie_discovery_feed SET refreshed_at=refreshed_at-86400;
-         UPDATE discovery_refresh_commands SET created_at=created_at-86400,started_at=started_at-86400,completed_at=completed_at-86400;",
-    )
-    .await?;
-    driver.step().await.unwrap();
-    assert_eq!(h.scalar(automatic).await, 1);
     Ok(())
 }

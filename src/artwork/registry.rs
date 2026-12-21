@@ -5,8 +5,8 @@ use libsql::{Connection, params};
 use std::collections::BTreeMap;
 
 /// An unreferenced owner's sources outlive its last observation by this long, so a short-lived
-/// gap (a discovery candidate between feed refreshes, a title removed and re-added) keeps its
-/// cache while a permanently removed title or collection is eventually cleaned up.
+/// gap (a title removed and re-added) keeps its cache while a permanently removed title,
+/// collection or discovery candidate is eventually cleaned up.
 pub const ORPHAN_RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// A served entry older than this is revalidated with the provider even without a refresh.
 pub(super) const REVALIDATE_AFTER_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -123,6 +123,7 @@ pub async fn retire_orphans(c: &Connection, at: i64, limit: i64) -> libsql::Resu
             "SELECT s.id,s.domain,s.owner_id,s.cover_type FROM artwork_sources s
              WHERE s.observed_at<=?1 AND NOT CASE s.domain
               WHEN 'movie' THEN EXISTS(SELECT 1 FROM movie_metadata WHERE tmdb_id=s.owner_id)
+               OR EXISTS(SELECT 1 FROM movie_discovery_candidates WHERE tmdb_id=s.owner_id)
               WHEN 'series' THEN EXISTS(SELECT 1 FROM series WHERE tvdb_id=s.owner_id)
               WHEN 'collection' THEN EXISTS(SELECT 1 FROM movie_collections WHERE tmdb_id=s.owner_id)
               ELSE EXISTS(SELECT 1 FROM movie_credits WHERE person_tmdb_id=s.owner_id) END

@@ -234,27 +234,6 @@ async fn detail(
         .await?,
     )
 }
-/// Inside the worker's claim transaction: once discovery has a snapshot, refresh it when it is a
-/// day old. Before the first manual or compatibility-requested refresh nothing is fetched. Artwork
-/// sources recorded from the feed expire after seven days unless recorded again, so the interval
-/// must stay well below that. A run started within the interval is not repeated, which limits an
-/// outage to one attempt per interval.
-pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
-    let due = c
-        .query(
-            "SELECT EXISTS(SELECT 1 FROM movie_discovery_feed WHERE refreshed_at<=?1) AND NOT EXISTS(SELECT 1 FROM discovery_refresh_commands WHERE status IN ('queued','running') OR started_at>?1)",
-            [timestamp - STALE_SECONDS],
-        )
-        .await?
-        .next()
-        .await?
-        .ok_or_else(bad)?
-        .get::<i64>(0)?;
-    if due == 1 {
-        enqueue(c, DiscoveryRefreshOrigin::Automatic, timestamp).await?;
-    }
-    Ok(())
-}
 /// Claims the queued refresh the worker selected through the shared priority ordering.
 pub(super) async fn claim(
     c: &Connection,
@@ -382,6 +361,51 @@ async fn fetch(
     }
     Ok(fetched)
 }
+/// Records a candidate's poster and fanart with the artwork registry. A library title's sources
+/// belong to its own metadata refresh and are left alone. For any other movie the feed replaces
+/// only the covers it supplies, so covers recorded by a collection graph survive a feed refresh.
+async fn candidate_artwork(c: &Connection, tmdb_id: i64, row: &Row) -> Result<()> {
+    use crate::artwork::{ArtworkOwner, CoverType, record_sources};
+    let Some(owner) = ArtworkOwner::movie(tmdb_id) else {
+        return Ok(());
+    };
+    if c.query("SELECT 1 FROM movie_metadata WHERE tmdb_id=?", [tmdb_id])
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let supplied: Vec<(CoverType, String)> = [
+        (CoverType::Poster, &row.poster_url),
+        (CoverType::Fanart, &row.fanart_url),
+    ]
+    .into_iter()
+    .filter_map(|(cover, url)| Some((cover, url.clone()?)))
+    .collect();
+    if supplied.is_empty() {
+        return Ok(());
+    }
+    let mut rows = c
+        .query(
+            "SELECT cover_type,remote_url FROM artwork_sources WHERE domain='movie' AND owner_id=? ORDER BY cover_type",
+            [tmdb_id],
+        )
+        .await?;
+    let mut images = supplied.clone();
+    while let Some(r) = rows.next().await? {
+        let Some(cover) = CoverType::parse(&r.get::<String>(0)?) else {
+            continue;
+        };
+        if !supplied.iter().any(|(kept, _)| *kept == cover) {
+            images.push((cover, r.get(1)?));
+        }
+    }
+    drop(rows);
+    record_sources(c, owner, &images).await?;
+    Ok(())
+}
 /// Merges the fetched sources into the snapshot and advances its revision. Inside the caller's
 /// transaction; the snapshot is bounded, so it is rewritten whole.
 async fn store(c: &Connection, fetched: &Fetched, timestamp: i64) -> Result<()> {
@@ -451,6 +475,7 @@ async fn store(c: &Connection, fetched: &Fetched, timestamp: i64) -> Result<()> 
     c.execute("DELETE FROM movie_discovery_candidates", ())
         .await?;
     for (tmdb_id, row) in snapshot {
+        candidate_artwork(c, tmdb_id, &row).await?;
         c.execute(
             "INSERT INTO movie_discovery_candidates(tmdb_id,title,year,imdb_id,poster_url,fanart_url,trending_rank,popular_rank,recommendation_rank,recommended_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
             params![
