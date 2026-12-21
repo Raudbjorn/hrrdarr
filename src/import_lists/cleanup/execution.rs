@@ -1,0 +1,239 @@
+//! Runs file-removing cleanup outside the sync that admitted it. Deleting files cannot share the
+//! sync's write transaction, so the generation only admits the effect; the worker revalidates
+//! and claims it here, deletes the owner's files through the journaled file-deletion path, then
+//! retires the owner. An admitted or running effect is resumed on a later turn, including after
+//! a restart: file deletions are journaled per file and the owner is retired only once none
+//! remain.
+use super::*;
+use crate::{
+    db::Database,
+    recycle_bin::deletion::{self, Mode},
+};
+
+struct Pending {
+    generation: i64,
+    owner: i64,
+    list: String,
+    grant: Option<String>,
+    epoch: Option<i64>,
+    digest: Option<String>,
+    file_mode: Option<String>,
+    running: bool,
+}
+
+/// One effect per worker turn. Returns whether there was work. Public for tests, which drive
+/// the worker's step directly.
+#[doc(hidden)]
+pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
+    let c = db.connect().await?;
+    let Some(row) = c
+        .query(
+            "SELECT generation,owner_id,list_id,grant_id,epoch,digest,file_mode,result FROM list_cleanup_effects
+             WHERE media_type='movies' AND result IN ('admitted','running')
+             ORDER BY result='running' DESC,generation,owner_id LIMIT 1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(false);
+    };
+    let p = Pending {
+        generation: row.get(0)?,
+        owner: row.get(1)?,
+        list: row.get(2)?,
+        grant: row.get(3)?,
+        epoch: row.get(4)?,
+        digest: row.get(5)?,
+        file_mode: row.get(6)?,
+        running: row.get::<String>(7)? == "running",
+    };
+    drop(c);
+    if !p.running
+        && let Some(reason) = claim(db, &p).await?
+    {
+        finish(db, &p, "cancelled", reason).await?;
+        return Ok(true);
+    }
+    let mode = match p.file_mode.as_deref() {
+        Some("recycle") => Mode::Recycle,
+        Some("permanent") => Mode::Permanent,
+        _ => {
+            finish(db, &p, "blocked", "file_mode_unknown").await?;
+            return Ok(true);
+        }
+    };
+    // Each batch removes its files' records, so the owner's remaining files shrink every turn.
+    // The bound stops a batch that keeps reporting success without removing anything.
+    let mut batches = 0;
+    loop {
+        let ids = files(db, p.owner).await?;
+        if ids.is_empty() {
+            break;
+        }
+        batches += 1;
+        if batches > super::MAX_OWNERS.div_ceil(deletion::MAX_DELETE_IDS) + 1 {
+            finish(db, &p, "blocked", "file_removal_stalled").await?;
+            return Ok(true);
+        }
+        match deletion::delete_files(db.clone(), MediaDomain::Movies, ids, mode).await {
+            Ok(_) => {}
+            // Another import or file operation holds the permit. Try again on a later turn.
+            Err(error) if error.code() == "import_busy" => return Ok(false),
+            Err(error) => {
+                finish(db, &p, "blocked", error.code()).await?;
+                return Ok(true);
+            }
+        }
+    }
+    retire(db, &p).await?;
+    Ok(true)
+}
+
+/// Everything the admission relied on must still hold when the work is claimed. Any change
+/// cancels the unclaimed effect: revoking or replacing the grant, any later epoch (a failed or
+/// interrupted run, a changed participant, root folder or bin), a missing administrator, or any
+/// change to the owner, its path, files, tags or source.
+async fn claim(db: &Database, p: &Pending) -> Result<Option<&'static str>> {
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let policies = owners::policies(&tx, MediaDomain::Movies, None).await?;
+    let Some(policy) = policies.get(&p.list) else {
+        return Ok(Some("consent_revoked"));
+    };
+    if Some(&policy.grant_id) != p.grant.as_ref()
+        || policy.request.mode != CleanupMode::RemoveDeleteFiles
+    {
+        return Ok(Some("consent_revoked"));
+    }
+    if Some(
+        scalar(
+            &tx,
+            "SELECT epoch FROM list_cleanup_domains WHERE media_type='movies'",
+            (),
+        )
+        .await?,
+    ) != p.epoch
+    {
+        return Ok(Some("evidence_changed"));
+    }
+    if scalar(
+        &tx,
+        "SELECT count(*) FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",
+        (),
+    )
+    .await?
+        != 1
+    {
+        return Ok(Some("operator_required"));
+    }
+    let recycle = scalar(
+        &tx,
+        "SELECT count(*) FROM recycle_bin_settings WHERE media_type='movies' AND path IS NOT NULL",
+        (),
+    )
+    .await?
+        == 1;
+    if p.file_mode.as_deref() != Some(if recycle { "recycle" } else { "permanent" }) {
+        return Ok(Some("bin_changed"));
+    }
+    let all = match owners::inventory(&tx, MediaDomain::Movies).await {
+        Ok(all) => all,
+        Err(e) if e.status == StatusCode::CONFLICT => {
+            return Ok(Some("owner_inventory_incomplete"));
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(candidate) = all.iter().find(|c| c.owner.id == p.owner) else {
+        return Ok(Some("owner_missing"));
+    };
+    if Some(digest(&(candidate, &policy.request, &p.list))?) != p.digest {
+        return Ok(Some("owner_changed"));
+    }
+    let claimed = tx
+        .execute(
+            "UPDATE list_cleanup_effects SET result='running',updated_at=? WHERE media_type='movies' AND generation=? AND owner_id=? AND result='admitted'",
+            params![now(), p.generation, p.owner],
+        )
+        .await?;
+    if claimed != 1 {
+        return Ok(Some("effect_changed"));
+    }
+    tx.commit().await?;
+    println!(
+        "event=list_cleanup_removal_claimed media=movies generation={} owner_id={}",
+        p.generation, p.owner
+    );
+    Ok(None)
+}
+
+async fn files(db: &Database, owner: i64) -> Result<Vec<i64>> {
+    let c = db.connect().await?;
+    let mut rows = c
+        .query(
+            &format!(
+                "SELECT id FROM movie_files WHERE movie_id=? ORDER BY id LIMIT {}",
+                deletion::MAX_DELETE_IDS
+            ),
+            [owner],
+        )
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(row.get(0)?);
+    }
+    Ok(ids)
+}
+
+async fn retire(db: &Database, p: &Pending) -> Result<()> {
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    match crate::library::retire_list_movie(&tx, p.owner, p.generation).await {
+        Ok(()) => {
+            tx.execute(
+                "UPDATE list_cleanup_effects SET result='applied',updated_at=? WHERE media_type='movies' AND generation=? AND owner_id=? AND result='running'",
+                params![now(), p.generation, p.owner],
+            )
+            .await?;
+            tx.commit().await?;
+            println!(
+                "event=list_cleanup_removal_applied media=movies generation={} owner_id={}",
+                p.generation, p.owner
+            );
+            Ok(())
+        }
+        Err(_) => {
+            tx.rollback().await?;
+            finish(db, p, "blocked", "owner_dependency").await
+        }
+    }
+}
+
+/// Ends an effect that did not apply. Its owner may be considered again by a later generation.
+async fn finish(db: &Database, p: &Pending, result: &str, reason: &str) -> Result<()> {
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    tx.execute(
+        "UPDATE list_cleanup_effects SET result=?,reason=?,updated_at=? WHERE media_type='movies' AND generation=? AND owner_id=? AND result IN ('admitted','running')",
+        params![result, reason, now(), p.generation, p.owner],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE list_cleanup_candidates SET applied=0 WHERE media_type='movies' AND owner_id=?",
+        [p.owner],
+    )
+    .await?;
+    tx.commit().await?;
+    println!(
+        "event=list_cleanup_removal_{result} media=movies generation={} owner_id={} reason={reason}",
+        p.generation, p.owner
+    );
+    Ok(())
+}

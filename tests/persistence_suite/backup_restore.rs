@@ -1898,6 +1898,17 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let previous_detail_facts;
         let undo = match name.as_str() {
+            // 0167 rebuilds list_cleanup_policies from its pre-0167 columns, so replaying it
+            // only needs the effect columns and index it adds to be gone.
+            "list_cleanup_file_removal" => {
+                "DROP INDEX list_cleanup_effects_pending;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN grant_id;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN epoch;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN digest;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN file_mode;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN reason;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN updated_at;"
+            }
             // 0165 adds two tables with their indexes and one index on movie_credits; its
             // backfill only writes rows into the new tables.
             "artwork_cache" => {

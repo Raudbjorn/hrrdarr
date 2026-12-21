@@ -1,5 +1,6 @@
 //! Authenticated, scoped import-list cleanup. A successful fetch is evidence
 //! of presence only. Absence requires two independent complete domain unions.
+mod execution;
 mod generation;
 mod owners;
 
@@ -14,6 +15,7 @@ use axum::{
     extract::{Path, RawQuery, State, rejection::JsonRejection},
     http::StatusCode,
 };
+pub use execution::execute_due;
 pub(super) use generation::{capture, complete};
 use libsql::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -43,6 +45,19 @@ pub enum CleanupScope {
     Attributed,
     WholeLibrary,
 }
+/// A confirmation separate from the preview token, for the cases the issue singles out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupConfirmation {
+    /// The policy applies to every owner in the library, not only this list's additions.
+    WholeLibrary,
+    /// Another enabled policy votes differently for some owner in scope. Owners with
+    /// conflicting votes are skipped, and the rest proceed, only when every voting policy
+    /// confirmed this.
+    ConflictingPolicies,
+    /// Every owner in the library could be acted on at once.
+    CompleteWipe,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct CleanupRequest {
@@ -65,6 +80,10 @@ impl Default for CleanupRequest {
 pub struct CleanupPolicyInput {
     pub policy: CleanupRequest,
     pub preview_token: Option<String>,
+    /// Must include every confirmation the preview required. `complete_wipe` may be given in
+    /// advance by any acting policy.
+    #[serde(default)]
+    pub confirmations: Vec<CleanupConfirmation>,
 }
 #[derive(Serialize, Clone, ts_rs::TS)]
 pub struct CleanupOwner {
@@ -87,6 +106,8 @@ pub struct CleanupPreview {
     pub reason: String,
     pub preview_token: Option<String>,
     pub expires_at: i64,
+    /// Confirmations the consent request must carry besides the preview token.
+    pub confirmations: Vec<CleanupConfirmation>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct CleanupStatus {
@@ -97,6 +118,10 @@ pub struct CleanupStatus {
     pub generation: i64,
     pub reason: String,
     pub last_effects: i64,
+    /// Confirmations recorded with the current grant.
+    pub confirmations: Vec<CleanupConfirmation>,
+    /// File-deleting effects admitted for this list and not yet finished by the worker.
+    pub pending_effects: i64,
 }
 
 const PREVIEW_SECONDS: i64 = 600;
@@ -158,9 +183,14 @@ fn decode(mode: String, scope: String, tag_id: Option<i64>) -> Result<CleanupReq
     serde_json::from_value(serde_json::json!({"mode":mode,"scope":scope,"tag_id":tag_id}))
         .map_err(|_| stale())
 }
+fn confirmations(json: &str) -> Result<Vec<CleanupConfirmation>> {
+    serde_json::from_str(json).map_err(|_| stale())
+}
 async fn read(c: &Connection, d: MediaDomain, id: &str) -> Result<CleanupStatus> {
     let row=c.query("SELECT l.revision,coalesce(p.mode,'off'),coalesce(p.scope,'attributed'),p.tag_id,d.generation,d.reason,
-        (SELECT count(*) FROM list_cleanup_effects e WHERE e.media_type=l.media_type AND e.generation=d.generation AND e.list_id=l.id AND e.result='applied')
+        (SELECT count(*) FROM list_cleanup_effects e WHERE e.media_type=l.media_type AND e.generation=d.generation AND e.list_id=l.id AND e.result='applied'),
+        coalesce(p.confirmations,'[]'),
+        (SELECT count(*) FROM list_cleanup_effects e WHERE e.media_type=l.media_type AND e.list_id=l.id AND e.result IN ('admitted','running'))
         FROM import_lists l JOIN list_cleanup_domains d ON d.media_type=l.media_type LEFT JOIN list_cleanup_policies p ON p.list_id=l.id WHERE l.id=? AND l.media_type=?",params![id,domain_name(d)]).await?.next().await?.ok_or_else(ApiError::not_found)?;
     Ok(CleanupStatus {
         list_id: id.to_owned(),
@@ -170,6 +200,8 @@ async fn read(c: &Connection, d: MediaDomain, id: &str) -> Result<CleanupStatus>
         generation: row.get(4)?,
         reason: row.get(5)?,
         last_effects: row.get(6)?,
+        confirmations: confirmations(&row.get::<String>(7)?)?,
+        pending_effects: row.get(8)?,
     })
 }
 pub(super) async fn status(
@@ -238,11 +270,19 @@ async fn plan(
     let recycle: Option<String> = bin.get(0)?;
     let bin_revision: i64 = bin.get(1)?;
     let candidates = owners::inventory(c, d).await?;
+    // Every other enabled, current policy of this domain. A change to any of them changes
+    // which confirmations this one needs, so they are part of the preview's digest.
+    let others = owners::policies(c, d, Some(id)).await?;
     let mut owners = Vec::new();
+    let mut conflict = false;
     for item in &candidates {
         if policy.scope == CleanupScope::Attributed && item.source.as_deref() != Some(id) {
             continue;
         }
+        conflict |= others.iter().any(|(list, other)| {
+            other.votes_for(item.source.as_deref(), list)
+                && (other.request.mode != policy.mode || other.request.tag_id != policy.tag_id)
+        });
         let mut owner = item.owner.clone();
         owner.reason = if evidence.members.contains(&owner.external_id) {
             "retained_by_list"
@@ -258,11 +298,21 @@ async fn plan(
         }
         owners.push(owner);
     }
-    let reason = if policy.mode == RemoveDeleteFiles {
-        "owner_retirement_required"
-    } else {
-        "preview"
-    };
+    let mut required = Vec::new();
+    if policy.scope == CleanupScope::WholeLibrary {
+        required.push(CleanupConfirmation::WholeLibrary);
+    }
+    if conflict {
+        required.push(CleanupConfirmation::ConflictingPolicies);
+    }
+    // Every owner would be in scope and absent from the union right now.
+    if policy.mode != Log
+        && !candidates.is_empty()
+        && owners.len() == candidates.len()
+        && owners.iter().all(|o| o.reason == "absent_from_union")
+    {
+        required.push(CleanupConfirmation::CompleteWipe);
+    }
     let hash = digest(&(
         media,
         id,
@@ -271,6 +321,8 @@ async fn plan(
         &evidence.hash,
         &candidates,
         bin_revision,
+        &others,
+        &required,
     ))?;
     let result = CleanupPreview {
         list_id: id.to_owned(),
@@ -279,9 +331,10 @@ async fn plan(
         policy,
         count: owners.len() as i64,
         owners,
-        reason: reason.into(),
+        reason: "preview".into(),
         preview_token: None,
         expires_at: now() + PREVIEW_SECONDS,
+        confirmations: required,
     };
     Ok((result, hash))
 }
@@ -329,7 +382,9 @@ pub(super) async fn set(
     let CleanupPolicyInput {
         policy,
         preview_token,
+        confirmations,
     } = super::api::body(input)?;
+    let confirmed: BTreeSet<CleanupConfirmation> = confirmations.iter().copied().collect();
     let c = engine.store.db.connect().await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -339,9 +394,23 @@ pub(super) async fn set(
         let token = preview_token.ok_or_else(stale)?;
         let (preview, hash) = plan(&tx, d, &id, policy.clone()).await?;
         if preview.reason!="preview" || tx.execute("DELETE FROM list_cleanup_previews WHERE list_id=? AND token=? AND digest=? AND expires_at>?",params![id.clone(),token,hash,now()]).await?!=1 {return Err(stale())}
-    } else if policy != CleanupRequest::default() {
+        // The token proves the preview was read; each confirmation it required must be given
+        // separately. Only a complete wipe may be confirmed before a preview requires it.
+        let required: BTreeSet<_> = preview.confirmations.iter().copied().collect();
+        if !required.is_subset(&confirmed)
+            || confirmed.iter().any(|c| {
+                !required.contains(c)
+                    && !(*c == CleanupConfirmation::CompleteWipe && policy.mode != CleanupMode::Log)
+            })
+        {
+            return Err(ApiError::conflict(
+                "cleanup_confirmation_required",
+                "Confirm exactly what the preview requires before granting cleanup",
+            ));
+        }
+    } else if policy != CleanupRequest::default() || !confirmed.is_empty() {
         return Err(ApiError::invalid(
-            "Disabling cleanup does not accept a tag or scope",
+            "Disabling cleanup does not accept a tag, scope or confirmation",
         ));
     }
     tx.execute(
@@ -355,7 +424,8 @@ pub(super) async fn set(
     )
     .await?;
     if policy.mode != CleanupMode::Off {
-        tx.execute("INSERT INTO list_cleanup_policies(list_id,media_type,revision,grant_id,mode,scope,tag_id) VALUES(?,?,?,?,?,?,?)",params![id.clone(),domain_name(d),current.revision,Uuid::new_v4().to_string(),wire(&policy.mode)?,wire(&policy.scope)?,policy.tag_id]).await?;
+        let confirmed = serde_json::to_string(&confirmed).map_err(|_| stale())?;
+        tx.execute("INSERT INTO list_cleanup_policies(list_id,media_type,revision,grant_id,mode,scope,tag_id,confirmations) VALUES(?,?,?,?,?,?,?,?)",params![id.clone(),domain_name(d),current.revision,Uuid::new_v4().to_string(),wire(&policy.mode)?,wire(&policy.scope)?,policy.tag_id,confirmed]).await?;
     }
     let result = read(&tx, d, &id).await?;
     tx.commit().await?;
