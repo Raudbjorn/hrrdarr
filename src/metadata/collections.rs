@@ -124,6 +124,7 @@ pub(super) struct WireCollection {
     name: String,
     overview: Option<String>,
     images: Option<Vec<WireImage>>,
+    #[serde(default, deserialize_with = "super::lenient")]
     translations: Option<Vec<super::description::WireTranslation>>,
     // No default: absent/null cannot erase an existing graph.
     parts: Vec<WireMember>,
@@ -376,6 +377,43 @@ mod tests {
         serde_json::from_str::<WireCollection>(s)
             .map_err(|_| MetadataError::InvalidResponse)?
             .normalize(7)
+    }
+    /// Collection and member translations of the wrong type are absent rather than rejecting
+    /// the collection; the other level keeps its titles and an explicit empty list stays present.
+    #[test]
+    fn wrongly_typed_translations_are_absent_not_fatal() {
+        let doc = |collection: serde_json::Value, member: serde_json::Value| {
+            json!({"tmdbId":7,"name":"C","translations":collection,
+                "parts":[{"tmdbId":8,"title":"M","translations":member}]})
+            .to_string()
+        };
+        let titles = |t: &Option<Vec<super::super::TitleTranslation>>| {
+            t.as_ref()
+                .map(|t| t.iter().map(|t| t.title.clone()).collect::<Vec<_>>())
+        };
+        let safn = json!([{"title":"Safn","language":"is"}]);
+        let boginn = json!([{"title":"Boginn","language":"is"}]);
+        let bad = json!([{"title":42,"language":"is"}]);
+        let graph = decode(&doc(bad.clone(), boginn.clone())).unwrap();
+        assert_eq!(titles(&graph.translations), None);
+        assert_eq!(
+            titles(&graph.movies[0].movie.description.translations),
+            Some(vec!["Boginn".into()])
+        );
+        let graph = decode(&doc(safn.clone(), bad)).unwrap();
+        assert_eq!(titles(&graph.translations), Some(vec!["Safn".into()]));
+        assert_eq!(
+            titles(&graph.movies[0].movie.description.translations),
+            None
+        );
+        let graph = decode(&doc(json!("Safn"), json!({"is":"Boginn"}))).unwrap();
+        assert_eq!(titles(&graph.translations), None);
+        let graph = decode(&doc(json!([]), json!([]))).unwrap();
+        assert_eq!(titles(&graph.translations), Some(vec![]));
+        assert_eq!(
+            titles(&graph.movies[0].movie.description.translations),
+            Some(vec![])
+        );
     }
     #[test]
     fn complete_graph_identity_and_factual_bounds() {

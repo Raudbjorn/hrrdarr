@@ -235,28 +235,93 @@ pub struct MetadataClient {
     movies: String,
 }
 /// The movie service serves PascalCase keys (`TmdbId`, `Images[].CoverType`) while the
-/// wire structs are camelCase. Lower the first character of every object key; camelCase
-/// documents pass through unchanged. serde_json already bounds the nesting depth.
+/// wire structs are camelCase. Lower the first character of an object key; camelCase keys pass
+/// through unchanged.
+fn camel_key(key: String) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_uppercase() => {
+            let mut lowered = String::with_capacity(key.len());
+            lowered.push(first.to_ascii_lowercase());
+            lowered.push_str(chars.as_str());
+            lowered
+        }
+        _ => key,
+    }
+}
+/// `camel_key` applied to every object key of an already decoded document. serde_json already
+/// bounds the nesting depth.
 fn camel_keys(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => map
             .into_iter()
-            .map(|(key, value)| {
-                let mut chars = key.chars();
-                let key = match chars.next() {
-                    Some(first) if first.is_ascii_uppercase() => {
-                        let mut lowered = String::with_capacity(key.len());
-                        lowered.push(first.to_ascii_lowercase());
-                        lowered.push_str(chars.as_str());
-                        lowered
-                    }
-                    _ => key,
-                };
-                (key, camel_keys(value))
-            })
+            .map(|(key, value)| (camel_key(key), camel_keys(value)))
             .collect(),
         serde_json::Value::Array(items) => items.into_iter().map(camel_keys).collect(),
         other => other,
+    }
+}
+/// A movie-service document decoded straight from the response with `camel_key` applied while
+/// reading. Decoding through `serde_json::Value` first would let the last of two repeated keys
+/// win, and lowering would merge `TmdbId` with `tmdbId`; both are rejected here instead, so the
+/// typed decode sees exactly one value per field. serde_json still bounds the nesting depth.
+struct CamelDocument(serde_json::Value);
+impl<'de> Deserialize<'de> for CamelDocument {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = CamelDocument;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON document without repeated keys")
+            }
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_string<E>(self, v: String) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(serde_json::Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<CamelDocument, A::Error> {
+                let mut items = Vec::new();
+                while let Some(CamelDocument(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(CamelDocument(items.into()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<CamelDocument, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let key = camel_key(key);
+                    if object.contains_key(&key) {
+                        return Err(serde::de::Error::custom("repeated key"));
+                    }
+                    let CamelDocument(value) = map.next_value()?;
+                    object.insert(key, value);
+                }
+                Ok(CamelDocument(object.into()))
+            }
+        }
+        d.deserialize_any(Visitor)
     }
 }
 
@@ -302,10 +367,10 @@ impl MetadataClient {
                 .fetch_service(1, &format!("{}{path}", self.tv), query)
                 .await;
         }
-        let document: serde_json::Value = self
+        let CamelDocument(document) = self
             .fetch_service(2, &format!("{}{path}", self.movies), query)
             .await?;
-        serde_json::from_value(camel_keys(document)).map_err(|_| MetadataError::InvalidResponse)
+        serde_json::from_value(document).map_err(|_| MetadataError::InvalidResponse)
     }
     async fn fetch_service<T: serde::de::DeserializeOwned>(
         &self,
@@ -870,13 +935,37 @@ struct Movie {
     credits: Option<WireCredits>,
     // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
     images: Option<serde_json::Value>,
+    // Descriptive groups: a value that does not decode is absent, never fatal (`lenient`).
+    #[serde(default, deserialize_with = "lenient")]
     original_title: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
     overview: Option<String>,
-    #[serde(default, deserialize_with = "collections::rating_map")]
+    #[serde(default, deserialize_with = "lenient_rating_map")]
     movie_ratings: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    #[serde(default, deserialize_with = "lenient")]
     ratings: Option<Vec<collections::CollectionRating>>,
+    #[serde(default, deserialize_with = "lenient")]
     translations: Option<Vec<description::WireTranslation>>,
     recommendations: Option<Vec<discovery::WireRecommendation>>,
+}
+/// Decodes one descriptive group on its own. Anything that is not a valid `T` (a wrong type, a
+/// malformed element, `null`) is absent, so `movie_description` can drop it instead of the
+/// typed decode rejecting the whole document; an explicit empty list stays `Some(vec![])`.
+pub(super) fn lenient<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+/// `lenient` for the keyed ratings map, keeping `rating_map`'s unique and bounded sources.
+fn lenient_rating_map<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<BTreeMap<String, Option<collections::CollectionRating>>>, D::Error>
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(collections::rating_map(value).ok().flatten())
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -1330,6 +1419,52 @@ impl MovieDetails {
 
 #[cfg(test)]
 mod tests {
+    /// A descriptive group of the wrong type is absent: it never rejects the movie, and the
+    /// identity and the other groups survive. An explicit empty group stays present, and the
+    /// identity fields stay strict.
+    #[test]
+    fn wrongly_typed_descriptive_groups_are_absent_not_fatal() {
+        let base = serde_json::json!({"tmdbId":8,"title":"Arc","originalTitle":"Arco",
+            "overview":"Line","movieRatings":{"tmdb":{"count":4,"value":7.0}},
+            "translations":[{"title":"Boginn","language":"is"}]});
+        let decode = |key: &str, value: serde_json::Value| {
+            let mut v = base.clone();
+            v[key] = value;
+            serde_json::from_value::<Movie>(v)
+        };
+        for (key, bad) in [
+            (
+                "translations",
+                serde_json::json!([{"title":42,"language":"is"}]),
+            ),
+            ("translations", serde_json::json!("Boginn")),
+            ("originalTitle", serde_json::json!(7)),
+            ("overview", serde_json::json!(["Line"])),
+            ("movieRatings", serde_json::json!([1])),
+            (
+                "movieRatings",
+                serde_json::json!({"tmdb":{"count":"4","value":7.0}}),
+            ),
+            ("ratings", serde_json::json!({"value":1})),
+        ] {
+            let movie = decode(key, bad)
+                .unwrap_or_else(|e| panic!("{key}: {e}"))
+                .details()
+                .unwrap();
+            assert_eq!((movie.tmdb_id, movie.title.as_str()), (8, "Arc"));
+            let d = movie.description;
+            assert_eq!(d.original_title.is_some(), key != "originalTitle", "{key}");
+            assert_eq!(d.overview.is_some(), key != "overview", "{key}");
+            assert_eq!(d.ratings.is_some(), key != "movieRatings", "{key}");
+            assert_eq!(d.translations.is_some(), key != "translations", "{key}");
+        }
+        let empty = decode("translations", serde_json::json!([]))
+            .unwrap()
+            .details();
+        assert_eq!(empty.unwrap().description.translations, Some(vec![]));
+        assert!(decode("tmdbId", serde_json::json!("8")).is_err());
+        assert!(decode("title", serde_json::json!(42)).is_err());
+    }
     #[test]
     fn certification_selection_never_substitutes_a_different_region() {
         let film = || {
@@ -1807,6 +1942,56 @@ mod tests {
         assert!(found.iter().any(|r| r.external_id == 603));
         let found = client.lookup_movie("imdb:tt0133093").await.unwrap();
         assert_eq!(found[0].external_id, 603);
+        server.abort();
+        let _ = server.await;
+    }
+
+    /// A repeated key, or a PascalCase key that lowers onto a camelCase one, must fail the
+    /// movie-service document instead of letting the last value win (bodies are served raw
+    /// because a `serde_json::Value` would already have collapsed the duplicates).
+    #[tokio::test]
+    async fn movie_service_documents_reject_repeated_and_colliding_keys() {
+        fn raw(body: &'static str) -> axum::routing::MethodRouter {
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            })
+        }
+        let router = axum::Router::new()
+            .route("/movie/1", raw(r#"{"TmdbId":1,"Title":"Control"}"#))
+            .route("/movie/8", raw(r#"{"tmdbId":8,"tmdbId":9,"title":"M"}"#))
+            .route("/movie/9", raw(r#"{"tmdbId":9,"title":"M","title":"N"}"#))
+            .route("/movie/10", raw(r#"{"TmdbId":10,"tmdbId":10,"title":"M"}"#))
+            .route(
+                "/movie/11",
+                raw(r#"{"tmdbId":11,"title":"M","credits":{"cast":[],"Cast":[],"crew":[]}}"#),
+            )
+            .route(
+                "/movie/collection/7",
+                raw(r#"{"TmdbId":7,"Name":"C","Parts":[{"TmdbId":8,"tmdbId":8,"Title":"M"}]}"#),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+
+        let control = client.movie_for_country(1, "us").await.unwrap();
+        assert_eq!((control.tmdb_id, control.title.as_str()), (1, "Control"));
+        for id in [8, 9, 10, 11] {
+            assert!(
+                matches!(
+                    client.movie_for_country(id, "us").await,
+                    Err(MetadataError::InvalidResponse)
+                ),
+                "movie {id} must be rejected"
+            );
+        }
+        assert!(matches!(
+            client.collection(7).await,
+            Err(MetadataError::InvalidResponse)
+        ));
         server.abort();
         let _ = server.await;
     }
