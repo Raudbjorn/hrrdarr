@@ -66,6 +66,18 @@ try {
   assert.equal(reads.at(-1).has('trending'),false);
   await page.getByRole('checkbox',{name:'Import lists'}).check();
   await page.getByText(/^3 available/).waitFor();
+  // With every source off nothing stays listed or selected; turning one on again reloads.
+  const sourceBoxes=['Import lists','Trending','Popular','Recommended'].map(name=>page.getByRole('checkbox',{name,exact:true}));
+  for(const box of sourceBoxes.slice(0,3))await box.uncheck();
+  await page.getByText(/^1 available/).waitFor();
+  await page.getByRole('checkbox',{name:/Movie 3/}).check();
+  await page.getByText(/1 selected/).waitFor();
+  await sourceBoxes[3].uncheck();
+  await page.getByText('Choose at least one source.').waitFor();
+  assert.equal(await page.getByRole('checkbox',{name:/Movie \d/}).count(),0);
+  assert.equal(await page.getByText(/ available · /).count(),0);
+  for(const box of sourceBoxes)await box.check();
+  await page.getByText(/^3 available · 0 selected/).waitFor();
   // An explicit refresh runs as a command; discovery reloads at the new revision when it settles.
   const fetching=page.getByText('Fetching trending, popular and recommended movies…');
   await button('Refresh suggestions').click();

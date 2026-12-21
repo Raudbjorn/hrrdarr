@@ -29,8 +29,10 @@
   const noSource=$derived(SOURCES.every(({key})=>!sources[key]));
 
   // Later pages carry the first page's feed revision; a refresh in between restarts from page one.
+  // With every source off nothing is shown or selectable; turning one on again reloads.
   async function load(offset=0) {
-    if (busy||noSource) return;
+    if (busy) return;
+    if (noSource) {page=null;checked=[];return;}
     loading=true;
     checked=[];
     failure='';
