@@ -208,16 +208,8 @@ async fn admit(
     let (media, series, movie, name) = target.parts();
     // A movie that list cleanup is removing would refuse retirement while its refresh is
     // active, after its files are already gone.
-    if movie.is_some()
-        && tx
-            .query(
-                "SELECT 1 FROM list_cleanup_effects WHERE media_type='movies' AND owner_id=? AND result IN ('admitted','running') LIMIT 1",
-                [movie],
-            )
-            .await?
-            .next()
-            .await?
-            .is_some()
+    if let Some(movie) = movie
+        && list_cleanup_active(tx, movie).await?
     {
         return Err(Error(StatusCode::CONFLICT, "list_cleanup_active"));
     }

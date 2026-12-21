@@ -233,6 +233,10 @@ fn target_table(media: MediaDomain) -> &'static str {
 // Mirrors migration 0032's `rescan_admit` in-flight predicates exactly, so a busy target is
 // reported cleanly instead of raising and rolling back the whole admission transaction.
 async fn busy(c: &Connection, media: MediaDomain, id: i64) -> Result<bool> {
+    // A movie list cleanup is removing: a rescan would hold its retirement.
+    if media == MediaDomain::Movies && list_cleanup_active(c, id).await? {
+        return Ok(true);
+    }
     let import_inflight = match media {
         MediaDomain::Tv => c.query("SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND o.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.id=o.episode_id AND e.series_id=?)",[id]).await?.next().await?.is_some(),
         MediaDomain::Movies => c.query("SELECT 1 FROM import_journal j JOIN operations o ON o.id=j.operation_id WHERE j.phase NOT IN ('preview','complete') AND o.media_type='movie' AND o.movie_id=?",[id]).await?.next().await?.is_some(),

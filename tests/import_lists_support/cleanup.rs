@@ -1205,3 +1205,46 @@ async fn a_hold_after_the_files_are_gone_defers_retirement() {
     assert_eq!(effect(&h).await, ("applied".into(), None));
     assert_eq!(tmdb_count(&h, 81).await, 0);
 }
+
+/// A list naming the owner again stops a claimed removal that is still waiting, before another
+/// file is touched and before retirement, whether it waits with its files or after them.
+#[tokio::test]
+async fn a_listed_title_stops_a_claimed_removal_that_is_waiting() {
+    for files_gone in [false, true] {
+        let h = Harness::new().await;
+        let operator = Operator::new(&h).await;
+        let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+        let file = movie_file(&h, 81, "Film.mkv", b"kept").await;
+        let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+        operator
+            .grant(&path, json!({"mode":"remove_delete_files"}))
+            .await;
+        h.feed.json("/movies", json!([{"tmdb_id":82}]));
+        sync(&h, &id).await;
+        sync(&h, &id).await;
+        h.sql(CLAIM).await;
+        if files_gone {
+            std::fs::remove_file(&file).unwrap();
+            h.sql(
+                "DELETE FROM file_metadata WHERE movie_file_id IN (SELECT f.id FROM movie_files f JOIN movies m ON m.id=f.movie_id JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81);
+                 DELETE FROM movie_files WHERE movie_id IN (SELECT m.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81);",
+            )
+            .await;
+        }
+        // The list names the title again while the removal waits.
+        h.feed
+            .json("/movies", json!([{"tmdb_id":81},{"tmdb_id":82}]));
+        sync(&h, &id).await;
+        assert_eq!(drain(&h).await, 1, "files_gone={files_gone}");
+        assert_eq!(
+            effect(&h).await,
+            ("blocked".into(), Some("present_again".into())),
+            "files_gone={files_gone}"
+        );
+        assert_eq!(tmdb_count(&h, 81).await, 1, "files_gone={files_gone}");
+        if !files_gone {
+            assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        }
+        assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+    }
+}

@@ -70,6 +70,19 @@ impl IntoResponse for Error {
         (self.0, Json(ApiErrorEnvelope::new(self.1, self.1))).into_response()
     }
 }
+/// Whether list cleanup is removing `movie` (its effect admitted or running). A command
+/// admitted for it meanwhile would hold retirement after its files are gone, so owner-scoped
+/// admissions refuse or skip it.
+pub(crate) async fn list_cleanup_active(c: &Connection, movie: i64) -> Result<bool> {
+    Ok(c.query(
+        "SELECT 1 FROM list_cleanup_effects WHERE media_type='movies' AND owner_id=? AND result IN ('admitted','running') LIMIT 1",
+        [movie],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
+}
 impl From<libsql::Error> for Error {
     fn from(error: libsql::Error) -> Self {
         eprintln!(

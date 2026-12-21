@@ -313,6 +313,10 @@ async fn admit(c: &Connection, input: &RenameInput, timestamp: i64) -> Result<Re
     }
     let column = if tv { "series_id" } else { "movie_id" };
     for id in owners {
+        // A movie list cleanup is removing: a rename would hold its retirement.
+        if !tv && list_cleanup_active(c, *id).await? {
+            return Err(Error(StatusCode::CONFLICT, "list_cleanup_active"));
+        }
         if c.query(&format!("SELECT 1 FROM rename_command_targets t JOIN rename_commands r ON r.id=t.command_id WHERE r.status IN ('queued','running','retry_wait') AND t.{column}=?"), [*id]).await?.next().await?.is_some() {
             return Err(conflict());
         }

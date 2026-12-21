@@ -12,8 +12,12 @@ use crate::{
 
 /// How long a claimed removal waits for a command holding its owner before trying again.
 const RETRY_SECONDS: i64 = 300;
-/// Deferrals before the removal stops as blocked: two hours of waiting at `RETRY_SECONDS`.
+/// Deferrals before a removal whose claimed files remain stops as blocked, keeping them: two
+/// hours of waiting at `RETRY_SECONDS`.
 const MAX_DEFERRALS: i64 = 24;
+/// Deferrals before a removal whose files are already gone stops as blocked: seven days. Nothing
+/// destructive is left, so it waits out any hold that ends.
+const MAX_RETIRE_DEFERRALS: i64 = 2016;
 
 struct Pending {
     generation: i64,
@@ -280,6 +284,11 @@ async fn retire(db: &Database, p: &Pending) -> Result<()> {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    // A list naming the owner again, or a rewritten file record, stops the retirement too.
+    if let Some(reason) = marked(&tx, p.generation, p.owner).await? {
+        tx.rollback().await?;
+        return finish(db, p, "blocked", reason).await;
+    }
     // A file the claim did not see (a replacement imported meanwhile) means the owner is wanted
     // again or changed; keep it and the owner. Counted in the retiring transaction, since
     // retirement cascades every remaining file record.
@@ -316,15 +325,20 @@ async fn retire(db: &Database, p: &Pending) -> Result<()> {
 }
 
 /// Waits for a command holding the claimed owner (its files may already be gone), then tries
-/// again; after `MAX_DEFERRALS` the removal stops as blocked and stays visible in the status.
+/// again; after `MAX_DEFERRALS` (or `MAX_RETIRE_DEFERRALS` once no claimed file remains) the
+/// removal stops as blocked and stays visible in the status.
 async fn defer(db: &Database, p: &Pending) -> Result<()> {
+    let limit = match files(db, p).await? {
+        Some(ids) if ids.is_empty() => MAX_RETIRE_DEFERRALS,
+        _ => MAX_DEFERRALS,
+    };
     let c = db.connect().await?;
     let at = now();
     let deferred = c
         .execute(
             "UPDATE list_cleanup_effects SET deferrals=deferrals+1,retry_at=?1,updated_at=?2
              WHERE media_type='movies' AND generation=?3 AND owner_id=?4 AND result='running' AND deferrals<?5",
-            params![at + RETRY_SECONDS, at, p.generation, p.owner, MAX_DEFERRALS],
+            params![at + RETRY_SECONDS, at, p.generation, p.owner, limit],
         )
         .await?;
     drop(c);
@@ -372,15 +386,8 @@ async fn finish(db: &Database, p: &Pending, result: &str, reason: &str) -> Resul
 /// Whether a claimed removal may still delete files: the effect is running and unmarked, and
 /// the owner would retire now. The dry run is rolled back either way.
 async fn removable(c: &Connection, generation: i64, owner: i64) -> Result<Option<&'static str>> {
-    if scalar(
-        c,
-        "SELECT count(*) FROM list_cleanup_effects WHERE media_type='movies' AND generation=? AND owner_id=? AND result='running' AND reason IS NULL",
-        params![generation, owner],
-    )
-    .await?
-        != 1
-    {
-        return Ok(Some("owner_changed"));
+    if let Some(code) = marked(c, generation, owner).await? {
+        return Ok(Some(code));
     }
     let tx = c.transaction().await?;
     let retirable = crate::library::retire_list_movie(&tx, owner, generation)
@@ -388,4 +395,26 @@ async fn removable(c: &Connection, generation: i64, owner: i64) -> Result<Option
         .is_ok();
     tx.rollback().await?;
     Ok((!retirable).then_some("owner_dependency"))
+}
+
+/// Why a claimed removal may no longer act, if it may not: it is no longer running, or a list
+/// named its owner again (`present_again`) or its file record was rewritten (`owner_changed`).
+async fn marked(c: &Connection, generation: i64, owner: i64) -> Result<Option<&'static str>> {
+    let row = c
+        .query(
+            "SELECT result,reason FROM list_cleanup_effects WHERE media_type='movies' AND generation=? AND owner_id=?",
+            params![generation, owner],
+        )
+        .await?
+        .next()
+        .await?;
+    let Some(row) = row else {
+        return Ok(Some("owner_changed"));
+    };
+    let (result, reason): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+    Ok(match (result.as_str(), reason.as_deref()) {
+        ("running", None) => None,
+        (_, Some("present_again")) => Some("present_again"),
+        _ => Some("owner_changed"),
+    })
 }
