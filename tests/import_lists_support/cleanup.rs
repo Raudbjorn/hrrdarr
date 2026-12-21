@@ -1082,10 +1082,11 @@ async fn a_same_path_replacement_is_never_removed() {
 }
 
 /// A refresh, search or rescan accepted after the claim would refuse retirement once the files
-/// are gone. One that appears anyway (inserted directly here) stops the removal before any file
-/// is deleted.
+/// are gone. One that appears (inserted directly here) makes the removal wait with its files
+/// intact; once the command ends, the removal completes. A hold that never ends stops it as
+/// blocked after the bounded retries.
 #[tokio::test]
-async fn a_dependency_after_the_claim_stops_the_removal_before_any_file_goes() {
+async fn a_dependency_after_the_claim_waits_with_the_files_intact() {
     let h = Harness::new().await;
     let operator = Operator::new(&h).await;
     let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
@@ -1108,11 +1109,99 @@ async fn a_dependency_after_the_claim_stops_the_removal_before_any_file_goes() {
     ))
     .await;
     assert_eq!(drain(&h).await, 1);
+    assert_eq!(effect(&h).await, ("running".into(), None));
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+    assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+    // The refresh finishes; the retry deletes and retires.
+    h.sql(
+        "UPDATE metadata_refresh_commands SET status='cancelled',completed_at=2;
+           UPDATE list_cleanup_effects SET retry_at=0",
+    )
+    .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(effect(&h).await, ("applied".into(), None));
+    assert!(!file.exists());
+    assert_eq!(tmdb_count(&h, 81).await, 0);
+}
+
+/// A command that keeps holding a claimed owner stops the removal as blocked once the bounded
+/// retries are spent, never deleting its files.
+#[tokio::test]
+async fn a_hold_that_never_ends_blocks_the_removal_after_bounded_retries() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"kept").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    h.sql(CLAIM).await;
+    h.sql(
+        "INSERT INTO metadata_refresh_commands(id,name,media_type,movie_id,external_id,metadata_id,next_attempt_at,created_at)
+         SELECT '00000000-0000-4000-8000-000000000081','refresh_movie','movies',m.id,d.tmdb_id,m.metadata_id,1,1
+         FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81",
+    )
+    .await;
+    for _ in 0..30 {
+        h.sql("UPDATE list_cleanup_effects SET retry_at=0 WHERE result='running'")
+            .await;
+        if drain(&h).await == 0 {
+            break;
+        }
+    }
     assert_eq!(
         effect(&h).await,
         ("blocked".into(), Some("owner_dependency".into()))
     );
+    assert_eq!(
+        h.count("SELECT deferrals FROM list_cleanup_effects WHERE mode='remove_delete_files'")
+            .await,
+        24
+    );
     assert_eq!(std::fs::read(&file).unwrap(), b"kept");
     assert_eq!(tmdb_count(&h, 81).await, 1);
     assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+}
+
+/// A command admitted while the files were being deleted holds the owner once they are gone.
+/// Retirement waits for it instead of stopping, then completes.
+#[tokio::test]
+async fn a_hold_after_the_files_are_gone_defers_retirement() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"gone").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    h.sql(CLAIM).await;
+    // The last batch already removed the file and its record; a refresh arrived meanwhile.
+    std::fs::remove_file(&file).unwrap();
+    h.sql(
+        "DELETE FROM file_metadata WHERE movie_file_id IN (SELECT f.id FROM movie_files f JOIN movies m ON m.id=f.movie_id JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81);
+         DELETE FROM movie_files WHERE movie_id IN (SELECT m.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81);
+         INSERT INTO metadata_refresh_commands(id,name,media_type,movie_id,external_id,metadata_id,next_attempt_at,created_at)
+         SELECT '00000000-0000-4000-8000-000000000081','refresh_movie','movies',m.id,d.tmdb_id,m.metadata_id,1,1
+         FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81;",
+    )
+    .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(effect(&h).await, ("running".into(), None));
+    assert_eq!(tmdb_count(&h, 81).await, 1);
+    h.sql(
+        "UPDATE metadata_refresh_commands SET status='cancelled',completed_at=2;
+           UPDATE list_cleanup_effects SET retry_at=0",
+    )
+    .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(effect(&h).await, ("applied".into(), None));
+    assert_eq!(tmdb_count(&h, 81).await, 0);
 }

@@ -10,6 +10,11 @@ use crate::{
     recycle_bin::deletion::{self, Mode},
 };
 
+/// How long a claimed removal waits for a command holding its owner before trying again.
+const RETRY_SECONDS: i64 = 300;
+/// Deferrals before the removal stops as blocked: two hours of waiting at `RETRY_SECONDS`.
+const MAX_DEFERRALS: i64 = 24;
+
 struct Pending {
     generation: i64,
     owner: i64,
@@ -32,9 +37,9 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
     let Some(row) = c
         .query(
             "SELECT generation,owner_id,list_id,grant_id,epoch,digest,file_mode,result,reason FROM list_cleanup_effects
-             WHERE media_type='movies' AND result IN ('admitted','running')
+             WHERE media_type='movies' AND result IN ('admitted','running') AND (retry_at IS NULL OR retry_at<=?)
              ORDER BY result='running' DESC,generation,owner_id LIMIT 1",
-            (),
+            [now()],
         )
         .await?
         .next()
@@ -111,6 +116,11 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
             Ok(_) => {}
             // Another import or file operation holds the permit. Try again on a later turn.
             Err(error) if error.code() == "import_busy" => return Ok(false),
+            // A command admitted since the claim holds the owner. It ends on its own; wait.
+            Err(error) if error.code() == "owner_dependency" => {
+                defer(db, &p).await?;
+                return Ok(true);
+            }
             Err(error) => {
                 finish(db, &p, "blocked", error.code()).await?;
                 return Ok(true);
@@ -300,9 +310,32 @@ async fn retire(db: &Database, p: &Pending) -> Result<()> {
         }
         Err(_) => {
             tx.rollback().await?;
-            finish(db, p, "blocked", "owner_dependency").await
+            defer(db, p).await
         }
     }
+}
+
+/// Waits for a command holding the claimed owner (its files may already be gone), then tries
+/// again; after `MAX_DEFERRALS` the removal stops as blocked and stays visible in the status.
+async fn defer(db: &Database, p: &Pending) -> Result<()> {
+    let c = db.connect().await?;
+    let at = now();
+    let deferred = c
+        .execute(
+            "UPDATE list_cleanup_effects SET deferrals=deferrals+1,retry_at=?1,updated_at=?2
+             WHERE media_type='movies' AND generation=?3 AND owner_id=?4 AND result='running' AND deferrals<?5",
+            params![at + RETRY_SECONDS, at, p.generation, p.owner, MAX_DEFERRALS],
+        )
+        .await?;
+    drop(c);
+    if deferred != 1 {
+        return finish(db, p, "blocked", "owner_dependency").await;
+    }
+    println!(
+        "event=list_cleanup_removal_deferred media=movies generation={} owner_id={} retry_in_s={RETRY_SECONDS}",
+        p.generation, p.owner
+    );
+    Ok(())
 }
 
 /// Ends an effect that did not apply. Its owner may be considered again by a later generation.

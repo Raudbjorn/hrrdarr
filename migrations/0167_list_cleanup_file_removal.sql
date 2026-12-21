@@ -58,6 +58,10 @@ ALTER TABLE list_cleanup_effects ADD COLUMN reason TEXT;
 ALTER TABLE list_cleanup_effects ADD COLUMN claimed_files TEXT
   CHECK(claimed_files IS NULL OR (json_valid(claimed_files) AND json_type(claimed_files)='array'));
 ALTER TABLE list_cleanup_effects ADD COLUMN updated_at INTEGER;
+-- A claimed removal whose owner is briefly held by a command (a refresh, rescan, search or
+-- rename admitted meanwhile) waits and retries rather than stopping with its files half gone.
+ALTER TABLE list_cleanup_effects ADD COLUMN retry_at INTEGER;
+ALTER TABLE list_cleanup_effects ADD COLUMN deferrals INTEGER NOT NULL DEFAULT 0 CHECK(deferrals>=0);
 CREATE INDEX list_cleanup_effects_pending ON list_cleanup_effects(media_type,generation,owner_id)
   WHERE result IN ('admitted','running');
 
