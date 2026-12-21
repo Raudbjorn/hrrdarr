@@ -56,6 +56,13 @@ pub fn admit(raw: &str) -> Option<Url> {
     Some(url)
 }
 
+/// Whether the URL's path names an SVG file, which the fetcher would always refuse.
+pub(crate) fn is_svg(url: &Url) -> bool {
+    url.path()
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+}
+
 /// Checks the format envelope (signature and trailer) without decoding the image, which also
 /// rejects a truncated body. Returns the detected media type.
 pub(crate) fn sniff(bytes: &[u8]) -> Option<&'static str> {
@@ -334,6 +341,15 @@ mod tests {
             "",
         ] {
             assert!(admit(bad).is_none(), "{bad:?}");
+        }
+        for (raw, svg) in [
+            ("https://image.tmdb.org/t/p/w500/logo.svg", true),
+            ("https://image.tmdb.org/t/p/w500/logo.SVG?x=1", true),
+            ("https://image.tmdb.org/t/p/w500/logo.svg.jpg", false),
+            ("https://image.tmdb.org/t/p/w500/svg", false),
+            ("https://image.tmdb.org/t/p/w500/a.jpg?f=.svg", false),
+        ] {
+            assert_eq!(is_svg(&admit(raw).unwrap()), svg, "{raw}");
         }
         let long = format!("https://image.tmdb.org/{}", "a".repeat(MAX_URL_BYTES));
         assert!(admit(&long).is_none());

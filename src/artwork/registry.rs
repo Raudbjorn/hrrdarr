@@ -30,6 +30,9 @@ pub async fn record_sources(
     let mut refused = 0usize;
     for (cover, url) in images {
         match fetch::admit(url) {
+            // Vector logos are never served (the fetcher accepts raster types only), so recording
+            // one would only cost a futile download and a cooldown.
+            Some(url) if fetch::is_svg(&url) => refused += 1,
             Some(url) if cover.allowed_for(owner.domain()) => {
                 desired.entry(*cover).or_insert_with(|| String::from(url));
             }
