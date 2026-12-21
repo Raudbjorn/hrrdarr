@@ -1782,7 +1782,7 @@ async fn refresh_collections(h: &H) -> Value {
     }
     panic!("collection refresh did not settle");
 }
-fn detail_member<'a>(detail: &'a Value, tmdb: i64) -> &'a Value {
+fn detail_member(detail: &Value, tmdb: i64) -> &Value {
     detail["movies"]
         .as_array()
         .unwrap()
