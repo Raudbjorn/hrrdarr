@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { readListCleanup, previewListCleanup, setListCleanup } from './api';
-  import type { CleanupMode, CleanupScope, CleanupRequest, CleanupStatus, CleanupPreview, ImportList, Tag } from './api.generated';
+  import type { CleanupConfirmation, CleanupMode, CleanupScope, CleanupRequest, CleanupStatus, CleanupPreview, ImportList, Tag } from './api.generated';
 
   let { list, tags, locked }: { list: ImportList; tags: Tag[]; locked: boolean } = $props();
   const labels: Record<CleanupMode, string> = {
     off: 'Off', log: 'Log only', unmonitor: 'Stop monitoring', tag: 'Apply a TV tag',
     remove_keep_files: 'Remove from library and keep files',
-    remove_delete_files: 'Remove from library and delete files (preview only)'
+    remove_delete_files: 'Remove from library and delete files'
   };
   const reasons: Record<string, string> = {
     awaiting_sync: 'Sync all enabled lists to prepare a review.',
@@ -19,7 +19,9 @@
     stale_generation: 'A list snapshot expired. Sync all enabled lists again.',
     owner_blocked: 'An active operation or retained history prevented a change.',
     owner_inventory_incomplete: 'The library exceeds the review limits or lacks catalog IDs.',
-    conflicting_policies: 'List policies disagree. No action was taken.',
+    conflicting_policies: 'List policies disagree and not every policy allows skipping those titles. No action was taken.',
+    conflicting_owners_skipped: 'Titles covered by disagreeing policies were left alone. The rest were processed.',
+    complete_wipe_confirmation_required: 'Every title in the library would be affected at once. Review and confirm a complete wipe. No action was taken.',
     whole_library_confirmation_required: 'Cleanup would affect the whole library. No action was taken.',
     complete: 'All enabled lists reported complete membership.'
   };
@@ -28,7 +30,13 @@
   let mode = $state<CleanupMode>('off');
   let scope = $state<CleanupScope>('attributed');
   let tag = $state<number | null>(null);
+  const confirmationText: Record<CleanupConfirmation, string> = {
+    whole_library: 'I understand this covers every movie, including ones added manually or by other lists.',
+    conflicting_policies: 'Another list\'s cleanup policy disagrees for some titles. Leave those titles alone and act on the rest.',
+    complete_wipe: 'Every title in scope is absent right now. Allow cleanup to act on all of them at once.'
+  };
   let confirmed = $state(false);
+  let confirmations = $state<CleanupConfirmation[]>([]);
   let busy = $state(false);
   let error = $state('');
   let notice = $state('');
@@ -48,6 +56,7 @@
     clearTimeout(expiry);
     preview = null;
     confirmed = false;
+    confirmations = [];
     notice = '';
     error = '';
   }
@@ -87,7 +96,8 @@
     const data = result.data;
     if (!matches(data) || !data.policy || !same(data.policy, policy)
       || !Array.isArray(data.owners) || data.count !== data.owners.length
-      || !data.owners.every(owner => Array.isArray(owner.files))) { error = stale; return; }
+      || !data.owners.every(owner => Array.isArray(owner.files))
+      || !Array.isArray(data.confirmations)) { error = stale; return; }
     preview = data;
     expiry = setTimeout(() => {
       resetReview();
@@ -95,15 +105,18 @@
     }, Math.max(0, data.expires_at * 1000 - Date.now()));
   }
 
+  const allConfirmed = $derived(!!preview && preview.confirmations.every(c => confirmations.includes(c)));
+
   async function save(disable: boolean) {
     if (busy || uncertain || !current) return;
-    if (!disable && (!ready || !confirmed || !preview?.preview_token
+    if (!disable && (!ready || !confirmed || !allConfirmed || !preview?.preview_token
       || !same(preview.policy, policy) || preview.expires_at * 1000 <= Date.now())) return;
     const requested: CleanupRequest = disable ? { mode: 'off', scope: 'attributed', tag_id: null } : policy;
     const token = disable ? null : preview?.preview_token ?? null;
+    const given = disable ? [] : (preview?.confirmations ?? []).filter(c => confirmations.includes(c));
     resetReview();
     busy = true;
-    const result = await setListCleanup(list, { policy: requested, preview_token: token });
+    const result = await setListCleanup(list, { policy: requested, preview_token: token, confirmations: given });
     if (!alive) return;
     busy = false;
     if (!result.ok) {
@@ -137,6 +150,9 @@
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if current && !uncertain}
     <p>Saved action <strong>{labels[current.policy.mode]}</strong> · Complete syncs {current.generation} · Last actions {current.last_effects}</p>
+    {#if current.pending_effects > 0}
+      <p role="status">{current.pending_effects} {current.pending_effects === 1 ? 'removal is' : 'removals are'} waiting to delete files. Disabling cleanup stops removals that have not started.</p>
+    {/if}
     <p>{reasons[current.reason] ?? current.reason.replaceAll('_', ' ')}</p>
     {#if !list.enabled}
       <p>Enable the list and sync it before reviewing cleanup.</p>
@@ -178,7 +194,6 @@
       {#if preview && same(preview.policy, policy)}
         <div class="review">
           <p role="status"><strong>{preview.count} titles in scope</strong> · {labels[preview.policy.mode]}</p>
-          {#if scope === 'whole_library'}<p>This policy includes movies added manually or by another list.</p>{/if}
           {#if preview.owners.length}
             <ol>
               {#each preview.owners as owner (owner.id)}
@@ -196,11 +211,18 @@
           {:else}<p>No titles match this scope yet.</p>{/if}
           {#if preview.preview_token}
             <p>This applies to future titles in the same scope. Saving will not change files now.</p>
+            {#if preview.policy.mode === 'remove_delete_files'}
+              <p>After two complete syncs, a background task deletes each removed title's files as listed above, then removes the title. Disabling cleanup stops removals that have not started.</p>
+            {/if}
+            {#each preview.confirmations as c (c)}
+              <label class="confirm"><input type="checkbox" bind:group={confirmations} value={c} />
+                {confirmationText[c]}</label>
+            {/each}
             <label class="confirm"><input type="checkbox" bind:checked={confirmed} />
               I reviewed the titles and authorize unattended cleanup for {list.name}.</label>
-            <button type="button" disabled={!confirmed || !ready} onclick={() => save(false)}>Enable unattended cleanup</button>
+            <button type="button" disabled={!confirmed || !allConfirmed || !ready} onclick={() => save(false)}>Enable unattended cleanup</button>
           {:else}
-            <p role="status">Deleting files is unavailable. This preview cannot enable automatic deletion.</p>
+            <p role="status">This preview cannot enable cleanup. Request a new preview.</p>
           {/if}
           <button type="button" onclick={resetReview}>Cancel review</button>
         </div>
