@@ -2079,3 +2079,6 @@ async fn plex_rss_requires_scoped_guids_and_keeps_private_urls_sealed() {
 
 #[path = "../import_lists_support/cleanup.rs"]
 mod cleanup;
+
+#[path = "../import_lists_support/cleanup_coverage.rs"]
+mod cleanup_coverage;

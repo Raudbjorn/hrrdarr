@@ -1898,6 +1898,48 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let previous_detail_facts;
         let undo = match name.as_str() {
+            // 0167 rebuilds list_cleanup_policies; restore 0126's definition and triggers, and
+            // drop the effect columns and index it adds.
+            "list_cleanup_file_removal" => {
+                "PRAGMA legacy_alter_table=ON;
+                 CREATE TABLE list_cleanup_policies_prev (
+                     list_id TEXT PRIMARY KEY,
+                     media_type TEXT NOT NULL,
+                     revision INTEGER NOT NULL,
+                     grant_id TEXT NOT NULL UNIQUE CHECK(length(grant_id)=36),
+                     mode TEXT NOT NULL CHECK(mode IN ('log','unmonitor') OR (media_type='tv' AND mode='tag') OR (media_type='movies' AND mode='remove_keep_files')),
+                     scope TEXT NOT NULL CHECK(scope='attributed' OR (media_type='movies' AND scope='whole_library')),
+                     tag_id INTEGER,
+                     CHECK((mode='tag')=(tag_id IS NOT NULL)),
+                     FOREIGN KEY(list_id,media_type) REFERENCES import_lists(id,media_type) ON DELETE CASCADE,
+                     FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE CASCADE
+                 ) STRICT;
+                 INSERT INTO list_cleanup_policies_prev(list_id,media_type,revision,grant_id,mode,scope,tag_id)
+                   SELECT list_id,media_type,revision,grant_id,mode,scope,tag_id FROM list_cleanup_policies
+                   WHERE mode<>'remove_delete_files';
+                 DROP TABLE list_cleanup_policies;
+                 ALTER TABLE list_cleanup_policies_prev RENAME TO list_cleanup_policies;
+                 PRAGMA legacy_alter_table=OFF;
+                 CREATE TRIGGER list_cleanup_granted AFTER INSERT ON list_cleanup_policies
+                 BEGIN
+                     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='consent_changed' WHERE media_type=NEW.media_type;
+                 END;
+                 CREATE TRIGGER list_cleanup_revoked AFTER DELETE ON list_cleanup_policies
+                 BEGIN
+                     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='consent_changed' WHERE media_type=OLD.media_type;
+                 END;
+                 DROP TRIGGER list_cleanup_file_replaced;
+                 DROP INDEX list_cleanup_effects_pending;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN grant_id;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN epoch;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN digest;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN file_mode;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN reason;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN claimed_files;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN updated_at;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN retry_at;
+                 ALTER TABLE list_cleanup_effects DROP COLUMN deferrals;"
+            }
             // 0165 adds two tables with their indexes and one index on movie_credits; its
             // backfill only writes rows into the new tables.
             "artwork_cache" => {

@@ -617,16 +617,39 @@ Session mutations require the host origin and CSRF token.
 1. GET the current policy, domain generation and latest reason.
 2. POST to the same path plus `/preview` with a request such as
    `{"mode":"unmonitor","scope":"attributed","tag_id":null}`.
-3. PUT the original request as `policy` alongside the returned `preview_token`.
-   The token expires in ten minutes. A changed list, membership or owner invalidates it.
+3. PUT the original request as `policy` alongside the returned `preview_token`
+   and `confirmations`. The token expires in ten minutes. A changed list,
+   membership, owner or other policy invalidates it. `confirmations` must contain
+   exactly what the preview listed in its `confirmations`; a movie policy that
+   removes owners may also confirm `complete_wipe` in advance.
 4. PUT `{"policy":{"mode":"off"}}` to revoke consent without previewing.
 
 Both domains allow `log` and `unmonitor`. TV also allows `tag` with a TV tag ID.
-Movies allow `remove_keep_files`. A `remove_delete_files` preview shows the
-configured bin or permanent effect, but cannot issue consent until physical owner
-retirement and recovery can be guaranteed. Only an explicit movie `whole_library`
-scope includes manually added titles. Conflicting policies and whole-library
-changes require intervention and perform no unattended mutation.
+Movies allow `remove_keep_files` and `remove_delete_files`. The preview shows
+each owner's files and whether they go to the configured recycle bin or are
+deleted permanently. Only an explicit movie `whole_library` scope includes
+manually added titles.
+
+Three cases need a confirmation besides the preview token:
+
+- `whole_library`: the policy covers movies added manually or by other lists.
+- `conflicting_policies`: another enabled policy votes differently for some owner
+  in scope. Owners with disagreeing votes are skipped only when every voting
+  policy confirmed this; otherwise the whole domain waits with reason
+  `conflicting_policies`. A generation that skipped owners reports
+  `conflicting_owners_skipped`.
+- `complete_wipe`: every owner in the library would be acted on at once. The
+  domain waits with reason `complete_wipe_confirmation_required` until every
+  acting policy confirmed it.
+
+Removing with files never runs inside the sync. The second absent generation
+admits a `remove_delete_files` effect; the command worker then claims it,
+rechecking the grant, domain epoch, administrator, recycle bin and the owner's
+identity, path, files, tags and source. Any change cancels the unclaimed effect,
+as does revoking consent or the owner appearing in a list again. A claimed
+effect deletes the owner's files through the journaled file-deletion path, then
+retires the owner. After a restart, the worker resumes a claimed effect before
+taking new commands. Status reports `pending_effects` until each finishes.
 
 Only successful, nonempty, full custom JSON lists with direct domain identifiers
 can currently establish a complete union. Other providers, missing identifiers,
@@ -635,7 +658,8 @@ generation journal retains two unions. Each must include all enabled lists.
 Excluded and record-only entries still count as present. Changing participants
 or grants invalidates pending observations. Effects require the same absent
 owner in two consecutive fresh generations after consent. The transaction
-rechecks membership, identity, paths and policy before applying the change.
+rechecks membership, identity, paths and policy before applying the change or
+admitting a file removal.
 Inventories over 500 owners, over 500 files per owner or over 2 MiB are refused.
 
 ## Discover movies

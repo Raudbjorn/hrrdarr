@@ -1440,3 +1440,33 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
     );
     assert_eq!(std::fs::read(&filename).unwrap(), b"same-file");
 }
+
+/// A movie that list cleanup is removing counts as busy: an explicit rescan is refused and a
+/// library-wide one skips it, so no rescan holds its retirement.
+#[tokio::test]
+async fn a_movie_under_list_cleanup_is_busy_for_rescans() {
+    let s = Scratch::new();
+    let db = s.database().await;
+    let c = db.connect().await.unwrap();
+    for (result, busy_now) in [("running", true), ("admitted", true), ("applied", false)] {
+        c.execute("DELETE FROM list_cleanup_effects", ())
+            .await
+            .unwrap();
+        c.execute(
+            "INSERT INTO list_cleanup_effects(media_type,generation,owner_id,external_id,list_id,mode,result)
+             VALUES('movies',1,7,81,'list','remove_delete_files',?)",
+            [result],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            busy(&c, MediaDomain::Movies, 7).await.unwrap(),
+            busy_now,
+            "{result}"
+        );
+        assert!(
+            !busy(&c, MediaDomain::Tv, 7).await.unwrap(),
+            "{result}: series never match"
+        );
+    }
+}

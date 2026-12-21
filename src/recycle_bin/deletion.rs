@@ -230,6 +230,28 @@ pub(crate) async fn delete_files(
     ids: Vec<i64>,
     mode: Mode,
 ) -> Result<Batch> {
+    delete_files_if(db, media, ids, mode, None).await
+}
+
+/// A condition the caller's decision rests on, rechecked while the file-operation permit is held
+/// and before any file is touched, so no import can change it between the check and the
+/// deletion. It returns the refusal code while the condition fails; the batch is then refused
+/// with that code and nothing is deleted.
+pub(crate) type Precondition = Box<
+    dyn for<'a> FnOnce(
+            &'a Connection,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Option<&'static str>>> + Send + 'a>,
+        > + Send,
+>;
+
+pub(crate) async fn delete_files_if(
+    db: Arc<Database>,
+    media: MediaDomain,
+    ids: Vec<i64>,
+    mode: Mode,
+    precondition: Option<Precondition>,
+) -> Result<Batch> {
     if !db.permits_local_imports() {
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -247,9 +269,11 @@ pub(crate) async fn delete_files(
                 "Another import or file operation is executing; retry",
             )
         })?;
-    tokio::spawn(async move { run_batch(&db, &guard, media, &ids, mode, batch_id).await })
-        .await
-        .map_err(|_| internal())?
+    tokio::spawn(
+        async move { run_batch(&db, &guard, media, &ids, mode, batch_id, precondition).await },
+    )
+    .await
+    .map_err(|_| internal())?
 }
 
 struct Plan {
@@ -422,11 +446,21 @@ async fn run_batch(
     ids: &[i64],
     mode: Mode,
     batch_id: Uuid,
+    precondition: Option<Precondition>,
 ) -> Result<Batch> {
     // The caller holds the permit, so any unfinished row belongs to an interrupted attempt.
     recover_unfinished(db, guard).await?;
     let t = tables(media);
     let c = db.connect().await?;
+    if let Some(check) = precondition
+        && let Some(code) = check(&c).await?
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            code,
+            "The state this deletion relied on changed; nothing was deleted",
+        ));
+    }
     let settings = super::read(&c, media).await?;
     match (mode, &settings.path) {
         (Mode::Recycle, None) => {

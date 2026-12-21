@@ -426,6 +426,13 @@ async fn step(
                 error.code()
             ),
         }
+        // A list-cleanup removal admitted by a sync, or interrupted by a restart, runs here,
+        // after file-deletion recovery and before new commands.
+        match crate::import_lists::cleanup::execute_due(db).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => eprintln!("event=list_cleanup_removal_failed code={}", error.code),
+        }
         let Some(command) = claim(db).await? else {
             return Ok(false);
         };

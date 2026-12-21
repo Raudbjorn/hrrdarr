@@ -130,19 +130,42 @@ export type CategoryOption = { id: number, parent_id: number | null, label: stri
 
 export type CategoryOrigin = "advertised" | "standard_fallback";
 
+export type CleanupConfirmation = "whole_library" | "conflicting_policies" | "complete_wipe";
+
 export type CleanupMode = "off" | "log" | "unmonitor" | "tag" | "remove_keep_files" | "remove_delete_files";
 
 export type CleanupOwner = { id: number, external_id: number, title: string, path: string, files: Array<string>, file_effect: string, reason: string, };
 
-export type CleanupPolicyInput = { policy: CleanupRequest, preview_token: string | null, };
+export type CleanupPolicyInput = { policy: CleanupRequest, preview_token: string | null,
+/**
+ * Must include every confirmation the preview required. `complete_wipe` may be given in
+ * advance by any acting policy.
+ */
+confirmations: Array<CleanupConfirmation>, };
 
-export type CleanupPreview = { list_id: string, media_type: MediaDomain, revision: number, policy: CleanupRequest, owners: Array<CleanupOwner>, count: number, reason: string, preview_token: string | null, expires_at: number, };
+export type CleanupPreview = { list_id: string, media_type: MediaDomain, revision: number, policy: CleanupRequest, owners: Array<CleanupOwner>, count: number, reason: string, preview_token: string | null, expires_at: number,
+/**
+ * Confirmations the consent request must carry besides the preview token.
+ */
+confirmations: Array<CleanupConfirmation>, };
 
 export type CleanupRequest = { mode: CleanupMode, scope: CleanupScope, tag_id: number | null, };
 
 export type CleanupScope = "attributed" | "whole_library";
 
-export type CleanupStatus = { list_id: string, media_type: MediaDomain, revision: number, policy: CleanupRequest, generation: number, reason: string, last_effects: number, };
+export type CleanupStatus = { list_id: string, media_type: MediaDomain, revision: number, policy: CleanupRequest, generation: number, reason: string, last_effects: number,
+/**
+ * Confirmations recorded with the current grant.
+ */
+confirmations: Array<CleanupConfirmation>,
+/**
+ * File-deleting effects admitted for this list and not yet finished by the worker.
+ */
+pending_effects: number,
+/**
+ * Why this list's most recent file removal stopped, when it did not apply.
+ */
+blocked_reason: string | null, };
 
 export type ClientAttempt = { ordinal: number, selection_round: number, client_id: string, client_revision: number, state: ClientAttemptState, error_code: string | null, created_at: number, updated_at: number, };
 

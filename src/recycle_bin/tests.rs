@@ -1238,3 +1238,46 @@ async fn deferred_journal_recovers_after_backoff_without_another_trigger() {
         b"movie bytes"
     );
 }
+
+/// A caller's precondition is checked under the permit before anything is touched: while it
+/// fails, the batch is refused with the caller's code and the file and its record stay; once it
+/// holds, the same request deletes.
+#[tokio::test]
+async fn a_failed_precondition_deletes_nothing() {
+    let base = scratch_dir(&std::env::temp_dir(), "precondition");
+    let _scratch = Scratch(vec![base.clone()]);
+    let db = Arc::new(
+        Database::open_local(&base.join("library.db"))
+            .await
+            .unwrap(),
+    );
+    let (_, movie) = library(&db, &base).await;
+    let gate = |holds: bool| -> deletion::Precondition {
+        Box::new(move |_| Box::pin(async move { Ok((!holds).then_some("owner_changed")) }))
+    };
+    let refused = deletion::delete_files_if(
+        db.clone(),
+        MediaDomain::Movies,
+        vec![1],
+        deletion::Mode::Permanent,
+        Some(gate(false)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code(), "owner_changed");
+    let c = db.connect().await.unwrap();
+    assert_eq!(std::fs::read(&movie).unwrap(), b"movie bytes");
+    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_files").await, 1);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM file_deletions").await, 0);
+    deletion::delete_files_if(
+        db.clone(),
+        MediaDomain::Movies,
+        vec![1],
+        deletion::Mode::Permanent,
+        Some(gate(true)),
+    )
+    .await
+    .unwrap();
+    assert!(!movie.exists());
+    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_files").await, 0);
+}

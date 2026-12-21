@@ -330,6 +330,7 @@ pub fn render() -> String {
         crate::import_lists::cleanup::CleanupMode,
         crate::import_lists::cleanup::CleanupScope,
         crate::import_lists::cleanup::CleanupRequest,
+        crate::import_lists::cleanup::CleanupConfirmation,
         crate::import_lists::cleanup::CleanupPolicyInput,
         crate::import_lists::cleanup::CleanupOwner,
         crate::import_lists::cleanup::CleanupPreview,
