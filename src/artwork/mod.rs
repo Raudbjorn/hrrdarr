@@ -53,10 +53,17 @@ const FAILURE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 const MAX_REMEMBERED_FAILURES: usize = 4096;
 /// Retired cache files removed per housekeeping pass.
 pub const PURGE_BATCH: i64 = 256;
-/// Directory entries inspected per pass for files without a row.
+/// Cache files inspected per pass for files without a row; later passes continue after them.
 const STRAY_SCAN_LIMIT: usize = 10_000;
 /// A file without a row younger than this may belong to an uncommitted download.
 const STRAY_AGE: Duration = Duration::from_secs(60 * 60);
+/// Cache directories whose stray-scan position is remembered (one per database in practice);
+/// beyond this the positions are dropped, which only restarts those scans.
+const MAX_STRAY_CURSORS: usize = 64;
+
+/// Where each cache directory's next stray scan continues.
+static STRAY_CURSORS: Mutex<std::collections::BTreeMap<PathBuf, String>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ArtworkDomain {
@@ -768,12 +775,33 @@ pub async fn purge_retired(db: &Database, limit: i64) -> Result<u64, libsql::Err
         }
     }
     let path = dir.clone();
-    let strays =
-        tokio::task::spawn_blocking(move || store::strays(&path, STRAY_AGE, STRAY_SCAN_LIMIT))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
+    let after = STRAY_CURSORS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&dir)
+        .cloned();
+    let scan = tokio::task::spawn_blocking(move || {
+        store::strays(&path, STRAY_AGE, STRAY_SCAN_LIMIT, after.as_deref())
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    {
+        let mut cursors = STRAY_CURSORS.lock().unwrap_or_else(PoisonError::into_inner);
+        match scan.next {
+            Some(next) => {
+                if cursors.len() >= MAX_STRAY_CURSORS && !cursors.contains_key(&dir) {
+                    cursors.clear();
+                }
+                cursors.insert(dir.clone(), next);
+            }
+            None => {
+                cursors.remove(&dir);
+            }
+        }
+    }
+    let strays = scan.names;
     if !strays.is_empty() {
         let known = registry::known_files(&c, &strays).await?;
         let unowned = strays
