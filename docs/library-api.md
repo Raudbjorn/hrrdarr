@@ -120,8 +120,12 @@ cached copy of the provider image recorded for that owner and cover:
 - **Responses.** `Content-Type` is the stored type, with `nosniff`,
   `private, max-age=600` and an `ETag` from the content digest; a matching
   `If-None-Match` returns 304. No source returns 404. A failed or refused download
-  without a previous copy returns 502. A failed revalidation serves the previous
-  copy. A full download queue or storage failure returns 503.
+  without a previous copy returns 502. The server then remembers the failure
+  for five minutes (up to 4,096 keys), so repeat requests for that URL get an
+  immediate 502 instead of waiting on the provider. A refresh that records a
+  different URL, or a later successful fetch, ends this wait. A failed
+  revalidation serves the previous copy. A full download queue or storage
+  failure returns 503.
 - **Cleanup.** The daily housekeeping pass deletes sources whose owner no movie
   catalog row, series, collection or credit references once they have not been
   observed for seven days. Each housekeeping pass removes retired files, as well
@@ -130,7 +134,9 @@ cached copy of the provider image recorded for that owner and cover:
 The V3 `/api/v3/mediacover/{id}/{filename}` routes resolve the library title's
 provider identity and fall back to this cache when the title folder has no
 companion. Resized names such as `poster-500.jpg` or `fanart-360.jpg` serve the
-original bytes, because no image-resizing library is available.
+original bytes, because no image-resizing library is available. These routes
+accept and ignore one `lastWrite` parameter of up to 20 digits, which pinned
+clients append to bust caches. They reject any other parameter.
 
 ## Settings and monitoring
 
