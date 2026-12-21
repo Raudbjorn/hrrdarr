@@ -8,6 +8,8 @@ use std::{fs::File, io::Read, path::Path as DiskPath};
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 /// Widths of the resized variants the pinned clients request (`poster-500.jpg`). No image
 /// library is available, so these names serve the original bytes.
+/// `h` is the first 20 lowercase hex digits of a SHA-256.
+const URL_HASH_DIGITS: usize = 20;
 /// `lastWrite` is a .NET tick count: at most 19 digits for any representable time.
 const MAX_LAST_WRITE_DIGITS: usize = 20;
 const RESIZED_WIDTHS: [&str; 6] = ["35", "70", "180", "250", "360", "500"];
@@ -99,12 +101,25 @@ pub(super) async fn read(
     headers: axum::http::HeaderMap,
     query: RawQuery,
 ) -> Result<Response> {
-    // Pinned clients append `lastWrite` (file time ticks) to bust browser caches. It selects
-    // nothing and is the only parameter accepted here.
+    // Pinned clients append one cache-busting parameter: `lastWrite` (file time ticks) or `h`
+    // (the first 20 hex digits of the source URL's SHA-256). Neither selects anything; at most
+    // one of them is accepted, and nothing else.
     let mut selectors = Selectors::new(query)?;
-    if selectors.single("lastWrite")?.is_some_and(|v| {
-        v.is_empty() || v.len() > MAX_LAST_WRITE_DIGITS || !v.bytes().all(|b| b.is_ascii_digit())
-    }) {
+    let last_write = selectors.single("lastWrite")?;
+    let hash = selectors.single("h")?;
+    let valid = match (last_write.as_deref(), hash.as_deref()) {
+        (Some(_), Some(_)) => false,
+        (Some(v), None) => {
+            !v.is_empty()
+                && v.len() <= MAX_LAST_WRITE_DIGITS
+                && v.bytes().all(|b| b.is_ascii_digit())
+        }
+        (None, Some(v)) => {
+            v.len() == URL_HASH_DIGITS && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }
+        (None, None) => true,
+    };
+    if !valid {
         return Err(invalid());
     }
     selectors.finish()?;
