@@ -1,21 +1,28 @@
-//! List-only discovery. Reject external feed requests until those sources are
-//! available instead of silently returning a narrower list.
+//! Discovery feed over enabled import lists and the remote feed snapshot. As in the reference,
+//! library and excluded titles are listed and marked rather than hidden, and the remote sources
+//! only contribute when requested. A read never contacts the metadata service: a missing or stale
+//! snapshot queues a refresh and the remote sources contribute what the snapshot already holds.
 use super::*;
 use std::collections::BTreeSet;
 
 pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -> Result {
     let mut selectors = Selectors::new(raw)?;
-    for name in [
-        "includeRecommendations",
-        "includeTrending",
-        "includePopular",
-    ] {
-        if selectors.boolean(name)? {
-            return Err(invalid());
-        }
-    }
+    let recommended = selectors.boolean("includeRecommendations")?;
+    let trending = selectors.boolean("includeTrending")?;
+    let popular = selectors.boolean("includePopular")?;
     selectors.finish()?;
-    let movies = native::discovery::all(&app.db)
+    if recommended || trending || popular {
+        crate::commands::discovery_refresh::request_if_stale(&app.db)
+            .await
+            .map_err(|e| Failure(e.0))?;
+    }
+    let sources = native::discovery::Sources {
+        lists: true,
+        trending,
+        popular,
+        recommended,
+    };
+    let movies = native::discovery::all(&app.db, sources)
         .await
         .map_err(|e| Failure(e.0))?;
     let keys = movies
@@ -36,10 +43,13 @@ pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -
             .map(|key| ids.get(key).copied().ok_or_else(missing))
             .collect::<Result<BTreeSet<_>>>()?;
         items.push(json!({
- "tmdbId":wire_id(movie.tmdb_id)?, "imdbId":movie.imdb_id, "title":movie.title,
- "year":movie.year,"folder":movie.folder,"lists":lists,
- "isExcluded":false,"isExisting":false,"isRecommendation":false,"isPopular":false,"isTrending":false
- }));
+        "tmdbId":wire_id(movie.tmdb_id)?, "imdbId":movie.imdb_id, "title":movie.title,
+        "year":movie.year,"folder":movie.folder,"lists":lists,
+        "isExcluded":movie.excluded,"isExisting":movie.existing,
+        // A source flag is reported only for a source this request asked for.
+        "isRecommendation":recommended && movie.recommended,"isPopular":popular && movie.popular,
+        "isTrending":trending && movie.trending
+        }));
     }
     Ok(Json(Value::Array(items)))
 }

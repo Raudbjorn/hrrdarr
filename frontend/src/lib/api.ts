@@ -288,14 +288,16 @@ export const saveListFilter = (domain:MediaDomain, id:number|null, input:Library
   request<LibrarySavedFilter>(`/api/v1/${domain}/custom-filters${id===null?'':'/'+id}`,input,id===null?'POST':'PUT',true);
 export const deleteListFilter = (domain:MediaDomain,id:number,{revision}:LibraryFilterDelete) =>
   request<void>(`/api/v1/${domain}/custom-filters/${id}?${new URLSearchParams({revision})}`,undefined,'DELETE',true);
-import type { DiscoveryQuery, DiscoveryBatch, DiscoveryResult, DiscoveryMovie } from './api.generated';
-export function discoverMovies({q,sort='title',offset=0,limit=25}:DiscoveryQuery){
-  const params=new URLSearchParams({sort,offset:String(offset),limit:String(limit)});
-  if(q)params.set('q',q);
-  return request<ApiPage<DiscoveryMovie>>(`/api/v1/movies/discover?${params}`,undefined,undefined,true);
-}
+import type { DiscoveryQuery, DiscoveryBatch, DiscoveryResult, DiscoveryPage, DiscoveryRefreshCommand } from './api.generated';
+import { discoveryParams } from './discovery-view.ts';
+export const discoverMovies=(query:DiscoveryQuery)=>
+  request<DiscoveryPage>(`/api/v1/movies/discover?${discoveryParams(query)}`,undefined,undefined,true);
 export const applyDiscovery=(input:DiscoveryBatch)=>
   request<DiscoveryResult>('/api/v1/movies/discover',input,'POST',true);
+const DISCOVERY_REFRESH='/api/v1/movies/discover/refresh-commands';
+export const startDiscoveryRefresh=()=>request<DiscoveryRefreshCommand>(DISCOVERY_REFRESH,{},'POST',true);
+export const getDiscoveryRefresh=(id:string)=>
+  request<DiscoveryRefreshCommand>(`${DISCOVERY_REFRESH}/${encodeURIComponent(id)}`,undefined,undefined,true);
 type LibraryFilter = Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'>;
 export const listLibrary = (domain: MediaDomain, offset = 0, filter: LibraryFilter = {}) =>
   libraryPage(collection(domain),offset,filter);

@@ -89,6 +89,7 @@ impl From<HttpError> for MetadataError {
 }
 pub mod collections;
 pub mod description;
+pub mod discovery;
 pub(crate) mod scene;
 pub mod tv_source;
 pub use collections::{
@@ -96,6 +97,7 @@ pub use collections::{
     MovieWithCollection,
 };
 pub use description::{MovieDescription, MovieRating, TitleTranslation};
+pub use discovery::DiscoveryCandidate;
 
 type Result<T> = std::result::Result<T, MetadataError>;
 /// An identity of another catalog that the TV catalog can map to a TVDB series.
@@ -178,6 +180,9 @@ pub struct MovieDetails {
     /// Original title, overview, ratings and title translations; each group is sparse.
     #[serde(default)]
     pub description: MovieDescription,
+    // None is absent metadata (stored recommendations are preserved); Some([]) clears them.
+    #[serde(default)]
+    pub recommendations: Option<Vec<i64>>,
 }
 pub use collections::CollectionSummary as CollectionRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -871,6 +876,7 @@ struct Movie {
     movie_ratings: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
     ratings: Option<Vec<collections::CollectionRating>>,
     translations: Option<Vec<description::WireTranslation>>,
+    recommendations: Option<Vec<discovery::WireRecommendation>>,
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -1081,6 +1087,7 @@ impl Movie {
             collection,
             images: title_images(self.images),
             description,
+            recommendations: discovery::recommendations(self.tmdb_id, self.recommendations)?,
         })
     }
 }
@@ -1274,6 +1281,9 @@ impl MovieDetails {
         self.keywords = canonical_set(self.keywords)?;
         self.credits = self.credits.map(validate_credits).transpose()?;
         self.description = self.description.validated()?;
+        if let Some(ids) = &self.recommendations {
+            discovery::validate_recommendations(self.tmdb_id, ids)?;
+        }
         if self.runtime.is_some_and(|v| !(0..=10080).contains(&v))
             || self
                 .original_language

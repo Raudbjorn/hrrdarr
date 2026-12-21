@@ -237,6 +237,11 @@ pub(crate) async fn movie_facts(
         crate::artwork::record_sources(c, owner, images).await?;
     }
     let description_changed = description_replace(c, id, &detail.description).await?;
+    // The service owns recommendations: a supplied list replaces the stored one in both modes.
+    let recommendations_changed = match &detail.recommendations {
+        Some(ids) => recommendations_replace(c, id, ids).await?,
+        None => false,
+    };
     if changed {
         values.push(id.into());
         c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,certification=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
@@ -255,7 +260,11 @@ pub(crate) async fn movie_facts(
             .await?;
         }
     }
-    Ok(changed || aliases_changed || credits_changed || description_changed)
+    Ok(changed
+        || aliases_changed
+        || credits_changed
+        || description_changed
+        || recommendations_changed)
 }
 
 /// Caller owns the transaction. Each supplied group replaces its stored value and an absent group
@@ -306,6 +315,41 @@ async fn description_replace(
     c.execute(
         "UPDATE movie_metadata SET original_title=?,overview=?,ratings_json=?,translations_json=? WHERE id=?",
         params![original_title, overview, ratings, translations, id],
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Replaces the ordered recommendation list of one catalog movie when it differs.
+async fn recommendations_replace(c: &Connection, id: i64, ids: &[i64]) -> Result<bool> {
+    const MAX: usize = crate::metadata::discovery::MAX_RECOMMENDATIONS;
+    if ids.len() > MAX {
+        return Err(Error::Conflict);
+    }
+    let mut rows = c
+        .query(
+            "SELECT tmdb_id FROM movie_recommendations WHERE metadata_id=? ORDER BY position LIMIT ?",
+            params![id, MAX as i64 + 1],
+        )
+        .await?;
+    let mut prior = Vec::new();
+    while let Some(row) = rows.next().await? {
+        prior.push(row.get::<i64>(0)?);
+    }
+    drop(rows);
+    if prior == ids {
+        return Ok(false);
+    }
+    let list = serde_json::to_string(ids).map_err(|_| Error::Conflict)?;
+    c.execute(
+        "DELETE FROM movie_recommendations WHERE metadata_id=?",
+        [id],
+    )
+    .await?;
+    // json_each numbers array members from zero, which is the stored position.
+    c.execute(
+        "INSERT INTO movie_recommendations(metadata_id,tmdb_id,position) SELECT ?1,value,key FROM json_each(?2)",
+        params![id, list],
     )
     .await?;
     Ok(true)

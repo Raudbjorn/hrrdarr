@@ -121,6 +121,11 @@ pub fn render() -> String {
     registry.visit::<crate::commands::collection_refresh::CollectionRefreshInput>();
     registry.visit::<crate::commands::collection_refresh::ListParams>();
     registry.visit::<crate::api::ApiPage<crate::commands::collection_refresh::CollectionRefreshCommand>>();
+    registry.visit::<crate::commands::discovery_refresh::DiscoveryRefreshInput>();
+    registry.visit::<crate::commands::discovery_refresh::ListParams>();
+    registry
+        .visit::<crate::api::ApiPage<crate::commands::discovery_refresh::DiscoveryRefreshCommand>>(
+        );
     macro_rules! roots {($($ty:ty),* $(,)?)=>{$(registry.visit::<$ty>();)*};}
     roots!(
         crate::backup::BackupQuery,
@@ -339,7 +344,7 @@ pub fn render() -> String {
         crate::library::discovery::DiscoveryQuery,
         crate::library::discovery::DiscoveryBatch,
         crate::library::discovery::DiscoveryResult,
-        crate::api::ApiPage<crate::library::discovery::DiscoveryMovie>,
+        crate::library::discovery::DiscoveryPage,
         crate::library::Page,
         crate::library::LibrarySavedFilter,
         crate::library::LibraryFilterInput,

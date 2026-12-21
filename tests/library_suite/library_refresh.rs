@@ -94,6 +94,7 @@ fn movie() -> MovieDetails {
         credits: None, // Reasoning: new MovieDetails field; None preserves stored credits, keeping this fixture's prior semantics.
         images: None, // Reasoning: new MovieDetails field; None preserves recorded artwork sources.
         description: Default::default(), // Reasoning: new MovieDetails field; absent groups preserve stored facts, keeping this fixture's prior semantics.
+        recommendations: None, // Reasoning: new #122 field; None preserves stored recommendations, as before it existed.
     }
 }
 async fn apply(

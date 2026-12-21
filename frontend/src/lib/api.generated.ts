@@ -347,17 +347,73 @@ export type DeletionReason = "manual" | "upgrade";
 
 export type Direction = "remote_to_local" | "local_to_remote";
 
-export type DiscoveryBatch = { "action": "add", movies: Array<DiscoverySelection>, root_folder_id: number, quality_profile_id: number, minimum_availability: MinimumAvailability, monitored: boolean, } | { "action": "exclude", movies: Array<DiscoverySelection>, };
+export type DiscoveryBatch = { "action": "add", movies: Array<DiscoverySelection>,
+/**
+ * Feed revision the selection was made from.
+ */
+revision: number, root_folder_id: number, quality_profile_id: number, minimum_availability: MinimumAvailability, monitored: boolean, tags?: Array<number>,
+/**
+ * Queue one background search per movie added by this batch. Requires `monitored`.
+ */
+search_on_add?: boolean, } | { "action": "exclude", movies: Array<DiscoverySelection>, revision: number, };
 
-export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string, list_count: number, };
+export type DiscoveryFeed = { revision: number, refreshed_at: number | null, trending_at: number | null, popular_at: number | null, recommendations_at: number | null,
+/**
+ * No snapshot, or the last refresh is older than a day.
+ */
+stale: boolean,
+/**
+ * The queued or running refresh, if any.
+ */
+refresh: DiscoveryRefreshCommand | null, };
 
-export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, offset?: number, limit?: number, };
+export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string, list_count: number,
+/**
+ * Remote sources that currently offer this movie, from the feed snapshot.
+ */
+trending: boolean, popular: boolean, recommended: boolean,
+/**
+ * Library movies that recommended it when the feed was refreshed.
+ */
+recommended_by: number, };
 
-export type DiscoveryResult = { added: Array<number>, excluded: Array<number>, };
+export type DiscoveryPage = { items: Array<DiscoveryMovie>, total: number, limit: number, offset: number, feed: DiscoveryFeed, };
+
+export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, offset?: number, limit?: number,
+/**
+ * Source filters; each defaults to true. A candidate appears when any selected source
+ * offers it.
+ */
+lists?: boolean, trending?: boolean, popular?: boolean, recommended?: boolean,
+/**
+ * The feed revision of the first page. A later page of a different revision is refused so a
+ * refresh cannot silently shift rows between pages.
+ */
+revision?: number, };
+
+export type DiscoveryRefreshCommand = { id: string, name: DiscoveryRefreshName, origin: DiscoveryRefreshOrigin, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null,
+/**
+ * Candidates each source supplied in this run; null when the source failed or was skipped.
+ */
+trending: number | null, popular: number | null, recommendations: number | null, };
+
+export type DiscoveryRefreshInput = Record<symbol, never>;
+
+export type DiscoveryRefreshName = "refresh_discovery";
+
+export type DiscoveryRefreshOrigin = "manual" | "automatic";
+
+export type DiscoveryRefreshQuery = { limit?: number, offset?: number, };
+
+export type DiscoveryResult = { added: Array<number>, excluded: Array<number>,
+/**
+ * Added movies that received a durable search-on-add intent in the same commit.
+ */
+searches: Array<number>, };
 
 export type DiscoverySelection = { tmdb_id: number, title: string, year: number | null, };
 
-export type DiscoverySort = "title" | "newest" | "lists";
+export type DiscoverySort = "title" | "newest" | "lists" | "rank";
 
 export type Disposition = "accept" | "reject" | "delay";
 
@@ -1050,7 +1106,7 @@ export type MovieDetails = { certification: string | null, studio: string | null
 /**
  * Original title, overview, ratings and title translations; each group is sparse.
  */
-description: MovieDescription, };
+description: MovieDescription, recommendations: Array<number> | null, };
 
 export type MovieFacts = { movie_id: number, metadata_id: number, tmdb_id: number | null, title: string, original_title: string | null,
 /**
