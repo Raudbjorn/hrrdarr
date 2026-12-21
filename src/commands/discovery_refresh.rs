@@ -135,8 +135,9 @@ pub(crate) async fn enqueue(
     .await?;
     read(c, id).await
 }
-/// Queues an automatic refresh when the snapshot is missing or stale and none is active. Used by
-/// compatibility reads that must not contact the service themselves.
+/// Queues an automatic refresh when the snapshot is missing or stale and none is active or started
+/// within the stale interval, so a failing source is retried once per interval rather than on every
+/// read. Used by compatibility reads that must not contact the service themselves.
 pub(crate) async fn request_if_stale(db: &Database) -> Result<()> {
     let c = connection(db).await?;
     let tx = c
@@ -146,7 +147,7 @@ pub(crate) async fn request_if_stale(db: &Database) -> Result<()> {
         let timestamp = now()?;
         let stale = tx
             .query(
-                "SELECT NOT EXISTS(SELECT 1 FROM movie_discovery_feed WHERE refreshed_at>?)",
+                "SELECT NOT EXISTS(SELECT 1 FROM movie_discovery_feed WHERE refreshed_at>?1) AND NOT EXISTS(SELECT 1 FROM discovery_refresh_commands WHERE status IN ('queued','running') OR started_at>?1)",
                 [timestamp - STALE_SECONDS],
             )
             .await?

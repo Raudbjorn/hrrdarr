@@ -479,6 +479,25 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
         (&feed["revision"], &feed["refreshed_at"]),
         (&json!(2), &refreshed_at)
     );
+    // Review thread 12: a stale snapshot after a failed refresh is retried once per day, not on
+    // every compatibility read.
+    c.execute(
+        "UPDATE movie_discovery_feed SET refreshed_at=refreshed_at-86400",
+        (),
+    )
+    .await?;
+    let queued = "SELECT count(*) FROM discovery_refresh_commands WHERE status='queued'";
+    h.get("/radarr/api/v3/importlist/movie?includeTrending=true")
+        .await;
+    assert_eq!(h.scalar(queued).await, 0);
+    c.execute(
+        "UPDATE discovery_refresh_commands SET created_at=created_at-86400,started_at=started_at-86400,completed_at=completed_at-86400",
+        (),
+    )
+    .await?;
+    h.get("/radarr/api/v3/importlist/movie?includeTrending=true")
+        .await;
+    assert_eq!(h.scalar(queued).await, 1);
     Ok(())
 }
 
