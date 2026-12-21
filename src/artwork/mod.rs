@@ -26,7 +26,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
 
@@ -44,6 +44,11 @@ const READ_BUDGET: Duration = Duration::from_secs(10);
 const CLIENT_MAX_AGE_SECONDS: u32 = 600;
 /// Idle single-flight slots kept before pruning unused ones.
 const MAX_IDLE_FLIGHTS: usize = 1024;
+/// After a failed download, requests for the same key and URL answer at once instead of
+/// waiting on the provider again, for this long.
+const FAILURE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+/// Remembered failures; the oldest is forgotten first when full.
+const MAX_REMEMBERED_FAILURES: usize = 4096;
 /// Retired cache files removed per housekeeping pass.
 pub const PURGE_BATCH: i64 = 256;
 /// Directory entries inspected per pass for files without a row.
@@ -324,6 +329,37 @@ impl Drop for Flight<'_> {
     }
 }
 
+/// Recent download failures per key. An entry applies only to the URL that failed, so a refresh
+/// that records a different URL is tried at once; a successful fetch forgets it.
+#[derive(Default)]
+struct Failures(Mutex<HashMap<Key, (String, Instant)>>);
+impl Failures {
+    fn cooling(&self, key: Key, url: &str, now: Instant) -> bool {
+        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        map.get(&key).is_some_and(|(failed, at)| {
+            failed == url && now.saturating_duration_since(*at) < FAILURE_COOLDOWN
+        })
+    }
+    fn remember(&self, key: Key, url: &str, now: Instant) {
+        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= MAX_REMEMBERED_FAILURES && !map.contains_key(&key) {
+            map.retain(|_, (_, at)| now.saturating_duration_since(*at) < FAILURE_COOLDOWN);
+            if map.len() >= MAX_REMEMBERED_FAILURES
+                && let Some(oldest) = map.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| *k)
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(key, (url.to_owned(), now));
+    }
+    fn forget(&self, key: Key) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+    }
+}
+
 pub struct Service {
     db: Arc<Database>,
     cache: Option<PathBuf>,
@@ -331,6 +367,7 @@ pub struct Service {
     fetches: Semaphore,
     reads: Arc<Semaphore>,
     flights: Flights,
+    failures: Failures,
 }
 
 #[derive(Debug)]
@@ -379,6 +416,7 @@ impl Service {
             fetches: Semaphore::new(MAX_CONCURRENT_FETCHES),
             reads: Arc::new(Semaphore::new(MAX_CONCURRENT_READS)),
             flights: Flights::default(),
+            failures: Failures::default(),
         }))
     }
 
@@ -495,6 +533,11 @@ impl Service {
             log_fetch(owner, cover, "refused", None);
             return stale.map(|(_, image)| image).ok_or(Failure::Upstream);
         };
+        let key = (owner, cover);
+        if self.failures.cooling(key, &url, Instant::now()) {
+            // Answer at once; the provider failed this URL moments ago.
+            return stale.map(|(_, image)| image).ok_or(Failure::Upstream);
+        }
         let result = {
             let _slot = tokio::time::timeout(FETCH_QUEUE_WAIT, self.fetches.acquire())
                 .await
@@ -507,6 +550,10 @@ impl Service {
                 )
                 .await
         };
+        match &result {
+            Ok(_) => self.failures.forget(key),
+            Err(_) => self.failures.remember(key, &url, Instant::now()),
+        }
         match (result, stale) {
             (Ok(fetch::Fetched::NotModified), Some((entry, image))) => {
                 registry::mark_validated(&c, entry.id).await?;
@@ -745,5 +792,45 @@ async fn read(
     match service.serve(owner, cover).await {
         Ok(image) => image.respond(&headers),
         Err(failure) => failure.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_memory_is_per_url_expires_and_stays_bounded() {
+        let failures = Failures::default();
+        let key = (ArtworkOwner::movie(1).unwrap(), CoverType::Poster);
+        let start = Instant::now();
+        failures.remember(key, "https://image.tmdb.org/a.jpg", start);
+        assert!(failures.cooling(key, "https://image.tmdb.org/a.jpg", start));
+        // A different URL (a refresh recorded a new source) is tried at once.
+        assert!(!failures.cooling(key, "https://image.tmdb.org/b.jpg", start));
+        assert!(failures.cooling(
+            key,
+            "https://image.tmdb.org/a.jpg",
+            start + FAILURE_COOLDOWN - Duration::from_secs(1)
+        ));
+        assert!(!failures.cooling(
+            key,
+            "https://image.tmdb.org/a.jpg",
+            start + FAILURE_COOLDOWN
+        ));
+        failures.forget(key);
+        assert!(!failures.cooling(key, "https://image.tmdb.org/a.jpg", start));
+        for id in 1..=(MAX_REMEMBERED_FAILURES as i64 + 10) {
+            let key = (ArtworkOwner::movie(id).unwrap(), CoverType::Poster);
+            failures.remember(key, "u", start + Duration::from_millis(id as u64));
+        }
+        let map = failures.0.lock().unwrap();
+        assert_eq!(map.len(), MAX_REMEMBERED_FAILURES);
+        // The oldest entries were forgotten first.
+        assert!(!map.contains_key(&(ArtworkOwner::movie(1).unwrap(), CoverType::Poster)));
+        assert!(map.contains_key(&(
+            ArtworkOwner::movie(MAX_REMEMBERED_FAILURES as i64 + 10).unwrap(),
+            CoverType::Poster
+        )));
     }
 }
