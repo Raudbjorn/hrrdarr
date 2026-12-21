@@ -4,17 +4,17 @@
   import { onMount } from 'svelte';
   import type { MovieFacts } from './api.generated';
   import { getMovieFacts } from './api';
+  import ArtworkImage from './ArtworkImage.svelte';
   import { artworkSrc, ratingsLabel, titleLines } from './collections-view';
 
   let { movieId }: { movieId: number } = $props();
-  let facts = $state<MovieFacts | null>(null), loading = $state(true), error = $state(''), posterFailed = $state(false);
+  let facts = $state<MovieFacts | null>(null), loading = $state(true), error = $state('');
   let alive = true, generation = 0;
   const lines = $derived(facts ? titleLines(facts) : null);
-  const poster = $derived(facts && !posterFailed ? artworkSrc(facts.poster) : null);
 
   async function load() {
     const captured = movieId, version = ++generation;
-    loading = true; error = ''; posterFailed = false;
+    loading = true; error = '';
     const result = await getMovieFacts(captured);
     if (!alive || version !== generation || captured !== movieId) return;
     loading = false;
@@ -33,8 +33,8 @@
     <button type="button" onclick={() => void load()}>Retry movie details</button>
   {:else if facts && lines}
     <div class="facts">
-      {#if poster}<img src={poster} alt={`${lines.primary} poster`} loading="lazy" onerror={() => posterFailed = true} />
-      {:else}<span class="poster-fallback" aria-hidden="true">No poster</span>{/if}
+      <!-- ArtworkImage sends an installed session's tab proof, which a plain <img src> cannot. -->
+      <span class="poster"><ArtworkImage path={artworkSrc(facts.poster)} alt={`${lines.primary} poster`} fallback="No poster" /></span>
       <dl>
         <dt>Title</dt><dd data-fact="title">{lines.primary}</dd>
         {#each lines.secondary as line}<dt class="sr-only">Also known as</dt><dd>{line}</dd>{/each}
@@ -52,9 +52,7 @@
   .movie-facts { border-top: 1px solid #cbd5de; margin-top: 1.5rem; padding-top: 1rem; }
   h2 { margin-top: 0; }
   .facts { display: flex; gap: 1rem; align-items: flex-start; }
-  img, .poster-fallback { width: 6rem; height: 9rem; flex: 0 0 6rem; border-radius: .25rem; }
-  img { object-fit: cover; }
-  .poster-fallback { display: grid; place-items: center; text-align: center; background: #edf1f4; color: #526574; font-size: .8rem; }
+  .poster { display: block; width: 6rem; height: 9rem; flex: 0 0 6rem; border-radius: .25rem; overflow: hidden; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; margin: 0; min-width: 0; overflow-wrap: anywhere; }
   dt { font-weight: 600; }
   dd { margin: 0; }
