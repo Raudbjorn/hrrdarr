@@ -234,6 +234,27 @@ async fn detail(
         .await?,
     )
 }
+/// Inside the worker's claim transaction: once discovery has a snapshot, refresh it when it is a
+/// day old. Before the first manual or compatibility-requested refresh nothing is fetched. Artwork
+/// sources recorded from the feed expire after seven days unless recorded again, so the interval
+/// must stay well below that. A run started within the interval is not repeated, which limits an
+/// outage to one attempt per interval.
+pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
+    let due = c
+        .query(
+            "SELECT EXISTS(SELECT 1 FROM movie_discovery_feed WHERE refreshed_at<=?1) AND NOT EXISTS(SELECT 1 FROM discovery_refresh_commands WHERE status IN ('queued','running') OR started_at>?1)",
+            [timestamp - STALE_SECONDS],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get::<i64>(0)?;
+    if due == 1 {
+        enqueue(c, DiscoveryRefreshOrigin::Automatic, timestamp).await?;
+    }
+    Ok(())
+}
 /// Claims the queued refresh the worker selected through the shared priority ordering.
 pub(super) async fn claim(
     c: &Connection,

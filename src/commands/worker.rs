@@ -340,6 +340,7 @@ async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
         crate::health::sweep(&tx,timestamp).await?;
         recycle_cleanup::schedule_due(&tx,timestamp).await?;
         collection_refresh::schedule_due(&tx,timestamp).await?;
+        discovery_refresh::schedule_due(&tx,timestamp).await?;
         metadata::schedule_due(&tx,timestamp).await?;
         backup::schedule_due(&tx,timestamp).await?;
         if let Some(command)=backup::claim_due(&tx,timestamp).await? {return Ok(Some(Claimed::Backup(command)))}

@@ -654,8 +654,11 @@ sources:
   resolves the 100 strongest through `movie/bulk` in chunks of 10.
 
 Page reads never contact the metadata service. The three remote sources come from a
-stored feed snapshot that only an explicit **Refresh suggestions** (the
-`refresh_discovery` command) replaces. Each committed refresh advances the feed
+stored feed snapshot that only the `refresh_discovery` command replaces. The first
+snapshot needs an explicit **Refresh suggestions** (or a V3 read that asks for a remote
+source). After that the worker refreshes it automatically once it is a day old, at most
+one attempt per day, which keeps feed artwork sources well inside their seven-day
+retention. Each committed refresh advances the feed
 revision and records when each source was last fetched. A source that fails keeps
 its previous entries and fetch time. If every source fails, the command fails with
 `metadata_unavailable` and the snapshot is unchanged. The page shows the revision,

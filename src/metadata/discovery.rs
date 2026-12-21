@@ -271,6 +271,42 @@ mod tests {
         assert!(validate_recommendations(5, &[5]).is_err());
     }
 
+    #[test]
+    fn live_proxy_fixtures_parse_after_key_normalization() {
+        let trending: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/metadata-live/radarr-trending.json"
+        ))
+        .unwrap();
+        let wire =
+            serde_json::from_value::<Vec<ListMovie>>(super::super::camel_keys(trending)).unwrap();
+        let list = candidates(wire, MAX_DISCOVERY_LIST).unwrap();
+        assert_eq!(
+            list.iter().map(|m| m.tmdb_id).collect::<Vec<_>>(),
+            [656908, 791523, 940009]
+        );
+        assert_eq!(list[0].year, Some(2026));
+        assert_eq!(list[0].imdb_id.as_deref(), Some("tt27988879"));
+        assert!(list.iter().all(|m| {
+            m.poster_url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://image.tmdb.org/"))
+                && m.fanart_url.is_some()
+        }));
+        let movie: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/metadata-live/radarr-movie-603.json"
+        ))
+        .unwrap();
+        // Credits stay in: their capitalized cover types ("Headshot") validate too.
+        let movie = serde_json::from_value::<super::super::Movie>(super::super::camel_keys(movie))
+            .unwrap()
+            .details()
+            .unwrap();
+        assert_eq!(movie.tmdb_id, 603);
+        let recommended = movie.recommendations.unwrap();
+        assert_eq!(recommended[..3], [438631, 99861, 70160]);
+        assert!(!recommended.contains(&603));
+    }
+
     #[tokio::test]
     async fn trending_popular_and_bulk_use_their_routes_and_bounds() {
         let requested = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<i64>>::new()));
