@@ -946,3 +946,34 @@ async fn databases_sharing_a_directory_never_purge_each_others_artwork() -> Test
     assert!(!dir_b.join(name).exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_source_replaced_during_its_download_is_not_served() -> TestResult {
+    let env = Env::new().await?;
+    let owner = ArtworkOwner::movie(60).unwrap();
+    let url = format!("{}/api/v1/artwork/movie/60/poster", env.base);
+    env.fixture.image(POSTER_PATH, gif(60));
+    env.fixture.delay_ms.store(1_500, Ordering::SeqCst);
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    let request = tokio::spawn(env.client.get(url).send());
+    // The provider has the request; a refresh now records a different poster.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while env.fixture.hits(POSTER_PATH) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "download never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    env.fixture.delay_ms.store(0, Ordering::SeqCst);
+    let next = "https://image.tmdb.org/t/p/original/next.gif";
+    env.fixture
+        .image("/image.tmdb.org/t/p/original/next.gif", gif(61));
+    env.record(owner, &[(CoverType::Poster, next)]).await;
+    // The superseded bytes are neither served nor cached.
+    assert_eq!(request.await??.status(), 409);
+    assert!(env.cache_files().is_empty());
+    assert_eq!(env.scalar("SELECT count(*) FROM artwork_cache").await, 0);
+    env.image("/api/v1/artwork/movie/60/poster", &gif(61)).await;
+    Ok(())
+}

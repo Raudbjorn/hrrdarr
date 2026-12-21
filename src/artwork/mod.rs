@@ -667,13 +667,13 @@ impl Service {
             let (path, file) = (dir.to_path_buf(), name.clone());
             let _ = tokio::task::spawn_blocking(move || store::remove(&path, &file)).await;
         }
-        let published = published?;
-        log_fetch(
-            owner,
-            cover,
-            if published { "cached" } else { "superseded" },
-            None,
-        );
+        if !published? {
+            // A refresh replaced or removed this source during the download: these bytes are no
+            // longer the owner's artwork, so they are neither cached nor served.
+            log_fetch(owner, cover, "superseded", None);
+            return Err(Failure::Changed);
+        }
+        log_fetch(owner, cover, "cached", None);
         Ok(Image {
             mime: body.mime,
             bytes,
