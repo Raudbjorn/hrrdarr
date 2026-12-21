@@ -646,6 +646,15 @@ async fn require(
                 if backup_write {
                     request.extensions_mut().insert(ConfirmedBackupOperation);
                 }
+                // Resetting a V3 key needs the operator too. The command name is in the body, so
+                // offer the capability here and let the command handler decide whether to use it.
+                if !safe
+                    && request.headers().contains_key(ORIGIN)
+                    && let Some(reset) = credentials::OperatorKeyReset::for_path(&auth, path)
+                    && auth.identify(request.headers(), false).await.is_some()
+                {
+                    request.extensions_mut().insert(reset);
+                }
                 request.headers_mut().remove("x-api-key");
                 request.headers_mut().remove(AUTHORIZATION);
                 return next.run(request).await;

@@ -123,3 +123,145 @@ async fn a_native_key_alone_never_reads_or_replaces_backups() {
 async fn value_of(response: reqwest::Response) -> serde_json::Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
 }
+
+/// V3 `ResetApiKey` replaces only that application's key, needs the signed-in operator as well as
+/// the key, shows the new key once, and the old key stops working at once and after a restart.
+#[tokio::test]
+async fn v3_reset_api_key_needs_the_operator_and_replaces_only_its_own_key() {
+    let (_root, path) = scratch("v3-reset");
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(Some(&path)).await;
+    let mut keys = std::collections::BTreeMap::new();
+    let mut retired = vec![];
+    for app in ["native", "sonarr", "radarr"] {
+        keys.insert(app, server.issue(&admin, app, 0).await);
+    }
+    let status = |server: &Fixture, app: &str, key: &str| {
+        let path = match app {
+            "native" => "/api/v1/config/host".to_owned(),
+            app => format!("/{app}/api/v3/system/status"),
+        };
+        server.get(&path).header("x-api-key", key).send()
+    };
+    let command = |server: &Fixture, app: &str, key: &str, body: serde_json::Value| {
+        server
+            .post(&format!("/{app}/api/v3/command"), body)
+            .header("x-api-key", key)
+    };
+    for app in ["sonarr", "radarr"] {
+        let old = keys[app].clone();
+        let reset = json!({"name":"ResetApiKey"});
+        // The key alone is refused, and so is the operator without Origin.
+        let alone = command(&server, app, &old, reset.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(alone.status(), StatusCode::FORBIDDEN, "{app}");
+        let no_origin = server
+            .client
+            .post(format!("{}/{app}/api/v3/command", server.origin))
+            .header("x-api-key", &old)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .header("content-type", "application/json")
+            .body(reset.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_origin.status(), StatusCode::FORBIDDEN, "{app}");
+        // Extra fields are refused before anything changes.
+        let extra = command(
+            &server,
+            app,
+            &old,
+            json!({"name":"ResetApiKey","apiKey":"mine"}),
+        )
+        .header(COOKIE, &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(extra.status(), StatusCode::BAD_REQUEST, "{app}");
+        assert_eq!(
+            status(&server, app, &old).await.unwrap().status(),
+            StatusCode::OK
+        );
+        // With the operator, the command completes and carries the new key once.
+        let done = command(&server, app, &old, json!({"name":"resetApiKey"}))
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(done.status(), StatusCode::CREATED, "{app}");
+        assert_eq!(done.headers()["cache-control"], "no-store");
+        let done = value_of(done).await;
+        assert_eq!(done["name"], "ResetApiKey");
+        assert_eq!(done["status"], "completed");
+        assert_eq!(done["result"], "successful");
+        let new = done["body"]["apiKey"].as_str().unwrap().to_owned();
+        assert_eq!(new.len(), 32);
+        assert_ne!(new, old);
+        assert_eq!(
+            status(&server, app, &old).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(&server, app, &new).await.unwrap().status(),
+            StatusCode::OK
+        );
+        retired.push((app, old));
+        keys.insert(app, new);
+    }
+    // Each reset touched only its own application; native keys have no V3 command.
+    assert_eq!(
+        status(&server, "native", &keys["native"])
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let listed = value(
+        server
+            .get("/api/v1/auth/keys")
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let revisions: Vec<_> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["application"].as_str().unwrap().to_owned(),
+                i["revision"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        revisions,
+        [
+            ("native".into(), 1),
+            ("radarr".into(), 2),
+            ("sonarr".into(), 2)
+        ]
+    );
+    // The replacement keys, and only they, survive a restart.
+    server.shutdown().await;
+    let server = Fixture::start(&path).await;
+    for (app, key) in &keys {
+        assert_eq!(
+            status(&server, app, key).await.unwrap().status(),
+            StatusCode::OK,
+            "{app}"
+        );
+    }
+    for (app, key) in &retired {
+        let response = status(&server, app, key).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{app}");
+    }
+}

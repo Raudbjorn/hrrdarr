@@ -144,17 +144,21 @@ async fn change(
     Ok(input.expected_revision + 1)
 }
 
+fn new_key() -> Result<String, Response> {
+    let mut bytes = [0u8; KEY_BYTES];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| unavailable())?;
+    Ok(uuid::Uuid::from_bytes(bytes).simple().to_string())
+}
+
 async fn rotate(
     State(auth): State<Auth>,
     headers: HeaderMap,
     Path(application): Path<KeyApplication>,
     Json(input): Json<ApplicationKeyChange>,
 ) -> Result<Json<ApplicationKeyIssued>, Response> {
-    let mut bytes = [0u8; KEY_BYTES];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| unavailable())?;
-    let key = uuid::Uuid::from_bytes(bytes).simple().to_string();
+    let key = new_key()?;
     let revision = change(
         &auth,
         &headers,
@@ -181,6 +185,54 @@ async fn revoke(
         revision,
         configured: false,
     }))
+}
+
+/// The V3 `ResetApiKey` command, available only when the operator is signed in alongside the
+/// application's key. The key is stored as a digest, so the command's reply is the only place
+/// the new key ever appears, as with native rotation.
+#[derive(Clone)]
+pub(crate) struct OperatorKeyReset {
+    auth: Auth,
+    application: KeyApplication,
+}
+impl OperatorKeyReset {
+    pub(super) fn for_path(auth: &Auth, path: &str) -> Option<Self> {
+        let application = match path {
+            "/sonarr/api/v3/command" => KeyApplication::Sonarr,
+            "/radarr/api/v3/command" => KeyApplication::Radarr,
+            _ => return None,
+        };
+        Some(Self {
+            auth: auth.clone(),
+            application,
+        })
+    }
+    /// Replaces this application's key whatever its revision, like the pinned command. The
+    /// operator is rechecked after the body is read, under the same lock as account recovery.
+    pub(crate) async fn reset(&self, headers: &HeaderMap) -> Result<(i64, String), Response> {
+        let key = new_key()?;
+        let digest = self.application.digest(&key);
+        let _guard = self.auth.key_write(headers).await?;
+        let revision = tokio::time::timeout(DB_TIMEOUT, async {
+            let c = self.auth.database().connect().await?;
+            let mut rows = c.query(
+                "UPDATE application_credentials SET revision=revision+1,key_digest=?1
+                 WHERE application=?2 AND revision<?3
+                 AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)
+                 RETURNING revision",
+                params![digest, self.application.name(), MAX_REVISION],
+            ).await?;
+            rows.next().await?.map(|r| r.get::<i64>(0)).transpose()
+        }).await.map_err(|_| unavailable())?.map_err(|_| unavailable())?;
+        let revision = revision.ok_or_else(|| {
+            host_error(
+                StatusCode::CONFLICT,
+                "application_key_changed",
+                "Reload application key status before continuing",
+            )
+        })?;
+        Ok((revision, key))
+    }
 }
 
 pub(super) fn key_present(headers: &HeaderMap) -> bool {
