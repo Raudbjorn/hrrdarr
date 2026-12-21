@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onDestroy,onMount} from 'svelte';
-  import type {DiscoveryPage,DiscoverySort,MinimumAvailability,QualityProfilePage,RootFolder,ApiPage,Tag} from './api.generated';
+  import type {DiscoveryPage,DiscoveryRefreshCommand,DiscoverySort,MinimumAvailability,QualityProfilePage,RootFolder,ApiPage,Tag} from './api.generated';
   import {discoverMovies,applyDiscovery,listRootFolders,listQualityProfiles,listTags,startDiscoveryRefresh,getDiscoveryRefresh} from './api';
   import {hashFor,libraryHash} from './routes';
   import ArtworkImage from './ArtworkImage.svelte';
@@ -17,7 +17,7 @@
   let failure=$state(''), notice=$state(''), rootError=$state(''), profileError=$state(''), tagError=$state(''), refreshError=$state('');
   let added=$state<number[]>([]);
   let now=$state(Math.floor(Date.now()/1000));
-  let stopped=false;
+  let stopped=false, followed='';
   const busy=$derived(loading||saving);
   const selected=$derived(page?.items.filter(item=>checked.includes(item.tmdb_id))??[]);
   const directory=$derived(roots?.items.find(item=>item.id===root)?.path);
@@ -47,6 +47,10 @@
       return;
     }
     page=result.data;
+    // A refresh queued elsewhere (another tab, a compatibility read) is followed like our own.
+    // Each command is followed once, so one that outlives the poll window is not polled forever.
+    const active=page.feed.refresh;
+    if(active&&refreshActive(page.feed)&&!refreshing&&active.id!==followed)void watch(active);
   }
   async function loadRoots(offset=0) {
     readingRoots=true;rootError='';root=null;
@@ -73,7 +77,11 @@
     refreshing=true;refreshError='';
     const started=await startDiscoveryRefresh();
     if(!started.ok){refreshing=false;refreshError=started.error;return;}
-    let command=started.data;
+    await watch(started.data);
+  }
+  // Polls one refresh command until it settles or the poll window ends, then reloads the feed.
+  async function watch(command:DiscoveryRefreshCommand) {
+    refreshing=true;refreshError='';followed=command.id;
     const deadline=Date.now()+REFRESH_POLL_MAX_MS;
     while(!stopped&&refreshActive({refresh:command})&&Date.now()<deadline){
       await new Promise(resolve=>setTimeout(resolve,REFRESH_POLL_MS));
