@@ -429,6 +429,9 @@ async fn credits_replace(
         return Err(Error::Conflict);
     }
     if prior == desired {
+        // Unchanged credits still re-observe their headshots, so the refresh marks cached copies
+        // for conditional revalidation: a provider may change the bytes behind a stable URL.
+        record_headshots(c, credits).await?;
         return Ok(false);
     }
     if !replace && !prior.is_empty() {

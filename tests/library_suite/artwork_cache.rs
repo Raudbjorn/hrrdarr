@@ -482,6 +482,16 @@ async fn refresh_records_title_and_headshot_sources() -> TestResult {
     tx.commit().await?;
     env.image("/api/v1/artwork/movie/101/poster", &gif(5)).await;
     assert_eq!(env.fixture.hits("/evil.example/fanart.gif"), 0);
+    // The credits were unchanged, yet the refresh re-observed the headshot: its cached copy is
+    // stale and the next request revalidates it with the provider.
+    assert_eq!(
+        env.scalar("SELECT stale FROM artwork_cache WHERE domain='person' AND retired=0")
+            .await,
+        1
+    );
+    env.image("/api/v1/artwork/person/55/headshot", &gif(4))
+        .await;
+    assert_eq!(env.fixture.hits("/image.tmdb.org/t/p/original/face.gif"), 2);
     Ok(())
 }
 
