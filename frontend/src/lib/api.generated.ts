@@ -164,6 +164,18 @@ export type CollectionAssociation = { "state": "absent" } | { "state": "clear" }
 
 export type CollectionBulkPatch = { ids: Array<number>, patch: CollectionPatch, };
 
+export type CollectionMemberExclusion = {
+/**
+ * Import-list exclusion id; remove it with `DELETE /api/v1/importlist/exclusions/{id}`.
+ */
+list_exclusion_id: number | null,
+/**
+ * An exclusion imported from a Radarr snapshot. It has no edit API and is shown read-only.
+ */
+imported: boolean, };
+
+export type CollectionMemberState = "downloaded" | "no_file" | "excluded" | "announced" | "available" | "unknown";
+
 export type CollectionMonitoring = "movie_only" | "movie_and_collection" | "none";
 
 export type CollectionMovie = { metadata_id: number, tmdb_id: number | null, title: string, year: number | null,
@@ -178,7 +190,23 @@ movie_id: number | null, monitored: boolean | null,
 /**
  * Present when a collection added this movie with search-on-add enabled.
  */
-search_request: CollectionSearchRequest | null, };
+search_request: CollectionSearchRequest | null, state: CollectionMemberState, has_file: boolean, exclusion: CollectionMemberExclusion | null,
+/**
+ * Facts below come from the latest collection graph; null when that graph did not supply them.
+ */
+original_title: string | null,
+/**
+ * Title in the movies interface language, when the graph translated it.
+ */
+translated_title: string | null, overview: string | null,
+/**
+ * For the configured certification country.
+ */
+certification: string | null, ratings: Array<MovieRating>,
+/**
+ * Artwork route for the member poster; it may answer 404 until artwork is cached.
+ */
+poster: string | null, };
 
 export type CollectionPatch = { monitored?: boolean, search_on_add?: boolean, quality_profile_id?: number | null, root_folder_id?: number | null, minimum_availability?: MinimumAvailability | null,
 /**
@@ -189,6 +217,12 @@ tag_ids?: Array<number>,
  * One-shot bulk action: set monitoring on movies of this collection already in the library.
  */
 monitor_movies?: boolean, };
+
+export type CollectionProgress = { total: number, in_library: number,
+/**
+ * Library members that are monitored.
+ */
+monitored: number, downloaded: number, no_file: number, excluded: number, announced: number, available: number, unknown: number, };
 
 export type CollectionQuery = { limit?: number, offset?: number, monitored?: boolean, q?: string, };
 
@@ -313,17 +347,73 @@ export type DeletionReason = "manual" | "upgrade";
 
 export type Direction = "remote_to_local" | "local_to_remote";
 
-export type DiscoveryBatch = { "action": "add", movies: Array<DiscoverySelection>, root_folder_id: number, quality_profile_id: number, minimum_availability: MinimumAvailability, monitored: boolean, } | { "action": "exclude", movies: Array<DiscoverySelection>, };
+export type DiscoveryBatch = { "action": "add", movies: Array<DiscoverySelection>,
+/**
+ * Feed revision the selection was made from.
+ */
+revision: number, root_folder_id: number, quality_profile_id: number, minimum_availability: MinimumAvailability, monitored: boolean, tags?: Array<number>,
+/**
+ * Queue one background search per movie added by this batch. Requires `monitored`.
+ */
+search_on_add?: boolean, } | { "action": "exclude", movies: Array<DiscoverySelection>, revision: number, };
 
-export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string, list_count: number, };
+export type DiscoveryFeed = { revision: number, refreshed_at: number | null, trending_at: number | null, popular_at: number | null, recommendations_at: number | null,
+/**
+ * No snapshot, or the last refresh is older than a day.
+ */
+stale: boolean,
+/**
+ * The queued or running refresh, if any.
+ */
+refresh: DiscoveryRefreshCommand | null, };
 
-export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, offset?: number, limit?: number, };
+export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string, list_count: number,
+/**
+ * Remote sources that currently offer this movie, from the feed snapshot.
+ */
+trending: boolean, popular: boolean, recommended: boolean,
+/**
+ * Library movies that recommended it when the feed was refreshed.
+ */
+recommended_by: number, };
 
-export type DiscoveryResult = { added: Array<number>, excluded: Array<number>, };
+export type DiscoveryPage = { items: Array<DiscoveryMovie>, total: number, limit: number, offset: number, feed: DiscoveryFeed, };
+
+export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, offset?: number, limit?: number,
+/**
+ * Source filters; each defaults to true. A candidate appears when any selected source
+ * offers it.
+ */
+lists?: boolean, trending?: boolean, popular?: boolean, recommended?: boolean,
+/**
+ * The feed revision of the first page. A later page of a different revision is refused so a
+ * refresh cannot silently shift rows between pages.
+ */
+revision?: number, };
+
+export type DiscoveryRefreshCommand = { id: string, name: DiscoveryRefreshName, origin: DiscoveryRefreshOrigin, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null,
+/**
+ * Candidates each source supplied in this run; null when the source failed or was skipped.
+ */
+trending: number | null, popular: number | null, recommendations: number | null, };
+
+export type DiscoveryRefreshInput = Record<symbol, never>;
+
+export type DiscoveryRefreshName = "refresh_discovery";
+
+export type DiscoveryRefreshOrigin = "manual" | "automatic";
+
+export type DiscoveryRefreshQuery = { limit?: number, offset?: number, };
+
+export type DiscoveryResult = { added: Array<number>, excluded: Array<number>,
+/**
+ * Added movies that received a durable search-on-add intent in the same commit.
+ */
+searches: Array<number>, };
 
 export type DiscoverySelection = { tmdb_id: number, title: string, year: number | null, };
 
-export type DiscoverySort = "title" | "newest" | "lists";
+export type DiscoverySort = "title" | "newest" | "lists" | "rank";
 
 export type Disposition = "accept" | "reject" | "delay";
 
@@ -974,22 +1064,71 @@ export type MovePreview = { owner_ids: Array<number>, destination_root_id: numbe
 
 export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
-export type MovieCollection = { id: number, tmdb_id: number | null, title: string, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, movie_count: number, library_movie_count: number, missing_movie_count: number,
+export type MovieCollection = { id: number, tmdb_id: number | null, title: string,
+/**
+ * Collection title in the movies interface language, when the latest graph translated it.
+ */
+translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, movie_count: number, library_movie_count: number, missing_movie_count: number,
 /**
  * Search-on-add intents this collection committed that are still awaiting admission or whose
  * admitted searches have not finished.
  */
-searches_pending: number,
+searches_pending: number, progress: CollectionProgress,
+/**
+ * Artwork routes; they may answer 404 until artwork is cached.
+ */
+poster: string | null, fanart: string | null,
 /**
  * Members are listed by the detail endpoint only; list responses carry an empty array.
  */
 movies: Array<CollectionMovie>, };
 
-export type MovieCredit = { id: number, metadata_id: number, credit_tmdb_id: string, person_tmdb_id: number, person_name: string, department: string | null, job: string | null, character: string | null, order: number, type: CreditKind, images: Array<CreditImage>, };
+export type MovieCredit = { id: number, metadata_id: number, credit_tmdb_id: string, person_tmdb_id: number, person_name: string, department: string | null, job: string | null, character: string | null, order: number, type: CreditKind, images: Array<CreditImage>,
+/**
+ * Artwork route for the person's headshot when the provider listed one; it may answer 404
+ * until artwork is cached. Remote `images` remain provider references only.
+ */
+headshot: string | null, };
 
 export type MovieCreditQuery = { limit?: number, offset?: number, movie_id?: number, metadata_id?: number, };
 
-export type MovieDetails = { certification: string | null, studio: string | null, genres: Array<string> | null, keywords: Array<string> | null, tmdb_id: number, title: string, year: number | null, imdb_id: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, secondary_year: number | null, original_language: number | null, alternative_titles: Array<string> | null, credits: Array<CreditDetails> | null, collection: CollectionAssociation, };
+export type MovieDescription = { original_title: string | null, overview: string | null,
+/**
+ * Sorted by source; `Some([])` is an explicitly unrated movie.
+ */
+ratings: Array<MovieRating> | null,
+/**
+ * At most one title per language, sorted by language.
+ */
+translations: Array<TitleTranslation> | null, };
+
+export type MovieDetails = { certification: string | null, studio: string | null, genres: Array<string> | null, keywords: Array<string> | null, tmdb_id: number, title: string, year: number | null, imdb_id: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, secondary_year: number | null, original_language: number | null, alternative_titles: Array<string> | null, credits: Array<CreditDetails> | null, collection: CollectionAssociation,
+/**
+ * Original title, overview, ratings and title translations; each group is sparse.
+ */
+description: MovieDescription, recommendations: Array<number> | null, };
+
+export type MovieFacts = { movie_id: number, metadata_id: number, tmdb_id: number | null, title: string, original_title: string | null,
+/**
+ * Title in the movies interface language, when the provider translated it.
+ */
+translated_title: string | null,
+/**
+ * Interface language used for `translated_title`.
+ */
+language: string, overview: string | null,
+/**
+ * For the configured certification country.
+ */
+certification: string | null, studio: string | null, genres: Array<string>,
+/**
+ * Sorted by source; empty when the provider supplied none or the movie was never refreshed.
+ */
+ratings: Array<MovieRating>,
+/**
+ * Artwork routes; they may answer 404 until artwork is cached.
+ */
+poster: string | null, fanart: string | null, };
 
 export type MovieFileResource = { movie_id: number, edition: string | null, original_file_path: string | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: null, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
 
@@ -1014,6 +1153,16 @@ tag_ids: Array<number>, };
 export type MovieNotificationTriggers = { on_grab: boolean, on_import: boolean, on_upgrade: boolean, on_rename: boolean, on_movie_added: boolean, on_movie_delete: boolean, on_movie_file_delete: boolean, on_movie_file_delete_for_upgrade: boolean, on_health_issue: boolean, include_health_warnings: boolean, on_health_restored: boolean, on_application_update: boolean, on_manual_interaction_required: boolean, };
 
 export type MovieParseResult = { title: string, parsed: ParsedRelease | null, movie: MatchedMovie | null, };
+
+export type MovieRating = {
+/**
+ * Provider rating source in snake case, e.g. `tmdb`, `imdb`, `rotten_tomatoes`.
+ */
+source: string, value: number, votes: number,
+/**
+ * Provider rating scale, e.g. `user` or `critic`, when supplied.
+ */
+rating_type: string | null, };
 
 export type MovieReleaseProfileInput = { name: string | null, enabled: boolean, required: Array<string>, ignored: Array<string>, tag_ids: Array<number>, indexers: Array<ReleaseProfileIndexer>, };
 
@@ -1547,6 +1696,12 @@ export type TestStatus = "never_tested" | "success" | "failure";
 export type Theme = "light" | "dark" | "system";
 
 export type TimeStyle = "locale" | "twelve" | "twenty_four";
+
+export type TitleTranslation = {
+/**
+ * Lower-case ISO 639 code with an optional region, e.g. `is` or `pt-br`.
+ */
+language: string, title: string, };
 
 export type TorrentLabelScope = { imported_category?: string, directory?: string, completed_directory?: string, utorrent_initial_state?: string, seed_ratio_percent?: number, category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 

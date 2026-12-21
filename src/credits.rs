@@ -78,6 +78,9 @@ pub struct Credit {
     #[ts(rename = "type")]
     pub kind: CreditKind,
     pub images: Vec<CreditImage>,
+    /// Artwork route for the person's headshot when the provider listed one; it may answer 404
+    /// until artwork is cached. Remote `images` remain provider references only.
+    pub headshot: Option<String>,
 }
 
 pub fn router(db: Arc<Database>) -> Router {
@@ -103,18 +106,25 @@ fn decode(row: &libsql::Row) -> Result<Credit> {
         "crew" => CreditKind::Crew,
         _ => return Err(storage()),
     };
+    let images: Vec<CreditImage> =
+        serde_json::from_str(&row.get::<String>(10)?).map_err(|_| storage())?;
+    let person: i64 = row.get(3)?;
     Ok(Credit {
         id: row.get(0)?,
         metadata_id: row.get(1)?,
         credit_tmdb_id: row.get(2)?,
-        person_tmdb_id: row.get(3)?,
+        person_tmdb_id: person,
+        headshot: images
+            .iter()
+            .any(|i| i.cover_type == "headshot")
+            .then(|| format!("/api/v1/artwork/person/{person}/headshot")),
         person_name: row.get(4)?,
         department: row.get(5)?,
         job: row.get(6)?,
         character: row.get(7)?,
         order: row.get(8)?,
         kind,
-        images: serde_json::from_str(&row.get::<String>(10)?).map_err(|_| storage())?,
+        images,
     })
 }
 

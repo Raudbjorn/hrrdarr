@@ -1886,7 +1886,60 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_identity;
         let previous_placement;
+        let previous_detail_facts;
         let undo = match name.as_str() {
+            // 0165 adds two tables with their indexes and one index on movie_credits; its
+            // backfill only writes rows into the new tables.
+            "artwork_cache" => {
+                "DROP INDEX movie_credits_person; DROP TABLE artwork_cache; \
+                 DROP TABLE artwork_sources;"
+            }
+            // 0166 adds nullable fact columns and their element-shape triggers, and replaces the
+            // collection revision trigger; the 0083 version is restored verbatim.
+            "movie_detail_facts" => {
+                let source = include_str!("../../migrations/0083_pr31_main_alignment.sql");
+                let revision = &source[source
+                    .find("CREATE TRIGGER collections_metadata_revision")
+                    .unwrap()
+                    ..source
+                        .find("DROP TRIGGER IF EXISTS collections_images_insert;")
+                        .unwrap()];
+                previous_detail_facts = format!(
+                    "DROP TRIGGER collection_translations_insert;
+                     DROP TRIGGER collection_translations_update;
+                     DROP TRIGGER collections_metadata_revision;
+                     {revision}
+                     ALTER TABLE movie_collections DROP COLUMN translations_json;
+                     DROP TRIGGER movie_metadata_ratings_insert;
+                     DROP TRIGGER movie_metadata_ratings_update;
+                     DROP TRIGGER movie_metadata_translations_insert;
+                     DROP TRIGGER movie_metadata_translations_update;
+                     DROP TRIGGER collection_member_ratings_insert;
+                     DROP TRIGGER collection_member_ratings_update;
+                     DROP TRIGGER collection_member_translations_insert;
+                     DROP TRIGGER collection_member_translations_update;
+                     ALTER TABLE movie_metadata DROP COLUMN original_title;
+                     ALTER TABLE movie_metadata DROP COLUMN overview;
+                     ALTER TABLE movie_metadata DROP COLUMN ratings_json;
+                     ALTER TABLE movie_metadata DROP COLUMN translations_json;
+                     ALTER TABLE movie_collection_members DROP COLUMN original_title;
+                     ALTER TABLE movie_collection_members DROP COLUMN overview;
+                     ALTER TABLE movie_collection_members DROP COLUMN certification;
+                     ALTER TABLE movie_collection_members DROP COLUMN ratings_json;
+                     ALTER TABLE movie_collection_members DROP COLUMN translations_json;"
+                );
+                &previous_detail_facts
+            }
+            // 0164 adds discovery tables and replaces the 0093 collection search admission guard,
+            // which is restored verbatim below.
+            "movie_discovery_feed" => {
+                "DROP TRIGGER collection_search_requests_insert; \
+                 DROP TABLE movie_discovery_additions; \
+                 DROP TABLE discovery_refresh_commands; \
+                 DROP TABLE movie_discovery_candidates; \
+                 DROP TABLE movie_discovery_feed; \
+                 DROP TABLE movie_recommendations;"
+            }
             // 0163 only replaces the two implementation guards; the 0096 versions are restored
             // verbatim below.
             "import_list_account_grants" => {
@@ -2402,6 +2455,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 let end = start + source[start..].find("\nEND;").unwrap() + 5;
                 c.execute_batch(&source[start..end]).await?;
             }
+        }
+        if name == "movie_discovery_feed" {
+            let source = include_str!("../../migrations/0093_collection_search.sql");
+            let start = source
+                .find("CREATE TRIGGER collection_search_requests_insert ")
+                .expect("0093 defines the guard");
+            let end = start + source[start..].find("\nEND;").expect("the guard ends") + 5;
+            c.execute_batch(&source[start..end]).await?;
         }
         if name == "import_list_account_grants" {
             // Restore the Trakt-only guards exactly as 0096 created them (one-line bodies).

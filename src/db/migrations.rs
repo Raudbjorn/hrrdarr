@@ -609,4 +609,16 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "import_list_account_grants",
         include_str!("../../migrations/0163_import_list_account_grants.sql"),
     ),
+    (
+        "movie_discovery_feed",
+        include_str!("../../migrations/0164_movie_discovery_feed.sql"),
+    ),
+    (
+        "artwork_cache",
+        include_str!("../../migrations/0165_artwork_cache.sql"),
+    ),
+    (
+        "movie_detail_facts",
+        include_str!("../../migrations/0166_movie_detail_facts.sql"),
+    ),
 ];

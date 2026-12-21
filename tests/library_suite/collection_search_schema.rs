@@ -250,3 +250,75 @@ async fn intents_and_authority_markers_enforce_their_lifecycle() -> Result<(), E
     assert_eq!(scalar(&c, "SELECT count(*) FROM collection_search_requests WHERE movie_id=2 AND collection_id IS NULL AND status='skipped'").await, 1);
     Ok(())
 }
+
+/// Migration 0164 recreates the insert guard. A discovery intent (no collection) needs a monitored
+/// movie whose discovery addition asked for a search; the collection rule is unchanged, and a
+/// discovery addition never authorizes a collection intent.
+#[tokio::test]
+async fn discovery_intents_need_their_own_search_on_add_addition() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Database::open_local(files.db()).await?;
+    let c = db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(1,'movies','/m');
+         INSERT INTO quality_profiles VALUES(2,'movies','HD');
+         INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,10,'Saga'),(2,20,'Other');
+         INSERT INTO movie_collection_settings(collection_id,monitored,search_on_add,quality_profile_id,root_folder_id,minimum_availability) VALUES(1,1,1,2,1,'released'),(2,1,0,2,1,'released');
+         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'One',2001),(2,102,'Two',2002),(3,103,'Three',2003),(4,104,'Four',2004),(5,105,'Five',2005);
+         INSERT INTO movies(id,metadata_id,path,monitored) VALUES(1,1,'/m/One',1),(2,2,'/m/Two',1),(3,3,'/m/Three',0),(4,4,'/m/Four',1),(5,5,'/m/Five',1);
+         INSERT INTO movie_collection_members(collection_id,metadata_id) VALUES(1,1),(2,5);
+         INSERT INTO movie_discovery_additions(movie_id,search_on_add,feed_revision,created_at) VALUES(2,0,1,0),(3,1,1,0),(4,1,1,0),(5,1,1,0);
+         INSERT INTO collection_refresh_commands(id,name,origin,next_attempt_at,created_at) VALUES('00000000-0000-4000-8000-0000000000cc','refresh_collections','manual',0,0);",
+    )
+    .await?;
+    let intent = "INSERT INTO collection_search_requests(movie_id,collection_id,refresh_command_id,next_attempt_at,created_at) VALUES(?,?,?,0,0)";
+    let refresh = "00000000-0000-4000-8000-0000000000cc";
+    // Movie 1 has no discovery addition, 2 asked for no search, 3 is unmonitored, and a refresh
+    // command can only attribute a collection intent.
+    for (movie, command) in [(1, None), (2, None), (3, None), (4, Some(refresh))] {
+        assert!(
+            c.execute(intent, params![movie, libsql::Value::Null, command])
+                .await
+                .is_err(),
+            "discovery intent accepted for movie {movie}"
+        );
+    }
+    // A discovery addition does not stand in for collection policy (collection 2 has no search).
+    assert!(
+        c.execute(intent, params![5, 2, libsql::Value::Null])
+            .await
+            .is_err()
+    );
+    c.execute(intent, params![4, libsql::Value::Null, libsql::Value::Null])
+        .await?;
+    // The collection path is unchanged: a search-on-add member, optionally attributed to a refresh.
+    c.execute(intent, params![1, 1, refresh]).await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM collection_search_requests WHERE status='pending'"
+        )
+        .await,
+        2
+    );
+    assert!(
+        c.execute(
+            "UPDATE movie_discovery_additions SET search_on_add=1 WHERE movie_id=2",
+            ()
+        )
+        .await
+        .is_err(),
+        "discovery provenance is immutable"
+    );
+    // Deleting the movie removes its provenance with it.
+    c.execute("DELETE FROM movies WHERE id=2", ()).await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM movie_discovery_additions WHERE movie_id=2"
+        )
+        .await,
+        0
+    );
+    Ok(())
+}

@@ -15,6 +15,7 @@ The TV collection is `/api/v1/tv/series`; the movie collection is `/api/v1/movie
 | POST collection | Add a manual library record; HTTP 201 with resource |
 | GET collection`/{id}` | Detail; TV includes existing seasons and their statistics |
 | GET collection`/{id}/artwork/{filename}` | Existing local artwork for a series or movie, scoped by the title ID and its configured root |
+| GET `/api/v1/artwork/{kind}/{id}/{cover}` | Artwork by provider identity, including titles outside the library; see [Provider artwork](#provider-artwork) |
 | PUT collection`/{id}` | Atomic settings/monitoring patch; HTTP 200 with resource |
 | PUT collection`/bulk` | `{items:[{id,patch:{...}}]}`, atomic independent patches |
 | PUT collection`/editor` | `{ids:[...],patch:{...}}`, atomic common patch |
@@ -76,8 +77,75 @@ the next read checks the current file and library membership again.
 Missing or disallowed files return 404. The 8 MiB limit returns 413 for larger
 files. Detected file changes during a read return 409. Local storage or worker
 unavailability returns 503. The filesystem observation shares the bounded
-five-second root-folder worker budget. This is a local companion reader and
-does not manage a provider cache or implement V3 image variants.
+five-second root-folder worker budget. These per-title routes read local
+companions only; [provider artwork](#provider-artwork) adds the cache.
+
+## Provider artwork
+
+`GET /api/v1/artwork/{kind}/{id}/{cover}` serves artwork for any title hrrdarr
+knows, not only library titles. `kind` and `id` name a provider identity, never a
+library row: `movie` (TMDb), `series` (TVDB), `collection` (TMDb) or `person`
+(TMDb). `cover` is `poster`, `fanart`, `banner`, `logo`, `clearlogo` or
+`landscape` for titles and collections and `headshot` for people. The ID is a
+canonical positive decimal. Equal movie and series numbers are separate owners.
+The route takes no query parameters and uses the same authentication as other
+`/api/v1` routes.
+
+For a library movie or series, a local companion in the title folder (as above)
+wins and keeps its `private, no-store` semantics. Otherwise the server serves its
+cached copy of the provider image recorded for that owner and cover:
+
+- **Sources.** Metadata refresh records provider image URLs: movie and series
+  refresh and catalog adds, collection refresh (the collection and each member
+  movie), discovery feed refresh (poster and fanart of each candidate that is not
+  a library title) and credit changes (one headshot per person). A refresh
+  replaces the owner's sources; a discovery refresh replaces only the covers it
+  supplies, and a library title's sources belong to its own refresh. A listed
+  discovery candidate keeps its sources referenced between feed refreshes. A changed or removed URL retires the cached copy at once. An
+  unchanged URL marks it for conditional revalidation (`If-None-Match`,
+  `If-Modified-Since`) on its next serve. The upgrade to schema 0165 registers
+  existing credit headshots. Movie and series images arrive with the next refresh.
+- **Fetching.** Requests never carry a URL. Downloads use HTTPS on the default
+  port to `image.tmdb.org`, `artworks.thetvdb.com`, `thetvdb.com`,
+  `www.thetvdb.com` or `assets.fanart.tv`, without credentials. This allowlist is
+  checked when a source is recorded, again before each fetch and for each of up
+  to three redirects. Recording also skips URLs whose path ends in `.svg`,
+  because only raster images are served. The server rejects bodies over 8 MiB, compressed bodies, and
+  bodies whose JPEG, PNG, GIF or WebP structure does not match the declared
+  `Content-Type`. The structure check walks the format's segments, chunks or
+  blocks without decoding pixels: it requires non-empty dimensions, image data
+  and an end exactly at the end of the body (PNG chunk CRCs included). Downloads have connect, read and 30-second total timeouts. At
+  most four downloads run at once, and concurrent requests for one image share
+  one download.
+- **Storage.** Files are written to a directory beside the database, named after
+  its file (`hrrdarr.db-artwork-cache/` for `hrrdarr.db`; 0700 directory, 0600
+  files), so two databases in one directory never share or purge each other's
+  artwork. Each download is staged, synced and atomically
+  renamed. A failed or interrupted download leaves no file and no cache entry.
+  Each read checks the recorded length and SHA-256 digest. A missing or altered
+  file is refetched. The cache needs local database ownership; with remote
+  storage these reads return 503.
+- **Responses.** `Content-Type` is the stored type, with `nosniff`,
+  `private, max-age=600` and an `ETag` from the content digest; a matching
+  `If-None-Match` returns 304. No source returns 404. A failed or refused download
+  without a previous copy returns 502. The server then remembers the failure
+  for five minutes (up to 4,096 keys), so repeat requests for that URL get an
+  immediate 502 instead of waiting on the provider. A refresh that records a
+  different URL, or a later successful fetch, ends this wait. A failed
+  revalidation serves the previous copy. A full download queue or storage
+  failure returns 503.
+- **Cleanup.** The daily housekeeping pass deletes sources whose owner no movie
+  catalog row, series, collection or credit references once they have not been
+  observed for seven days. Each housekeeping pass removes retired files, as well
+  as files without a cache entry after one hour.
+
+The V3 `/api/v3/mediacover/{id}/{filename}` routes resolve the library title's
+provider identity and fall back to this cache when the title folder has no
+companion. Resized names such as `poster-500.jpg` or `fanart-360.jpg` serve the
+original bytes, because no image-resizing library is available. Pinned clients
+append a cache-busting parameter. These routes accept and ignore at most one of
+`lastWrite` (up to 20 digits) or `h` (exactly 20 lowercase hex digits), and
+reject every other parameter or combination.
 
 ## Settings and monitoring
 

@@ -10,6 +10,7 @@ enum Work {
     EpisodeFiles,
     MovieCatalog,
     Collections,
+    Artwork,
 }
 
 struct Group {
@@ -69,6 +70,13 @@ fn groups(task: &str) -> Result<Vec<Group>> {
                 media: "movies",
                 work: Work::Collections,
             });
+            // After the catalog groups, so sources of rows removed above become orphans. The
+            // retention window keeps them for a while; files go in `purge_retired` afterwards.
+            groups.push(Group {
+                name: "artwork_sources",
+                media: "movies",
+                work: Work::Artwork,
+            });
         }
         _ => return Err(bad()),
     }
@@ -111,6 +119,7 @@ impl Group {
             Work::MovieCatalog => Ok(c
                 .execute(include_str!("movie_catalog.sql"), [limit])
                 .await?),
+            Work::Artwork => Ok(crate::artwork::retire_orphans(c, at, limit).await?),
             Work::EpisodeFiles | Work::Collections => {
                 let sql = match self.work {
                     Work::EpisodeFiles => include_str!("episode_files.sql"),

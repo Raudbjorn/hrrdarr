@@ -46,6 +46,7 @@ pub(super) fn accepts_query(path: &str) -> bool {
                 | "filesystem"
                 | "manualimport"
                 | "rename"
+                | "mediacover"
         )
     )
 }
@@ -337,7 +338,7 @@ pub(super) async fn membership_output(
     if !app.is_tv() && !items.is_empty() {
         let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
         let (filter, values) = select("m.id", ids.clone());
-        let mut rows=tx.query(&format!("SELECT m.id,d.in_cinemas,d.digital_release,d.physical_release FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE {filter}"),values).await?;
+        let mut rows=tx.query(&format!("SELECT m.id,d.in_cinemas,d.digital_release,d.physical_release,d.original_title,d.overview,d.certification,d.ratings_json FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE {filter}"),values).await?;
         while let Some(row) = rows.next().await? {
             dates.insert(
                 row.get::<i64>(0)?,
@@ -345,6 +346,10 @@ pub(super) async fn membership_output(
                     row.get::<Option<String>>(1)?,
                     row.get::<Option<String>>(2)?,
                     row.get::<Option<String>>(3)?,
+                    row.get::<Option<String>>(4)?,
+                    row.get::<Option<String>>(5)?,
+                    row.get::<Option<String>>(6)?,
+                    row.get::<Option<String>>(7)?,
                 ],
             );
         }
@@ -368,12 +373,31 @@ pub(super) async fn membership_output(
             json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"seriesType":s.series_type,"seasonFolder":s.season_folder,"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
         } else {
             let file = movies.remove(&item.id);
-            let [cinema, digital, physical] = dates.remove(&item.id).ok_or_else(unavailable)?;
+            let [
+                cinema,
+                digital,
+                physical,
+                original,
+                overview,
+                certification,
+                ratings,
+            ] = dates.remove(&item.id).ok_or_else(unavailable)?;
             let minimum = s
                 .minimum_availability
                 .as_deref()
                 .map(|m| if m == "in_cinemas" { "inCinemas" } else { m });
-            json!({"inCinemas":cinema,"digitalRelease":digital,"physicalRelease":physical,"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk})
+            let mut fields = json!({"inCinemas":cinema,"digitalRelease":digital,"physicalRelease":physical,"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk,"ratings":v3_ratings(&ratings.as_deref().and_then(crate::metadata::description::parse_ratings).unwrap_or_default())});
+            // Radarr omits unknown descriptive facts rather than sending null.
+            for (key, value) in [
+                ("originalTitle", original),
+                ("overview", overview),
+                ("certification", certification),
+            ] {
+                if let Some(value) = value {
+                    fields[key] = json!(value);
+                }
+            }
+            fields
         };
         row.as_object_mut()
             .ok_or_else(unavailable)?
@@ -382,6 +406,27 @@ pub(super) async fn membership_output(
     }
     tx.commit().await?;
     output.finish(id)
+}
+
+/// Radarr `Ratings`: one `{votes,value,type}` child per known source; unknown sources are not
+/// part of that resource and are left out.
+pub(super) fn v3_ratings(ratings: &[crate::metadata::MovieRating]) -> Value {
+    let mut out = serde_json::Map::new();
+    for r in ratings {
+        let key = match r.source.as_str() {
+            "imdb" => "imdb",
+            "tmdb" => "tmdb",
+            "metacritic" => "metacritic",
+            "rotten_tomatoes" => "rottenTomatoes",
+            "trakt" => "trakt",
+            _ => continue,
+        };
+        out.insert(
+            key.into(),
+            json!({"votes":r.votes,"value":r.value,"type":r.rating_type.as_deref().unwrap_or("user")}),
+        );
+    }
+    Value::Object(out)
 }
 
 pub(super) async fn episode(

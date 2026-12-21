@@ -27,6 +27,7 @@ pub mod client_control;
 pub mod collection_refresh;
 mod collection_search;
 mod diagnostic;
+pub mod discovery_refresh;
 pub mod downloaded_scan;
 pub mod failures;
 pub mod housekeeping;
@@ -477,6 +478,7 @@ pub fn router(db: Arc<Database>) -> Router {
     let downloaded_scan = downloaded_scan::router(db.clone());
     let recycle_cleanup = recycle_cleanup::router(db.clone());
     let collection_refresh = collection_refresh::router(db.clone());
+    let discovery_refresh = discovery_refresh::router(db.clone());
     let backup = backup::router(db.clone());
     let rename = rename::router(db.clone()).merge(crate::rename::events::router(db.clone()));
     Router::new()
@@ -507,6 +509,7 @@ pub fn router(db: Arc<Database>) -> Router {
         .merge(rename)
         .merge(downloaded_scan)
         .merge(collection_refresh)
+        .merge(discovery_refresh)
         .merge(backup)
 }
 async fn create(

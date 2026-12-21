@@ -100,6 +100,28 @@ try{
  await until(()=>missingList.getByRole('listitem').count(),n=>n===2,'two missing movies shown');
  assert.match(await missingList.innerText(),/Fixture Saga Two \(2003\)/);
  assert.doesNotMatch(await row.innerText(),/Never synced/);
+ // Detail facts (#122): graph-sourced original title, certification, ratings and overview; progress;
+ // artwork routes fall back to text while no artwork is cached.
+ const two=missingList.getByRole('listitem').filter({hasText:'Fixture Saga Two'});
+ const twoText=await two.innerText();
+ for(const fact of [/Original title: Saga Dos/,/Rated PG/,/TMDb 6\.8 \(120 votes\)/,/The second fixture film\./,/Available to add/])assert.match(twoText,fact);
+ assert.equal(refreshed.progress.total,3);
+ assert.equal(refreshed.progress.available,2);
+ await until(()=>detail.locator('[data-collection-progress]').innerText(),t=>/0 of 3 downloaded/.test(t),'collection progress shown');
+ assert.equal(await detail.getByRole('group',{name:'Collection progress'}).locator('progress').getAttribute('value'),'0');
+ assert.ok(await detail.getByText('No poster').count()>=1,'missing artwork falls back to text');
+ // Exclusion editor round trip through the import-list exclusion API, read back from the server.
+ await two.getByRole('button',{name:'Exclude Fixture Saga Two',exact:true}).click();
+ await region.getByRole('status').filter({hasText:'Fixture Saga Two excluded from automatic additions.'}).waitFor();
+ const excludedMember=(await until(collection,c=>c.movies.find(m=>m.tmdb_id===7002)?.state==='excluded','member excluded')).movies.find(m=>m.tmdb_id===7002);
+ const listed=await api('get','/api/v1/importlist/exclusions?media_type=movies&limit=500');
+ assert.ok(listed.items.some(e=>e.id===excludedMember.exclusion.list_exclusion_id&&e.external_id===7002));
+ await two.getByRole('button',{name:'Remove exclusion for Fixture Saga Two',exact:true}).click();
+ await region.getByRole('status').filter({hasText:'Exclusion removed for Fixture Saga Two.'}).waitFor();
+ const restored=await until(collection,c=>c.movies.find(m=>m.tmdb_id===7002)?.state==='available','member exclusion removed');
+ assert.equal(restored.movies.find(m=>m.tmdb_id===7002).exclusion,null);
+ assert.equal(restored.movie_count,3,'exclusion edits never change membership');
+ assert.equal((await inCollection()).length,1,'exclusion edits add nothing to the library');
  await page.screenshot({path:join(artifacts,'collections-refreshed.png'),fullPage:true});
 
  // Monitoring the configured collection adopts the missing members with the collection policy.

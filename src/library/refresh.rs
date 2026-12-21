@@ -228,6 +228,20 @@ pub(crate) async fn movie_facts(
         Some(credits) => credits_replace(c, id, credits, replace).await?,
         None => false,
     };
+    // Artwork is provider-owned: a supplied image list replaces recorded sources even on adoption,
+    // and does not count as a changed catalog fact.
+    if let (Some(images), Some(owner)) = (
+        &detail.images,
+        crate::artwork::ArtworkOwner::movie(detail.tmdb_id),
+    ) {
+        crate::artwork::record_sources(c, owner, images).await?;
+    }
+    let description_changed = description_replace(c, id, &detail.description).await?;
+    // The service owns recommendations: a supplied list replaces the stored one in both modes.
+    let recommendations_changed = match &detail.recommendations {
+        Some(ids) => recommendations_replace(c, id, ids).await?,
+        None => false,
+    };
     if changed {
         values.push(id.into());
         c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,certification=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
@@ -246,7 +260,99 @@ pub(crate) async fn movie_facts(
             .await?;
         }
     }
-    Ok(changed || aliases_changed || credits_changed)
+    Ok(changed
+        || aliases_changed
+        || credits_changed
+        || description_changed
+        || recommendations_changed)
+}
+
+/// Caller owns the transaction. Each supplied group replaces its stored value and an absent group
+/// preserves it. Ratings and translations drift upstream, so unlike identity facts a differing
+/// stored value is never an adoption conflict: the newest provider response wins.
+async fn description_replace(
+    c: &Connection,
+    id: i64,
+    description: &crate::metadata::MovieDescription,
+) -> Result<bool> {
+    use crate::metadata::description::{ratings_json, translations_json};
+    let row = c
+        .query(
+            "SELECT original_title,overview,ratings_json,translations_json FROM movie_metadata WHERE id=?",
+            [id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error::TargetChanged)?;
+    let prior: [Option<String>; 4] = [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?];
+    drop(row);
+    // None is an absent group; the stored value stays.
+    let supplied: [Option<String>; 4] = [
+        description.original_title.clone(),
+        description.overview.clone(),
+        description
+            .ratings
+            .as_deref()
+            .map(|v| ratings_json(v).ok_or(Error::Conflict))
+            .transpose()?,
+        description
+            .translations
+            .as_deref()
+            .map(|v| translations_json(v).ok_or(Error::Conflict))
+            .transpose()?,
+    ];
+    let mut next = prior.clone();
+    for (slot, value) in next.iter_mut().zip(supplied) {
+        if value.is_some() {
+            *slot = value;
+        }
+    }
+    if next == prior {
+        return Ok(false);
+    }
+    let [original_title, overview, ratings, translations] = next;
+    c.execute(
+        "UPDATE movie_metadata SET original_title=?,overview=?,ratings_json=?,translations_json=? WHERE id=?",
+        params![original_title, overview, ratings, translations, id],
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Replaces the ordered recommendation list of one catalog movie when it differs.
+async fn recommendations_replace(c: &Connection, id: i64, ids: &[i64]) -> Result<bool> {
+    const MAX: usize = crate::metadata::discovery::MAX_RECOMMENDATIONS;
+    if ids.len() > MAX {
+        return Err(Error::Conflict);
+    }
+    let mut rows = c
+        .query(
+            "SELECT tmdb_id FROM movie_recommendations WHERE metadata_id=? ORDER BY position LIMIT ?",
+            params![id, MAX as i64 + 1],
+        )
+        .await?;
+    let mut prior = Vec::new();
+    while let Some(row) = rows.next().await? {
+        prior.push(row.get::<i64>(0)?);
+    }
+    drop(rows);
+    if prior == ids {
+        return Ok(false);
+    }
+    let list = serde_json::to_string(ids).map_err(|_| Error::Conflict)?;
+    c.execute(
+        "DELETE FROM movie_recommendations WHERE metadata_id=?",
+        [id],
+    )
+    .await?;
+    // json_each numbers array members from zero, which is the stored position.
+    c.execute(
+        "INSERT INTO movie_recommendations(metadata_id,tmdb_id,position) SELECT ?1,value,key FROM json_each(?2)",
+        params![id, list],
+    )
+    .await?;
+    Ok(true)
 }
 
 type CreditRow = (
@@ -323,11 +429,15 @@ async fn credits_replace(
         return Err(Error::Conflict);
     }
     if prior == desired {
+        // Unchanged credits still re-observe their headshots, so the refresh marks cached copies
+        // for conditional revalidation: a provider may change the bytes behind a stable URL.
+        record_headshots(c, credits).await?;
         return Ok(false);
     }
     if !replace && !prior.is_empty() {
         return Err(Error::Conflict);
     }
+    record_headshots(c, credits).await?;
     for key in prior.keys().filter(|key| !desired.contains_key(*key)) {
         c.execute(
             "DELETE FROM movie_credits WHERE metadata_id=? AND credit_tmdb_id=?",
@@ -355,6 +465,33 @@ async fn credits_replace(
         }
     }
     Ok(true)
+}
+
+/// One headshot per person, first credit wins. A credit without a headshot leaves the person's
+/// recorded source alone, since another movie may still supply it.
+async fn record_headshots(
+    c: &Connection,
+    credits: &[crate::metadata::CreditDetails],
+) -> Result<()> {
+    use crate::artwork::{ArtworkOwner, CoverType};
+    let mut people = BTreeMap::new();
+    for credit in credits {
+        if let Some(image) = credit
+            .images
+            .iter()
+            .find(|image| CoverType::parse(&image.cover_type) == Some(CoverType::Headshot))
+        {
+            people
+                .entry(credit.person_tmdb_id)
+                .or_insert_with(|| image.url.clone());
+        }
+    }
+    for (person, url) in people {
+        if let Some(owner) = ArtworkOwner::person(person) {
+            crate::artwork::record_sources(c, owner, &[(CoverType::Headshot, url)]).await?;
+        }
+    }
+    Ok(())
 }
 
 fn set_json(values: &Option<Vec<String>>) -> Result<Value> {
@@ -439,6 +576,12 @@ pub(crate) async fn series_facts(
     if changed {
         values.push(id.into());
         c.execute("UPDATE series SET original_language=?,network=?,original_country=?,status=?,genres_json=?,runtime=?,imdb_id=? WHERE id=?",values).await?;
+    }
+    if let (Some(images), Some(owner)) = (
+        &detail.images,
+        crate::artwork::ArtworkOwner::series(detail.tvdb_id),
+    ) {
+        crate::artwork::record_sources(c, owner, images).await?;
     }
     Ok(changed)
 }

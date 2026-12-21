@@ -28,7 +28,11 @@ async fn resource(c: &Connection, id: i64) -> Result<Value> {
         if !existing && !excluded {
             count += 1;
         }
-        let mut row = json!({"title":member.title,"isExisting":existing,"isExcluded":excluded});
+        let mut row = json!({"title":member.title,"isExisting":existing,"isExcluded":excluded,
+            "ratings":super::v3_ratings(&member.ratings)});
+        if let Some(overview) = &member.overview {
+            row["overview"] = json!(overview);
+        }
         if let Some(value) = member.tmdb_id {
             row["tmdbId"] = json!(wire_id(value)?);
         }

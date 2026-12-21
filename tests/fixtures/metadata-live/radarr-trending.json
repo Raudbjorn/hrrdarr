@@ -1,0 +1,95 @@
+[
+  {
+    "TmdbId": 656908,
+    "Title": "Ramayana: Rise of a Legend",
+    "Year": 2026,
+    "ImdbId": "tt27988879",
+    "Images": [
+      {
+        "CoverType": "Poster",
+        "Url": "https://image.tmdb.org/t/p/original/vBQ7wks68OhJKlb3RnXSl2yXBXK.jpg"
+      },
+      {
+        "CoverType": "Fanart",
+        "Url": "https://image.tmdb.org/t/p/original/prbMZ3DPf8taS6JYQd6igPnm2mA.jpg"
+      },
+      {
+        "CoverType": "ClearLogo",
+        "Url": "https://image.tmdb.org/t/p/w500/xsMGmNELfdLQrzbCcgaGgbBYv7B.png"
+      }
+    ],
+    "OriginalTitle": "रामायणम्",
+    "Recommendations": [
+      {
+        "TmdbId": 120,
+        "Title": "The Lord of the Rings: The Fellowship of the Ring"
+      },
+      {
+        "TmdbId": 122,
+        "Title": "The Lord of the Rings: The Return of the King"
+      }
+    ]
+  },
+  {
+    "TmdbId": 791523,
+    "Title": "Wildwood",
+    "Year": 2026,
+    "ImdbId": "tt2056785",
+    "Images": [
+      {
+        "CoverType": "Poster",
+        "Url": "https://image.tmdb.org/t/p/original/snFM00mpNAfUzUtkdEW0uDEvXA0.jpg"
+      },
+      {
+        "CoverType": "Fanart",
+        "Url": "https://image.tmdb.org/t/p/original/cf7cL3raEGYTGa3qT8LOas7QWgN.jpg"
+      },
+      {
+        "CoverType": "ClearLogo",
+        "Url": "https://image.tmdb.org/t/p/w500/g9MoyXHtNgaR1UC2MoztL80iZl3.png"
+      }
+    ],
+    "OriginalTitle": "Wildwood",
+    "Recommendations": [
+      {
+        "TmdbId": 1007757,
+        "Title": "Swapped"
+      },
+      {
+        "TmdbId": 10315,
+        "Title": "Fantastic Mr. Fox"
+      }
+    ]
+  },
+  {
+    "TmdbId": 940009,
+    "Title": "Ray Gunn",
+    "Year": 2026,
+    "ImdbId": "tt18270542",
+    "Images": [
+      {
+        "CoverType": "Poster",
+        "Url": "https://image.tmdb.org/t/p/original/rpP29aOKpHy1FhX8OZQdUICEs2j.jpg"
+      },
+      {
+        "CoverType": "Fanart",
+        "Url": "https://image.tmdb.org/t/p/original/hhBoWDKmq9u8V2qi0Rtm3XGiydn.jpg"
+      },
+      {
+        "CoverType": "ClearLogo",
+        "Url": "https://image.tmdb.org/t/p/w500/eddnqbuR4wCD8qLwHbtuDIgoCTE.png"
+      }
+    ],
+    "OriginalTitle": "Ray Gunn",
+    "Recommendations": [
+      {
+        "TmdbId": 1084242,
+        "Title": "Zootopia 2"
+      },
+      {
+        "TmdbId": 698687,
+        "Title": "Transformers One"
+      }
+    ]
+  }
+]

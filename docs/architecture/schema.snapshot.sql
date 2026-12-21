@@ -21,6 +21,35 @@ CREATE TABLE application_credentials (
    revision>0 AND typeof(key_digest)='text' AND length(key_digest)=64
    AND length(CAST(key_digest AS BLOB))=64 AND key_digest NOT GLOB '*[^0-9a-f]*'))
 ) WITHOUT ROWID;
+CREATE TABLE artwork_cache (
+ id INTEGER PRIMARY KEY,
+ domain TEXT NOT NULL CHECK(domain IN('movie','series','collection','person')),
+ owner_id INTEGER NOT NULL CHECK(owner_id BETWEEN 1 AND 9007199254740991),
+ cover_type TEXT NOT NULL CHECK(cover_type IN('poster','fanart','banner','logo','clearlogo','landscape','headshot')),
+ source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 9 AND 2048 AND instr(source_url,char(0))=0),
+ file_name TEXT NOT NULL UNIQUE CHECK(length(file_name)=32 AND file_name NOT GLOB '*[^0-9a-f]*'),
+ content_sha256 TEXT NOT NULL CHECK(length(content_sha256)=64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
+ byte_length INTEGER NOT NULL CHECK(byte_length BETWEEN 1 AND 8388608),
+ mime TEXT NOT NULL CHECK(mime IN('image/jpeg','image/png','image/gif','image/webp')),
+ fetched_at INTEGER NOT NULL CHECK(fetched_at>=0),
+ validated_at INTEGER NOT NULL CHECK(validated_at>=0),
+ etag TEXT CHECK(etag IS NULL OR (length(CAST(etag AS BLOB)) BETWEEN 1 AND 256 AND instr(etag,char(0))=0)),
+ last_modified TEXT CHECK(last_modified IS NULL OR (length(CAST(last_modified AS BLOB)) BETWEEN 1 AND 64 AND instr(last_modified,char(0))=0)),
+ stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN(0,1)),
+ retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN(0,1))
+) STRICT;
+CREATE TABLE artwork_sources (
+ id INTEGER PRIMARY KEY,
+ domain TEXT NOT NULL CHECK(domain IN('movie','series','collection','person')),
+ owner_id INTEGER NOT NULL CHECK(owner_id BETWEEN 1 AND 9007199254740991),
+ cover_type TEXT NOT NULL CHECK(cover_type IN('poster','fanart','banner','logo','clearlogo','landscape','headshot')),
+ remote_url TEXT NOT NULL CHECK(length(CAST(remote_url AS BLOB)) BETWEEN 9 AND 2048 AND substr(remote_url,1,8)='https://' AND instr(remote_url,char(0))=0),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision BETWEEN 1 AND 9007199254740991),
+ observed_at INTEGER NOT NULL CHECK(observed_at>=0),
+ UNIQUE(domain,owner_id,cover_type),
+ -- People have only headshots; titles and collections never do.
+ CHECK((domain='person')=(cover_type='headshot'))
+) STRICT;
 CREATE TABLE autotagging_rule_tags (
  rule_id INTEGER NOT NULL,
  media_type TEXT NOT NULL,
@@ -286,6 +315,24 @@ CREATE TABLE diagnostic_commands (
     CHECK((started_at IS NULL) = (due_at IS NULL)),
     CHECK(due_at=started_at+4)
 ) STRICT;
+CREATE TABLE discovery_refresh_commands (
+ id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
+ name TEXT NOT NULL CHECK(name='refresh_discovery'),
+ origin TEXT NOT NULL CHECK(origin IN ('manual','automatic')),
+ status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','running','succeeded','failed')),
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK(typeof(attempts)='integer' AND attempts>=0),
+ next_attempt_at INTEGER NOT NULL CHECK(typeof(next_attempt_at)='integer' AND next_attempt_at>=0),
+ created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0),
+ started_at INTEGER CHECK(started_at IS NULL OR (typeof(started_at)='integer' AND started_at>=0)),
+ completed_at INTEGER CHECK(completed_at IS NULL OR (typeof(completed_at)='integer' AND completed_at>=0)),
+ error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','storage_error','metadata_unavailable')),
+ -- Candidates each source supplied in this run; NULL when the source failed or was not reached.
+ trending INTEGER CHECK(trending IS NULL OR (typeof(trending)='integer' AND trending BETWEEN 0 AND 100)),
+ popular INTEGER CHECK(popular IS NULL OR (typeof(popular)='integer' AND popular BETWEEN 0 AND 100)),
+ recommendations INTEGER CHECK(recommendations IS NULL OR (typeof(recommendations)='integer' AND recommendations BETWEEN 0 AND 100)),
+ CHECK((status IN ('queued','running'))=(completed_at IS NULL)),
+ CHECK(error_code IS NULL OR status='failed')
+);
 CREATE TABLE download_client_status (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1228,7 +1275,7 @@ CREATE TABLE movie_collection_intents (
 CREATE TABLE movie_collection_members (
     collection_id INTEGER NOT NULL REFERENCES movie_collections(id),
     metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id), origin TEXT NOT NULL DEFAULT 'legacy' CHECK(origin IN('legacy','snapshot','discovery','graph')), metadata_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_revision)='integer' AND metadata_revision BETWEEN 0 AND 9007199254740991), release_status TEXT
-    CHECK(release_status IN ('announced','in_cinemas','released')),
+    CHECK(release_status IN ('announced','in_cinemas','released')), original_title TEXT CHECK(original_title IS NULL OR (typeof(original_title)='text' AND length(CAST(original_title AS BLOB)) BETWEEN 1 AND 1024 AND instr(original_title,char(0))=0)), overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), certification TEXT CHECK(certification IS NULL OR (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 256 AND length(trim(certification))>0 AND instr(certification,char(0))=0 AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')), ratings_json TEXT CHECK(ratings_json IS NULL OR (typeof(ratings_json)='text' AND length(CAST(ratings_json AS BLOB))<=8192 AND json_valid(ratings_json) AND json_type(ratings_json)='array' AND json_array_length(ratings_json)<=16)), translations_json TEXT CHECK(translations_json IS NULL OR (typeof(translations_json)='text' AND length(CAST(translations_json AS BLOB))<=65536 AND json_valid(translations_json) AND json_type(translations_json)='array' AND json_array_length(translations_json)<=64)),
     PRIMARY KEY (collection_id, metadata_id)
 );
 CREATE TABLE movie_collection_settings (
@@ -1257,7 +1304,7 @@ CREATE TABLE movie_collections (
     id INTEGER PRIMARY KEY,
     tmdb_id INTEGER UNIQUE CHECK (tmdb_id > 0),
     title TEXT NOT NULL
-, overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB))<=65536 AND instr(overview,char(0))=0)), monitored INTEGER NOT NULL DEFAULT 0 CHECK(monitored IN (0,1)), search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(search_on_add IN (0,1)), quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR (typeof(quality_profile_id)='integer' AND quality_profile_id>0)), root_folder_id INTEGER REFERENCES root_folders(id) ON DELETE SET NULL, minimum_availability TEXT CHECK(minimum_availability IS NULL OR minimum_availability IN ('tba','announced','in_cinemas','released')), last_info_sync TEXT CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(last_info_sync)=20)), sort_title TEXT CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0)), images_json TEXT CHECK(images_json IS NULL OR (typeof(images_json)='text' AND length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), metadata_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_revision)='integer' AND metadata_revision BETWEEN 0 AND 9007199254740991), graph_complete INTEGER NOT NULL DEFAULT 0 CHECK(graph_complete IN(0,1)), added TEXT CHECK(added IS NULL OR (typeof(added)='text' AND length(CAST(added AS BLOB))=20 AND added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' AND substr(added,1,4) BETWEEN '0001' AND '9999' AND strftime('%Y-%m-%dT%H:%M:%SZ',julianday(added)) IS added)));
+, overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB))<=65536 AND instr(overview,char(0))=0)), monitored INTEGER NOT NULL DEFAULT 0 CHECK(monitored IN (0,1)), search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(search_on_add IN (0,1)), quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR (typeof(quality_profile_id)='integer' AND quality_profile_id>0)), root_folder_id INTEGER REFERENCES root_folders(id) ON DELETE SET NULL, minimum_availability TEXT CHECK(minimum_availability IS NULL OR minimum_availability IN ('tba','announced','in_cinemas','released')), last_info_sync TEXT CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(last_info_sync)=20)), sort_title TEXT CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0)), images_json TEXT CHECK(images_json IS NULL OR (typeof(images_json)='text' AND length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), metadata_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_revision)='integer' AND metadata_revision BETWEEN 0 AND 9007199254740991), graph_complete INTEGER NOT NULL DEFAULT 0 CHECK(graph_complete IN(0,1)), added TEXT CHECK(added IS NULL OR (typeof(added)='text' AND length(CAST(added AS BLOB))=20 AND added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' AND substr(added,1,4) BETWEEN '0001' AND '9999' AND strftime('%Y-%m-%dT%H:%M:%SZ',julianday(added)) IS added)), translations_json TEXT CHECK(translations_json IS NULL OR (typeof(translations_json)='text' AND length(CAST(translations_json AS BLOB))<=65536 AND json_valid(translations_json) AND json_type(translations_json)='array' AND json_array_length(translations_json)<=64)));
 CREATE TABLE movie_credits (
  id INTEGER PRIMARY KEY,
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
@@ -1272,6 +1319,35 @@ CREATE TABLE movie_credits (
  -- Remote provider references only: [{"cover_type":"headshot","url":"https://..."}]; no local mapping.
  images_json TEXT NOT NULL DEFAULT '[]' CHECK(typeof(images_json)='text' AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=8 AND length(CAST(images_json AS BLOB))<=20000),
  UNIQUE(metadata_id,credit_tmdb_id)
+);
+CREATE TABLE movie_discovery_additions (
+ movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
+ search_on_add INTEGER NOT NULL CHECK(search_on_add IN (0,1)),
+ feed_revision INTEGER NOT NULL CHECK(typeof(feed_revision)='integer' AND feed_revision>=0),
+ created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0)
+);
+CREATE TABLE movie_discovery_candidates (
+ tmdb_id INTEGER PRIMARY KEY CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 2147483647),
+ title TEXT NOT NULL CHECK(typeof(title)='text' AND length(title) BETWEEN 1 AND 1024),
+ year INTEGER CHECK(year IS NULL OR (typeof(year)='integer' AND year BETWEEN 1 AND 9999)),
+ imdb_id TEXT CHECK(imdb_id IS NULL OR (typeof(imdb_id)='text' AND imdb_id GLOB 'tt[0-9]*' AND length(imdb_id) BETWEEN 9 AND 12)),
+ poster_url TEXT CHECK(poster_url IS NULL OR (typeof(poster_url)='text' AND length(poster_url) BETWEEN 9 AND 2048 AND substr(poster_url,1,8)='https://')),
+ fanart_url TEXT CHECK(fanart_url IS NULL OR (typeof(fanart_url)='text' AND length(fanart_url) BETWEEN 9 AND 2048 AND substr(fanart_url,1,8)='https://')),
+ trending_rank INTEGER CHECK(trending_rank IS NULL OR (typeof(trending_rank)='integer' AND trending_rank BETWEEN 0 AND 99)),
+ popular_rank INTEGER CHECK(popular_rank IS NULL OR (typeof(popular_rank)='integer' AND popular_rank BETWEEN 0 AND 99)),
+ recommendation_rank INTEGER CHECK(recommendation_rank IS NULL OR (typeof(recommendation_rank)='integer' AND recommendation_rank BETWEEN 0 AND 99)),
+ -- Library movies that recommended this one when the feed was refreshed.
+ recommended_by INTEGER NOT NULL DEFAULT 0 CHECK(typeof(recommended_by)='integer' AND recommended_by>=0),
+ CHECK(trending_rank IS NOT NULL OR popular_rank IS NOT NULL OR recommendation_rank IS NOT NULL),
+ CHECK((recommendation_rank IS NULL)=(recommended_by=0))
+);
+CREATE TABLE movie_discovery_feed (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
+ refreshed_at INTEGER NOT NULL CHECK(typeof(refreshed_at)='integer' AND refreshed_at>=0),
+ trending_at INTEGER CHECK(trending_at IS NULL OR (typeof(trending_at)='integer' AND trending_at>=0)),
+ popular_at INTEGER CHECK(popular_at IS NULL OR (typeof(popular_at)='integer' AND popular_at>=0)),
+ recommendations_at INTEGER CHECK(recommendations_at IS NULL OR (typeof(recommendations_at)='integer' AND recommendations_at>=0))
 );
 CREATE TABLE movie_files (
     id INTEGER PRIMARY KEY,
@@ -1304,7 +1380,14 @@ CREATE TABLE movie_metadata (
  CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 58)), certification TEXT CHECK(certification IS NULL OR
  (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 256
  AND length(trim(certification))>0 AND instr(certification,char(0))=0
- AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')));
+ AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')), original_title TEXT CHECK(original_title IS NULL OR (typeof(original_title)='text' AND length(CAST(original_title AS BLOB)) BETWEEN 1 AND 1024 AND instr(original_title,char(0))=0)), overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), ratings_json TEXT CHECK(ratings_json IS NULL OR (typeof(ratings_json)='text' AND length(CAST(ratings_json AS BLOB))<=8192 AND json_valid(ratings_json) AND json_type(ratings_json)='array' AND json_array_length(ratings_json)<=16)), translations_json TEXT CHECK(translations_json IS NULL OR (typeof(translations_json)='text' AND length(CAST(translations_json AS BLOB))<=65536 AND json_valid(translations_json) AND json_type(translations_json)='array' AND json_array_length(translations_json)<=64)));
+CREATE TABLE movie_recommendations (
+ metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
+ tmdb_id INTEGER NOT NULL CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 2147483647),
+ position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position BETWEEN 0 AND 199),
+ PRIMARY KEY(metadata_id,tmdb_id),
+ UNIQUE(metadata_id,position)
+) WITHOUT ROWID;
 CREATE TABLE movie_tags (
  movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
@@ -2425,6 +2508,9 @@ CREATE TABLE wanted_tv_scopes (
  season INTEGER CHECK(season BETWEEN 0 AND 65535),
  kind TEXT NOT NULL CHECK(kind IN ('missing','cutoff'))
 ) STRICT;
+CREATE UNIQUE INDEX artwork_cache_live ON artwork_cache(domain,owner_id,cover_type) WHERE retired=0;
+CREATE INDEX artwork_cache_retired ON artwork_cache(id) WHERE retired=1;
+CREATE INDEX artwork_sources_observed ON artwork_sources(observed_at,id);
 CREATE INDEX autotagging_rule_tags_tag ON autotagging_rule_tags(tag_id,rule_id);
 CREATE UNIQUE INDEX backup_commands_active ON backup_commands((1)) WHERE status IN ('queued','running');
 CREATE INDEX backup_commands_history ON backup_commands(created_at,id);
@@ -2448,6 +2534,8 @@ CREATE INDEX commands_history ON commands(created_at,id);
 CREATE INDEX commands_ready ON commands(status,next_attempt_at,priority,created_at,id);
 CREATE INDEX custom_format_profile_scores ON quality_profile_format_scores(format_id,media_type);
 CREATE UNIQUE INDEX diagnostic_active ON diagnostic_commands((1)) WHERE completed_at IS NULL;
+CREATE UNIQUE INDEX discovery_refresh_active ON discovery_refresh_commands((1)) WHERE status IN ('queued','running');
+CREATE INDEX discovery_refresh_history ON discovery_refresh_commands(created_at,id);
 CREATE INDEX download_client_status_health_due ON download_client_status(next_health_at) WHERE next_health_at IS NOT NULL;
 CREATE INDEX download_client_tags_tag ON download_client_tags(tag_id,media_type,provider_id);
 CREATE INDEX download_failures_pending ON download_failures(failed_at,candidate_id) WHERE replacement='pending';
@@ -2529,6 +2617,8 @@ CREATE INDEX metadata_refresh_ready ON metadata_refresh_commands(status,next_att
 CREATE INDEX movie_collection_members_metadata ON movie_collection_members(metadata_id);
 CREATE INDEX movie_collection_tags_tag ON movie_collection_tags(tag_id,collection_id);
 CREATE INDEX movie_credits_page ON movie_credits(metadata_id,credit_type,credit_order,id);
+CREATE INDEX movie_credits_person ON movie_credits(person_tmdb_id);
+CREATE INDEX movie_recommendations_target ON movie_recommendations(tmdb_id);
 CREATE INDEX movie_tags_tag ON movie_tags(tag_id,movie_id);
 CREATE INDEX notification_deliveries_due ON notification_deliveries(state,next_attempt_at);
 CREATE INDEX notification_events_pending ON notification_events(fanned_out,sequence);
@@ -2767,6 +2857,52 @@ WHEN OLD.status!='imported' AND NEW.status='imported' BEGIN
  WHERE r.id=NEW.candidate_id AND r.status='observed' AND coalesce(s.imported_category,o.imported_category) IS NOT NULL
  ON CONFLICT(candidate_id,automatic) DO NOTHING;
 END;
+CREATE TRIGGER collection_member_ratings_insert BEFORE INSERT ON movie_collection_members WHEN NEW.ratings_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.ratings_json) e WHERE e.type!='object'
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('source','value','votes','type'))
+  OR json_type(e.value,'$.source') IS NOT 'text' OR length(json_extract(e.value,'$.source')) NOT BETWEEN 1 AND 32
+  OR json_extract(e.value,'$.source') GLOB '*[^a-z0-9_]*'
+  OR json_type(e.value,'$.value') NOT IN('integer','real') OR json_extract(e.value,'$.value') NOT BETWEEN 0 AND 100
+  OR json_type(e.value,'$.votes') IS NOT 'integer' OR json_extract(e.value,'$.votes') NOT BETWEEN 0 AND 9007199254740991
+  OR (json_type(e.value,'$.type') IS NOT NULL AND json_type(e.value,'$.type') NOT IN('null','text'))
+  OR length(json_extract(e.value,'$.type'))>32)
+  OR (SELECT count(DISTINCT json_extract(value,'$.source')) FROM json_each(NEW.ratings_json))!=json_array_length(NEW.ratings_json)
+ THEN RAISE(ABORT,'movie_ratings') END;
+END;
+CREATE TRIGGER collection_member_ratings_update BEFORE UPDATE OF ratings_json ON movie_collection_members WHEN NEW.ratings_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.ratings_json) e WHERE e.type!='object'
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('source','value','votes','type'))
+  OR json_type(e.value,'$.source') IS NOT 'text' OR length(json_extract(e.value,'$.source')) NOT BETWEEN 1 AND 32
+  OR json_extract(e.value,'$.source') GLOB '*[^a-z0-9_]*'
+  OR json_type(e.value,'$.value') NOT IN('integer','real') OR json_extract(e.value,'$.value') NOT BETWEEN 0 AND 100
+  OR json_type(e.value,'$.votes') IS NOT 'integer' OR json_extract(e.value,'$.votes') NOT BETWEEN 0 AND 9007199254740991
+  OR (json_type(e.value,'$.type') IS NOT NULL AND json_type(e.value,'$.type') NOT IN('null','text'))
+  OR length(json_extract(e.value,'$.type'))>32)
+  OR (SELECT count(DISTINCT json_extract(value,'$.source')) FROM json_each(NEW.ratings_json))!=json_array_length(NEW.ratings_json)
+ THEN RAISE(ABORT,'movie_ratings') END;
+END;
+CREATE TRIGGER collection_member_translations_insert BEFORE INSERT ON movie_collection_members WHEN NEW.translations_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.translations_json) e WHERE e.type!='object'
+  OR (SELECT count(*) FROM json_each(e.value))!=2
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('language','title'))
+  OR json_type(e.value,'$.language') IS NOT 'text' OR length(json_extract(e.value,'$.language')) NOT BETWEEN 2 AND 6
+  OR json_extract(e.value,'$.language') GLOB '*[^a-z-]*'
+  OR json_type(e.value,'$.title') IS NOT 'text' OR length(CAST(json_extract(e.value,'$.title') AS BLOB)) NOT BETWEEN 1 AND 1024
+  OR instr(json_extract(e.value,'$.title'),char(0))!=0)
+  OR (SELECT count(DISTINCT json_extract(value,'$.language')) FROM json_each(NEW.translations_json))!=json_array_length(NEW.translations_json)
+ THEN RAISE(ABORT,'movie_translations') END;
+END;
+CREATE TRIGGER collection_member_translations_update BEFORE UPDATE OF translations_json ON movie_collection_members WHEN NEW.translations_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.translations_json) e WHERE e.type!='object'
+  OR (SELECT count(*) FROM json_each(e.value))!=2
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('language','title'))
+  OR json_type(e.value,'$.language') IS NOT 'text' OR length(json_extract(e.value,'$.language')) NOT BETWEEN 2 AND 6
+  OR json_extract(e.value,'$.language') GLOB '*[^a-z-]*'
+  OR json_type(e.value,'$.title') IS NOT 'text' OR length(CAST(json_extract(e.value,'$.title') AS BLOB)) NOT BETWEEN 1 AND 1024
+  OR instr(json_extract(e.value,'$.title'),char(0))!=0)
+  OR (SELECT count(DISTINCT json_extract(value,'$.language')) FROM json_each(NEW.translations_json))!=json_array_length(NEW.translations_json)
+ THEN RAISE(ABORT,'movie_translations') END;
+END;
 CREATE TRIGGER collection_members_insert BEFORE INSERT ON movie_collection_members BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM movie_collection_members WHERE collection_id=NEW.collection_id AND metadata_id=NEW.metadata_id) AND ((SELECT count(*) FROM movie_collection_members WHERE collection_id=NEW.collection_id)>=1000 OR (SELECT count(*) FROM movie_collection_members)>=100000) THEN RAISE(ABORT,'collection_member_limit') END;
  SELECT CASE WHEN NEW.metadata_revision!=(SELECT metadata_revision FROM movie_collections WHERE id=NEW.collection_id) THEN RAISE(ABORT,'collection_member_revision') END;
@@ -2798,11 +2934,15 @@ CREATE TRIGGER collection_search_commands_update BEFORE UPDATE ON collection_sea
  WHEN NEW.command_id IS NOT OLD.command_id OR (NEW.movie_id IS NOT OLD.movie_id AND NEW.movie_id IS NOT NULL)
  BEGIN SELECT RAISE(ABORT,'background search authority is immutable'); END;
 CREATE TRIGGER collection_search_requests_insert BEFORE INSERT ON collection_search_requests BEGIN
- SELECT CASE WHEN NEW.status!='pending' OR NEW.collection_id IS NULL OR NOT EXISTS(
+ SELECT CASE WHEN NEW.status!='pending' OR (NEW.collection_id IS NOT NULL AND NOT EXISTS(
   SELECT 1 FROM movies m JOIN movie_collection_members cm ON cm.metadata_id=m.metadata_id
    JOIN movie_collection_settings s ON s.collection_id=cm.collection_id
-  WHERE m.id=NEW.movie_id AND cm.collection_id=NEW.collection_id AND s.monitored=1 AND s.search_on_add=1)
- THEN RAISE(ABORT,'collection search intent requires a search-on-add collection member') END;
+  WHERE m.id=NEW.movie_id AND cm.collection_id=NEW.collection_id AND s.monitored=1 AND s.search_on_add=1))
+ THEN RAISE(ABORT,'collection search intent requires a search-on-add collection member')
+ WHEN NEW.collection_id IS NULL AND (NEW.refresh_command_id IS NOT NULL OR NOT EXISTS(
+  SELECT 1 FROM movie_discovery_additions a JOIN movies m ON m.id=a.movie_id
+  WHERE a.movie_id=NEW.movie_id AND a.search_on_add=1 AND m.monitored=1))
+ THEN RAISE(ABORT,'discovery search intent requires a monitored search-on-add discovery addition') END;
 END;
 CREATE TRIGGER collection_search_requests_update BEFORE UPDATE ON collection_search_requests BEGIN
  SELECT CASE WHEN NEW.movie_id IS NOT OLD.movie_id
@@ -2837,6 +2977,28 @@ CREATE TRIGGER collection_tags_revision_insert AFTER INSERT ON movie_collection_
 END;
 CREATE TRIGGER collection_tags_update BEFORE UPDATE ON movie_collection_tags BEGIN
  SELECT RAISE(ABORT,'collection_tag_replace');
+END;
+CREATE TRIGGER collection_translations_insert BEFORE INSERT ON movie_collections WHEN NEW.translations_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.translations_json) e WHERE e.type!='object'
+  OR (SELECT count(*) FROM json_each(e.value))!=2
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('language','title'))
+  OR json_type(e.value,'$.language') IS NOT 'text' OR length(json_extract(e.value,'$.language')) NOT BETWEEN 2 AND 6
+  OR json_extract(e.value,'$.language') GLOB '*[^a-z-]*'
+  OR json_type(e.value,'$.title') IS NOT 'text' OR length(CAST(json_extract(e.value,'$.title') AS BLOB)) NOT BETWEEN 1 AND 1024
+  OR instr(json_extract(e.value,'$.title'),char(0))!=0)
+  OR (SELECT count(DISTINCT json_extract(value,'$.language')) FROM json_each(NEW.translations_json))!=json_array_length(NEW.translations_json)
+ THEN RAISE(ABORT,'movie_translations') END;
+END;
+CREATE TRIGGER collection_translations_update BEFORE UPDATE OF translations_json ON movie_collections WHEN NEW.translations_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.translations_json) e WHERE e.type!='object'
+  OR (SELECT count(*) FROM json_each(e.value))!=2
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('language','title'))
+  OR json_type(e.value,'$.language') IS NOT 'text' OR length(json_extract(e.value,'$.language')) NOT BETWEEN 2 AND 6
+  OR json_extract(e.value,'$.language') GLOB '*[^a-z-]*'
+  OR json_type(e.value,'$.title') IS NOT 'text' OR length(CAST(json_extract(e.value,'$.title') AS BLOB)) NOT BETWEEN 1 AND 1024
+  OR instr(json_extract(e.value,'$.title'),char(0))!=0)
+  OR (SELECT count(DISTINCT json_extract(value,'$.language')) FROM json_each(NEW.translations_json))!=json_array_length(NEW.translations_json)
+ THEN RAISE(ABORT,'movie_translations') END;
 END;
 CREATE TRIGGER collections_generated_id AFTER INSERT ON movie_collections WHEN NEW.id NOT BETWEEN 1 AND 9007199254740991 BEGIN
  SELECT RAISE(ABORT,'collection_identity');
@@ -2884,7 +3046,7 @@ CREATE TRIGGER collections_images_update BEFORE UPDATE OF images_json ON movie_c
 END;
 CREATE TRIGGER collections_metadata_revision BEFORE UPDATE ON movie_collections BEGIN
  SELECT CASE WHEN NEW.metadata_revision IS NOT OLD.metadata_revision AND (OLD.metadata_revision=9007199254740991 OR NEW.metadata_revision!=OLD.metadata_revision+1) THEN RAISE(ABORT,'collection_revision') END;
- SELECT CASE WHEN (NEW.added IS NOT OLD.added OR NEW.title IS NOT OLD.title OR NEW.sort_title IS NOT OLD.sort_title OR NEW.overview IS NOT OLD.overview OR NEW.images_json IS NOT OLD.images_json OR NEW.last_info_sync IS NOT OLD.last_info_sync OR NEW.graph_complete IS NOT OLD.graph_complete) AND (OLD.metadata_revision=9007199254740991 OR NEW.metadata_revision!=OLD.metadata_revision+1) THEN RAISE(ABORT,'collection_revision') END;
+ SELECT CASE WHEN (NEW.added IS NOT OLD.added OR NEW.title IS NOT OLD.title OR NEW.sort_title IS NOT OLD.sort_title OR NEW.overview IS NOT OLD.overview OR NEW.images_json IS NOT OLD.images_json OR NEW.last_info_sync IS NOT OLD.last_info_sync OR NEW.graph_complete IS NOT OLD.graph_complete OR NEW.translations_json IS NOT OLD.translations_json) AND (OLD.metadata_revision=9007199254740991 OR NEW.metadata_revision!=OLD.metadata_revision+1) THEN RAISE(ABORT,'collection_revision') END;
 END;
 CREATE TRIGGER collections_sync_insert BEFORE INSERT ON movie_collections
 WHEN NEW.last_info_sync IS NOT NULL AND (typeof(NEW.last_info_sync)!='text' OR length(CAST(NEW.last_info_sync AS BLOB))!=20 OR NEW.last_info_sync NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' OR substr(NEW.last_info_sync,1,4) NOT BETWEEN '0001' AND '9999' OR strftime('%Y-%m-%dT%H:%M:%SZ',julianday(NEW.last_info_sync)) IS NOT NEW.last_info_sync)
@@ -3697,11 +3859,59 @@ BEGIN SELECT RAISE(ABORT,'collection_root_domain'); END;
 CREATE TRIGGER movie_credit_limit BEFORE INSERT ON movie_credits
 WHEN (SELECT count(*) FROM movie_credits WHERE metadata_id=NEW.metadata_id)>=500
 BEGIN SELECT RAISE(ABORT,'movie credit limit reached'); END;
+CREATE TRIGGER movie_discovery_additions_update BEFORE UPDATE ON movie_discovery_additions
+BEGIN SELECT RAISE(ABORT,'discovery addition provenance is immutable'); END;
 CREATE TRIGGER movie_import_exclusions_retain BEFORE DELETE ON movie_import_exclusions WHEN OLD.local_edit=1 BEGIN
  SELECT RAISE(ABORT,'collection_local_intent_retained');
 END;
 CREATE TRIGGER movie_import_exclusions_revision BEFORE UPDATE ON movie_import_exclusions BEGIN
  SELECT CASE WHEN NEW.tmdb_id IS NOT OLD.tmdb_id OR (OLD.local_edit=1 AND NEW.local_edit=0) OR OLD.revision=9007199254740991 OR NEW.revision!=OLD.revision+1 THEN RAISE(ABORT,'collection_intent_revision') END;
+END;
+CREATE TRIGGER movie_metadata_ratings_insert BEFORE INSERT ON movie_metadata WHEN NEW.ratings_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.ratings_json) e WHERE e.type!='object'
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('source','value','votes','type'))
+  OR json_type(e.value,'$.source') IS NOT 'text' OR length(json_extract(e.value,'$.source')) NOT BETWEEN 1 AND 32
+  OR json_extract(e.value,'$.source') GLOB '*[^a-z0-9_]*'
+  OR json_type(e.value,'$.value') NOT IN('integer','real') OR json_extract(e.value,'$.value') NOT BETWEEN 0 AND 100
+  OR json_type(e.value,'$.votes') IS NOT 'integer' OR json_extract(e.value,'$.votes') NOT BETWEEN 0 AND 9007199254740991
+  OR (json_type(e.value,'$.type') IS NOT NULL AND json_type(e.value,'$.type') NOT IN('null','text'))
+  OR length(json_extract(e.value,'$.type'))>32)
+  OR (SELECT count(DISTINCT json_extract(value,'$.source')) FROM json_each(NEW.ratings_json))!=json_array_length(NEW.ratings_json)
+ THEN RAISE(ABORT,'movie_ratings') END;
+END;
+CREATE TRIGGER movie_metadata_ratings_update BEFORE UPDATE OF ratings_json ON movie_metadata WHEN NEW.ratings_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.ratings_json) e WHERE e.type!='object'
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('source','value','votes','type'))
+  OR json_type(e.value,'$.source') IS NOT 'text' OR length(json_extract(e.value,'$.source')) NOT BETWEEN 1 AND 32
+  OR json_extract(e.value,'$.source') GLOB '*[^a-z0-9_]*'
+  OR json_type(e.value,'$.value') NOT IN('integer','real') OR json_extract(e.value,'$.value') NOT BETWEEN 0 AND 100
+  OR json_type(e.value,'$.votes') IS NOT 'integer' OR json_extract(e.value,'$.votes') NOT BETWEEN 0 AND 9007199254740991
+  OR (json_type(e.value,'$.type') IS NOT NULL AND json_type(e.value,'$.type') NOT IN('null','text'))
+  OR length(json_extract(e.value,'$.type'))>32)
+  OR (SELECT count(DISTINCT json_extract(value,'$.source')) FROM json_each(NEW.ratings_json))!=json_array_length(NEW.ratings_json)
+ THEN RAISE(ABORT,'movie_ratings') END;
+END;
+CREATE TRIGGER movie_metadata_translations_insert BEFORE INSERT ON movie_metadata WHEN NEW.translations_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.translations_json) e WHERE e.type!='object'
+  OR (SELECT count(*) FROM json_each(e.value))!=2
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('language','title'))
+  OR json_type(e.value,'$.language') IS NOT 'text' OR length(json_extract(e.value,'$.language')) NOT BETWEEN 2 AND 6
+  OR json_extract(e.value,'$.language') GLOB '*[^a-z-]*'
+  OR json_type(e.value,'$.title') IS NOT 'text' OR length(CAST(json_extract(e.value,'$.title') AS BLOB)) NOT BETWEEN 1 AND 1024
+  OR instr(json_extract(e.value,'$.title'),char(0))!=0)
+  OR (SELECT count(DISTINCT json_extract(value,'$.language')) FROM json_each(NEW.translations_json))!=json_array_length(NEW.translations_json)
+ THEN RAISE(ABORT,'movie_translations') END;
+END;
+CREATE TRIGGER movie_metadata_translations_update BEFORE UPDATE OF translations_json ON movie_metadata WHEN NEW.translations_json IS NOT NULL BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.translations_json) e WHERE e.type!='object'
+  OR (SELECT count(*) FROM json_each(e.value))!=2
+  OR EXISTS(SELECT 1 FROM json_each(e.value) f WHERE f.key NOT IN('language','title'))
+  OR json_type(e.value,'$.language') IS NOT 'text' OR length(json_extract(e.value,'$.language')) NOT BETWEEN 2 AND 6
+  OR json_extract(e.value,'$.language') GLOB '*[^a-z-]*'
+  OR json_type(e.value,'$.title') IS NOT 'text' OR length(CAST(json_extract(e.value,'$.title') AS BLOB)) NOT BETWEEN 1 AND 1024
+  OR instr(json_extract(e.value,'$.title'),char(0))!=0)
+  OR (SELECT count(DISTINCT json_extract(value,'$.language')) FROM json_each(NEW.translations_json))!=json_array_length(NEW.translations_json)
+ THEN RAISE(ABORT,'movie_translations') END;
 END;
 CREATE TRIGGER movies_health_added AFTER INSERT ON movies BEGIN
  UPDATE health_checks SET generation=generation+1,pending_reasons=pending_reasons|8,

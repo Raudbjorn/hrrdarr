@@ -283,6 +283,19 @@ pub(super) async fn run(
     let batch = collections::refreshable(&c, command.cursor, SLICE_COLLECTIONS)
         .await
         .map_err(map)?;
+    // Member certifications follow the configured movie certification country, as lookups do.
+    let country = match c
+        .query(
+            "SELECT country FROM movie_certification_settings WHERE id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+    {
+        Some(row) => row.get::<String>(0)?,
+        None => "us".to_owned(),
+    };
     let mut cursor = command.cursor;
     let (mut checked, mut failed, mut unavailable, mut added) = (0i64, 0i64, 0i64, 0i64);
     // Set when a rate limit or busy lane stops the slice: the collection that met it is not
@@ -293,7 +306,7 @@ pub(super) async fn run(
         if started.elapsed() > SLICE_BUDGET || !still_running(&c, id).await? {
             break;
         }
-        match client.collection(*tmdb_id).await {
+        match client.collection_for_country(*tmdb_id, &country).await {
             Ok(graph) => {
                 let tx = c
                     .transaction_with_behavior(TransactionBehavior::Immediate)

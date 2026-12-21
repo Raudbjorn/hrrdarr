@@ -61,9 +61,10 @@ const api = {
     last_sync_at: null, last_success_at: null, last_error: null, created_at: 0, updated_at: 0,
   }],
   roots: { tv: Array.from({ length: 65 }, (_, i) => tvRoot(i + 1)), movies: Array.from({ length: 50 }, (_, i) => movieRoot(i + 1)) },
-  collection: { id: 1, tmdb_id: 1, title: 'Example saga', overview: null, monitored: false, settings_revision: null, search_on_add: false,
+  collection: { id: 1, tmdb_id: 1, title: 'Example saga', translated_title: null, overview: null, monitored: false, settings_revision: null, search_on_add: false,
     quality_profile_id: null, root_folder_id: null, root_folder_path: null, minimum_availability: null, tag_ids: [], last_info_sync: null,
-    movie_count: 0, library_movie_count: 0, missing_movie_count: 0, movies: [] },
+    movie_count: 0, library_movie_count: 0, missing_movie_count: 0, searches_pending: 0, movies: [],
+    progress: { total: 0, in_library: 0, monitored: 0, downloaded: 0, no_file: 0, excluded: 0, announced: 0, available: 0, unknown: 0 } },
 };
 const writes = [], unknown = [], reads = [];
 const queued = new Map(), sticky = new Map();

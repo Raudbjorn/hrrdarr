@@ -36,13 +36,15 @@ All routes are GET only. Paths are under `/api/v1/movies`, and the static `credi
 
 Ordering is `metadata_id, type (cast first), order, id`. Errors use the shared envelope: `invalid_request` (400) for unknown or out-of-range parameters, `credit_not_found` (404) for an unknown credit, movie or metadata id. A filter naming a missing movie or metadata returns 404, not an empty page.
 
-`MovieCredit` fields: `id, metadata_id, credit_tmdb_id, person_tmdb_id, person_name, department, job, character, order, type, images[{cover_type, url}]`. Types are in the generated contract (`frontend/src/lib/api.generated.ts`).
+`MovieCredit` fields: `id, metadata_id, credit_tmdb_id, person_tmdb_id, person_name, department, job, character, order, type, images[{cover_type, url}], headshot`. Provider cover types are lower-cased on ingestion; the live proxy sends `Headshot`. `headshot` is the artwork route `/api/v1/artwork/person/{person_tmdb_id}/headshot` when the provider listed a headshot image, otherwise null. Types are in the generated contract (`frontend/src/lib/api.generated.ts`).
 
 ## Images and known limits
 
-Image URLs pass through only if they are https, have a DNS host name containing a dot (no IP literals, `localhost` or single-label hosts), and carry no credentials, port or fragment. They are remote provider references that the server never fetches. Cover type is one of `poster, banner, fanart, screenshot, headshot, clearlogo`.
+Image URLs pass through only if they are https, have a DNS host name containing a dot (no IP literals, `localhost` or single-label hosts), and carry no credentials, port or fragment. Cover type is one of `poster, banner, fanart, screenshot, headshot, clearlogo`. The `images` URLs in API responses are provider references that the credits API returns unchanged and never fetches.
 
-**No local cover mapping is implemented.** Local artwork caching remains unfinished; the UI uses remote references.
+Headshots are different: a metadata refresh records each person's first headshot URL as that person's artwork source, and `GET /api/v1/artwork/person/{id}/headshot` downloads it server-side when the cache has no copy. The download admits only https URLs on the provider-artwork host allowlist (no port, credentials or fragment) and caches the bytes; see [Provider artwork](library-api.md#provider-artwork).
+
+The credits panel loads headshots only through the `headshot` artwork route (#122) and never from the remote `images` URLs. The route may answer 404 until artwork is cached; the panel then shows the text fallback.
 
 ## Library UI
 
@@ -52,8 +54,12 @@ The panel reads `GET /api/v1/movies/credits?movie_id=ID&limit=500`, using genera
 
 **Reload movie credits** only reads stored data. To fetch new catalogue facts, use the existing **Refresh metadata** workflow, wait for its successful command outcome, then choose **Reload library details**. That reload also refreshes the credits panel. Viewing, retrying, and reloading credits do not enqueue commands or change library settings, tags, monitoring, or files.
 
-Headshots use remote HTTPS provider references with no referrer sent; they are not downloaded into local cover storage. Metadata ingestion validates those references. Browser image failures show a fallback, and all credit names and roles render as text.
+Headshots use the local artwork route; the remote provider references stay in `images` for API clients. Metadata ingestion validates those references. Browser image failures show a fallback, and all credit names and roles render as text.
 
 `frontend/tests/movie-credits.test.mjs` checks the bounded read request, preservation of distinct records, safe movie IDs, native API failures, and malformed transport data. `frontend/tests/movie-credits-browser.mjs` exercises component lifecycle, layout, image fallback, and metadata-refresh integration against the isolated API fixture. Explicit response interception covers read failures, incomplete pages and late responses; retry uses the real endpoint.
 
-This native workflow does not establish Radarr V3 wire compatibility or live-provider equivalence. Person-based import-list controls, local artwork caching, and snapshot credit import remain separate parity work. No dependency, migration, or additional refresh command is introduced by the UI.
+This native workflow does not establish Radarr V3 wire compatibility or live-provider equivalence. Person-based import-list controls and snapshot credit import remain separate parity work: the snapshot importer reconstructs `Movies`/`MovieMetadata` and collections from Radarr backups but not the Radarr `Credits` table, so credits of an imported library appear only after each movie's metadata refresh.
+
+## Movie details panel
+
+The movie detail view also reads `GET /api/v1/movies/{id}/facts` (`MovieFacts`): `title`, `original_title`, `translated_title` (in the movies interface `language`, when the provider translated it), `overview`, `certification` (configured country), `studio`, `genres`, `ratings` (`[{source, value, votes, rating_type}]`) and the artwork routes `poster` and `fanart`. Migration `0166_movie_detail_facts.sql` adds `original_title`, `overview`, `ratings_json` and `translations_json` to `movie_metadata`; the metadata add/refresh transaction writes them. Each group is sparse: an absent group keeps the stored value, a supplied group replaces it. Ratings and translations drift upstream, so a differing stored value is never an adoption conflict. The route takes no query parameters, answers `movie_not_found` (404) for an unknown movie and never fetches metadata. The Radarr V3 movie resource now also returns `originalTitle`, `overview`, `certification` and `ratings` from these columns. No dependency, migration, or additional refresh command is introduced by the UI.

@@ -1019,7 +1019,10 @@ async fn collection_detail(Path(id): Path<String>) -> Response {
     }
     Json(json!({"tmdbId":COLLECTION_TMDB_ID,"name":"Fixture Saga","overview":"Fixture collection overview","parts":[
         {"tmdbId":7001,"title":"Fixture Saga One","year":2001},
-        {"tmdbId":7002,"title":"Fixture Saga Two","digitalRelease":"2018-01-01T00:00:00Z","year":2003},
+        {"tmdbId":7002,"title":"Fixture Saga Two","digitalRelease":"2018-01-01T00:00:00Z","year":2003,
+         "originalTitle":"Saga Dos","overview":"The second fixture film.",
+         "certifications":[{"country":"US","certification":"PG"}],
+         "movieRatings":{"tmdb":{"count":120,"value":6.8,"type":"user"}}},
         {"tmdbId":7003,"title":"Fixture Saga Three","digitalRelease":"2018-01-01T00:00:00Z","year":2005}]}))
     .into_response()
 }
@@ -1842,6 +1845,7 @@ async fn library_ui_fixture() {
             .merge(library::metadata_router(db.clone(), client))
             .merge(episodes::router(db.clone()))
             .merge(hrrdarr::credits::router(db.clone()))
+            .merge(hrrdarr::movie_facts::router(db.clone()))
             .merge(import::router(db.clone()))
             .merge(provider_routes)
             .merge(commands::router(db.clone()))

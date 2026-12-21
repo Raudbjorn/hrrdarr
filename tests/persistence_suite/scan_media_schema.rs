@@ -151,7 +151,8 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         // Reasoning: 0077/78 append snapshot collection/provider markers and 0079 appends
         // episodes/movies.native_last_search_at after this predecessor; every predecessor column
         // stays in the witness and only those appended columns are excluded.
-        // 0101 reorders language. 0113 and 0144 add certification and IMDb ID.
+        // 0101 reorders language. 0113 and 0144 add certification and IMDb ID, and 0166
+        // adds the movie original title, overview, ratings and translations.
         // Compare all schema 56 fields by name.
         let columns = if matches!(
             table,
@@ -159,7 +160,7 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         ) {
             let mut names = Vec::new();
             let mut rows = c
-                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification') AND ('{table}'!='series' OR name!='imdb_id') ORDER BY name"), ())
+                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification') AND ('{table}'!='series' OR name!='imdb_id') AND ('{table}'!='movie_metadata' OR name NOT IN ('original_title','overview','ratings_json','translations_json')) ORDER BY name"), ())
                 .await?;
             while let Some(row) = rows.next().await? {
                 names.push(row.get::<String>(0)?);

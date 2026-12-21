@@ -291,6 +291,13 @@ async fn upgrade_from_the_previous_head_preserves_data_and_applies_the_breadth_s
         let actual = rows(&c, table).await?;
         if *table == "schema_migrations" {
             assert_eq!(&actual[..BREADTH_MIGRATION], expected);
+        } else if *table == "movie_collections" {
+            // 0166 appends collection translations, unknown until the next refresh.
+            let mut expected = expected.clone();
+            for row in &mut expected {
+                row.push(libsql::Value::Null);
+            }
+            assert_eq!(&actual, &expected, "changed main authority in {table}");
         } else {
             assert_eq!(&actual, expected, "changed main authority in {table}");
         }

@@ -1,4 +1,5 @@
 pub mod api;
+pub mod artwork;
 pub mod autotagging;
 pub mod backup;
 pub mod collections;
@@ -9,6 +10,7 @@ pub mod episodes;
 pub mod library;
 pub mod lifecycle;
 pub mod media_files;
+pub mod movie_facts;
 pub mod qualities;
 pub mod quality_profiles;
 pub mod snapshots;

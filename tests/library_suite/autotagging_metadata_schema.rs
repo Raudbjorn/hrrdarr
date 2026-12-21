@@ -366,7 +366,9 @@ async fn upgrade_witness(
     // Compare every predecessor journal column definition exactly despite the additive column.
     result.push(rows(c, "SELECT * FROM pragma_table_info('import_journal') WHERE name!='path_failure_code' ORDER BY cid").await?);
     // 0077 adds origin/revision and 0106 adds release status. Preserve every schema 44 column.
-    result.push(rows(c, "SELECT * FROM pragma_table_info('movie_collection_members') WHERE name NOT IN ('origin','metadata_revision','release_status') ORDER BY cid").await?);
+    // Reasoning: 0166 appends five nullable graph-fact columns (#122); excluding them by name keeps
+    // the comparison exact for every schema 44 column, as for the 0077/0106 additions.
+    result.push(rows(c, "SELECT * FROM pragma_table_info('movie_collection_members') WHERE name NOT IN ('origin','metadata_revision','release_status','original_title','overview','certification','ratings_json','translations_json') ORDER BY cid").await?);
     Ok(result)
 }
 

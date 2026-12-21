@@ -307,8 +307,15 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "episodes" | "movies" => &["native_last_search_at"],
             // 0144 only acquires TV IMDb identities on validated catalog refresh.
             "series" => &["imdb_id"],
-            // 0113 cannot infer a historical movie certification.
-            "movie_metadata" => &["certification"],
+            // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
+            // with the next metadata refresh.
+            "movie_metadata" => &[
+                "certification",
+                "original_title",
+                "overview",
+                "ratings_json",
+                "translations_json",
+            ],
             // Early PR #32 deliveries predate 0129 and cannot prove an outage.
             "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
@@ -318,8 +325,18 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
             // No historical evidence distinguishes outages from missing collections.
             "collection_refresh_commands" => &["unavailable"],
-            // 0106 leaves release status unknown for historical memberships.
-            "movie_collection_members" => &["release_status"],
+            // 0166 collection translations arrive with the next collection refresh.
+            "movie_collections" => &["translations_json"],
+            // 0106 leaves release status unknown for historical memberships; 0166 graph facts
+            // arrive with the next collection refresh.
+            "movie_collection_members" => &[
+                "release_status",
+                "original_title",
+                "overview",
+                "certification",
+                "ratings_json",
+                "translations_json",
+            ],
             _ => &[],
         };
         let mut expected = old

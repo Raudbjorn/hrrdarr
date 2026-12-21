@@ -88,12 +88,16 @@ impl From<HttpError> for MetadataError {
     }
 }
 pub mod collections;
+pub mod description;
+pub mod discovery;
 pub(crate) mod scene;
 pub mod tv_source;
 pub use collections::{
     CollectionAssociation, CollectionDetails, CollectionMember, CollectionSummary,
     MovieWithCollection,
 };
+pub use description::{MovieDescription, MovieRating, TitleTranslation};
+pub use discovery::DiscoveryCandidate;
 
 type Result<T> = std::result::Result<T, MetadataError>;
 /// An identity of another catalog that the TV catalog can map to a TVDB series.
@@ -124,6 +128,11 @@ pub struct SeriesDetails {
     pub imdb_id: Option<String>,
     pub seasons: Vec<i64>,
     pub episodes: Vec<EpisodeDetails>,
+    /// Provider artwork for the artwork registry; never part of an API document. `None` is
+    /// absent from the source document and preserves recorded sources.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct EpisodeDetails {
@@ -163,6 +172,17 @@ pub struct MovieDetails {
     // Absent preserves stored membership; Clear (wire null) removes it; Present sets it.
     #[serde(default)]
     pub collection: CollectionAssociation,
+    /// Provider artwork for the artwork registry; never part of an API document. `None` is
+    /// absent from the source document and preserves recorded sources.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
+    /// Original title, overview, ratings and title translations; each group is sparse.
+    #[serde(default)]
+    pub description: MovieDescription,
+    // None is absent metadata (stored recommendations are preserved); Some([]) clears them.
+    #[serde(default)]
+    pub recommendations: Option<Vec<i64>>,
 }
 pub use collections::CollectionSummary as CollectionRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -214,6 +234,98 @@ pub struct MetadataClient {
     tv: String,
     movies: String,
 }
+/// The movie service serves PascalCase keys (`TmdbId`, `Images[].CoverType`) while the
+/// wire structs are camelCase. Lower the first character of an object key; camelCase keys pass
+/// through unchanged.
+fn camel_key(key: String) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_uppercase() => {
+            let mut lowered = String::with_capacity(key.len());
+            lowered.push(first.to_ascii_lowercase());
+            lowered.push_str(chars.as_str());
+            lowered
+        }
+        _ => key,
+    }
+}
+/// `camel_key` applied to every object key of an already decoded document, for tests that build
+/// documents from fixtures. Responses go through [`CamelDocument`] instead.
+#[cfg(test)]
+fn camel_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .map(|(key, value)| (camel_key(key), camel_keys(value)))
+            .collect(),
+        serde_json::Value::Array(items) => items.into_iter().map(camel_keys).collect(),
+        other => other,
+    }
+}
+/// A movie-service document decoded straight from the response with `camel_key` applied while
+/// reading. Decoding through `serde_json::Value` first would let the last of two repeated keys
+/// win, and lowering would merge `TmdbId` with `tmdbId`; both are rejected here instead, so the
+/// typed decode sees exactly one value per field. serde_json still bounds the nesting depth.
+pub(super) struct CamelDocument(pub(super) serde_json::Value);
+impl<'de> Deserialize<'de> for CamelDocument {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = CamelDocument;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON document without repeated keys")
+            }
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_string<E>(self, v: String) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(serde_json::Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<CamelDocument, A::Error> {
+                let mut items = Vec::new();
+                while let Some(CamelDocument(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(CamelDocument(items.into()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<CamelDocument, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let key = camel_key(key);
+                    if object.contains_key(&key) {
+                        return Err(serde::de::Error::custom("repeated key"));
+                    }
+                    let CamelDocument(value) = map.next_value()?;
+                    object.insert(key, value);
+                }
+                Ok(CamelDocument(object.into()))
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
 impl MetadataClient {
     pub fn new() -> Result<Self> {
         Self::with_origins(TV_ORIGIN, MOVIE_ORIGIN)
@@ -251,9 +363,15 @@ impl MetadataClient {
         path: &str,
         query: &[(String, String)],
     ) -> Result<T> {
-        let (lane, origin) = if tv { (1, &self.tv) } else { (2, &self.movies) };
-        self.fetch_service(lane, &format!("{origin}{path}"), query)
-            .await
+        if tv {
+            return self
+                .fetch_service(1, &format!("{}{path}", self.tv), query)
+                .await;
+        }
+        let CamelDocument(document) = self
+            .fetch_service(2, &format!("{}{path}", self.movies), query)
+            .await?;
+        serde_json::from_value(document).map_err(|_| MetadataError::InvalidResponse)
     }
     async fn fetch_service<T: serde::de::DeserializeOwned>(
         &self,
@@ -678,6 +796,8 @@ struct Show {
     imdb_id: Option<String>,
     seasons: Option<Vec<Season>>,
     episodes: Option<Vec<Episode>>,
+    // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
+    images: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -767,6 +887,7 @@ impl Show {
         });
         let genres = canonical_set(self.genres.take())?;
         let runtime = self.runtime;
+        let images = title_images(self.images.take());
         let summary = self.summary()?;
         SeriesDetails {
             runtime,
@@ -781,6 +902,7 @@ impl Show {
             imdb_id: summary.imdb_id,
             seasons: season_ids,
             episodes: details,
+            images,
         }
         .validated()
     }
@@ -812,6 +934,39 @@ struct Movie {
     original_language: Option<String>,
     alternative_titles: Option<Vec<AlternativeTitle>>,
     credits: Option<WireCredits>,
+    // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
+    images: Option<serde_json::Value>,
+    // Descriptive groups: a value that does not decode is absent, never fatal (`lenient`).
+    #[serde(default, deserialize_with = "lenient")]
+    original_title: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    overview: Option<String>,
+    #[serde(default, deserialize_with = "lenient_rating_map")]
+    movie_ratings: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    #[serde(default, deserialize_with = "lenient")]
+    ratings: Option<Vec<collections::CollectionRating>>,
+    #[serde(default, deserialize_with = "lenient")]
+    translations: Option<Vec<description::WireTranslation>>,
+    recommendations: Option<Vec<discovery::WireRecommendation>>,
+}
+/// Decodes one descriptive group on its own. Anything that is not a valid `T` (a wrong type, a
+/// malformed element, `null`) is absent, so `movie_description` can drop it instead of the
+/// typed decode rejecting the whole document; an explicit empty list stays `Some(vec![])`.
+pub(super) fn lenient<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+/// `lenient` for the keyed ratings map, keeping `rating_map`'s unique and bounded sources.
+fn lenient_rating_map<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<BTreeMap<String, Option<collections::CollectionRating>>>, D::Error>
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(collections::rating_map(value).ok().flatten())
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -837,6 +992,26 @@ struct WireCreditImage {
     cover_type: String,
     url: String,
 }
+/// `[{coverType,url}]` entries with a recognized cover type; URLs are admitted by the artwork
+/// registry when recorded. A list (even empty) replaces recorded sources; anything that is not
+/// a list (absent, null, another shape) is treated as absent. Only the first
+/// `MAX_TITLE_IMAGES` entries are considered, and malformed entries are skipped.
+fn title_images(
+    images: Option<serde_json::Value>,
+) -> Option<Vec<(crate::artwork::CoverType, String)>> {
+    let serde_json::Value::Array(images) = images? else {
+        return None;
+    };
+    Some(crate::artwork::CoverType::sources(
+        images.iter().take(MAX_TITLE_IMAGES).filter_map(|image| {
+            Some((
+                image.get("coverType")?.as_str()?,
+                image.get("url")?.as_str()?,
+            ))
+        }),
+    ))
+}
+const MAX_TITLE_IMAGES: usize = 64;
 #[derive(Deserialize)]
 struct AlternativeTitle {
     title: String,
@@ -869,7 +1044,7 @@ impl Movie {
     fn details(self) -> Result<MovieDetails> {
         self.details_for("us")
     }
-    fn details_for(self, country: &str) -> Result<MovieDetails> {
+    fn details_for(mut self, country: &str) -> Result<MovieDetails> {
         // Older sources published one US certification. Never relabel that value
         // as a selected foreign region when the array is absent.
         let selected = match self.certifications {
@@ -882,6 +1057,15 @@ impl Movie {
             None => None,
         };
         let collection = self.collection.normalize()?;
+        let original_code = self.original_language.clone();
+        let description = movie_description(
+            original_code.as_deref(),
+            self.original_title.take(),
+            self.overview.take(),
+            self.movie_ratings.take(),
+            self.ratings.take(),
+            self.translations.take(),
+        )?;
         identity(self.tmdb_id)?;
         text(&self.title, 1024, false)?;
         let year = self.year.filter(|year| *year != 0);
@@ -991,8 +1175,39 @@ impl Movie {
             alternative_titles,
             credits: credits.map(validate_credits).transpose()?,
             collection,
+            images: title_images(self.images),
+            description,
+            recommendations: discovery::recommendations(self.tmdb_id, self.recommendations)?,
         })
     }
+}
+/// Descriptive facts never decide whether a movie can be added or refreshed: a malformed group
+/// is dropped (treated as absent, so stored values stay) instead of rejecting the response.
+fn movie_description(
+    original_language: Option<&str>,
+    original_title: Option<String>,
+    overview: Option<String>,
+    keyed: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    legacy: Option<Vec<collections::CollectionRating>>,
+    translations: Option<Vec<description::WireTranslation>>,
+) -> Result<MovieDescription> {
+    use description::{MAX_ORIGINAL_TITLE_BYTES, MAX_OVERVIEW_BYTES, blank_is_none};
+    let ratings = collections::validate_ratings(keyed.as_ref(), legacy.as_deref())
+        .ok()
+        .and_then(|()| description::ratings(keyed.as_ref(), legacy.as_deref()));
+    let original_title =
+        blank_is_none(original_title, MAX_ORIGINAL_TITLE_BYTES, false).unwrap_or_default();
+    MovieDescription {
+        translations: description::with_original(
+            description::translations(translations).unwrap_or_default(),
+            original_language,
+            original_title.as_deref(),
+        ),
+        original_title,
+        overview: blank_is_none(overview, MAX_OVERVIEW_BYTES, true).unwrap_or_default(),
+        ratings,
+    }
+    .validated()
 }
 fn validate_year(value: Option<i64>) -> Result<()> {
     if value.is_some_and(|year| !(1..=9999).contains(&year)) {
@@ -1124,6 +1339,8 @@ pub(crate) fn validate_credits(credits: Vec<CreditDetails>) -> Result<Vec<Credit
             credit.job = credit_text(credit.job, 256)?;
             credit.character = credit_text(credit.character, 1024)?;
             for image in &mut credit.images {
+                // The movie service capitalizes values (`Headshot`); storage is lowercase.
+                image.cover_type.make_ascii_lowercase();
                 if !CREDIT_COVER_TYPES.contains(&image.cover_type.as_str()) {
                     return Err(MetadataError::InvalidResponse);
                 }
@@ -1153,6 +1370,10 @@ impl MovieDetails {
         self.genres = canonical_set(self.genres)?;
         self.keywords = canonical_set(self.keywords)?;
         self.credits = self.credits.map(validate_credits).transpose()?;
+        self.description = self.description.validated()?;
+        if let Some(ids) = &self.recommendations {
+            discovery::validate_recommendations(self.tmdb_id, ids)?;
+        }
         if self.runtime.is_some_and(|v| !(0..=10080).contains(&v))
             || self
                 .original_language
@@ -1199,6 +1420,52 @@ impl MovieDetails {
 
 #[cfg(test)]
 mod tests {
+    /// A descriptive group of the wrong type is absent: it never rejects the movie, and the
+    /// identity and the other groups survive. An explicit empty group stays present, and the
+    /// identity fields stay strict.
+    #[test]
+    fn wrongly_typed_descriptive_groups_are_absent_not_fatal() {
+        let base = serde_json::json!({"tmdbId":8,"title":"Arc","originalTitle":"Arco",
+            "overview":"Line","movieRatings":{"tmdb":{"count":4,"value":7.0}},
+            "translations":[{"title":"Boginn","language":"is"}]});
+        let decode = |key: &str, value: serde_json::Value| {
+            let mut v = base.clone();
+            v[key] = value;
+            serde_json::from_value::<Movie>(v)
+        };
+        for (key, bad) in [
+            (
+                "translations",
+                serde_json::json!([{"title":42,"language":"is"}]),
+            ),
+            ("translations", serde_json::json!("Boginn")),
+            ("originalTitle", serde_json::json!(7)),
+            ("overview", serde_json::json!(["Line"])),
+            ("movieRatings", serde_json::json!([1])),
+            (
+                "movieRatings",
+                serde_json::json!({"tmdb":{"count":"4","value":7.0}}),
+            ),
+            ("ratings", serde_json::json!({"value":1})),
+        ] {
+            let movie = decode(key, bad)
+                .unwrap_or_else(|e| panic!("{key}: {e}"))
+                .details()
+                .unwrap();
+            assert_eq!((movie.tmdb_id, movie.title.as_str()), (8, "Arc"));
+            let d = movie.description;
+            assert_eq!(d.original_title.is_some(), key != "originalTitle", "{key}");
+            assert_eq!(d.overview.is_some(), key != "overview", "{key}");
+            assert_eq!(d.ratings.is_some(), key != "movieRatings", "{key}");
+            assert_eq!(d.translations.is_some(), key != "translations", "{key}");
+        }
+        let empty = decode("translations", serde_json::json!([]))
+            .unwrap()
+            .details();
+        assert_eq!(empty.unwrap().description.translations, Some(vec![]));
+        assert!(decode("tmdbId", serde_json::json!("8")).is_err());
+        assert!(decode("title", serde_json::json!(42)).is_err());
+    }
     #[test]
     fn certification_selection_never_substitutes_a_different_region() {
         let film = || {
@@ -1219,6 +1486,44 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn title_images_never_fail_the_document() {
+        use crate::artwork::CoverType;
+        let movie = |images: serde_json::Value| {
+            serde_json::from_value::<Movie>(
+                serde_json::json!({"tmdbId":9,"title":"Fixture","images":images}),
+            )
+            .unwrap()
+            .details()
+            .unwrap()
+            .images
+        };
+        assert_eq!(
+            movie(serde_json::json!([
+                {"coverType":"Poster","url":"https://image.tmdb.org/t/p/original/a.jpg"},
+                {"coverType":"screenshot","url":"https://image.tmdb.org/s.jpg"},
+                {"coverType":"fanart"},
+                {"coverType":"fanart","url":7},
+                "not an object",
+                {"coverType":"Fanart","url":"https://image.tmdb.org/t/p/original/f.jpg","remoteUrl":"x"}
+            ])),
+            Some(vec![
+                (
+                    CoverType::Poster,
+                    "https://image.tmdb.org/t/p/original/a.jpg".into()
+                ),
+                (
+                    CoverType::Fanart,
+                    "https://image.tmdb.org/t/p/original/f.jpg".into()
+                ),
+            ])
+        );
+        // An explicit list (even empty) replaces sources; anything else preserves them.
+        assert_eq!(movie(serde_json::json!([])), Some(vec![]));
+        for absent in [serde_json::Value::Null, serde_json::json!({"poster":"x"})] {
+            assert_eq!(movie(absent), None);
+        }
+    }
     use axum::{
         Router,
         extract::{Path, Query},
@@ -1582,6 +1887,112 @@ mod tests {
             )
             .is_err()
         );
+        server.abort();
+        let _ = server.await;
+    }
+
+    /// The live movie service serves PascalCase keys; the parsers must accept them.
+    #[tokio::test]
+    async fn movie_service_documents_parse_in_the_served_pascal_case() {
+        let fixture = |name: &str| -> serde_json::Value {
+            let path = format!(
+                "{}/tests/fixtures/metadata-live/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let movie = fixture("radarr-movie-603.json");
+        let collection = fixture("radarr-collection-2344.json");
+        let search = fixture("radarr-search-matrix.json");
+        let by_imdb = movie.clone();
+        let router = axum::Router::new()
+            .route("/movie/603", get(move || async move { Json(movie) }))
+            .route(
+                "/movie/collection/2344",
+                get(move || async move { Json(collection) }),
+            )
+            .route("/search", get(move || async move { Json(search) }))
+            .route(
+                "/movie/imdb/tt0133093",
+                get(move || async move { Json(by_imdb) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+
+        let details = client.movie_for_country(603, "US").await.unwrap();
+        assert_eq!(
+            (details.tmdb_id, details.title.as_str(), details.year),
+            (603, "The Matrix", Some(1999))
+        );
+        assert_eq!(details.imdb_id.as_deref(), Some("tt0133093"));
+        assert_eq!(details.certification.as_deref(), Some("R"));
+        assert!(details.credits.as_ref().is_some_and(|c| !c.is_empty()));
+        assert!(details.images.as_ref().is_some_and(|i| {
+            i.iter()
+                .any(|(_, url)| url.starts_with("https://image.tmdb.org/"))
+        }));
+
+        let graph = client.collection(2344).await.unwrap();
+        assert_eq!(graph.title, "The Matrix Collection");
+        let members: Vec<i64> = graph.movies.iter().map(|m| m.movie.tmdb_id).collect();
+        assert_eq!(members, [603, 604]);
+
+        let found = client.lookup_movie("the matrix").await.unwrap();
+        assert!(found.iter().any(|r| r.external_id == 603));
+        let found = client.lookup_movie("imdb:tt0133093").await.unwrap();
+        assert_eq!(found[0].external_id, 603);
+        server.abort();
+        let _ = server.await;
+    }
+
+    /// A repeated key, or a PascalCase key that lowers onto a camelCase one, must fail the
+    /// movie-service document instead of letting the last value win (bodies are served raw
+    /// because a `serde_json::Value` would already have collapsed the duplicates).
+    #[tokio::test]
+    async fn movie_service_documents_reject_repeated_and_colliding_keys() {
+        fn raw(body: &'static str) -> axum::routing::MethodRouter {
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            })
+        }
+        let router = axum::Router::new()
+            .route("/movie/1", raw(r#"{"TmdbId":1,"Title":"Control"}"#))
+            .route("/movie/8", raw(r#"{"tmdbId":8,"tmdbId":9,"title":"M"}"#))
+            .route("/movie/9", raw(r#"{"tmdbId":9,"title":"M","title":"N"}"#))
+            .route("/movie/10", raw(r#"{"TmdbId":10,"tmdbId":10,"title":"M"}"#))
+            .route(
+                "/movie/11",
+                raw(r#"{"tmdbId":11,"title":"M","credits":{"cast":[],"Cast":[],"crew":[]}}"#),
+            )
+            .route(
+                "/movie/collection/7",
+                raw(r#"{"TmdbId":7,"Name":"C","Parts":[{"TmdbId":8,"tmdbId":8,"Title":"M"}]}"#),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+
+        let control = client.movie_for_country(1, "us").await.unwrap();
+        assert_eq!((control.tmdb_id, control.title.as_str()), (1, "Control"));
+        for id in [8, 9, 10, 11] {
+            assert!(
+                matches!(
+                    client.movie_for_country(id, "us").await,
+                    Err(MetadataError::InvalidResponse)
+                ),
+                "movie {id} must be rejected"
+            );
+        }
+        assert!(matches!(
+            client.collection(7).await,
+            Err(MetadataError::InvalidResponse)
+        ));
         server.abort();
         let _ = server.await;
     }
