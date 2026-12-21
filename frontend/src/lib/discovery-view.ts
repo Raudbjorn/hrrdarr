@@ -1,4 +1,5 @@
 // Pure helpers for movie discovery. Source and batch rules mirror src/library/discovery.rs.
+import { artworkPath } from './artwork.ts';
 import type { CommandStatus, DiscoveryBatch, DiscoveryFeed, DiscoveryMovie, DiscoveryQuery, MinimumAvailability } from './api.generated';
 
 export const PAGE_SIZE = 25;
@@ -101,4 +102,4 @@ export function batchFor(action: 'add' | 'exclude', movies: readonly Selected[],
 }
 
 /** Artwork for any movie hrrdarr knows, including candidates; the route answers 404 when it has none. */
-export const posterPath = (tmdbId: number): string => `/api/v1/artwork/movie/${encodeURIComponent(String(tmdbId))}/poster`;
+export const posterPath = (tmdbId: number): string | null => artworkPath('movie', tmdbId, 'poster');

@@ -3,6 +3,7 @@
   import type {DiscoveryPage,DiscoverySort,MinimumAvailability,QualityProfilePage,RootFolder,ApiPage,Tag} from './api.generated';
   import {discoverMovies,applyDiscovery,listRootFolders,listQualityProfiles,listTags,startDiscoveryRefresh,getDiscoveryRefresh} from './api';
   import {hashFor,libraryHash} from './routes';
+  import ArtworkImage from './ArtworkImage.svelte';
   import {ALL_SOURCES,AVAILABILITY_LABELS,MAX_BATCH,PAGE_SIZE,REFRESH_POLL_MAX_MS,REFRESH_POLL_MS,SOURCES,batchFor,canSearch,defaultsPreview,freshnessLabel,posterPath,refreshActive,sourceBadges,type AddDefaults,type SourceFilter} from './discovery-view';
 
   let page=$state<DiscoveryPage|null>(null);
@@ -15,7 +16,6 @@
   let loading=$state(false), saving=$state(false), refreshing=$state(false), readingRoots=$state(false), readingProfiles=$state(false);
   let failure=$state(''), notice=$state(''), rootError=$state(''), profileError=$state(''), tagError=$state(''), refreshError=$state('');
   let added=$state<number[]>([]);
-  let missingPosters=$state<number[]>([]);
   let now=$state(Math.floor(Date.now()/1000));
   let stopped=false;
   const busy=$derived(loading||saving);
@@ -161,12 +161,7 @@
       <ul>
         {#each page.items as movie (movie.tmdb_id)}
           <li><label><input type="checkbox" disabled={busy} value={movie.tmdb_id} bind:group={checked}/>
-            {#if missingPosters.includes(movie.tmdb_id)}
-              <span class="poster placeholder" aria-hidden="true">No poster</span>
-            {:else}
-              <img class="poster" src={posterPath(movie.tmdb_id)} alt="" loading="lazy" width="46" height="69"
-                onerror={()=>{missingPosters=[...missingPosters,movie.tmdb_id];}}/>
-            {/if}
+            <span class="poster"><ArtworkImage path={posterPath(movie.tmdb_id)} alt="" fallback="No poster" /></span>
             <span>{movie.title}{movie.year?' ('+movie.year+')':''}</span>
             <small>TMDB {movie.tmdb_id}{#each sourceBadges(movie) as badge} · <span class="badge">{badge}</span>{/each}</small>
           </label></li>
@@ -240,8 +235,7 @@
   li label { display: flex; align-items: center; gap: .7rem; cursor: pointer; }
   small { margin-inline-start: auto; }
   fieldset { margin-block: 1rem; border: 1px solid #a5b6c8; }
-  .poster { inline-size: 46px; block-size: 69px; object-fit: cover; flex: none; border-radius: 3px; background: #e4ebf1; }
-  .placeholder { display: grid; place-items: center; font-size: .65rem; text-align: center; color: #4b5d6e; }
+  .poster { display: block; inline-size: 46px; block-size: 69px; flex: none; border-radius: 3px; overflow: hidden; background: #e4ebf1; }
   .badge { white-space: nowrap; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
   dt { font-weight: 600; }
