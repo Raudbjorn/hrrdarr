@@ -40,7 +40,9 @@ Ordering is `metadata_id, type (cast first), order, id`. Errors use the shared e
 
 ## Images and known limits
 
-Image URLs pass through only if they are https, have a DNS host name containing a dot (no IP literals, `localhost` or single-label hosts), and carry no credentials, port or fragment. They are remote provider references that the server never fetches. Cover type is one of `poster, banner, fanart, screenshot, headshot, clearlogo`.
+Image URLs pass through only if they are https, have a DNS host name containing a dot (no IP literals, `localhost` or single-label hosts), and carry no credentials, port or fragment. Cover type is one of `poster, banner, fanart, screenshot, headshot, clearlogo`. The `images` URLs in API responses are provider references that the credits API returns unchanged and never fetches.
+
+Headshots are different: a metadata refresh records each person's first headshot URL as that person's artwork source, and `GET /api/v1/artwork/person/{id}/headshot` downloads it server-side when the cache has no copy. The download admits only https URLs on the provider-artwork host allowlist (no port, credentials or fragment) and caches the bytes; see [Provider artwork](library-api.md#provider-artwork).
 
 The credits panel loads headshots only through the `headshot` artwork route (#122) and never from the remote `images` URLs. The route may answer 404 until artwork is cached; the panel then shows the text fallback.
 
