@@ -757,3 +757,218 @@ async fn a_complete_wipe_waits_for_its_own_confirmation() {
         0
     );
 }
+
+async fn round(h: &Harness, lists: &[&str]) {
+    for id in lists {
+        sync(h, id).await;
+    }
+}
+
+/// Keeps a feed nonempty without listing anything in the library.
+async fn exclude(h: &Harness, tmdb: i64) {
+    h.meta
+        .movie(tmdb, "Excluded", Some(2020), Some("tt1000099"));
+    let (status, _) = h
+        .call(
+            "POST",
+            "/api/v1/importlist/exclusions",
+            json!({"media_type":"movies","external_id":tmdb,"title":"Excluded"}),
+        )
+        .await;
+    assert!(matches!(status, 200 | 201), "{status}");
+}
+
+async fn tmdb_count(h: &Harness, tmdb: i64) -> i64 {
+    h.count(&format!("SELECT count(*) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id={tmdb}")).await
+}
+
+/// One list naming the title again cancels its unclaimed removal at once, before the other
+/// participants finish and a new union forms.
+#[tokio::test]
+async fn a_listed_title_cancels_its_unclaimed_removal_before_the_union_completes() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let a = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    h.feed.json("/b", json!([{"tmdb_id":82}]));
+    let b = h.create(movie_input(&h, "B", "/b")).await;
+    round(&h, &[&a, &b]).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"film").await;
+    let path = format!("/api/v1/movies/import-lists/{a}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    round(&h, &[&a, &b]).await;
+    round(&h, &[&a, &b]).await;
+    assert_eq!(effect(&h).await.0, "admitted");
+    // B lists 81 again; A has not synced, so no union exists yet.
+    h.feed.json("/b", json!([{"tmdb_id":81},{"tmdb_id":82}]));
+    sync(&h, &b).await;
+    assert_eq!(
+        effect(&h).await,
+        ("cancelled".into(), Some("present_again".into()))
+    );
+    assert_eq!(drain(&h).await, 0);
+    assert_eq!(std::fs::read(&file).unwrap(), b"film");
+    assert_eq!(tmdb_count(&h, 81).await, 1);
+}
+
+/// A removal whose owner retirement would be refused (here a retained search-on-add record)
+/// is stopped before any file is deleted, and status says why.
+#[tokio::test]
+async fn a_removal_that_could_not_retire_its_owner_deletes_nothing() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"film").await;
+    h.sql("UPDATE import_list_additions SET search_requested=1 WHERE movie_id=(SELECT m.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81)").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(
+        effect(&h).await,
+        ("cancelled".into(), Some("owner_dependency".into()))
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"film");
+    assert_eq!(tmdb_count(&h, 81).await, 1);
+    assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+    let status = operator.call("GET", &path, Value::Null, 200).await;
+    assert_eq!(status["blocked_reason"], "owner_dependency");
+    assert_eq!(status["reason"], "owner_blocked");
+    assert_eq!(status["pending_effects"], 0);
+}
+
+/// Two attributed removal policies that together cover the library: the wipe waits for both,
+/// and the preview of the one that had not confirmed now asks for it.
+#[tokio::test]
+async fn a_complete_wipe_across_disjoint_policies_asks_each_of_them() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    h.meta.movie(81, "From A", Some(2024), Some("tt1000001"));
+    h.meta.movie(82, "From B", Some(2023), Some("tt1000002"));
+    exclude(&h, 99).await;
+    h.feed.json("/a", json!([{"tmdb_id":81}]));
+    let a = h.create(movie_input(&h, "A", "/a")).await;
+    sync(&h, &a).await;
+    h.feed.json("/b", json!([{"tmdb_id":82}]));
+    let b = h.create(movie_input(&h, "B", "/b")).await;
+    round(&h, &[&a, &b]).await;
+    let pa = format!("/api/v1/movies/import-lists/{a}/cleanup");
+    let pb = format!("/api/v1/movies/import-lists/{b}/cleanup");
+    let keep = json!({"mode":"remove_keep_files"});
+    // A confirms a wipe in advance; B has nothing to confirm while its title is listed.
+    operator
+        .consent(&pa, keep.clone(), json!(["complete_wipe"]), 200)
+        .await;
+    round(&h, &[&a, &b]).await;
+    let (required, _) = operator.consent(&pb, keep.clone(), json!([]), 200).await;
+    assert_eq!(required, json!([]));
+    h.feed.json("/a", json!([{"tmdb_id":99}]));
+    h.feed.json("/b", json!([{"tmdb_id":99}]));
+    round(&h, &[&a, &b]).await;
+    round(&h, &[&a, &b]).await;
+    assert_eq!(
+        domain_reason(&h).await,
+        "complete_wipe_confirmation_required"
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 2);
+    // B covers only half the library, yet its preview sees the combined wipe.
+    let (required, _) = operator.consent(&pb, keep.clone(), json!([]), 409).await;
+    assert_eq!(required, json!(["complete_wipe"]));
+    operator
+        .consent(&pb, keep, json!(["complete_wipe"]), 200)
+        .await;
+    round(&h, &[&a, &b]).await;
+    round(&h, &[&a, &b]).await;
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 0);
+}
+
+/// Every whole-library policy acting on the same owners must confirm a wipe, not just the
+/// first one.
+#[tokio::test]
+async fn a_complete_wipe_needs_every_acting_voter() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    h.meta.movie(81, "From A", Some(2024), Some("tt1000001"));
+    h.meta.movie(82, "From B", Some(2023), Some("tt1000002"));
+    exclude(&h, 99).await;
+    h.feed.json("/a", json!([{"tmdb_id":81}]));
+    let a = h.create(movie_input(&h, "A", "/a")).await;
+    sync(&h, &a).await;
+    h.feed.json("/b", json!([{"tmdb_id":82}]));
+    let b = h.create(movie_input(&h, "B", "/b")).await;
+    round(&h, &[&a, &b]).await;
+    let pa = format!("/api/v1/movies/import-lists/{a}/cleanup");
+    let pb = format!("/api/v1/movies/import-lists/{b}/cleanup");
+    let whole = json!({"mode":"remove_keep_files","scope":"whole_library"});
+    operator
+        .consent(
+            &pa,
+            whole.clone(),
+            json!(["whole_library", "complete_wipe"]),
+            200,
+        )
+        .await;
+    round(&h, &[&a, &b]).await;
+    operator
+        .consent(&pb, whole, json!(["whole_library"]), 200)
+        .await;
+    h.feed.json("/a", json!([{"tmdb_id":99}]));
+    h.feed.json("/b", json!([{"tmdb_id":99}]));
+    round(&h, &[&a, &b]).await;
+    round(&h, &[&a, &b]).await;
+    // B votes on every owner too and did not confirm.
+    assert_eq!(
+        domain_reason(&h).await,
+        "complete_wipe_confirmation_required"
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 2);
+}
+
+/// A log policy never acts, so it neither triggers a wipe nor has to confirm one: the removal
+/// policy's own confirmation is enough when the two together cover the library.
+#[tokio::test]
+async fn a_log_policy_never_holds_up_a_confirmed_wipe() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    h.meta.movie(81, "From A", Some(2024), Some("tt1000001"));
+    h.meta.movie(82, "From B", Some(2023), Some("tt1000002"));
+    exclude(&h, 99).await;
+    h.feed.json("/a", json!([{"tmdb_id":81}]));
+    let a = h.create(movie_input(&h, "A", "/a")).await;
+    sync(&h, &a).await;
+    h.feed.json("/b", json!([{"tmdb_id":82}]));
+    let b = h.create(movie_input(&h, "B", "/b")).await;
+    round(&h, &[&a, &b]).await;
+    let pa = format!("/api/v1/movies/import-lists/{a}/cleanup");
+    let pb = format!("/api/v1/movies/import-lists/{b}/cleanup");
+    operator
+        .consent(
+            &pa,
+            json!({"mode":"remove_keep_files"}),
+            json!(["complete_wipe"]),
+            200,
+        )
+        .await;
+    round(&h, &[&a, &b]).await;
+    let (required, _) = operator
+        .consent(&pb, json!({"mode":"log"}), json!([]), 200)
+        .await;
+    assert_eq!(required, json!([]));
+    h.feed.json("/a", json!([{"tmdb_id":99}]));
+    h.feed.json("/b", json!([{"tmdb_id":99}]));
+    round(&h, &[&a, &b]).await;
+    round(&h, &[&a, &b]).await;
+    assert_eq!(tmdb_count(&h, 81).await, 0);
+    assert_eq!(tmdb_count(&h, 82).await, 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM list_cleanup_effects WHERE external_id=82 AND mode='log' AND result='applied'")
+            .await,
+        1
+    );
+}

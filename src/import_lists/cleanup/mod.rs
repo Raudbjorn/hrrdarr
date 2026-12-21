@@ -122,6 +122,8 @@ pub struct CleanupStatus {
     pub confirmations: Vec<CleanupConfirmation>,
     /// File-deleting effects admitted for this list and not yet finished by the worker.
     pub pending_effects: i64,
+    /// Why this list's most recent file removal stopped, when it did not apply.
+    pub blocked_reason: Option<String>,
 }
 
 const PREVIEW_SECONDS: i64 = 600;
@@ -190,7 +192,9 @@ async fn read(c: &Connection, d: MediaDomain, id: &str) -> Result<CleanupStatus>
     let row=c.query("SELECT l.revision,coalesce(p.mode,'off'),coalesce(p.scope,'attributed'),p.tag_id,d.generation,d.reason,
         (SELECT count(*) FROM list_cleanup_effects e WHERE e.media_type=l.media_type AND e.generation=d.generation AND e.list_id=l.id AND e.result='applied'),
         coalesce(p.confirmations,'[]'),
-        (SELECT count(*) FROM list_cleanup_effects e WHERE e.media_type=l.media_type AND e.list_id=l.id AND e.result IN ('admitted','running'))
+        (SELECT count(*) FROM list_cleanup_effects e WHERE e.media_type=l.media_type AND e.list_id=l.id AND e.result IN ('admitted','running')),
+        (SELECT CASE WHEN e.result='blocked' OR e.reason='owner_dependency' THEN e.reason END FROM list_cleanup_effects e
+          WHERE e.media_type=l.media_type AND e.list_id=l.id AND e.mode='remove_delete_files' ORDER BY e.updated_at DESC,e.generation DESC LIMIT 1)
         FROM import_lists l JOIN list_cleanup_domains d ON d.media_type=l.media_type LEFT JOIN list_cleanup_policies p ON p.list_id=l.id WHERE l.id=? AND l.media_type=?",params![id,domain_name(d)]).await?.next().await?.ok_or_else(ApiError::not_found)?;
     Ok(CleanupStatus {
         list_id: id.to_owned(),
@@ -202,6 +206,7 @@ async fn read(c: &Connection, d: MediaDomain, id: &str) -> Result<CleanupStatus>
         last_effects: row.get(6)?,
         confirmations: confirmations(&row.get::<String>(7)?)?,
         pending_effects: row.get(8)?,
+        blocked_reason: row.get(9)?,
     })
 }
 pub(super) async fn status(
@@ -305,11 +310,18 @@ async fn plan(
     if conflict {
         required.push(CleanupConfirmation::ConflictingPolicies);
     }
-    // Every owner would be in scope and absent from the union right now.
+    // Every owner is absent from the union right now and some policy, this one or another,
+    // covers each of them: the generation would act on the whole library at once.
     if policy.mode != Log
         && !candidates.is_empty()
-        && owners.len() == candidates.len()
-        && owners.iter().all(|o| o.reason == "absent_from_union")
+        && candidates.iter().all(|item| {
+            !evidence.members.contains(&item.owner.external_id)
+                && (policy.scope == CleanupScope::WholeLibrary
+                    || item.source.as_deref() == Some(id)
+                    || others
+                        .iter()
+                        .any(|(list, other)| other.votes_for(item.source.as_deref(), list)))
+        })
     {
         required.push(CleanupConfirmation::CompleteWipe);
     }

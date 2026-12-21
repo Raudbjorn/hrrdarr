@@ -150,6 +150,9 @@
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if current && !uncertain}
     <p>Saved action <strong>{labels[current.policy.mode]}</strong> · Complete syncs {current.generation} · Last actions {current.last_effects}</p>
+    {#if current.blocked_reason}
+      <p role="status">The last file removal stopped ({current.blocked_reason.replaceAll('_', ' ')}). Files it already removed stay removed. The title stays in the library and later complete syncs try again.</p>
+    {/if}
     {#if current.pending_effects > 0}
       <p role="status">{current.pending_effects} {current.pending_effects === 1 ? 'removal is' : 'removals are'} waiting to delete files. Disabling cleanup stops removals that have not started.</p>
     {/if}

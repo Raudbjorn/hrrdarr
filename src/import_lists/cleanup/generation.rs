@@ -21,6 +21,23 @@ pub(in crate::import_lists) async fn capture(
     at: i64,
 ) -> Result<()> {
     let media = domain_name(list.media_type);
+    // Any successful fetch that names an owner is positive presence, even before the next
+    // complete union forms. An unclaimed file removal for that owner is no longer wanted.
+    let named: BTreeSet<i64> = items
+        .iter()
+        .filter_map(|item| {
+            if list.media_type == MediaDomain::Tv {
+                item.tvdb_id
+            } else {
+                item.tmdb_id
+            }
+        })
+        .collect();
+    if !named.is_empty() {
+        let named = serde_json::to_string(&named).map_err(|_| stale())?;
+        c.execute("UPDATE list_cleanup_effects SET result='cancelled',reason='present_again',updated_at=?3
+            WHERE media_type=?1 AND result='admitted' AND external_id IN (SELECT value FROM json_each(?2))",params![media,named,at]).await?;
+    }
     let ids = items
         .iter()
         .map(|item| {

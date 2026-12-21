@@ -149,6 +149,8 @@ pub(super) async fn assess(
         Err(e) => return Err(e),
     };
     let mut eligible = Vec::new();
+    // Every policy that would act on an eligible owner. A complete wipe needs all of them.
+    let mut acting: BTreeMap<&str, &Policy> = BTreeMap::new();
     let mut skipped = false;
     for candidate in &all {
         if present.contains(&candidate.owner.external_id) {
@@ -176,16 +178,19 @@ pub(super) async fn assess(
             skipped = true;
             continue;
         }
+        if policy.request.mode != CleanupMode::Log {
+            // Voters agree on the mode, so every one of them acts.
+            acting.extend(votes.iter().map(|(l, p)| (l.as_str(), *p)));
+        }
         eligible.push((candidate, list, policy));
     }
+    // Log policies never act, so they neither trigger nor confirm a wipe.
     if !all.is_empty()
         && eligible.len() == all.len()
-        && eligible
-            .iter()
-            .any(|(_, _, policy)| policy.request.mode != CleanupMode::Log)
-        && !eligible
-            .iter()
-            .all(|(_, _, policy)| policy.confirmed(CleanupConfirmation::CompleteWipe))
+        && !acting.is_empty()
+        && !acting
+            .values()
+            .all(|policy| policy.confirmed(CleanupConfirmation::CompleteWipe))
     {
         return status(c, media, "complete_wipe_confirmation_required").await;
     }

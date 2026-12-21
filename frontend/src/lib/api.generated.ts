@@ -161,7 +161,11 @@ confirmations: Array<CleanupConfirmation>,
 /**
  * File-deleting effects admitted for this list and not yet finished by the worker.
  */
-pending_effects: number, };
+pending_effects: number,
+/**
+ * Why this list's most recent file removal stopped, when it did not apply.
+ */
+blocked_reason: string | null, };
 
 export type ClientAttempt = { ordinal: number, selection_round: number, client_id: string, client_revision: number, state: ClientAttemptState, error_code: string | null, created_at: number, updated_at: number, };
 

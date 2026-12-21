@@ -162,6 +162,18 @@ async fn claim(db: &Database, p: &Pending) -> Result<Option<&'static str>> {
     if claimed != 1 {
         return Ok(Some("effect_changed"));
     }
+    // Retirement runs only after the files are gone, so prove now, with the same code, that
+    // nothing (a retained search request, a blocklist entry, an active command) will refuse it.
+    // The dry run is rolled back either way.
+    tx.execute("SAVEPOINT list_cleanup_preflight", ()).await?;
+    let retirable = crate::library::retire_list_movie(&tx, p.owner, p.generation)
+        .await
+        .is_ok();
+    tx.execute("ROLLBACK TO list_cleanup_preflight", ()).await?;
+    tx.execute("RELEASE list_cleanup_preflight", ()).await?;
+    if !retirable {
+        return Ok(Some("owner_dependency"));
+    }
     tx.commit().await?;
     println!(
         "event=list_cleanup_removal_claimed media=movies generation={} owner_id={}",
@@ -230,6 +242,13 @@ async fn finish(db: &Database, p: &Pending, result: &str, reason: &str) -> Resul
         [p.owner],
     )
     .await?;
+    if result == "blocked" || reason == "owner_dependency" {
+        tx.execute(
+            "UPDATE list_cleanup_domains SET reason='owner_blocked' WHERE media_type='movies'",
+            (),
+        )
+        .await?;
+    }
     tx.commit().await?;
     println!(
         "event=list_cleanup_removal_{result} media=movies generation={} owner_id={} reason={reason}",
