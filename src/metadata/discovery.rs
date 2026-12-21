@@ -179,11 +179,12 @@ impl MetadataClient {
             if response.status != 200 {
                 return Err(MetadataError::Unavailable);
             }
-            // Same PascalCase normalization as every other movie-service document.
-            let wire: Vec<ListMovie> = serde_json::from_slice(&response.body)
-                .map(super::camel_keys)
-                .and_then(serde_json::from_value)
-                .map_err(|_| MetadataError::InvalidResponse)?;
+            // Same PascalCase normalization as every other movie-service document, applied while
+            // decoding so a repeated or colliding key is rejected rather than collapsed.
+            let wire: Vec<ListMovie> =
+                serde_json::from_slice::<super::CamelDocument>(&response.body)
+                    .and_then(|super::CamelDocument(document)| serde_json::from_value(document))
+                    .map_err(|_| MetadataError::InvalidResponse)?;
             for movie in candidates(wire, MAX_WIRE_ENTRIES)? {
                 if !chunk.contains(&movie.tmdb_id) {
                     return Err(MetadataError::InvalidResponse);
@@ -424,5 +425,48 @@ mod tests {
         assert_eq!(bulk.iter().map(|m| m.tmdb_id).collect::<Vec<_>>(), ids);
         server.abort();
         let _ = server.await;
+    }
+
+    /// A bulk answer with a repeated key, or two keys that lower to the same name, is refused
+    /// rather than letting one value silently win.
+    #[tokio::test]
+    async fn bulk_rejects_repeated_and_colliding_keys() {
+        let path = format!(
+            "{}/tests/fixtures/metadata-live/radarr-trending.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let live: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let first = live[0].clone();
+        let id = first["TmdbId"].as_i64().unwrap();
+        let entry = serde_json::to_string(&first).unwrap();
+        let open = entry.strip_suffix('}').unwrap();
+        for (label, extra) in [
+            ("colliding identity", format!(r#","tmdbId":{id}}}"#)),
+            ("repeated title", r#","Title":"Other"}"#.to_owned()),
+        ] {
+            let body = format!("[{open}{extra}]");
+            let app = Router::new().route(
+                "/movie/bulk",
+                post(move |Json(_): Json<Vec<i64>>| async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        body,
+                    )
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+            assert!(
+                matches!(
+                    client.bulk_movies(&[id]).await,
+                    Err(MetadataError::InvalidResponse)
+                ),
+                "{label} must be refused"
+            );
+            server.abort();
+            let _ = server.await;
+        }
     }
 }

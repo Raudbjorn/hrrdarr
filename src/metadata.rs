@@ -249,8 +249,9 @@ fn camel_key(key: String) -> String {
         _ => key,
     }
 }
-/// `camel_key` applied to every object key of an already decoded document. serde_json already
-/// bounds the nesting depth.
+/// `camel_key` applied to every object key of an already decoded document, for tests that build
+/// documents from fixtures. Responses go through [`CamelDocument`] instead.
+#[cfg(test)]
 fn camel_keys(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => map
@@ -265,7 +266,7 @@ fn camel_keys(value: serde_json::Value) -> serde_json::Value {
 /// reading. Decoding through `serde_json::Value` first would let the last of two repeated keys
 /// win, and lowering would merge `TmdbId` with `tmdbId`; both are rejected here instead, so the
 /// typed decode sees exactly one value per field. serde_json still bounds the nesting depth.
-struct CamelDocument(serde_json::Value);
+pub(super) struct CamelDocument(pub(super) serde_json::Value);
 impl<'de> Deserialize<'de> for CamelDocument {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         struct Visitor;
