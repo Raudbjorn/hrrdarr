@@ -2,7 +2,8 @@ use super::*;
 use hrrdarr::host::HostConfig;
 use std::{net::SocketAddr, time::Duration};
 
-struct Operator {
+/// An authenticated installed-host operator session, shared with `cleanup_coverage.rs`.
+pub(super) struct Operator {
     origin: String,
     cookie: String,
     csrf: String,
@@ -15,7 +16,7 @@ impl Drop for Operator {
     }
 }
 impl Operator {
-    async fn new(h: &Harness) -> Self {
+    pub(super) async fn new(h: &Harness) -> Self {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = socket.local_addr().unwrap();
         let app = HostConfig::from_values(None, None)
@@ -64,7 +65,7 @@ impl Operator {
             server,
         }
     }
-    async fn call(&self, verb: &str, path: &str, body: Value, expected: u16) -> Value {
+    pub(super) async fn call(&self, verb: &str, path: &str, body: Value, expected: u16) -> Value {
         let mut request = self
             .http
             .request(verb.parse().unwrap(), format!("{}{path}", self.origin))
@@ -83,7 +84,7 @@ impl Operator {
         assert_eq!(status, expected, "{path} {:?}", value.get("error"));
         value
     }
-    async fn grant(&self, path: &str, policy: Value) {
+    pub(super) async fn grant(&self, path: &str, policy: Value) {
         let preview = self
             .call("POST", &format!("{path}/preview"), policy.clone(), 200)
             .await;
@@ -94,7 +95,25 @@ impl Operator {
         self.call("PUT", path, input, 409).await;
     }
 }
-async fn sync(h: &Harness, id: &str) {
+impl Operator {
+    /// Previews `policy`, then grants it with exactly `confirmations`. Returns the preview's
+    /// required confirmations and the grant's response.
+    async fn consent(
+        &self,
+        path: &str,
+        policy: Value,
+        confirmations: Value,
+        expected: u16,
+    ) -> (Value, Value) {
+        let preview = self
+            .call("POST", &format!("{path}/preview"), policy.clone(), 200)
+            .await;
+        let input = json!({"policy":policy,"preview_token":preview["preview_token"],"confirmations":confirmations});
+        let result = self.call("PUT", path, input, expected).await;
+        (preview["confirmations"].clone(), result)
+    }
+}
+pub(super) async fn sync(h: &Harness, id: &str) {
     let result = h.sync(id).await;
     assert_eq!(result["status"], "succeeded", "{result}");
 }
@@ -231,6 +250,7 @@ async fn cleanup_movie_retirement_keeps_local_media_and_catalog() {
     h.db.connect().await.unwrap().execute("INSERT INTO movie_files(movie_id,path) SELECT m.id,? FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81",[file.to_str().unwrap()]).await.unwrap();
     h.sql("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,81,'TV','/tv/same-id')")
         .await;
+    // Removing with files previews the exact files and how they leave; no bin means permanent.
     let physical = operator
         .call(
             "POST",
@@ -239,7 +259,15 @@ async fn cleanup_movie_retirement_keeps_local_media_and_catalog() {
             200,
         )
         .await;
-    assert!(physical["preview_token"].is_null());
+    assert!(physical["preview_token"].is_string());
+    let owner = physical["owners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["external_id"] == 81)
+        .unwrap();
+    assert_eq!(owner["files"], json!([file.to_str().unwrap()]));
+    assert_eq!(owner["file_effect"], "permanent");
     operator
         .grant(&path, json!({"mode":"remove_keep_files"}))
         .await;
@@ -332,4 +360,400 @@ async fn v3_log_only_reports_complete_absence_without_authorizing_cleanup() {
             0
         );
     }
+}
+
+/// A real file inside the movie's own folder, recorded as one of its files.
+async fn movie_file(h: &Harness, tmdb: i64, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let c = h.db.connect().await.unwrap();
+    let row = c
+        .query("SELECT m.id,m.path FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?",[tmdb])
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let (id, folder): (i64, String) = (row.get(0).unwrap(), row.get(1).unwrap());
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = std::path::Path::new(&folder).join(name);
+    std::fs::write(&file, bytes).unwrap();
+    c.execute(
+        "INSERT INTO movie_files(movie_id,path) VALUES(?,?)",
+        libsql::params![id, file.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    file
+}
+
+/// Runs the worker's cleanup step until it has nothing left, returning how many turns worked.
+async fn drain(h: &Harness) -> usize {
+    let mut turns = 0;
+    while hrrdarr::import_lists::cleanup::execute_due(&h.db)
+        .await
+        .unwrap()
+    {
+        turns += 1;
+        assert!(turns < 20, "the cleanup step never settled");
+    }
+    turns
+}
+
+async fn effect(h: &Harness) -> (String, Option<String>) {
+    let c = h.db.connect().await.unwrap();
+    let row = c
+        .query("SELECT result,reason FROM list_cleanup_effects WHERE media_type='movies' AND mode='remove_delete_files' ORDER BY generation DESC LIMIT 1",())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    (row.get(0).unwrap(), row.get(1).unwrap())
+}
+
+async fn movie_list(h: &Harness, members: Value) -> String {
+    h.meta.movie(81, "Film", Some(2024), Some("tt1000001"));
+    h.meta
+        .movie(82, "Still listed", Some(2023), Some("tt1000002"));
+    h.feed.json("/movies", members);
+    let id = h
+        .create(h.input(
+            "Catalog",
+            "custom",
+            "movies",
+            json!({"url":format!("{}/movies",h.feed_base)}),
+        ))
+        .await;
+    sync(h, &id).await;
+    id
+}
+
+/// Removing with files deletes nothing inside the sync. Two absent generations admit the
+/// removal; the worker then claims it, deletes exactly the owner's files and retires it. The
+/// listed movie and a same-numbered TV series keep their files.
+#[tokio::test]
+async fn cleanup_removal_deletes_only_the_absent_owners_files_through_the_worker() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let gone = [movie_file(&h, 81, "Film.mkv", b"film").await];
+    let kept = movie_file(&h, 82, "Still.mkv", b"still listed").await;
+    let tv_folder = h.dir.join("tv/Same Number");
+    std::fs::create_dir_all(&tv_folder).unwrap();
+    let tv_file = tv_folder.join("episode.mkv");
+    std::fs::write(&tv_file, b"same number, other library").unwrap();
+    h.sql(&format!(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(81,81,'TV','{}')",
+        tv_folder.display()
+    ))
+    .await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    // Admitted by the sync, but nothing deleted yet.
+    assert_eq!(effect(&h).await.0, "admitted");
+    assert!(gone.iter().all(|f| f.exists()));
+    let status = operator.call("GET", &path, Value::Null, 200).await;
+    assert_eq!(status["pending_effects"], 1);
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(effect(&h).await, ("applied".into(), None));
+    assert!(gone.iter().all(|f| !f.exists()));
+    assert_eq!(std::fs::read(&kept).unwrap(), b"still listed");
+    assert_eq!(
+        std::fs::read(&tv_file).unwrap(),
+        b"same number, other library"
+    );
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id=81")
+            .await,
+        1
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM movie_metadata WHERE tmdb_id=81")
+            .await,
+        1
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM file_deletions WHERE media_type='movies' AND phase='complete'"
+        )
+        .await,
+        1
+    );
+    let status = operator.call("GET", &path, Value::Null, 200).await;
+    assert_eq!(status["pending_effects"], 0);
+    assert_eq!(drain(&h).await, 0);
+}
+
+/// Revocation stops a removal the worker has not claimed, and so does the movie returning to
+/// the list. Neither deletes a file.
+#[tokio::test]
+async fn an_unclaimed_removal_is_cancelled_by_revocation_or_reappearance() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"film").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    let policy = json!({"mode":"remove_delete_files"});
+    operator.grant(&path, policy.clone()).await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    assert_eq!(effect(&h).await.0, "admitted");
+    operator
+        .call("PUT", &path, json!({"policy":{"mode":"off"}}), 200)
+        .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(
+        effect(&h).await,
+        ("cancelled".into(), Some("consent_revoked".into()))
+    );
+    assert!(file.exists());
+    sync(&h, &id).await;
+
+    operator.grant(&path, policy).await;
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    assert_eq!(effect(&h).await.0, "admitted");
+    h.feed
+        .json("/movies", json!([{"tmdb_id":81},{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    assert_eq!(
+        effect(&h).await,
+        ("cancelled".into(), Some("present_again".into()))
+    );
+    assert_eq!(drain(&h).await, 0);
+    assert!(file.exists());
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 2);
+}
+
+/// A removal interrupted after its claim finishes on the next turn: the file goes to the
+/// recycle bin and the owner is retired.
+#[tokio::test]
+async fn a_claimed_removal_resumes_after_a_restart_and_recycles() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let bin = h.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    h.sql(&format!(
+        "UPDATE recycle_bin_settings SET path='{}' WHERE media_type='movies'",
+        bin.display()
+    ))
+    .await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"film").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    let preview = operator
+        .call(
+            "POST",
+            &format!("{path}/preview"),
+            json!({"mode":"remove_delete_files"}),
+            200,
+        )
+        .await;
+    let owner = &preview["owners"].as_array().unwrap()[0];
+    assert_eq!(owner["file_effect"], format!("recycle:{}", bin.display()));
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    // The process stopped after the claim, before any file left.
+    h.sql("UPDATE list_cleanup_effects SET result='running' WHERE result='admitted'")
+        .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(effect(&h).await, ("applied".into(), None));
+    assert!(!file.exists());
+    let folder = file.parent().unwrap().file_name().unwrap();
+    let recycled = bin.join(folder).join("Film.mkv");
+    assert_eq!(std::fs::read(&recycled).unwrap(), b"film");
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
+}
+
+fn movie_input(h: &Harness, name: &str, feed: &str) -> Value {
+    h.input(
+        name,
+        "custom",
+        "movies",
+        json!({"url":format!("{}{feed}",h.feed_base)}),
+    )
+}
+
+async fn domain_reason(h: &Harness) -> String {
+    let c = h.db.connect().await.unwrap();
+    c.query(
+        "SELECT reason FROM list_cleanup_domains WHERE media_type='movies'",
+        (),
+    )
+    .await
+    .unwrap()
+    .next()
+    .await
+    .unwrap()
+    .unwrap()
+    .get(0)
+    .unwrap()
+}
+
+/// Whole-library scope and a disagreement between policies each need their own confirmation,
+/// and the preview token alone never stands in for one. When every voting policy confirmed the
+/// disagreement, owners with disagreeing votes are left alone and the rest proceed; until then
+/// the whole domain waits.
+#[tokio::test]
+async fn whole_library_and_conflicting_policies_need_separate_confirmations() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    h.meta.movie(81, "Only A", Some(2024), Some("tt1000001"));
+    h.meta
+        .movie(82, "Added by B", Some(2023), Some("tt1000002"));
+    h.meta.movie(83, "Kept", Some(2022), Some("tt1000003"));
+    h.feed.json("/a", json!([{"tmdb_id":81},{"tmdb_id":83}]));
+    h.feed.json("/b", json!([{"tmdb_id":82}]));
+    let a = h.create(movie_input(&h, "A", "/a")).await;
+    sync(&h, &a).await;
+    let b = h.create(movie_input(&h, "B", "/b")).await;
+    sync(&h, &a).await;
+    sync(&h, &b).await;
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 3);
+    let pa = format!("/api/v1/movies/import-lists/{a}/cleanup");
+    let pb = format!("/api/v1/movies/import-lists/{b}/cleanup");
+    let whole = json!({"mode":"remove_keep_files","scope":"whole_library"});
+
+    // The token proves the preview was read; it is not the whole-library confirmation.
+    let (required, refused) = operator.consent(&pa, whole.clone(), json!([]), 409).await;
+    assert_eq!(required, json!(["whole_library"]));
+    assert_eq!(refused["error"]["code"], "cleanup_confirmation_required");
+    // A confirmation the preview did not ask for is refused too.
+    operator
+        .consent(
+            &pa,
+            whole.clone(),
+            json!(["whole_library", "conflicting_policies"]),
+            409,
+        )
+        .await;
+    operator
+        .consent(&pa, whole.clone(), json!(["whole_library"]), 200)
+        .await;
+    // A grant restarts the evidence; the next preview needs every participant synced again.
+    sync(&h, &a).await;
+    sync(&h, &b).await;
+
+    // B logs its own addition, which A's whole-library removal also covers.
+    let log = json!({"mode":"log"});
+    let (required, _) = operator.consent(&pb, log.clone(), json!([]), 409).await;
+    assert_eq!(required, json!(["conflicting_policies"]));
+    operator
+        .consent(&pb, log.clone(), json!(["conflicting_policies"]), 200)
+        .await;
+    sync(&h, &a).await;
+    sync(&h, &b).await;
+
+    // Only B confirmed the disagreement, so nothing moves.
+    h.feed.json("/a", json!([{"tmdb_id":83}]));
+    h.feed.json("/b", json!([{"tmdb_id":83}]));
+    for _ in 0..2 {
+        sync(&h, &a).await;
+        sync(&h, &b).await;
+    }
+    assert_eq!(domain_reason(&h).await, "conflicting_policies");
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 3);
+    assert_eq!(
+        h.count("SELECT count(*) FROM list_cleanup_effects").await,
+        0
+    );
+
+    // Once A confirms as well, 82 (disagreeing votes) is skipped and 81 is removed.
+    let (required, _) = operator
+        .consent(
+            &pa,
+            whole,
+            json!(["whole_library", "conflicting_policies"]),
+            200,
+        )
+        .await;
+    assert_eq!(required, json!(["whole_library", "conflicting_policies"]));
+    for _ in 0..2 {
+        sync(&h, &a).await;
+        sync(&h, &b).await;
+    }
+    assert_eq!(domain_reason(&h).await, "conflicting_owners_skipped");
+    let remaining = h
+        .count("SELECT count(*) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id IN (82,83)")
+        .await;
+    assert_eq!(remaining, 2);
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 2);
+    assert_eq!(
+        h.count("SELECT count(*) FROM list_cleanup_effects WHERE external_id=82")
+            .await,
+        0
+    );
+    let status = operator.call("GET", &pa, Value::Null, 200).await;
+    assert_eq!(
+        status["confirmations"],
+        json!(["whole_library", "conflicting_policies"])
+    );
+}
+
+/// When every owner in the library would be acted on at once, the domain waits for a policy
+/// whose grant confirmed a complete wipe. The confirmation is asked for once the preview shows
+/// it, and only then does the removal run.
+#[tokio::test]
+async fn a_complete_wipe_waits_for_its_own_confirmation() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    h.meta
+        .movie(81, "Only title", Some(2024), Some("tt1000001"));
+    h.feed.json("/a", json!([{"tmdb_id":81}]));
+    let id = h.create(movie_input(&h, "A", "/a")).await;
+    sync(&h, &id).await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    let keep = json!({"mode":"remove_keep_files"});
+    // While the title is listed, nothing suggests a wipe.
+    let (required, _) = operator.consent(&path, keep.clone(), json!([]), 200).await;
+    assert_eq!(required, json!([]));
+    // The list keeps one excluded entry, so it is not empty, yet nothing in the library is
+    // listed any more.
+    h.meta.movie(99, "Excluded", Some(2020), Some("tt1000099"));
+    let (status, _) = h
+        .call(
+            "POST",
+            "/api/v1/importlist/exclusions",
+            json!({"media_type":"movies","external_id":99,"title":"Excluded"}),
+        )
+        .await;
+    assert!(matches!(status, 200 | 201), "{status}");
+    h.feed.json("/a", json!([{"tmdb_id":99}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
+    assert_eq!(
+        domain_reason(&h).await,
+        "complete_wipe_confirmation_required"
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81")
+            .await,
+        1
+    );
+
+    let (required, _) = operator.consent(&path, keep.clone(), json!([]), 409).await;
+    assert_eq!(required, json!(["complete_wipe"]));
+    operator
+        .consent(&path, keep, json!(["complete_wipe"]), 200)
+        .await;
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    assert_eq!(
+        h.count("SELECT count(*) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81")
+            .await,
+        0
+    );
 }
