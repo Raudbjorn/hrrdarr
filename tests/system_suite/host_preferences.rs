@@ -316,3 +316,102 @@ async fn proxy_tls_checks_the_transport_peer_and_effective_https_authority() -> 
     assert_eq!(error["error"]["code"], "https_required");
     Ok(())
 }
+
+/// Under a URL base the session cookie is limited to that path and named after it, so a root
+/// instance's cookie on the same host can neither replace nor shadow it, and logout clears the
+/// same cookie it set.
+#[tokio::test]
+async fn a_url_base_scopes_the_session_cookie() -> Result<(), Error> {
+    use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+    const PASSWORD: &str = "test only password";
+    let (tmp, db) = fixture().await?;
+    let (server, base) = serve(&db, Some("127.0.0.1"), None).await?;
+    let anonymous = http(HeaderMap::new())?;
+    let setup = anonymous
+        .post(format!("{base}/api/v1/auth/setup"))
+        .header(ORIGIN, &base)
+        .header("content-type", "application/json")
+        .body(
+            json!({"username":"owner","password":PASSWORD,"setup_token":
+                std::fs::read_to_string(tmp.0.join("host.db").with_added_extension("setup"))?.trim()})
+            .to_string(),
+        )
+        .send()
+        .await?
+        .error_for_status()?;
+    let root_cookie = setup.headers()[SET_COOKIE].to_str()?.to_owned();
+    assert!(root_cookie.starts_with("hrrdarr_session="), "{root_cookie}");
+    assert!(root_cookie.contains("; Path=/;"), "{root_cookie}");
+    let mut headers = HeaderMap::new();
+    headers.insert(ORIGIN, base.parse()?);
+    headers.insert(COOKIE, root_cookie.split(';').next().unwrap().parse()?);
+    let csrf: Value = serde_json::from_slice(&setup.bytes().await?)?;
+    headers.insert(
+        "x-csrf-token",
+        csrf["csrf_token"].as_str().unwrap().parse()?,
+    );
+    let op = http(headers)?;
+    let url = format!("{base}{PREFERENCES}");
+    let current = get(&op, &url).await;
+    let mut write = json!({"revision":current["revision"],"stored":current["stored"]});
+    write["stored"]["url_base"] = json!(PREFIX);
+    json_reply(put(&op, &url, &write), 200).await?;
+    drop(server);
+
+    let (_server, base) = serve(&db, None, None).await?;
+    let root = format!("{base}{PREFIX}");
+    let login = anonymous
+        .post(format!("{root}/api/v1/auth/login"))
+        .header(ORIGIN, &base)
+        .header("content-type", "application/json")
+        .body(json!({"username":"owner","password":PASSWORD}).to_string())
+        .send()
+        .await?
+        .error_for_status()?;
+    let scoped = login.headers()[SET_COOKIE].to_str()?.to_owned();
+    let (pair, attributes) = scoped.split_once(';').unwrap();
+    let (name, _) = pair.split_once('=').unwrap();
+    assert!(
+        name.starts_with("hrrdarr_session_") && name.len() == 32,
+        "{scoped}"
+    );
+    assert!(attributes.contains(&format!(" Path={PREFIX};")), "{scoped}");
+    let csrf: Value = serde_json::from_slice(&login.bytes().await?)?;
+    let csrf = csrf["csrf_token"].as_str().unwrap().to_owned();
+    // A root instance's session cookie travels with every request under the prefix too. With
+    // one shared name the two would collide and neither would be accepted.
+    let both = format!("hrrdarr_session=0123456789abcdef0123456789abcdef; {pair}");
+    let reply = anonymous
+        .get(format!("{root}{HOST}"))
+        .header(COOKIE, &both)
+        .header("x-csrf-token", &csrf)
+        .send()
+        .await?;
+    assert_eq!(reply.status(), 200);
+    // The root-scoped name means nothing here.
+    let (_, token) = pair.split_once('=').unwrap();
+    let reply = anonymous
+        .get(format!("{root}{HOST}"))
+        .header(COOKIE, format!("hrrdarr_session={token}"))
+        .header("x-csrf-token", &csrf)
+        .send()
+        .await?;
+    assert_eq!(reply.status(), 401);
+    // Logout expires the same cookie: same name, same path.
+    let logout = anonymous
+        .post(format!("{root}/api/v1/auth/logout"))
+        .header(ORIGIN, &base)
+        .header(COOKIE, pair)
+        .header("x-csrf-token", &csrf)
+        .send()
+        .await?;
+    assert_eq!(logout.status(), 200);
+    let cleared = logout.headers()[SET_COOKIE].to_str()?.to_owned();
+    assert!(
+        cleared.starts_with(&format!("{name}=;"))
+            && cleared.contains(&format!(" Path={PREFIX};"))
+            && cleared.contains("Max-Age=0"),
+        "{cleared}"
+    );
+    Ok(())
+}

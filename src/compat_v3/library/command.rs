@@ -97,8 +97,10 @@ pub(in crate::v3) async fn start(
     State(app): State<Application>,
     raw: RawQuery,
     client: Option<axum::Extension<crate::providers::RefreshClient>>,
+    operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
+    headers: axum::http::HeaderMap,
     input: Body,
-) -> Result<(StatusCode, [(HeaderName, String); 1], Json<Value>)> {
+) -> Result<axum::response::Response> {
     Selectors::new(raw)?.finish()?;
     let mut fields = body(input)?;
     // Both pinned controllers choose priority by command type. A client
@@ -129,10 +131,15 @@ pub(in crate::v3) async fn start(
         }
         fields = body;
     }
+    if name.eq_ignore_ascii_case(RESET_API_KEY) {
+        return reset_api_key(&app, operator, &headers, &fields).await;
+    }
     if app.is_tv() {
         let season = name.eq_ignore_ascii_case("SeasonSearch");
         if season || name.eq_ignore_ascii_case("SeriesSearch") {
-            return search::start(&app, fields, season, client).await;
+            return search::start(&app, fields, season, client)
+                .await
+                .map(IntoResponse::into_response);
         }
     }
     if name.eq_ignore_ascii_case(if app.is_tv() {
@@ -140,7 +147,9 @@ pub(in crate::v3) async fn start(
     } else {
         "RescanMovie"
     }) {
-        return rescan::start(&app, fields).await;
+        return rescan::start(&app, fields)
+            .await
+            .map(IntoResponse::into_response);
     }
     let (expected, _, key) = refresh_fields(&app);
     if !name.eq_ignore_ascii_case(expected) {
@@ -164,7 +173,46 @@ pub(in crate::v3) async fn start(
     let (id, row) = batch::admit(&tx, &app, &owners).await?;
     let location = format!("{}/api/v3/command/{id}", app.prefix());
     tx.commit().await?;
-    Ok((StatusCode::CREATED, [(LOCATION, location)], Json(row)))
+    Ok((StatusCode::CREATED, [(LOCATION, location)], Json(row)).into_response())
+}
+
+const RESET_API_KEY: &str = "ResetApiKey";
+
+/// Both pinned servers replace the application key and show it again in their host settings.
+/// hrrdarr keeps only a digest, so the new key is returned once in the completed command's body
+/// and the command is not kept: the caller's old key stops working at once. Only the operator,
+/// signed in alongside this application's key, may reset it.
+async fn reset_api_key(
+    app: &Application,
+    operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
+    headers: &axum::http::HeaderMap,
+    fields: &Fields,
+) -> Result<axum::response::Response> {
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    let axum::Extension(operator) = operator.ok_or(Failure(StatusCode::FORBIDDEN))?;
+    // Prepare everything that can fail before the key changes: a reply that fails after the
+    // replacement would leave the caller with neither the old key nor the new one.
+    let now = timestamp(commands::now().map_err(failure)?)?;
+    let attempt = uuid::Uuid::new_v4();
+    let id = ids::resolve(
+        app,
+        Resource::Command,
+        &[ids::digest(&("auth/reset-api-key", attempt))?],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(unavailable)?;
+    let (_, key) = operator
+        .reset(headers)
+        .await
+        .map_err(|response| Failure(response.status()))?;
+    let row = json!({"id":id,"name":RESET_API_KEY,"commandName":"Reset API Key",
+        "body":{"name":RESET_API_KEY,"apiKey":key},"status":"completed","result":"successful",
+        "priority":"normal","queued":now,"started":now,"ended":now});
+    Ok((StatusCode::CREATED, Json(row)).into_response())
 }
 
 pub(in crate::v3) async fn list(State(app): State<Application>, raw: RawQuery) -> Result {

@@ -1,0 +1,461 @@
+//! Host authentication: the operator boundary around application keys, session lifetime,
+//! sign-in limits and cookie scope. Shares the real installed-identity fixture with
+//! `application_credentials`.
+use super::application_credentials::{Fixture, Scratch, value};
+use hrrdarr::backup;
+use reqwest::{
+    Method, StatusCode,
+    header::{COOKIE, ORIGIN},
+};
+use serde_json::json;
+
+fn scratch(name: &str) -> (Scratch, std::path::PathBuf) {
+    let root =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-{name}-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("library.db");
+    (root, path)
+}
+
+/// A backup holds the administrator's password hash. Downloading one and staging a restore
+/// would let a native key install its own administrator, so both need the signed-in operator.
+#[tokio::test]
+async fn a_native_key_alone_never_reads_or_replaces_backups() {
+    let (_root, path) = scratch("key-backup");
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(Some(&path)).await;
+    let key = server.issue(&admin, "native", 0).await;
+    let backup = backup::create_backup(
+        &server.db,
+        backup::BackupType::Manual,
+        backup::BackupLimits::command(),
+    )
+    .await
+    .unwrap();
+    let id = &backup.backup.id;
+    let keyed = |method: Method, path: String| {
+        server
+            .client
+            .request(method, format!("{}{path}", server.origin))
+            .header(ORIGIN, &server.origin)
+            .header("x-api-key", &key)
+            .header("content-type", "application/json")
+    };
+    let refused = [
+        (
+            Method::GET,
+            format!("/api/v1/system/backups/{id}/download"),
+            String::new(),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/system/backups/{id}/restore"),
+            "{}".into(),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/v1/system/backups/{id}"),
+            String::new(),
+        ),
+        (
+            Method::POST,
+            "/api/v1/system/restore/upload".into(),
+            "not an archive".into(),
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/system/restore".into(),
+            String::new(),
+        ),
+        (
+            Method::POST,
+            "/api/v1/system/backup-commands".into(),
+            "{}".into(),
+        ),
+        (
+            Method::PUT,
+            "/api/v1/system/backup-settings".into(),
+            json!({"revision":1,"folder":null,"interval_days":7,"retention_days":28}).to_string(),
+        ),
+    ];
+    for (method, path, body) in &refused {
+        let response = keyed(method.clone(), path.clone())
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(value_of(response).await["error"]["code"], "request_refused");
+    }
+    // Nothing was staged, removed or changed by the refused requests.
+    let pending = value(
+        keyed(Method::GET, "/api/v1/system/restore".into())
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(pending["pending"], serde_json::Value::Null);
+    // Listing stays available to automation (names, not contents) and still has the archive.
+    let listed = value(
+        keyed(Method::GET, "/api/v1/system/backups".into())
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(listed.to_string().contains(id.as_str()));
+    // The same key alongside the signed-in operator downloads the archive.
+    let download = keyed(Method::GET, format!("/api/v1/system/backups/{id}/download"))
+        .header(COOKIE, &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::OK);
+    assert!(!download.bytes().await.unwrap().is_empty());
+    // A session on its own downloads it too.
+    let session = server
+        .get(&format!("/api/v1/system/backups/{id}/download"))
+        .header(COOKIE, &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(session.status(), StatusCode::OK);
+}
+
+async fn value_of(response: reqwest::Response) -> serde_json::Value {
+    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+}
+
+/// V3 `ResetApiKey` replaces only that application's key, needs the signed-in operator as well as
+/// the key, shows the new key once, and the old key stops working at once and after a restart.
+#[tokio::test]
+async fn v3_reset_api_key_needs_the_operator_and_replaces_only_its_own_key() {
+    let (_root, path) = scratch("v3-reset");
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(Some(&path)).await;
+    let mut keys = std::collections::BTreeMap::new();
+    let mut retired = vec![];
+    for app in ["native", "sonarr", "radarr"] {
+        keys.insert(app, server.issue(&admin, app, 0).await);
+    }
+    let status = |server: &Fixture, app: &str, key: &str| {
+        let path = match app {
+            "native" => "/api/v1/config/host".to_owned(),
+            app => format!("/{app}/api/v3/system/status"),
+        };
+        server.get(&path).header("x-api-key", key).send()
+    };
+    let command = |server: &Fixture, app: &str, key: &str, body: serde_json::Value| {
+        server
+            .post(&format!("/{app}/api/v3/command"), body)
+            .header("x-api-key", key)
+    };
+    for app in ["sonarr", "radarr"] {
+        let old = keys[app].clone();
+        let reset = json!({"name":"ResetApiKey"});
+        // The key alone is refused, and so is the operator without Origin.
+        let alone = command(&server, app, &old, reset.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(alone.status(), StatusCode::FORBIDDEN, "{app}");
+        let no_origin = server
+            .client
+            .post(format!("{}/{app}/api/v3/command", server.origin))
+            .header("x-api-key", &old)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .header("content-type", "application/json")
+            .body(reset.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_origin.status(), StatusCode::FORBIDDEN, "{app}");
+        // Extra fields are refused before anything changes.
+        let extra = command(
+            &server,
+            app,
+            &old,
+            json!({"name":"ResetApiKey","apiKey":"mine"}),
+        )
+        .header(COOKIE, &admin.cookie)
+        .header("x-csrf-token", &admin.csrf)
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(extra.status(), StatusCode::BAD_REQUEST, "{app}");
+        assert_eq!(
+            status(&server, app, &old).await.unwrap().status(),
+            StatusCode::OK
+        );
+        // With the operator, the command completes and carries the new key once.
+        let done = command(&server, app, &old, json!({"name":"resetApiKey"}))
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(done.status(), StatusCode::CREATED, "{app}");
+        assert_eq!(done.headers()["cache-control"], "no-store");
+        let done = value_of(done).await;
+        assert_eq!(done["name"], "ResetApiKey");
+        assert_eq!(done["status"], "completed");
+        assert_eq!(done["result"], "successful");
+        let new = done["body"]["apiKey"].as_str().unwrap().to_owned();
+        assert_eq!(new.len(), 32);
+        assert_ne!(new, old);
+        assert_eq!(
+            status(&server, app, &old).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(&server, app, &new).await.unwrap().status(),
+            StatusCode::OK
+        );
+        retired.push((app, old));
+        keys.insert(app, new);
+    }
+    // Each reset touched only its own application; native keys have no V3 command.
+    assert_eq!(
+        status(&server, "native", &keys["native"])
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let listed = value(
+        server
+            .get("/api/v1/auth/keys")
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let revisions: Vec<_> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["application"].as_str().unwrap().to_owned(),
+                i["revision"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        revisions,
+        [
+            ("native".into(), 1),
+            ("radarr".into(), 2),
+            ("sonarr".into(), 2)
+        ]
+    );
+    // The replacement keys, and only they, survive a restart.
+    server.shutdown().await;
+    let server = Fixture::start(&path).await;
+    for (app, key) in &keys {
+        assert_eq!(
+            status(&server, app, key).await.unwrap().status(),
+            StatusCode::OK,
+            "{app}"
+        );
+    }
+    for (app, key) in &retired {
+        let response = status(&server, app, key).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{app}");
+    }
+}
+
+struct Session {
+    cookie: String,
+    csrf: String,
+}
+
+async fn sign_in(server: &Fixture, client: &str, password: &str) -> Result<Session, StatusCode> {
+    let response = server
+        .post(
+            "/api/v1/auth/login",
+            json!({"username":"owner","password":password}),
+        )
+        .header("x-forwarded-for", client)
+        .send()
+        .await
+        .unwrap();
+    if response.status() != StatusCode::OK {
+        let status = response.status();
+        let body = value_of(response).await;
+        // Refusals never echo the attempt.
+        assert!(!body.to_string().contains(password));
+        return Err(status);
+    }
+    let cookie = response.headers()[reqwest::header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let csrf = value(response).await["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    Ok(Session {
+        cookie: cookie.split(';').next().unwrap().to_owned(),
+        csrf,
+    })
+}
+
+async fn signed_in(server: &Fixture, session: &Session) -> StatusCode {
+    server
+        .get("/api/v1/config/host")
+        .header(COOKIE, &session.cookie)
+        .header("x-csrf-token", &session.csrf)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+fn trusted_loopback() -> hrrdarr::host::HostConfig {
+    hrrdarr::host::HostConfig::from_values_with_trusted_networks(None, None, Some("127.0.0.1/32"))
+        .unwrap()
+}
+
+const PASSWORD: &str = "test only password";
+
+/// A session ends when its lifetime does, without a restart or a logout, and its cookie never
+/// outlives it.
+#[tokio::test]
+async fn a_session_ends_when_its_lifetime_does() {
+    let (_root, path) = scratch("session-expiry");
+    let host = hrrdarr::host::HostConfig::from_values(None, None)
+        .unwrap()
+        .with_session_lifetime(std::time::Duration::from_secs(2));
+    let server = Fixture::with_host(&path, host).await;
+    server.admin(Some(&path)).await;
+    let response = server
+        .post(
+            "/api/v1/auth/login",
+            json!({"username":"owner","password":PASSWORD}),
+        )
+        .send()
+        .await
+        .unwrap();
+    let cookie = response.headers()[reqwest::header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.contains("; Max-Age=2;"), "{cookie}");
+    let session = Session {
+        cookie: cookie.split(';').next().unwrap().to_owned(),
+        csrf: value(response).await["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    };
+    assert_eq!(signed_in(&server, &session).await, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(2_300)).await;
+    assert_eq!(signed_in(&server, &session).await, StatusCode::UNAUTHORIZED);
+    let status = value(
+        server
+            .get("/api/v1/auth/status")
+            .header(COOKIE, &session.cookie)
+            .header("x-csrf-token", &session.csrf)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status["authenticated"], false);
+    assert_eq!(status["csrf_token"], serde_json::Value::Null);
+}
+
+/// One client spending its sign-in attempts never locks the operator out from elsewhere.
+/// IPv6 clients share a budget per /64.
+#[tokio::test]
+async fn sign_in_attempts_are_limited_per_client() {
+    let (_root, path) = scratch("attempts");
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    for client in ["192.0.2.10", "2001:db8::1"] {
+        for _ in 0..12 {
+            assert_eq!(
+                sign_in(&server, client, "wrong password!!").await.err(),
+                Some(StatusCode::UNAUTHORIZED),
+                "{client}"
+            );
+        }
+        // Spent: even the right password waits out the window.
+        assert_eq!(
+            sign_in(&server, client, PASSWORD).await.err(),
+            Some(StatusCode::TOO_MANY_REQUESTS),
+            "{client}"
+        );
+    }
+    assert_eq!(
+        sign_in(&server, "2001:db8::2", PASSWORD).await.err(),
+        Some(StatusCode::TOO_MANY_REQUESTS),
+        "same /64"
+    );
+    for client in ["192.0.2.11", "2001:db8:0:1::1", "127.0.0.1"] {
+        let session = sign_in(&server, client, PASSWORD).await.unwrap();
+        assert_eq!(
+            signed_in(&server, &session).await,
+            StatusCode::OK,
+            "{client}"
+        );
+    }
+}
+
+/// Past 32 sessions the oldest is signed out; the others stay signed in.
+#[tokio::test]
+async fn the_oldest_session_is_signed_out_past_the_cap() {
+    let (_root, path) = scratch("session-cap");
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    let mut sessions = vec![];
+    for n in 0..33 {
+        // Spread over clients to stay inside each client's attempt budget.
+        let client = format!("192.0.2.{}", 20 + n / 11);
+        sessions.push(sign_in(&server, &client, PASSWORD).await.unwrap());
+    }
+    // The setup session above was the first; it and the first sign-in are gone.
+    assert_eq!(
+        signed_in(&server, &sessions[0]).await,
+        StatusCode::UNAUTHORIZED
+    );
+    for session in &sessions[1..] {
+        assert_eq!(signed_in(&server, session).await, StatusCode::OK);
+    }
+}
+
+/// The session cookie is `Secure` when the effective scheme is https, and only then.
+#[tokio::test]
+async fn the_session_cookie_is_secure_over_https() {
+    let (_root, path) = scratch("secure-cookie");
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    let authority = server.origin.trim_start_matches("http://").to_owned();
+    for (scheme, secure) in [("http", false), ("https", true)] {
+        let response = server
+            .client
+            .post(format!("{}/api/v1/auth/login", server.origin))
+            .header(ORIGIN, format!("{scheme}://{authority}"))
+            .header("x-forwarded-for", "192.0.2.40")
+            .header("x-forwarded-proto", scheme)
+            .header("content-type", "application/json")
+            .body(json!({"username":"owner","password":PASSWORD}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{scheme}");
+        let cookie = response.headers()[reqwest::header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(cookie.contains("; HttpOnly; SameSite=Strict"), "{cookie}");
+        assert_eq!(cookie.ends_with("; Secure"), secure, "{cookie}");
+    }
+}

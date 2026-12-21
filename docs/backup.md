@@ -18,6 +18,7 @@ backup/restore endpoint returns 503 `backup_local_only`; use the provider's own 
 | --- | --- |
 | The whole database: TV and movie libraries, files, history, commands, profiles, settings, provider, notification and import-list configuration | Media files, subtitles, sidecars, recycle-bin contents |
 | Provider, notification and import-list credentials **as AEAD ciphertext**, exactly as stored | The credential key (`HRRDARR_PROVIDER_KEY`) or any other key material |
+| The administrator's username and Argon2 password hash, and SHA-256 digests of application keys | Sign-in sessions (memory only) and external sign-in settings (environment only) |
 | `manifest.json` describing the archive | Environment configuration (bind address, allowed hosts, trusted networks, database path) |
 | | External service state (download clients, indexers, notification targets), browser preferences |
 
@@ -147,6 +148,15 @@ change. Read the policy again before retrying. The response omits the folder
 and credentials. Neither mount can change the folder, listener, identity or
 authentication settings. The operator requirement applies to schedule changes
 because shortening retention affects backups of both libraries.
+
+When administrator sign-in is enabled, an archive holds the administrator's password hash, so
+the native API does not let a native key alone download an archive or create, stage, upload,
+cancel, delete or reconfigure backups: it receives 403. Use the signed-in session and its
+`X-CSRF-Token` instead; writes also need `Origin`, as every session write does. A key sent
+alongside the session also needs `Origin`, for downloads too. A native key alone can still list
+archives, read backup command status and read restore status. API-only installations without
+administrator sign-in have no session or keys, and these routes stay open to any client that can
+reach the API, as the rest of it does.
 
 The matching application key permits listing. Every write also requires a
 signed-in administrator session, its `X-CSRF-Token` and an explicit same-origin

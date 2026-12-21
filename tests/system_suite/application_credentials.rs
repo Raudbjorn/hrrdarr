@@ -14,35 +14,35 @@ use std::{
     time::Duration,
 };
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-struct Fixture {
-    router: Router,
+pub(super) struct Fixture {
+    pub(super) router: Router,
     task: tokio::task::JoinHandle<()>,
-    db: Arc<Database>,
-    origin: String,
-    client: Client,
+    pub(super) db: Arc<Database>,
+    pub(super) origin: String,
+    pub(super) client: Client,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
-struct Admin {
-    cookie: String,
-    csrf: String,
+pub(super) struct Admin {
+    pub(super) cookie: String,
+    pub(super) csrf: String,
 }
-async fn value(response: Response) -> Value {
+pub(super) async fn value(response: Response) -> Value {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
 }
 impl Fixture {
-    async fn shutdown(self) {
+    pub(super) async fn shutdown(self) {
         // Aborting the accept loop does not release the connection tasks' database handles.
         let owner = Arc::downgrade(&self.db);
         drop(self);
@@ -54,14 +54,17 @@ impl Fixture {
         .await
         .expect("previous listener retained the database");
     }
-    async fn start(path: &Path) -> Self {
+    pub(super) async fn start(path: &Path) -> Self {
         Self::with_host(path, HostConfig::from_values(None, None).unwrap()).await
     }
-    async fn with_host(path: &Path, host: HostConfig) -> Self {
+    pub(super) async fn with_host(path: &Path, host: HostConfig) -> Self {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
-        let app = backup::router(db.clone()).merge(hrrdarr::health::router(db.clone()));
+        // Backup commands sit beside the backup routes, so the operator boundary covers both.
+        let app = backup::router(db.clone())
+            .merge(hrrdarr::commands::router(db.clone()))
+            .merge(hrrdarr::health::router(db.clone()));
         let protected = host
             .for_installed_ui()
             .apply_with_identity(app, bound, db.clone())
@@ -89,17 +92,17 @@ impl Fixture {
             client,
         }
     }
-    fn get(&self, path: &str) -> RequestBuilder {
+    pub(super) fn get(&self, path: &str) -> RequestBuilder {
         self.client.get(format!("{}{path}", self.origin))
     }
-    fn post(&self, path: &str, body: Value) -> RequestBuilder {
+    pub(super) fn post(&self, path: &str, body: Value) -> RequestBuilder {
         self.client
             .post(format!("{}{path}", self.origin))
             .header(ORIGIN, &self.origin)
             .header("content-type", "application/json")
             .body(body.to_string())
     }
-    async fn admin(&self, setup: Option<&Path>) -> Admin {
+    pub(super) async fn admin(&self, setup: Option<&Path>) -> Admin {
         let mut payload = json!({"username":"owner","password":"test only password"});
         let action = if let Some(path) = setup {
             payload["setup_token"] = json!(
@@ -130,7 +133,13 @@ impl Fixture {
             .to_owned();
         Admin { cookie, csrf }
     }
-    fn change(&self, admin: &Admin, app: &str, action: &str, revision: i64) -> RequestBuilder {
+    pub(super) fn change(
+        &self,
+        admin: &Admin,
+        app: &str,
+        action: &str,
+        revision: i64,
+    ) -> RequestBuilder {
         self.post(
             &format!("/api/v1/auth/keys/{app}/{action}"),
             json!({"expected_revision":revision}),
@@ -138,7 +147,7 @@ impl Fixture {
         .header(COOKIE, &admin.cookie)
         .header("x-csrf-token", &admin.csrf)
     }
-    async fn issue(&self, admin: &Admin, app: &str, revision: i64) -> String {
+    pub(super) async fn issue(&self, admin: &Admin, app: &str, revision: i64) -> String {
         let response = self
             .change(admin, app, "rotate", revision)
             .send()

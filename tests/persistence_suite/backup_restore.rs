@@ -465,6 +465,16 @@ async fn manual_and_scheduled_backups_publish_verified_archives_without_key_mate
         manifest.to_string().contains("media files"),
         "excludes media"
     );
+    // The archive carries the administrator's password hash; say so, since that is why
+    // downloading or restoring one needs the signed-in operator.
+    assert!(
+        manifest["includes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i.as_str().unwrap().contains("Argon2 password hash")),
+        "declares identity data"
+    );
     let (status, detail) = call(
         &a.origin(),
         "GET",

@@ -216,9 +216,14 @@ async function checkOidc() {
       return route.fulfill({json:{authorization_url:authorize, csrf_token:proof}});
     }
     if (path === '/api/v1/auth/oidc/callback') {
-      if (starts === 3) return route.fulfill({status:303,headers:{location:library + '/?signin=oidc-failed'}});
+      // The server answers 303 (tests/system_suite/standalone_ui.rs). With Playwright 1.66 and
+      // Chromium 160 a 303 fulfilled for this navigation is not followed, so land on the same
+      // target through an immediate refresh instead.
+      const back = target => route.fulfill({contentType:'text/html',
+        body:`<meta http-equiv="refresh" content="0;url=${target}">`});
+      if (starts === 3) return back(library + '/?signin=oidc-failed');
       completed = true;
-      return route.fulfill({status:303,headers:{location:library + '/'}});
+      return back(library + '/');
     }
     if (path === '/api/v1/config/ui') {
       const view = {layout:'table',limit:25,sort:'title',descending:false,filters:[]};

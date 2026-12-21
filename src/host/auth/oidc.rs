@@ -342,7 +342,7 @@ pub(super) async fn start(
     {
         return Err(forbidden());
     }
-    let _permit = auth.begin().await?;
+    let _permit = auth.begin(&ctx).await?;
     let generation = *auth.0.credentials.read().await;
     owner(&auth).await?;
     let metadata = provider.discover().await?;
@@ -501,6 +501,30 @@ mod tests {
             let parsed = serde_json::from_value(document).unwrap();
             assert!(provider.client(parsed).is_err(), "{field}");
         }
+    }
+
+    /// Under a URL base the provider is told to return to the callback under that base.
+    #[tokio::test]
+    async fn the_callback_address_includes_the_url_base() {
+        let mut config = Config::parse(config()).unwrap().unwrap();
+        config.url_base = "/media/tools".into();
+        let provider = Provider::new(config);
+        let metadata: CoreProviderMetadata = serde_json::from_value(metadata()).unwrap();
+        let keys = serde_json::from_value(json!({"keys":[]})).unwrap();
+        let response = provider
+            .authorize(metadata.set_jwks(keys), 1)
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let start: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let url = Url::parse(start["authorization_url"].as_str().unwrap()).unwrap();
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            query["redirect_uri"],
+            "https://library.test/media/tools/api/v1/auth/oidc/callback"
+        );
     }
 
     #[tokio::test]

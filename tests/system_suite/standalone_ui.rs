@@ -32,6 +32,15 @@ impl Installation {
         Self(root)
     }
     fn start(&self, hosts: Option<&str>, trust_proxy: bool, oidc_secret: Option<&str>) -> Server {
+        self.start_under(hosts, trust_proxy, oidc_secret, None)
+    }
+    fn start_under(
+        &self,
+        hosts: Option<&str>,
+        trust_proxy: bool,
+        oidc_secret: Option<&str>,
+        url_base: Option<&str>,
+    ) -> Server {
         let mut cmd = Command::new(self.0.join("hrrdarr"));
         let log = fs::File::create(self.0.join("startup.log")).unwrap();
         cmd.env_clear()
@@ -45,6 +54,9 @@ impl Installation {
         }
         if trust_proxy {
             cmd.env("HRRDARR_TRUSTED_NETWORKS", "127.0.0.1/32");
+        }
+        if let Some(base) = url_base {
+            cmd.env("HRRDARR_URL_BASE", base);
         }
         if let Some(secret) = oidc_secret {
             cmd.env("HRRDARR_OIDC_ISSUER", "https://issuer.test")
@@ -602,4 +614,67 @@ async fn configured_oidc_requires_local_enrollment_and_only_advertises_on_its_or
             .status(),
         401
     );
+}
+
+/// Under a URL base, external sign-in is advertised under the base and a failed callback
+/// returns to the app at the base, without a session and without echoing callback data.
+#[tokio::test]
+async fn external_sign_in_returns_under_the_url_base() {
+    let install = Installation::new();
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let secret = uuid::Uuid::new_v4().to_string();
+    let server = install.start_under(
+        Some("127.0.0.1,library.test"),
+        true,
+        Some(&secret),
+        Some("/media/tools"),
+    );
+    let (_server, origin) = install.wait_for_listener(&client, server).await;
+    let public = |request: reqwest::RequestBuilder| {
+        request
+            .header("x-forwarded-host", "library.test")
+            .header("x-forwarded-proto", "https")
+            .header("x-forwarded-for", "192.0.2.12")
+    };
+    let status = public(client.get(format!("{origin}/media/tools/api/v1/auth/status")))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["oidc"], true);
+    // Outside the base there is no sign-in at all.
+    assert_eq!(
+        public(client.get(format!("{origin}/api/v1/auth/status")))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    for query in [
+        "error=access_denied&state=abandoned&error_description=private",
+        "code=x&state=unknown",
+    ] {
+        let response = public(client.get(format!(
+            "{origin}/media/tools/api/v1/auth/oidc/callback?{query}"
+        )))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()["location"],
+            "/media/tools/?signin=oidc-failed"
+        );
+        assert!(!response.headers().contains_key("set-cookie"));
+    }
+    assert!(!install.log().contains(&secret));
 }
