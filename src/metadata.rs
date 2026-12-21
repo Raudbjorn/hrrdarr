@@ -235,28 +235,93 @@ pub struct MetadataClient {
     movies: String,
 }
 /// The movie service serves PascalCase keys (`TmdbId`, `Images[].CoverType`) while the
-/// wire structs are camelCase. Lower the first character of every object key; camelCase
-/// documents pass through unchanged. serde_json already bounds the nesting depth.
+/// wire structs are camelCase. Lower the first character of an object key; camelCase keys pass
+/// through unchanged.
+fn camel_key(key: String) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_uppercase() => {
+            let mut lowered = String::with_capacity(key.len());
+            lowered.push(first.to_ascii_lowercase());
+            lowered.push_str(chars.as_str());
+            lowered
+        }
+        _ => key,
+    }
+}
+/// `camel_key` applied to every object key of an already decoded document. serde_json already
+/// bounds the nesting depth.
 fn camel_keys(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => map
             .into_iter()
-            .map(|(key, value)| {
-                let mut chars = key.chars();
-                let key = match chars.next() {
-                    Some(first) if first.is_ascii_uppercase() => {
-                        let mut lowered = String::with_capacity(key.len());
-                        lowered.push(first.to_ascii_lowercase());
-                        lowered.push_str(chars.as_str());
-                        lowered
-                    }
-                    _ => key,
-                };
-                (key, camel_keys(value))
-            })
+            .map(|(key, value)| (camel_key(key), camel_keys(value)))
             .collect(),
         serde_json::Value::Array(items) => items.into_iter().map(camel_keys).collect(),
         other => other,
+    }
+}
+/// A movie-service document decoded straight from the response with `camel_key` applied while
+/// reading. Decoding through `serde_json::Value` first would let the last of two repeated keys
+/// win, and lowering would merge `TmdbId` with `tmdbId`; both are rejected here instead, so the
+/// typed decode sees exactly one value per field. serde_json still bounds the nesting depth.
+struct CamelDocument(serde_json::Value);
+impl<'de> Deserialize<'de> for CamelDocument {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = CamelDocument;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON document without repeated keys")
+            }
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_string<E>(self, v: String) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(v.into()))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<CamelDocument, E> {
+                Ok(CamelDocument(serde_json::Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<CamelDocument, A::Error> {
+                let mut items = Vec::new();
+                while let Some(CamelDocument(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(CamelDocument(items.into()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<CamelDocument, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let key = camel_key(key);
+                    if object.contains_key(&key) {
+                        return Err(serde::de::Error::custom("repeated key"));
+                    }
+                    let CamelDocument(value) = map.next_value()?;
+                    object.insert(key, value);
+                }
+                Ok(CamelDocument(object.into()))
+            }
+        }
+        d.deserialize_any(Visitor)
     }
 }
 
@@ -302,10 +367,10 @@ impl MetadataClient {
                 .fetch_service(1, &format!("{}{path}", self.tv), query)
                 .await;
         }
-        let document: serde_json::Value = self
+        let CamelDocument(document) = self
             .fetch_service(2, &format!("{}{path}", self.movies), query)
             .await?;
-        serde_json::from_value(camel_keys(document)).map_err(|_| MetadataError::InvalidResponse)
+        serde_json::from_value(document).map_err(|_| MetadataError::InvalidResponse)
     }
     async fn fetch_service<T: serde::de::DeserializeOwned>(
         &self,
@@ -1807,6 +1872,56 @@ mod tests {
         assert!(found.iter().any(|r| r.external_id == 603));
         let found = client.lookup_movie("imdb:tt0133093").await.unwrap();
         assert_eq!(found[0].external_id, 603);
+        server.abort();
+        let _ = server.await;
+    }
+
+    /// A repeated key, or a PascalCase key that lowers onto a camelCase one, must fail the
+    /// movie-service document instead of letting the last value win (bodies are served raw
+    /// because a `serde_json::Value` would already have collapsed the duplicates).
+    #[tokio::test]
+    async fn movie_service_documents_reject_repeated_and_colliding_keys() {
+        fn raw(body: &'static str) -> axum::routing::MethodRouter {
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            })
+        }
+        let router = axum::Router::new()
+            .route("/movie/1", raw(r#"{"TmdbId":1,"Title":"Control"}"#))
+            .route("/movie/8", raw(r#"{"tmdbId":8,"tmdbId":9,"title":"M"}"#))
+            .route("/movie/9", raw(r#"{"tmdbId":9,"title":"M","title":"N"}"#))
+            .route("/movie/10", raw(r#"{"TmdbId":10,"tmdbId":10,"title":"M"}"#))
+            .route(
+                "/movie/11",
+                raw(r#"{"tmdbId":11,"title":"M","credits":{"cast":[],"Cast":[],"crew":[]}}"#),
+            )
+            .route(
+                "/movie/collection/7",
+                raw(r#"{"TmdbId":7,"Name":"C","Parts":[{"TmdbId":8,"tmdbId":8,"Title":"M"}]}"#),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+
+        let control = client.movie_for_country(1, "us").await.unwrap();
+        assert_eq!((control.tmdb_id, control.title.as_str()), (1, "Control"));
+        for id in [8, 9, 10, 11] {
+            assert!(
+                matches!(
+                    client.movie_for_country(id, "us").await,
+                    Err(MetadataError::InvalidResponse)
+                ),
+                "movie {id} must be rejected"
+            );
+        }
+        assert!(matches!(
+            client.collection(7).await,
+            Err(MetadataError::InvalidResponse)
+        ));
         server.abort();
         let _ = server.await;
     }
