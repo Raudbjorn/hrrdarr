@@ -935,13 +935,37 @@ struct Movie {
     credits: Option<WireCredits>,
     // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
     images: Option<serde_json::Value>,
+    // Descriptive groups: a value that does not decode is absent, never fatal (`lenient`).
+    #[serde(default, deserialize_with = "lenient")]
     original_title: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
     overview: Option<String>,
-    #[serde(default, deserialize_with = "collections::rating_map")]
+    #[serde(default, deserialize_with = "lenient_rating_map")]
     movie_ratings: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    #[serde(default, deserialize_with = "lenient")]
     ratings: Option<Vec<collections::CollectionRating>>,
+    #[serde(default, deserialize_with = "lenient")]
     translations: Option<Vec<description::WireTranslation>>,
     recommendations: Option<Vec<discovery::WireRecommendation>>,
+}
+/// Decodes one descriptive group on its own. Anything that is not a valid `T` (a wrong type, a
+/// malformed element, `null`) is absent, so `movie_description` can drop it instead of the
+/// typed decode rejecting the whole document; an explicit empty list stays `Some(vec![])`.
+pub(super) fn lenient<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+/// `lenient` for the keyed ratings map, keeping `rating_map`'s unique and bounded sources.
+fn lenient_rating_map<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<BTreeMap<String, Option<collections::CollectionRating>>>, D::Error>
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(collections::rating_map(value).ok().flatten())
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -1395,6 +1419,52 @@ impl MovieDetails {
 
 #[cfg(test)]
 mod tests {
+    /// A descriptive group of the wrong type is absent: it never rejects the movie, and the
+    /// identity and the other groups survive. An explicit empty group stays present, and the
+    /// identity fields stay strict.
+    #[test]
+    fn wrongly_typed_descriptive_groups_are_absent_not_fatal() {
+        let base = serde_json::json!({"tmdbId":8,"title":"Arc","originalTitle":"Arco",
+            "overview":"Line","movieRatings":{"tmdb":{"count":4,"value":7.0}},
+            "translations":[{"title":"Boginn","language":"is"}]});
+        let decode = |key: &str, value: serde_json::Value| {
+            let mut v = base.clone();
+            v[key] = value;
+            serde_json::from_value::<Movie>(v)
+        };
+        for (key, bad) in [
+            (
+                "translations",
+                serde_json::json!([{"title":42,"language":"is"}]),
+            ),
+            ("translations", serde_json::json!("Boginn")),
+            ("originalTitle", serde_json::json!(7)),
+            ("overview", serde_json::json!(["Line"])),
+            ("movieRatings", serde_json::json!([1])),
+            (
+                "movieRatings",
+                serde_json::json!({"tmdb":{"count":"4","value":7.0}}),
+            ),
+            ("ratings", serde_json::json!({"value":1})),
+        ] {
+            let movie = decode(key, bad)
+                .unwrap_or_else(|e| panic!("{key}: {e}"))
+                .details()
+                .unwrap();
+            assert_eq!((movie.tmdb_id, movie.title.as_str()), (8, "Arc"));
+            let d = movie.description;
+            assert_eq!(d.original_title.is_some(), key != "originalTitle", "{key}");
+            assert_eq!(d.overview.is_some(), key != "overview", "{key}");
+            assert_eq!(d.ratings.is_some(), key != "movieRatings", "{key}");
+            assert_eq!(d.translations.is_some(), key != "translations", "{key}");
+        }
+        let empty = decode("translations", serde_json::json!([]))
+            .unwrap()
+            .details();
+        assert_eq!(empty.unwrap().description.translations, Some(vec![]));
+        assert!(decode("tmdbId", serde_json::json!("8")).is_err());
+        assert!(decode("title", serde_json::json!(42)).is_err());
+    }
     #[test]
     fn certification_selection_never_substitutes_a_different_region() {
         let film = || {
