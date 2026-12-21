@@ -101,6 +101,33 @@ pub struct SearchRequest {
     /// Admitted searches that are still queued, running or waiting to retry.
     pub active_searches: i64,
 }
+/// Where a member stands relative to the library. Every member has exactly one state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "CollectionMemberState")]
+pub enum MemberState {
+    /// In the library with a movie file.
+    Downloaded,
+    /// In the library without a movie file.
+    NoFile,
+    /// Not in the library and blocked by an import-list or imported exclusion.
+    Excluded,
+    /// Not in the library; the latest graph marks it announced.
+    Announced,
+    /// Not in the library; the latest graph marks it in cinemas or released.
+    Available,
+    /// Not in the library and no release state is known (legacy or discovery-only membership).
+    Unknown,
+}
+/// The exclusions that keep a member out of automatic additions.
+#[derive(Clone, Debug, Serialize, ts_rs::TS)]
+#[ts(rename = "CollectionMemberExclusion")]
+pub struct MemberExclusion {
+    /// Import-list exclusion id; remove it with `DELETE /api/v1/importlist/exclusions/{id}`.
+    pub list_exclusion_id: Option<i64>,
+    /// An exclusion imported from a Radarr snapshot. It has no edit API and is shown read-only.
+    pub imported: bool,
+}
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "CollectionMovie")]
 pub struct Member {
@@ -115,6 +142,34 @@ pub struct Member {
     pub monitored: Option<bool>,
     /// Present when a collection added this movie with search-on-add enabled.
     pub search_request: Option<SearchRequest>,
+    pub state: MemberState,
+    pub has_file: bool,
+    pub exclusion: Option<MemberExclusion>,
+    /// Facts below come from the latest collection graph; null when that graph did not supply them.
+    pub original_title: Option<String>,
+    /// Title in the movies interface language, when the graph translated it.
+    pub translated_title: Option<String>,
+    pub overview: Option<String>,
+    /// For the configured certification country.
+    pub certification: Option<String>,
+    pub ratings: Vec<crate::metadata::MovieRating>,
+    /// Artwork route for the member poster; it may answer 404 until artwork is cached.
+    pub poster: Option<String>,
+}
+/// Member counts by [`MemberState`]; the six state counts sum to `total`.
+#[derive(Clone, Debug, Default, Serialize, ts_rs::TS)]
+#[ts(rename = "CollectionProgress")]
+pub struct Progress {
+    pub total: i64,
+    pub in_library: i64,
+    /// Library members that are monitored.
+    pub monitored: i64,
+    pub downloaded: i64,
+    pub no_file: i64,
+    pub excluded: i64,
+    pub announced: i64,
+    pub available: i64,
+    pub unknown: i64,
 }
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "MovieCollection")]
@@ -122,6 +177,8 @@ pub struct Collection {
     pub id: i64,
     pub tmdb_id: Option<i64>,
     pub title: String,
+    /// Collection title in the movies interface language, when the latest graph translated it.
+    pub translated_title: Option<String>,
     pub overview: Option<String>,
     pub monitored: bool,
     pub settings_revision: Option<i64>,
@@ -138,6 +195,10 @@ pub struct Collection {
     /// Search-on-add intents this collection committed that are still awaiting admission or whose
     /// admitted searches have not finished.
     pub searches_pending: i64,
+    pub progress: Progress,
+    /// Artwork routes; they may answer 404 until artwork is cached.
+    pub poster: Option<String>,
+    pub fanart: Option<String>,
     /// Members are listed by the detail endpoint only; list responses carry an empty array.
     pub movies: Vec<Member>,
 }
@@ -212,10 +273,72 @@ fn positive(id: i64) -> Result<i64> {
 /// queued, running or waiting to retry. Shared with the RefreshCollections progress counter.
 pub(crate) const OUTSTANDING_SEARCH: &str = "(q.status='pending' OR EXISTS(SELECT 1 FROM collection_search_commands k JOIN search_commands sc ON sc.id=k.command_id WHERE k.movie_id=q.movie_id AND sc.status IN ('queued','running','retry_wait')))";
 const ACTIVE_SEARCHES: &str = "(SELECT count(*) FROM collection_search_commands k JOIN search_commands sc ON sc.id=k.command_id WHERE k.movie_id=q.movie_id AND sc.status IN ('queued','running','retry_wait'))";
+/// Exclusion evidence for member `d` (catalog metadata); shared by detail, progress and adds.
+const LIST_EXCLUSION: &str = "(SELECT x.id FROM import_list_exclusions x WHERE x.media_type='movies' AND x.external_id=d.tmdb_id)";
+const IMPORTED_EXCLUSION: &str =
+    "EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1)";
+/// [`MemberState`] of member `m` with catalog row `d` and optional library movie `mv`.
+fn member_state_sql() -> String {
+    format!(
+        "CASE WHEN mv.id IS NOT NULL THEN CASE WHEN EXISTS(SELECT 1 FROM movie_files f WHERE f.movie_id=mv.id) THEN 'downloaded' ELSE 'no_file' END WHEN {LIST_EXCLUSION} IS NOT NULL OR {IMPORTED_EXCLUSION} THEN 'excluded' WHEN m.release_status='announced' THEN 'announced' WHEN m.release_status IN ('in_cinemas','released') THEN 'available' ELSE 'unknown' END"
+    )
+}
+pub(crate) fn artwork_path(kind: &str, tmdb_id: Option<i64>, cover: &str) -> Option<String> {
+    tmdb_id.map(|id| format!("/api/v1/artwork/{kind}/{id}/{cover}"))
+}
+fn corrupt() -> Error {
+    Error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "database_error",
+        "Collection member facts are unreadable",
+    )
+}
+fn member_state(value: &str) -> Result<MemberState> {
+    Ok(match value {
+        "downloaded" => MemberState::Downloaded,
+        "no_file" => MemberState::NoFile,
+        "excluded" => MemberState::Excluded,
+        "announced" => MemberState::Announced,
+        "available" => MemberState::Available,
+        "unknown" => MemberState::Unknown,
+        _ => {
+            return Err(Error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database_error",
+                "Collection member has an unknown state",
+            ));
+        }
+    })
+}
+async fn progress(c: &Connection, id: i64) -> Result<Progress> {
+    let row = c
+        .query(
+            &format!(
+                "SELECT count(*),count(mv.id),COALESCE(sum(mv.monitored),0),COALESCE(sum(s='downloaded'),0),COALESCE(sum(s='no_file'),0),COALESCE(sum(s='excluded'),0),COALESCE(sum(s='announced'),0),COALESCE(sum(s='available'),0),COALESCE(sum(s='unknown'),0) FROM (SELECT {} AS s,mv.id,mv.monitored FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id WHERE m.collection_id=?) mv",
+                member_state_sql()
+            ),
+            [id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?;
+    Ok(Progress {
+        total: row.get(0)?,
+        in_library: row.get(1)?,
+        monitored: row.get(2)?,
+        downloaded: row.get(3)?,
+        no_file: row.get(4)?,
+        excluded: row.get(5)?,
+        announced: row.get(6)?,
+        available: row.get(7)?,
+        unknown: row.get(8)?,
+    })
+}
 
 fn select() -> String {
     format!(
-        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}) FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
+        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}),c.translations_json FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
     )
 }
 
@@ -254,7 +377,24 @@ fn search_request(r: &libsql::Row, offset: i32) -> Result<Option<SearchRequest>>
     }))
 }
 
-async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result<Collection> {
+/// The movies interface language selects translated titles.
+async fn interface_language(c: &Connection) -> Result<&'static str> {
+    crate::library::ui_language(c, MediaDomain::Movies)
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database_error",
+                "Interface language could not be read",
+            )
+        })
+}
+async fn decode(
+    c: &Connection,
+    row: &libsql::Row,
+    with_members: bool,
+    language: &str,
+) -> Result<Collection> {
     let id: i64 = row.get(0)?;
     let total: i64 = row.get(11)?;
     let library: i64 = row.get(12)?;
@@ -273,27 +413,68 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
     if with_members {
         let mut rows = c
             .query(
-                &format!("SELECT d.id,d.tmdb_id,d.title,d.year,mv.id,mv.monitored,q.status,q.skip_reason,q.error_code,q.next_attempt_at,{ACTIVE_SEARCHES},m.release_status FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id LEFT JOIN collection_search_requests q ON q.movie_id=mv.id WHERE m.collection_id=? ORDER BY d.year IS NULL,d.year,d.title,d.id LIMIT 1001"),
+                &format!("SELECT d.id,d.tmdb_id,d.title,d.year,mv.id,mv.monitored,q.status,q.skip_reason,q.error_code,q.next_attempt_at,{ACTIVE_SEARCHES},m.release_status,{state},EXISTS(SELECT 1 FROM movie_files f WHERE f.movie_id=mv.id),{LIST_EXCLUSION},{IMPORTED_EXCLUSION},m.original_title,m.overview,m.certification,m.ratings_json,m.translations_json FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id LEFT JOIN collection_search_requests q ON q.movie_id=mv.id WHERE m.collection_id=? ORDER BY d.year IS NULL,d.year,d.title,d.id LIMIT 1001", state = member_state_sql()),
                 [id],
             )
             .await?;
         while let Some(r) = rows.next().await? {
+            let tmdb_id: Option<i64> = r.get(1)?;
+            let title: String = r.get(2)?;
+            let list_exclusion_id: Option<i64> = r.get(14)?;
+            let imported = r.get::<i64>(15)? != 0;
+            let translations = r
+                .get::<Option<String>>(20)?
+                .map(|v| crate::metadata::description::parse_translations(&v).ok_or_else(corrupt))
+                .transpose()?
+                .unwrap_or_default();
             movies.push(Member {
                 metadata_id: r.get(0)?,
-                tmdb_id: r.get(1)?,
-                title: r.get(2)?,
+                tmdb_id,
+                translated_title: crate::metadata::description::translated_title(
+                    &translations,
+                    language,
+                    &title,
+                ),
+                title,
                 year: r.get(3)?,
                 movie_id: r.get(4)?,
                 monitored: r.get::<Option<i64>>(5)?.map(|v| v != 0),
                 search_request: search_request(&r, 6)?,
                 release_status: r.get(11)?,
+                state: member_state(&r.get::<String>(12)?)?,
+                has_file: r.get::<i64>(13)? != 0,
+                exclusion: (list_exclusion_id.is_some() || imported).then_some(MemberExclusion {
+                    list_exclusion_id,
+                    imported,
+                }),
+                original_title: r.get(16)?,
+                overview: r.get(17)?,
+                certification: r.get(18)?,
+                ratings: r
+                    .get::<Option<String>>(19)?
+                    .map(|v| crate::metadata::description::parse_ratings(&v).ok_or_else(corrupt))
+                    .transpose()?
+                    .unwrap_or_default(),
+                poster: artwork_path("movie", tmdb_id, "poster"),
             });
         }
     }
+    let tmdb_id: Option<i64> = row.get(1)?;
+    let title: String = row.get(2)?;
+    let translations = row
+        .get::<Option<String>>(15)?
+        .map(|v| crate::metadata::description::parse_translations(&v).ok_or_else(corrupt))
+        .transpose()?
+        .unwrap_or_default();
     Ok(Collection {
         id,
-        tmdb_id: row.get(1)?,
-        title: row.get(2)?,
+        tmdb_id,
+        translated_title: crate::metadata::description::translated_title(
+            &translations,
+            language,
+            &title,
+        ),
+        title,
         overview: row.get(3)?,
         monitored: row.get::<i64>(4)? != 0,
         settings_revision: row.get(13)?,
@@ -308,6 +489,9 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
         library_movie_count: library,
         missing_movie_count: total - library,
         searches_pending: row.get(14)?,
+        progress: progress(c, id).await?,
+        poster: artwork_path("collection", tmdb_id, "poster"),
+        fanart: artwork_path("collection", tmdb_id, "fanart"),
         movies,
     })
 }
@@ -318,7 +502,7 @@ pub(crate) async fn read(c: &Connection, id: i64, with_members: bool) -> Result<
         .next()
         .await?
         .ok_or_else(missing)?;
-    decode(c, &row, with_members).await
+    decode(c, &row, with_members, interface_language(c).await?).await
 }
 
 async fn list(
@@ -365,9 +549,10 @@ async fn list(
             params![monitored, pattern, i64::from(limit), i64::from(offset)],
         )
         .await?;
+    let language = interface_language(&c).await?;
     let mut items = vec![];
     while let Some(row) = rows.next().await? {
-        items.push(decode(&c, &row, false).await?);
+        items.push(decode(&c, &row, false, language).await?);
     }
     Ok(Json(ApiPage {
         items,
@@ -721,8 +906,16 @@ pub(crate) async fn apply_graph(
         return Ok((0, 0));
     }
     c.execute(
-        "UPDATE movie_collections SET title=?,overview=?,last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),metadata_revision=metadata_revision+1,graph_complete=1 WHERE id=?",
-        params![graph.title.clone(), graph.overview.clone(), id],
+        "UPDATE movie_collections SET title=?,overview=?,translations_json=?,last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),metadata_revision=metadata_revision+1,graph_complete=1 WHERE id=?",
+        params![
+            graph.title.clone(),
+            graph.overview.clone(),
+            graph
+                .translations
+                .as_deref()
+                .and_then(crate::metadata::description::translations_json),
+            id
+        ],
     )
     .await?;
     // Provider artwork is recorded, never exposed here; a refresh is its invalidation point.
@@ -801,11 +994,27 @@ pub(crate) async fn apply_graph(
             params![metadata_id, id],
         )
         .await?;
+        let facts = &part.description;
         c.execute(
-            "INSERT INTO movie_collection_members(collection_id,metadata_id,origin,metadata_revision,release_status)
-             SELECT ?1,?2,'graph',metadata_revision,?3 FROM movie_collections WHERE id=?1
-             ON CONFLICT(collection_id,metadata_id) DO UPDATE SET origin='graph',metadata_revision=excluded.metadata_revision,release_status=excluded.release_status",
-            params![id, metadata_id, part.status.clone()],
+            "INSERT INTO movie_collection_members(collection_id,metadata_id,origin,metadata_revision,release_status,original_title,overview,certification,ratings_json,translations_json)
+             SELECT ?1,?2,'graph',metadata_revision,?3,?4,?5,?6,?7,?8 FROM movie_collections WHERE id=?1
+             ON CONFLICT(collection_id,metadata_id) DO UPDATE SET origin='graph',metadata_revision=excluded.metadata_revision,release_status=excluded.release_status,original_title=excluded.original_title,overview=excluded.overview,certification=excluded.certification,ratings_json=excluded.ratings_json,translations_json=excluded.translations_json",
+            params![
+                id,
+                metadata_id,
+                part.status.clone(),
+                facts.original_title.clone(),
+                facts.overview.clone(),
+                part.certification.clone(),
+                facts
+                    .ratings
+                    .as_deref()
+                    .and_then(crate::metadata::description::ratings_json),
+                facts
+                    .translations
+                    .as_deref()
+                    .and_then(crate::metadata::description::translations_json)
+            ],
         )
         .await?;
     }
@@ -1017,6 +1226,7 @@ mod tests {
                 tmdb_id: 10,
                 title: "Complete graph".into(),
                 overview: None,
+                translations: None,
                 images: None,
                 movies: (first..first + 1000)
                     .map(|id| CollectionMember {

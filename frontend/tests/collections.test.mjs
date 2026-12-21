@@ -101,3 +101,44 @@ test('list replacement, including search-progress polls, keeps only visible sele
   assert.deepEqual(visibleSelection([2],[]),[]);
   assert.deepEqual(visibleSelection([],[{id:1}]),[]);
 });
+
+// ---- Collection detail (#122): progress, ratings, titles, artwork and the exclusion editor ----
+import {MEMBER_STATES,memberStateText,downloadedPercent,progressLabel,ratingsLabel,titleLines,artworkSrc,exclusionInput,exclusionAction} from '../src/lib/collections-view.ts';
+
+const progress={total:6,in_library:2,monitored:1,downloaded:1,no_file:1,excluded:1,announced:1,available:1,unknown:1};
+test('progress states partition the total and label only present states',()=>{
+  assert.equal(MEMBER_STATES.reduce((n,s)=>n+progress[s],0),progress.total);
+  assert.equal(progressLabel(progress),'1 of 6 downloaded · 1 in library, no file · 1 available to add · 1 announced · 1 release unknown · 1 excluded');
+  assert.equal(progressLabel({...progress,no_file:0,available:0,announced:0,unknown:0,excluded:0,total:1}),'1 of 1 downloaded');
+  assert.equal(downloadedPercent(progress),17);
+  assert.equal(downloadedPercent({downloaded:0,total:0}),0);
+  assert.equal(downloadedPercent({downloaded:9,total:3}),100);
+  assert.equal(memberStateText('no_file'),'In library, no file');
+});
+test('ratings name sources and scale percent sources',()=>{
+  assert.equal(ratingsLabel([]),'');
+  assert.equal(ratingsLabel([{source:'tmdb',value:7.46,votes:1200,rating_type:'user'},{source:'rotten_tomatoes',value:91,votes:0,rating_type:'critic'},{source:'custom',value:5,votes:1,rating_type:null}]),
+    'TMDb 7.5 (1,200 votes) · Rotten Tomatoes 91% · custom 5.0 (1 vote)');
+});
+test('translated title leads and the original title is kept',()=>{
+  assert.deepEqual(titleLines({title:'Arc One',translated_title:'Boginn eitt',original_title:'Arco Uno'}),{primary:'Boginn eitt',secondary:['Arc One','Original title: Arco Uno']});
+  assert.deepEqual(titleLines({title:'Arc One',translated_title:null,original_title:'Arc One'}),{primary:'Arc One',secondary:[]});
+  assert.deepEqual(titleLines({title:'Arc',translated_title:null,original_title:null}),{primary:'Arc',secondary:[]});
+});
+test('only same-origin artwork routes become image sources',()=>{
+  assert.equal(artworkSrc('/api/v1/artwork/movie/201/poster'),'/api/v1/artwork/movie/201/poster');
+  assert.equal(artworkSrc('/api/v1/artwork/person/7/headshot'),'/api/v1/artwork/person/7/headshot');
+  for(const bad of [null,undefined,'','https://image.tmdb.org/t/p/x.jpg','//evil/api/v1/artwork/movie/1/poster','/api/v1/artwork/movie/0/poster','/api/v1/artwork/movie/1/../x','/api/v1/artwork/series/1/poster','javascript:alert(1)'])
+    assert.equal(artworkSrc(bad),null,String(bad));
+});
+test('exclusion editor actions follow the member exclusion',()=>{
+  const m={tmdb_id:204,title:' Arc Four ',year:2030,exclusion:null};
+  assert.deepEqual(exclusionInput(m),{media_type:'movies',external_id:204,title:'Arc Four',year:2030});
+  assert.deepEqual(exclusionInput({...m,year:null}),{media_type:'movies',external_id:204,title:'Arc Four'});
+  assert.equal(exclusionInput({...m,tmdb_id:null}),null);
+  assert.equal(exclusionInput({...m,title:'  '}),null);
+  assert.deepEqual(exclusionAction(m),{kind:'add'});
+  assert.deepEqual(exclusionAction({...m,exclusion:{list_exclusion_id:9,imported:true}}),{kind:'remove',id:9});
+  assert.deepEqual(exclusionAction({...m,exclusion:{list_exclusion_id:null,imported:true}}),{kind:'imported'});
+  assert.deepEqual(exclusionAction({...m,tmdb_id:null}),{kind:'none'});
+});

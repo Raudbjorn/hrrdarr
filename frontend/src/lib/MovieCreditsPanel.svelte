@@ -2,8 +2,9 @@
   import { onMount } from 'svelte';
   import type { MovieCredit } from './api.generated';
   import { listMovieAlternativeTitles, listMovieCredits } from './api';
-  import { artworkPath } from './artwork';
+  import { artworkSrc } from './collections-view';
   import ArtworkImage from './ArtworkImage.svelte';
+  import MovieFactsPanel from './MovieFactsPanel.svelte';
 
   let { movieId }: { movieId: number } = $props();
   let titles = $derived(listMovieAlternativeTitles(movieId));
@@ -13,8 +14,7 @@
   const groups = [{kind: 'cast', label: 'Cast'}, {kind: 'crew', label: 'Crew'}] as const;
   const personLink = (id: number) => Number.isSafeInteger(id) && id > 0 ? `https://www.themoviedb.org/person/${id}` : null;
   // Headshots come from hrrdarr's artwork cache, never straight from the provider.
-  const headshot = (credit: MovieCredit) =>
-    credit.images.some(image => image.cover_type === 'headshot') ? artworkPath('person', credit.person_tmdb_id) : null;
+  const headshot = (credit: MovieCredit): string | null => artworkSrc(credit.headshot);
   async function load() {
     const captured = movieId, version = ++generation;
     loading = true; error = ''; credits = [];
@@ -30,6 +30,8 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++generation; }; });
 </script>
+
+<MovieFactsPanel {movieId} />
 
 <section aria-label="Alternative titles">
   <h2>Alternative titles</h2>

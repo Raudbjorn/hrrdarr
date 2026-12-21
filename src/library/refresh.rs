@@ -236,6 +236,7 @@ pub(crate) async fn movie_facts(
     ) {
         crate::artwork::record_sources(c, owner, images).await?;
     }
+    let description_changed = description_replace(c, id, &detail.description).await?;
     if changed {
         values.push(id.into());
         c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,certification=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
@@ -254,7 +255,60 @@ pub(crate) async fn movie_facts(
             .await?;
         }
     }
-    Ok(changed || aliases_changed || credits_changed)
+    Ok(changed || aliases_changed || credits_changed || description_changed)
+}
+
+/// Caller owns the transaction. Each supplied group replaces its stored value and an absent group
+/// preserves it. Ratings and translations drift upstream, so unlike identity facts a differing
+/// stored value is never an adoption conflict: the newest provider response wins.
+async fn description_replace(
+    c: &Connection,
+    id: i64,
+    description: &crate::metadata::MovieDescription,
+) -> Result<bool> {
+    use crate::metadata::description::{ratings_json, translations_json};
+    let row = c
+        .query(
+            "SELECT original_title,overview,ratings_json,translations_json FROM movie_metadata WHERE id=?",
+            [id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error::TargetChanged)?;
+    let prior: [Option<String>; 4] = [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?];
+    drop(row);
+    // None is an absent group; the stored value stays.
+    let supplied: [Option<String>; 4] = [
+        description.original_title.clone(),
+        description.overview.clone(),
+        description
+            .ratings
+            .as_deref()
+            .map(|v| ratings_json(v).ok_or(Error::Conflict))
+            .transpose()?,
+        description
+            .translations
+            .as_deref()
+            .map(|v| translations_json(v).ok_or(Error::Conflict))
+            .transpose()?,
+    ];
+    let mut next = prior.clone();
+    for (slot, value) in next.iter_mut().zip(supplied) {
+        if value.is_some() {
+            *slot = value;
+        }
+    }
+    if next == prior {
+        return Ok(false);
+    }
+    let [original_title, overview, ratings, translations] = next;
+    c.execute(
+        "UPDATE movie_metadata SET original_title=?,overview=?,ratings_json=?,translations_json=? WHERE id=?",
+        params![original_title, overview, ratings, translations, id],
+    )
+    .await?;
+    Ok(true)
 }
 
 type CreditRow = (

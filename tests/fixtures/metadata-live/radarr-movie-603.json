@@ -69,7 +69,24 @@
   ],
   "Keywords": [
     "allegory",
-    "artificial intelligence (a.i.)"
+    "artificial intelligence (a.i.)",
+    "chosen one",
+    "christ allegory",
+    "christ figure",
+    "christian allegory",
+    "cyberpunk",
+    "dystopia",
+    "fortune teller",
+    "gnosticism",
+    "insurgence",
+    "man vs machine",
+    "martial arts",
+    "messiah",
+    "philosophy",
+    "prophecy",
+    "saving the world",
+    "simulated reality ",
+    "wonder"
   ],
   "Collection": {
     "TmdbId": 2344,
@@ -86,6 +103,11 @@
     {
       "Language": "en",
       "Title": "Μάτριξ",
+      "Type": "Tmdb"
+    },
+    {
+      "Language": "ko",
+      "Title": "매트릭스",
       "Type": "Tmdb"
     }
   ],
@@ -110,6 +132,17 @@
       "Title": "Matris",
       "Overview": "Hadisələri XXII əsrdə cərəyan edən film, Yer kürəsini artıq idarə edən nəhəng və qüdrətli kompüterlərə qarşı mübarizə aparan gizli üsyançılar qrupuna qoşulan bir kompüter hakerinin hekayəsindən bəhs edir.",
       "Images": []
+    },
+    {
+      "Language": "be-BY",
+      "Title": "Матрыца",
+      "Overview": "",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/zYcgg95eAb6nxZU885qiEDIQJUt.jpg"
+        }
+      ]
     }
   ],
   "Recommendations": [
@@ -124,6 +157,14 @@
     {
       "TmdbId": 70160,
       "Title": "The Hunger Games"
+    },
+    {
+      "TmdbId": 524434,
+      "Title": "Eternals"
+    },
+    {
+      "TmdbId": 644,
+      "Title": "A.I. Artificial Intelligence"
     }
   ],
   "Credits": {
@@ -191,12 +232,36 @@
     {
       "TmdbId": 79,
       "Name": "Village Roadshow Pictures"
+    },
+    {
+      "TmdbId": 372,
+      "Name": "Groucho II Film Partnership"
+    },
+    {
+      "TmdbId": 1885,
+      "Name": "Silver Pictures"
+    },
+    {
+      "TmdbId": 174,
+      "Name": "Warner Bros. Pictures"
     }
   ],
   "Certifications": [
     {
-      "Country": "GB",
-      "Certification": "15"
+      "Country": "AR",
+      "Certification": "13"
+    },
+    {
+      "Country": "AU",
+      "Certification": "M"
+    },
+    {
+      "Country": "BE",
+      "Certification": "12"
+    },
+    {
+      "Country": "BG",
+      "Certification": "C"
     },
     {
       "Country": "US",

@@ -613,4 +613,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "artwork_cache",
         include_str!("../../migrations/0165_artwork_cache.sql"),
     ),
+    (
+        "movie_detail_facts",
+        include_str!("../../migrations/0166_movie_detail_facts.sql"),
+    ),
 ];

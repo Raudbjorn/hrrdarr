@@ -1,5 +1,5 @@
 // Pure helpers for the Movie Collections panel. Policy rules mirror src/collections.rs.
-import type { CollectionPatch, CollectionRefreshCommand, CollectionSearchRequest, CommandStatus, MinimumAvailability, MovieCollection } from './api.generated';
+import type { CollectionMemberState, CollectionMovie, CollectionPatch, CollectionProgress, CollectionRefreshCommand, CollectionSearchRequest, CommandStatus, ImportListExclusionInput, MinimumAvailability, MovieCollection, MovieRating } from './api.generated';
 
 export const PAGE_SIZE = 25;
 export const POLL_INTERVAL_MS = 1_000;
@@ -153,4 +153,70 @@ export function searchRequestText(request: CollectionSearchRequest | null): stri
   if (!request.error_code) return 'search queued';
   const reason = SEARCH_DEFERRALS[request.error_code] ?? request.error_code;
   return `search waiting: ${reason}; retrying automatically`;
+}
+
+/** Member states in display order; the six counts of a collection's progress sum to its total. */
+export const MEMBER_STATES: readonly CollectionMemberState[] = ['downloaded', 'no_file', 'available', 'announced', 'unknown', 'excluded'];
+export const MEMBER_STATE_LABELS: Record<CollectionMemberState, string> = {
+  downloaded: 'Downloaded', no_file: 'In library, no file', available: 'Available to add', announced: 'Announced', unknown: 'Release unknown', excluded: 'Excluded',
+};
+export const memberStateText = (state: CollectionMemberState): string => MEMBER_STATE_LABELS[state] ?? state;
+
+/** Share of members downloaded, 0 to 100, for a progress bar; an empty collection is 0. */
+export const downloadedPercent = (p: Pick<CollectionProgress, 'downloaded' | 'total'>): number =>
+  p.total > 0 ? Math.round(Math.min(Math.max(p.downloaded / p.total, 0), 1) * 100) : 0;
+
+/** e.g. "2 of 5 downloaded · 1 in library, no file · 1 announced"; zero counts are left out. */
+export function progressLabel(p: CollectionProgress): string {
+  const head = `${p.downloaded} of ${p.total} downloaded`;
+  const parts = MEMBER_STATES.filter(s => s !== 'downloaded' && p[s] > 0).map(s => `${p[s]} ${MEMBER_STATE_LABELS[s].toLowerCase()}`);
+  return [head, ...parts].join(' · ');
+}
+
+const RATING_SOURCES: Record<string, string> = { tmdb: 'TMDb', imdb: 'IMDb', metacritic: 'Metacritic', rotten_tomatoes: 'Rotten Tomatoes', trakt: 'Trakt' };
+const ratingValue = (r: MovieRating): string => {
+  if (!Number.isFinite(r.value)) return '?';
+  // Percent-scale sources are whole numbers; ten-point scales keep one decimal.
+  return r.source === 'metacritic' || r.source === 'rotten_tomatoes' ? `${Math.round(r.value)}%` : r.value.toFixed(1);
+};
+/** e.g. "TMDb 7.5 (120 votes) · Rotten Tomatoes 91%"; empty when unrated. */
+export function ratingsLabel(ratings: readonly MovieRating[]): string {
+  return ratings.map(r => {
+    const name = RATING_SOURCES[r.source] ?? r.source;
+    const votes = r.votes > 0 ? ` (${r.votes.toLocaleString('en')} ${r.votes === 1 ? 'vote' : 'votes'})` : '';
+    return `${name} ${ratingValue(r)}${votes}`;
+  }).join(' · ');
+}
+
+/**
+ * Translated title first when the provider translated it into the interface language; the
+ * original-language title is added when it differs from what is shown.
+ */
+export function titleLines(m: Pick<CollectionMovie, 'title' | 'translated_title' | 'original_title'>): { primary: string; secondary: string[] } {
+  const primary = m.translated_title ?? m.title;
+  const secondary: string[] = [];
+  if (m.translated_title && m.translated_title !== m.title) secondary.push(m.title);
+  if (m.original_title && m.original_title !== primary && m.original_title !== m.title) secondary.push(`Original title: ${m.original_title}`);
+  return { primary, secondary };
+}
+
+/** Artwork routes are same-origin server paths; anything else is never used as an image source. */
+export const artworkSrc = (path: string | null | undefined): string | null =>
+  typeof path === 'string' && /^\/api\/v1\/artwork\/(movie|collection|person)\/[1-9]\d{0,15}\/[a-z]+$/.test(path) ? path : null;
+
+/** Import-list exclusion for a member, or null when the member has no TMDb identity. */
+export function exclusionInput(m: Pick<CollectionMovie, 'tmdb_id' | 'title' | 'year'>): ImportListExclusionInput | null {
+  if (m.tmdb_id === null || !Number.isSafeInteger(m.tmdb_id) || m.tmdb_id <= 0) return null;
+  const title = m.title.trim().slice(0, 1024);
+  if (!title) return null;
+  const year = m.year !== null && m.year >= 1 && m.year <= 9999 ? m.year : undefined;
+  return { media_type: 'movies', external_id: m.tmdb_id, title, ...(year === undefined ? {} : { year }) };
+}
+
+/** What the exclusion editor can do for a member. */
+export type ExclusionAction = { kind: 'add' } | { kind: 'remove'; id: number } | { kind: 'imported' } | { kind: 'none' };
+export function exclusionAction(m: Pick<CollectionMovie, 'tmdb_id' | 'title' | 'year' | 'exclusion'>): ExclusionAction {
+  if (m.exclusion?.list_exclusion_id != null) return { kind: 'remove', id: m.exclusion.list_exclusion_id };
+  if (m.exclusion?.imported) return { kind: 'imported' };
+  return exclusionInput(m) ? { kind: 'add' } : { kind: 'none' };
 }

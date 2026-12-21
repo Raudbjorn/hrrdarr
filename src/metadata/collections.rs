@@ -28,6 +28,8 @@ pub struct CollectionDetails {
     pub tmdb_id: i64,
     pub title: String,
     pub overview: Option<String>,
+    /// Collection title per language; `None` when absent or malformed.
+    pub translations: Option<Vec<super::TitleTranslation>>,
     pub images: Option<Vec<CollectionImage>>,
     pub movies: Vec<CollectionMember>,
 }
@@ -113,13 +115,16 @@ impl WireAssociation {
         }
     }
 }
+#[cfg(test)]
+pub(super) type WireCollectionForTest = WireCollection;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WireCollection {
+pub(super) struct WireCollection {
     tmdb_id: i64,
     name: String,
     overview: Option<String>,
     images: Option<Vec<WireImage>>,
+    translations: Option<Vec<super::description::WireTranslation>>,
     // No default: absent/null cannot erase an existing graph.
     parts: Vec<WireMember>,
 }
@@ -192,7 +197,7 @@ fn images(value: Option<Vec<WireImage>>) -> Result<Option<Vec<CollectionImage>>>
         })
         .transpose()
 }
-fn rating_map<'de, D: serde::Deserializer<'de>>(
+pub(super) fn rating_map<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<BTreeMap<String, Option<CollectionRating>>>, D::Error> {
     struct Ratings(BTreeMap<String, Option<CollectionRating>>);
@@ -234,8 +239,38 @@ fn rating(v: &CollectionRating) -> Result<()> {
     optional_text(v.r#type.clone(), 128, false)?;
     Ok(())
 }
+/// Bounds shared by the movie and collection-part rating fields.
+pub(super) fn validate_ratings(
+    keyed: Option<&BTreeMap<String, Option<CollectionRating>>>,
+    legacy: Option<&[CollectionRating]>,
+) -> Result<()> {
+    if let Some(ratings) = keyed {
+        if ratings.len() > 16 {
+            return Err(MetadataError::InvalidResponse);
+        }
+        for (key, v) in ratings {
+            text(key, 64, false)?;
+            if let Some(v) = v {
+                rating(v)?;
+            }
+        }
+    }
+    if let Some(ratings) = legacy {
+        if ratings.len() > 16 {
+            return Err(MetadataError::InvalidResponse);
+        }
+        for v in ratings {
+            rating(v)?;
+        }
+    }
+    Ok(())
+}
 impl WireCollection {
+    #[cfg(test)]
     fn normalize(self, requested: i64) -> Result<CollectionDetails> {
+        self.normalize_for(requested, "us")
+    }
+    pub(super) fn normalize_for(self, requested: i64, country: &str) -> Result<CollectionDetails> {
         identity(self.tmdb_id)?;
         if self.tmdb_id != requested || self.parts.len() > MAX_COLLECTION_MEMBERS {
             return Err(MetadataError::InvalidResponse);
@@ -247,35 +282,36 @@ impl WireCollection {
             if !ids.insert(part.movie.tmdb_id) {
                 return Err(MetadataError::InvalidResponse);
             }
-            if let Some(ratings) = &part.movie_ratings {
-                if ratings.len() > 16 {
-                    return Err(MetadataError::InvalidResponse);
-                }
-                for (key, v) in ratings {
-                    text(key, 64, false)?;
-                    if let Some(v) = v {
-                        rating(v)?;
-                    }
-                }
-            }
-            if let Some(ratings) = &part.ratings {
-                if ratings.len() > 16 {
-                    return Err(MetadataError::InvalidResponse);
-                }
-                for v in ratings {
-                    rating(v)?;
-                }
-            }
-            let movie = part.movie.details()?;
+            validate_ratings(part.movie_ratings.as_ref(), part.ratings.as_deref())?;
+            let original_language = part.movie.original_language.clone();
+            let mut movie = part.movie.details_for(country)?;
             let collection = movie.collection.clone();
             if matches!(&collection, CollectionAssociation::Present(c) if c.tmdb_id != requested) {
                 return Err(MetadataError::InvalidResponse);
             }
+            let original_title = optional_text(part.original_title, 1024, false)?;
+            let overview = optional_text(part.overview, 65536, true)?;
+            // Part-level fields shadow the flattened movie fields; the description is rebuilt
+            // from them so a member carries the same descriptive facts as a movie lookup.
+            movie.description = super::MovieDescription {
+                original_title: original_title.clone(),
+                overview: overview.clone(),
+                ratings: super::description::ratings(
+                    part.movie_ratings.as_ref(),
+                    part.ratings.as_deref(),
+                ),
+                translations: super::description::with_original(
+                    movie.description.translations.take(),
+                    original_language.as_deref(),
+                    original_title.as_deref(),
+                ),
+            }
+            .validated()?;
             members.push(CollectionMember {
                 movie,
                 collection,
-                original_title: optional_text(part.original_title, 1024, false)?,
-                overview: optional_text(part.overview, 65536, true)?,
+                original_title,
+                overview,
                 images: images(part.images)?,
                 ratings: part.movie_ratings,
                 legacy_ratings: part.ratings,
@@ -283,6 +319,7 @@ impl WireCollection {
         }
         Ok(CollectionDetails {
             tmdb_id: self.tmdb_id,
+            translations: super::description::translations(self.translations).unwrap_or_default(),
             title: self.name,
             overview: optional_text(self.overview, 65536, true)?,
             images: images(self.images)?,
@@ -299,11 +336,19 @@ pub(crate) fn decode_collection(json: &str, id: i64) -> Result<CollectionDetails
 }
 impl MetadataClient {
     pub async fn collection(&self, id: i64) -> Result<CollectionDetails> {
+        self.collection_for_country(id, "us").await
+    }
+    /// Member certifications are selected for `country`, as for movie lookups.
+    pub async fn collection_for_country(
+        &self,
+        id: i64,
+        country: &str,
+    ) -> Result<CollectionDetails> {
         input_id(id)?;
         let wire: WireCollection = self
             .fetch(false, &format!("movie/collection/{id}"), &[])
             .await?;
-        wire.normalize(id)
+        wire.normalize_for(id, country)
     }
     pub(crate) async fn configured_movie_with_collection(
         &self,

@@ -457,6 +457,7 @@ fn router_parts(
         .merge(hrrdarr::metadata_consumers::router(state.db.clone()))
         .merge(hrrdarr::credits::router(state.db.clone()))
         .merge(hrrdarr::artwork::router(artwork))
+        .merge(hrrdarr::movie_facts::router(state.db.clone()))
         .merge(hrrdarr::library::router(state.db.clone()))
         .merge(hrrdarr::library::metadata_router(
             state.db.clone(),

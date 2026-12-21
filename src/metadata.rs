@@ -88,12 +88,14 @@ impl From<HttpError> for MetadataError {
     }
 }
 pub mod collections;
+pub mod description;
 pub(crate) mod scene;
 pub mod tv_source;
 pub use collections::{
     CollectionAssociation, CollectionDetails, CollectionMember, CollectionSummary,
     MovieWithCollection,
 };
+pub use description::{MovieDescription, MovieRating, TitleTranslation};
 
 type Result<T> = std::result::Result<T, MetadataError>;
 /// An identity of another catalog that the TV catalog can map to a TVDB series.
@@ -173,6 +175,9 @@ pub struct MovieDetails {
     #[serde(skip)]
     #[ts(skip)]
     pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
+    /// Original title, overview, ratings and title translations; each group is sparse.
+    #[serde(default)]
+    pub description: MovieDescription,
 }
 pub use collections::CollectionSummary as CollectionRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -860,6 +865,12 @@ struct Movie {
     credits: Option<WireCredits>,
     // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
     images: Option<serde_json::Value>,
+    original_title: Option<String>,
+    overview: Option<String>,
+    #[serde(default, deserialize_with = "collections::rating_map")]
+    movie_ratings: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    ratings: Option<Vec<collections::CollectionRating>>,
+    translations: Option<Vec<description::WireTranslation>>,
 }
 // A supplied set must contain both groups so partial payloads cannot silently erase credits.
 #[derive(Deserialize)]
@@ -937,7 +948,7 @@ impl Movie {
     fn details(self) -> Result<MovieDetails> {
         self.details_for("us")
     }
-    fn details_for(self, country: &str) -> Result<MovieDetails> {
+    fn details_for(mut self, country: &str) -> Result<MovieDetails> {
         // Older sources published one US certification. Never relabel that value
         // as a selected foreign region when the array is absent.
         let selected = match self.certifications {
@@ -950,6 +961,15 @@ impl Movie {
             None => None,
         };
         let collection = self.collection.normalize()?;
+        let original_code = self.original_language.clone();
+        let description = movie_description(
+            original_code.as_deref(),
+            self.original_title.take(),
+            self.overview.take(),
+            self.movie_ratings.take(),
+            self.ratings.take(),
+            self.translations.take(),
+        )?;
         identity(self.tmdb_id)?;
         text(&self.title, 1024, false)?;
         let year = self.year.filter(|year| *year != 0);
@@ -1060,8 +1080,37 @@ impl Movie {
             credits: credits.map(validate_credits).transpose()?,
             collection,
             images: title_images(self.images),
+            description,
         })
     }
+}
+/// Descriptive facts never decide whether a movie can be added or refreshed: a malformed group
+/// is dropped (treated as absent, so stored values stay) instead of rejecting the response.
+fn movie_description(
+    original_language: Option<&str>,
+    original_title: Option<String>,
+    overview: Option<String>,
+    keyed: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    legacy: Option<Vec<collections::CollectionRating>>,
+    translations: Option<Vec<description::WireTranslation>>,
+) -> Result<MovieDescription> {
+    use description::{MAX_ORIGINAL_TITLE_BYTES, MAX_OVERVIEW_BYTES, blank_is_none};
+    let ratings = collections::validate_ratings(keyed.as_ref(), legacy.as_deref())
+        .ok()
+        .and_then(|()| description::ratings(keyed.as_ref(), legacy.as_deref()));
+    let original_title =
+        blank_is_none(original_title, MAX_ORIGINAL_TITLE_BYTES, false).unwrap_or_default();
+    MovieDescription {
+        translations: description::with_original(
+            description::translations(translations).unwrap_or_default(),
+            original_language,
+            original_title.as_deref(),
+        ),
+        original_title,
+        overview: blank_is_none(overview, MAX_OVERVIEW_BYTES, true).unwrap_or_default(),
+        ratings,
+    }
+    .validated()
 }
 fn validate_year(value: Option<i64>) -> Result<()> {
     if value.is_some_and(|year| !(1..=9999).contains(&year)) {
@@ -1224,6 +1273,7 @@ impl MovieDetails {
         self.genres = canonical_set(self.genres)?;
         self.keywords = canonical_set(self.keywords)?;
         self.credits = self.credits.map(validate_credits).transpose()?;
+        self.description = self.description.validated()?;
         if self.runtime.is_some_and(|v| !(0..=10080).contains(&v))
             || self
                 .original_language
@@ -1740,8 +1790,8 @@ mod tests {
 
         let graph = client.collection(2344).await.unwrap();
         assert_eq!(graph.title, "The Matrix Collection");
-        assert_eq!(graph.movies.len(), 4);
-        assert!(graph.movies.iter().any(|m| m.movie.tmdb_id == 603));
+        let members: Vec<i64> = graph.movies.iter().map(|m| m.movie.tmdb_id).collect();
+        assert_eq!(members, [603, 604]);
 
         let found = client.lookup_movie("the matrix").await.unwrap();
         assert!(found.iter().any(|r| r.external_id == 603));
