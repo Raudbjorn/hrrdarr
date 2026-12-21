@@ -529,7 +529,7 @@ impl Service {
                 None => registry::retire_entry(&c, entry.id).await?,
             }
         }
-        let url = registry::source(&c, owner, cover)
+        let (url, revision) = registry::source(&c, owner, cover)
             .await?
             .ok_or(Failure::Missing)?;
         let Some(admitted) = fetch::admit(&url) else {
@@ -559,19 +559,20 @@ impl Service {
         }
         match (result, stale) {
             (Ok(fetch::Fetched::NotModified), Some((entry, image))) => {
-                registry::mark_validated(&c, entry.id).await?;
+                registry::mark_validated(&c, entry.id, revision).await?;
                 log_fetch(owner, cover, "not_modified", None);
                 Ok(image)
             }
             (Ok(fetch::Fetched::NotModified), None) => Err(Failure::Upstream),
             (Ok(fetch::Fetched::Body(body)), _) => {
-                self.publish(&c, &dir, owner, cover, &url, body).await
+                self.publish(&c, &dir, owner, cover, (&url, revision), body)
+                    .await
             }
             (Err(error), Some((entry, image))) => {
                 // A copy of the same source beats nothing. Treat it as checked so later requests
                 // do not each wait on the failing provider; the next refresh marks it stale again.
                 log_fetch(owner, cover, "revalidation_failed", Some(error));
-                registry::mark_validated(&c, entry.id).await?;
+                registry::mark_validated(&c, entry.id, revision).await?;
                 Ok(image)
             }
             (Err(error), None) => {
@@ -627,7 +628,7 @@ impl Service {
         dir: &std::path::Path,
         owner: ArtworkOwner,
         cover: CoverType,
-        url: &str,
+        (url, revision): (&str, i64),
         body: fetch::Body,
     ) -> Result<Image, Failure> {
         let sha256 = crate::db::sha256_hex(&body.bytes);
@@ -654,6 +655,7 @@ impl Service {
             cover,
             registry::NewEntry {
                 url,
+                revision,
                 file_name: &name,
                 sha256: &sha256,
                 length: bytes.len(),
