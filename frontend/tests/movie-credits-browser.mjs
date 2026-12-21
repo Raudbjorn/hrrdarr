@@ -17,12 +17,16 @@ const errors = [], writes = [], external = [], blockedImages = [];
 page.on('pageerror', error => errors.push(error.message));
 page.on('dialog', dialog => {errors.push(`Unexpected dialog: ${dialog.message()}`); void dialog.dismiss();});
 page.on('request', request => {if (!['GET', 'HEAD'].includes(request.method())) writes.push([request.method(), new URL(request.url()).pathname]);});
-// Block the known fixture image before network to exercise image-error fallback without contacting TMDb.
+// Headshots load only through the local artwork route (#122); block those image requests to exercise the
+// image-error fallback deterministically. Any other host, including the provider's remote URL, is a failure.
 await page.route('**/*', route => {
   const url = new URL(route.request().url());
   if (['http:', 'https:'].includes(url.protocol) && url.hostname !== '127.0.0.1') {
-    if (url.href === 'https://image.tmdb.org/t/p/original/owned-credits-missing.jpg' && route.request().resourceType() === 'image') blockedImages.push(url.href);
-    else external.push(url.href);
+    external.push(url.href);
+    return route.abort();
+  }
+  if (/^\/api\/v1\/artwork\/person\/[1-9][0-9]*\/headshot$/.test(url.pathname) && route.request().resourceType() === 'image') {
+    blockedImages.push(url.pathname);
     return route.abort();
   }
   return route.continue();
@@ -185,6 +189,8 @@ try {
   assert.equal(writes.length, beforeViewing + 4, 'Only the four explicit metadata refreshes may write');
   assert.ok(writes.slice(beforeViewing).every(([method, path]) => method === 'POST' && path === '/api/v1/metadata-refresh/commands'));
   assert.ok(blockedImages.length > 0, 'Failed-image path must actually be exercised');
+  // Only credits whose provider listed a headshot request one, and only through the artwork route.
+  assert.ok(blockedImages.every(path => path === '/api/v1/artwork/person/1000/headshot'), JSON.stringify(blockedImages));
   assert.deepEqual(external, []); assert.deepEqual(errors, []);
-  console.log('PASS actual grouped credits add/read (105 rows), namesakes/multiple roles, blocked-image fallback, escaped text/safe links/mobile; actual refresh replacement with stable ID, absent preserves, malformed atomic rejection and empty clears; settings/files preserved and viewing read-only. Image failure, read-error, incomplete-page and delayed-response lifecycle cases use explicit interception; no external network.');
+  console.log('PASS actual grouped credits add/read (105 rows), namesakes/multiple roles, artwork-route headshot fallback, escaped text/safe links/mobile; actual refresh replacement with stable ID, absent preserves, malformed atomic rejection and empty clears; settings/files preserved and viewing read-only. Image failure, read-error, incomplete-page and delayed-response lifecycle cases use explicit interception; no external network.');
 } finally {try {await mode(0);} finally {await browser.close();}}
