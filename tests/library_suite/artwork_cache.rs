@@ -482,6 +482,16 @@ async fn refresh_records_title_and_headshot_sources() -> TestResult {
     tx.commit().await?;
     env.image("/api/v1/artwork/movie/101/poster", &gif(5)).await;
     assert_eq!(env.fixture.hits("/evil.example/fanart.gif"), 0);
+    // The credits were unchanged, yet the refresh re-observed the headshot: its cached copy is
+    // stale and the next request revalidates it with the provider.
+    assert_eq!(
+        env.scalar("SELECT stale FROM artwork_cache WHERE domain='person' AND retired=0")
+            .await,
+        1
+    );
+    env.image("/api/v1/artwork/person/55/headshot", &gif(4))
+        .await;
+    assert_eq!(env.fixture.hits("/image.tmdb.org/t/p/original/face.gif"), 2);
     Ok(())
 }
 
@@ -599,6 +609,11 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
     assert!(local.get("etag").is_none());
     env.image("/radarr/api/v3/mediacover/3/poster-500.gif", &gif(9))
         .await;
+    // A V3 request for another extension still prefers the local companion over the cache.
+    let other = env
+        .image("/radarr/api/v3/mediacover/3/poster.jpg", &gif(9))
+        .await;
+    assert_eq!(other["cache-control"], "private, no-store");
     assert_eq!(env.fixture.hits(POSTER_PATH), 1);
     Ok(())
 }
@@ -934,5 +949,36 @@ async fn databases_sharing_a_directory_never_purge_each_others_artwork() -> Test
     // The file is a genuine stray for b: b's own purge removes it.
     assert_eq!(artwork::purge_retired(&b, 100).await?, 1);
     assert!(!dir_b.join(name).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_source_replaced_during_its_download_is_not_served() -> TestResult {
+    let env = Env::new().await?;
+    let owner = ArtworkOwner::movie(60).unwrap();
+    let url = format!("{}/api/v1/artwork/movie/60/poster", env.base);
+    env.fixture.image(POSTER_PATH, gif(60));
+    env.fixture.delay_ms.store(1_500, Ordering::SeqCst);
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    let request = tokio::spawn(env.client.get(url).send());
+    // The provider has the request; a refresh now records a different poster.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while env.fixture.hits(POSTER_PATH) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "download never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    env.fixture.delay_ms.store(0, Ordering::SeqCst);
+    let next = "https://image.tmdb.org/t/p/original/next.gif";
+    env.fixture
+        .image("/image.tmdb.org/t/p/original/next.gif", gif(61));
+    env.record(owner, &[(CoverType::Poster, next)]).await;
+    // The superseded bytes are neither served nor cached.
+    assert_eq!(request.await??.status(), 409);
+    assert!(env.cache_files().is_empty());
+    assert_eq!(env.scalar("SELECT count(*) FROM artwork_cache").await, 0);
+    env.image("/api/v1/artwork/movie/60/poster", &gif(61)).await;
     Ok(())
 }

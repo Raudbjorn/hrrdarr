@@ -111,8 +111,10 @@ cached copy of the provider image recorded for that owner and cover:
   checked when a source is recorded, again before each fetch and for each of up
   to three redirects. Recording also skips URLs whose path ends in `.svg`,
   because only raster images are served. The server rejects bodies over 8 MiB, compressed bodies, and
-  bodies whose JPEG, PNG, GIF or WebP envelope does not match the declared
-  `Content-Type`. Downloads have connect, read and 30-second total timeouts. At
+  bodies whose JPEG, PNG, GIF or WebP structure does not match the declared
+  `Content-Type`. The structure check walks the format's segments, chunks or
+  blocks without decoding pixels: it requires non-empty dimensions, image data
+  and an end exactly at the end of the body (PNG chunk CRCs included). Downloads have connect, read and 30-second total timeouts. At
   most four downloads run at once, and concurrent requests for one image share
   one download.
 - **Storage.** Files are written to a directory beside the database, named after

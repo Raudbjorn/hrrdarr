@@ -53,10 +53,17 @@ const FAILURE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 const MAX_REMEMBERED_FAILURES: usize = 4096;
 /// Retired cache files removed per housekeeping pass.
 pub const PURGE_BATCH: i64 = 256;
-/// Directory entries inspected per pass for files without a row.
+/// Cache files inspected per pass for files without a row; later passes continue after them.
 const STRAY_SCAN_LIMIT: usize = 10_000;
 /// A file without a row younger than this may belong to an uncommitted download.
 const STRAY_AGE: Duration = Duration::from_secs(60 * 60);
+/// Cache directories whose stray-scan position is remembered (one per database in practice);
+/// beyond this the positions are dropped, which only restarts those scans.
+const MAX_STRAY_CURSORS: usize = 64;
+
+/// Where each cache directory's next stray scan continues.
+static STRAY_CURSORS: Mutex<std::collections::BTreeMap<PathBuf, String>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ArtworkDomain {
@@ -483,6 +490,39 @@ impl Service {
         let Some(title) = title else {
             return Err(Failure::Missing);
         };
+        self.local_title(domain, title, cover).await
+    }
+
+    /// A library title's own artwork in any format the companion files use, then the remote
+    /// cache. A V3 request names one extension, but a local companion in another format still
+    /// takes precedence over provider artwork.
+    pub(crate) async fn serve_title(
+        &self,
+        domain: MediaDomain,
+        title: i64,
+        cover: CoverType,
+    ) -> Result<Image, Failure> {
+        match self.local_title(domain, title, cover).await {
+            Ok(image) => return Ok(image),
+            Err(Failure::Missing | Failure::Unavailable) => {}
+            Err(failure) => return Err(failure),
+        }
+        let owner = self
+            .library_owner(domain, title)
+            .await?
+            .ok_or(Failure::Missing)?;
+        if !cover.allowed_for(owner.domain()) {
+            return Err(Failure::Missing);
+        }
+        self.remote(owner, cover).await
+    }
+
+    async fn local_title(
+        &self,
+        domain: MediaDomain,
+        title: i64,
+        cover: CoverType,
+    ) -> Result<Image, Failure> {
         for extension in ["jpg", "png", "gif"] {
             let filename = format!("{}.{extension}", cover.as_str());
             match covers::load(&self.db, domain, title, filename).await {
@@ -529,7 +569,7 @@ impl Service {
                 None => registry::retire_entry(&c, entry.id).await?,
             }
         }
-        let url = registry::source(&c, owner, cover)
+        let (url, revision) = registry::source(&c, owner, cover)
             .await?
             .ok_or(Failure::Missing)?;
         let Some(admitted) = fetch::admit(&url) else {
@@ -559,19 +599,20 @@ impl Service {
         }
         match (result, stale) {
             (Ok(fetch::Fetched::NotModified), Some((entry, image))) => {
-                registry::mark_validated(&c, entry.id).await?;
+                registry::mark_validated(&c, entry.id, revision).await?;
                 log_fetch(owner, cover, "not_modified", None);
                 Ok(image)
             }
             (Ok(fetch::Fetched::NotModified), None) => Err(Failure::Upstream),
             (Ok(fetch::Fetched::Body(body)), _) => {
-                self.publish(&c, &dir, owner, cover, &url, body).await
+                self.publish(&c, &dir, owner, cover, (&url, revision), body)
+                    .await
             }
             (Err(error), Some((entry, image))) => {
                 // A copy of the same source beats nothing. Treat it as checked so later requests
                 // do not each wait on the failing provider; the next refresh marks it stale again.
                 log_fetch(owner, cover, "revalidation_failed", Some(error));
-                registry::mark_validated(&c, entry.id).await?;
+                registry::mark_validated(&c, entry.id, revision).await?;
                 Ok(image)
             }
             (Err(error), None) => {
@@ -627,7 +668,7 @@ impl Service {
         dir: &std::path::Path,
         owner: ArtworkOwner,
         cover: CoverType,
-        url: &str,
+        (url, revision): (&str, i64),
         body: fetch::Body,
     ) -> Result<Image, Failure> {
         let sha256 = crate::db::sha256_hex(&body.bytes);
@@ -654,6 +695,7 @@ impl Service {
             cover,
             registry::NewEntry {
                 url,
+                revision,
                 file_name: &name,
                 sha256: &sha256,
                 length: bytes.len(),
@@ -667,13 +709,13 @@ impl Service {
             let (path, file) = (dir.to_path_buf(), name.clone());
             let _ = tokio::task::spawn_blocking(move || store::remove(&path, &file)).await;
         }
-        let published = published?;
-        log_fetch(
-            owner,
-            cover,
-            if published { "cached" } else { "superseded" },
-            None,
-        );
+        if !published? {
+            // A refresh replaced or removed this source during the download: these bytes are no
+            // longer the owner's artwork, so they are neither cached nor served.
+            log_fetch(owner, cover, "superseded", None);
+            return Err(Failure::Changed);
+        }
+        log_fetch(owner, cover, "cached", None);
         Ok(Image {
             mime: body.mime,
             bytes,
@@ -733,12 +775,33 @@ pub async fn purge_retired(db: &Database, limit: i64) -> Result<u64, libsql::Err
         }
     }
     let path = dir.clone();
-    let strays =
-        tokio::task::spawn_blocking(move || store::strays(&path, STRAY_AGE, STRAY_SCAN_LIMIT))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
+    let after = STRAY_CURSORS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&dir)
+        .cloned();
+    let scan = tokio::task::spawn_blocking(move || {
+        store::strays(&path, STRAY_AGE, STRAY_SCAN_LIMIT, after.as_deref())
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    {
+        let mut cursors = STRAY_CURSORS.lock().unwrap_or_else(PoisonError::into_inner);
+        match scan.next {
+            Some(next) => {
+                if cursors.len() >= MAX_STRAY_CURSORS && !cursors.contains_key(&dir) {
+                    cursors.clear();
+                }
+                cursors.insert(dir.clone(), next);
+            }
+            None => {
+                cursors.remove(&dir);
+            }
+        }
+    }
+    let strays = scan.names;
     if !strays.is_empty() {
         let known = registry::known_files(&c, &strays).await?;
         let unowned = strays

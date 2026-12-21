@@ -149,30 +149,69 @@ pub(super) fn remove(dir: &Path, name: &str) -> io::Result<()> {
     }
 }
 
-/// Files older than `age`, from at most `limit` directory entries: staged leftovers of an
-/// interrupted write (removed here) and published names for the caller to check against the
-/// database. Younger files may belong to a write whose row is not committed yet.
-pub(super) fn strays(dir: &Path, age: Duration, limit: usize) -> io::Result<Vec<String>> {
+/// Directory entries one scan reads at most. Names are cheap to read; only the `limit` selected
+/// per pass are inspected further. A directory beyond this has its readdir tail unseen.
+const MAX_SCANNED_ENTRIES: usize = 1 << 21;
+
+/// One bounded pass over the cache directory.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Strays {
+    /// Old published names for the caller to check against the database.
+    pub(super) names: Vec<String>,
+    /// Where the next pass continues; `None` once the pass reached the end of the name order.
+    pub(super) next: Option<String>,
+}
+
+/// Files older than `age` among the first `limit` cache names ordered after `after`: staged
+/// leftovers of an interrupted write (removed here) and published names for the caller to check
+/// against the database. Younger files may belong to a write whose row is not committed yet.
+/// Passing each result's `next` back as `after` visits the whole directory across passes.
+pub(super) fn strays(
+    dir: &Path,
+    age: Duration,
+    limit: usize,
+    after: Option<&str>,
+) -> io::Result<Strays> {
     let dir = match open_dir(dir, false) {
         Ok(dir) => dir,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Strays::default()),
         Err(e) => return Err(e),
     };
     let cutoff = SystemTime::now()
         .checked_sub(age)
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs() as i64);
-    let mut names = Vec::new();
-    for entry in fs::Dir::read_from(&dir)?.take(limit) {
+    // The `limit` smallest cache names after the cursor; readdir order is arbitrary but stable,
+    // so a fixed prefix of it would hide everything behind live files forever.
+    let mut selected = std::collections::BinaryHeap::with_capacity(limit.saturating_add(1));
+    let mut more = false;
+    for entry in fs::Dir::read_from(&dir)?.take(MAX_SCANNED_ENTRIES) {
         let entry = entry?;
         let Some(name) = OsStr::from_bytes(entry.file_name().to_bytes()).to_str() else {
             continue;
         };
-        let staged = name.strip_prefix(TEMP_PREFIX).is_some_and(valid_name);
-        if !staged && !valid_name(name) {
+        let cache = name.strip_prefix(TEMP_PREFIX).is_some_and(valid_name) || valid_name(name);
+        if !cache || after.is_some_and(|after| name <= after) {
             continue;
         }
-        let Ok(stat) = fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        if selected.len() < limit {
+            selected.push(name.to_owned());
+        } else {
+            more = true;
+            if selected
+                .peek()
+                .is_some_and(|largest: &String| name < largest.as_str())
+            {
+                selected.pop();
+                selected.push(name.to_owned());
+            }
+        }
+    }
+    let selected = selected.into_sorted_vec();
+    let next = more.then(|| selected.last().cloned()).flatten();
+    let mut names = Vec::new();
+    for name in selected {
+        let Ok(stat) = fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW) else {
             continue;
         };
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
@@ -180,13 +219,13 @@ pub(super) fn strays(dir: &Path, age: Duration, limit: usize) -> io::Result<Vec<
         {
             continue;
         }
-        if staged {
-            let _ = fs::unlinkat(&dir, name, AtFlags::empty());
+        if name.starts_with(TEMP_PREFIX) {
+            let _ = fs::unlinkat(&dir, &name, AtFlags::empty());
         } else {
-            names.push(name.to_owned());
+            names.push(name);
         }
     }
-    Ok(names)
+    Ok(Strays { names, next })
 }
 
 #[cfg(test)]
@@ -228,13 +267,19 @@ mod tests {
         std::fs::write(dir.join(format!("{TEMP_PREFIX}{}", "a".repeat(32))), b"x").unwrap();
         std::fs::write(dir.join("unrelated"), b"x").unwrap();
         assert!(
-            strays(&dir, Duration::from_secs(3600), 100)
+            strays(&dir, Duration::from_secs(3600), 100, None)
                 .unwrap()
+                .names
                 .is_empty()
         );
-        let mut old = strays(&dir, Duration::ZERO, 100).unwrap();
-        old.sort();
-        assert_eq!(old, vec![name.clone()]);
+        let old = strays(&dir, Duration::ZERO, 100, None).unwrap();
+        assert_eq!(
+            old,
+            Strays {
+                names: vec![name.clone()],
+                next: None
+            }
+        );
         assert!(
             !dir.join(format!("{TEMP_PREFIX}{}", "a".repeat(32)))
                 .exists()
@@ -247,5 +292,29 @@ mod tests {
             None
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stray_scans_continue_past_the_first_page() {
+        let dir = std::env::temp_dir().join(format!("artwork-strays-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let names = (0..5).map(|i| format!("{i:032x}")).collect::<Vec<_>>();
+        for name in &names {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        // Two names per pass: the cursor walks the whole directory, then starts over.
+        let mut seen = Vec::new();
+        let mut after = None;
+        for _ in 0..3 {
+            let pass = strays(&dir, Duration::ZERO, 2, after.as_deref()).unwrap();
+            assert!(pass.names.len() <= 2);
+            seen.extend(pass.names);
+            after = pass.next;
+        }
+        assert_eq!(seen, names);
+        assert_eq!(after, None);
+        let again = strays(&dir, Duration::ZERO, 2, None).unwrap();
+        assert_eq!(again.names, names[..2]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

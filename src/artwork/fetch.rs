@@ -63,40 +63,234 @@ pub(crate) fn is_svg(url: &Url) -> bool {
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
 }
 
-/// Checks the format envelope (signature and trailer) without decoding the image, which also
-/// rejects a truncated body. Returns the detected media type.
+/// Checks the container structure of the four served formats without decoding pixels: the
+/// chunk, block or segment layout must be complete, end exactly at the end of the body, declare
+/// non-empty dimensions and carry image data. This also rejects a truncated body. Returns the
+/// detected media type.
 pub(crate) fn sniff(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0xff, 0xd8, 0xff])
-        && bytes.windows(2).any(|pair| pair == [0xff, 0xda])
-        && bytes.ends_with(&[0xff, 0xd9])
-    {
-        return Some(JPEG);
+    if jpeg(bytes) {
+        Some(JPEG)
+    } else if png(bytes) {
+        Some(PNG)
+    } else if gif(bytes) {
+        Some(GIF)
+    } else if webp(bytes) {
+        Some(WEBP)
+    } else {
+        None
     }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
-        && bytes.len() >= 45
-        && bytes[16..20] != [0; 4]
-        && bytes[20..24] != [0; 4]
-        && bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82")
-    {
-        return Some(PNG);
+}
+
+fn be16(bytes: &[u8]) -> usize {
+    usize::from(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+fn le16(bytes: &[u8]) -> usize {
+    usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+/// Marker segments up to the first scan: a frame header (SOFn) with both dimensions set must
+/// precede a start of scan, followed by entropy-coded data and the end-of-image marker.
+fn jpeg(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(&[0xff, 0xd8]) || !bytes.ends_with(&[0xff, 0xd9]) {
+        return false;
     }
-    if (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
-        && bytes.len() >= 24
-        && bytes[6..8] != [0; 2]
-        && bytes[8..10] != [0; 2]
-        && bytes.ends_with(&[0x3b])
-    {
-        return Some(GIF);
+    let mut at = 2;
+    let mut frame = false;
+    loop {
+        if bytes.get(at) != Some(&0xff) {
+            return false;
+        }
+        while bytes.get(at) == Some(&0xff) {
+            at += 1;
+        }
+        let Some(&marker) = bytes.get(at) else {
+            return false;
+        };
+        at += 1;
+        match marker {
+            // Stuffing, a second SOI or EOI cannot appear before the first scan.
+            0x00 | 0xd8 | 0xd9 => return false,
+            // Standalone markers carry no length.
+            0x01 | 0xd0..=0xd7 => continue,
+            _ => {}
+        }
+        let Some(length) = bytes.get(at..at + 2).map(be16) else {
+            return false;
+        };
+        let Some(segment) = bytes.get(at + 2..at + length).filter(|_| length >= 2) else {
+            return false;
+        };
+        // SOF0..SOF15 except DHT (c4), JPG (c8) and DAC (cc).
+        if matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            if segment.len() < 6 || be16(&segment[1..3]) == 0 || be16(&segment[3..5]) == 0 {
+                return false;
+            }
+            frame = true;
+        }
+        at += length;
+        if marker == 0xda {
+            // At least one byte of scan data before the closing marker.
+            return frame && at + 2 < bytes.len();
+        }
     }
-    if bytes.len() >= 20
-        && bytes.starts_with(b"RIFF")
-        && &bytes[8..12] == b"WEBP"
-        && matches!(&bytes[12..16], b"VP8 " | b"VP8L" | b"VP8X")
-        && u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize + 8 == bytes.len()
-    {
-        return Some(WEBP);
+}
+
+/// Chunks with valid CRCs: IHDR first with both dimensions set, at least one non-empty IDAT,
+/// and IEND exactly at the end.
+fn png(bytes: &[u8]) -> bool {
+    let Some(mut rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    let mut first = true;
+    let mut data = false;
+    loop {
+        let Some(length) = rest
+            .get(..4)
+            .map(|l| u32::from_be_bytes([l[0], l[1], l[2], l[3]]) as usize)
+        else {
+            return false;
+        };
+        let (Some(chunk), Some(crc)) = (rest.get(4..8 + length), rest.get(8 + length..12 + length))
+        else {
+            return false;
+        };
+        let mut sum = flate2::Crc::new();
+        sum.update(chunk);
+        if sum.sum().to_be_bytes() != crc {
+            return false;
+        }
+        let (kind, body) = chunk.split_at(4);
+        match (first, kind) {
+            (true, b"IHDR") => {
+                if body.len() != 13 || body[..4] == [0; 4] || body[4..8] == [0; 4] {
+                    return false;
+                }
+            }
+            (true, _) | (false, b"IHDR") => return false,
+            (false, b"IDAT") => data |= !body.is_empty(),
+            (false, b"IEND") => return data && body.is_empty() && rest.len() == 12 + length,
+            _ => {}
+        }
+        first = false;
+        rest = &rest[12 + length..];
     }
-    None
+}
+
+/// Size-prefixed GIF sub-blocks from `at` through their terminator; returns the offset after it.
+fn gif_blocks(bytes: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let size = usize::from(*bytes.get(at)?);
+        at += 1 + size;
+        if size == 0 {
+            return Some(at);
+        }
+        if at > bytes.len() {
+            return None;
+        }
+    }
+}
+
+/// Screen and image descriptors with dimensions set, colour tables and sub-blocks complete, at
+/// least one image with data, and the trailer exactly at the end.
+fn gif(bytes: &[u8]) -> bool {
+    if !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) || bytes.len() < 13 {
+        return false;
+    }
+    if le16(&bytes[6..8]) == 0 || le16(&bytes[8..10]) == 0 {
+        return false;
+    }
+    let colour_table = |packed: u8| {
+        if packed & 0x80 == 0 {
+            0
+        } else {
+            3 << ((packed & 7) + 1)
+        }
+    };
+    let mut at = 13 + colour_table(bytes[10]);
+    let mut image = false;
+    loop {
+        match bytes.get(at) {
+            Some(0x3b) => return image && at + 1 == bytes.len(),
+            Some(0x21) => match gif_blocks(bytes, at + 2) {
+                Some(next) => at = next,
+                None => return false,
+            },
+            Some(0x2c) => {
+                // left, top, width, height (2 bytes each), then packed fields.
+                let Some(descriptor) = bytes.get(at + 1..at + 10) else {
+                    return false;
+                };
+                if le16(&descriptor[4..6]) == 0 || le16(&descriptor[6..8]) == 0 {
+                    return false;
+                }
+                at += 10 + colour_table(descriptor[8]);
+                // The LZW minimum code size; decoders cap codes at 12 bits.
+                if !bytes.get(at).is_some_and(|size| (1..=11).contains(size)) {
+                    return false;
+                }
+                match gif_blocks(bytes, at + 1) {
+                    // A lone terminator carries no image data.
+                    Some(next) if next > at + 2 => at = next,
+                    _ => return false,
+                }
+                image = true;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// A VP8 key frame header with its start code and both dimensions set.
+fn vp8(body: &[u8]) -> bool {
+    body.len() >= 10
+        && body[0] & 1 == 0
+        && body[3..6] == [0x9d, 0x01, 0x2a]
+        && le16(&body[6..8]) & 0x3fff != 0
+        && le16(&body[8..10]) & 0x3fff != 0
+}
+
+/// A VP8L header: its signature and a zero version (dimensions are stored minus one).
+fn vp8l(body: &[u8]) -> bool {
+    body.len() >= 5 && body[0] == 0x2f && body[4] >> 5 == 0
+}
+
+/// RIFF chunks ending exactly at the declared size: one VP8 or VP8L chunk (simple format), or a
+/// VP8X header followed by at least one VP8, VP8L or animation frame chunk (extended format).
+fn webp(bytes: &[u8]) -> bool {
+    if bytes.len() < 20 || !bytes.starts_with(b"RIFF") || &bytes[8..12] != b"WEBP" {
+        return false;
+    }
+    if u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize + 8 != bytes.len() {
+        return false;
+    }
+    let (mut at, mut chunks, mut extended, mut image) = (12, 0usize, false, false);
+    while at < bytes.len() {
+        let Some(header) = bytes.get(at..at + 8) else {
+            return false;
+        };
+        let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let Some(body) = bytes.get(at + 8..at + 8 + length) else {
+            return false;
+        };
+        match (chunks, &header[..4]) {
+            (0, b"VP8X") if length >= 10 => extended = true,
+            (0, b"VP8 ") if vp8(body) => image = true,
+            (0, b"VP8L") if vp8l(body) => image = true,
+            (0, _) => return false,
+            // A simple file is a single image chunk.
+            _ if !extended => return false,
+            (_, b"VP8 ") if !vp8(body) => return false,
+            (_, b"VP8L") if !vp8l(body) => return false,
+            (_, b"VP8 " | b"VP8L") => image = true,
+            // A frame header (16 bytes) followed by its image chunk.
+            (_, b"ANMF") => image |= length > 16 + 8,
+            _ => {}
+        }
+        chunks += 1;
+        at += 8 + length + (length & 1);
+    }
+    at == bytes.len() && image
 }
 
 /// The stored media type as one of the four served constants.
@@ -366,20 +560,78 @@ mod tests {
     }
 
     #[test]
-    fn envelope_detects_type_and_truncation() {
+    fn structure_detects_type_truncation_and_empty_payloads() {
+        use base64::Engine as _;
+        let decode = |text: &str| {
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .unwrap()
+        };
         let gif = [
             71u8, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 0, 0, 0, 255, 255, 255, 44, 0, 0, 0,
             0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59,
         ];
-        assert_eq!(sniff(&gif), Some(GIF));
-        assert_eq!(sniff(&gif[..gif.len() - 1]), None);
+        // Images an independent decoder (Pillow 13) opens, one per format and WebP layout.
+        let valid = [
+            (GIF, gif.to_vec()),
+            (
+                GIF,
+                decode("R0lGODdhAgACAIEAAMgKCgAAAAAAAAAAACwAAAAAAgACAAAIBgABCAQQEAA7"),
+            ),
+            (
+                PNG,
+                decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGM8wcXFwMDAxMDAwMDAAAALOADgEfTV1gAAAABJRU5ErkJggg==",
+                ),
+            ),
+            (
+                JPEG,
+                decode(
+                    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP7//2Q==",
+                ),
+            ),
+            (
+                WEBP,
+                decode(
+                    "UklGRjgAAABXRUJQVlA4ICwAAACQAQCdASoCAAIAAsBMJaACdLoAA5gA/u+ax9CjZRKpf/SbP+Js/4mz45gAAA==",
+                ),
+            ),
+            (
+                WEBP,
+                decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAdQhSJXof+BiOh/AAA="),
+            ),
+            (
+                WEBP,
+                decode(
+                    "UklGRjoAAABXRUJQVlA4WAoAAAAIAAAAAQAAAQAAVlA4TBEAAAAvAUAAAAdQhSJXof+BiOh/AABFWElGAgAAAE1N",
+                ),
+            ),
+        ];
+        for (mime, image) in &valid {
+            assert_eq!(sniff(image), Some(*mime), "{mime}");
+            // Every strict prefix is rejected, so a truncated download never publishes.
+            for end in 0..image.len() {
+                assert_eq!(sniff(&image[..end]), None, "{mime} cut at {end}");
+            }
+            let mut extended = image.clone();
+            extended.push(0);
+            assert_eq!(sniff(&extended), None, "{mime} with a trailing byte");
+        }
+        // A correct envelope without a decodable payload: a RIFF/WEBP wrapper around an empty
+        // VP8 chunk, a PNG without IDAT, a GIF without an image and a JPEG without a frame.
         let mut webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
         webp.extend_from_slice(&[0; 8]);
         let size = (webp.len() - 8) as u32;
         webp[4..8].copy_from_slice(&size.to_le_bytes());
-        assert_eq!(sniff(&webp), Some(WEBP));
-        webp.push(0);
         assert_eq!(sniff(&webp), None);
+        let png = &valid[2].1;
+        let without_data = [&png[..33], &png[png.len() - 12..]].concat();
+        assert_eq!(sniff(&without_data), None);
+        let mut corrupt = png.clone();
+        corrupt[40] ^= 1;
+        assert_eq!(sniff(&corrupt), None);
+        assert_eq!(sniff(&[&gif[..19], &[0x3b][..]].concat()), None);
+        assert_eq!(sniff(&[0xff, 0xd8, 0xff, 0xda, 0, 2, 1, 0xff, 0xd9]), None);
         assert_eq!(sniff(b"<html></html>"), None);
         assert_eq!(known_mime("image/svg+xml"), None);
     }

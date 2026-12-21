@@ -64,7 +64,9 @@ pub async fn record_sources(
         match wanted {
             Some(next) if next == *url => {
                 c.execute(
-                    "UPDATE artwork_sources SET observed_at=unixepoch() WHERE domain=?1 AND owner_id=?2 AND cover_type=?3",
+                    // The revision counts observations, not URL changes: a fetch that started
+                    // before this refresh must not discharge the revalidation it requests.
+                    "UPDATE artwork_sources SET revision=revision+1,observed_at=unixepoch() WHERE domain=?1 AND owner_id=?2 AND cover_type=?3",
                     params![domain, id, cover.as_str()],
                 )
                 .await?;
@@ -205,19 +207,21 @@ pub(super) async fn entry(
     }))
 }
 
+/// The owner's current source URL and its revision. A fetch captures the revision before it
+/// starts so its completion only clears staleness recorded before that point.
 pub(super) async fn source(
     c: &Connection,
     owner: ArtworkOwner,
     cover: CoverType,
-) -> libsql::Result<Option<String>> {
+) -> libsql::Result<Option<(String, i64)>> {
     c.query(
-        "SELECT remote_url FROM artwork_sources WHERE domain=?1 AND owner_id=?2 AND cover_type=?3",
+        "SELECT remote_url,revision FROM artwork_sources WHERE domain=?1 AND owner_id=?2 AND cover_type=?3",
         params![owner.domain().as_str(), owner.id(), cover.as_str()],
     )
     .await?
     .next()
     .await?
-    .map(|row| row.get::<String>(0))
+    .map(|row| Ok((row.get::<String>(0)?, row.get::<i64>(1)?)))
     .transpose()
 }
 
@@ -227,10 +231,14 @@ pub(super) async fn retire_entry(c: &Connection, id: i64) -> libsql::Result<()> 
     Ok(())
 }
 
-pub(super) async fn mark_validated(c: &Connection, id: i64) -> libsql::Result<()> {
+/// Records a completed revalidation of entry `id`, but only while its source is still at
+/// `revision`: a refresh that re-observed the source after the fetch began keeps it stale.
+pub(super) async fn mark_validated(c: &Connection, id: i64, revision: i64) -> libsql::Result<()> {
     c.execute(
-        "UPDATE artwork_cache SET stale=0,validated_at=unixepoch() WHERE id=? AND retired=0",
-        [id],
+        "UPDATE artwork_cache SET stale=0,validated_at=unixepoch() WHERE id=?1 AND retired=0
+          AND EXISTS(SELECT 1 FROM artwork_sources s WHERE s.domain=artwork_cache.domain AND s.owner_id=artwork_cache.owner_id
+                     AND s.cover_type=artwork_cache.cover_type AND s.remote_url=artwork_cache.source_url AND s.revision=?2)",
+        params![id, revision],
     )
     .await?;
     Ok(())
@@ -238,6 +246,8 @@ pub(super) async fn mark_validated(c: &Connection, id: i64) -> libsql::Result<()
 
 pub(super) struct NewEntry<'a> {
     pub(super) url: &'a str,
+    /// The source revision captured before the download began.
+    pub(super) revision: i64,
     pub(super) file_name: &'a str,
     pub(super) sha256: &'a str,
     pub(super) length: usize,
@@ -261,20 +271,24 @@ pub(super) async fn publish(
         let (domain, id) = (owner.domain().as_str(), owner.id());
         let current = tx
             .query(
-                "SELECT 1 FROM artwork_sources WHERE domain=?1 AND owner_id=?2 AND cover_type=?3 AND remote_url=?4",
+                "SELECT revision FROM artwork_sources WHERE domain=?1 AND owner_id=?2 AND cover_type=?3 AND remote_url=?4",
                 params![domain, id, cover.as_str(), new.url],
             )
             .await?
             .next()
             .await?
-            .is_some();
-        if !current {
+            .map(|row| row.get::<i64>(0))
+            .transpose()?;
+        let Some(current) = current else {
             return Ok(false);
-        }
+        };
+        // A refresh that re-observed the same URL during the download asked for revalidation
+        // after these bytes were requested, so the new entry starts stale.
+        let stale = i64::from(current != new.revision);
         retire(&tx, domain, id, cover.as_str()).await?;
         tx.execute(
-            "INSERT INTO artwork_cache(domain,owner_id,cover_type,source_url,file_name,content_sha256,byte_length,mime,fetched_at,validated_at,etag,last_modified)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,unixepoch(),unixepoch(),?9,?10)",
+            "INSERT INTO artwork_cache(domain,owner_id,cover_type,source_url,file_name,content_sha256,byte_length,mime,fetched_at,validated_at,etag,last_modified,stale)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,unixepoch(),unixepoch(),?9,?10,?11)",
             params![
                 domain,
                 id,
@@ -285,7 +299,8 @@ pub(super) async fn publish(
                 new.length as i64,
                 new.mime,
                 new.validators.etag.clone(),
-                new.validators.last_modified.clone()
+                new.validators.last_modified.clone(),
+                stale
             ],
         )
         .await?;
@@ -361,5 +376,90 @@ impl ArtworkDomain {
             Self::Series => Some("SELECT id FROM series WHERE tvdb_id=? ORDER BY id LIMIT 1"),
             Self::Collection | Self::Person => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn stale(c: &Connection) -> libsql::Result<Vec<i64>> {
+        let mut rows = c
+            .query(
+                "SELECT stale FROM artwork_cache WHERE retired=0 ORDER BY id",
+                (),
+            )
+            .await?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await? {
+            out.push(row.get(0)?);
+        }
+        Ok(out)
+    }
+
+    #[tokio::test]
+    async fn a_refresh_during_a_fetch_keeps_its_revalidation_pending()
+    -> Result<(), crate::db::Error> {
+        let dir =
+            std::env::temp_dir().join(format!("hrrdarr-artwork-revision-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        let db = crate::db::Database::open_local(dir.join("db")).await?;
+        let c = db.connect().await?;
+        let owner = ArtworkOwner::movie(603).expect("valid owner");
+        let url = "https://image.tmdb.org/t/p/original/poster.jpg";
+        let images = [(CoverType::Poster, url.to_owned())];
+        record_sources(&c, owner, &images).await?;
+        let validators = fetch::Validators::default();
+        let new = |file_name, revision| NewEntry {
+            url,
+            revision,
+            file_name,
+            sha256: "b".repeat(64).leak(),
+            length: 10,
+            mime: "image/jpeg",
+            validators: &validators,
+        };
+        let (_, first) = source(&c, owner, CoverType::Poster).await?.expect("source");
+        assert!(
+            publish(
+                &c,
+                owner,
+                CoverType::Poster,
+                new("a".repeat(32).leak(), first)
+            )
+            .await?
+        );
+        assert_eq!(stale(&c).await?, [0]);
+
+        // A refresh re-observes the URL, and a revalidation starts (capturing that revision).
+        record_sources(&c, owner, &images).await?;
+        let (_, started) = source(&c, owner, CoverType::Poster).await?.expect("source");
+        assert_eq!(stale(&c).await?, [1]);
+        // Another refresh lands before the fetch completes: completing the older fetch must not
+        // discharge it.
+        record_sources(&c, owner, &images).await?;
+        let id = entry(&c, owner, CoverType::Poster)
+            .await?
+            .expect("entry")
+            .id;
+        mark_validated(&c, id, started).await?;
+        assert_eq!(stale(&c).await?, [1]);
+        let (_, latest) = source(&c, owner, CoverType::Poster).await?.expect("source");
+        mark_validated(&c, id, latest).await?;
+        assert_eq!(stale(&c).await?, [0]);
+
+        // A download that began before a same-URL refresh publishes, but stays stale.
+        record_sources(&c, owner, &images).await?;
+        assert!(
+            publish(
+                &c,
+                owner,
+                CoverType::Poster,
+                new("c".repeat(32).leak(), latest)
+            )
+            .await?
+        );
+        assert_eq!(stale(&c).await?, [1]);
+        Ok(())
     }
 }
