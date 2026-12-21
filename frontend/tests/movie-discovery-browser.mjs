@@ -14,7 +14,9 @@ try {
   const movies=[1,2,3].map(tmdb_id=>({tmdb_id,title:'Movie '+tmdb_id,year:2000+tmdb_id}));
   let current=movies;
   let stale=true;
-  let revision=3,refreshStatus='queued',pending=null;
+  let revision=3,refreshStatus='queued',pending=null,postersReady=false;
+  // A 1×1 PNG. Posters exist only once a refresh has registered them.
+  const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=','base64');
   const now=Math.floor(Date.now()/1000);
   const AUTOMATIC='00000000-0000-4000-8000-000000000002';
   const command=(id='00000000-0000-4000-8000-000000000001',origin='manual')=>({id,name:'refresh_discovery',origin,status:refreshStatus,attempts:1,created_at:now,started_at:now,completed_at:null,error_code:null,trending:null,popular:null,recommendations:null});
@@ -22,6 +24,8 @@ try {
   await page.route('**/api/**',async route=>{
     const request=route.request(),url=new URL(request.url());
     const send=items=>route.fulfill({json:{items,total:items.length,limit:25,offset:0}});
+    if(url.pathname.startsWith('/api/v1/artwork/movie/'))
+      return postersReady?route.fulfill({contentType:'image/png',body:PNG}):route.fulfill({status:404,json:{}});
     switch(url.pathname){
       case '/api/v1/config/ui':
         return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:defaults,movies:defaults}}});
@@ -31,7 +35,7 @@ try {
       case '/api/v1/movies/tags':return route.fulfill({json:[{id:4,label:'kids'},{id:6,label:'4k'}]});
       case '/api/v1/movies/discover/refresh-commands':return route.fulfill({status:202,json:command()});
       case '/api/v1/movies/discover/refresh-commands/'+command().id:
-        refreshStatus='succeeded';revision++;
+        refreshStatus='succeeded';revision++;postersReady=true;
         return route.fulfill({json:command()});
       case '/api/v1/movies/discover/refresh-commands/'+AUTOMATIC:
         pending=null;refreshStatus='succeeded';revision++;
@@ -89,6 +93,9 @@ try {
   await fetching.waitFor({state:'detached'});
   await page.getByText(/^3 available/).waitFor();
   assert.equal(revision,4);
+  // Posters that failed before the refresh are tried again once it settles.
+  await page.locator('.poster img').first().waitFor();
+  assert.equal(await page.getByText('No poster').count(),0);
   await page.getByRole('searchbox',{name:'Movie title'}).fill('Movie 1');
   await button('Filter movies').click();
   await page.getByText(/1 available/).waitFor();

@@ -16,6 +16,8 @@
   let loading=$state(false), saving=$state(false), refreshing=$state(false), readingRoots=$state(false), readingProfiles=$state(false);
   let failure=$state(''), notice=$state(''), rootError=$state(''), profileError=$state(''), tagError=$state(''), refreshError=$state('');
   let added=$state<number[]>([]);
+  // Bumped when a refresh settles, so posters that failed before it are tried again.
+  let artworkAttempt=$state(0);
   let now=$state(Math.floor(Date.now()/1000));
   let stopped=false, followed='';
   const busy=$derived(loading||saving);
@@ -91,6 +93,7 @@
     }
     refreshing=false;
     if(stopped)return;
+    artworkAttempt+=1;
     if(command.status==='failed')refreshError='Suggestions could not be refreshed. The metadata service was unavailable; earlier suggestions are kept.';
     else if(refreshActive({refresh:command})&&!refreshError)refreshError='The refresh is still running. Reload discovery later to see new suggestions.';
     await load();
@@ -171,7 +174,7 @@
       <ul>
         {#each page.items as movie (movie.tmdb_id)}
           <li><label><input type="checkbox" disabled={busy} value={movie.tmdb_id} bind:group={checked}/>
-            <span class="poster"><ArtworkImage path={posterPath(movie.tmdb_id)} alt="" fallback="No poster" /></span>
+            <span class="poster"><ArtworkImage path={posterPath(movie.tmdb_id)} attempt={artworkAttempt} alt="" fallback="No poster" /></span>
             <span>{movie.title}{movie.year?' ('+movie.year+')':''}</span>
             <small>TMDB {movie.tmdb_id}{#each sourceBadges(movie) as badge} · <span class="badge">{badge}</span>{/each}</small>
           </label></li>
