@@ -1080,3 +1080,39 @@ async fn a_same_path_replacement_is_never_removed() {
         assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
     }
 }
+
+/// A refresh, search or rescan accepted after the claim would refuse retirement once the files
+/// are gone. One that appears anyway (inserted directly here) stops the removal before any file
+/// is deleted.
+#[tokio::test]
+async fn a_dependency_after_the_claim_stops_the_removal_before_any_file_goes() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"kept").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    let owner = h
+        .count("SELECT m.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=81")
+        .await;
+    h.sql(CLAIM).await;
+    h.sql(&format!(
+        "INSERT INTO metadata_refresh_commands(id,name,media_type,movie_id,external_id,metadata_id,next_attempt_at,created_at)
+         SELECT '00000000-0000-4000-8000-000000000081','refresh_movie','movies',m.id,d.tmdb_id,m.metadata_id,1,1
+         FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id={owner}"
+    ))
+    .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(
+        effect(&h).await,
+        ("blocked".into(), Some("owner_dependency".into()))
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+    assert_eq!(tmdb_count(&h, 81).await, 1);
+    assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+}

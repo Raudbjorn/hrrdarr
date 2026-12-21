@@ -206,6 +206,21 @@ async fn admit(
     scheduled: bool,
 ) -> Result<MetadataCommand> {
     let (media, series, movie, name) = target.parts();
+    // A movie that list cleanup is removing would refuse retirement while its refresh is
+    // active, after its files are already gone.
+    if movie.is_some()
+        && tx
+            .query(
+                "SELECT 1 FROM list_cleanup_effects WHERE media_type='movies' AND owner_id=? AND result IN ('admitted','running') LIMIT 1",
+                [movie],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
+    {
+        return Err(Error(StatusCode::CONFLICT, "list_cleanup_active"));
+    }
     let captured = refresh::capture(tx, target.writer())
         .await
         .map_err(capture_error)?;
@@ -510,6 +525,8 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
             match admit(c, target, CommandPriority::Normal, timestamp, true).await {
                 Ok(cmd) => Some(cmd.id.to_string()),
                 Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full")) => continue,
+                // A movie being removed by list cleanup is skipped, not refreshed.
+                Err(Error(StatusCode::CONFLICT, "list_cleanup_active")) => None,
                 Err(e) => return Err(e),
             }
         } else {
@@ -703,4 +720,43 @@ async fn publish(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A movie list cleanup is removing refuses new refreshes until its effect settles.
+    #[tokio::test]
+    async fn a_movie_under_list_cleanup_refuses_a_refresh() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-metadata-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open_local(&dir.join("library.db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        let target = MetadataRefreshTarget::Movies { movie_id: 7 };
+        for (result, refused) in [("running", true), ("admitted", true), ("applied", false)] {
+            c.execute("DELETE FROM list_cleanup_effects", ())
+                .await
+                .unwrap();
+            c.execute(
+                "INSERT INTO list_cleanup_effects(media_type,generation,owner_id,external_id,list_id,mode,result)
+                 VALUES('movies',1,7,81,'list','remove_delete_files',?)",
+                [result],
+            )
+            .await
+            .unwrap();
+            let code = enqueue(&c, target, CommandPriority::Normal, 1)
+                .await
+                .err()
+                .map(|e| e.1);
+            assert_eq!(
+                code == Some("list_cleanup_active"),
+                refused,
+                "{result}: {code:?}"
+            );
+        }
+        drop(c);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

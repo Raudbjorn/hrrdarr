@@ -235,13 +235,15 @@ pub(crate) async fn delete_files(
 
 /// A condition the caller's decision rests on, rechecked while the file-operation permit is held
 /// and before any file is touched, so no import can change it between the check and the
-/// deletion. `sql` returns one row whose first column is 1 while the condition holds; otherwise
-/// the batch is refused with `code` and nothing is deleted.
-pub(crate) struct Precondition {
-    pub sql: &'static str,
-    pub params: Vec<libsql::Value>,
-    pub code: &'static str,
-}
+/// deletion. It returns the refusal code while the condition fails; the batch is then refused
+/// with that code and nothing is deleted.
+pub(crate) type Precondition = Box<
+    dyn for<'a> FnOnce(
+            &'a Connection,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Option<&'static str>>> + Send + 'a>,
+        > + Send,
+>;
 
 pub(crate) async fn delete_files_if(
     db: Arc<Database>,
@@ -450,12 +452,12 @@ async fn run_batch(
     recover_unfinished(db, guard).await?;
     let t = tables(media);
     let c = db.connect().await?;
-    if let Some(p) = precondition
-        && scalar(&c, p.sql, p.params).await? != 1
+    if let Some(check) = precondition
+        && let Some(code) = check(&c).await?
     {
         return Err(err(
             StatusCode::CONFLICT,
-            p.code,
+            code,
             "The state this deletion relied on changed; nothing was deleted",
         ));
     }

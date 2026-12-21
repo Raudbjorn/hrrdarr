@@ -92,14 +92,19 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
             finish(db, &p, "blocked", "file_removal_stalled").await?;
             return Ok(true);
         }
-        // A same-path replacement keeps the file's id and path, so the claimed pairs still
-        // match it. The trigger marks the effect instead; recheck that under the permit, where
-        // no import can run between the check and the deletion.
-        let still = deletion::Precondition {
-            sql: "SELECT count(*) FROM list_cleanup_effects WHERE media_type='movies' AND generation=? AND owner_id=? AND result='running' AND reason IS NULL",
-            params: vec![p.generation.into(), p.owner.into()],
-            code: "owner_changed",
-        };
+        // Rechecked under the file-operation permit, where no import can run between the check
+        // and the deletion: a same-path replacement keeps the file's id and path, so only the
+        // trigger's mark tells it apart, and a dependency that appeared since the claim (a
+        // queued refresh, search or rescan) would refuse retirement once the files are gone.
+        let (generation, owner) = (p.generation, p.owner);
+        let still: deletion::Precondition = Box::new(move |c| {
+            // A check that cannot complete refuses the batch under its own code.
+            Box::pin(async move {
+                Ok(removable(c, generation, owner)
+                    .await
+                    .unwrap_or_else(|e| Some(e.code)))
+            })
+        });
         match deletion::delete_files_if(db.clone(), MediaDomain::Movies, ids, mode, Some(still))
             .await
         {
@@ -111,20 +116,6 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
                 return Ok(true);
             }
         }
-    }
-    // A file the claim did not see (a replacement imported meanwhile) means the owner is wanted
-    // again or changed; keep it and the owner.
-    let c = db.connect().await?;
-    let unclaimed = scalar(
-        &c,
-        "SELECT count(*) FROM movie_files WHERE movie_id=?",
-        [p.owner],
-    )
-    .await?;
-    drop(c);
-    if unclaimed != 0 {
-        finish(db, &p, "blocked", "owner_changed").await?;
-        return Ok(true);
     }
     retire(db, &p).await?;
     Ok(true)
@@ -279,6 +270,20 @@ async fn retire(db: &Database, p: &Pending) -> Result<()> {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    // A file the claim did not see (a replacement imported meanwhile) means the owner is wanted
+    // again or changed; keep it and the owner. Counted in the retiring transaction, since
+    // retirement cascades every remaining file record.
+    if scalar(
+        &tx,
+        "SELECT count(*) FROM movie_files WHERE movie_id=?",
+        [p.owner],
+    )
+    .await?
+        != 0
+    {
+        tx.rollback().await?;
+        return finish(db, p, "blocked", "owner_changed").await;
+    }
     match crate::library::retire_list_movie(&tx, p.owner, p.generation).await {
         Ok(()) => {
             tx.execute(
@@ -329,4 +334,25 @@ async fn finish(db: &Database, p: &Pending, result: &str, reason: &str) -> Resul
         p.generation, p.owner
     );
     Ok(())
+}
+
+/// Whether a claimed removal may still delete files: the effect is running and unmarked, and
+/// the owner would retire now. The dry run is rolled back either way.
+async fn removable(c: &Connection, generation: i64, owner: i64) -> Result<Option<&'static str>> {
+    if scalar(
+        c,
+        "SELECT count(*) FROM list_cleanup_effects WHERE media_type='movies' AND generation=? AND owner_id=? AND result='running' AND reason IS NULL",
+        params![generation, owner],
+    )
+    .await?
+        != 1
+    {
+        return Ok(Some("owner_changed"));
+    }
+    let tx = c.transaction().await?;
+    let retirable = crate::library::retire_list_movie(&tx, owner, generation)
+        .await
+        .is_ok();
+    tx.rollback().await?;
+    Ok((!retirable).then_some("owner_dependency"))
 }

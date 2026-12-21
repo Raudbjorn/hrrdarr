@@ -1252,17 +1252,15 @@ async fn a_failed_precondition_deletes_nothing() {
             .unwrap(),
     );
     let (_, movie) = library(&db, &base).await;
-    let gate = |value: i64| deletion::Precondition {
-        sql: "SELECT ?",
-        params: vec![value.into()],
-        code: "owner_changed",
+    let gate = |holds: bool| -> deletion::Precondition {
+        Box::new(move |_| Box::pin(async move { Ok((!holds).then_some("owner_changed")) }))
     };
     let refused = deletion::delete_files_if(
         db.clone(),
         MediaDomain::Movies,
         vec![1],
         deletion::Mode::Permanent,
-        Some(gate(0)),
+        Some(gate(false)),
     )
     .await
     .unwrap_err();
@@ -1276,7 +1274,7 @@ async fn a_failed_precondition_deletes_nothing() {
         MediaDomain::Movies,
         vec![1],
         deletion::Mode::Permanent,
-        Some(gate(1)),
+        Some(gate(true)),
     )
     .await
     .unwrap();
