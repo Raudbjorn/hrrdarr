@@ -8,6 +8,8 @@ use std::{fs::File, io::Read, path::Path as DiskPath};
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 /// Widths of the resized variants the pinned clients request (`poster-500.jpg`). No image
 /// library is available, so these names serve the original bytes.
+/// `lastWrite` is a .NET tick count: at most 19 digits for any representable time.
+const MAX_LAST_WRITE_DIGITS: usize = 20;
 const RESIZED_WIDTHS: [&str; 6] = ["35", "70", "180", "250", "360", "500"];
 
 /// `poster-500.jpg` names the same artwork as `poster.jpg`.
@@ -97,7 +99,15 @@ pub(super) async fn read(
     headers: axum::http::HeaderMap,
     query: RawQuery,
 ) -> Result<Response> {
-    Selectors::new(query)?.finish()?;
+    // Pinned clients append `lastWrite` (file time ticks) to bust browser caches. It selects
+    // nothing and is the only parameter accepted here.
+    let mut selectors = Selectors::new(query)?;
+    if selectors.single("lastWrite")?.is_some_and(|v| {
+        v.is_empty() || v.len() > MAX_LAST_WRITE_DIGITS || !v.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        return Err(invalid());
+    }
+    selectors.finish()?;
     let id = positive(&raw)?;
     let filename = original_name(&filename);
     match (local(&app, id, &filename).await, artwork) {
