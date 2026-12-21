@@ -29,6 +29,8 @@
   let draft = $state<PolicyDraft>({ qualityProfileId: '', rootFolderId: '', minimumAvailability: '', searchOnAdd: false, tagIds: [] });
   let write = $state<SettingsWriteState>('idle'), writeError = $state(''), notice = $state('');
   let refresh = $state<CollectionRefreshCommand | null>(null), refreshError = $state(''), refreshStarting = $state(false), watching = $state(false);
+  // Bumped when a refresh finishes: it may have recorded artwork, so images that failed retry.
+  let artworkAttempt = $state(0);
   let searchPollError = $state('');
   // Artwork routes may answer 404 until artwork is cached; a failed source falls back to text.
   let listVersion = 0, detailVersion = 0, pollTimer: ReturnType<typeof setTimeout> | undefined, pollVersion = 0, alive = true;
@@ -153,7 +155,7 @@
     stopPolling();
     const version = pollVersion, deadline = Date.now() + POLL_MAX_MS;
     refresh = initial; watching = isActive(initial.status);
-    const settle = (cmd: CollectionRefreshCommand) => { watching = false; refresh = cmd; void reloadAfterWrite(false); };
+    const settle = (cmd: CollectionRefreshCommand) => { watching = false; refresh = cmd; artworkAttempt += 1; void reloadAfterWrite(false); };
     if (!watching) return;
     const tick = async () => {
       const result = await getCollectionRefresh(initial.id);
@@ -264,7 +266,7 @@
         {#each items as c (c.id)}
           <li>
             <input type="checkbox" aria-label={`Select ${c.title}`} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
-            {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={artworkSrc(c.poster)} alt="" fallback="" /></span>{/if}
+            {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={artworkSrc(c.poster)} attempt={artworkAttempt} alt="" fallback="" /></span>{/if}
             <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
             <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
             <span>{countsLabel(c)}</span> · <span>{progressLabel(c.progress)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
@@ -287,7 +289,7 @@
       {#if detail}
         {@const percent = downloadedPercent(detail.progress)}
         <div class="collection-head">
-          <span class="poster"><ArtworkImage path={artworkSrc(detail.poster)} alt={`${detail.title} poster`} fallback="No poster" /></span>
+          <span class="poster"><ArtworkImage path={artworkSrc(detail.poster)} attempt={artworkAttempt} alt={`${detail.title} poster`} fallback="No poster" /></span>
           <div>
             <h3>{detail.translated_title ?? detail.title}</h3>
             {#if detail.translated_title}<p class="secondary">{detail.title}</p>{/if}
@@ -333,7 +335,7 @@
         {#snippet memberFacts(m: CollectionMovie)}
           {@const lines = titleLines(m)}
           {@const action = exclusionAction(m)}
-          <span class="member-poster"><ArtworkImage path={artworkSrc(m.poster)} alt="" fallback="No poster" /></span>
+          <span class="member-poster"><ArtworkImage path={artworkSrc(m.poster)} attempt={artworkAttempt} alt="" fallback="No poster" /></span>
           <div class="member-body">
             <span><strong>{lines.primary}</strong>{m.year ? ` (${m.year})` : ''}</span>
             {#each lines.secondary as line}<span class="secondary"> · {line}</span>{/each}

@@ -14,3 +14,12 @@ export function artworkPath(kind: ArtworkKind, id: number | null | undefined, co
     : ['movie', 'series', 'collection'].includes(kind) && TITLE_COVERS.includes(cover);
   return valid ? `/api/v1/artwork/${kind}/${id}/${cover}` : null;
 }
+
+/**
+ * Identifies one load attempt of `path`. A failed load is remembered per attempt, so a caller
+ * that bumps `attempt` (after a refresh may have recorded new sources) retries a path that
+ * failed before instead of keeping its fallback.
+ */
+export function artworkAttemptKey(path: string | null, attempt: number): string | null {
+  return path === null ? null : `${attempt} ${path}`;
+}
