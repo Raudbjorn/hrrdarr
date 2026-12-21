@@ -30,8 +30,10 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-/// Directory under the database's parent holding cached artwork.
-pub const CACHE_DIRECTORY: &str = "artwork-cache";
+/// Suffix of the cache directory beside the database file, e.g. `hrrdarr.db-artwork-cache`.
+/// Naming it after the database keeps two databases in one directory from sharing, and
+/// purging, each other's files.
+pub const CACHE_DIRECTORY_SUFFIX: &str = "-artwork-cache";
 const MAX_PROVIDER_ID: i64 = 9_007_199_254_740_991;
 /// Concurrent remote downloads across all keys.
 const MAX_CONCURRENT_FETCHES: usize = 4;
@@ -379,19 +381,20 @@ impl std::fmt::Display for ServiceError {
 }
 impl std::error::Error for ServiceError {}
 
-/// The private cache directory, only for a locally owned database.
+/// The private cache directory, only for a locally owned database. It sits beside the database
+/// file and is named after it, so each database owns its directory outright.
 pub fn cache_dir(db: &Database) -> Option<PathBuf> {
     if !db.permits_local_imports() {
         return None;
     }
-    let parent = db
-        .local_path()?
+    let path = db.local_path()?;
+    let mut name = path.file_name()?.to_os_string();
+    name.push(CACHE_DIRECTORY_SUFFIX);
+    let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
-    std::path::absolute(parent)
-        .ok()
-        .map(|p| p.join(CACHE_DIRECTORY))
+    std::path::absolute(parent).ok().map(|p| p.join(name))
 }
 
 impl Service {

@@ -253,7 +253,7 @@ impl Env {
     }
     /// Published cache files and staged leftovers, names only.
     fn cache_files(&self) -> Vec<String> {
-        let dir = self.root.0.join(artwork::CACHE_DIRECTORY);
+        let dir = artwork::cache_dir(&self.db).expect("a local database has a cache");
         let mut names = fs::read_dir(dir)
             .map(|entries| {
                 entries
@@ -816,7 +816,7 @@ async fn missing_or_altered_cache_files_are_refetched_not_errors() -> TestResult
     env.fixture.image(POSTER_PATH, gif(40));
     env.record(owner, &[(CoverType::Poster, POSTER)]).await;
     env.image(path, &gif(40)).await;
-    let dir = env.root.0.join(artwork::CACHE_DIRECTORY);
+    let dir = artwork::cache_dir(&env.db).expect("a local database has a cache");
     // A restore into a fresh data directory: rows survive, the files do not.
     fs::remove_dir_all(&dir)?;
     env.image(path, &gif(40)).await;
@@ -907,5 +907,32 @@ async fn series_refresh_records_skyhook_images() -> TestResult {
         .await;
     // The equally numbered movie owner has nothing.
     assert_eq!(env.status("/api/v1/artwork/movie/81189/poster").await, 404);
+    Ok(())
+}
+
+#[tokio::test]
+async fn databases_sharing_a_directory_never_purge_each_others_artwork() -> TestResult {
+    let root = Sandbox(std::env::temp_dir().join(format!("artwork-pair-{}", uuid::Uuid::new_v4())));
+    fs::create_dir(&root.0)?;
+    let a = Database::open_local(root.0.join("a.db")).await?;
+    let b = Database::open_local(root.0.join("b.db")).await?;
+    let (dir_a, dir_b) = (
+        artwork::cache_dir(&a).unwrap(),
+        artwork::cache_dir(&b).unwrap(),
+    );
+    assert_ne!(dir_a, dir_b, "each database owns its cache directory");
+    assert_eq!(dir_b.file_name().unwrap(), "b.db-artwork-cache");
+    // A published file of b's that b's table no longer knows, old enough to count as a stray.
+    fs::create_dir(&dir_b)?;
+    let name = "0123456789abcdef0123456789abcdef";
+    let file = fs::File::create(dir_b.join(name))?;
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60))?;
+    drop(file);
+    // Purging a must not see, let alone remove, anything of b's.
+    assert_eq!(artwork::purge_retired(&a, 100).await?, 0);
+    assert!(dir_b.join(name).exists(), "a's purge left b's file alone");
+    // The file is a genuine stray for b: b's own purge removes it.
+    assert_eq!(artwork::purge_retired(&b, 100).await?, 1);
+    assert!(!dir_b.join(name).exists());
     Ok(())
 }

@@ -115,8 +115,10 @@ cached copy of the provider image recorded for that owner and cover:
   `Content-Type`. Downloads have connect, read and 30-second total timeouts. At
   most four downloads run at once, and concurrent requests for one image share
   one download.
-- **Storage.** Files are written to `artwork-cache/` beside the database (0700
-  directory, 0600 files). Each download is staged, synced and atomically
+- **Storage.** Files are written to a directory beside the database, named after
+  its file (`hrrdarr.db-artwork-cache/` for `hrrdarr.db`; 0700 directory, 0600
+  files), so two databases in one directory never share or purge each other's
+  artwork. Each download is staged, synced and atomically
   renamed. A failed or interrupted download leaves no file and no cache entry.
   Each read checks the recorded length and SHA-256 digest. A missing or altered
   file is refetched. The cache needs local database ownership; with remote
