@@ -483,6 +483,39 @@ impl Service {
         let Some(title) = title else {
             return Err(Failure::Missing);
         };
+        self.local_title(domain, title, cover).await
+    }
+
+    /// A library title's own artwork in any format the companion files use, then the remote
+    /// cache. A V3 request names one extension, but a local companion in another format still
+    /// takes precedence over provider artwork.
+    pub(crate) async fn serve_title(
+        &self,
+        domain: MediaDomain,
+        title: i64,
+        cover: CoverType,
+    ) -> Result<Image, Failure> {
+        match self.local_title(domain, title, cover).await {
+            Ok(image) => return Ok(image),
+            Err(Failure::Missing | Failure::Unavailable) => {}
+            Err(failure) => return Err(failure),
+        }
+        let owner = self
+            .library_owner(domain, title)
+            .await?
+            .ok_or(Failure::Missing)?;
+        if !cover.allowed_for(owner.domain()) {
+            return Err(Failure::Missing);
+        }
+        self.remote(owner, cover).await
+    }
+
+    async fn local_title(
+        &self,
+        domain: MediaDomain,
+        title: i64,
+        cover: CoverType,
+    ) -> Result<Image, Failure> {
         for extension in ["jpg", "png", "gif"] {
             let filename = format!("{}.{extension}", cover.as_str());
             match covers::load(&self.db, domain, title, filename).await {

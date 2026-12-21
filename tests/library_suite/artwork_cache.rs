@@ -609,6 +609,11 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
     assert!(local.get("etag").is_none());
     env.image("/radarr/api/v3/mediacover/3/poster-500.gif", &gif(9))
         .await;
+    // A V3 request for another extension still prefers the local companion over the cache.
+    let other = env
+        .image("/radarr/api/v3/mediacover/3/poster.jpg", &gif(9))
+        .await;
+    assert_eq!(other["cache-control"], "private, no-store");
     assert_eq!(env.fixture.hits(POSTER_PATH), 1);
     Ok(())
 }

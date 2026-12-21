@@ -133,7 +133,8 @@ pub(super) async fn read(
     }
 }
 
-// A title without a local companion falls back to its provider artwork, never another title's.
+// A title without the requested local companion falls back to the same cover in another local
+// format, then to its provider artwork, never another title's.
 async fn remote(
     app: &Application,
     service: &crate::artwork::Service,
@@ -146,13 +147,8 @@ async fn remote(
         .and_then(|(stem, _)| crate::artwork::CoverType::parse(stem))
         .filter(|cover| *cover != crate::artwork::CoverType::Headshot)
         .ok_or_else(missing)?;
-    let owner = service
-        .library_owner(app.domain, i64::from(id))
-        .await
-        .map_err(|f| Failure(f.status()))?
-        .ok_or_else(missing)?;
     service
-        .remote(owner, cover)
+        .serve_title(app.domain, i64::from(id), cover)
         .await
         .map(|image| image.respond(headers))
         .map_err(|f| Failure(f.status()))
