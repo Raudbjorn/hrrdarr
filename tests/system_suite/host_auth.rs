@@ -425,3 +425,32 @@ async fn the_oldest_session_is_signed_out_past_the_cap() {
         assert_eq!(signed_in(&server, session).await, StatusCode::OK);
     }
 }
+
+/// The session cookie is `Secure` when the effective scheme is https, and only then.
+#[tokio::test]
+async fn the_session_cookie_is_secure_over_https() {
+    let (_root, path) = scratch("secure-cookie");
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    let authority = server.origin.trim_start_matches("http://").to_owned();
+    for (scheme, secure) in [("http", false), ("https", true)] {
+        let response = server
+            .client
+            .post(format!("{}/api/v1/auth/login", server.origin))
+            .header(ORIGIN, format!("{scheme}://{authority}"))
+            .header("x-forwarded-for", "192.0.2.40")
+            .header("x-forwarded-proto", scheme)
+            .header("content-type", "application/json")
+            .body(json!({"username":"owner","password":PASSWORD}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{scheme}");
+        let cookie = response.headers()[reqwest::header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(cookie.contains("; HttpOnly; SameSite=Strict"), "{cookie}");
+        assert_eq!(cookie.ends_with("; Secure"), secure, "{cookie}");
+    }
+}

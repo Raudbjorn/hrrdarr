@@ -37,6 +37,8 @@ pub(crate) struct SignIn {
     oidc: Option<oidc::Config>,
     /// Absolute session lifetime; `SESSION_LIFETIME` unless a test shortens it.
     pub(super) session_lifetime: Option<Duration>,
+    /// The URL base the instance is mounted under, empty at the root.
+    url_base: String,
 }
 
 impl std::fmt::Debug for SignIn {
@@ -51,6 +53,7 @@ impl std::fmt::Debug for SignIn {
 
 impl SignIn {
     pub(super) fn set_url_base(&mut self, base: &str) {
+        self.url_base = base.into();
         if let Some(oidc) = &mut self.oidc {
             oidc.url_base = base.into();
         }
@@ -73,6 +76,7 @@ impl SignIn {
             basic,
             oidc: oidc::Config::from_env()?,
             session_lifetime: None,
+            url_base: String::new(),
         })
     }
 }
@@ -89,6 +93,38 @@ const MAX_HASHES: usize = 2;
 const USERNAME_LIMIT: usize = 64;
 const PASSWORD_LIMIT: usize = 256;
 const COOKIE_NAME: &str = "hrrdarr_session";
+
+/// Where the session cookie lives. Under a URL base it is limited to that path and named after
+/// it, so instances sharing a host under different bases (or one at the root) never overwrite
+/// or shadow each other's sessions.
+struct SessionCookie {
+    name: String,
+    path: String,
+}
+impl SessionCookie {
+    fn new(url_base: &str) -> Self {
+        if url_base.is_empty() {
+            return Self {
+                name: COOKIE_NAME.into(),
+                path: "/".into(),
+            };
+        }
+        let scope = &sha256_hex(format!("hrrdarr:session-cookie:v1:{url_base}").as_bytes())[..16];
+        Self {
+            name: format!("{COOKIE_NAME}_{scope}"),
+            path: url_base.into(),
+        }
+    }
+    fn header(&self, ctx: &EffectiveRequestContext, value: &str, seconds: u64) -> String {
+        let secure = if ctx.scheme == "https" {
+            "; Secure"
+        } else {
+            ""
+        };
+        let Self { name, path } = self;
+        format!("{name}={value}; Path={path}; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}")
+    }
+}
 
 #[derive(Serialize, TS)]
 pub struct AuthStatus {
@@ -134,6 +170,7 @@ struct Service {
     attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     hashing: Arc<Semaphore>,
     session_lifetime: Duration,
+    cookie: SessionCookie,
 }
 #[derive(Clone)]
 pub struct Auth(Arc<Service>);
@@ -368,6 +405,7 @@ impl Auth {
             basic,
             oidc,
             session_lifetime,
+            url_base,
         } = options;
         let c = db.connect().await?;
         let row = c
@@ -398,6 +436,7 @@ impl Auth {
             attempts: Mutex::default(),
             hashing: Arc::new(Semaphore::new(MAX_HASHES)),
             session_lifetime: session_lifetime.unwrap_or(SESSION_LIFETIME),
+            cookie: SessionCookie::new(&url_base),
         }))))
     }
     pub(super) fn protect(self, app: Router) -> Router {
@@ -446,7 +485,7 @@ impl Auth {
     }
 
     async fn identify(&self, headers: &HeaderMap, logout: bool) -> Option<AuthStatus> {
-        let supplied = unique_cookie(headers, COOKIE_NAME)?;
+        let supplied = unique_cookie(headers, &self.0.cookie.name)?;
         let mut sessions = self.0.sessions.lock().await;
         sessions.retain(|s| s.expires > Instant::now());
         let i = sessions
@@ -490,7 +529,10 @@ impl Auth {
             expires: Instant::now() + self.0.session_lifetime,
         };
         // The cookie never outlives the session; round down so it expires first.
-        let cookie = cookie(ctx, &session.token, self.0.session_lifetime.as_secs());
+        let cookie = self
+            .0
+            .cookie
+            .header(ctx, &session.token, self.0.session_lifetime.as_secs());
         let response = AuthStatus {
             basic: self.0.basic,
             oidc: self.0.oidc.is_some(),
@@ -578,14 +620,6 @@ fn unique_cookie<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
         return None;
     }
     Some(supplied)
-}
-fn cookie(ctx: &EffectiveRequestContext, value: &str, seconds: u64) -> String {
-    let secure = if ctx.scheme == "https" {
-        "; Secure"
-    } else {
-        ""
-    };
-    format!("{COOKIE_NAME}={value}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}")
 }
 async fn no_store(OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
     let sensitive = uri.path().starts_with("/api/") || credentials::requires_client_key(uri.path());
@@ -972,7 +1006,7 @@ async fn logout(
         return denied();
     }
     (
-        [(SET_COOKIE, cookie(&ctx, "", 0))],
+        [(SET_COOKIE, auth.0.cookie.header(&ctx, "", 0))],
         Json(AuthStatus {
             basic: auth.allows_basic(&ctx, proxied),
             oidc: auth.allows_oidc(&ctx),
