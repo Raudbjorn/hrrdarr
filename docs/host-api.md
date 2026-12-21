@@ -28,6 +28,22 @@ Both V3 applications still require their own API keys. Enabling either optional
 sign-in method also requires administrator enrollment on a fresh API-only installation.
 The identity requirement persists after removing the optional settings.
 
+### Sessions and sign-in limits
+
+A session lasts eight hours from sign-in, whatever its activity, and ends at logout, on restart,
+or when an administrator reset replaces the account. At most 32 sessions exist; signing in past
+that ends the oldest. The session cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` when the
+effective scheme is HTTPS. At the root it is `hrrdarr_session` with `Path=/`. Under a URL base it
+is limited to that path and named after it, so instances sharing a host never replace each
+other's sessions.
+
+Each client may start 12 sign-in attempts a minute across setup, the form, Basic and external
+sign-in; IPv6 clients share a budget per /64. Behind a trusted proxy the client is the forwarded
+address. Past the budget, sign-in returns 429 `login_limited` until the minute passes, even with
+the right password. At most two passwords are checked at once, which bounds the total work. A
+client spending its budget does not affect other clients; if the operator is still locked out,
+use the local reset described in the README.
+
 ## OpenID Connect sign-in
 
 First complete administrator setup locally. To add a second way to sign in to that account,
@@ -409,8 +425,8 @@ was used to establish requirements only; no upstream implementation was ported.
 ## Verification scope and remaining work
 
 Unit checks in `src/host.rs` cover startup parsing and request authority handling.
-Independent `tests/host_api.rs` and `tests/host_forwarding.rs` cover the real
-HTTP/startup and effective-context contracts. Report actual
+The `host_api`, `host_forwarding` and `host_auth` modules of `tests/system_suite` cover the
+real HTTP/startup, effective-context and authentication contracts. Report actual
 check results separately; existence of tests is not evidence they passed.
 
 This backend prerequisite does not complete `sys.001`, `api.006` or `ui.011`.
@@ -450,6 +466,9 @@ Avoid query keys because intermediaries may retain URLs. Native requests reject 
 Coverage depends on the routes
 implemented by the installation. A browser session cannot replace a Sonarr or Radarr key.
 A native key grants broad access to native operations. Use TLS and restrict network access.
+A backup holds the administrator's password hash, so downloading one and every native backup
+or restore write also need the signed-in operator, as described in
+[Backups](backup.md#shared-backups-over-v3). A native key alone receives 403 there.
 
 [V3 backup writes](backup.md#shared-backups-over-v3) require both the matching
 application key and operator confirmation because they affect the entire
@@ -457,6 +476,14 @@ instance. Include the signed-in administrator session, its `X-CSRF-Token`
 and a same-origin `Origin` header. By-ID writes also require the selected
 archive’s quoted `"type/name"` as `If-Match`. A key-only client can list the archives
 but cannot delete or restore one.
+
+Both V3 mounts also accept Sonarr's and Radarr's `ResetApiKey` command on
+`POST /{sonarr|radarr}/api/v3/command` with body `{"name":"ResetApiKey"}`. It replaces that
+application's key whatever its revision and needs the same operator confirmation as V3 backup
+writes: the application key, the signed-in session, its `X-CSRF-Token` and `Origin`. A key alone
+receives 403. The pinned servers show the new key again in their host settings; hrrdarr stores
+only a digest, so the reply (201, `no-store`) is a completed command whose `body.apiKey` carries
+the new key once. The command is not kept, and the old key stops working immediately.
 
 Key administration requires an authenticated administrator session. Mutations also require
 same-origin JSON and the session CSRF token.

@@ -18,6 +18,7 @@ backup/restore endpoint returns 503 `backup_local_only`; use the provider's own 
 | --- | --- |
 | The whole database: TV and movie libraries, files, history, commands, profiles, settings, provider, notification and import-list configuration | Media files, subtitles, sidecars, recycle-bin contents |
 | Provider, notification and import-list credentials **as AEAD ciphertext**, exactly as stored | The credential key (`HRRDARR_PROVIDER_KEY`) or any other key material |
+| The administrator's username and Argon2 password hash, and SHA-256 digests of application keys | Sign-in sessions (memory only) and external sign-in settings (environment only) |
 | `manifest.json` describing the archive | Environment configuration (bind address, allowed hosts, trusted networks, database path) |
 | | External service state (download clients, indexers, notification targets), browser preferences |
 
@@ -147,6 +148,11 @@ change. Read the policy again before retrying. The response omits the folder
 and credentials. Neither mount can change the folder, listener, identity or
 authentication settings. The operator requirement applies to schedule changes
 because shortening retention affects backups of both libraries.
+
+Because an archive holds the administrator's password hash, the native API also requires the
+signed-in operator, its `X-CSRF-Token` and `Origin` to download an archive or to stage, upload,
+cancel, delete or reconfigure backups. A native key alone can list archives and read restore
+status, and receives 403 for the rest.
 
 The matching application key permits listing. Every write also requires a
 signed-in administrator session, its `X-CSRF-Token` and an explicit same-origin
