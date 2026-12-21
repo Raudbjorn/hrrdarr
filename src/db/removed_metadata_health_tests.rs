@@ -466,6 +466,11 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
             row.push(Value::Null);
         }
     }
+    // 0166 appends movie original title, overview, ratings and translations,
+    // all unknown until the next movie refresh.
+    for row in &mut upgraded[4] {
+        row.extend([Value::Null, Value::Null, Value::Null, Value::Null]);
+    }
     // Reasoning: 0079 wanted_last_search appends a NULL native_last_search_at to episodes [2] and
     // movies [5]; every predecessor column value stays exact.
     for index in [2, 5] {

@@ -132,6 +132,13 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
                     if *table == "series" {
                         row.push(libsql::Value::Null);
                     }
+                    // 0166 appends original title, overview, ratings and translations,
+                    // all unknown until the next movie refresh.
+                    if *table == "movie_metadata" {
+                        for _ in 0..4 {
+                            row.push(libsql::Value::Null);
+                        }
+                    }
                 }
             }
             assert_eq!(
