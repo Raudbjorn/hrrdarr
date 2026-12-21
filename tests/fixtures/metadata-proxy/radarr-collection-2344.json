@@ -1,0 +1,769 @@
+{
+  "TmdbId": 2344,
+  "Name": "The Matrix Collection",
+  "Images": [
+    {
+      "CoverType": "Poster",
+      "Url": "https://image.tmdb.org/t/p/original/bV9qTVHTVf0gkW0j7p7M0ILD4pG.jpg"
+    },
+    {
+      "CoverType": "Fanart",
+      "Url": "https://image.tmdb.org/t/p/original/bRm2DEgUiYciDw3myHuYFInD7la.jpg"
+    }
+  ],
+  "Overview": "The Matrix collection depicts a complex science fiction story incorporating many philosophical elements. Written and directed by the Wachowskis and produced by Joel Silver.",
+  "Translations": [
+    {
+      "Language": "ar-SA",
+      "Title": "مجموعة : ماتريكس",
+      "Overview": "تصور مجموعة ماتريكس قصة خيال علمي معقدة تتضمن العديد من العناصر الفلسفية.  الفيلم من تأليف وإخراج Wachowskis وإنتاج جويل سيلفر.",
+      "Images": []
+    },
+    {
+      "Language": "bg-BG",
+      "Title": "Матрицата (поредица)",
+      "Overview": "Матрицата е научно-фантастична екшън трилогия. Разказва за свят, в който така наречената Матрица е изкуствена реалност, създадена от машини с цел да умиротворят, подчинят и използват човека като източник на енергия. В този свят хората са свързани в мрежа чрез кибернетични импланти и живеят в създадената от машините виртуална реалност. Нео (Киану Рийвс), млад служител в софтуерна компания, търси истината за Матрицата. Нео прекарва цели нощи пред компютъра си с една единствена цел - да намери Морфей (Лорънс Фишбърн) - митичен хакер, който може да му даде отговора. В търсене на истината, той среща Тринити (Кари-Ан Мос), която го завежда до Морфей и научава какво е Матрицата. Те заедно повеждат борба за свобода, в която хората имат малък шанс за успех.",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/zN9G0kLEOECUFoY9PpkrcCZZs24.jpg"
+        }
+      ]
+    }
+  ],
+  "Parts": [
+    {
+      "TmdbId": 603,
+      "ImdbId": "tt0133093",
+      "Title": "The Matrix",
+      "Overview": "The Matrix tells the story of a computer hacker who joins a group of underground insurgents fighting the vast and powerful computers who now rule the earth.",
+      "OriginalTitle": "The Matrix",
+      "OriginalLanguage": "en",
+      "TitleSlug": "603",
+      "Runtime": 136,
+      "Popularity": 49.7522,
+      "Softcore": false,
+      "Year": 1999,
+      "Premier": "1999-03-24T00:00:00Z",
+      "InCinema": "1999-03-31T00:00:00Z",
+      "DigitalRelease": "2001-03-19T00:00:00Z",
+      "PhysicalRelease": "1999-11-25T00:00:00Z",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/dXNAPwY7VrqMAo51EKhhCJfaGb5.jpg"
+        },
+        {
+          "CoverType": "Fanart",
+          "Url": "https://image.tmdb.org/t/p/original/tlm8UkiQsitc8rSuIAscQDCnP8d.jpg"
+        },
+        {
+          "CoverType": "ClearLogo",
+          "Url": "https://image.tmdb.org/t/p/w500/xslT5YyQOaqcVKAZxcoq2YbcbEf.svg"
+        }
+      ],
+      "Ratings": [
+        {
+          "Count": 29538,
+          "Value": 8.267,
+          "Origin": "Tmdb",
+          "Type": "User"
+        }
+      ],
+      "MovieRatings": {
+        "Tmdb": {
+          "Count": 29538,
+          "Value": 8.267,
+          "Type": "User"
+        },
+        "Imdb": {
+          "Count": 2300263,
+          "Value": 8.7,
+          "Type": "User"
+        },
+        "Metacritic": {
+          "Count": 0,
+          "Value": 73,
+          "Type": "User"
+        },
+        "RottenTomatoes": {
+          "Count": 0,
+          "Value": 83,
+          "Type": "User"
+        },
+        "Trakt": {
+          "Count": 54916,
+          "Value": 8.78249,
+          "Type": "User"
+        }
+      },
+      "Genres": [
+        "Action",
+        "Science Fiction"
+      ],
+      "Keywords": [
+        "allegory",
+        "artificial intelligence (a.i.)",
+        "chosen one",
+        "christ allegory",
+        "christ figure",
+        "christian allegory",
+        "cyberpunk",
+        "dystopia",
+        "fortune teller",
+        "gnosticism",
+        "insurgence",
+        "man vs machine",
+        "martial arts",
+        "messiah",
+        "philosophy",
+        "prophecy",
+        "saving the world",
+        "simulated reality ",
+        "wonder"
+      ],
+      "Collection": {
+        "TmdbId": 2344,
+        "Name": "The Matrix Collection"
+      },
+      "YoutubeTrailerId": "FVI84Dfx2-I",
+      "Homepage": "http://www.warnerbros.com/matrix",
+      "AlternativeTitles": [
+        {
+          "Language": "th",
+          "Title": "เพาะพันธุ์มนุษย์เหนือโลก",
+          "Type": "Tmdb"
+        },
+        {
+          "Language": "en",
+          "Title": "Μάτριξ",
+          "Type": "Tmdb"
+        }
+      ],
+      "Translations": [
+        {
+          "Language": "ar-SA",
+          "Title": "الماتريكس",
+          "Overview": "يدرك أحد قراصنة الكمبيوتر أن ما يعتبره معظم الناس واقعًا هو في الحقيقة محاكاة يتم إنشاؤها بواسطة آلات، فينضم إلى المتمردين ليتحرر.",
+          "Images": [
+            {
+              "CoverType": "Poster",
+              "Url": "https://image.tmdb.org/t/p/original/nrTnHdza19bagccAj9LX5VCsU7g.jpg"
+            },
+            {
+              "CoverType": "ClearLogo",
+              "Url": "https://image.tmdb.org/t/p/w500/vfXXrHQliify4botngyLhgov2gY.png"
+            }
+          ]
+        },
+        {
+          "Language": "az-AZ",
+          "Title": "Matris",
+          "Overview": "Hadisələri XXII əsrdə cərəyan edən film, Yer kürəsini artıq idarə edən nəhəng və qüdrətli kompüterlərə qarşı mübarizə aparan gizli üsyançılar qrupuna qoşulan bir kompüter hakerinin hekayəsindən bəhs edir.",
+          "Images": []
+        }
+      ],
+      "Recommendations": [
+        {
+          "TmdbId": 76341,
+          "Title": "Mad Max: Fury Road"
+        },
+        {
+          "TmdbId": 280,
+          "Title": "Terminator 2: Judgment Day"
+        },
+        {
+          "TmdbId": 218,
+          "Title": "The Terminator"
+        },
+        {
+          "TmdbId": 604,
+          "Title": "The Matrix Reloaded"
+        },
+        {
+          "TmdbId": 605,
+          "Title": "The Matrix Revolutions"
+        },
+        {
+          "TmdbId": 624860,
+          "Title": "The Matrix Resurrections"
+        },
+        {
+          "TmdbId": 198184,
+          "Title": "Chappie"
+        },
+        {
+          "TmdbId": 1119449,
+          "Title": "Good Luck, Have Fun, Don't Die"
+        },
+        {
+          "TmdbId": 296,
+          "Title": "Terminator 3: Rise of the Machines"
+        },
+        {
+          "TmdbId": 534,
+          "Title": "Terminator Salvation"
+        }
+      ],
+      "Credits": {
+        "Cast": [
+          {
+            "Name": "Keanu Reeves",
+            "Order": 0,
+            "Character": "Neo",
+            "TmdbId": 6384,
+            "CreditId": "52fe425bc3a36847f80181c1",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/h632/8RZLOyYGsoRe9p44q3xin9QkMHv.jpg"
+              }
+            ]
+          }
+        ],
+        "Crew": [
+          {
+            "Name": "Lana Wachowski",
+            "Order": 0,
+            "Job": "Director",
+            "Department": "Directing",
+            "TmdbId": 9340,
+            "CreditId": "6969712e4643f373c87f1c5f",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/h632/4nE4ttPQBuw1virOz0LYT08c1Vm.jpg"
+              }
+            ]
+          }
+        ]
+      },
+      "Studio": "Village Roadshow Pictures",
+      "Studios": [
+        {
+          "TmdbId": 79,
+          "Name": "Village Roadshow Pictures"
+        },
+        {
+          "TmdbId": 372,
+          "Name": "Groucho II Film Partnership"
+        },
+        {
+          "TmdbId": 1885,
+          "Name": "Silver Pictures"
+        },
+        {
+          "TmdbId": 174,
+          "Name": "Warner Bros. Pictures"
+        }
+      ],
+      "Certifications": [
+        {
+          "Country": "AR",
+          "Certification": "13"
+        },
+        {
+          "Country": "AU",
+          "Certification": "M"
+        },
+        {
+          "Country": "BE",
+          "Certification": "12"
+        },
+        {
+          "Country": "BG",
+          "Certification": "C"
+        },
+        {
+          "Country": "BR",
+          "Certification": "12"
+        },
+        {
+          "Country": "CA",
+          "Certification": "14A"
+        },
+        {
+          "Country": "CZ",
+          "Certification": "12+"
+        },
+        {
+          "Country": "DE",
+          "Certification": "16"
+        },
+        {
+          "Country": "DK",
+          "Certification": "15"
+        },
+        {
+          "Country": "ES",
+          "Certification": "18"
+        },
+        {
+          "Country": "FI",
+          "Certification": "K-16"
+        },
+        {
+          "Country": "FR",
+          "Certification": "TP"
+        },
+        {
+          "Country": "GB",
+          "Certification": "15"
+        },
+        {
+          "Country": "GR",
+          "Certification": "K-8 "
+        },
+        {
+          "Country": "HK",
+          "Certification": "IIB"
+        },
+        {
+          "Country": "HU",
+          "Certification": "16"
+        },
+        {
+          "Country": "ID",
+          "Certification": "17+"
+        },
+        {
+          "Country": "IE",
+          "Certification": "15"
+        },
+        {
+          "Country": "IL",
+          "Certification": "PG"
+        },
+        {
+          "Country": "IN",
+          "Certification": "A"
+        },
+        {
+          "Country": "IS",
+          "Certification": "16"
+        },
+        {
+          "Country": "IT",
+          "Certification": "T"
+        },
+        {
+          "Country": "JP",
+          "Certification": "PG12"
+        },
+        {
+          "Country": "KR",
+          "Certification": "12"
+        },
+        {
+          "Country": "MX",
+          "Certification": "B"
+        },
+        {
+          "Country": "MY",
+          "Certification": "18SG"
+        },
+        {
+          "Country": "NL",
+          "Certification": "12"
+        },
+        {
+          "Country": "NO",
+          "Certification": "15"
+        },
+        {
+          "Country": "NZ",
+          "Certification": "M"
+        },
+        {
+          "Country": "PL",
+          "Certification": "16"
+        },
+        {
+          "Country": "PT",
+          "Certification": "M/12"
+        },
+        {
+          "Country": "RO",
+          "Certification": "15"
+        },
+        {
+          "Country": "RU",
+          "Certification": "16+"
+        },
+        {
+          "Country": "SE",
+          "Certification": "15"
+        },
+        {
+          "Country": "SG",
+          "Certification": "PG"
+        },
+        {
+          "Country": "SK",
+          "Certification": "15"
+        },
+        {
+          "Country": "TH",
+          "Certification": "G"
+        },
+        {
+          "Country": "TR",
+          "Certification": "13+"
+        },
+        {
+          "Country": "TW",
+          "Certification": "12+"
+        },
+        {
+          "Country": "UA",
+          "Certification": "16+"
+        },
+        {
+          "Country": "US",
+          "Certification": "R"
+        }
+      ]
+    },
+    {
+      "TmdbId": 604,
+      "ImdbId": "tt0234215",
+      "Title": "The Matrix Reloaded",
+      "Overview": "The Resistance builds in numbers as humans are freed from the Matrix and brought to the city of Zion. Neo discovers his superpowers, including the ability to see the code inside the Matrix. With machine sentinels digging to Zion in 72 hours, Neo, Morpheus and Trinity must find the Keymaker to ultimately reach the Source.",
+      "OriginalTitle": "The Matrix Reloaded",
+      "OriginalLanguage": "en",
+      "TitleSlug": "604",
+      "Runtime": 138,
+      "Popularity": 17.1854,
+      "Softcore": false,
+      "Year": 2003,
+      "Premier": "2003-05-07T00:00:00Z",
+      "InCinema": "2003-05-15T00:00:00Z",
+      "DigitalRelease": "2003-05-16T00:00:00Z",
+      "PhysicalRelease": "2003-10-10T00:00:00Z",
+      "Images": [
+        {
+          "CoverType": "Poster",
+          "Url": "https://image.tmdb.org/t/p/original/8xEVAe84zlL9rkfYT6dZXero4KK.jpg"
+        },
+        {
+          "CoverType": "Fanart",
+          "Url": "https://image.tmdb.org/t/p/original/ihOJcrorpDQtHTzIOrobbOhpJsj.jpg"
+        }
+      ],
+      "Ratings": [
+        {
+          "Count": 12642,
+          "Value": 7.088,
+          "Origin": "Tmdb",
+          "Type": "User"
+        }
+      ],
+      "MovieRatings": {
+        "Tmdb": {
+          "Count": 12642,
+          "Value": 7.088,
+          "Type": "User"
+        },
+        "Imdb": {
+          "Count": 680631,
+          "Value": 7.2,
+          "Type": "User"
+        },
+        "Metacritic": {
+          "Count": 0,
+          "Value": 62,
+          "Type": "User"
+        },
+        "RottenTomatoes": {
+          "Count": 0,
+          "Value": 73,
+          "Type": "User"
+        },
+        "Trakt": {
+          "Count": 24439,
+          "Value": 7.55767,
+          "Type": "User"
+        }
+      },
+      "Genres": [
+        "Action",
+        "Thriller",
+        "Science Fiction"
+      ],
+      "Keywords": [
+        "action hero",
+        "aftercreditsstinger",
+        "allegory",
+        "artificial intelligence (a.i.)",
+        "car crash",
+        "christ allegory",
+        "christ figure",
+        "christian allegory",
+        "christianity",
+        "computer",
+        "computer virus",
+        "cyberpunk",
+        "defiant",
+        "dreams",
+        "dying and death",
+        "dystopia",
+        "faith",
+        "fight",
+        "fortune teller",
+        "future",
+        "gnosticism",
+        "grand",
+        "hero",
+        "key",
+        "kung fu",
+        "man vs machine",
+        "martial arts",
+        "mission",
+        "oracle",
+        "plato",
+        "precognition",
+        "prophecy",
+        "rave",
+        "sardonic",
+        "saving the world",
+        "sequel",
+        "simulation",
+        "truth",
+        "underground world",
+        "virtual reality",
+        "woman director"
+      ],
+      "Collection": {
+        "TmdbId": 2344,
+        "Name": "The Matrix Collection"
+      },
+      "YoutubeTrailerId": "zmYE3tg26Qc",
+      "Homepage": "https://www.warnerbros.com/movies/matrix-reloaded",
+      "AlternativeTitles": [
+        {
+          "Language": "en",
+          "Title": "The Matrix 2",
+          "Type": "Tmdb"
+        },
+        {
+          "Language": "en",
+          "Title": "The Matrix Reloaded: The IMAX Experience",
+          "Type": "Tmdb"
+        }
+      ],
+      "Translations": [
+        {
+          "Language": "en-US",
+          "Title": "The Matrix Reloaded",
+          "Overview": "The Resistance builds in numbers as humans are freed from the Matrix and brought to the city of Zion. Neo discovers his superpowers, including the ability to see the code inside the Matrix. With machine sentinels digging to Zion in 72 hours, Neo, Morpheus and Trinity must find the Keymaker to ultimately reach the Source.",
+          "Images": null
+        },
+        {
+          "Language": "de-DE",
+          "Title": "Matrix Reloaded",
+          "Overview": "Die Wächter schwärmen aus. Smith klont sich. Neo fliegt … aber vielleicht kann selbst der Auserwählte mit seinen atemberaubenden neuen Fähigkeiten den Angriff der Maschinen nicht mehr aufhalten.  Neo. Morpheus. Trinity. Zurück im spannenden zweiten Kapitel der Matrix-Trilogie treffen sie auf außergewöhnliche Verbündete: Gemeinsam bekämpfen sie ihre Gegner, die sich klonen, durch Upgrades immer stärker werden und die letzte Festung der Menschheit belagern.",
+          "Images": null
+        }
+      ],
+      "Recommendations": [
+        {
+          "TmdbId": 603,
+          "Title": "The Matrix"
+        },
+        {
+          "TmdbId": 99861,
+          "Title": "Avengers: Age of Ultron"
+        },
+        {
+          "TmdbId": 284054,
+          "Title": "Black Panther"
+        },
+        {
+          "TmdbId": 524434,
+          "Title": "Eternals"
+        },
+        {
+          "TmdbId": 141052,
+          "Title": "Justice League"
+        },
+        {
+          "TmdbId": 87101,
+          "Title": "Terminator Genisys"
+        },
+        {
+          "TmdbId": 14161,
+          "Title": "2012"
+        },
+        {
+          "TmdbId": 274855,
+          "Title": "Geostorm"
+        },
+        {
+          "TmdbId": 670292,
+          "Title": "The Creator"
+        },
+        {
+          "TmdbId": 777443,
+          "Title": "The Electric State"
+        }
+      ],
+      "Credits": {
+        "Cast": [
+          {
+            "Name": "Keanu Reeves",
+            "Order": 0,
+            "Character": "Neo",
+            "TmdbId": 6384,
+            "CreditId": "52fe425cc3a36847f801836f",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/8RZLOyYGsoRe9p44q3xin9QkMHv.jpg"
+              }
+            ]
+          }
+        ],
+        "Crew": [
+          {
+            "Name": "Lana Wachowski",
+            "Order": 0,
+            "Job": "Director",
+            "Department": "Directing",
+            "TmdbId": 9340,
+            "CreditId": "52fe425cc3a36847f80183c1",
+            "Images": [
+              {
+                "CoverType": "Headshot",
+                "Url": "https://image.tmdb.org/t/p/original/4nE4ttPQBuw1virOz0LYT08c1Vm.jpg"
+              }
+            ]
+          }
+        ]
+      },
+      "Studio": "",
+      "Studios": null,
+      "Certifications": [
+        {
+          "Country": "AU",
+          "Certification": "M"
+        },
+        {
+          "Country": "BE",
+          "Certification": "18"
+        },
+        {
+          "Country": "BG",
+          "Certification": "C"
+        },
+        {
+          "Country": "BR",
+          "Certification": "12"
+        },
+        {
+          "Country": "CA",
+          "Certification": "14A"
+        },
+        {
+          "Country": "CH",
+          "Certification": "16"
+        },
+        {
+          "Country": "CZ",
+          "Certification": "12+"
+        },
+        {
+          "Country": "DE",
+          "Certification": "16"
+        },
+        {
+          "Country": "DK",
+          "Certification": "11"
+        },
+        {
+          "Country": "ES",
+          "Certification": "12"
+        },
+        {
+          "Country": "FI",
+          "Certification": "K-11"
+        },
+        {
+          "Country": "FR",
+          "Certification": "16"
+        },
+        {
+          "Country": "GB",
+          "Certification": "15"
+        },
+        {
+          "Country": "GR",
+          "Certification": "16"
+        },
+        {
+          "Country": "HK",
+          "Certification": "IIB"
+        },
+        {
+          "Country": "HU",
+          "Certification": "12"
+        },
+        {
+          "Country": "IE",
+          "Certification": "15"
+        },
+        {
+          "Country": "IT",
+          "Certification": "T"
+        },
+        {
+          "Country": "JP",
+          "Certification": "G"
+        },
+        {
+          "Country": "KR",
+          "Certification": "15"
+        },
+        {
+          "Country": "MX",
+          "Certification": "B-15"
+        },
+        {
+          "Country": "NL",
+          "Certification": "12"
+        },
+        {
+          "Country": "NZ",
+          "Certification": "M"
+        },
+        {
+          "Country": "PL",
+          "Certification": "18"
+        },
+        {
+          "Country": "PT",
+          "Certification": "M/12"
+        },
+        {
+          "Country": "RO",
+          "Certification": "15"
+        },
+        {
+          "Country": "RU",
+          "Certification": "16+"
+        },
+        {
+          "Country": "SE",
+          "Certification": "11"
+        },
+        {
+          "Country": "SK",
+          "Certification": "12"
+        },
+        {
+          "Country": "US",
+          "Certification": "R"
+        }
+      ]
+    }
+  ]
+}

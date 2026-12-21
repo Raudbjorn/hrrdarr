@@ -28,6 +28,8 @@ pub struct CollectionDetails {
     pub tmdb_id: i64,
     pub title: String,
     pub overview: Option<String>,
+    /// Collection title per language; `None` when absent or malformed.
+    pub translations: Option<Vec<super::TitleTranslation>>,
     pub images: Option<Vec<CollectionImage>>,
     pub movies: Vec<CollectionMember>,
 }
@@ -103,13 +105,16 @@ impl WireAssociation {
         }
     }
 }
+#[cfg(test)]
+pub(super) type WireCollectionForTest = WireCollection;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WireCollection {
+pub(super) struct WireCollection {
     tmdb_id: i64,
     name: String,
     overview: Option<String>,
     images: Option<Vec<WireImage>>,
+    translations: Option<Vec<super::description::WireTranslation>>,
     // No default: absent/null cannot erase an existing graph.
     parts: Vec<WireMember>,
 }
@@ -255,7 +260,7 @@ impl WireCollection {
     fn normalize(self, requested: i64) -> Result<CollectionDetails> {
         self.normalize_for(requested, "us")
     }
-    fn normalize_for(self, requested: i64, country: &str) -> Result<CollectionDetails> {
+    pub(super) fn normalize_for(self, requested: i64, country: &str) -> Result<CollectionDetails> {
         identity(self.tmdb_id)?;
         if self.tmdb_id != requested || self.parts.len() > MAX_COLLECTION_MEMBERS {
             return Err(MetadataError::InvalidResponse);
@@ -268,6 +273,7 @@ impl WireCollection {
                 return Err(MetadataError::InvalidResponse);
             }
             validate_ratings(part.movie_ratings.as_ref(), part.ratings.as_deref())?;
+            let original_language = part.movie.original_language.clone();
             let mut movie = part.movie.details_for(country)?;
             let collection = movie.collection.clone();
             if matches!(&collection, CollectionAssociation::Present(c) if c.tmdb_id != requested) {
@@ -284,7 +290,11 @@ impl WireCollection {
                     part.movie_ratings.as_ref(),
                     part.ratings.as_deref(),
                 ),
-                translations: movie.description.translations.take(),
+                translations: super::description::with_original(
+                    movie.description.translations.take(),
+                    original_language.as_deref(),
+                    original_title.as_deref(),
+                ),
             }
             .validated()?;
             members.push(CollectionMember {
@@ -299,6 +309,7 @@ impl WireCollection {
         }
         Ok(CollectionDetails {
             tmdb_id: self.tmdb_id,
+            translations: super::description::translations(self.translations).unwrap_or_default(),
             title: self.name,
             overview: optional_text(self.overview, 65536, true)?,
             images: images(self.images)?,

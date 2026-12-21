@@ -893,7 +893,9 @@ impl Movie {
             None => None,
         };
         let collection = self.collection.normalize()?;
+        let original_code = self.original_language.clone();
         let description = movie_description(
+            original_code.as_deref(),
             self.original_title.take(),
             self.overview.take(),
             self.movie_ratings.take(),
@@ -971,8 +973,9 @@ impl Movie {
                             .images
                             .unwrap_or_default()
                             .into_iter()
+                            // The live proxy spells cover types in PascalCase (`Headshot`).
                             .map(|image| CreditImage {
-                                cover_type: image.cover_type,
+                                cover_type: image.cover_type.to_ascii_lowercase(),
                                 url: image.url,
                             })
                             .collect(),
@@ -1016,6 +1019,7 @@ impl Movie {
 /// Descriptive facts never decide whether a movie can be added or refreshed: a malformed group
 /// is dropped (treated as absent, so stored values stay) instead of rejecting the response.
 fn movie_description(
+    original_language: Option<&str>,
     original_title: Option<String>,
     overview: Option<String>,
     keyed: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
@@ -1026,12 +1030,17 @@ fn movie_description(
     let ratings = collections::validate_ratings(keyed.as_ref(), legacy.as_deref())
         .ok()
         .and_then(|()| description::ratings(keyed.as_ref(), legacy.as_deref()));
+    let original_title =
+        blank_is_none(original_title, MAX_ORIGINAL_TITLE_BYTES, false).unwrap_or_default();
     MovieDescription {
-        original_title: blank_is_none(original_title, MAX_ORIGINAL_TITLE_BYTES, false)
-            .unwrap_or_default(),
+        translations: description::with_original(
+            description::translations(translations).unwrap_or_default(),
+            original_language,
+            original_title.as_deref(),
+        ),
+        original_title,
         overview: blank_is_none(overview, MAX_OVERVIEW_BYTES, true).unwrap_or_default(),
         ratings,
-        translations: description::translations(translations).unwrap_or_default(),
     }
     .validated()
 }

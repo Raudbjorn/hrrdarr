@@ -220,16 +220,57 @@ impl MovieDescription {
     }
 }
 
+fn primary(language: &str) -> &str {
+    language.split_once('-').map_or(language, |(code, _)| code)
+}
+/// The proxy qualifies languages with a region (`ar-SA`, `pt-BR`). An exact match wins, then the
+/// first translation (sorted by language) with the same primary subtag; `None` when there is no
+/// translation or it equals `title`, so callers fall back to the title.
 pub fn translated_title(
     translations: &[TitleTranslation],
     language: &str,
     title: &str,
 ) -> Option<String> {
+    let language = language.to_ascii_lowercase();
     translations
         .iter()
         .find(|t| t.language == language)
+        .or_else(|| {
+            translations
+                .iter()
+                .find(|t| primary(&t.language) == primary(&language))
+        })
         .map(|t| t.title.clone())
         .filter(|t| t != title)
+}
+
+/// The proxy does not translate a movie into its own original language; that title is the
+/// original title. When translations are supplied and none shares the original language's
+/// primary subtag, the original title is added for that language.
+pub(super) fn with_original(
+    translations: Option<Vec<TitleTranslation>>,
+    original_language: Option<&str>,
+    original_title: Option<&str>,
+) -> Option<Vec<TitleTranslation>> {
+    let mut translations = translations?;
+    let (Some(code), Some(title)) = (original_language.and_then(language), original_title) else {
+        return Some(translations);
+    };
+    let covered = translations
+        .iter()
+        .any(|t| primary(&t.language) == primary(&code));
+    if !covered
+        && translations.len() < MAX_TRANSLATIONS
+        && !title.trim().is_empty()
+        && text(title, MAX_TRANSLATED_TITLE_BYTES, false).is_ok()
+    {
+        translations.push(TitleTranslation {
+            language: code,
+            title: title.to_owned(),
+        });
+        translations.sort_by(|a, b| a.language.cmp(&b.language));
+    }
+    Some(translations)
 }
 
 /// Private storage shape of one rating; `type` keeps the provider's wire name.
@@ -411,6 +452,109 @@ mod tests {
         let absent: super::super::MovieDetails =
             serde_json::from_value(json!({"tmdb_id":8,"title":"Arc"})).unwrap();
         assert!(absent.description.ratings.is_none() && absent.description.translations.is_none());
+    }
+    /// The live proxy sends PascalCase keys; the fetch path lower-cases the first character of
+    /// every object key before serde runs. Tests apply the same step to the captured fixtures.
+    fn lower_first(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(map) => map
+                .into_iter()
+                .map(|(k, v)| {
+                    let mut chars = k.chars();
+                    let key = chars
+                        .next()
+                        .map(|c| c.to_ascii_lowercase().to_string() + chars.as_str())
+                        .unwrap_or_default();
+                    (key, lower_first(v))
+                })
+                .collect(),
+            serde_json::Value::Array(items) => items.into_iter().map(lower_first).collect(),
+            other => other,
+        }
+    }
+    fn fixture(text: &str) -> serde_json::Value {
+        lower_first(serde_json::from_str(text).unwrap())
+    }
+    #[test]
+    fn live_movie_shape_yields_ratings_translations_and_regional_certification() {
+        let wire = fixture(include_str!(
+            "../../tests/fixtures/metadata-proxy/radarr-movie-603.json"
+        ));
+        let movie = serde_json::from_value::<super::super::Movie>(wire)
+            .unwrap()
+            .details_for("au")
+            .unwrap();
+        assert_eq!(movie.certification.as_deref(), Some("M"));
+        let d = movie.description;
+        assert_eq!(d.original_title.as_deref(), Some("The Matrix"));
+        assert!(d.overview.is_some());
+        let ratings = d.ratings.unwrap();
+        assert_eq!(
+            ratings
+                .iter()
+                .map(|r| r.source.as_str())
+                .collect::<Vec<_>>(),
+            ["imdb", "metacritic", "rotten_tomatoes", "tmdb", "trakt"]
+        );
+        let tmdb = ratings.iter().find(|r| r.source == "tmdb").unwrap();
+        assert_eq!((tmdb.value, tmdb.votes), (8.268, 29563));
+        assert_eq!(tmdb.rating_type.as_deref(), Some("user"));
+        let tomatoes = ratings
+            .iter()
+            .find(|r| r.source == "rotten_tomatoes")
+            .unwrap();
+        assert_eq!(tomatoes.value, 83.0);
+        let translations = d.translations.unwrap();
+        // Region-qualified codes are kept; the original language gets the original title.
+        assert_eq!(
+            translations
+                .iter()
+                .map(|t| t.language.as_str())
+                .collect::<Vec<_>>(),
+            ["ar-sa", "az-az", "be-by", "en"]
+        );
+        assert_eq!(
+            translated_title(&translations, "ar", "The Matrix").as_deref(),
+            Some("الماتريكس")
+        );
+        assert_eq!(translated_title(&translations, "en", "The Matrix"), None);
+        assert_eq!(translated_title(&translations, "is", "The Matrix"), None);
+    }
+    #[test]
+    fn live_collection_shape_yields_collection_and_member_translations() {
+        let wire = fixture(include_str!(
+            "../../tests/fixtures/metadata-proxy/radarr-collection-2344.json"
+        ));
+        let graph =
+            serde_json::from_value::<super::super::collections::WireCollectionForTest>(wire)
+                .unwrap()
+                .normalize_for(2344, "be")
+                .unwrap();
+        let own = graph.translations.as_deref().unwrap();
+        assert_eq!(
+            translated_title(own, "bg", &graph.title).as_deref(),
+            Some("Матрицата (поредица)")
+        );
+        let reloaded = graph
+            .movies
+            .iter()
+            .find(|m| m.movie.tmdb_id == 604)
+            .unwrap();
+        assert_eq!(reloaded.movie.certification.as_deref(), Some("18"));
+        let facts = &reloaded.movie.description;
+        assert_eq!(facts.original_title.as_deref(), Some("The Matrix Reloaded"));
+        assert_eq!(facts.ratings.as_ref().unwrap().len(), 5);
+        let translations = facts.translations.as_deref().unwrap();
+        assert_eq!(
+            translated_title(translations, "de", &reloaded.movie.title).as_deref(),
+            Some("Matrix Reloaded")
+        );
+        // en-US already covers the original language, so no bare `en` entry is added.
+        assert!(translations.iter().all(|t| t.language != "en"));
+        assert_eq!(
+            translated_title(translations, "en", &reloaded.movie.title),
+            None
+        );
     }
     #[test]
     fn validation_rejects_out_of_bounds_and_duplicate_groups() {
