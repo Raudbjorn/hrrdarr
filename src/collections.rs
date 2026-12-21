@@ -177,6 +177,8 @@ pub struct Collection {
     pub id: i64,
     pub tmdb_id: Option<i64>,
     pub title: String,
+    /// Collection title in the movies interface language, when the latest graph translated it.
+    pub translated_title: Option<String>,
     pub overview: Option<String>,
     pub monitored: bool,
     pub settings_revision: Option<i64>,
@@ -336,7 +338,7 @@ async fn progress(c: &Connection, id: i64) -> Result<Progress> {
 
 fn select() -> String {
     format!(
-        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}) FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
+        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}),c.translations_json FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
     )
 }
 
@@ -375,7 +377,24 @@ fn search_request(r: &libsql::Row, offset: i32) -> Result<Option<SearchRequest>>
     }))
 }
 
-async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result<Collection> {
+/// The movies interface language selects translated titles.
+async fn interface_language(c: &Connection) -> Result<&'static str> {
+    crate::library::ui_language(c, MediaDomain::Movies)
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database_error",
+                "Interface language could not be read",
+            )
+        })
+}
+async fn decode(
+    c: &Connection,
+    row: &libsql::Row,
+    with_members: bool,
+    language: &str,
+) -> Result<Collection> {
     let id: i64 = row.get(0)?;
     let total: i64 = row.get(11)?;
     let library: i64 = row.get(12)?;
@@ -392,15 +411,6 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
     drop(rows);
     let mut movies = vec![];
     if with_members {
-        let language = crate::library::ui_language(c, MediaDomain::Movies)
-            .await
-            .map_err(|_| {
-                Error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "database_error",
-                    "Interface language could not be read",
-                )
-            })?;
         let mut rows = c
             .query(
                 &format!("SELECT d.id,d.tmdb_id,d.title,d.year,mv.id,mv.monitored,q.status,q.skip_reason,q.error_code,q.next_attempt_at,{ACTIVE_SEARCHES},m.release_status,{state},EXISTS(SELECT 1 FROM movie_files f WHERE f.movie_id=mv.id),{LIST_EXCLUSION},{IMPORTED_EXCLUSION},m.original_title,m.overview,m.certification,m.ratings_json,m.translations_json FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movies mv ON mv.metadata_id=d.id LEFT JOIN collection_search_requests q ON q.movie_id=mv.id WHERE m.collection_id=? ORDER BY d.year IS NULL,d.year,d.title,d.id LIMIT 1001", state = member_state_sql()),
@@ -450,10 +460,21 @@ async fn decode(c: &Connection, row: &libsql::Row, with_members: bool) -> Result
         }
     }
     let tmdb_id: Option<i64> = row.get(1)?;
+    let title: String = row.get(2)?;
+    let translations = row
+        .get::<Option<String>>(15)?
+        .map(|v| crate::metadata::description::parse_translations(&v).ok_or_else(corrupt))
+        .transpose()?
+        .unwrap_or_default();
     Ok(Collection {
         id,
         tmdb_id,
-        title: row.get(2)?,
+        translated_title: crate::metadata::description::translated_title(
+            &translations,
+            language,
+            &title,
+        ),
+        title,
         overview: row.get(3)?,
         monitored: row.get::<i64>(4)? != 0,
         settings_revision: row.get(13)?,
@@ -481,7 +502,7 @@ pub(crate) async fn read(c: &Connection, id: i64, with_members: bool) -> Result<
         .next()
         .await?
         .ok_or_else(missing)?;
-    decode(c, &row, with_members).await
+    decode(c, &row, with_members, interface_language(c).await?).await
 }
 
 async fn list(
@@ -528,9 +549,10 @@ async fn list(
             params![monitored, pattern, i64::from(limit), i64::from(offset)],
         )
         .await?;
+    let language = interface_language(&c).await?;
     let mut items = vec![];
     while let Some(row) = rows.next().await? {
-        items.push(decode(&c, &row, false).await?);
+        items.push(decode(&c, &row, false, language).await?);
     }
     Ok(Json(ApiPage {
         items,
@@ -884,8 +906,16 @@ pub(crate) async fn apply_graph(
         return Ok((0, 0));
     }
     c.execute(
-        "UPDATE movie_collections SET title=?,overview=?,last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),metadata_revision=metadata_revision+1,graph_complete=1 WHERE id=?",
-        params![graph.title.clone(), graph.overview.clone(), id],
+        "UPDATE movie_collections SET title=?,overview=?,translations_json=?,last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),metadata_revision=metadata_revision+1,graph_complete=1 WHERE id=?",
+        params![
+            graph.title.clone(),
+            graph.overview.clone(),
+            graph
+                .translations
+                .as_deref()
+                .and_then(crate::metadata::description::translations_json),
+            id
+        ],
     )
     .await?;
     // Replace the complete graph atomically, freeing capacity before admitting new members.
@@ -1068,6 +1098,7 @@ mod tests {
                 tmdb_id: 10,
                 title: "Complete graph".into(),
                 overview: None,
+                translations: None,
                 images: None,
                 movies: (first..first + 1000)
                     .map(|id| CollectionMember {

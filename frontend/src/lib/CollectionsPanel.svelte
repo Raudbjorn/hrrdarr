@@ -267,7 +267,7 @@
           <li>
             <input type="checkbox" aria-label={`Select ${c.title}`} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
             {#if art(c.poster)}<img class="thumb" src={art(c.poster)} alt="" loading="lazy" onerror={() => artFailed(c.poster!)} />{/if}
-            <strong>{c.title}</strong>
+            <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
             <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
             <span>{countsLabel(c)}</span> · <span>{progressLabel(c.progress)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
             <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? 'Hide' : 'Details for'} {c.title}</button>
@@ -293,7 +293,8 @@
           {#if poster}<img class="poster" src={poster} alt={`${detail.title} poster`} loading="lazy" onerror={() => artFailed(poster)} />
           {:else}<span class="poster poster-fallback" aria-hidden="true">No poster</span>{/if}
           <div>
-            <h3>{detail.title}</h3>
+            <h3>{detail.translated_title ?? detail.title}</h3>
+            {#if detail.translated_title}<p class="secondary">{detail.title}</p>{/if}
             {#if detail.overview}<p>{detail.overview}</p>{/if}
             <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
             <div class="progress" role="group" aria-label="Collection progress">

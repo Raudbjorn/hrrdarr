@@ -36,7 +36,7 @@ All routes are GET only. Paths are under `/api/v1/movies`, and the static `credi
 
 Ordering is `metadata_id, type (cast first), order, id`. Errors use the shared envelope: `invalid_request` (400) for unknown or out-of-range parameters, `credit_not_found` (404) for an unknown credit, movie or metadata id. A filter naming a missing movie or metadata returns 404, not an empty page.
 
-`MovieCredit` fields: `id, metadata_id, credit_tmdb_id, person_tmdb_id, person_name, department, job, character, order, type, images[{cover_type, url}], headshot`. `headshot` is the artwork route `/api/v1/artwork/person/{person_tmdb_id}/headshot` when the provider listed a headshot image, otherwise null. Types are in the generated contract (`frontend/src/lib/api.generated.ts`).
+`MovieCredit` fields: `id, metadata_id, credit_tmdb_id, person_tmdb_id, person_name, department, job, character, order, type, images[{cover_type, url}], headshot`. Provider cover types are lower-cased on ingestion; the live proxy sends `Headshot`. `headshot` is the artwork route `/api/v1/artwork/person/{person_tmdb_id}/headshot` when the provider listed a headshot image, otherwise null. Types are in the generated contract (`frontend/src/lib/api.generated.ts`).
 
 ## Images and known limits
 

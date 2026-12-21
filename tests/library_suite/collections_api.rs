@@ -1810,12 +1810,13 @@ async fn revision(h: &H, id: i64) -> i64 {
     .await
 }
 fn arc_graph(overview: &str, tmdb_votes: i64) -> Value {
-    json!({"tmdbId":950,"name":"Arc","overview":"Five films","parts":[
+    json!({"tmdbId":950,"name":"Arc","overview":"Five films",
+        "translations":[{"title":"Bogasafn","language":"is-IS","overview":"Fimm"}],"parts":[
         {"tmdbId":201,"title":"Arc One","year":2001,"digitalRelease":"2018-01-01T00:00:00Z",
          "originalTitle":"Arco Uno","overview":overview,
          "certifications":[{"country":"US","certification":"PG"},{"country":"GB","certification":"12A"}],
          "movieRatings":{"tmdb":{"count":tmdb_votes,"value":7.5,"type":"user"},"imdb":{"count":2000,"value":7.9,"type":"user"},"rottenTomatoes":null},
-         "translations":[{"title":"Boginn eitt","language":"is","overview":"Fyrst"},{"title":"Arc One","language":"en"}]},
+         "translations":[{"title":"Boginn eitt","language":"is-IS","overview":"Fyrst"},{"title":"Arc One","language":"en-US"}]},
         {"tmdbId":202,"title":"Arc Two","year":2003,"digitalRelease":"2018-01-01T00:00:00Z"},
         {"tmdbId":203,"title":"Arc Three","year":2005,"digitalRelease":"2018-01-01T00:00:00Z"},
         {"tmdbId":204,"title":"Arc Four","year":2030},
@@ -1902,6 +1903,8 @@ async fn detail_exposes_member_facts_progress_artwork_and_an_exclusion_round_tri
         (&json!(5), &json!(2), &json!(3))
     );
     assert_eq!(detail["poster"], "/api/v1/artwork/collection/950/poster");
+    // Region-qualified translations match the interface language by primary subtag.
+    assert_eq!(detail["translated_title"], "Bogasafn");
     assert_eq!(detail["fanart"], "/api/v1/artwork/collection/950/fanart");
     let first = detail_member(&detail, 201);
     assert_eq!(

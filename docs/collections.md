@@ -35,6 +35,7 @@ Collection adoption retains local removal intent and protects it from stale snap
 
 Every collection, in list and detail responses, carries `progress` and artwork routes:
 
+* `translated_title` (see below).
 * `progress` `{total, in_library, monitored, downloaded, no_file, excluded, announced, available, unknown}`.
   Each member has exactly one `state`, and the six state counts sum to `total`: `downloaded` (in the library
   with a movie file), `no_file` (in the library without a file), `excluded` (not in the library and blocked by
@@ -59,10 +60,17 @@ graph:
 * Ratings combine the part's keyed `movieRatings` with the legacy `ratings` list the way Radarr does: the first
   legacy entry stands in for a missing TMDb rating. Sources are normalised to snake case
   (`rottenTomatoes` becomes `rotten_tomatoes`).
-* Translations keep at most one title per language (64 languages). `translated_title` is the title in the
-  movies interface language when the graph translated it into something other than `title`.
-* The metadata proxy's collection resource has no original title or ratings for the collection itself; only
-  its title, overview and images exist, so those collection-level facts are not offered.
+* Translations keep at most one title per language (64 languages). The proxy qualifies languages with a
+  region (`ar-SA`); they are stored lower-cased. `translated_title` is the title in the movies interface
+  language: an exact language match wins, then the first translation with the same primary subtag. The proxy
+  does not translate a movie into its own original language, so the original title is added for the original
+  language when no translation covers it. `translated_title` is null when nothing matches or the match equals
+  `title`; clients then show `title`.
+* Collections also carry `translated_title` from the collection resource's own `Translations`, stored in
+  `movie_collections.translations_json`. 0166 adds that column to the `collections_metadata_revision`
+  trigger, so it changes only with a metadata revision, like the collection's other graph facts.
+* The metadata proxy's collection resource has no original title or ratings for the collection itself, so
+  those collection-level facts are not offered.
 
 ### Exclusion editor
 

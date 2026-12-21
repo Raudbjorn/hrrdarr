@@ -1886,25 +1886,44 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_ownership;
         let previous_identity;
         let previous_placement;
+        let previous_detail_facts;
         let undo = match name.as_str() {
-            // 0166 adds nullable fact columns and their element-shape triggers only.
-            "movie_detail_facts" => "DROP TRIGGER movie_metadata_ratings_insert;
-                DROP TRIGGER movie_metadata_ratings_update;
-                DROP TRIGGER movie_metadata_translations_insert;
-                DROP TRIGGER movie_metadata_translations_update;
-                DROP TRIGGER collection_member_ratings_insert;
-                DROP TRIGGER collection_member_ratings_update;
-                DROP TRIGGER collection_member_translations_insert;
-                DROP TRIGGER collection_member_translations_update;
-                ALTER TABLE movie_metadata DROP COLUMN original_title;
-                ALTER TABLE movie_metadata DROP COLUMN overview;
-                ALTER TABLE movie_metadata DROP COLUMN ratings_json;
-                ALTER TABLE movie_metadata DROP COLUMN translations_json;
-                ALTER TABLE movie_collection_members DROP COLUMN original_title;
-                ALTER TABLE movie_collection_members DROP COLUMN overview;
-                ALTER TABLE movie_collection_members DROP COLUMN certification;
-                ALTER TABLE movie_collection_members DROP COLUMN ratings_json;
-                ALTER TABLE movie_collection_members DROP COLUMN translations_json;",
+            // 0166 adds nullable fact columns and their element-shape triggers, and replaces the
+            // collection revision trigger; the 0083 version is restored verbatim.
+            "movie_detail_facts" => {
+                let source = include_str!("../../migrations/0083_pr31_main_alignment.sql");
+                let revision = &source[source
+                    .find("CREATE TRIGGER collections_metadata_revision")
+                    .unwrap()
+                    ..source
+                        .find("DROP TRIGGER IF EXISTS collections_images_insert;")
+                        .unwrap()];
+                previous_detail_facts = format!(
+                    "DROP TRIGGER collection_translations_insert;
+                     DROP TRIGGER collection_translations_update;
+                     DROP TRIGGER collections_metadata_revision;
+                     {revision}
+                     ALTER TABLE movie_collections DROP COLUMN translations_json;
+                     DROP TRIGGER movie_metadata_ratings_insert;
+                     DROP TRIGGER movie_metadata_ratings_update;
+                     DROP TRIGGER movie_metadata_translations_insert;
+                     DROP TRIGGER movie_metadata_translations_update;
+                     DROP TRIGGER collection_member_ratings_insert;
+                     DROP TRIGGER collection_member_ratings_update;
+                     DROP TRIGGER collection_member_translations_insert;
+                     DROP TRIGGER collection_member_translations_update;
+                     ALTER TABLE movie_metadata DROP COLUMN original_title;
+                     ALTER TABLE movie_metadata DROP COLUMN overview;
+                     ALTER TABLE movie_metadata DROP COLUMN ratings_json;
+                     ALTER TABLE movie_metadata DROP COLUMN translations_json;
+                     ALTER TABLE movie_collection_members DROP COLUMN original_title;
+                     ALTER TABLE movie_collection_members DROP COLUMN overview;
+                     ALTER TABLE movie_collection_members DROP COLUMN certification;
+                     ALTER TABLE movie_collection_members DROP COLUMN ratings_json;
+                     ALTER TABLE movie_collection_members DROP COLUMN translations_json;"
+                );
+                &previous_detail_facts
+            }
             // 0163 only replaces the two implementation guards; the 0096 versions are restored
             // verbatim below.
             "import_list_account_grants" => {
