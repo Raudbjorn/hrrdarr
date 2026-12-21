@@ -106,7 +106,8 @@ cached copy of the provider image recorded for that owner and cover:
   port to `image.tmdb.org`, `artworks.thetvdb.com`, `thetvdb.com`,
   `www.thetvdb.com` or `assets.fanart.tv`, without credentials. This allowlist is
   checked when a source is recorded, again before each fetch and for each of up
-  to three redirects. The server rejects bodies over 8 MiB, compressed bodies, and
+  to three redirects. Recording also skips URLs whose path ends in `.svg`,
+  because only raster images are served. The server rejects bodies over 8 MiB, compressed bodies, and
   bodies whose JPEG, PNG, GIF or WebP envelope does not match the declared
   `Content-Type`. Downloads have connect, read and 30-second total timeouts. At
   most four downloads run at once, and concurrent requests for one image share
@@ -120,8 +121,12 @@ cached copy of the provider image recorded for that owner and cover:
 - **Responses.** `Content-Type` is the stored type, with `nosniff`,
   `private, max-age=600` and an `ETag` from the content digest; a matching
   `If-None-Match` returns 304. No source returns 404. A failed or refused download
-  without a previous copy returns 502. A failed revalidation serves the previous
-  copy. A full download queue or storage failure returns 503.
+  without a previous copy returns 502. The server then remembers the failure
+  for five minutes (up to 4,096 keys), so repeat requests for that URL get an
+  immediate 502 instead of waiting on the provider. A refresh that records a
+  different URL, or a later successful fetch, ends this wait. A failed
+  revalidation serves the previous copy. A full download queue or storage
+  failure returns 503.
 - **Cleanup.** The daily housekeeping pass deletes sources whose owner no movie
   catalog row, series, collection or credit references once they have not been
   observed for seven days. Each housekeeping pass removes retired files, as well
@@ -130,7 +135,10 @@ cached copy of the provider image recorded for that owner and cover:
 The V3 `/api/v3/mediacover/{id}/{filename}` routes resolve the library title's
 provider identity and fall back to this cache when the title folder has no
 companion. Resized names such as `poster-500.jpg` or `fanart-360.jpg` serve the
-original bytes, because no image-resizing library is available.
+original bytes, because no image-resizing library is available. Pinned clients
+append a cache-busting parameter. These routes accept and ignore at most one of
+`lastWrite` (up to 20 digits) or `h` (exactly 20 lowercase hex digits), and
+reject every other parameter or combination.
 
 ## Settings and monitoring
 

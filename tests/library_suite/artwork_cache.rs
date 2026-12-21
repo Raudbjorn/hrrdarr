@@ -61,6 +61,8 @@ enum Reply {
     Redirect(&'static str),
     /// Sends half the body, then aborts the connection.
     Interrupted(Vec<u8>),
+    /// A catalog document for the metadata client.
+    Json(&'static str),
 }
 
 #[derive(Default)]
@@ -134,6 +136,9 @@ async fn provider(State(f): State<Arc<Fixture>>, uri: Uri, headers: HeaderMap) -
             }
             response
         }
+        Some(Reply::Json(body)) => {
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
         Some(Reply::Redirect(location)) => {
             (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
         }
@@ -155,6 +160,7 @@ struct Env {
     db: Arc<Database>,
     c: Connection,
     fixture: Arc<Fixture>,
+    fixture_port: u16,
     base: String,
     client: Client,
     _servers: [Listener; 2],
@@ -198,6 +204,7 @@ impl Env {
             db,
             c,
             fixture,
+            fixture_port: port,
             base,
             client,
             _servers: [provider_server, app_server],
@@ -544,6 +551,45 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
             .await,
         404
     );
+    // Pinned clients append `lastWrite` or `h`; one of them is accepted and ignored, nothing else.
+    env.image(
+        "/radarr/api/v3/mediacover/3/poster.jpg?h=0123456789abcdef0123",
+        &gif(6),
+    )
+    .await;
+    env.image(
+        "/radarr/api/v3/mediacover/3/poster-500.jpg?lastWrite=638712345678901234",
+        &gif(6),
+    )
+    .await;
+    for query in [
+        "lastWrite=",
+        "lastWrite=abc",
+        "lastWrite=-1",
+        "lastWrite=1&lastWrite=2",
+        "lastWrite=123456789012345678901",
+        "lastWrite=1&h=0123456789abcdef0123",
+        "h=abcdef",
+        "h=0123456789abcdef012",
+        "h=0123456789abcdef01234",
+        "h=0123456789ABCDEF0123",
+        "h=0123456789abcdef012g",
+        "h=0123456789abcdef0123&h=0123456789abcdef0123",
+        "H=0123456789abcdef0123",
+        "LastWrite=1",
+    ] {
+        assert_eq!(
+            env.status(&format!("/radarr/api/v3/mediacover/3/poster.jpg?{query}"))
+                .await,
+            400,
+            "{query}"
+        );
+    }
+    // Other V3 routes keep rejecting it.
+    assert_eq!(
+        env.status("/radarr/api/v3/system/status?lastWrite=1").await,
+        400
+    );
     assert_eq!(env.fixture.hits(POSTER_PATH), 1);
 
     // A local companion wins on both routes and keeps its no-store semantics.
@@ -594,9 +640,14 @@ async fn invalid_downloads_leave_no_file_or_entry() -> TestResult {
         Reply::Redirect("http://image.tmdb.org/t/p/original/plain.gif"),
         Reply::Redirect("https://127.0.0.1/poster.gif"),
     ];
-    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    // A fresh URL per case: a failed URL cools down, and only a new source is tried at once.
     for (index, reply) in cases.into_iter().enumerate() {
-        env.fixture.set(POSTER_PATH, reply);
+        let url = format!("https://image.tmdb.org/t/p/original/case{index}.gif");
+        env.fixture.set(
+            &format!("/image.tmdb.org/t/p/original/case{index}.gif"),
+            reply,
+        );
+        env.record(owner, &[(CoverType::Poster, &url)]).await;
         assert_eq!(env.status(path).await, 502, "case {index}");
         assert!(env.cache_files().is_empty(), "case {index}");
         assert_eq!(
@@ -607,6 +658,7 @@ async fn invalid_downloads_leave_no_file_or_entry() -> TestResult {
     }
     assert_eq!(env.fixture.total(), 8, "no redirect target was dialled");
     // A redirect within the allowlist is followed, and recovery needs no repair.
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
     env.fixture
         .set(POSTER_PATH, Reply::Redirect("/t/p/original/moved.gif"));
     env.fixture
@@ -624,10 +676,17 @@ async fn invalid_downloads_leave_no_file_or_entry() -> TestResult {
     let before = env.fixture.total();
     assert_eq!(env.status("/api/v1/artwork/movie/10/poster").await, 502);
     assert_eq!(env.fixture.total(), before);
-    // Off-allowlist input is dropped when recorded.
+    // Off-allowlist input and vector images (never served) are dropped when recorded.
     env.record(
         ArtworkOwner::movie(11).unwrap(),
-        &[(CoverType::Poster, "https://evil.example/p.gif")],
+        &[
+            (CoverType::Poster, "https://evil.example/p.gif"),
+            (
+                CoverType::Clearlogo,
+                "https://image.tmdb.org/t/p/w500/xslT5YyQOaqcVKAZxcoq2YbcbEf.svg",
+            ),
+            (CoverType::Logo, "https://image.tmdb.org/t/p/w500/LOGO.SVG"),
+        ],
     )
     .await;
     assert_eq!(
@@ -705,5 +764,148 @@ async fn orphaned_sources_and_files_are_cleaned_up() -> TestResult {
     assert_eq!(artwork::purge_retired(&env.db, 100).await?, 1);
     assert_eq!(env.cache_files().len(), 1);
     env.image("/api/v1/artwork/movie/21/poster", &gif(21)).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_download_cools_down_until_the_source_changes() -> TestResult {
+    let env = Env::new().await?;
+    let owner = ArtworkOwner::movie(30).unwrap();
+    let path = "/api/v1/artwork/movie/30/poster";
+    env.fixture.set(POSTER_PATH, Reply::Interrupted(gif(30)));
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    assert_eq!(env.status(path).await, 502);
+    // The provider is not asked again while the failure is fresh, even once it recovers.
+    // Reasoning: a provider reply now takes 20 s, so finishing well under that proves no fetch
+    // was attempted; the 15 s bound leaves room for a loaded host (2 s proved too tight).
+    env.fixture.delay_ms.store(20_000, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    assert_eq!(env.status(path).await, 502);
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "answered without waiting on the provider"
+    );
+    env.fixture.delay_ms.store(0, Ordering::SeqCst);
+    env.fixture.image(POSTER_PATH, gif(30));
+    assert_eq!(env.status(path).await, 502);
+    assert_eq!(env.fixture.hits(POSTER_PATH), 1);
+    // Re-recording the same URL keeps the cooldown; a refresh with a new URL ends it.
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    assert_eq!(env.status(path).await, 502);
+    let next = "https://image.tmdb.org/t/p/original/next.gif";
+    env.fixture
+        .image("/image.tmdb.org/t/p/original/next.gif", gif(31));
+    env.record(owner, &[(CoverType::Poster, next)]).await;
+    env.image(path, &gif(31)).await;
+    // Other keys were never affected.
+    env.record(
+        ArtworkOwner::movie(31).unwrap(),
+        &[(CoverType::Poster, POSTER)],
+    )
+    .await;
+    env.image("/api/v1/artwork/movie/31/poster", &gif(30)).await;
+    assert_eq!(env.fixture.hits(POSTER_PATH), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_or_altered_cache_files_are_refetched_not_errors() -> TestResult {
+    let env = Env::new().await?;
+    let owner = ArtworkOwner::movie(40).unwrap();
+    let path = "/api/v1/artwork/movie/40/poster";
+    env.fixture.image(POSTER_PATH, gif(40));
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    env.image(path, &gif(40)).await;
+    let dir = env.root.0.join(artwork::CACHE_DIRECTORY);
+    // A restore into a fresh data directory: rows survive, the files do not.
+    fs::remove_dir_all(&dir)?;
+    env.image(path, &gif(40)).await;
+    assert_eq!(env.fixture.hits(POSTER_PATH), 2);
+    assert_eq!(
+        env.scalar("SELECT count(*) FROM artwork_cache WHERE retired=1")
+            .await,
+        1
+    );
+    assert_eq!(
+        env.scalar("SELECT count(*) FROM artwork_cache WHERE retired=0")
+            .await,
+        1
+    );
+    // A file whose bytes no longer match the recorded digest is never served.
+    let live = env.cache_files();
+    assert_eq!(live.len(), 1);
+    let mut altered = gif(40);
+    altered[13] = 41;
+    fs::write(dir.join(&live[0]), &altered)?;
+    env.image(path, &gif(40)).await;
+    assert_eq!(env.fixture.hits(POSTER_PATH), 3);
+    // Retired rows whose files are already gone are cleaned up without error.
+    assert_eq!(artwork::purge_retired(&env.db, 100).await?, 2);
+    assert_eq!(env.scalar("SELECT count(*) FROM artwork_cache").await, 1);
+    assert_eq!(env.cache_files().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn series_refresh_records_skyhook_images() -> TestResult {
+    let env = Env::new().await?;
+    // Trimmed live SkyHook document for TVDB 81189: title images are camelCase {coverType,url}
+    // on artworks.thetvdb.com; season images are not title artwork and are not recorded.
+    env.fixture.set(
+        "/shows/en/81189",
+        Reply::Json(include_str!("../fixtures/artwork/skyhook-show-81189.json")),
+    );
+    env.fixture.image(
+        "/artworks.thetvdb.com/banners/posters/81189-10.jpg",
+        gif(50),
+    );
+    env.c
+        .execute_batch(
+            "INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'tv','Local');
+             INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(1,81189,'Old title','/tv/Show',0);
+             INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,season_folder,monitor_new_items) VALUES('tv',1,1,'standard',1,'none');",
+        )
+        .await?;
+    let origin = format!("http://127.0.0.1:{}/", env.fixture_port);
+    let metadata = hrrdarr::metadata::MetadataClient::with_origins(&origin, &origin)?;
+    let details = metadata.series(81189).await?;
+    let target = refresh::capture(&env.c, Target::Tv { series_id: 1 }).await?;
+    let tx = env.c.transaction().await?;
+    refresh::apply(&tx, &target, Details::Series(details)).await?;
+    tx.commit().await?;
+    let mut rows = env
+        .c
+        .query(
+            "SELECT cover_type,remote_url FROM artwork_sources WHERE domain='series' AND owner_id=81189 ORDER BY cover_type",
+            (),
+        )
+        .await?;
+    let mut recorded = Vec::new();
+    while let Some(row) = rows.next().await? {
+        recorded.push((row.get::<String>(0)?, row.get::<String>(1)?));
+    }
+    assert_eq!(
+        recorded,
+        [
+            (
+                "banner",
+                "https://artworks.thetvdb.com/banners/graphical/81189-g21.jpg"
+            ),
+            (
+                "fanart",
+                "https://artworks.thetvdb.com/banners/fanart/original/81189-21.jpg"
+            ),
+            (
+                "poster",
+                "https://artworks.thetvdb.com/banners/posters/81189-10.jpg"
+            ),
+        ]
+        .map(|(c, u)| (c.to_owned(), u.to_owned()))
+    );
+    assert_eq!(env.scalar("SELECT count(*) FROM artwork_sources").await, 3);
+    env.image("/api/v1/artwork/series/81189/poster", &gif(50))
+        .await;
+    // The equally numbered movie owner has nothing.
+    assert_eq!(env.status("/api/v1/artwork/movie/81189/poster").await, 404);
     Ok(())
 }

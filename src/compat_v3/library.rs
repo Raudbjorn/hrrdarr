@@ -46,6 +46,7 @@ pub(super) fn accepts_query(path: &str) -> bool {
                 | "filesystem"
                 | "manualimport"
                 | "rename"
+                | "mediacover"
         )
     )
 }
