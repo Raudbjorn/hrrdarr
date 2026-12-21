@@ -714,6 +714,7 @@ async fn require(
                         || path.starts_with("/sonarr/api/v3/config/host/")
                         || path.starts_with("/radarr/api/v3/config/host/")
                         || path.starts_with("/api/v1/system/backups/")
+                        || path == "/api/v1/system/backup-commands"
                         || path.starts_with("/api/v1/system/restore")
                         || path == "/api/v1/system/backup-settings"))
                     || (path.starts_with("/api/v1/system/backups/") && path.ends_with("/download"));

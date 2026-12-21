@@ -149,10 +149,14 @@ and credentials. Neither mount can change the folder, listener, identity or
 authentication settings. The operator requirement applies to schedule changes
 because shortening retention affects backups of both libraries.
 
-Because an archive holds the administrator's password hash, the native API also requires the
-signed-in operator, its `X-CSRF-Token` and `Origin` to download an archive or to stage, upload,
-cancel, delete or reconfigure backups. A native key alone can list archives and read restore
-status, and receives 403 for the rest.
+When administrator sign-in is enabled, an archive holds the administrator's password hash, so
+the native API does not let a native key alone download an archive or create, stage, upload,
+cancel, delete or reconfigure backups: it receives 403. Use the signed-in session and its
+`X-CSRF-Token` instead; writes also need `Origin`, as every session write does. A key sent
+alongside the session also needs `Origin`, for downloads too. A native key alone can still list
+archives, read backup command status and read restore status. API-only installations without
+administrator sign-in have no session or keys, and these routes stay open to any client that can
+reach the API, as the rest of it does.
 
 The matching application key permits listing. Every write also requires a
 signed-in administrator session, its `X-CSRF-Token` and an explicit same-origin

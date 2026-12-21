@@ -68,6 +68,11 @@ async fn a_native_key_alone_never_reads_or_replaces_backups() {
             String::new(),
         ),
         (
+            Method::POST,
+            "/api/v1/system/backup-commands".into(),
+            "{}".into(),
+        ),
+        (
             Method::PUT,
             "/api/v1/system/backup-settings".into(),
             json!({"revision":1,"folder":null,"interval_days":7,"retention_days":28}).to_string(),

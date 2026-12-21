@@ -466,9 +466,9 @@ Avoid query keys because intermediaries may retain URLs. Native requests reject 
 Coverage depends on the routes
 implemented by the installation. A browser session cannot replace a Sonarr or Radarr key.
 A native key grants broad access to native operations. Use TLS and restrict network access.
-A backup holds the administrator's password hash, so downloading one and every native backup
-or restore write also need the signed-in operator, as described in
-[Backups](backup.md#shared-backups-over-v3). A native key alone receives 403 there.
+A backup holds the administrator's password hash, so a native key alone cannot download one or
+create, restore, upload, delete or reconfigure backups; it receives 403. Those need the signed-in
+session, as described in [Backups](backup.md#shared-backups-over-v3).
 
 [V3 backup writes](backup.md#shared-backups-over-v3) require both the matching
 application key and operator confirmation because they affect the entire

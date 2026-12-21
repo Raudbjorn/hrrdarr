@@ -61,7 +61,10 @@ impl Fixture {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
-        let app = backup::router(db.clone()).merge(hrrdarr::health::router(db.clone()));
+        // Backup commands sit beside the backup routes, so the operator boundary covers both.
+        let app = backup::router(db.clone())
+            .merge(hrrdarr::commands::router(db.clone()))
+            .merge(hrrdarr::health::router(db.clone()));
         let protected = host
             .for_installed_ui()
             .apply_with_identity(app, bound, db.clone())

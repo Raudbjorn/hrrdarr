@@ -192,20 +192,23 @@ async fn reset_api_key(
         return Err(invalid());
     }
     let axum::Extension(operator) = operator.ok_or(Failure(StatusCode::FORBIDDEN))?;
-    let (revision, key) = operator
-        .reset(headers)
-        .await
-        .map_err(|response| Failure(response.status()))?;
+    // Prepare everything that can fail before the key changes: a reply that fails after the
+    // replacement would leave the caller with neither the old key nor the new one.
     let now = timestamp(commands::now().map_err(failure)?)?;
+    let attempt = uuid::Uuid::new_v4();
     let id = ids::resolve(
         app,
         Resource::Command,
-        &[ids::digest(&("auth/reset-api-key", revision))?],
+        &[ids::digest(&("auth/reset-api-key", attempt))?],
     )
     .await?
     .into_iter()
     .next()
     .ok_or_else(unavailable)?;
+    let (_, key) = operator
+        .reset(headers)
+        .await
+        .map_err(|response| Failure(response.status()))?;
     let row = json!({"id":id,"name":RESET_API_KEY,"commandName":"Reset API Key",
         "body":{"name":RESET_API_KEY,"apiKey":key},"status":"completed","result":"successful",
         "priority":"normal","queued":now,"started":now,"ended":now});
