@@ -551,7 +551,12 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
             .await,
         404
     );
-    // Pinned clients append `lastWrite`; it is accepted and ignored, and nothing else is.
+    // Pinned clients append `lastWrite` or `h`; one of them is accepted and ignored, nothing else.
+    env.image(
+        "/radarr/api/v3/mediacover/3/poster.jpg?h=0123456789abcdef0123",
+        &gif(6),
+    )
+    .await;
     env.image(
         "/radarr/api/v3/mediacover/3/poster-500.jpg?lastWrite=638712345678901234",
         &gif(6),
@@ -563,8 +568,14 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
         "lastWrite=-1",
         "lastWrite=1&lastWrite=2",
         "lastWrite=123456789012345678901",
-        "lastWrite=1&h=abcdef",
+        "lastWrite=1&h=0123456789abcdef0123",
         "h=abcdef",
+        "h=0123456789abcdef012",
+        "h=0123456789abcdef01234",
+        "h=0123456789ABCDEF0123",
+        "h=0123456789abcdef012g",
+        "h=0123456789abcdef0123&h=0123456789abcdef0123",
+        "H=0123456789abcdef0123",
         "LastWrite=1",
     ] {
         assert_eq!(
@@ -665,10 +676,17 @@ async fn invalid_downloads_leave_no_file_or_entry() -> TestResult {
     let before = env.fixture.total();
     assert_eq!(env.status("/api/v1/artwork/movie/10/poster").await, 502);
     assert_eq!(env.fixture.total(), before);
-    // Off-allowlist input is dropped when recorded.
+    // Off-allowlist input and vector images (never served) are dropped when recorded.
     env.record(
         ArtworkOwner::movie(11).unwrap(),
-        &[(CoverType::Poster, "https://evil.example/p.gif")],
+        &[
+            (CoverType::Poster, "https://evil.example/p.gif"),
+            (
+                CoverType::Clearlogo,
+                "https://image.tmdb.org/t/p/w500/xslT5YyQOaqcVKAZxcoq2YbcbEf.svg",
+            ),
+            (CoverType::Logo, "https://image.tmdb.org/t/p/w500/LOGO.SVG"),
+        ],
     )
     .await;
     assert_eq!(

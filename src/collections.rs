@@ -952,7 +952,7 @@ mod tests {
             [
                 "collection 2344 fanart https://image.tmdb.org/t/p/original/bRm2DEgUiYciDw3myHuYFInD7la.jpg".to_owned(),
                 format!("collection 2344 poster {first}"),
-                "movie 603 clearlogo https://image.tmdb.org/t/p/w500/xslT5YyQOaqcVKAZxcoq2YbcbEf.svg".into(),
+                // The live ClearLogo is an SVG, which is never recorded.
                 "movie 603 poster https://image.tmdb.org/t/p/original/dXNAPwY7VrqMAo51EKhhCJfaGb5.jpg".into(),
             ]
         );
