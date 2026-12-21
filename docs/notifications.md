@@ -46,6 +46,8 @@ stdout/stderr text are excluded because they can contain private event data or s
 Strict and bounded: unknown settings/secrets rejected, secrets sent as settings rejected, types and
 ranges per schema, control characters rejected, at most 64 notifications, 200 tags per scope, 64 KiB
 request bodies, unique case-insensitive names, tag IDs must exist in that scope's domain.
+A trigger for an event the implementation does not deliver in that domain is refused with
+`notification_event_unsupported` (see [Event support](#event-support)).
 
 ## Events and the outbox
 
@@ -64,7 +66,7 @@ notification has the matching trigger for that domain.
 | Health issue / restored | insert into `health_transitions` with `in_grace=0` (the 1024-row health ring is not an outbox, so the trigger copies what is needed) |
 | Manual interaction | `rss_candidates.status` becomes `needs_attention` |
 | Rename | a `rename_commands` row settling (`succeeded`, `failed` or `cancelled`) with `items_renamed > 0`; one event per series or movie listing the paths its `rename_events` rows renamed, cut to the 16 KiB event cap (`rename_events` stays the complete record). Items recovered after the command settled are not announced |
-| Application update | accepted by `notifications::events::emit` and rendered, but **nothing emits it yet**: there is no updater in the codebase |
+| Application update | the supervisor's confirmed update trial (`src/lifecycle.rs`), system scope, in the same transaction that records the new version |
 
 A successful TV downloaded scan writes an `import` row with subtype `scan_complete_v1`.
 Fan-out, retries and delivery history distinguish it as `import_complete`, separate from per-file
@@ -160,6 +162,37 @@ asserted per provider.
 Not implemented:
 
 * **Plex.tv sign-in**: Plex takes a server token, not a plex.tv login.
+
+### Event support
+
+Each implementation delivers a fixed set of events per domain (`catalog::EVENTS`), in the parity
+matrix's letters: G grab, D import and upgrade, C TV import complete, R rename, A series or movie
+added, F file deleted, X series or movie deleted, H health issue, B health restored, U application
+update, M manual intervention.
+
+| Implementation | TV | Movies |
+| --- | --- | --- |
+| webhook, custom_script, discord, notifiarr | GDCRAFXHBUM | GDRAFXHBUM |
+| apprise, email, gotify, join, mailgun, ntfy, prowl, pushbullet, pushcut, pushover, sendgrid, signal, simplepush, telegram, twitter | GDCAFXHBUM | GDAFXHBUM |
+| pushsafer | (no TV) | GDAFXHBUM |
+| slack, kodi | GDCRAFXHBUM | GDRFXHBUM |
+| media_browser (Emby/Jellyfin) | GDCRAFXHBU | GDRFXHBU |
+| plex | DCRAFX | DRFX |
+| synology_indexer | DCRAF | DRF |
+| trakt | DC | D |
+
+The schema (`GET /api/v1/notifications/schema`) serves the same table as `tv_events` and
+`movie_events`. The settings UI offers only those triggers, saving any other trigger is refused,
+and `supportsOn*` in the v3 projection comes from the table. A trigger stored before the table
+existed reads back as off, is never delivered and is cleared by the next save. Synology folder
+removal on deletion and Trakt additions and removals are not delivered yet, so the table omits
+them rather than accepting a trigger that does nothing.
+
+`tests/system_suite/notifications_api.rs::every_destination_delivers_exactly_its_events_in_each_domain`
+sends each listed event in each domain to every HTTP destination one at a time, requires at least
+one request per event and one delivered receipt, and checks that a domain's requests never name
+the other domain's subject. Import complete comes from a real downloaded scan in
+`tests/commands_suite/downloaded_scan_commands.rs::a_settled_scan_reaches_every_destination_that_delivers_import_complete`.
 
 Fixed-endpoint providers (Pushover, Telegram, Pushbullet, ...) point at the real vendor hosts; tests
 rewrite them with a test-only origin map. Their wire formats follow the vendors' public documentation
@@ -292,7 +325,8 @@ those messages while still permitting library updates.
 ## Not claimed
 
 * No real third-party service was contacted; vendor wire formats are unverified against live APIs.
-* The Application-update trigger is stored and renderable but never fired.
+* Application-update delivery was exercised through `events::emit` with the supervisor's payload shape, not by running a real update trial with destinations configured.
+* The event matrix emits grab, manual intervention, import, rename, add, delete and file delete through `events::emit` with the payload shapes the triggers write, not through each trigger. Email, custom scripts, Synology and Trakt are outside the matrix and keep their dedicated tests.
 * TV import-complete covers downloaded scans only. Manual operations and other import paths remain open.
 * Delivery is at-least-once, not exactly-once; there is no per-target ordering guarantee.
 * Event capture was exercised with fixture rows and the real trigger paths for series/movie
