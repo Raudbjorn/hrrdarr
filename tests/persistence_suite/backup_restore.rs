@@ -1928,6 +1928,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  BEGIN
                      UPDATE list_cleanup_domains SET epoch=epoch+1,reason='consent_changed' WHERE media_type=OLD.media_type;
                  END;
+                 DROP TRIGGER list_cleanup_file_replaced;
                  DROP INDEX list_cleanup_effects_pending;
                  ALTER TABLE list_cleanup_effects DROP COLUMN grant_id;
                  ALTER TABLE list_cleanup_effects DROP COLUMN epoch;

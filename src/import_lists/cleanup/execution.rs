@@ -19,6 +19,9 @@ struct Pending {
     digest: Option<String>,
     file_mode: Option<String>,
     running: bool,
+    /// Set by the `list_cleanup_file_replaced` trigger when an owner's file record is rewritten
+    /// in place after admission.
+    changed: Option<String>,
 }
 
 /// One effect per worker turn. Returns whether there was work. Public for tests, which drive
@@ -28,7 +31,7 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
     let c = db.connect().await?;
     let Some(row) = c
         .query(
-            "SELECT generation,owner_id,list_id,grant_id,epoch,digest,file_mode,result FROM list_cleanup_effects
+            "SELECT generation,owner_id,list_id,grant_id,epoch,digest,file_mode,result,reason FROM list_cleanup_effects
              WHERE media_type='movies' AND result IN ('admitted','running')
              ORDER BY result='running' DESC,generation,owner_id LIMIT 1",
             (),
@@ -48,8 +51,14 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
         digest: row.get(5)?,
         file_mode: row.get(6)?,
         running: row.get::<String>(7)? == "running",
+        changed: row.get(8)?,
     };
     drop(c);
+    if let Some(reason) = p.changed.as_deref() {
+        let result = if p.running { "blocked" } else { "cancelled" };
+        finish(db, &p, result, reason).await?;
+        return Ok(true);
+    }
     if !p.running
         && let Some(reason) = claim(db, &p).await?
     {
@@ -83,7 +92,17 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
             finish(db, &p, "blocked", "file_removal_stalled").await?;
             return Ok(true);
         }
-        match deletion::delete_files(db.clone(), MediaDomain::Movies, ids, mode).await {
+        // A same-path replacement keeps the file's id and path, so the claimed pairs still
+        // match it. The trigger marks the effect instead; recheck that under the permit, where
+        // no import can run between the check and the deletion.
+        let still = deletion::Precondition {
+            sql: "SELECT count(*) FROM list_cleanup_effects WHERE media_type='movies' AND generation=? AND owner_id=? AND result='running' AND reason IS NULL",
+            params: vec![p.generation.into(), p.owner.into()],
+            code: "owner_changed",
+        };
+        match deletion::delete_files_if(db.clone(), MediaDomain::Movies, ids, mode, Some(still))
+            .await
+        {
             Ok(_) => {}
             // Another import or file operation holds the permit. Try again on a later turn.
             Err(error) if error.code() == "import_busy" => return Ok(false),
@@ -140,6 +159,21 @@ async fn claim(db: &Database, p: &Pending) -> Result<Option<&'static str>> {
     {
         return Ok(Some("evidence_changed"));
     }
+    // Each list's fetch counts as evidence only within its interval, as when the generation was
+    // admitted. A worker resuming after those windows closed must wait for fresh fetches.
+    if scalar(
+        &tx,
+        "SELECT count(*) FROM import_lists l JOIN list_cleanup_domains d ON d.media_type=l.media_type
+         WHERE l.media_type='movies' AND l.enabled=1 AND NOT EXISTS(SELECT 1 FROM list_cleanup_runs o
+           WHERE o.list_id=l.id AND o.generation=?1 AND o.epoch=d.epoch AND o.revision=l.revision AND o.ready=1
+             AND o.fetched_at BETWEEN ?2-l.interval_minutes*60 AND ?2)",
+        params![p.generation, now()],
+    )
+    .await?
+        != 0
+    {
+        return Ok(Some("evidence_expired"));
+    }
     if scalar(
         &tx,
         "SELECT count(*) FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",
@@ -177,7 +211,7 @@ async fn claim(db: &Database, p: &Pending) -> Result<Option<&'static str>> {
         .execute(
             "UPDATE list_cleanup_effects SET result='running',updated_at=?,
                claimed_files=(SELECT json_group_array(json_array(id,path)) FROM (SELECT id,path FROM movie_files WHERE movie_id=?3 ORDER BY id))
-             WHERE media_type='movies' AND generation=?2 AND owner_id=?3 AND result='admitted'",
+             WHERE media_type='movies' AND generation=?2 AND owner_id=?3 AND result='admitted' AND reason IS NULL",
             params![now(), p.generation, p.owner],
         )
         .await?;

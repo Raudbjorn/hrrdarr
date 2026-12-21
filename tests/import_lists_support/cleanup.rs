@@ -1011,3 +1011,72 @@ async fn a_resumed_removal_never_deletes_a_file_imported_after_its_claim() {
     let status = operator.call("GET", &path, Value::Null, 200).await;
     assert_eq!(status["blocked_reason"], "owner_changed");
 }
+
+/// Absence counts only while each list's fetch is inside its interval. A worker that first
+/// reaches an admitted removal after those windows closed cancels it and deletes nothing; the
+/// next fresh sync decides again.
+#[tokio::test]
+async fn an_admission_whose_fetches_expired_is_cancelled_not_claimed() {
+    let h = Harness::new().await;
+    let operator = Operator::new(&h).await;
+    let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+    let file = movie_file(&h, 81, "Film.mkv", b"kept").await;
+    let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+    operator
+        .grant(&path, json!({"mode":"remove_delete_files"}))
+        .await;
+    h.feed.json("/movies", json!([{"tmdb_id":82}]));
+    sync(&h, &id).await;
+    sync(&h, &id).await;
+    assert_eq!(effect(&h).await, ("admitted".into(), None));
+    // The service was down past the list's interval.
+    h.sql("UPDATE list_cleanup_runs SET fetched_at=fetched_at-100000000")
+        .await;
+    assert_eq!(drain(&h).await, 1);
+    assert_eq!(
+        effect(&h).await,
+        ("cancelled".into(), Some("evidence_expired".into()))
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+    assert_eq!(tmdb_count(&h, 81).await, 1);
+    assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+}
+
+/// A replacement import may rewrite the owner's file record in place, keeping its id and path.
+/// That replacement is never deleted, whether it lands before the claim or after it.
+#[tokio::test]
+async fn a_same_path_replacement_is_never_removed() {
+    for claimed in [false, true] {
+        let h = Harness::new().await;
+        let operator = Operator::new(&h).await;
+        let id = movie_list(&h, json!([{"tmdb_id":81},{"tmdb_id":82}])).await;
+        let file = movie_file(&h, 81, "Film.mkv", b"old").await;
+        let path = format!("/api/v1/movies/import-lists/{id}/cleanup");
+        operator
+            .grant(&path, json!({"mode":"remove_delete_files"}))
+            .await;
+        h.feed.json("/movies", json!([{"tmdb_id":82}]));
+        sync(&h, &id).await;
+        sync(&h, &id).await;
+        if claimed {
+            h.sql(CLAIM).await;
+        }
+        // The import's replacement branch: new bytes at the same path, same record.
+        std::fs::write(&file, b"replacement").unwrap();
+        h.sql(&format!(
+            "UPDATE movie_files SET path='{0}',edition=NULL WHERE path='{0}'",
+            file.display()
+        ))
+        .await;
+        assert_eq!(drain(&h).await, 1, "claimed={claimed}");
+        let result = if claimed { "blocked" } else { "cancelled" };
+        assert_eq!(
+            effect(&h).await,
+            (result.into(), Some("owner_changed".into())),
+            "claimed={claimed}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"replacement");
+        assert_eq!(tmdb_count(&h, 81).await, 1);
+        assert_eq!(h.count("SELECT count(*) FROM file_deletions").await, 0);
+    }
+}

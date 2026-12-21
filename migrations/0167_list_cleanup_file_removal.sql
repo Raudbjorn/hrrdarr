@@ -60,3 +60,12 @@ ALTER TABLE list_cleanup_effects ADD COLUMN claimed_files TEXT
 ALTER TABLE list_cleanup_effects ADD COLUMN updated_at INTEGER;
 CREATE INDEX list_cleanup_effects_pending ON list_cleanup_effects(media_type,generation,owner_id)
   WHERE result IN ('admitted','running');
+
+-- A replacement import can rewrite an owner's file record in place, keeping its id and path, so
+-- the claimed pairs would still match the new file. Any rewrite of a path marks the owner's
+-- pending removal; the worker then cancels or stops it instead of deleting.
+CREATE TRIGGER list_cleanup_file_replaced AFTER UPDATE OF path ON movie_files
+BEGIN
+    UPDATE list_cleanup_effects SET reason='owner_changed'
+      WHERE media_type='movies' AND owner_id=NEW.movie_id AND result IN ('admitted','running') AND reason IS NULL;
+END;

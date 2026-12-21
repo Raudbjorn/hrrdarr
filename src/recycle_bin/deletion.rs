@@ -230,6 +230,26 @@ pub(crate) async fn delete_files(
     ids: Vec<i64>,
     mode: Mode,
 ) -> Result<Batch> {
+    delete_files_if(db, media, ids, mode, None).await
+}
+
+/// A condition the caller's decision rests on, rechecked while the file-operation permit is held
+/// and before any file is touched, so no import can change it between the check and the
+/// deletion. `sql` returns one row whose first column is 1 while the condition holds; otherwise
+/// the batch is refused with `code` and nothing is deleted.
+pub(crate) struct Precondition {
+    pub sql: &'static str,
+    pub params: Vec<libsql::Value>,
+    pub code: &'static str,
+}
+
+pub(crate) async fn delete_files_if(
+    db: Arc<Database>,
+    media: MediaDomain,
+    ids: Vec<i64>,
+    mode: Mode,
+    precondition: Option<Precondition>,
+) -> Result<Batch> {
     if !db.permits_local_imports() {
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -247,9 +267,11 @@ pub(crate) async fn delete_files(
                 "Another import or file operation is executing; retry",
             )
         })?;
-    tokio::spawn(async move { run_batch(&db, &guard, media, &ids, mode, batch_id).await })
-        .await
-        .map_err(|_| internal())?
+    tokio::spawn(
+        async move { run_batch(&db, &guard, media, &ids, mode, batch_id, precondition).await },
+    )
+    .await
+    .map_err(|_| internal())?
 }
 
 struct Plan {
@@ -422,11 +444,21 @@ async fn run_batch(
     ids: &[i64],
     mode: Mode,
     batch_id: Uuid,
+    precondition: Option<Precondition>,
 ) -> Result<Batch> {
     // The caller holds the permit, so any unfinished row belongs to an interrupted attempt.
     recover_unfinished(db, guard).await?;
     let t = tables(media);
     let c = db.connect().await?;
+    if let Some(p) = precondition
+        && scalar(&c, p.sql, p.params).await? != 1
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            p.code,
+            "The state this deletion relied on changed; nothing was deleted",
+        ));
+    }
     let settings = super::read(&c, media).await?;
     match (mode, &settings.path) {
         (Mode::Recycle, None) => {
