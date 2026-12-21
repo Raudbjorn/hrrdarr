@@ -307,6 +307,9 @@ struct Fetched {
     trending: Option<Vec<DiscoveryCandidate>>,
     popular: Option<Vec<DiscoveryCandidate>>,
     recommendations: Option<Vec<(DiscoveryCandidate, i64)>>,
+    /// Some provider request succeeded. An empty recommendation set needs no request, so it
+    /// alone never makes a run successful.
+    contacted: bool,
 }
 fn source<T>(name: &str, result: std::result::Result<T, MetadataError>) -> Option<T> {
     match result {
@@ -350,6 +353,7 @@ async fn fetch(
     if started.elapsed() < RUN_BUDGET {
         fetched.popular = source("popular", client.popular_movies().await);
     }
+    fetched.contacted = fetched.trending.is_some() || fetched.popular.is_some();
     let ranked = recommended(c).await?;
     let ids = ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     let strength = ranked.into_iter().collect::<BTreeMap<_, _>>();
@@ -362,7 +366,10 @@ async fn fetch(
             break;
         }
         match source("recommendations", client.bulk_movies(chunk).await) {
-            Some(movies) => resolved.extend(movies),
+            Some(movies) => {
+                fetched.contacted = true;
+                resolved.extend(movies);
+            }
             None => {
                 complete = false;
                 break;
@@ -543,7 +550,7 @@ pub(super) async fn run(
         count(fetched.popular.as_ref().map(Vec::len)),
         count(fetched.recommendations.as_ref().map(Vec::len)),
     );
-    let outage = counts == (None, None, None);
+    let outage = !fetched.contacted;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;

@@ -464,6 +464,18 @@ async fn remote_sources_dedupe_with_lists_through_an_explicit_refresh() -> Resul
         h.get("/api/v1/movies/discover").await["feed"]["revision"],
         2
     );
+    // Review thread 15: with nothing to recommend no bulk request is made, so an empty
+    // recommendation set is not a successful fetch; the outage still fails and freshness holds.
+    let refreshed_at = h.get("/api/v1/movies/discover").await["feed"]["refreshed_at"].clone();
+    c.execute("DELETE FROM movie_recommendations", ()).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let failed = h.refresh_feed("failed").await;
+    assert_eq!(failed["error_code"], "metadata_unavailable");
+    let feed = h.get("/api/v1/movies/discover").await["feed"].clone();
+    assert_eq!(
+        (&feed["revision"], &feed["refreshed_at"]),
+        (&json!(2), &refreshed_at)
+    );
     Ok(())
 }
 
