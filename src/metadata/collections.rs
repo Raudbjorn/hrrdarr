@@ -290,6 +290,13 @@ impl WireCollection {
         })
     }
 }
+/// The client's own decoding path for a wire document, for graph tests outside this module.
+#[cfg(test)]
+pub(crate) fn decode_collection(json: &str, id: i64) -> Result<CollectionDetails> {
+    serde_json::from_str::<WireCollection>(json)
+        .map_err(|_| MetadataError::InvalidResponse)?
+        .normalize(id)
+}
 impl MetadataClient {
     pub async fn collection(&self, id: i64) -> Result<CollectionDetails> {
         input_id(id)?;

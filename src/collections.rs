@@ -892,6 +892,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refresh_records_collection_and_member_artwork_and_retires_changed_urls()
+    -> Result<(), crate::db::Error> {
+        let dir = std::env::temp_dir().join(format!(
+            "hrrdarr-collection-artwork-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&dir)?;
+        let db = crate::db::Database::open_local(dir.join("db")).await?;
+        let c = db.connect().await?;
+        c.execute(
+            "INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,2344,'The Matrix Collection')",
+            (),
+        )
+        .await?;
+        // Shaped on the live metadata proxy collection 2344, after key normalization.
+        let graph = |poster: &str| {
+            crate::metadata::collections::decode_collection(
+                &serde_json::json!({"tmdbId":2344,"name":"The Matrix Collection","images":[
+                    {"coverType":"Poster","url":poster},
+                    {"coverType":"Fanart","url":"https://image.tmdb.org/t/p/original/bRm2DEgUiYciDw3myHuYFInD7la.jpg"}],
+                  "parts":[{"tmdbId":603,"title":"The Matrix","year":1999,"images":[
+                    {"coverType":"Poster","url":"https://image.tmdb.org/t/p/original/dXNAPwY7VrqMAo51EKhhCJfaGb5.jpg"},
+                    {"coverType":"ClearLogo","url":"https://image.tmdb.org/t/p/w500/xslT5YyQOaqcVKAZxcoq2YbcbEf.svg"},
+                    {"coverType":"Screenshot","url":"https://image.tmdb.org/t/p/original/s.jpg"}]}]})
+                .to_string(),
+                2344,
+            )
+            .unwrap()
+        };
+        let sources = |c: libsql::Connection| async move {
+            let mut rows = c
+                .query(
+                    "SELECT domain,owner_id,cover_type,remote_url FROM artwork_sources ORDER BY domain,owner_id,cover_type",
+                    (),
+                )
+                .await
+                .unwrap();
+            let mut out = Vec::new();
+            while let Some(r) = rows.next().await.unwrap() {
+                out.push(format!(
+                    "{} {} {} {}",
+                    r.get::<String>(0).unwrap(),
+                    r.get::<i64>(1).unwrap(),
+                    r.get::<String>(2).unwrap(),
+                    r.get::<String>(3).unwrap()
+                ));
+            }
+            out
+        };
+        let first = "https://image.tmdb.org/t/p/original/bV9qTVHTVf0gkW0j7p7M0ILD4pG.jpg";
+        let tx = c.transaction().await?;
+        super::apply_graph(&tx, 1, &graph(first), None)
+            .await
+            .unwrap();
+        tx.commit().await?;
+        assert_eq!(
+            sources(db.connect().await?).await,
+            [
+                "collection 2344 fanart https://image.tmdb.org/t/p/original/bRm2DEgUiYciDw3myHuYFInD7la.jpg".to_owned(),
+                format!("collection 2344 poster {first}"),
+                "movie 603 clearlogo https://image.tmdb.org/t/p/w500/xslT5YyQOaqcVKAZxcoq2YbcbEf.svg".into(),
+                "movie 603 poster https://image.tmdb.org/t/p/original/dXNAPwY7VrqMAo51EKhhCJfaGb5.jpg".into(),
+            ]
+        );
+        // A cached copy of the first poster, as the artwork route would have published it.
+        c.execute(
+            "INSERT INTO artwork_cache(domain,owner_id,cover_type,source_url,file_name,content_sha256,byte_length,mime,fetched_at,validated_at)
+             VALUES('collection',2344,'poster',?1,?2,?3,10,'image/jpeg',0,0)",
+            libsql::params![first, "a".repeat(32), "b".repeat(64)],
+        )
+        .await?;
+        let next = "https://image.tmdb.org/t/p/original/next.jpg";
+        let tx = c.transaction().await?;
+        super::apply_graph(&tx, 1, &graph(next), None)
+            .await
+            .unwrap();
+        tx.commit().await?;
+        let row = c
+            .query("SELECT remote_url,revision FROM artwork_sources WHERE domain='collection' AND cover_type='poster'", ())
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        assert_eq!(
+            (row.get::<String>(0)?, row.get::<i64>(1)?),
+            (next.to_owned(), 2)
+        );
+        let retired: i64 = c
+            .query("SELECT retired FROM artwork_cache", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get(0)?;
+        assert_eq!(retired, 1, "a changed graph URL retires the cached copy");
+        drop(c);
+        drop(db);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn complete_graph_at_capacity_can_refresh_and_replace_a_member()
     -> Result<(), crate::db::Error> {
         use crate::metadata::{CollectionAssociation, CollectionDetails, CollectionMember};
