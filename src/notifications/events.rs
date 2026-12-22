@@ -239,6 +239,47 @@ async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, Bui
         tags,
     })
 }
+/// A removed owner, from the trigger's snapshot only: its row is gone, and its id may already
+/// name another owner (ids are reused), so the live row is never consulted. Tags come from the
+/// event's tag snapshot.
+async fn deleted_series(
+    c: &Connection,
+    id: i64,
+    snapshot: &Value,
+    tag_ids: Option<&[i64]>,
+) -> Result<Series, BuildError> {
+    Ok(Series {
+        id,
+        title: s(snapshot, "title").unwrap_or_else(|| "Unknown series".into()),
+        year: i(snapshot, "year"),
+        tvdb_id: i(snapshot, "tvdb_id"),
+        path: s(snapshot, "path").unwrap_or_default(),
+        tags: match tag_ids {
+            Some(ids) => snapshot_tags(c, MediaDomain::Tv, ids).await?,
+            None => Vec::new(),
+        },
+    })
+}
+/// See [`deleted_series`].
+async fn deleted_movie(
+    c: &Connection,
+    id: i64,
+    snapshot: &Value,
+    tag_ids: Option<&[i64]>,
+) -> Result<Movie, BuildError> {
+    Ok(Movie {
+        id,
+        title: s(snapshot, "title").unwrap_or_else(|| "Unknown movie".into()),
+        year: i(snapshot, "year"),
+        tmdb_id: i(snapshot, "tmdb_id"),
+        imdb_id: s(snapshot, "imdb_id"),
+        path: s(snapshot, "path").unwrap_or_default(),
+        tags: match tag_ids {
+            Some(ids) => snapshot_tags(c, MediaDomain::Movies, ids).await?,
+            None => Vec::new(),
+        },
+    })
+}
 async fn movie(c: &Connection, id: i64, snapshot: &Value) -> Result<Movie, BuildError> {
     let mut rows = c
         .query(
@@ -634,12 +675,11 @@ pub async fn build(
                 ("SeriesDelete", "MovieDelete")
             };
             if let (MediaDomain::Tv, Some(id)) = (domain, event.subject_id) {
-                let mut v = series(c, id, payload).await?;
-                if event.kind == EventKind::Delete
-                    && let Some(ids) = event.tag_ids.as_deref()
-                {
-                    v.tags = snapshot_tags(c, domain, ids).await?;
-                }
+                let v = if add {
+                    series(c, id, payload).await?
+                } else {
+                    deleted_series(c, id, payload, event.tag_ids.as_deref()).await?
+                };
                 env = base_env(domain, tv_type);
                 tv_env(&mut env, &v, !add);
                 title = if add {
@@ -662,12 +702,11 @@ pub async fn build(
                 // the public SeriesAdd webhook omits the filesystem path.
                 paths = vec![v.path.clone()];
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
-                let mut v = movie(c, id, payload).await?;
-                if event.kind == EventKind::Delete
-                    && let Some(ids) = event.tag_ids.as_deref()
-                {
-                    v.tags = snapshot_tags(c, domain, ids).await?;
-                }
+                let v = if add {
+                    movie(c, id, payload).await?
+                } else {
+                    deleted_movie(c, id, payload, event.tag_ids.as_deref()).await?
+                };
                 env = base_env(domain, movie_type);
                 movie_env(&mut env, &v, true);
                 title = if add { "Movie Added" } else { "Movie Deleted" }.into();

@@ -271,11 +271,14 @@ async fn cleanup_movie_retirement_keeps_local_media_and_catalog() {
     operator
         .grant(&path, json!({"mode":"remove_keep_files"}))
         .await;
+    watch_movie_deletes(&h).await;
     h.feed.json("/movies", json!([{"tmdb_id":82}]));
     sync(&h, &id).await;
     assert_eq!(h.count("SELECT count(*) FROM movies").await, 2);
     sync(&h, &id).await;
     assert_eq!(h.count("SELECT count(*) FROM movies").await, 1);
+    // A keep-files retirement deleted no files, so its deletion says so.
+    assert_eq!(movie_deletes_deleted_files(&h).await, vec![0]);
     assert_eq!(
         h.count("SELECT count(*) FROM movie_metadata WHERE tmdb_id=81")
             .await,
@@ -363,6 +366,26 @@ async fn v3_log_only_reports_complete_absence_without_authorizing_cleanup() {
 }
 
 /// A real file inside the movie's own folder, recorded as one of its files.
+/// Subscribes a webhook to movie deletions, so the delete trigger records an event.
+async fn watch_movie_deletes(h: &Harness) {
+    h.sql("INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES('00000000-0000-4000-8000-0000000000d1','deletes','webhook','{}',1,1);\
+           INSERT INTO notification_scopes(notification_id,media_type,on_delete) VALUES('00000000-0000-4000-8000-0000000000d1','movies',1);")
+        .await;
+}
+/// `deleted_files` of every recorded movie deletion, in order.
+async fn movie_deletes_deleted_files(h: &Harness) -> Vec<i64> {
+    let c = h.db.connect().await.unwrap();
+    let mut rows = c
+        .query("SELECT json_extract(payload_json,'$.deleted_files') FROM notification_events WHERE kind='delete' AND scope='movies' ORDER BY sequence",())
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    while let Some(r) = rows.next().await.unwrap() {
+        out.push(r.get(0).unwrap());
+    }
+    out
+}
+
 async fn movie_file(h: &Harness, tmdb: i64, name: &str, bytes: &[u8]) -> std::path::PathBuf {
     let c = h.db.connect().await.unwrap();
     let row = c
@@ -452,6 +475,7 @@ async fn cleanup_removal_deletes_only_the_absent_owners_files_through_the_worker
     operator
         .grant(&path, json!({"mode":"remove_delete_files"}))
         .await;
+    watch_movie_deletes(&h).await;
     h.feed.json("/movies", json!([{"tmdb_id":82}]));
     sync(&h, &id).await;
     sync(&h, &id).await;
@@ -463,6 +487,14 @@ async fn cleanup_removal_deletes_only_the_absent_owners_files_through_the_worker
     assert_eq!(drain(&h).await, 1);
     assert_eq!(effect(&h).await, ("applied".into(), None));
     assert!(gone.iter().all(|f| !f.exists()));
+    // The retirement's own delete says the files went (dry runs were rolled back), and the
+    // flag is down again once it is applied.
+    assert_eq!(movie_deletes_deleted_files(&h).await, vec![1]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM list_cleanup_effects WHERE files_retiring!=0")
+            .await,
+        0
+    );
     assert_eq!(std::fs::read(&kept).unwrap(), b"still listed");
     assert_eq!(
         std::fs::read(&tv_file).unwrap(),
