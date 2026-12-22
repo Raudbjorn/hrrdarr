@@ -10,7 +10,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::Deserialize;
 use std::{collections::BTreeSet, sync::Arc};
@@ -36,6 +36,20 @@ pub fn router(dispatcher: Arc<Dispatcher>) -> Router {
             get(detail).put(update).delete(remove),
         )
         .route("/api/v1/notifications/{id}/test", post(test_saved))
+        .route(
+            "/api/v1/notifications/{id}/authorization",
+            get(authorization_status)
+                .post(authorization_start)
+                .delete(authorization_disconnect),
+        )
+        .route(
+            "/api/v1/notifications/{id}/authorization/poll",
+            post(authorization_poll),
+        )
+        .route(
+            "/api/v1/notifications/{id}/authorization/session",
+            delete(authorization_cancel),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(dispatcher)
 }
@@ -74,6 +88,44 @@ async fn update(
 async fn remove(State(d): State_, Path(id): Path<String>) -> Result<StatusCode> {
     d.store.delete(&id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn authorization_status(
+    State(d): State_,
+    Path(id): Path<String>,
+) -> Result<Json<Authorization>> {
+    Ok(Json(super::authorization::status(&d.store, &id).await?))
+}
+/// Starts a Trakt device authorization (one request to Trakt); `201` with the code to show.
+async fn authorization_start(
+    State(d): State_,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Authorization>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(super::authorization::start(&d.store, &d.transport, &id).await?),
+    ))
+}
+/// Polls at most once per interval Trakt asked for; earlier calls only report.
+async fn authorization_poll(
+    State(d): State_,
+    Path(id): Path<String>,
+) -> Result<Json<Authorization>> {
+    Ok(Json(
+        super::authorization::poll(&d.store, &d.transport, &id).await?,
+    ))
+}
+async fn authorization_cancel(
+    State(d): State_,
+    Path(id): Path<String>,
+) -> Result<Json<Authorization>> {
+    Ok(Json(super::authorization::cancel(&d.store, &id).await?))
+}
+async fn authorization_disconnect(
+    State(d): State_,
+    Path(id): Path<String>,
+) -> Result<Json<Authorization>> {
+    Ok(Json(super::authorization::disconnect(&d.store, &id).await?))
 }
 
 async fn test_saved(State(d): State_, Path(id): Path<String>) -> Result<Json<TestResult>> {
@@ -155,6 +207,7 @@ pub(crate) async fn test_draft(
             secrets_configured: secrets.keys().cloned().collect(),
             tv: v.tv.clone(),
             movies: v.movies.clone(),
+            authorization: None,
             created_at: 0,
             updated_at: 0,
         },

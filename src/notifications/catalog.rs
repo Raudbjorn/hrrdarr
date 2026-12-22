@@ -211,6 +211,7 @@ pub fn schemas() -> Vec<ImplementationSchema> {
                 Vec::new()
             },
             fields: (i.fields)(),
+            authorization: super::authorization::method(i.name),
         })
         .collect()
 }

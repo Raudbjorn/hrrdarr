@@ -17,6 +17,8 @@ All routes are under `/api/v1/notifications` (generated types: `Notification*` i
 | `POST /{id}/test` | Test one saved notification |
 | `POST /testall` | Test every **enabled** saved notification (disabled ones are skipped and not listed in the result) |
 | `GET /deliveries?limit=` | Recent delivery journal (class codes only) |
+| `GET /{id}/authorization`, `POST /{id}/authorization`, `DELETE /{id}/authorization` | Trakt account connection: status, start a device authorization (`201`), disconnect |
+| `POST /{id}/authorization/poll`, `DELETE /{id}/authorization/session` | Check a pending device authorization (paced by the server), cancel it |
 
 A notification has an `implementation`, non-secret `settings`, write-only `secrets`, and up to two
 **scopes**: `tv` and `movies`. Each scope carries its own trigger set and tag IDs. TV and movie
@@ -351,15 +353,36 @@ those messages while still permitting library updates.
 
 ### Trakt collection imports
 
-Configure `trakt` with separate sealed `client_id` and OAuth user `access_token` secrets.
-Replace expired tokens manually. The adapter never reads the credentials of an import list.
+Configure `trakt` with a sealed `client_id` (and optionally `client_secret`), save it, then
+connect the account: **Connect with Trakt** starts a device authorization
+(`POST /api/v1/notifications/{id}/authorization`) and shows a code to enter on Trakt's
+activation page. The panel polls `…/authorization/poll`; the server contacts Trakt at most once
+per interval Trakt asked for (`next_poll_at` compare-and-set, widened after a slow-down answer),
+never after the code expires, and holds a poll claim until its outcome is recorded. A pasted
+static `access_token` still works while the notification has no connection, and again after
+**Disconnect**; once connected, the connection is the only token deliveries and tests use.
+
+The connection lives in `notification_oauth_connections` (migration 0168), sealed with the
+notification key under its own context, separate from the notification's own secrets and from
+import-list grants: the adapter never reads an import list's credentials. A delivery or test
+refreshes the token first when it is due (one day before expiry, or at half its lifetime), using
+the saved notification's client credentials, never a draft's. Refresh tokens are single-use: an
+in-process lock and a revision-checked `refreshing` claim admit one refresh at a time, and an
+answer that is lost or cannot be trusted (timeout after sending, server error, unreadable
+success, a claim older than 120 s) moves the connection to `reconnect_required` and drops the
+token instead of replaying it. If Trakt refuses a token that is at least an hour old, it is
+refreshed once more and the delivery resent once. A delivery without a usable token fails with
+`reconnect_required` (or `missing_credentials` with neither a connection nor a static token);
+token values never appear in responses, the journal or logs. Disconnect forgets the tokens
+locally; revoke the application on Trakt to end the grant there.
+
 Test reads account settings without writing to the collection. Select import and optionally
 upgrade triggers. Movies require a TMDB ID. TV imports require a TVDB series ID and 1 to 1000
 distinct numbered episodes. Empty or ambiguous episodes fail before sending a request.
 The adapter checks the collection receipt for missing items and reconciles the added, existing
 and updated counts before recording delivery. A partial response can leave remote changes.
-Inspect the collection before retrying. Automatic authorization and refresh, file metadata,
-non-scan completion, whole-series updates and removals remain open. No live account was tested.
+Inspect the collection before retrying. File metadata, non-scan completion, whole-series updates
+and removals remain open. No live account was tested.
 
 ### Twitter / X
 

@@ -1219,7 +1219,53 @@ export type Notification = { id: string, name: string, implementation: string, e
 /**
  * Names of secrets that are configured; the values are never returned.
  */
-secrets_configured: Array<string>, tv: TvNotificationScope | null, movies: MovieNotificationScope | null, created_at: number, updated_at: number, };
+secrets_configured: Array<string>, tv: TvNotificationScope | null, movies: MovieNotificationScope | null,
+/**
+ * Account authorization state; null for implementations without an authorization flow.
+ * The full status is served by `/api/v1/notifications/{id}/authorization`.
+ */
+authorization: NotificationAuthorizationState | null, created_at: number, updated_at: number, };
+
+export type NotificationAuthorization = { notification_id: string,
+/**
+ * `device` for implementations with an authorization flow, otherwise null.
+ */
+method: string | null, state: NotificationAuthorizationState,
+/**
+ * Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
+ * `refresh_interrupted` or `credentials_unreadable`.
+ */
+reason: string | null, connected_at: number | null, refreshed_at: number | null, expires_at: number | null,
+/**
+ * The token is refreshed by the first delivery or test after this time.
+ */
+refresh_after: number | null, session: NotificationAuthorizationSession | null,
+/**
+ * Server clock (seconds) when this status was read, for countdowns independent of the client clock.
+ */
+server_time: number, };
+
+export type NotificationAuthorizationSession = { status: NotificationAuthorizationSessionStatus,
+/**
+ * Code the user enters at `verification_url`.
+ */
+user_code: string, verification_url: string,
+/**
+ * Seconds between polls the service asked for (raised after a slow-down answer).
+ */
+interval_seconds: number, expires_at: number,
+/**
+ * The server does not contact the service for this session before this time.
+ */
+next_poll_at: number,
+/**
+ * Failure class of a finished session, or the transient class of the last poll while pending.
+ */
+error_code: string | null, created_at: number, };
+
+export type NotificationAuthorizationSessionStatus = "pending" | "approved" | "denied" | "expired" | "failed";
+
+export type NotificationAuthorizationState = "none" | "connected" | "refreshing" | "reconnect_required";
 
 export type NotificationDelivery = { id: number, event_sequence: number, notification_id: string, event_kind: string, media_type: MediaDomain | null, state: string, attempts: number, next_attempt_at: number, last_error: string | null, created_at: number, completed_at: number | null, };
 
@@ -1250,7 +1296,11 @@ tv_events: Array<NotificationEventKind>,
 /**
  * The events delivered for movies, in matrix order; empty without the movie domain.
  */
-movie_events: Array<NotificationEventKind>, fields: Array<NotificationField>, };
+movie_events: Array<NotificationEventKind>, fields: Array<NotificationField>,
+/**
+ * `device` when a saved notification can be connected to an account, otherwise null.
+ */
+authorization: string | null, };
 
 export type NotificationImplementationKind = "message" | "structured" | "script" | "library_update";
 

@@ -13,13 +13,18 @@ pub(super) fn implementation() -> Implementation {
     Implementation {
         name: "trakt",
         label: "Trakt",
-        description: "Collect imported episodes and movies. Supply a separate Trakt OAuth user token and replace it on expiry. Test reads account settings only. No collection removals.",
+        description: "Collect imported episodes and movies. Save the Trakt client id, then connect the account (renewed automatically) or paste a user token. Test reads account settings only. No collection removals.",
         kind: ImplementationKind::LibraryUpdate,
         domains: BOTH,
         fields: || {
             vec![
                 Field::secret("client_id", "Trakt client ID").required(),
-                Field::secret("access_token", "Trakt OAuth user access token").required(),
+                Field::secret("client_secret", "Trakt client secret").help(
+                    "Optional. Sent only when authorizing and renewing the account connection.",
+                ),
+                Field::secret("access_token", "Trakt OAuth user access token").help(
+                    "Optional static token, used only while the notification has no account connection.",
+                ),
             ]
         },
         build: Build::CheckedHttp(build, |c, m, _, body| accepted(c, m, body)),

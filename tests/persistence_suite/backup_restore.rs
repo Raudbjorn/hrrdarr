@@ -1898,6 +1898,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let previous_detail_facts;
         let undo = match name.as_str() {
+            // 0168 adds two tables with their triggers and touches nothing else.
+            "notification_trakt_authorization" => {
+                "DROP TABLE notification_oauth_sessions; DROP TABLE notification_oauth_connections;"
+            }
             // 0167 rebuilds list_cleanup_policies; restore 0126's definition and triggers, and
             // drop the effect columns and index it adds.
             "list_cleanup_file_removal" => {

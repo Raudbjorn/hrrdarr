@@ -702,9 +702,11 @@ pub(crate) async fn read(c: &Connection, id: &str) -> Result<Option<Notification
         secrets_configured,
         tv: None,
         movies: None,
+        authorization: None,
         created_at: r.get(6)?,
         updated_at: r.get(7)?,
     };
+    n.authorization = super::authorization::state(c, id, &n.implementation).await?;
     let mut rows = c
         .query(
             "SELECT media_type,on_grab,on_import,on_upgrade,on_import_complete,on_rename,on_add,on_delete,on_file_delete,on_file_delete_for_upgrade,on_health_issue,on_health_restored,include_health_warnings,on_application_update,on_manual_interaction FROM notification_scopes WHERE notification_id=?",

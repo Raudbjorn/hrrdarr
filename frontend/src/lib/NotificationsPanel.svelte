@@ -1,8 +1,9 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {Notification,NotificationImplementation,NotificationDelivery,MediaDomain} from './api.generated';
-  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,type SettingsWriteState} from './api';
-  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import type {Notification,NotificationImplementation,NotificationDelivery,NotificationAuthorization,MediaDomain} from './api.generated';
+  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,type SettingsWriteState} from './api';
+  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,describeNotificationAuthorization,describeNotificationSession,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import {sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validDeliveries,validNotifications} from './settings-reads';
 
@@ -27,6 +28,112 @@
   const impl=$derived(draft?schema.find(s=>s.implementation===draft!.implementation)??null:null);
 
   const draftBlocked=$derived(staleEdit||write==='review');
+
+  // Trakt account connection of a saved notification. The server paces device polls; this loop
+  // only waits for the time it reports. Every action advances authToken so a stale answer never
+  // overwrites what a later action showed.
+  let authFor=$state<string|null>(null),auth=$state<NotificationAuthorization|null>(null),authBusy=$state(false),authError=$state(''),authNotice=$state('');
+  let authAt=$state(0),authTick=$state(0),authToken=0,authPaused=false;
+  const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
+  const authSupported=(n:Notification)=>!!schema.find(s=>s.implementation===n.implementation)?.authorization;
+  const authRemaining=$derived(auth?.session?secondsLeft(auth.session.expires_at,auth.server_time+Math.max(0,authTick-authAt)/1000):0);
+  const linkable=(url:string)=>/^https?:\/\//i.test(url);
+  $effect(()=>{
+    if(!auth||!sessionActive(auth))return;
+    const timer=setInterval(()=>{authTick=Date.now();},1000);
+    return()=>clearInterval(timer);
+  });
+  function setAuth(a:NotificationAuthorization) {auth=a;authAt=Date.now();authTick=authAt;}
+  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authPaused=false;}
+  async function toggleAuth(n:Notification) {
+    if(authFor===n.id){closeAuth();return;}
+    closeAuth();authFor=n.id;
+    const token=authToken;
+    const r=await getNotificationAuthorization(n.id);
+    if(!alive||authFor!==n.id||authToken!==token)return;
+    if(!r.ok){authError=r.error;return;}
+    setAuth(r.data);
+    if(sessionActive(r.data))void pollAuth(n.id);
+  }
+  // The progress line already states denial, expiry and failure; approval also gets a notice.
+  async function settled(id:string,a:NotificationAuthorization) {
+    authNotice='';
+    if(a.state!=='connected'||a.session?.status!=='approved')return;
+    await load();
+    if(alive&&authFor===id)authNotice='Connected with Trakt. Deliveries now use this authorization.';
+  }
+  async function pollAuth(id:string) {
+    const token=++authToken;
+    authPaused=false;
+    for(let i=0;i<MAX_AUTH_POLLS;i++){
+      if(!auth||!sessionActive(auth))return;
+      await sleep(authorizationPollDelay(auth));
+      if(!alive||authToken!==token||authFor!==id)return;
+      if(document.hidden){authPaused=true;return;}
+      const r=await pollNotificationAuthorization(id);
+      if(!alive||authToken!==token||authFor!==id)return;
+      if(!r.ok){authError=`Authorization status could not be checked: ${r.error}`;return;}
+      setAuth(r.data);
+      if(!sessionActive(r.data)){await settled(id,r.data);return;}
+    }
+    authError='Stopped checking this authorization. Use "Check approval now" to continue.';
+  }
+  function onVisibility() {
+    if(!document.hidden&&authPaused&&authFor){authPaused=false;void pollAuth(authFor);}
+  }
+  // A lost answer or 5xx may follow a committed change: show what the server now holds, keeping the error.
+  async function rereadAuth(id:string) {
+    const token=authToken;
+    const r=await getNotificationAuthorization(id);
+    if(!alive||authFor!==id||authToken!==token||!r.ok)return;
+    setAuth(r.data);
+    authError+=' The status below was read again after this failure.';
+    if(sessionActive(r.data))void pollAuth(id);
+  }
+  async function startAuth(n:Notification) {
+    if(authBusy)return;
+    authBusy=true;authError='';authNotice='';authToken++;
+    const r=await startNotificationAuthorization(n.id);
+    authBusy=false;
+    if(!alive||authFor!==n.id)return;
+    if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(n.id);return;}
+    setAuth(r.data);
+    void pollAuth(n.id);
+  }
+  async function checkAuth(id:string) {
+    if(authBusy)return;
+    authBusy=true;authError='';
+    const r=await pollNotificationAuthorization(id);
+    authBusy=false;
+    if(!alive||authFor!==id)return;
+    if(!r.ok){authError=r.error;return;}
+    setAuth(r.data);
+    if(sessionActive(r.data)){authNotice='Not approved yet; checking continues.';void pollAuth(id);}
+    else await settled(id,r.data);
+  }
+  async function cancelAuth(id:string) {
+    if(authBusy)return;
+    authBusy=true;authError='';authToken++;
+    const r=await cancelNotificationAuthorization(id);
+    authBusy=false;
+    if(!alive||authFor!==id)return;
+    if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);return;}
+    setAuth(r.data);authNotice='Authorization cancelled. The existing connection, if any, is unchanged.';
+  }
+  async function disconnectAuth(n:Notification) {
+    if(authBusy||!window.confirm(`Disconnect "${n.name}" from Trakt? Its stored tokens are forgotten here (revoke the app on Trakt to end the grant there).`))return;
+    authBusy=true;authError='';authToken++;
+    const r=await disconnectNotificationAuthorization(n.id);
+    authBusy=false;
+    if(!alive||authFor!==n.id)return;
+    if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(n.id);return;}
+    setAuth(r.data);authNotice='Disconnected. Deliveries use the saved static token, if any.';
+    await load();
+  }
+  async function copyCode(code:string) {
+    try{await navigator.clipboard.writeText(code);authNotice='Code copied.';}
+    catch{authNotice='Copying is not available here; select the code and copy it instead.';}
+  }
 
   async function loadDeliveries() {
     const token=++deliveryEpoch;
@@ -153,7 +260,11 @@
     if(n.movies)parts.push(`Movies ${triggersOn(n.movies.triggers as Record<string,boolean>)} triggers${n.movies.tag_ids.length?`, ${n.movies.tag_ids.length} tags`:''}`);
     return parts.join('; ');
   }
-  onMount(()=>{void load();return()=>{alive=false;};});
+  onMount(()=>{
+    void load();
+    document.addEventListener('visibilitychange',onVisibility);
+    return()=>{alive=false;document.removeEventListener('visibilitychange',onVisibility);};
+  });
 </script>
 <section aria-label="Notifications" aria-busy={loading||inFlight}>
   <h2>Connect (notifications)</h2>
@@ -176,7 +287,37 @@
           <span>{n.enabled?'Enabled':'Disabled'}</span> <span>{summary(n)}</span>
           <button disabled={writeLocked} onclick={()=>startEdit(n)} aria-label={`Edit ${n.name}`}>Edit</button>
           <button disabled={writeLocked} onclick={()=>testSaved(n)} aria-label={`Test ${n.name}`}>Test</button>
+          {#if authSupported(n)}<button type="button" aria-expanded={authFor===n.id} onclick={()=>toggleAuth(n)} aria-label={`Authorization ${n.name}`}>Authorization</button>{/if}
           <button disabled={writeLocked} onclick={()=>remove(n)} aria-label={`Delete ${n.name}`}>Delete</button>
+          {#if n.authorization==='reconnect_required'}<p role="alert">{n.name}: the Trakt connection must be renewed; deliveries fail until it is connected again.</p>{/if}
+          {#if authFor===n.id}
+            <div role="group" aria-label={`Authorization for ${n.name}`} class="sub" aria-busy={authBusy}>
+              {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}
+              {#if !auth&&!authError}<p role="status">Loading authorization…</p>{/if}
+              {#if auth}
+                <p role="status" aria-label={`Authorization status ${n.name}`}>{describeNotificationAuthorization(auth)}</p>
+                {#if auth.session&&sessionActive(auth)}
+                  <div class="device">
+                    <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to Trakt and enter this code:</p>
+                    <p class="code-row"><code class="user-code" aria-label="Trakt user code">{auth.session.user_code}</code>
+                      <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
+                    <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                  </div>
+                {/if}
+                {#if auth.session&&describeNotificationSession(auth)}<p role="status" aria-label={`Authorization progress ${n.name}`}>{describeNotificationSession(auth)}</p>{/if}
+                <div class="actions">
+                  {#if sessionActive(auth)}
+                    <button type="button" disabled={authBusy} onclick={()=>checkAuth(n.id)}>Check approval now</button>
+                    <button type="button" disabled={authBusy} onclick={()=>cancelAuth(n.id)}>Cancel authorization</button>
+                  {:else}
+                    <button type="button" disabled={authBusy} onclick={()=>startAuth(n)}>{auth.state==='none'?'Connect with Trakt':'Reconnect with Trakt'}</button>
+                  {/if}
+                  {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(n)}>Disconnect</button>{/if}
+                </div>
+                {#if authNotice}<p role="status" aria-label="Authorization notice">{authNotice}</p>{/if}
+              {/if}
+            </div>
+          {/if}
         </li>
       {:else}
         {#if !loading}<li>No notifications are configured.</li>{/if}
@@ -266,5 +407,5 @@
   {/if}
 </section>
 <style>
-  section{margin-top:1.5rem}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem}label.inline{display:flex;gap:.4rem;align-items:center}input[type=text],input[type=password],input[type=number],select{max-width:40rem;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637}button{min-height:2.5rem}.notification-list li{margin:.4rem 0}.notification-list span{color:#5b6e7c;margin:0 .4rem}.actions{display:flex;gap:.6rem}
+  section{margin-top:1.5rem}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem}label.inline{display:flex;gap:.4rem;align-items:center}input[type=text],input[type=password],input[type=number],select{max-width:40rem;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637}button{min-height:2.5rem}.notification-list li{margin:.4rem 0}.notification-list span{color:#5b6e7c;margin:0 .4rem}.actions{display:flex;gap:.6rem}.sub{border-left:3px solid #cbd5de;padding-left:.75rem;margin:.5rem 0}.code-row{display:flex;gap:.6rem;align-items:center}.user-code{font-size:1.4rem;letter-spacing:.1em}
 </style>
