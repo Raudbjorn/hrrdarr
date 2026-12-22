@@ -481,21 +481,36 @@ impl Store {
         // A grant belongs to the application that approved it. A new client ID or secret
         // ends the connection and any pending authorization in this transaction, so the old
         // grant is neither reported as connected nor refreshed (and spent) under another app.
-        if super::authorization::supported(v.implementation)
-            && v.secret_changes
+        // An X grant is approved for the scopes of one delivery mode, so a new mode ends it too;
+        // a new callback URL ends only a pending authorization (its code is bound to the old one).
+        let previous: BTreeMap<String, SettingValue> =
+            serde_json::from_str(&old_settings).unwrap_or_default();
+        let changed = |names: &[&str]| {
+            names
+                .iter()
+                .any(|name| previous.get(*name) != v.settings.get(*name))
+        };
+        let ends_grant = super::authorization::supported(v.implementation)
+            && (v
+                .secret_changes
                 .keys()
                 .any(|name| super::authorization::APP_SECRETS.contains(&name.as_str()))
-        {
-            for table in [
-                "notification_oauth_connections",
-                "notification_oauth_sessions",
-            ] {
-                tx.execute(
-                    &format!("DELETE FROM {table} WHERE notification_id=?"),
-                    [id.clone()],
-                )
-                .await?;
-            }
+                || changed(super::authorization::grant_settings(v.implementation)));
+        let ends_session =
+            ends_grant || changed(super::authorization::session_settings(v.implementation));
+        let mut ended = Vec::new();
+        if ends_grant {
+            ended.push("notification_oauth_connections");
+        }
+        if ends_session {
+            ended.push("notification_oauth_sessions");
+        }
+        for table in ended {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE notification_id=?"),
+                [id.clone()],
+            )
+            .await?;
         }
         tx.commit().await?;
         read(&c, &id).await?.ok_or_else(ApiError::not_found)
