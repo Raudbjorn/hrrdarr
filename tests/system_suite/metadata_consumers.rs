@@ -1281,3 +1281,41 @@ async fn an_edit_that_a_later_render_matches_stays_the_users() -> Result<(), Err
     assert_eq!(fs::read_to_string(&nfo)?, edit);
     Ok(())
 }
+
+/// WDTV and Roksbox share the `.xml` path. A record the first writer left after its file was
+/// deleted does not block the second: the empty path is claimed and kept current.
+#[tokio::test]
+async fn a_stale_record_from_another_writer_does_not_block_a_claim() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let xml = f.dir.join("movies/Film/Feature.xml");
+    let put = |consumer: &'static str, enabled: bool, revision: i64| {
+        f.call(
+            "PUT",
+            "movies",
+            consumer,
+            json!({"enabled":enabled,"episode_mappings":false,"revision":revision}),
+            200,
+        )
+    };
+    put("/wdtv", true, 1).await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert!(fs::read_to_string(&xml)?.starts_with("<details>"));
+    put("/wdtv", false, 2).await;
+    fs::remove_file(&xml)?;
+    put("/roksbox", true, 1).await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE path LIKE '%/Feature.xml' AND implementation='roksbox' AND sha256 IS NOT NULL").await,
+        1
+    );
+    retitled(&f, "Roksbox later").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&xml)?.contains("Roksbox later"));
+    Ok(())
+}

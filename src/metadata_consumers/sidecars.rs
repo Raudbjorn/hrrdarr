@@ -349,7 +349,16 @@ async fn write(
     let at = now()?;
     // Recorded before the write, so a write interrupted after it landed still reads as ours.
     if claim {
-        c.execute(
+        // An empty path holds nothing anyone owns: a record left there by another writer (WDTV and
+        // Roksbox share the `.xml` path) or owner is stale and must not block this claim.
+        if matches!(disk, Disk::Empty) {
+            c.execute(
+                "DELETE FROM metadata_files WHERE path=?1 AND NOT (media_type=?2 AND implementation=?3 AND owner_id=?4)",
+                params![path.clone(), consumer.media(), consumer.name(), owner],
+            )
+            .await?;
+        }
+        let claimed = c.execute(
         "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
          VALUES(?1,?2,?3,?4,NULL,?5,?6,?7)
          ON CONFLICT(path) DO UPDATE SET pending_sha256=excluded.pending_sha256,media_path=excluded.media_path,retired=0,
@@ -359,6 +368,10 @@ async fn write(
         params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path.clone(), at],
     )
     .await?;
+        // Never publish without the claim on record: settlement would leave the file unowned.
+        if claimed != 1 {
+            return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
+        }
     }
     drop(c);
     let folder = plan.folder.clone();
@@ -400,7 +413,10 @@ async fn write(
         Some(Outcome::Created | Outcome::Replaced | Outcome::Unchanged) => {
             c.execute(
                 "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
-                 VALUES(?1,?2,?3,?4,?5,NULL,?6,?7) ON CONFLICT(path) DO NOTHING",
+                 VALUES(?1,?2,?3,?4,?5,NULL,?6,?7)
+                 ON CONFLICT(path) DO UPDATE SET media_type=excluded.media_type,implementation=excluded.implementation,
+                   owner_id=excluded.owner_id,sha256=excluded.sha256,pending_sha256=NULL,media_path=excluded.media_path,
+                   retired=0,written_at=excluded.written_at",
                 params![path, consumer.media(), consumer.name(), owner, hash, media_path, at],
             )
             .await?;
@@ -809,13 +825,14 @@ pub(super) async fn adopt(
     content: &str,
 ) -> Result<()> {
     let at = now()?;
+    // The export just created this file or found it identical, so it is this writer's now, even
+    // where another writer's record was left (WDTV and Roksbox share the `.xml` path).
     db.connect().await?.execute(
         "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
          VALUES(?1,?2,?3,?4,?5,NULL,?6,?7)
-         ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256,pending_sha256=NULL,media_path=excluded.media_path,retired=0,
-           written_at=excluded.written_at
-         WHERE metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
-           AND metadata_files.owner_id=excluded.owner_id",
+         ON CONFLICT(path) DO UPDATE SET media_type=excluded.media_type,implementation=excluded.implementation,
+           owner_id=excluded.owner_id,sha256=excluded.sha256,pending_sha256=NULL,media_path=excluded.media_path,retired=0,
+           written_at=excluded.written_at",
         params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), media_path, at],
     )
     .await?;
