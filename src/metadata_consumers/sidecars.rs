@@ -216,7 +216,9 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64) -> Result<Vec<C
         out.push(target(None, Some(true)));
         let adopted = FsPath::new(&path).join("movie.nfo");
         if c.query(
-            "SELECT 1 FROM metadata_files WHERE path=? AND media_type='movies' AND implementation='kodi' AND owner_id=? AND retired=0",
+            // Standalone only: a media file named `movie.mkv` has a file-bound companion at this path.
+            "SELECT 1 FROM metadata_files WHERE path=? AND media_type='movies' AND implementation='kodi' AND owner_id=?
+             AND retired=0 AND media_path IS NULL",
             params![adopted.to_str().ok_or_else(invalid)?, owner],
         )
         .await?
@@ -294,16 +296,20 @@ async fn write(
     // pending hash replaces the old one, so a second interruption cannot orphan a landed write.
     if let Some(pending) = interrupted {
         let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
+        // A folder or file that cannot be read now is a transient failure: the pending hash must
+        // survive until the disk can say which write landed. A non-regular file is not ours.
         let landed = tokio::task::spawn_blocking(move || {
             let _permit = held;
-            let dir = import::filesystem_directory(FsPath::new(&folder)).ok()?;
-            existing(&dir, &leaf)
-                .ok()
-                .flatten()
-                .map(|bytes| hex(&bytes))
+            let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
+            match existing(&dir, &leaf) {
+                Ok(bytes) => Ok(bytes.map(|bytes| hex(&bytes))),
+                Err(true) => Ok(None),
+                Err(false) => Err(()),
+            }
         })
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|_| unavailable())?
+        .map_err(|()| unavailable())?;
         if landed.as_deref() == Some(pending.as_str()) {
             c.execute(
                 "UPDATE metadata_files SET sha256=pending_sha256,pending_sha256=NULL WHERE path=? AND pending_sha256=?",

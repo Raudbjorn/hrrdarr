@@ -1137,3 +1137,90 @@ async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> 
     );
     Ok(())
 }
+
+/// Settling an interrupted write needs the disk. When the folder cannot be read, the pass fails
+/// transiently and keeps the pending hash, so the landed write is still recognized as hrrdarr's
+/// once the folder is back.
+#[tokio::test]
+async fn an_unreadable_folder_keeps_the_pending_hash_for_later() -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let folder = f.dir.join("movies/Film");
+    let nfo = folder.join("Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let before = fs::read_to_string(&nfo)?;
+    retitled(&f, "Landed").await?;
+    assert!(run(&f).await);
+    let c = f.db.connect().await?;
+    // Old hash written, landed hash pending: a write interrupted after its bytes landed.
+    c.execute(
+        "UPDATE metadata_files SET pending_sha256=sha256,sha256=?",
+        [metadata_hash(&before)],
+    )
+    .await?;
+    let landed = metadata_hash(&fs::read_to_string(&nfo)?);
+    retitled(&f, "Blocked").await?;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
+    let blocked = metadata_consumers::sidecars::execute_due(&f.db).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+    assert!(blocked.unwrap());
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_consumer_filesystem_unavailable"))
+    );
+    let mut rows = c
+        .query("SELECT pending_sha256 FROM metadata_files", ())
+        .await?;
+    assert_eq!(
+        rows.next().await?.unwrap().get::<Option<String>>(0)?,
+        Some(landed)
+    );
+    drop(rows);
+    c.execute("UPDATE metadata_write_jobs SET next_attempt_at=0", ())
+        .await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&nfo)?.contains("Blocked"));
+    Ok(())
+}
+
+/// A media file named `movie.mkv` has a file-bound companion at `movie.nfo`; it is not mistaken for
+/// an adopted standalone `movie.nfo`, so deleting the media file still removes it.
+#[tokio::test]
+async fn a_companion_named_movie_nfo_stays_bound_to_its_media_file() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let film = f.dir.join("movies/Film/movie.mkv");
+    fs::write(&film, "media fixture")?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO movie_files(id,movie_id,path)VALUES(8,7,?)",
+        [film.to_str().unwrap()],
+    )
+    .await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert!(run(&f).await);
+        assert_eq!(job(&f, "movies").await, None);
+    }
+    let bound = format!(
+        "SELECT count(*) FROM metadata_files WHERE media_path='{}'",
+        film.to_str().unwrap()
+    );
+    assert_eq!(count(&c, &bound).await, 1);
+    c.execute("DELETE FROM movie_files WHERE id=8", ()).await?;
+    assert!(run(&f).await);
+    assert!(!f.dir.join("movies/Film/movie.nfo").exists());
+    Ok(())
+}
