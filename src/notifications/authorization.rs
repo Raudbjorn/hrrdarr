@@ -66,6 +66,9 @@ const REFRESH_MARGIN_SECONDS: i64 = 86_400;
 /// A rejected token issued this recently is not refreshed reactively.
 const REACTIVE_REFRESH_MIN_AGE_SECONDS: i64 = 3600;
 
+/// The secrets that identify the application a grant was approved for.
+pub(crate) const APP_SECRETS: [&str; 2] = ["client_id", "client_secret"];
+
 pub fn supported(implementation: &str) -> bool {
     implementation == IMPLEMENTATION
 }

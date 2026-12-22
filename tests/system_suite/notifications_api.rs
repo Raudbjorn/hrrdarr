@@ -3845,3 +3845,88 @@ async fn trakt_delivers_collection_adds_and_removals_in_each_domain() {
         );
     }
 }
+
+/// A grant belongs to the application that approved it: saving a new client ID ends the
+/// connection (and any pending authorization), while other edits keep it. A draft that edits the
+/// static token is tested with that token, not the saved connection's.
+#[tokio::test]
+async fn trakt_app_change_ends_the_connection_and_drafts_test_their_own_token() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(
+        &h,
+        json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+    )
+    .await;
+    connect_trakt(&h, &id).await;
+    let edit = |n: &Value, secrets: Value| {
+        let mut e = n.clone();
+        for k in [
+            "id",
+            "secrets_configured",
+            "created_at",
+            "updated_at",
+            "authorization",
+        ] {
+            e.as_object_mut().unwrap().remove(k);
+        }
+        e["secrets"] = secrets;
+        e
+    };
+    let (_, read) = h
+        .call("GET", &format!("/api/v1/notifications/{id}"), json!(null))
+        .await;
+    let mut renamed = edit(&read, json!({}));
+    renamed["name"] = json!("Trakt renamed");
+    let (code, saved) = h
+        .call("PUT", &format!("/api/v1/notifications/{id}"), renamed)
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["authorization"], "connected", "{saved}");
+
+    h.clear();
+    let draft = edit(&saved, json!({"access_token":"draft-user"}));
+    let (code, tested) = h
+        .call(
+            "POST",
+            "/api/v1/notifications/test",
+            json!({"existing_id":id,"draft":draft}),
+        )
+        .await;
+    assert_eq!(code, 200, "{tested}");
+    // One test per configured domain, each with the draft's token.
+    let tested_with = bearers(&h, "/users/settings");
+    assert!(!tested_with.is_empty());
+    assert!(
+        tested_with.iter().all(|b| b == "Bearer draft-user"),
+        "{tested_with:?}"
+    );
+
+    // A pending reauthorization is ended too.
+    let (code, _) = authorization(&h, "POST", &id, "").await;
+    assert_eq!(code, 201);
+    let (code, changed) = h
+        .call(
+            "PUT",
+            &format!("/api/v1/notifications/{id}"),
+            edit(&saved, json!({"client_id":"other-app"})),
+        )
+        .await;
+    assert_eq!(code, 200, "{changed}");
+    assert_eq!(changed["authorization"], "none", "{changed}");
+    assert_eq!(
+        h.count("SELECT (SELECT count(*) FROM notification_oauth_connections)+(SELECT count(*) FROM notification_oauth_sessions)")
+            .await,
+        0
+    );
+    h.clear();
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(bearers(&h, "/sync/collection"), vec!["Bearer fixture-user"]);
+    let sent = h.seen();
+    let collect = sent
+        .iter()
+        .find(|r| r.target == "/sync/collection")
+        .unwrap();
+    assert_eq!(collect.headers["trakt-api-key"], "other-app");
+}

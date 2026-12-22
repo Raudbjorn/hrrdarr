@@ -196,6 +196,15 @@ pub(crate) async fn test_draft(
             }
         }
     }
+    // A draft that edits the application or its static token is tested with what it would
+    // send once saved: a saved app change ends the account connection, so no connection token.
+    let id = if v.secret_changes.keys().any(|name| {
+        name == "access_token" || super::authorization::APP_SECRETS.contains(&name.as_str())
+    }) {
+        Uuid::nil()
+    } else {
+        id
+    };
     let rt = Runtime {
         notification: Notification {
             id,

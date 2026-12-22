@@ -597,11 +597,15 @@ async fn off_executor<T: Send + 'static>(
 
 /// Every table whose `credentials` column holds sealed (AEAD) secrets.
 /// Each credential table and the migration (by recorded name) that creates it.
-const CREDENTIAL_TABLES: [(&str, &str); 4] = [
+const CREDENTIAL_TABLES: [(&str, &str); 5] = [
     ("providers", "provider_configuration"),
     ("notifications", "notifications"),
     ("import_lists", "import_lists"),
     ("import_list_oauth_connections", "import_list_authorization"),
+    (
+        "notification_oauth_connections",
+        "notification_trakt_authorization",
+    ),
 ];
 /// Sealed credential rows in the snapshot. A table absent from an older accepted history (its
 /// migration is not recorded) counts as zero; a table whose migration is recorded but which is

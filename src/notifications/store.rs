@@ -478,6 +478,25 @@ impl Store {
         )
         .await?;
         write_scopes(&tx, &id, &v).await?;
+        // A grant belongs to the application that approved it. A new client ID or secret
+        // ends the connection and any pending authorization in this transaction, so the old
+        // grant is neither reported as connected nor refreshed (and spent) under another app.
+        if super::authorization::supported(v.implementation)
+            && v.secret_changes
+                .keys()
+                .any(|name| super::authorization::APP_SECRETS.contains(&name.as_str()))
+        {
+            for table in [
+                "notification_oauth_connections",
+                "notification_oauth_sessions",
+            ] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE notification_id=?"),
+                    [id.clone()],
+                )
+                .await?;
+            }
+        }
         tx.commit().await?;
         read(&c, &id).await?.ok_or_else(ApiError::not_found)
     }

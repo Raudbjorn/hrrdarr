@@ -334,6 +334,15 @@ those messages while still permitting library updates.
 
 ## Not claimed
 
+* A Trakt collection write that was acknowledged just before a crash, and whose delivery is
+  retried after the account token has since been refreshed, is sent again. Request identity
+  includes the credential on purpose (a new credential can mean another account), so the
+  refreshed token makes the acknowledged part look unsent. Adds are idempotent on Trakt; a
+  repeated removal answers "not found" and that delivery is reported failed although its
+  effect happened.
+* Changing a Trakt notification's client ID or secret ends its account connection and any
+  pending authorization in the same save; the next deliveries use the static token, if any,
+  until it is connected again.
 * No real third-party service was contacted; vendor wire formats are unverified against live APIs.
 * Application-update delivery was exercised through `events::emit` with the supervisor's payload shape, not by running a real update trial with destinations configured.
 * The event matrix emits grab, manual intervention, import, rename, add, delete and file delete through `events::emit` with the payload shapes the triggers write, not through each trigger. Email, custom scripts, Synology and Trakt are outside the matrix and keep their dedicated tests.
