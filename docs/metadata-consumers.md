@@ -47,11 +47,25 @@ A pass has a 20-second budget, which keeps it inside the worker's idle deadline.
 
 The catalog (`GET /api/v1/{domain}/metadata-consumers`) includes `jobs`: the queued count and up to 50 failed jobs, each with title, error, affected path and attempts. `POST /retry` with `{}` or `{"owner_id": N}` queues failed jobs again. The settings page lists failures with a retry button for each title and one for all failures.
 
+### Moves, renames and deletions
+
+The ownership records follow the files. All of these triggers run inside the transaction that changes the library.
+
+* **Folder moves and renames.** When a series' or movie's path changes, the records under the old folder move to the new one: both the document path and the path of the media file it describes. The change covers folder renames and folder moves alike, and it queues a pass with reason `rename`.
+* **File renames.** A rename already moves same-stem sidecars with the media file, and `.xml` is now on that list, so WDTV and Roksbox documents travel too. Each move is journaled in `rename_items.sidecars_json`. Committing the item moves the matching records, and the media path change queues a pass. A Plex mapping and the documents then describe the new name.
+* **Stale records at a destination.** These are dropped before records move there. The move itself guaranteed nothing was on disk at that path, and a key clash must never abort a rename.
+
+When a media file leaves the library, the documents that describe it (its Kodi, WDTV or Roksbox file) are marked `retired`. The worker settles retired records before it runs any write job:
+
+* **Our file:** removed if its bytes still hash to hrrdarr's.
+* **Changed file:** kept, and its record is dropped.
+* **Path back in the library:** if a rescan replaced the record, or a new write claimed the path, the document is kept and the mark is cleared.
+* **Folder failure:** retried after five minutes.
+
+Removing a series or movie drops its job and ownership records and deletes no file. A removed folder takes its documents with it.
+
 Not covered yet:
 
-* Renames and folder moves do not carry sidecars along. The rename sidecar allowlist lacks `.xml`.
-* Removing a media file leaves its sidecars.
 * No artwork is written.
+* Files shared by several episodes have no Kodi, WDTV or Roksbox episode document.
 * Writer options beyond `episode_mappings` (certification, image choices, the Kodi movie filename) are not configurable.
-
-Removing a series or movie drops its job and ownership records and deletes no file.

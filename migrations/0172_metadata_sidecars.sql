@@ -12,10 +12,16 @@ CREATE TABLE metadata_files (
  owner_id INTEGER NOT NULL CHECK(typeof(owner_id)='integer' AND owner_id BETWEEN 1 AND 9007199254740991),
  sha256 TEXT CHECK(sha256 IS NULL OR (length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*')),
  pending_sha256 TEXT CHECK(pending_sha256 IS NULL OR (length(pending_sha256)=64 AND pending_sha256 NOT GLOB '*[^0-9a-f]*')),
+ -- The media file an episode or movie document describes (NULL for a series-level document).
+ media_path TEXT CHECK(media_path IS NULL OR (typeof(media_path)='text' AND length(CAST(media_path AS BLOB)) BETWEEN 2 AND 4096 AND substr(media_path,1,1)='/')),
+ -- 1 once that media file left the library: the worker removes the document if it is still ours.
+ retired INTEGER NOT NULL DEFAULT 0 CHECK(typeof(retired)='integer' AND retired IN (0,1)),
  written_at INTEGER NOT NULL CHECK(typeof(written_at)='integer' AND written_at BETWEEN 0 AND 9007199254740991),
  CHECK(sha256 IS NOT NULL OR pending_sha256 IS NOT NULL)
 );
 CREATE INDEX metadata_files_owner ON metadata_files(media_type,owner_id);
+CREATE INDEX metadata_files_media ON metadata_files(media_path) WHERE media_path IS NOT NULL;
+CREATE INDEX metadata_files_retired ON metadata_files(written_at) WHERE retired=1;
 
 -- One durable write job per series or movie. Imports and refreshes coalesce into it; it stays
 -- `pending` until a pass writes every document, so an interrupted pass simply runs again (writes are
@@ -28,7 +34,7 @@ CREATE INDEX metadata_files_owner ON metadata_files(media_type,owner_id);
 CREATE TABLE metadata_write_jobs (
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
  owner_id INTEGER NOT NULL CHECK(typeof(owner_id)='integer' AND owner_id BETWEEN 1 AND 9007199254740991),
- reason TEXT NOT NULL CHECK(reason IN ('import','refresh','retry')),
+ reason TEXT NOT NULL CHECK(reason IN ('import','refresh','retry','rename')),
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','failed')),
  attempts INTEGER NOT NULL DEFAULT 0 CHECK(typeof(attempts)='integer' AND attempts BETWEEN 0 AND 5),
  next_attempt_at INTEGER NOT NULL DEFAULT 0 CHECK(typeof(next_attempt_at)='integer' AND next_attempt_at BETWEEN 0 AND 9007199254740991),
@@ -84,4 +90,73 @@ CREATE TRIGGER metadata_sidecars_movie_gone AFTER DELETE ON movies
 BEGIN
  DELETE FROM metadata_write_jobs WHERE media_type='movies' AND owner_id=OLD.id;
  DELETE FROM metadata_files WHERE media_type='movies' AND owner_id=OLD.id;
+END;
+
+-- Moves and renames carry the records with the files, so a moved document stays hrrdarr's, and queue a
+-- pass (a Plex mapping names relative paths). Stale records already at a destination are dropped
+-- first: the move itself guaranteed nothing was there, and a key clash must never abort a rename.
+CREATE TRIGGER metadata_files_series_moved AFTER UPDATE OF path ON series WHEN NEW.path IS NOT OLD.path
+BEGIN
+ DELETE FROM metadata_files WHERE substr(path,1,length(NEW.path)+1)=NEW.path||'/'
+  AND substr(path,1,length(OLD.path)+1)!=OLD.path||'/';
+ UPDATE metadata_files SET path=NEW.path||substr(path,length(OLD.path)+1),
+  media_path=CASE WHEN substr(media_path,1,length(OLD.path)+1)=OLD.path||'/' THEN NEW.path||substr(media_path,length(OLD.path)+1) ELSE media_path END
+ WHERE media_type='tv' AND owner_id=NEW.id AND substr(path,1,length(OLD.path)+1)=OLD.path||'/';
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'tv',NEW.id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_files_movie_moved AFTER UPDATE OF path ON movies WHEN NEW.path IS NOT OLD.path
+BEGIN
+ DELETE FROM metadata_files WHERE substr(path,1,length(NEW.path)+1)=NEW.path||'/'
+  AND substr(path,1,length(OLD.path)+1)!=OLD.path||'/';
+ UPDATE metadata_files SET path=NEW.path||substr(path,length(OLD.path)+1),
+  media_path=CASE WHEN substr(media_path,1,length(OLD.path)+1)=OLD.path||'/' THEN NEW.path||substr(media_path,length(OLD.path)+1) ELSE media_path END
+ WHERE media_type='movies' AND owner_id=NEW.id AND substr(path,1,length(OLD.path)+1)=OLD.path||'/';
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'movies',NEW.id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+-- A renamed media file: its documents now describe the new path. The rename moved same-stem sidecars
+-- itself and journals each move in rename_items.sidecars_json; the records follow those moves.
+CREATE TRIGGER metadata_files_episode_file_moved AFTER UPDATE OF path ON episode_files WHEN NEW.path IS NOT OLD.path
+BEGIN
+ UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path;
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'tv',NEW.series_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_files_movie_file_moved AFTER UPDATE OF path ON movie_files WHEN NEW.path IS NOT OLD.path
+BEGIN
+ UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path;
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'movies',NEW.movie_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_files_sidecars_renamed AFTER UPDATE OF state ON rename_items
+WHEN NEW.state='committed' AND OLD.state IS NOT 'committed' AND NEW.kind='file' AND json_array_length(NEW.sidecars_json)>0
+BEGIN
+ DELETE FROM metadata_files WHERE path IN (SELECT json_extract(value,'$.new') FROM json_each(NEW.sidecars_json))
+  AND path NOT IN (SELECT json_extract(value,'$.old') FROM json_each(NEW.sidecars_json));
+ UPDATE metadata_files SET path=(SELECT json_extract(j.value,'$.new') FROM json_each(NEW.sidecars_json) j WHERE json_extract(j.value,'$.old')=metadata_files.path)
+ WHERE path IN (SELECT json_extract(value,'$.old') FROM json_each(NEW.sidecars_json));
+END;
+-- A media file that leaves the library retires the documents describing it. Nothing is deleted here;
+-- the worker removes each one only if its bytes are still hrrdarr's, and keeps it if the path is back
+-- in the library by then (a rescan that replaced the record) or a new write claimed it.
+CREATE TRIGGER metadata_files_episode_file_gone AFTER DELETE ON episode_files
+BEGIN
+ UPDATE metadata_files SET retired=1 WHERE media_path=OLD.path;
+END;
+CREATE TRIGGER metadata_files_movie_file_gone AFTER DELETE ON movie_files
+BEGIN
+ UPDATE metadata_files SET retired=1 WHERE media_path=OLD.path;
 END;

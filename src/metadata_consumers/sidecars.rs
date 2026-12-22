@@ -237,10 +237,20 @@ struct Failure {
     path: Option<String>,
 }
 
+/// The media file a document describes, for a file-bound document.
+pub(super) fn media_path_of(plan: &Plan) -> Option<String> {
+    let leaf = plan.media_leaf.as_deref()?;
+    FsPath::new(&plan.folder)
+        .join(leaf)
+        .to_str()
+        .map(str::to_owned)
+}
+
 async fn write(db: &Arc<Database>, consumer: Consumer, owner: i64, plan: Plan) -> Result<()> {
     let path = FsPath::new(&plan.folder).join(&plan.leaf);
     let path = path.to_str().ok_or_else(invalid)?.to_owned();
     let hash = hex(plan.content.as_bytes());
+    let media_path = media_path_of(&plan);
     let c = db.connect().await?;
     let mut owned = Vec::new();
     if let Some(r) = c
@@ -258,12 +268,13 @@ async fn write(db: &Arc<Database>, consumer: Consumer, owner: i64, plan: Plan) -
     // Recorded before the write, so a write interrupted after it landed still reads as ours.
     let at = now()?;
     c.execute(
-        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,written_at)
-         VALUES(?1,?2,?3,?4,NULL,?5,?6)
-         ON CONFLICT(path) DO UPDATE SET pending_sha256=excluded.pending_sha256,written_at=excluded.written_at
+        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
+         VALUES(?1,?2,?3,?4,NULL,?5,?6,?7)
+         ON CONFLICT(path) DO UPDATE SET pending_sha256=excluded.pending_sha256,media_path=excluded.media_path,retired=0,
+           written_at=excluded.written_at
          WHERE metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
            AND metadata_files.owner_id=excluded.owner_id",
-        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), at],
+        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path, at],
     )
     .await?;
     drop(c);
@@ -427,9 +438,7 @@ async fn pass(
 /// Runs one due write job. `Ok(true)` when a job was taken (written, failed or deferred); `Err`
 /// carries the storage error code, and the job is untouched.
 pub async fn execute_due(db: &Arc<Database>) -> std::result::Result<bool, &'static str> {
-    run_due(db, PASS_BUDGET)
-        .await
-        .map_err(|Error(_, code)| code)
+    execute_due_within(db, PASS_BUDGET).await
 }
 /// Test seam: [`execute_due`] with another pass budget (zero handles one document per pass).
 #[doc(hidden)]
@@ -437,7 +446,115 @@ pub async fn execute_due_within(
     db: &Arc<Database>,
     budget: std::time::Duration,
 ) -> std::result::Result<bool, &'static str> {
-    run_due(db, budget).await.map_err(|Error(_, code)| code)
+    async {
+        if remove_retired(db).await? {
+            return Ok(true);
+        }
+        run_due(db, budget).await
+    }
+    .await
+    .map_err(|Error(_, code)| code)
+}
+
+/// Retired documents handled per tick, and how long one whose folder failed waits to be retried.
+const RETIRE_BATCH: i64 = 32;
+const RETIRE_RETRY_SECONDS: i64 = 300;
+
+/// Removes documents whose media file left the library, if their bytes are still hrrdarr's. One that
+/// changed is the user's: kept, and no longer recorded. A path that is back in the library (a rescan
+/// replaced the file's record) keeps its document. `Ok(true)` when any record was settled.
+async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
+    if !db.permits_local_imports() {
+        return Ok(false);
+    }
+    let at = now()?;
+    let c = db.connect().await?;
+    // Back in the library: the document describes a tracked file again.
+    let restored = c
+        .execute(
+            "UPDATE metadata_files SET retired=0 WHERE retired=1 AND (
+               EXISTS(SELECT 1 FROM episode_files f WHERE f.path=metadata_files.media_path)
+               OR EXISTS(SELECT 1 FROM movie_files f WHERE f.path=metadata_files.media_path))",
+            (),
+        )
+        .await?;
+    let mut rows = c
+        .query(
+            // A folder that failed waits: its record's written_at is pushed past now.
+            "SELECT path,sha256,pending_sha256 FROM metadata_files WHERE retired=1 AND written_at<=? ORDER BY written_at,path LIMIT ?",
+            params![at, RETIRE_BATCH],
+        )
+        .await?;
+    let mut due = Vec::new();
+    while let Some(r) = rows.next().await? {
+        let owned: Vec<String> = [r.get::<Option<String>>(1)?, r.get::<Option<String>>(2)?]
+            .into_iter()
+            .flatten()
+            .collect();
+        due.push((r.get::<String>(0)?, owned));
+    }
+    drop(rows);
+    drop(c);
+    if due.is_empty() {
+        return Ok(restored > 0);
+    }
+    let Ok(_guard) = import::acquire_resume_guard(db) else {
+        return Ok(restored > 0);
+    };
+    for (path, owned) in due {
+        let target = path.clone();
+        let removed = tokio::task::spawn_blocking(move || remove(&target, &owned))
+            .await
+            .map_err(|_| unavailable())?;
+        let c = db.connect().await?;
+        match removed {
+            // Gone, removed, or the user's: either way hrrdarr no longer has a file here.
+            Ok(()) => {
+                c.execute(
+                    "DELETE FROM metadata_files WHERE path=? AND retired=1",
+                    [path],
+                )
+                .await?;
+            }
+            Err(code) => {
+                eprintln!("event=metadata_sidecar_remove_failed code={code}");
+                c.execute(
+                    "UPDATE metadata_files SET written_at=? WHERE path=? AND retired=1",
+                    params![at + RETIRE_RETRY_SECONDS, path],
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Unlinks `path` if its bytes hash to one of `owned`; leaves anything else.
+fn remove(path: &str, owned: &[String]) -> std::result::Result<(), &'static str> {
+    const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
+    let file = FsPath::new(path);
+    let (Some(parent), Some(leaf)) = (file.parent(), file.file_name().and_then(|n| n.to_str()))
+    else {
+        return Ok(());
+    };
+    let dir = match import::filesystem_directory(parent) {
+        Ok(dir) => dir,
+        // The folder itself is gone: so is the document.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(UNAVAILABLE),
+    };
+    match existing(&dir, leaf) {
+        Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {
+            match fs::unlinkat(&dir, leaf, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(_) => return Err(UNAVAILABLE),
+            }
+            dir.sync_all().map_err(|_| UNAVAILABLE)?;
+            Ok(())
+        }
+        Ok(_) | Err(true) => Ok(()),
+        Err(false) => Err(UNAVAILABLE),
+    }
 }
 async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool> {
     if !db.permits_local_imports() {
@@ -554,16 +671,18 @@ pub(super) async fn adopt(
     consumer: Consumer,
     owner: i64,
     path: &str,
+    media_path: Option<String>,
     content: &str,
 ) -> Result<()> {
     let at = now()?;
     db.connect().await?.execute(
-        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,written_at)
-         VALUES(?1,?2,?3,?4,?5,NULL,?6)
-         ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256,pending_sha256=NULL,written_at=excluded.written_at
+        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
+         VALUES(?1,?2,?3,?4,?5,NULL,?6,?7)
+         ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256,pending_sha256=NULL,media_path=excluded.media_path,retired=0,
+           written_at=excluded.written_at
          WHERE metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
            AND metadata_files.owner_id=excluded.owner_id",
-        params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), at],
+        params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), media_path, at],
     )
     .await?;
     Ok(())

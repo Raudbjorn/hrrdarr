@@ -736,3 +736,199 @@ async fn passes_out_of_time_resume_where_they_stopped_and_keep_the_first_failure
     assert!(path.unwrap().ends_with("Season 1/two.mkv"));
     Ok(())
 }
+
+async fn count(c: &libsql::Connection, sql: &str) -> i64 {
+    c.query(sql, ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn moves_renames_and_deletions_carry_or_retire_hrrdarr_files() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let c = f.db.connect().await?;
+    // Single-episode files only: two.mkv serves 1x01, three.mkv 1x03.
+    let show = f.dir.join("tv/Show");
+    c.execute("DELETE FROM episodes WHERE id=6", ()).await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(5,7,?)",
+        [show.join("Season 1/three.mkv").to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(8,7,1,3,'Three',5)",
+        (),
+    )
+    .await?;
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    fs::write(show.join("Season 1/three.mkv"), b"media")?;
+    for consumer in ["plex", "kodi", "wdtv"] {
+        f.call(
+            "PUT",
+            "tv",
+            &format!("/{consumer}"),
+            json!({"enabled":true,"episode_mappings":consumer=="plex","revision":1}),
+            200,
+        )
+        .await;
+    }
+    refreshed(&f, "tv", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "tv").await, None);
+    let recorded = count(&c, "SELECT count(*) FROM metadata_files").await;
+    // .plexmatch, tvshow.nfo, and a Kodi .nfo plus a WDTV .xml per episode file.
+    assert_eq!(recorded, 6);
+
+    // A folder move carries the records, so the moved documents stay hrrdarr's and a changed title
+    // replaces them in their new place.
+    let moved = f.dir.join("tv/Moved");
+    fs::rename(&show, &moved)?;
+    let (old, new) = (
+        show.to_str().unwrap().to_owned(),
+        moved.to_str().unwrap().to_owned(),
+    );
+    c.execute(
+        "UPDATE series SET path=?2,title='Moved' WHERE id=7 AND path=?1",
+        libsql::params![old.clone(), new.clone()],
+    )
+    .await?;
+    c.execute(
+        "UPDATE episode_files SET path=?2||substr(path,length(?1)+1) WHERE series_id=7",
+        libsql::params![old.clone(), new.clone()],
+    )
+    .await?;
+    assert_eq!(
+        count(
+            &c,
+            &format!(
+                "SELECT count(*) FROM metadata_files WHERE substr(path,1,{})='{new}/'",
+                new.len() + 1
+            )
+        )
+        .await,
+        recorded
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE media_path IS NOT NULL AND media_path NOT IN (SELECT path FROM episode_files)").await,
+        0
+    );
+    assert_eq!(job(&f, "tv").await.map(|j| j.0).as_deref(), Some("pending"));
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "tv").await, None);
+    assert!(fs::read_to_string(moved.join("tvshow.nfo"))?.contains("<title>Moved</title>"));
+    assert!(fs::read_to_string(moved.join(".plexmatch"))?.starts_with("Title: Moved\n"));
+
+    // A file rename moves same-stem sidecars, .xml included, and journals each move; the records
+    // follow, and the media file's documents are rewritten for its new name.
+    let (from, to) = (
+        moved.join("Season 1/three.mkv"),
+        moved.join("Season 1/Three.mkv"),
+    );
+    let mut sidecars = Vec::new();
+    for ext in ["nfo", "xml"] {
+        let (a, b) = (
+            moved.join(format!("Season 1/three.{ext}")),
+            moved.join(format!("Season 1/Three.{ext}")),
+        );
+        fs::rename(&a, &b)?;
+        sidecars.push(json!({"old":a.to_str().unwrap(),"new":b.to_str().unwrap(),"ident":{}}));
+    }
+    fs::rename(&from, &to)?;
+    let command = uuid::Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO rename_commands(id,name,media_type,next_attempt_at,created_at)VALUES(?,'rename_files','tv',0,0)",
+        [command.clone()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO rename_items(id,command_id,kind,series_id,file_id,old_path,new_path,identity_json,sidecars_json)
+         VALUES(1,?,'file',7,5,?,?,'{}',?)",
+        libsql::params![
+            command,
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+            Value::Array(sidecars).to_string()
+        ],
+    )
+    .await?;
+    c.execute(
+        "UPDATE episode_files SET path=? WHERE id=5",
+        [to.to_str().unwrap()],
+    )
+    .await?;
+    c.execute("UPDATE rename_items SET state='committed' WHERE id=1", ())
+        .await?;
+    assert_eq!(
+        count(
+            &c,
+            &format!(
+                "SELECT count(*) FROM metadata_files WHERE media_path='{}'",
+                to.to_str().unwrap()
+            )
+        )
+        .await,
+        2
+    );
+    c.execute("UPDATE episodes SET title='Renamed three' WHERE id=8", ())
+        .await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "tv").await, None);
+    assert!(fs::read_to_string(moved.join("Season 1/Three.nfo"))?.contains("Renamed three"));
+    assert!(fs::read_to_string(moved.join(".plexmatch"))?.contains("Season 1/Three.mkv"));
+
+    // Deleting a media file retires its documents: hrrdarr's are removed, an edited one is kept.
+    fs::write(moved.join("Season 1/Three.xml"), "<details>mine</details>")?;
+    c.execute(
+        "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=5",
+        (),
+    )
+    .await?;
+    c.execute("DELETE FROM episode_files WHERE id=5", ())
+        .await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        2
+    );
+    assert!(run(&f).await);
+    assert!(!moved.join("Season 1/Three.nfo").exists());
+    assert_eq!(
+        fs::read_to_string(moved.join("Season 1/Three.xml"))?,
+        "<details>mine</details>"
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+
+    // A deletion whose path is back in the library before removal (a rescan replaced the record)
+    // keeps its documents.
+    let two = moved.join("Season 1/two.mkv");
+    c.execute(
+        "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=4",
+        (),
+    )
+    .await?;
+    c.execute("DELETE FROM episode_files WHERE id=4", ())
+        .await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(6,7,?)",
+        [two.to_str().unwrap()],
+    )
+    .await?;
+    c.execute("UPDATE episodes SET episode_file_id=6 WHERE id=7", ())
+        .await?;
+    run(&f).await;
+    assert!(moved.join("Season 1/two.nfo").exists());
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+    Ok(())
+}

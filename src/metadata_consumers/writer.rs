@@ -256,6 +256,7 @@ pub(super) async fn write(
         let path = FsPath::new(&prepared.plan.folder).join(&prepared.plan.leaf);
         let path = path.to_str().ok_or_else(invalid)?.to_owned();
         let content = prepared.plan.content.clone();
+        let media_path = sidecars::media_path_of(&prepared.plan);
         let outcome = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             prepared.publish(&sender)
@@ -263,7 +264,7 @@ pub(super) async fn write(
         .await
         .map_err(|_| unavailable())??;
         // The exported file (created, or found identical) is now hrrdarr's to keep current.
-        sidecars::adopt(&db, consumer, target_owner, &path, &content).await?;
+        sidecars::adopt(&db, consumer, target_owner, &path, media_path, &content).await?;
         Ok(Json(outcome))
     })
     .await

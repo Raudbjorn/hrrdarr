@@ -19,7 +19,7 @@ pub(crate) const MAX_DIR_ENTRIES: usize = 50_000;
 pub(crate) const MAX_SIDECARS: usize = 64;
 /// Extensions treated as sidecars of a media file (same stem followed by a dot).
 const SIDECAR_EXTENSIONS: &[&str] = &[
-    "srt", "ass", "ssa", "sub", "idx", "sup", "vtt", "nfo", "jpg", "jpeg", "png", "tbn",
+    "srt", "ass", "ssa", "sub", "idx", "sup", "vtt", "nfo", "xml", "jpg", "jpeg", "png", "tbn",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
