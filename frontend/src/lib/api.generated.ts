@@ -1231,6 +1231,8 @@ export type NotificationDomainTestResult = { media_type: MediaDomain, status: No
  */
 error: string | null, };
 
+export type NotificationEventKind = "grab" | "import" | "import_complete" | "rename" | "add" | "delete" | "file_delete" | "health_issue" | "health_restored" | "application_update" | "manual_interaction" | "test";
+
 export type NotificationField = { name: string, label: string, kind: NotificationFieldKind, required: boolean,
 /**
  * Secret fields are submitted through `secrets`, stored encrypted and never returned.
@@ -1239,7 +1241,16 @@ secret: boolean, help: string, default: NotificationSettingValue | null, options
 
 export type NotificationFieldKind = "text" | "url" | "number" | "boolean" | "select" | "path";
 
-export type NotificationImplementation = { implementation: string, label: string, description: string, kind: NotificationImplementationKind, domains: Array<MediaDomain>, fields: Array<NotificationField>, };
+export type NotificationImplementation = { implementation: string, label: string, description: string, kind: NotificationImplementationKind, domains: Array<MediaDomain>,
+/**
+ * The events delivered for TV, in matrix order; empty without the TV domain. Triggers for
+ * any other event are refused when saved.
+ */
+tv_events: Array<NotificationEventKind>,
+/**
+ * The events delivered for movies, in matrix order; empty without the movie domain.
+ */
+movie_events: Array<NotificationEventKind>, fields: Array<NotificationField>, };
 
 export type NotificationImplementationKind = "message" | "structured" | "script" | "library_update";
 

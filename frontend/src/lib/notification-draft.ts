@@ -1,40 +1,41 @@
-import type { MovieNotificationTriggers, Notification, NotificationDelivery, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
+import type { MovieNotificationTriggers, Notification, NotificationDelivery, NotificationEventKind, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
 import type { Result } from './api';
 
-export type TriggerDef<T> = { key: keyof T & string; label: string; requires?: keyof T & string };
+/** `event` is the delivered event the trigger selects; a trigger shows only where the implementation delivers it. */
+export type TriggerDef<T> = { key: keyof T & string; label: string; event: NotificationEventKind; requires?: keyof T & string };
 
 /** Sonarr's event options. A TV scope never carries a movie-only trigger. */
 export const TV_TRIGGERS: readonly TriggerDef<TvNotificationTriggers>[] = [
-  { key: 'on_grab', label: 'On grab' },
-  { key: 'on_import', label: 'On import' },
-  { key: 'on_upgrade', label: 'On upgrade', requires: 'on_import' },
-  { key: 'on_import_complete', label: 'On import complete (settled TV download scans)' },
-  { key: 'on_rename', label: 'On rename' },
-  { key: 'on_series_add', label: 'On series add' },
-  { key: 'on_series_delete', label: 'On series delete' },
-  { key: 'on_episode_file_delete', label: 'On episode file delete' },
-  { key: 'on_episode_file_delete_for_upgrade', label: 'On episode file delete for upgrade', requires: 'on_episode_file_delete' },
-  { key: 'on_health_issue', label: 'On health issue' },
-  { key: 'include_health_warnings', label: 'Include health warnings' },
-  { key: 'on_health_restored', label: 'On health restored' },
-  { key: 'on_application_update', label: 'On application update (no updater yet)' },
-  { key: 'on_manual_interaction_required', label: 'On manual interaction required' },
+  { key: 'on_grab', event: 'grab', label: 'On grab' },
+  { key: 'on_import', event: 'import', label: 'On import' },
+  { key: 'on_upgrade', event: 'import', label: 'On upgrade', requires: 'on_import' },
+  { key: 'on_import_complete', event: 'import_complete', label: 'On import complete (settled TV download scans)' },
+  { key: 'on_rename', event: 'rename', label: 'On rename' },
+  { key: 'on_series_add', event: 'add', label: 'On series add' },
+  { key: 'on_series_delete', event: 'delete', label: 'On series delete' },
+  { key: 'on_episode_file_delete', event: 'file_delete', label: 'On episode file delete' },
+  { key: 'on_episode_file_delete_for_upgrade', event: 'file_delete', label: 'On episode file delete for upgrade', requires: 'on_episode_file_delete' },
+  { key: 'on_health_issue', event: 'health_issue', label: 'On health issue' },
+  { key: 'include_health_warnings', event: 'health_issue', label: 'Include health warnings' },
+  { key: 'on_health_restored', event: 'health_restored', label: 'On health restored' },
+  { key: 'on_application_update', event: 'application_update', label: 'On application update' },
+  { key: 'on_manual_interaction_required', event: 'manual_interaction', label: 'On manual interaction required' },
 ];
 /** Radarr's event options (no batch import-complete event). */
 export const MOVIE_TRIGGERS: readonly TriggerDef<MovieNotificationTriggers>[] = [
-  { key: 'on_grab', label: 'On grab' },
-  { key: 'on_import', label: 'On import' },
-  { key: 'on_upgrade', label: 'On upgrade', requires: 'on_import' },
-  { key: 'on_rename', label: 'On rename' },
-  { key: 'on_movie_added', label: 'On movie added' },
-  { key: 'on_movie_delete', label: 'On movie delete' },
-  { key: 'on_movie_file_delete', label: 'On movie file delete' },
-  { key: 'on_movie_file_delete_for_upgrade', label: 'On movie file delete for upgrade', requires: 'on_movie_file_delete' },
-  { key: 'on_health_issue', label: 'On health issue' },
-  { key: 'include_health_warnings', label: 'Include health warnings' },
-  { key: 'on_health_restored', label: 'On health restored' },
-  { key: 'on_application_update', label: 'On application update (no updater yet)' },
-  { key: 'on_manual_interaction_required', label: 'On manual interaction required' },
+  { key: 'on_grab', event: 'grab', label: 'On grab' },
+  { key: 'on_import', event: 'import', label: 'On import' },
+  { key: 'on_upgrade', event: 'import', label: 'On upgrade', requires: 'on_import' },
+  { key: 'on_rename', event: 'rename', label: 'On rename' },
+  { key: 'on_movie_added', event: 'add', label: 'On movie added' },
+  { key: 'on_movie_delete', event: 'delete', label: 'On movie delete' },
+  { key: 'on_movie_file_delete', event: 'file_delete', label: 'On movie file delete' },
+  { key: 'on_movie_file_delete_for_upgrade', event: 'file_delete', label: 'On movie file delete for upgrade', requires: 'on_movie_file_delete' },
+  { key: 'on_health_issue', event: 'health_issue', label: 'On health issue' },
+  { key: 'include_health_warnings', event: 'health_issue', label: 'Include health warnings' },
+  { key: 'on_health_restored', event: 'health_restored', label: 'On health restored' },
+  { key: 'on_application_update', event: 'application_update', label: 'On application update' },
+  { key: 'on_manual_interaction_required', event: 'manual_interaction', label: 'On manual interaction required' },
 ];
 
 export const MAX_NAME_BYTES = 128;
@@ -92,6 +93,10 @@ export function buildInput(draft: NotificationDraft, impl: NotificationImplement
     [draft.tv.on, TV_TRIGGERS, draft.tv.triggers, 'TV'], [draft.movies.on, MOVIE_TRIGGERS, draft.movies.triggers, 'Movies'],
   ] as const) {
     if (!on) continue;
+    const events = label === 'TV' ? impl.tv_events : impl.movie_events;
+    for (const def of defs as readonly TriggerDef<Record<string, boolean>>[])
+      if ((triggers as Record<string, boolean>)[def.key] && !events.includes(def.event))
+        return fail(`${label}: ${impl.label} does not deliver "${def.label}".`);
     for (const def of defs as readonly TriggerDef<Record<string, boolean>>[])
       if (def.requires && (triggers as Record<string, boolean>)[def.key] && !(triggers as Record<string, boolean>)[def.requires])
         return fail(`${label}: "${def.label}" requires its base trigger.`);
@@ -179,5 +184,9 @@ export const SCOPE_DEFS = [
   { key: 'tv', label: 'TV', defs: TV_TRIGGERS as readonly TriggerDef<Record<string, boolean>>[] },
   { key: 'movies', label: 'Movies', defs: MOVIE_TRIGGERS as readonly TriggerDef<Record<string, boolean>>[] },
 ] as const;
+
+/** The triggers an implementation can deliver in a domain, in display order. */
+export const supportedTriggers = (defs: readonly TriggerDef<Record<string, boolean>>[], events: readonly NotificationEventKind[]): TriggerDef<Record<string, boolean>>[] =>
+  defs.filter(def => events.includes(def.event));
 
 export const triggersOn = (triggers: Record<string, boolean>): number => Object.values(triggers).filter(Boolean).length;

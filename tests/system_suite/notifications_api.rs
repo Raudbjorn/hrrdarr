@@ -2623,3 +2623,440 @@ async fn media_server_plex_retry_skips_the_acknowledged_section() {
         2
     );
 }
+
+/// Trigger keys per matrix event, per domain. Modifiers ride with the event they refine.
+fn trigger_keys(domain: &str, event: &str) -> &'static [&'static str] {
+    match (domain, event) {
+        (_, "grab") => &["on_grab"],
+        (_, "import") => &["on_import", "on_upgrade"],
+        ("tv", "import_complete") => &["on_import_complete"],
+        (_, "rename") => &["on_rename"],
+        ("tv", "add") => &["on_series_add"],
+        ("tv", "delete") => &["on_series_delete"],
+        ("tv", "file_delete") => &["on_episode_file_delete"],
+        ("movies", "add") => &["on_movie_added"],
+        ("movies", "delete") => &["on_movie_delete"],
+        ("movies", "file_delete") => &["on_movie_file_delete"],
+        (_, "health_issue") => &["on_health_issue", "include_health_warnings"],
+        (_, "health_restored") => &["on_health_restored"],
+        (_, "application_update") => &["on_application_update"],
+        (_, "manual_interaction") => &["on_manual_interaction_required"],
+        other => panic!("no trigger for {other:?}"),
+    }
+}
+
+/// Delivers in bounded batches until nothing is due.
+async fn drain(h: &Harness) {
+    for _ in 0..64 {
+        h.pump().await;
+        if h.count("SELECT count(*) FROM notification_deliveries WHERE state='pending'")
+            .await
+            == 0
+        {
+            return;
+        }
+    }
+    panic!("deliveries still pending after 64 rounds");
+}
+
+/// #125: every HTTP destination delivers each event its served table lists, in each domain it
+/// serves, sending at least one request per event, and records nothing for the rest. A system
+/// event reaches one scope per destination, TV first. Domain requests never name the other
+/// domain's subject, and message destinations name their own.
+#[tokio::test]
+async fn every_destination_delivers_exactly_its_events_in_each_domain() {
+    use events::{EventKind as K, Scope};
+    use hrrdarr::api::MediaDomain;
+    let h = harness().await;
+    let base = h.fake_base.clone();
+    // Seeded before any notification exists, so the add triggers record nothing.
+    h.sql("INSERT INTO series(id,title,year,tvdb_id,path)VALUES(7,'Zephyrine',2020,7001,'/tv/Zephyrine');\
+           INSERT INTO movie_metadata(id,tmdb_id,title,year)VALUES(7,9007,'Quillmoor',2001);\
+           INSERT INTO movies(id,metadata_id,path)VALUES(7,7,'/movies/Quillmoor');")
+        .await;
+    // (implementation, settings, secrets). Email, scripts, Synology and Trakt need their own
+    // transports or fixtures and have dedicated tests.
+    let destinations: Vec<(&str, Value, Value)> = vec![
+        (
+            "webhook",
+            json!({"url":format!("{base}/webhook")}),
+            json!({}),
+        ),
+        (
+            "discord",
+            json!({}),
+            json!({"webhook_url":format!("{base}/discord")}),
+        ),
+        (
+            "slack",
+            json!({}),
+            json!({"webhook_url":format!("{base}/slack")}),
+        ),
+        (
+            "telegram",
+            json!({"chat_id":"42"}),
+            json!({"bot_token":"123:ABC"}),
+        ),
+        (
+            "ntfy",
+            json!({"server_url":base,"topics":"matrix"}),
+            json!({}),
+        ),
+        (
+            "gotify",
+            json!({"server_url":format!("{base}/gotify/")}),
+            json!({"app_token":"gt"}),
+        ),
+        (
+            "pushover",
+            json!({}),
+            json!({"user_key":"uk","api_token":"at"}),
+        ),
+        ("pushbullet", json!({}), json!({"api_key":"key"})),
+        ("pushsafer", json!({}), json!({"private_key":"psk"})),
+        ("simplepush", json!({}), json!({"key":"sk"})),
+        ("prowl", json!({}), json!({"api_key":"pk"})),
+        (
+            "join",
+            json!({"device_names":"phone"}),
+            json!({"api_key":"jk"}),
+        ),
+        (
+            "pushcut",
+            json!({"notification_name":"Alert"}),
+            json!({"api_key":"pc"}),
+        ),
+        (
+            "sendgrid",
+            json!({"from":"a@example.com","recipients":"b@example.com"}),
+            json!({"api_key":"sg"}),
+        ),
+        (
+            "mailgun",
+            json!({"sender_domain":"mg.example.com","from":"a@example.com","recipients":"b@example.com"}),
+            json!({"api_key":"mgk"}),
+        ),
+        ("notifiarr", json!({}), json!({"api_key":"nk"})),
+        (
+            "apprise",
+            json!({"server_url":format!("{base}/apprise"),"configuration_key":"cfg"}),
+            json!({}),
+        ),
+        (
+            "signal",
+            json!({"server_url":format!("{base}/signal"),"sender_number":"+100","receivers":"+200"}),
+            json!({}),
+        ),
+        (
+            "twitter",
+            json!({"recipient_id":"42"}),
+            json!({"access_token":"fixture-user"}),
+        ),
+        ("kodi", json!({"url":format!("{base}/kodi")}), json!({})),
+        (
+            "media_browser",
+            json!({"url":format!("{base}/emby"),"notify":true,"update_library":true}),
+            json!({"api_key":"mb"}),
+        ),
+        ("plex", json!({"url":base}), json!({"auth_token":"plextok"})),
+    ];
+    let (code, schema) = h
+        .call("GET", "/api/v1/notifications/schema", json!(null))
+        .await;
+    assert_eq!(code, 200, "{schema}");
+    let item = |name: &str| -> Value {
+        schema["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["implementation"] == name)
+            .unwrap_or_else(|| panic!("{name} is not served"))
+            .clone()
+    };
+    let served = |name: &str, domain: &str| -> Vec<String> {
+        let key = if domain == "tv" {
+            "tv_events"
+        } else {
+            "movie_events"
+        };
+        item(name)[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.as_str().unwrap().to_owned())
+            .collect()
+    };
+    // A trigger the destination does not deliver is refused, not stored.
+    let (code, body) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "X rename",
+                "twitter",
+                json!({"recipient_id":"42"}),
+                json!({"access_token":"fixture-user"}),
+                tv_only(json!({"on_rename":true})),
+            ),
+        )
+        .await;
+    assert_eq!(code, 400, "{body}");
+    assert_eq!(
+        body["error"]["code"], "notification_event_unsupported",
+        "{body}"
+    );
+
+    let c = h.db.connect().await.unwrap();
+    let domain_events = |root: &str| {
+        let file = format!("{root}/S01E01.mkv");
+        vec![
+            (
+                K::Grab,
+                json!({"candidate_id":"c1","release_title":"Matrix.Release"}),
+            ),
+            (
+                K::ManualInteraction,
+                json!({"candidate_id":"c1","release_title":"Matrix.Release"}),
+            ),
+            (
+                K::Import,
+                json!({"operation_id":"op","path":file,"source_path":"/d/x.mkv","size":5}),
+            ),
+            (
+                K::Rename,
+                json!({"paths":[file],"previous_paths":[format!("{root}/old.mkv")]}),
+            ),
+            (K::Add, json!({})),
+            (K::FileDelete, json!({"path":file,"reason":"Manual"})),
+            (K::Delete, json!({})),
+        ]
+    };
+    let system_events = [
+        (
+            K::HealthIssue,
+            json!({"severity":3,"message":"Indexers unavailable","type":"IndexerStatusCheck"}),
+        ),
+        (
+            K::HealthRestored,
+            json!({"severity":3,"message":"Indexers available","type":"IndexerStatusCheck"}),
+        ),
+        (
+            K::ApplicationUpdate,
+            json!({"message":"Updated","new_version":"2.0.0","previous_version":"1.0.0"}),
+        ),
+    ];
+    let mut covered = 0;
+    for (name, settings, secrets) in &destinations {
+        let message = item(name)["kind"] != "library_update";
+        let (tv, movies) = (served(name, "tv"), served(name, "movies"));
+        let mut scope = json!({});
+        for (domain, events) in [("tv", &tv), ("movies", &movies)] {
+            if events.is_empty() {
+                continue;
+            }
+            let mut triggers = json!({});
+            for event in events {
+                for key in trigger_keys(domain, event) {
+                    triggers[*key] = json!(true);
+                }
+            }
+            scope[domain] = json!({"triggers":triggers});
+        }
+        let (code, saved) = h
+            .call(
+                "POST",
+                "/api/v1/notifications",
+                input(name, name, settings.clone(), secrets.clone(), scope),
+            )
+            .await;
+        assert_eq!(code, 201, "{name}: {saved}");
+        let mut expected = std::collections::BTreeSet::new();
+        for (domain, label, events, root, own, other) in [
+            (
+                MediaDomain::Tv,
+                "tv",
+                &tv,
+                "/tv/Zephyrine",
+                "Zephyrine",
+                "Quillmoor",
+            ),
+            (
+                MediaDomain::Movies,
+                "movies",
+                &movies,
+                "/movies/Quillmoor",
+                "Quillmoor",
+                "Zephyrine",
+            ),
+        ] {
+            for (kind, payload) in domain_events(root) {
+                h.clear();
+                let recorded = events::emit(&c, kind, Scope::Domain(domain), Some(7), &payload)
+                    .await
+                    .unwrap();
+                let listed = events.iter().any(|e| e == kind.as_str());
+                assert_eq!(
+                    recorded.is_some(),
+                    listed,
+                    "{name} {label} {}",
+                    kind.as_str()
+                );
+                if !listed {
+                    continue;
+                }
+                drain(&h).await;
+                let seen = h.seen();
+                let at = format!("{name} {label} {}", kind.as_str());
+                assert!(!seen.is_empty(), "{at}: delivered without a request");
+                let text = |r: &Captured| format!("{}{}", r.target, r.body);
+                assert!(
+                    seen.iter().all(|r| !text(r).contains(other)),
+                    "{at}: {seen:?}"
+                );
+                if message {
+                    assert!(seen.iter().any(|r| text(r).contains(own)), "{at}: {seen:?}");
+                }
+                expected.insert((label.to_owned(), kind.as_str().to_owned()));
+                covered += 1;
+            }
+        }
+        for (kind, payload) in &system_events {
+            h.clear();
+            let label = if tv.iter().any(|e| e == kind.as_str()) {
+                "tv"
+            } else if movies.iter().any(|e| e == kind.as_str()) {
+                "movies"
+            } else {
+                assert!(
+                    events::emit(&c, *kind, Scope::System, None, payload)
+                        .await
+                        .unwrap()
+                        .is_none(),
+                    "{name} {}",
+                    kind.as_str()
+                );
+                continue;
+            };
+            assert!(
+                events::emit(&c, *kind, Scope::System, None, payload)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            drain(&h).await;
+            assert!(
+                !h.seen().is_empty(),
+                "{name} {}: delivered without a request",
+                kind.as_str()
+            );
+            expected.insert((label.to_owned(), kind.as_str().to_owned()));
+            covered += 1;
+        }
+        let mut rows = c
+            .query(
+                "SELECT d.media_type,e.kind,d.state,coalesce(d.last_error,'') FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence WHERE d.notification_id=?",
+                [saved["id"].as_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        let mut actual = std::collections::BTreeSet::new();
+        while let Some(r) = rows.next().await.unwrap() {
+            let key: (String, String) = (r.get(0).unwrap(), r.get(1).unwrap());
+            let state: String = r.get(2).unwrap();
+            let error: String = r.get(3).unwrap();
+            assert_eq!(state, "delivered", "{name} {key:?}: {error}");
+            assert!(
+                actual.insert(key.clone()),
+                "{name}: duplicate delivery {key:?}"
+            );
+        }
+        assert_eq!(actual, expected, "{name}");
+        let id = saved["id"].as_str().unwrap();
+        let (code, _) = h
+            .call(
+                "DELETE",
+                &format!("/api/v1/notifications/{id}"),
+                json!(null),
+            )
+            .await;
+        assert_eq!(code, 204, "{name}");
+    }
+    // 22 destinations: the full event set less what each one does not deliver.
+    assert!(covered > 200, "{covered}");
+}
+
+/// A trigger saved before the event table existed (here X on rename) is reported off and
+/// never delivered, while the destination's other triggers keep working.
+#[tokio::test]
+async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_delivered() {
+    use events::{EventKind as K, Scope};
+    let h = harness().await;
+    h.sql("INSERT INTO series(id,title,path)VALUES(7,'Zephyrine','/tv/Zephyrine');")
+        .await;
+    let (code, saved) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Legacy",
+                "twitter",
+                json!({"recipient_id":"42"}),
+                json!({"access_token":"fixture-user"}),
+                tv_only(json!({"on_grab":true})),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{saved}");
+    h.sql("UPDATE notification_scopes SET on_rename=1;").await;
+    let id = saved["id"].as_str().unwrap();
+    let (code, read) = h
+        .call("GET", &format!("/api/v1/notifications/{id}"), json!(null))
+        .await;
+    assert_eq!(code, 200, "{read}");
+    assert_eq!(read["tv"]["triggers"]["on_rename"], false, "{read}");
+    assert_eq!(read["tv"]["triggers"]["on_grab"], true, "{read}");
+    // Saving the row as read succeeds, because the masked trigger is not resent, and clears it.
+    let mut edit = read.clone();
+    edit["secrets"] = json!({});
+    for k in ["id", "secrets_configured", "created_at", "updated_at"] {
+        edit.as_object_mut().unwrap().remove(k);
+    }
+    let (code, resaved) = h
+        .call("PUT", &format!("/api/v1/notifications/{id}"), edit)
+        .await;
+    assert_eq!(code, 200, "{resaved}");
+    assert_eq!(
+        h.count("SELECT on_rename FROM notification_scopes").await,
+        0,
+        "the resave stores what the read reported"
+    );
+    h.sql("UPDATE notification_scopes SET on_rename=1;").await;
+    let c = h.db.connect().await.unwrap();
+    for (kind, payload) in [
+        (
+            K::Rename,
+            json!({"paths":["/tv/Zephyrine/a.mkv"],"previous_paths":["/tv/Zephyrine/b.mkv"]}),
+        ),
+        (K::Grab, json!({"candidate_id":"c1","release_title":"R"})),
+    ] {
+        events::emit(
+            &c,
+            kind,
+            Scope::Domain(hrrdarr::api::MediaDomain::Tv),
+            Some(7),
+            &payload,
+        )
+        .await
+        .unwrap()
+        .expect("the stored flag still records the event");
+    }
+    drain(&h).await;
+    let seen = h.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].target, "/2/dm_conversations/with/42/messages");
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence WHERE e.kind='rename'")
+            .await,
+        0
+    );
+}

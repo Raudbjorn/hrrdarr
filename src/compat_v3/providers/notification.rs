@@ -103,7 +103,17 @@ pub(super) fn draft(
     });
     // This modifier is projected separately from on*/supportsOn* pairs.
     let warnings = match input.options.remove("includeHealthWarnings") {
-        Some(Value::Bool(v)) if !v || schema.kind != ImplementationKind::LibraryUpdate => v,
+        // Health support comes from the same event table as the supportsOn* projection.
+        Some(Value::Bool(v))
+            if !v
+                || notify::catalog::supports(
+                    schema.implementation,
+                    app.domain,
+                    notify::events::EventKind::HealthIssue,
+                ) =>
+        {
+            v
+        }
         Some(_) => return Err(invalid()),
         None => warnings,
     };

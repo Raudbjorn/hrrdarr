@@ -11,7 +11,9 @@ pub(crate) mod completion;
 
 pub const INSTANCE_NAME: &str = "hrrdarr";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "NotificationEventKind")]
 pub enum EventKind {
     Grab,
     Import,

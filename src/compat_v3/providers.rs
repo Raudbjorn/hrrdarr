@@ -724,42 +724,56 @@ fn notification_item(
         row["name"] = json!(n.name);
     }
     let enabled = n.is_some_and(|n| n.enabled);
-    let all = schema.kind != ImplementationKind::LibraryUpdate;
+    // Support comes from the same event table that gates saving and delivery.
+    let ok = |kind| notify::catalog::supports(schema.implementation, app.domain, kind);
+    use crate::notifications::events::EventKind as K;
     let mut triggers = vec![
-        ("Grab", flags.on_grab, all),
-        ("Download", flags.on_import, true),
-        ("Upgrade", flags.on_upgrade, true),
-        ("Rename", flags.on_rename, true),
-        ("HealthIssue", flags.on_health_issue, all),
-        ("HealthRestored", flags.on_health_restored, all),
-        ("ApplicationUpdate", flags.on_application_update, all),
+        ("Grab", flags.on_grab, ok(K::Grab)),
+        ("Download", flags.on_import, ok(K::Import)),
+        ("Upgrade", flags.on_upgrade, ok(K::Import)),
+        ("Rename", flags.on_rename, ok(K::Rename)),
+        ("HealthIssue", flags.on_health_issue, ok(K::HealthIssue)),
+        (
+            "HealthRestored",
+            flags.on_health_restored,
+            ok(K::HealthRestored),
+        ),
+        (
+            "ApplicationUpdate",
+            flags.on_application_update,
+            ok(K::ApplicationUpdate),
+        ),
         (
             "ManualInteractionRequired",
             flags.on_manual_interaction,
-            all,
+            ok(K::ManualInteraction),
         ),
     ];
     if app.is_tv() {
         triggers.extend([
-            ("ImportComplete", flags.on_import_complete, true),
-            ("SeriesAdd", flags.on_add, true),
-            ("SeriesDelete", flags.on_delete, true),
-            ("EpisodeFileDelete", flags.on_file_delete, true),
+            (
+                "ImportComplete",
+                flags.on_import_complete,
+                ok(K::ImportComplete),
+            ),
+            ("SeriesAdd", flags.on_add, ok(K::Add)),
+            ("SeriesDelete", flags.on_delete, ok(K::Delete)),
+            ("EpisodeFileDelete", flags.on_file_delete, ok(K::FileDelete)),
             (
                 "EpisodeFileDeleteForUpgrade",
                 flags.on_file_delete_for_upgrade,
-                true,
+                ok(K::FileDelete),
             ),
         ]);
     } else {
         triggers.extend([
-            ("MovieAdded", flags.on_add, true),
-            ("MovieDelete", flags.on_delete, true),
-            ("MovieFileDelete", flags.on_file_delete, true),
+            ("MovieAdded", flags.on_add, ok(K::Add)),
+            ("MovieDelete", flags.on_delete, ok(K::Delete)),
+            ("MovieFileDelete", flags.on_file_delete, ok(K::FileDelete)),
             (
                 "MovieFileDeleteForUpgrade",
                 flags.on_file_delete_for_upgrade,
-                true,
+                ok(K::FileDelete),
             ),
         ]);
     }
@@ -767,7 +781,8 @@ fn notification_item(
         row[format!("on{suffix}")] = json!(enabled && supported && flag);
         row[format!("supportsOn{suffix}")] = json!(supported);
     }
-    row["includeHealthWarnings"] = json!(enabled && all && flags.include_health_warnings);
+    row["includeHealthWarnings"] =
+        json!(enabled && ok(K::HealthIssue) && flags.include_health_warnings);
     Ok(row)
 }
 async fn notification_schema(State(app): State<Application>, query: RawQuery) -> Result {

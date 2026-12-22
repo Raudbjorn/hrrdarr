@@ -1727,3 +1727,312 @@ async fn settled_tv_scan_notifies_only_completed_members_once_after_restart() {
         assert!(rx.try_recv().is_err());
     }
 }
+
+/// #125: one settled TV scan reaches every destination whose served table lists TV import
+/// complete, with at least one request each and one delivered receipt each. Message destinations
+/// name the series. Fixed provider origins are mapped to a local fake.
+#[tokio::test]
+async fn a_settled_scan_reaches_every_destination_that_delivers_import_complete() {
+    use axum::{
+        Router,
+        body::Bytes,
+        extract::State,
+        http::{HeaderMap, Uri},
+        response::IntoResponse,
+    };
+    use hrrdarr::{
+        notifications::{api, dispatcher::Dispatcher, transport::Transport},
+        providers::CredentialKey,
+    };
+    use std::sync::Mutex;
+    type Seen = Arc<Mutex<Vec<(String, String)>>>;
+    #[derive(Clone)]
+    struct Fake {
+        seen: Seen,
+        tv_root: String,
+    }
+    async fn fake(State(f): State<Fake>, uri: Uri, _: HeaderMap, body: Bytes) -> impl IntoResponse {
+        let target = uri
+            .path_and_query()
+            .map_or(uri.path().to_owned(), |p| p.as_str().to_owned());
+        f.seen
+            .lock()
+            .unwrap()
+            .push((target, String::from_utf8_lossy(&body).into_owned()));
+        if uri.path() == "/2/dm_conversations/with/42/messages" {
+            return json!({"data":{"dm_event_id":"718"}})
+                .to_string()
+                .into_response();
+        }
+        if uri.path().ends_with("/jsonrpc") {
+            let rpc: Value = serde_json::from_slice(&body).unwrap();
+            return json!({"jsonrpc":"2.0","id":rpc["id"],"result":"OK"})
+                .to_string()
+                .into_response();
+        }
+        if uri.path() == "/library/sections" {
+            return json!({"MediaContainer":{"Directory":[{"key":"1","type":"show","Location":[{"path":f.tv_root}]}]}})
+                .to_string()
+                .into_response();
+        }
+        "ok".into_response()
+    }
+
+    let mut h = Harness::new().await;
+    let (tv_root, _) = h.library().await;
+    let fake_state = Fake {
+        seen: Seen::default(),
+        tv_root: tv_root.to_str().unwrap().to_owned(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fb = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(fake).with_state(fake_state.clone());
+    let _fake = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }));
+    let origins = [
+        "https://api.x.com",
+        "https://api.telegram.org",
+        "https://api.pushover.net",
+        "https://api.pushbullet.com",
+        "https://api.simplepush.io",
+        "https://api.prowlapp.com",
+        "https://joinjoaomgcd.appspot.com",
+        "https://api.pushcut.io",
+        "https://api.sendgrid.com",
+        "https://api.mailgun.net",
+        "https://notifiarr.com",
+    ]
+    .into_iter()
+    .map(|o| (o.to_owned(), fb.clone()))
+    .collect();
+    let key = Arc::new(
+        CredentialKey::from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+            .unwrap(),
+    );
+    let dispatcher = Arc::new(Dispatcher::new(
+        h.db.clone(),
+        Some(key),
+        Transport::new().unwrap().with_origin_map(origins),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}", listener.local_addr().unwrap());
+    let router = api::router(dispatcher.clone());
+    let _api = Server(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap()
+    }));
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let schema: Value = serde_json::from_str(
+        &http
+            .get(format!("{api_base}/api/v1/notifications/schema"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let destinations: Vec<(&str, Value, Value)> = vec![
+        ("webhook", json!({"url":format!("{fb}/webhook")}), json!({})),
+        (
+            "discord",
+            json!({}),
+            json!({"webhook_url":format!("{fb}/discord")}),
+        ),
+        (
+            "slack",
+            json!({}),
+            json!({"webhook_url":format!("{fb}/slack")}),
+        ),
+        (
+            "telegram",
+            json!({"chat_id":"42"}),
+            json!({"bot_token":"123:ABC"}),
+        ),
+        (
+            "ntfy",
+            json!({"server_url":fb,"topics":"matrix"}),
+            json!({}),
+        ),
+        (
+            "gotify",
+            json!({"server_url":format!("{fb}/gotify/")}),
+            json!({"app_token":"gt"}),
+        ),
+        (
+            "pushover",
+            json!({}),
+            json!({"user_key":"uk","api_token":"at"}),
+        ),
+        ("pushbullet", json!({}), json!({"api_key":"key"})),
+        ("simplepush", json!({}), json!({"key":"sk"})),
+        ("prowl", json!({}), json!({"api_key":"pk"})),
+        (
+            "join",
+            json!({"device_names":"phone"}),
+            json!({"api_key":"jk"}),
+        ),
+        (
+            "pushcut",
+            json!({"notification_name":"Alert"}),
+            json!({"api_key":"pc"}),
+        ),
+        (
+            "sendgrid",
+            json!({"from":"a@example.com","recipients":"b@example.com"}),
+            json!({"api_key":"sg"}),
+        ),
+        (
+            "mailgun",
+            json!({"sender_domain":"mg.example.com","from":"a@example.com","recipients":"b@example.com"}),
+            json!({"api_key":"mgk"}),
+        ),
+        ("notifiarr", json!({}), json!({"api_key":"nk"})),
+        (
+            "apprise",
+            json!({"server_url":format!("{fb}/apprise"),"configuration_key":"cfg"}),
+            json!({}),
+        ),
+        (
+            "signal",
+            json!({"server_url":format!("{fb}/signal"),"sender_number":"+100","receivers":"+200"}),
+            json!({}),
+        ),
+        (
+            "twitter",
+            json!({"recipient_id":"42"}),
+            json!({"access_token":"fixture-user"}),
+        ),
+        ("kodi", json!({"url":format!("{fb}/kodi")}), json!({})),
+        (
+            "media_browser",
+            json!({"url":format!("{fb}/emby"),"notify":true,"update_library":true}),
+            json!({"api_key":"mb"}),
+        ),
+        ("plex", json!({"url":fb}), json!({"auth_token":"plextok"})),
+    ];
+    let mut ids = Vec::new();
+    for (name, settings, secrets) in &destinations {
+        let item = schema["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["implementation"] == *name)
+            .unwrap();
+        assert!(
+            item["tv_events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e == "import_complete"),
+            "{name} lists TV import complete"
+        );
+        let r = http
+            .post(format!("{api_base}/api/v1/notifications"))
+            .header("content-type", "application/json")
+            .body(json!({"name":name,"implementation":name,"settings":settings,"secrets":secrets,"tv":{"triggers":{"on_import_complete":true}}}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 201, "{name}");
+        let saved: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+        ids.push((
+            *name,
+            saved["id"].as_str().unwrap().to_owned(),
+            item["kind"] != "library_update",
+        ));
+    }
+    let source = h.dir("source").join("Harbor.S01.1080p.WEB-DL");
+    for (index, release) in ["S01E01", "S01E02"].iter().enumerate() {
+        write(
+            &source.join(format!("Harbor.{release}.1080p.WEB-DL.flv")),
+            &payload(index as u8 + 1),
+        );
+    }
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("tv", id, &source, "copy").await.0, 202);
+    h.start_worker().await;
+    let done = h.settled("tv", id).await;
+    assert_eq!(done["counts"]["imported"], json!(2), "{done}");
+    h.stop_worker().await;
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_events", vec![])
+            .await,
+        1
+    );
+    dispatcher.fan_out().await.unwrap();
+    for _ in 0..16 {
+        dispatcher.deliver_due().await.unwrap();
+        if h.count(
+            "SELECT count(*) FROM notification_deliveries WHERE state='pending'",
+            vec![],
+        )
+        .await
+            == 0
+        {
+            break;
+        }
+    }
+    let rows = h
+        .count(
+            "SELECT count(*) FROM notification_deliveries WHERE state='delivered'",
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        rows,
+        destinations.len() as i64,
+        "every destination delivered the one receipt"
+    );
+    let seen = fake_state.seen.lock().unwrap().clone();
+    // Each destination's own request, by its target: one destination cannot stand in for another.
+    let targets: [(&str, &str); 21] = [
+        ("webhook", "/webhook"),
+        ("discord", "/discord"),
+        ("slack", "/slack"),
+        ("telegram", "/bot123:ABC/sendMessage"),
+        ("ntfy", "/"),
+        ("gotify", "/gotify/message"),
+        ("pushover", "/1/messages.json"),
+        ("pushbullet", "/v2/pushes"),
+        ("simplepush", "/send"),
+        ("prowl", "/publicapi/add"),
+        ("join", "/_ah/api/messaging/v1/sendPush?"),
+        ("pushcut", "/v1/notifications/Alert"),
+        ("sendgrid", "/v3/mail/send"),
+        ("mailgun", "/v3/mg.example.com/messages"),
+        ("notifiarr", "/api/v1/notification/sonarr"),
+        ("apprise", "/apprise/notify/cfg"),
+        ("signal", "/signal/v2/send"),
+        ("twitter", "/2/dm_conversations/with/42/messages"),
+        ("kodi", "/kodi/jsonrpc"),
+        ("media_browser", "/emby/"),
+        ("plex", "/library/sections/1/refresh?"),
+    ];
+    assert_eq!(targets.len(), ids.len());
+    for (name, _, message) in &ids {
+        let (_, target) = targets.iter().find(|(n, _)| n == name).unwrap();
+        let own: Vec<_> = seen
+            .iter()
+            .filter(|(t, _)| {
+                if *target == "/" {
+                    t == "/"
+                } else {
+                    t.starts_with(target)
+                }
+            })
+            .collect();
+        assert!(!own.is_empty(), "{name} sent nothing: {seen:?}");
+        if *message {
+            assert!(
+                own.iter()
+                    .any(|(t, b)| format!("{t}{b}").contains("Harbor")),
+                "{name} did not name the series: {own:?}"
+            );
+        }
+    }
+    let webhook = seen.iter().find(|(t, _)| t == "/webhook").unwrap();
+    let group: Value = serde_json::from_str(&webhook.1).unwrap();
+    assert_eq!(group["episodes"].as_array().unwrap().len(), 2, "{group}");
+}

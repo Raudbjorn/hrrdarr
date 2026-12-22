@@ -830,7 +830,7 @@ pub async fn matching(
         < 3;
     // `flag` comes from the closed list above.
     let sql = format!(
-        "SELECT n.id,s.media_type,s.on_upgrade,s.on_file_delete_for_upgrade,s.include_health_warnings FROM notifications n JOIN notification_scopes s ON s.notification_id=n.id WHERE n.enabled=1 AND (?1='system' OR s.media_type=?1) AND s.{flag}=1 ORDER BY n.id,s.media_type DESC"
+        "SELECT n.id,s.media_type,s.on_upgrade,s.on_file_delete_for_upgrade,s.include_health_warnings,n.implementation FROM notifications n JOIN notification_scopes s ON s.notification_id=n.id WHERE n.enabled=1 AND (?1='system' OR s.media_type=?1) AND s.{flag}=1 ORDER BY n.id,s.media_type DESC"
     );
     let mut rows = c.query(&sql, params![event.scope.as_str()]).await?;
     let mut candidates = Vec::new();
@@ -841,6 +841,7 @@ pub async fn matching(
             r.get::<i64>(2)? == 1,
             r.get::<i64>(3)? == 1,
             r.get::<i64>(4)? == 1,
+            r.get::<String>(5)?,
         ));
     }
     let live_tags: Option<BTreeSet<i64>> =
@@ -861,11 +862,16 @@ pub async fn matching(
             _ => None,
         };
     let mut out: Vec<(String, MediaDomain)> = Vec::new();
-    for (id, media, on_upgrade, on_delete_upgrade, warnings) in candidates {
+    for (id, media, on_upgrade, on_delete_upgrade, warnings, implementation) in candidates {
         if out.iter().any(|(seen, _)| *seen == id) {
             continue;
         }
         let domain = MediaDomain::parse(&media).map_err(|_| libsql::Error::InvalidColumnType)?;
+        // A trigger saved before the event table existed must not deliver an event the
+        // implementation drops; another scope of the same notification may still match.
+        if !super::catalog::supports(&implementation, domain, event.kind) {
+            continue;
+        }
         if upgrade && !on_upgrade {
             continue;
         }

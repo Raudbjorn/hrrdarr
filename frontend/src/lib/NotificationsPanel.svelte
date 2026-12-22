@@ -2,7 +2,7 @@
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,MediaDomain} from './api.generated';
   import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,type SettingsWriteState} from './api';
-  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,triggersOn,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validDeliveries,validNotifications} from './settings-reads';
 
@@ -232,7 +232,7 @@
             <fieldset class="scope" aria-label={`${label} scope`}>
               <legend><label class="inline"><input type="checkbox" bind:checked={scope.on}/> {label}</label></legend>
               {#if scope.on}
-                {#each defs as def (def.key)}
+                {#each supportedTriggers(defs,key==='tv'?impl.tv_events:impl.movie_events) as def (def.key)}
                   <label class="inline"><input type="checkbox" checked={(scope.triggers as Record<string,boolean>)[def.key]===true} onchange={e=>(scope.triggers as Record<string,boolean>)[def.key]=e.currentTarget.checked}/> {def.label}</label>
                 {/each}
                 <div role="group" aria-label={`${label} tags`}>
