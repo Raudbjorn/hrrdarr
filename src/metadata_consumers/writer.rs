@@ -257,14 +257,19 @@ pub(super) async fn write(
         let path = path.to_str().ok_or_else(invalid)?.to_owned();
         let content = prepared.plan.content.clone();
         let media_path = sidecars::media_path_of(&prepared.plan);
-        let outcome = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            prepared.publish(&sender)
+        // The closure holds the library permit, so a cancelled request cannot release it while the
+        // publication still runs; it hands the permit back so adoption is recorded under it too
+        // (a folder move between the two would otherwise leave the record at the old path).
+        let (guard, outcome) = tokio::task::spawn_blocking(move || {
+            let outcome = prepared.publish(&sender);
+            (guard, outcome)
         })
         .await
-        .map_err(|_| unavailable())??;
+        .map_err(|_| unavailable())?;
+        let outcome = outcome?;
         // The exported file (created, or found identical) is now hrrdarr's to keep current.
         sidecars::adopt(&db, consumer, target_owner, &path, media_path, &content).await?;
+        drop(guard);
         Ok(Json(outcome))
     })
     .await

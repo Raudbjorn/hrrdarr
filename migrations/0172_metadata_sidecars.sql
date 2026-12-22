@@ -123,9 +123,15 @@ BEGIN
 END;
 -- A renamed media file: its documents now describe the new path. The rename moved same-stem sidecars
 -- itself and journals each move in rename_items.sidecars_json; the records follow those moves.
+-- Retired documents stay with the file they described: an import that replaces a movie file in place
+-- retires the old file's documents first, and they must not follow the row to the new file.
+-- An upgrade moves the replaced episode file's row into its recovery artifact (import/fs.rs names it
+-- `.hrrdarr-replaced-<operation>[-<file>]/original`); the file left the library there, so its documents
+-- retire instead of following it, as Sonarr deletes a replaced file's extras.
 CREATE TRIGGER metadata_files_episode_file_moved AFTER UPDATE OF path ON episode_files WHEN NEW.path IS NOT OLD.path
 BEGIN
- UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path;
+ UPDATE metadata_files SET retired=1 WHERE media_path=OLD.path AND NEW.path GLOB '*/.hrrdarr-replaced-*/original';
+ UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path AND retired=0;
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  SELECT 'tv',NEW.series_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
@@ -134,7 +140,7 @@ BEGIN
 END;
 CREATE TRIGGER metadata_files_movie_file_moved AFTER UPDATE OF path ON movie_files WHEN NEW.path IS NOT OLD.path
 BEGIN
- UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path;
+ UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path AND retired=0;
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  SELECT 'movies',NEW.movie_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,

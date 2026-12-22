@@ -548,3 +548,150 @@ async fn shared_recycle_bin_keeps_the_longest_retention_and_zero_disables_cleanu
     assert!(artifact.exists(), "cleanup is disabled for the shared path");
     h.stop_worker().await;
 }
+
+/// An upgrade that replaces a file retires the metadata documents describing it: the replaced
+/// movie keeps its `movie_files` row with a new path, so without retirement its old `.nfo` would be
+/// carried to the new file and never removed. The new files get their own documents, and the
+/// series-level document stays.
+#[tokio::test]
+async fn upgrades_remove_the_replaced_files_metadata_documents_in_both_domains() {
+    let mut h = Harness::new().await;
+    let (tv_parent, movie_parent) = (h.dir("tv"), h.dir("movies"));
+    let (tv_root, movie_root) = (h.dir("tv/Harbor"), h.dir("movies/Harbor"));
+    let old_tv = tv_root.join("Season 1/Harbor.S01E01.720p.HDTV.mkv");
+    let old_movie = movie_root.join("Harbor.2020.720p.HDTV.mkv");
+    write(&old_tv, &payload(10));
+    write(&old_movie, &payload(20));
+    let c = h.db.connect().await.unwrap();
+    for (id, media, path) in [(1, "tv", &tv_parent), (2, "movies", &movie_parent)] {
+        c.execute(
+            "INSERT INTO root_folders(id,media_type,path)VALUES(?,?,?)",
+            libsql::params![id as i64, media, path.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+    }
+    for (table, path) in [("series", &tv_root), ("movies", &movie_root)] {
+        c.execute(
+            &format!("UPDATE {table} SET path=? WHERE id=1"),
+            [path.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+    }
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(1,1,?)",
+        [old_tv.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    c.execute("INSERT INTO file_metadata(media_type,episode_file_id,quality_id,revision_json)VALUES('tv',1,3,?)", [REVISION]).await.unwrap();
+    c.execute(
+        "INSERT INTO movie_files(id,movie_id,path)VALUES(1,1,?)",
+        [old_movie.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    c.execute("INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json)VALUES('movies',1,3,?)", [REVISION]).await.unwrap();
+    h.sql(
+        "UPDATE episodes SET episode_file_id=1 WHERE id=1;
+         UPDATE metadata_consumers SET enabled=1,revision=revision+1 WHERE implementation='kodi';
+         INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)VALUES('tv',1,'retry',0),('movies',1,'retry',0);",
+    )
+    .await;
+    let settled = |h: &Harness| {
+        let db = h.db.clone();
+        async move {
+            let c = db.connect().await.unwrap();
+            let mut rows = c
+                .query(
+                    "SELECT (SELECT count(*) FROM metadata_write_jobs)+(SELECT count(*) FROM metadata_files WHERE retired=1)",
+                    (),
+                )
+                .await
+                .unwrap();
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap() == 0
+        }
+    };
+    let until = async |h: &Harness, what: &str, done: &dyn Fn() -> bool| {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !(done() && settled(h).await) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    };
+    let (old_tv_nfo, old_movie_nfo) = (
+        old_tv.with_extension("nfo"),
+        old_movie.with_extension("nfo"),
+    );
+    h.start_worker().await;
+    until(&h, "documents for the originals", &|| {
+        old_tv_nfo.exists() && old_movie_nfo.exists() && tv_root.join("tvshow.nfo").exists()
+    })
+    .await;
+    assert_eq!(
+        h.count("SELECT count(*) FROM metadata_files", vec![]).await,
+        3
+    );
+
+    let tv_source = h
+        .dir("tv-source/Harbor.S01E01.1080p.WEB-DL")
+        .join("Harbor.S01E01.1080p.WEB-DL.flv");
+    let movie_source = h
+        .dir("movie-source/Harbor.2020.1080p.WEB-DL")
+        .join("Harbor.2020.1080p.WEB-DL.flv");
+    write(&tv_source, &payload(30));
+    write(&movie_source, &payload(31));
+    for (domain, source) in [("tv", &tv_source), ("movies", &movie_source)] {
+        let id = Uuid::new_v4();
+        let (code, body) = h
+            .call(
+                "POST",
+                &format!("/api/v1/{domain}/downloaded-scan-commands"),
+                json!({"id":id,"path":source.parent().unwrap(),"mode":"copy","priority":"normal"}),
+            )
+            .await;
+        assert_eq!(code, 202, "{body}");
+        let done = h
+            .wait(
+                &format!("/api/v1/{domain}/downloaded-scan-commands/{id}"),
+                |v| v["phase"] == "settled",
+            )
+            .await;
+        assert_eq!(done["counts"]["imported"], 1, "{done}");
+    }
+    let (new_tv_nfo, new_movie_nfo) = (
+        tv_root.join("Harbor.S01E01.1080p.WEB-DL.nfo"),
+        movie_root.join("Harbor.2020.1080p.WEB-DL.nfo"),
+    );
+    until(&h, "documents follow the upgrade", &|| {
+        !old_tv_nfo.exists()
+            && !old_movie_nfo.exists()
+            && new_tv_nfo.exists()
+            && new_movie_nfo.exists()
+    })
+    .await;
+    assert!(
+        std::fs::read_to_string(&new_movie_nfo)
+            .unwrap()
+            .contains("<movie>")
+    );
+    assert!(tv_root.join("tvshow.nfo").exists());
+    // Every remaining record describes a file the library still tracks.
+    assert_eq!(
+        h.count("SELECT count(*) FROM metadata_files", vec![]).await,
+        3
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM metadata_files WHERE media_path IS NOT NULL
+             AND media_path NOT IN (SELECT path FROM episode_files UNION ALL SELECT path FROM movie_files)",
+            vec![]
+        )
+        .await,
+        0
+    );
+    h.stop_worker().await;
+}

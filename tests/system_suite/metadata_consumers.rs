@@ -932,3 +932,208 @@ async fn moves_renames_and_deletions_carry_or_retire_hrrdarr_files() -> Result<(
     );
     Ok(())
 }
+
+/// A movie with one file and the Kodi writer enabled; returns the movie file path.
+async fn kodi_movie(f: &Fixture) -> Result<PathBuf, Error> {
+    library(f).await?;
+    let film = f.dir.join("movies/Film/Feature.mkv");
+    fs::write(&film, "media fixture")?;
+    f.db.connect()
+        .await?
+        .execute(
+            "INSERT INTO movie_files(id,movie_id,path)VALUES(8,7,?)",
+            [film.to_str().unwrap()],
+        )
+        .await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    Ok(film)
+}
+async fn retitled(f: &Fixture, title: &str) -> Result<(), Error> {
+    f.db.connect()
+        .await?
+        .execute("UPDATE movie_metadata SET title=? WHERE id=9", [title])
+        .await?;
+    refreshed(f, "movies", 7).await
+}
+
+/// An automatic pass never takes over a file it did not write, even one identical to its render:
+/// only an explicit export adopts such a file. When the render later changes, the file is the
+/// user's and the write fails visibly instead of replacing it.
+#[tokio::test]
+async fn automatic_passes_leave_an_identical_unrecorded_file_to_the_user() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let nfo = f.dir.join("movies/Film/Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let rendered = fs::read_to_string(&nfo)?;
+    let c = f.db.connect().await?;
+    c.execute("DELETE FROM metadata_files", ()).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert_eq!(count(&c, "SELECT count(*) FROM metadata_files").await, 0);
+    retitled(&f, "Other").await?;
+    assert!(run(&f).await);
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read_to_string(&nfo)?, rendered);
+    Ok(())
+}
+
+/// A write interrupted after its bytes landed leaves the new hash pending. The next write settles
+/// which hash is on disk before recording its own, so that landed write stays hrrdarr's even when
+/// the next write does not finish either (here: its media file is briefly missing).
+#[tokio::test]
+async fn an_interrupted_write_stays_ours_through_a_second_unfinished_write() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    let film = kodi_movie(&f).await?;
+    let nfo = f.dir.join("movies/Film/Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    // A completed write, then the record rewound to "old hash written, landed hash pending",
+    // the state a write interrupted after its bytes landed leaves.
+    let c = f.db.connect().await?;
+    let before = fs::read_to_string(&nfo)?;
+    retitled(&f, "Landed").await?;
+    assert!(run(&f).await);
+    let landed = fs::read_to_string(&nfo)?;
+    assert!(landed.contains("Landed") && landed != before);
+    c.execute(
+        "UPDATE metadata_files SET pending_sha256=sha256,sha256=?",
+        [metadata_hash(&before)],
+    )
+    .await?;
+    // The next write cannot finish: the media file is gone from disk for now.
+    fs::rename(&film, f.dir.join("away.mkv"))?;
+    retitled(&f, "Unfinished").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    fs::rename(f.dir.join("away.mkv"), &film)?;
+    retitled(&f, "Final").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&nfo)?.contains("Final"));
+    Ok(())
+}
+fn metadata_hash(content: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, content.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An explicit Kodi export defaults to `movie.nfo` and adopts it; automatic passes keep that file
+/// current next to the file-named document they write themselves.
+#[tokio::test]
+async fn an_adopted_movie_nfo_is_kept_current() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let target = json!({"library_id":7,"root_folder_id":2,"revision":2});
+    let preview = f
+        .call("POST", "movies", "/kodi/preview", target.clone(), 200)
+        .await;
+    assert_eq!(preview["file_name"], "movie.nfo");
+    f.call(
+        "POST",
+        "movies",
+        "/kodi/write",
+        json!({"target":target,"proof":preview["proof"]}),
+        200,
+    )
+    .await;
+    retitled(&f, "Current").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    for name in ["movie.nfo", "Feature.nfo"] {
+        assert!(
+            fs::read_to_string(f.dir.join("movies/Film").join(name))?.contains("Current"),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+/// A transient error after a partial pass carried a permanent failure starts the retry over, so
+/// the failed document is met again and the job still ends failed instead of quietly succeeding.
+#[tokio::test]
+async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let show = f.dir.join("tv/Show");
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(5,7,?)",
+        [show.join("Season 1/three.mkv").to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(8,7,1,3,'Three',5)",
+        (),
+    )
+    .await?;
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    fs::write(show.join("Season 1/three.mkv"), b"media")?;
+    f.call(
+        "PUT",
+        "tv",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "tv", 7).await?;
+    // tvshow.nfo, then the shared file's document (refused, carried), one per zero-budget pass.
+    for _ in 0..2 {
+        assert!(
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+    }
+    let (state, error, _) = job(&f, "tv").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_shared_episode_file"))
+    );
+    // three.nfo meets an unreachable folder: a transient error with a backoff.
+    fs::set_permissions(&show, fs::Permissions::from_mode(0o000))?;
+    let transient = metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO).await;
+    fs::set_permissions(&show, fs::Permissions::from_mode(0o755))?;
+    assert!(transient.unwrap());
+    let (state, error, _) = job(&f, "tv").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_consumer_filesystem_unavailable"))
+    );
+    c.execute("UPDATE metadata_write_jobs SET next_attempt_at=0", ())
+        .await?;
+    let mut passes = 0;
+    while job(&f, "tv")
+        .await
+        .is_some_and(|(state, ..)| state == "pending")
+    {
+        assert!(run(&f).await);
+        passes += 1;
+        assert!(passes <= 4, "no progress");
+    }
+    assert!(show.join("Season 1/three.nfo").exists());
+    let (state, error, _) = job(&f, "tv").await.expect("the carried failure is kept");
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_shared_episode_file"))
+    );
+    Ok(())
+}

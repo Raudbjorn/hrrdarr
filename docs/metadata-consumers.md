@@ -31,12 +31,12 @@ Migration 0172 adds two tables.
 * `metadata_write_jobs` holds one durable job per series or movie. A committed import (`import_history`) and a metadata refresh that succeeds queue a job, but only while a writer in that domain is enabled. Repeated events coalesce into the one job, and each enqueue bumps its `generation`.
 * `metadata_files` records the sidecars hrrdarr wrote, by path, writer and owner, with a content hash.
 
-The command worker runs one due job per tick, and only when no command is waiting. A job runs under the same library permit as imports and explicit exports. A pass renders every enabled writer's documents for the title through the same planner as preview. Kodi movies are named after the media file, as Radarr's default is. A document is written only next to an existing regular media file.
+The command worker runs one due job per tick, and only when no command is waiting. A job runs under the same library permit as imports and explicit exports. A pass renders every enabled writer's documents for the title through the same planner as preview. Kodi movies are named after the media file, as Radarr's default is; a `movie.nfo` an explicit export created or adopted is kept current as well. A document is written only next to an existing regular media file.
 
 Ownership is content-addressed. A file at a sidecar path is hrrdarr's only while its bytes hash to the recorded `sha256`, or to the `pending_sha256` recorded before a write that may not have finished. The rules follow from that:
 
 * **Missing file:** created from an anonymous inode and linked. It is never partial.
-* **Identical file:** left untouched. Repeated passes do not rewrite.
+* **Identical file:** left untouched. Repeated passes do not rewrite. An identical file hrrdarr never recorded stays the user's: an automatic pass does not adopt it (only an explicit export does), so once the render changes, that write fails as `metadata_file_user_owned`.
 * **hrrdarr's own file:** replaced by `renameat2(RENAME_EXCHANGE)`. The file exchanged out is then checked. If it changed since it was read, it is the user's edit, so it is exchanged back and the new document is dropped.
 * **Anything else:** left exactly as it is. This includes a file that was there first, a file of ours that the user edited, a symbolic link or a hard-linked file. The job fails as `metadata_file_user_owned` and drops the ownership record. The pass still writes the title's other documents.
 
@@ -55,7 +55,7 @@ The ownership records follow the files. All of these triggers run inside the tra
 * **File renames.** A rename already moves same-stem sidecars with the media file, and `.xml` is now on that list, so WDTV and Roksbox documents travel too. Each move is journaled in `rename_items.sidecars_json`. Committing the item moves the matching records, and the media path change queues a pass. A Plex mapping and the documents then describe the new name.
 * **Stale records at a destination.** These are dropped before records move there. The move itself guaranteed nothing was on disk at that path, and a key clash must never abort a rename.
 
-When a media file leaves the library, the documents that describe it (its Kodi, WDTV or Roksbox file) are marked `retired`. The worker settles retired records before it runs any write job:
+When a media file leaves the library, the documents that describe it (its Kodi, WDTV or Roksbox file) are marked `retired`. An upgrade counts: a replaced movie file keeps its `movie_files` row with the new path, so the import retires the old file's documents first, and a replaced episode file's row moves into its `.hrrdarr-replaced-…/original` recovery artifact, where the trigger retires them instead of letting them follow. Standalone documents (`.plexmatch`, `tvshow.nfo`, MediaBrowser `movie.xml`, Kodi `movie.nfo`) describe the title, not one file, and are never retired this way. The worker settles retired records under the library permit before it runs any write job, and leaves a title's records alone while that title has a pending write job, which may claim the same path again:
 
 * **Our file:** removed if its bytes still hash to hrrdarr's.
 * **Changed file:** kept, and its record is dropped.

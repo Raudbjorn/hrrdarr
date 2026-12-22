@@ -175,6 +175,7 @@ impl Case {
 pub(super) async fn upgrades() {
     recycled_upgrade_both_domains().await;
     no_bin_keeps_permanent_retirement().await;
+    replaced_files_retire_their_metadata_documents().await;
     crash_between_commit_and_recycle_rolls_forward().await;
     crash_after_rename_before_commit_rolls_forward_at_worker_startup().await;
     failed_commit_preserves_original_in_place_and_bin_untouched().await;
@@ -335,6 +336,54 @@ async fn no_bin_keeps_permanent_retirement() {
             text(&c, "SELECT retirement_state FROM rss_candidate_imports").await,
             Some("quarantined".into())
         );
+    }
+}
+
+/// The metadata documents describing a replaced original retire with it (#126): a movie upgrade
+/// reuses the file row with the new path, and a TV upgrade moves the old row into its recovery
+/// artifact, so in neither domain may the old file's documents follow the row. A document about
+/// another file is untouched.
+async fn replaced_files_retire_their_metadata_documents() {
+    for movie in [false, true] {
+        let case = Case::new(movie, None).await;
+        let c = case.c().await;
+        let (media, other) = if movie {
+            ("movies", case.dir.path("movies/other.mkv"))
+        } else {
+            ("tv", case.dir.path("tv/other.mkv"))
+        };
+        let hash = "0".repeat(64);
+        for (doc, described) in [
+            (case.oldpath.replace(".mkv", ".nfo"), case.oldpath.clone()),
+            (other.replace(".mkv", ".nfo"), other.clone()),
+        ] {
+            c.execute(
+                "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,media_path,written_at)
+                 VALUES(?,?,'kodi',1,?,?,0)",
+                params![doc, media, hash.clone(), described],
+            )
+            .await
+            .unwrap();
+        }
+        let done = execute_owned(&case.db, &case.op).await.unwrap();
+        assert_eq!(done.status, "complete");
+        let retired = format!(
+            "SELECT count(*) FROM metadata_files WHERE retired=1 AND media_path='{}'",
+            case.oldpath
+        );
+        assert_eq!(scalar(&c, &retired).await, 1, "movie={movie}");
+        assert_eq!(
+            scalar(
+                &c,
+                &format!(
+                    "SELECT count(*) FROM metadata_files WHERE retired=0 AND media_path='{other}'"
+                )
+            )
+            .await,
+            1,
+            "movie={movie}"
+        );
+        assert_ne!(case.destination, case.oldpath);
     }
 }
 

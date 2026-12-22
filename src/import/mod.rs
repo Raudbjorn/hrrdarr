@@ -1283,7 +1283,7 @@ async fn commit(
                 tx.execute("INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,season_number)VALUES('tv',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?)",params![fid,size,season]).await?;
                 if tx.execute("UPDATE episodes SET episode_file_id=? WHERE id=? AND episode_file_id IS ?",params![fid,*episode,expected_old]).await?!=1{return Err(Error::conflict("target_changed","Episode association changed"));}(Some(fid),None)
             },MediaTarget::Movie(movie)=>{
-                let fid=if let Some(old)=old_id {tx.execute("UPDATE movie_files SET path=?,edition=NULL WHERE id=? AND movie_id=?",params![plan.destination.clone(),old,*movie]).await?;tx.execute("DELETE FROM file_metadata WHERE movie_file_id=?",[old]).await?;old}else{tx.execute(&crate::db::resource_ids::insert_sql("movie_files", "movie_id,path", "?,?"),params![*movie,plan.destination.clone()]).await?;tx.last_insert_rowid()};
+                let fid=if let Some(old)=old_id {tx.execute(crate::metadata_consumers::sidecars::RETIRE_REPLACED_MOVIE_FILE,params![old,plan.destination.clone()]).await?;tx.execute("UPDATE movie_files SET path=?,edition=NULL WHERE id=? AND movie_id=?",params![plan.destination.clone(),old,*movie]).await?;tx.execute("DELETE FROM file_metadata WHERE movie_file_id=?",[old]).await?;old}else{tx.execute(&crate::db::resource_ids::insert_sql("movie_files", "movie_id,path", "?,?"),params![*movie,plan.destination.clone()]).await?;tx.last_insert_rowid()};
                 tx.execute("INSERT INTO file_metadata(media_type,movie_file_id,size,date_added,original_file_path)VALUES('movies',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?)",params![fid,size,plan.source.clone()]).await?;(None,Some(fid))
             }
         };

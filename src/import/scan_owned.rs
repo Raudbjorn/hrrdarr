@@ -387,6 +387,11 @@ pub(super) async fn commit(
             }
             MediaTarget::Movie(movie) => {
                 let fid = if let Some(old) = f.expected_old_movie {
+                    tx.execute(
+                        crate::metadata_consumers::sidecars::RETIRE_REPLACED_MOVIE_FILE,
+                        params![old, plan.destination.clone()],
+                    )
+                    .await?;
                     if tx
                         .execute(
                             "UPDATE movie_files SET path=?,edition=? WHERE id=? AND movie_id=?",

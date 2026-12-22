@@ -210,9 +210,22 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64) -> Result<Vec<C
     ) {
         out.push(target(None, None));
     }
-    // Radarr's Kodi writer names the movie document after the file unless told otherwise.
+    // Radarr's Kodi writer names the movie document after the file unless told otherwise. An explicit
+    // export's default `movie.nfo` that hrrdarr recorded is kept current as well.
     if matches!(consumer, KodiMovie) {
         out.push(target(None, Some(true)));
+        let adopted = FsPath::new(&path).join("movie.nfo");
+        if c.query(
+            "SELECT 1 FROM metadata_files WHERE path=? AND media_type='movies' AND implementation='kodi' AND owner_id=? AND retired=0",
+            params![adopted.to_str().ok_or_else(invalid)?, owner],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+        {
+            out.push(target(None, Some(false)));
+        }
     }
     if matches!(consumer, KodiTv | WdtvTv | RoksboxTv) {
         let mut rows = c
@@ -246,13 +259,24 @@ pub(super) fn media_path_of(plan: &Plan) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn write(db: &Arc<Database>, consumer: Consumer, owner: i64, plan: Plan) -> Result<()> {
+/// The library permit a pass holds. Every blocking filesystem step keeps a clone, so a pass that is
+/// cancelled (the worker's deadline) cannot release the library while one of its writes still runs.
+type Permit = Arc<import::ResumeGuard>;
+
+async fn write(
+    db: &Arc<Database>,
+    permit: &Permit,
+    consumer: Consumer,
+    owner: i64,
+    plan: Plan,
+) -> Result<()> {
     let path = FsPath::new(&plan.folder).join(&plan.leaf);
     let path = path.to_str().ok_or_else(invalid)?.to_owned();
     let hash = hex(plan.content.as_bytes());
     let media_path = media_path_of(&plan);
     let c = db.connect().await?;
     let mut owned = Vec::new();
+    let mut interrupted = None;
     if let Some(r) = c
         .query(
             "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=? AND media_type=? AND implementation=? AND owner_id=?",
@@ -263,8 +287,32 @@ async fn write(db: &Arc<Database>, consumer: Consumer, owner: i64, plan: Plan) -
         .await?
     {
         owned.extend(r.get::<Option<String>>(0)?);
-        owned.extend(r.get::<Option<String>>(1)?);
+        interrupted = r.get::<Option<String>>(1)?;
+        owned.extend(interrupted.clone());
     }
+    // An earlier write was interrupted. Settle which of its two hashes is on disk before a new
+    // pending hash replaces the old one, so a second interruption cannot orphan a landed write.
+    if let Some(pending) = interrupted {
+        let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
+        let landed = tokio::task::spawn_blocking(move || {
+            let _permit = held;
+            let dir = import::filesystem_directory(FsPath::new(&folder)).ok()?;
+            existing(&dir, &leaf)
+                .ok()
+                .flatten()
+                .map(|bytes| hex(&bytes))
+        })
+        .await
+        .map_err(|_| unavailable())?;
+        if landed.as_deref() == Some(pending.as_str()) {
+            c.execute(
+                "UPDATE metadata_files SET sha256=pending_sha256,pending_sha256=NULL WHERE path=? AND pending_sha256=?",
+                params![path.clone(), pending],
+            )
+            .await?;
+        }
+    }
+    let recorded = !owned.is_empty();
     // Recorded before the write, so a write interrupted after it landed still reads as ours.
     let at = now()?;
     c.execute(
@@ -282,7 +330,9 @@ async fn write(db: &Arc<Database>, consumer: Consumer, owner: i64, plan: Plan) -
     let leaf = plan.leaf.clone();
     let media = plan.media_leaf.clone();
     let content = plan.content.into_bytes();
+    let held = permit.clone();
     let outcome = tokio::task::spawn_blocking(move || {
+        let _permit = held;
         let dir = import::filesystem_directory(FsPath::new(&folder))
             .map_err(|_| "metadata_consumer_filesystem_unavailable")?;
         // A document about a media file is only written next to that file.
@@ -300,6 +350,16 @@ async fn write(db: &Arc<Database>, consumer: Consumer, owner: i64, plan: Plan) -
     .map_err(|code| Error(StatusCode::SERVICE_UNAVAILABLE, code))?;
     let c = db.connect().await?;
     match outcome {
+        // An identical file hrrdarr never recorded stays the user's: only an explicit export adopts
+        // one (`adopt`), so an automatic pass never takes over a file it did not write.
+        Some(Outcome::Unchanged) if !recorded => {
+            c.execute(
+                "DELETE FROM metadata_files WHERE path=? AND sha256 IS NULL AND pending_sha256=?",
+                params![path, hash],
+            )
+            .await?;
+            Ok(())
+        }
         Some(Outcome::Created | Outcome::Replaced | Outcome::Unchanged) => {
             c.execute(
                 "UPDATE metadata_files SET sha256=?2,pending_sha256=NULL,written_at=?3 WHERE path=?1 AND pending_sha256=?2",
@@ -371,8 +431,8 @@ enum Pass {
 /// handled before the budget is checked, so every pass makes progress.
 async fn pass(
     db: &Arc<Database>,
-    media: &str,
-    owner: i64,
+    permit: &Permit,
+    (media, owner): (&str, i64),
     start: (usize, usize),
     deadline: std::time::Instant,
 ) -> Result<Pass> {
@@ -418,7 +478,7 @@ async fn pass(
                         .join(&plan.leaf)
                         .to_str()
                         .map(str::to_owned);
-                    write(db, consumer, owner, plan)
+                    write(db, permit, consumer, owner, plan)
                         .await
                         .map_err(|e| (e, path))
                 }
@@ -456,6 +516,14 @@ pub async fn execute_due_within(
     .map_err(|Error(_, code)| code)
 }
 
+/// Run by an import that replaces a movie's file in place (an upgrade reuses the `movie_files` row):
+/// the documents describing the replaced file are retired before the row takes the new path, the way
+/// Radarr deletes a replaced file's extras. Without it the path-change trigger would carry them to the
+/// new file, and one named after the old file would never be removed. `?1` is the row, `?2` the new
+/// path; a replacement at the same path keeps its documents, which the import's pass rewrites.
+pub(crate) const RETIRE_REPLACED_MOVIE_FILE: &str = "UPDATE metadata_files SET retired=1
+ WHERE media_path=(SELECT path FROM movie_files WHERE id=?1) AND media_path!=?2";
+
 /// Retired documents handled per tick, and how long one whose folder failed waits to be retried.
 const RETIRE_BATCH: i64 = 32;
 const RETIRE_RETRY_SECONDS: i64 = 300;
@@ -467,6 +535,22 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
     if !db.permits_local_imports() {
         return Ok(false);
     }
+    let c = db.connect().await?;
+    if c.query("SELECT 1 FROM metadata_files WHERE retired=1 LIMIT 1", ())
+        .await?
+        .next()
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    drop(c);
+    // Held from before the restore check: an import that puts a media path back in the library
+    // between that check and the removal would otherwise lose the path's document.
+    let Ok(guard) = import::acquire_resume_guard(db) else {
+        return Ok(false);
+    };
+    let permit: Permit = Arc::new(guard);
     let at = now()?;
     let c = db.connect().await?;
     // Back in the library: the document describes a tracked file again.
@@ -480,8 +564,13 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
         .await?;
     let mut rows = c
         .query(
-            // A folder that failed waits: its record's written_at is pushed past now.
-            "SELECT path,sha256,pending_sha256 FROM metadata_files WHERE retired=1 AND written_at<=? ORDER BY written_at,path LIMIT ?",
+            // A folder that failed waits: its record's written_at is pushed past now. So does an owner
+            // with a pending pass, which may write the same path again (a replacement whose new name
+            // keeps the old stem) and so reclaim the document instead of it vanishing for a tick.
+            "SELECT path,sha256,pending_sha256 FROM metadata_files WHERE retired=1 AND written_at<=?
+             AND NOT EXISTS(SELECT 1 FROM metadata_write_jobs j WHERE j.media_type=metadata_files.media_type
+               AND j.owner_id=metadata_files.owner_id AND j.state='pending')
+             ORDER BY written_at,path LIMIT ?",
             params![at, RETIRE_BATCH],
         )
         .await?;
@@ -498,14 +587,15 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
     if due.is_empty() {
         return Ok(restored > 0);
     }
-    let Ok(_guard) = import::acquire_resume_guard(db) else {
-        return Ok(restored > 0);
-    };
     for (path, owned) in due {
         let target = path.clone();
-        let removed = tokio::task::spawn_blocking(move || remove(&target, &owned))
-            .await
-            .map_err(|_| unavailable())?;
+        let held = permit.clone();
+        let removed = tokio::task::spawn_blocking(move || {
+            let _permit = held;
+            remove(&target, &owned)
+        })
+        .await
+        .map_err(|_| unavailable())?;
         let c = db.connect().await?;
         match removed {
             // Gone, removed, or the user's: either way hrrdarr no longer has a file here.
@@ -590,13 +680,15 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
             }),
         None => None,
     };
+    let restart = i64::from(carried.is_some());
     drop(c);
     // Serialized with imports and explicit exports; a busy library defers the job to a later tick.
-    let Ok(_guard) = import::acquire_resume_guard(db) else {
+    let Ok(guard) = import::acquire_resume_guard(db) else {
         return Ok(false);
     };
+    let permit: Permit = Arc::new(guard);
     let deadline = std::time::Instant::now() + budget;
-    let result = pass(db, &media, owner, start, deadline).await;
+    let result = pass(db, &permit, (&media, owner), start, deadline).await;
     let c = db.connect().await?;
     let at = now()?;
     let fence = params![media.clone(), owner, generation];
@@ -653,10 +745,14 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
                 Some(delay) if attempts < MAX_ATTEMPTS => ("pending", *delay),
                 _ => ("failed", 0),
             };
+            // The transient code replaces a permanent failure an earlier partial pass carried, so the
+            // retry starts over: the document that failed is met again and its failure reported.
             c.execute(
-                "UPDATE metadata_write_jobs SET state=?4,attempts=?5,next_attempt_at=?6,last_error=?7,last_path=NULL,updated_at=?8
+                "UPDATE metadata_write_jobs SET state=?4,attempts=?5,next_attempt_at=?6,last_error=?7,last_path=NULL,updated_at=?8,
+                  resume_consumer=CASE WHEN ?9 THEN 0 ELSE resume_consumer END,
+                  resume_target=CASE WHEN ?9 THEN 0 ELSE resume_target END
                  WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
-                params![media, owner, generation, state, attempts.min(MAX_ATTEMPTS), at + delay, code, at],
+                params![media, owner, generation, state, attempts.min(MAX_ATTEMPTS), at + delay, code, at, restart],
             )
             .await?;
         }
