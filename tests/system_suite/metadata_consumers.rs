@@ -1356,3 +1356,51 @@ async fn an_export_interrupted_after_publication_stays_hrrdarrs() -> Result<(), 
     assert!(fs::read_to_string(&nfo)?.contains("After export"));
     Ok(())
 }
+
+/// An explicit standalone `movie.nfo` export identical to an existing `movie.mkv` companion keeps
+/// the companion's media binding, so deleting the media file still removes it.
+#[tokio::test]
+async fn an_identical_standalone_export_keeps_a_companions_binding() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let film = f.dir.join("movies/Film/movie.mkv");
+    fs::write(&film, "media fixture")?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO movie_files(id,movie_id,path)VALUES(8,7,?)",
+        [film.to_str().unwrap()],
+    )
+    .await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let target = json!({"library_id":7,"root_folder_id":2,"revision":2});
+    let preview = f
+        .call("POST", "movies", "/kodi/preview", target.clone(), 200)
+        .await;
+    assert_eq!(preview["file_name"], "movie.nfo");
+    f.call(
+        "POST",
+        "movies",
+        "/kodi/write",
+        json!({"target":target,"proof":preview["proof"]}),
+        200,
+    )
+    .await;
+    let bound = format!(
+        "SELECT count(*) FROM metadata_files WHERE media_path='{}'",
+        film.to_str().unwrap()
+    );
+    assert_eq!(count(&c, &bound).await, 1);
+    c.execute("DELETE FROM movie_files WHERE id=8", ()).await?;
+    assert!(run(&f).await);
+    assert!(!f.dir.join("movies/Film/movie.nfo").exists());
+    Ok(())
+}

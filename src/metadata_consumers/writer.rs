@@ -276,12 +276,15 @@ pub(super) async fn write(
             prepared.plan.leaf.clone(),
             content.clone(),
         );
-        let (guard, outcome, landed) = tokio::task::spawn_blocking(move || {
+        let (guard, outcome, keep_intent) = tokio::task::spawn_blocking(move || {
             let outcome = prepared.publish(&sender);
             // A failure after the link (a directory sync) still left the file: look before
             // withdrawing the intent.
-            let landed = outcome.is_err() && sidecars::holds(&folder, &leaf, expected.as_bytes());
-            (guard, outcome, landed)
+            // `None` (the path cannot be read now) keeps the intent too: withdraw only on a
+            // conclusive "not there".
+            let keep_intent = outcome.is_err()
+                && sidecars::holds(&folder, &leaf, expected.as_bytes()) != Some(false);
+            (guard, outcome, keep_intent)
         })
         .await
         .map_err(|_| unavailable())?;
@@ -290,7 +293,7 @@ pub(super) async fn write(
             Err(e) => {
                 // Nothing of ours was published (a file in the way, a changed folder): withdraw the
                 // intent. A file that did land keeps it, for the next pass to settle.
-                if !landed {
+                if !keep_intent {
                     sidecars::withdraw(&db, &path, &content).await?;
                 }
                 return Err(e);

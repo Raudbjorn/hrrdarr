@@ -834,18 +834,23 @@ pub(super) async fn intend(
            sha256=CASE WHEN metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
              AND metadata_files.owner_id=excluded.owner_id THEN metadata_files.sha256 END,
            media_type=excluded.media_type,implementation=excluded.implementation,owner_id=excluded.owner_id,
-           pending_sha256=excluded.pending_sha256,media_path=excluded.media_path,retired=0,written_at=excluded.written_at",
+           pending_sha256=excluded.pending_sha256,
+           media_path=CASE WHEN excluded.media_path IS NULL AND metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation AND metadata_files.owner_id=excluded.owner_id THEN metadata_files.media_path ELSE excluded.media_path END,
+           retired=0,written_at=excluded.written_at",
         params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), media_path, at],
     )
     .await?;
     Ok(())
 }
-/// Whether `folder/leaf` is a regular file holding exactly `content` (blocking).
-pub(super) fn holds(folder: &str, leaf: &str, content: &[u8]) -> bool {
-    import::filesystem_directory(FsPath::new(folder))
-        .ok()
-        .and_then(|dir| existing(&dir, leaf).ok().flatten())
-        .is_some_and(|bytes| bytes == content)
+/// Whether `folder/leaf` is a regular file holding exactly `content` (blocking). `None` when that
+/// cannot be told now (the folder or file cannot be read): an intent must then be kept.
+pub(super) fn holds(folder: &str, leaf: &str, content: &[u8]) -> Option<bool> {
+    let dir = import::filesystem_directory(FsPath::new(folder)).ok()?;
+    match existing(&dir, leaf) {
+        Ok(bytes) => Some(bytes.is_some_and(|bytes| bytes == content)),
+        Err(true) => Some(false),
+        Err(false) => None,
+    }
 }
 /// Withdraws an intent whose export published nothing.
 pub(super) async fn withdraw(db: &Database, path: &str, content: &str) -> Result<()> {
@@ -881,8 +886,9 @@ pub(super) async fn adopt(
         "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
          VALUES(?1,?2,?3,?4,?5,NULL,?6,?7)
          ON CONFLICT(path) DO UPDATE SET media_type=excluded.media_type,implementation=excluded.implementation,
-           owner_id=excluded.owner_id,sha256=excluded.sha256,pending_sha256=NULL,media_path=excluded.media_path,retired=0,
-           written_at=excluded.written_at",
+           owner_id=excluded.owner_id,sha256=excluded.sha256,pending_sha256=NULL,
+           media_path=CASE WHEN excluded.media_path IS NULL AND metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation AND metadata_files.owner_id=excluded.owner_id THEN metadata_files.media_path ELSE excluded.media_path END,
+           retired=0,written_at=excluded.written_at",
         params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), media_path, at],
     )
     .await?;
@@ -981,6 +987,21 @@ pub(super) async fn retry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holds_tells_landed_absent_and_unreadable_apart() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, _) = folder();
+        let path = dir.path().to_str().unwrap().to_owned();
+        assert_eq!(holds(&path, "movie.nfo", b"doc"), Some(false));
+        std::fs::write(dir.path().join("movie.nfo"), b"doc").unwrap();
+        assert_eq!(holds(&path, "movie.nfo", b"doc"), Some(true));
+        assert_eq!(holds(&path, "movie.nfo", b"other"), Some(false));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = holds(&path, "movie.nfo", b"doc");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(unreadable, None);
+    }
 
     struct Folder(std::path::PathBuf);
     impl Folder {
