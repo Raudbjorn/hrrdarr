@@ -814,6 +814,48 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
     Ok(true)
 }
 
+/// Records an explicit export's intent before it publishes: the pending hash marks the file as
+/// hrrdarr's if the request ends before `adopt` runs. It takes over a record another writer left
+/// at the path (the export itself refuses a different file there).
+pub(super) async fn intend(
+    db: &Database,
+    consumer: Consumer,
+    owner: i64,
+    path: &str,
+    media_path: Option<String>,
+    content: &str,
+) -> Result<()> {
+    let at = now()?;
+    db.connect().await?.execute(
+        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
+         VALUES(?1,?2,?3,?4,NULL,?5,?6,?7)
+         ON CONFLICT(path) DO UPDATE SET
+           sha256=CASE WHEN metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
+             AND metadata_files.owner_id=excluded.owner_id THEN metadata_files.sha256 END,
+           media_type=excluded.media_type,implementation=excluded.implementation,owner_id=excluded.owner_id,
+           pending_sha256=excluded.pending_sha256,media_path=excluded.media_path,retired=0,written_at=excluded.written_at",
+        params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), media_path, at],
+    )
+    .await?;
+    Ok(())
+}
+/// Withdraws an intent whose export published nothing.
+pub(super) async fn withdraw(db: &Database, path: &str, content: &str) -> Result<()> {
+    let c = db.connect().await?;
+    let hash = hex(content.as_bytes());
+    c.execute(
+        "UPDATE metadata_files SET pending_sha256=NULL WHERE path=? AND pending_sha256=? AND sha256 IS NOT NULL",
+        params![path, hash.clone()],
+    )
+    .await?;
+    c.execute(
+        "DELETE FROM metadata_files WHERE path=? AND pending_sha256=? AND sha256 IS NULL",
+        params![path, hash],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Records a file an explicit export just created or found identical, so later automatic writes
 /// may keep it current.
 pub(super) async fn adopt(

@@ -1319,3 +1319,40 @@ async fn a_stale_record_from_another_writer_does_not_block_a_claim() -> Result<(
     assert!(fs::read_to_string(&xml)?.contains("Roksbox later"));
     Ok(())
 }
+
+/// An explicit export records its intent before publishing, so an export whose ownership record
+/// could not be settled afterwards (here: a storage error in adoption) still leaves a file that
+/// later automatic passes keep current.
+#[tokio::test]
+async fn an_export_interrupted_after_publication_stays_hrrdarrs() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "CREATE TRIGGER block_adoption BEFORE UPDATE OF sha256 ON metadata_files
+         WHEN NEW.sha256 IS NOT NULL BEGIN SELECT RAISE(ABORT,'blocked'); END",
+        (),
+    )
+    .await?;
+    let target = json!({"library_id":7,"root_folder_id":2,"revision":2});
+    let preview = f
+        .call("POST", "movies", "/kodi/preview", target.clone(), 200)
+        .await;
+    let reply = f
+        .client
+        .post(format!("{}/movies/metadata-consumers/kodi/write", f.base))
+        .header("content-type", "application/json")
+        .body(json!({"target":target,"proof":preview["proof"]}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert!(!reply.status().is_success(), "adoption was blocked");
+    let nfo = f.dir.join("movies/Film/movie.nfo");
+    assert!(nfo.exists(), "the export published before adoption failed");
+    c.execute("DROP TRIGGER block_adoption", ()).await?;
+    retitled(&f, "After export").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&nfo)?.contains("After export"));
+    Ok(())
+}

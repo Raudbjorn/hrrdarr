@@ -257,6 +257,17 @@ pub(super) async fn write(
         let path = path.to_str().ok_or_else(invalid)?.to_owned();
         let content = prepared.plan.content.clone();
         let media_path = sidecars::media_path_of(&prepared.plan);
+        // The export's intent is recorded before anything is linked, so a request cancelled (or a
+        // storage error) after publication still leaves the file recognizably hrrdarr's.
+        sidecars::intend(
+            &db,
+            consumer,
+            target_owner,
+            &path,
+            media_path.clone(),
+            &content,
+        )
+        .await?;
         // The closure holds the library permit, so a cancelled request cannot release it while the
         // publication still runs; it hands the permit back so adoption is recorded under it too
         // (a folder move between the two would otherwise leave the record at the old path).
@@ -266,7 +277,14 @@ pub(super) async fn write(
         })
         .await
         .map_err(|_| unavailable())?;
-        let outcome = outcome?;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                // Nothing was published (a file in the way, a changed folder): withdraw the intent.
+                sidecars::withdraw(&db, &path, &content).await?;
+                return Err(e);
+            }
+        };
         // The exported file (created, or found identical) is now hrrdarr's to keep current.
         sidecars::adopt(&db, consumer, target_owner, &path, media_path, &content).await?;
         drop(guard);
