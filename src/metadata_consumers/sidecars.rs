@@ -89,6 +89,21 @@ fn existing(dir: &File, leaf: &str) -> std::result::Result<Option<Vec<u8>>, bool
     Ok(Some(bytes))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: runs at each named race window, standing in for an external editor.
+    static RACE: std::cell::RefCell<Option<Box<dyn FnMut(&str)>>> = const { std::cell::RefCell::new(None) };
+}
+/// Marks a window where another process may change the folder (a no-op outside tests).
+fn race(_point: &'static str) {
+    #[cfg(test)]
+    RACE.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(_point)
+        }
+    });
+}
+
 /// A complete, synced anonymous inode holding `content`; nothing is named until it is linked.
 fn stage(dir: &File, content: &[u8]) -> std::result::Result<File, &'static str> {
     let mut file: File = fs::openat(
@@ -146,6 +161,7 @@ fn apply(
     let staged = stage(dir, content)?;
     let temporary = format!(".hrrdarr-{}.tmp", uuid::Uuid::new_v4().simple());
     link(dir, &staged, &temporary).map_err(|_| UNAVAILABLE)?;
+    race("before_exchange");
     if fs::renameat_with(dir, temporary.as_str(), dir, leaf, RenameFlags::EXCHANGE).is_err() {
         let _ = fs::unlinkat(dir, temporary.as_str(), AtFlags::empty());
         return Err(UNAVAILABLE);
@@ -156,14 +172,40 @@ fn apply(
         dir.sync_all().map_err(|_| UNAVAILABLE)?;
         return Ok(Outcome::Replaced);
     }
+    race("before_restore");
     if fs::renameat_with(dir, temporary.as_str(), dir, leaf, RenameFlags::EXCHANGE).is_err() {
         // The user's file is still intact under the temporary name; never delete it.
         eprintln!("event=metadata_sidecar_restore_failed code=filesystem_unavailable");
         return Err(UNAVAILABLE);
     }
-    fs::unlinkat(dir, temporary.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+    // The exchange back normally returns the staged document. If a second edit landed at the path
+    // in between, that edit came out instead: it is kept beside the document, never deleted.
+    match existing(dir, &temporary) {
+        Ok(Some(bytes)) if bytes == content => {
+            fs::unlinkat(dir, temporary.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+        }
+        _ => keep(dir, &temporary, leaf)?,
+    }
     dir.sync_all().map_err(|_| UNAVAILABLE)?;
     Ok(Outcome::UserOwned)
+}
+
+/// Moves user bytes that hrrdarr displaced and cannot put back (another edit holds the path) to a
+/// visible name beside the document, `<leaf>.hrrdarr-kept-<id>`, so nothing the user saved is lost.
+fn keep(dir: &File, temporary: &str, leaf: &str) -> std::result::Result<(), &'static str> {
+    let kept = format!("{leaf}.hrrdarr-kept-{}", uuid::Uuid::new_v4().simple());
+    let moved = fs::renameat_with(dir, temporary, dir, kept.as_str(), RenameFlags::NOREPLACE);
+    // Either way the bytes survive: under the kept name, or still under the temporary one.
+    eprintln!(
+        "event=metadata_sidecar_edit_kept file={} ok={}",
+        if moved.is_ok() {
+            kept.as_str()
+        } else {
+            temporary
+        },
+        moved.is_ok()
+    );
+    moved.map_err(|_| "metadata_consumer_filesystem_unavailable")
 }
 
 /// The library folder's root folder, which `render::plan` requires as the folder's parent.
@@ -688,17 +730,36 @@ fn remove(path: &str, owned: &[String]) -> std::result::Result<(), &'static str>
         Err(_) => return Err(UNAVAILABLE),
     };
     match existing(&dir, leaf) {
-        Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {
-            match fs::unlinkat(&dir, leaf, AtFlags::empty()) {
-                Ok(()) | Err(Errno::NOENT) => {}
-                Err(_) => return Err(UNAVAILABLE),
-            }
-            dir.sync_all().map_err(|_| UNAVAILABLE)?;
-            Ok(())
-        }
-        Ok(_) | Err(true) => Ok(()),
-        Err(false) => Err(UNAVAILABLE),
+        Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {}
+        Ok(_) | Err(true) => return Ok(()),
+        Err(false) => return Err(UNAVAILABLE),
     }
+    race("before_aside");
+    // An edit can land between that read and the removal, so the file is first moved aside
+    // atomically and the bytes actually moved are checked: only hrrdarr's are deleted.
+    let aside = format!(".hrrdarr-{}.tmp", uuid::Uuid::new_v4().simple());
+    match fs::renameat_with(&dir, leaf, &dir, aside.as_str(), RenameFlags::NOREPLACE) {
+        Ok(()) => {}
+        Err(Errno::NOENT) => return Ok(()),
+        Err(_) => return Err(UNAVAILABLE),
+    }
+    race("aside");
+    match existing(&dir, &aside) {
+        Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {
+            fs::unlinkat(&dir, aside.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+        }
+        // The user's: back to its name, or kept beside it if a newer file already took the name.
+        _ => match fs::renameat_with(&dir, aside.as_str(), &dir, leaf, RenameFlags::NOREPLACE) {
+            Ok(()) => {}
+            Err(Errno::EXIST) => keep(&dir, &aside, leaf)?,
+            Err(_) => {
+                eprintln!("event=metadata_sidecar_restore_failed code=filesystem_unavailable");
+                return Err(UNAVAILABLE);
+            }
+        },
+    }
+    dir.sync_all().map_err(|_| UNAVAILABLE)?;
+    Ok(())
 }
 async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool> {
     if !db.permits_local_imports() {
@@ -997,10 +1058,13 @@ mod tests {
         std::fs::write(dir.path().join("movie.nfo"), b"doc").unwrap();
         assert_eq!(holds(&path, "movie.nfo", b"doc"), Some(true));
         assert_eq!(holds(&path, "movie.nfo", b"other"), Some(false));
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable = holds(&path, "movie.nfo", b"doc");
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(unreadable, None);
+        // Permission denial is only observable without CAP_DAC_OVERRIDE.
+        if !rustix::process::geteuid().is_root() {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = holds(&path, "movie.nfo", b"doc");
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(unreadable, None);
+        }
     }
 
     struct Folder(std::path::PathBuf);
@@ -1054,5 +1118,94 @@ mod tests {
             Ok(Outcome::UserOwned)
         );
         assert_eq!(std::fs::read(tmp.path().join("target")).unwrap(), b"user");
+    }
+
+    /// Saves `bytes` at `name` the way an editor does: a new file renamed over the old one.
+    fn save(folder: &std::path::Path, name: &str, bytes: &[u8]) {
+        std::fs::write(folder.join("editor.swp"), bytes).unwrap();
+        std::fs::rename(folder.join("editor.swp"), folder.join(name)).unwrap();
+    }
+    fn on_race(hook: impl FnMut(&str) + 'static) {
+        RACE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+    /// Every name in the folder with its bytes, sorted; kept copies are listed by prefix.
+    fn contents(folder: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let name = e.file_name().into_string().unwrap();
+                let name = match name.split_once(".hrrdarr-kept-") {
+                    Some((leaf, _)) => format!("{leaf}.hrrdarr-kept"),
+                    None => name,
+                };
+                (name, std::fs::read(e.path()).unwrap())
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_second_edit_during_the_rollback_is_kept() {
+        let (tmp, dir) = folder();
+        std::fs::write(tmp.path().join("a.nfo"), b"ours").unwrap();
+        let path = tmp.path().to_owned();
+        on_race(move |point| match point {
+            "before_exchange" => save(&path, "a.nfo", b"first edit"),
+            "before_restore" => save(&path, "a.nfo", b"second edit"),
+            _ => {}
+        });
+        let outcome = apply(&dir, "a.nfo", b"new", &[hex(b"ours")]);
+        on_race(|_| {});
+        assert_eq!(outcome, Ok(Outcome::UserOwned));
+        // Both edits survive, and the staged document is gone.
+        assert_eq!(
+            contents(tmp.path()),
+            [
+                ("a.nfo".into(), b"first edit".to_vec()),
+                ("a.nfo.hrrdarr-kept".into(), b"second edit".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn retirement_removes_only_the_bytes_it_moved_aside_when_they_are_ours() {
+        let (tmp, _dir) = folder();
+        let file = tmp.path().join("a.nfo");
+        let path = file.to_str().unwrap().to_owned();
+        let owned = [hex(b"ours")];
+        // Untouched: removed.
+        std::fs::write(&file, b"ours").unwrap();
+        assert_eq!(remove(&path, &owned), Ok(()));
+        assert_eq!(contents(tmp.path()), []);
+        // Saved over after the ownership read: the edit is put back.
+        std::fs::write(&file, b"ours").unwrap();
+        let folder = tmp.path().to_owned();
+        on_race(move |point| {
+            if point == "before_aside" {
+                save(&folder, "a.nfo", b"edit")
+            }
+        });
+        assert_eq!(remove(&path, &owned), Ok(()));
+        assert_eq!(contents(tmp.path()), [("a.nfo".into(), b"edit".to_vec())]);
+        // And a newer file at the name while it was aside: both are kept.
+        std::fs::write(&file, b"ours").unwrap();
+        let folder = tmp.path().to_owned();
+        on_race(move |point| match point {
+            "before_aside" => save(&folder, "a.nfo", b"edit"),
+            "aside" => save(&folder, "a.nfo", b"newer"),
+            _ => {}
+        });
+        let outcome = remove(&path, &owned);
+        on_race(|_| {});
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            contents(tmp.path()),
+            [
+                ("a.nfo".into(), b"newer".to_vec()),
+                ("a.nfo.hrrdarr-kept".into(), b"edit".to_vec()),
+            ]
+        );
     }
 }

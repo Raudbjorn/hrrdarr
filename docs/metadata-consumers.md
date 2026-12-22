@@ -37,7 +37,7 @@ Ownership is content-addressed. A file at a sidecar path is hrrdarr's only while
 
 * **Missing file:** created from an anonymous inode and linked. It is never partial.
 * **Identical file:** left untouched. Repeated passes do not rewrite. An identical file hrrdarr never recorded stays the user's: an automatic pass does not adopt it (only an explicit export does), so once the render changes, that write fails as `metadata_file_user_owned`.
-* **hrrdarr's own file:** replaced by `renameat2(RENAME_EXCHANGE)`. The file exchanged out is then checked. If it changed since it was read, it is the user's edit, so it is exchanged back and the new document is dropped.
+* **hrrdarr's own file:** replaced by `renameat2(RENAME_EXCHANGE)`. The file exchanged out is then checked. If it changed since it was read, it is the user's edit, so it is exchanged back and the new document is dropped. If yet another save landed before that exchange back, it comes out instead; it is kept beside the document as `<name>.hrrdarr-kept-<id>` rather than deleted.
 * **Anything else:** left exactly as it is. This includes a file that was there first, a file of ours that the user edited, a symbolic link or a hard-linked file. The job fails as `metadata_file_user_owned` and drops the ownership record. The pass still writes the title's other documents.
 
 A pass has a 20-second budget, which keeps it inside the worker's idle deadline. It always handles at least one document. A pass that runs out records where it stopped (`resume_consumer`, `resume_target`), and the next tick continues from there. The first failure is carried in `last_error` while the job stays pending. A pass that finishes deletes its job, unless its generation moved meanwhile, in which case the job runs again. Failures are handled by kind:
@@ -57,7 +57,7 @@ The ownership records follow the files. All of these triggers run inside the tra
 
 When a media file leaves the library, the documents that describe it (its Kodi, WDTV or Roksbox file) are marked `retired`. An upgrade counts: a replaced movie file keeps its `movie_files` row with the new path, so the import retires the old file's documents first, and a replaced episode file's row moves into its `.hrrdarr-replaced-…/original` recovery artifact, where the trigger retires them instead of letting them follow. Standalone documents (`.plexmatch`, `tvshow.nfo`, MediaBrowser `movie.xml`, Kodi `movie.nfo`) describe the title, not one file, and are never retired this way. The worker settles retired records under the library permit before it runs any write job, and leaves a title's records alone while that title has a pending write job, which may claim the same path again:
 
-* **Our file:** removed if its bytes still hash to hrrdarr's.
+* **Our file:** removed if its bytes still hash to hrrdarr's. The file is first moved aside atomically and the bytes actually moved are checked, so an edit saved in between is put back (or kept as `<name>.hrrdarr-kept-<id>` if a newer file took the name meanwhile).
 * **Changed file:** kept, and its record is dropped.
 * **Path back in the library:** if a rescan replaced the record, or a new write claimed the path, the document is kept and the mark is cleared.
 * **Folder failure:** retried after five minutes.

@@ -749,6 +749,22 @@ async fn count(c: &libsql::Connection, sql: &str) -> i64 {
         .unwrap()
 }
 
+/// Records whose companion media file is `media` (bound, so any path is valid SQL).
+async fn bound_to(c: &libsql::Connection, media: &std::path::Path) -> i64 {
+    c.query(
+        "SELECT count(*) FROM metadata_files WHERE media_path=?",
+        [media.to_str().unwrap()],
+    )
+    .await
+    .unwrap()
+    .next()
+    .await
+    .unwrap()
+    .unwrap()
+    .get(0)
+    .unwrap()
+}
+
 #[tokio::test]
 async fn moves_renames_and_deletions_carry_or_retire_hrrdarr_files() -> Result<(), Error> {
     let f = Fixture::new().await?;
@@ -865,17 +881,7 @@ async fn moves_renames_and_deletions_carry_or_retire_hrrdarr_files() -> Result<(
     .await?;
     c.execute("UPDATE rename_items SET state='committed' WHERE id=1", ())
         .await?;
-    assert_eq!(
-        count(
-            &c,
-            &format!(
-                "SELECT count(*) FROM metadata_files WHERE media_path='{}'",
-                to.to_str().unwrap()
-            )
-        )
-        .await,
-        2
-    );
+    assert_eq!(bound_to(&c, &to).await, 2);
     c.execute("UPDATE episodes SET title='Renamed three' WHERE id=8", ())
         .await?;
     assert!(run(&f).await);
@@ -1232,11 +1238,7 @@ async fn a_companion_named_movie_nfo_stays_bound_to_its_media_file() -> Result<(
         assert!(run(&f).await);
         assert_eq!(job(&f, "movies").await, None);
     }
-    let bound = format!(
-        "SELECT count(*) FROM metadata_files WHERE media_path='{}'",
-        film.to_str().unwrap()
-    );
-    assert_eq!(count(&c, &bound).await, 1);
+    assert_eq!(bound_to(&c, &film).await, 1);
     c.execute("DELETE FROM movie_files WHERE id=8", ()).await?;
     assert!(run(&f).await);
     assert!(!f.dir.join("movies/Film/movie.nfo").exists());
@@ -1394,11 +1396,7 @@ async fn an_identical_standalone_export_keeps_a_companions_binding() -> Result<(
         200,
     )
     .await;
-    let bound = format!(
-        "SELECT count(*) FROM metadata_files WHERE media_path='{}'",
-        film.to_str().unwrap()
-    );
-    assert_eq!(count(&c, &bound).await, 1);
+    assert_eq!(bound_to(&c, &film).await, 1);
     c.execute("DELETE FROM movie_files WHERE id=8", ()).await?;
     assert!(run(&f).await);
     assert!(!f.dir.join("movies/Film/movie.nfo").exists());

@@ -157,7 +157,13 @@ impl Prepared {
             unchanged,
         })
     }
-    fn publish(self, receiver: &tokio::sync::oneshot::Sender<()>) -> Result<ConsumerOutcome> {
+    /// `linked` is set once `linkat` may have installed the file (it did, or its error leaves that
+    /// open); a refusal before the link, or a name already taken, leaves it false.
+    fn publish(
+        self,
+        receiver: &tokio::sync::oneshot::Sender<()>,
+        linked: &mut bool,
+    ) -> Result<ConsumerOutcome> {
         if pin(&self.plan.root)?.1 != self.root
             || pin(&self.plan.library)?.1 != self.library
             || pin(&self.plan.folder)?.1 != self.folder
@@ -172,14 +178,16 @@ impl Prepared {
             }
             // linkat installs one complete inode or fails without replacing
             // any competing name (including a dangling symbolic link).
-            fs::linkat(
+            let link = fs::linkat(
                 fs::CWD,
                 source.as_str(),
                 &self.dir,
                 self.plan.leaf.as_str(),
                 AtFlags::SYMLINK_FOLLOW,
-            )
-            .map_err(|e| {
+            );
+            // EXIST: another file holds the name, so this request linked nothing.
+            *linked = !matches!(link, Err(Errno::EXIST));
+            link.map_err(|e| {
                 if e == Errno::EXIST {
                     conflict()
                 } else {
@@ -277,12 +285,14 @@ pub(super) async fn write(
             content.clone(),
         );
         let (guard, outcome, keep_intent) = tokio::task::spawn_blocking(move || {
-            let outcome = prepared.publish(&sender);
+            let mut linked = false;
+            let outcome = prepared.publish(&sender, &mut linked);
             // A failure after the link (a directory sync) still left the file: look before
-            // withdrawing the intent.
-            // `None` (the path cannot be read now) keeps the intent too: withdraw only on a
-            // conclusive "not there".
+            // withdrawing the intent. `None` (the path cannot be read now) keeps the intent too:
+            // withdraw only on a conclusive "not there". A refusal before any link withdraws even
+            // when identical bytes are there: those are the user's, not this export's.
             let keep_intent = outcome.is_err()
+                && linked
                 && sidecars::holds(&folder, &leaf, expected.as_bytes()) != Some(false);
             (guard, outcome, keep_intent)
         })
