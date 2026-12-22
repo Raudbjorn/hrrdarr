@@ -133,6 +133,8 @@ fn apply(
     owned: &[String],
 ) -> std::result::Result<Outcome, &'static str> {
     const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
+    let temporary = parked("write", leaf);
+    recover(dir, &temporary, leaf, owned)?;
     let current = match existing(dir, leaf) {
         Ok(current) => current,
         Err(true) => return Ok(Outcome::UserOwned),
@@ -159,7 +161,6 @@ fn apply(
     // Replace by exchange, then check what was exchanged out: an edit that landed between the read
     // above and the exchange is the user's, so it is exchanged back and the new document dropped.
     let staged = stage(dir, content)?;
-    let temporary = format!(".hrrdarr-{}.tmp", uuid::Uuid::new_v4().simple());
     link(dir, &staged, &temporary).map_err(|_| UNAVAILABLE)?;
     race("before_exchange");
     if fs::renameat_with(dir, temporary.as_str(), dir, leaf, RenameFlags::EXCHANGE).is_err() {
@@ -190,10 +191,53 @@ fn apply(
     Ok(Outcome::UserOwned)
 }
 
+/// The fixed hidden name a write (`write`) or a retirement (`retire`) parks bytes under for `leaf`.
+/// It is the same on every pass, so bytes a crash left parked are found and settled by the next one.
+fn parked(kind: &str, leaf: &str) -> String {
+    format!(".hrrdarr-{kind}-{}", &hex(leaf.as_bytes())[..16])
+}
+
+/// Settles bytes an interrupted write or retirement left at `name` for `leaf`: hrrdarr's (`owned`)
+/// are deleted; anything else is put back at `leaf` if it is free, or kept beside it.
+fn recover(
+    dir: &File,
+    name: &str,
+    leaf: &str,
+    owned: &[String],
+) -> std::result::Result<(), &'static str> {
+    const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
+    match existing(dir, name) {
+        Ok(None) => return Ok(()),
+        Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {
+            fs::unlinkat(dir, name, AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+        }
+        Err(false) => return Err(UNAVAILABLE),
+        _ => match fs::renameat_with(dir, name, dir, leaf, RenameFlags::NOREPLACE) {
+            Ok(()) => {}
+            Err(Errno::EXIST) => keep(dir, name, leaf)?,
+            Err(_) => {
+                eprintln!("event=metadata_sidecar_restore_failed code=filesystem_unavailable");
+                return Err(UNAVAILABLE);
+            }
+        },
+    }
+    dir.sync_all().map_err(|_| UNAVAILABLE)
+}
+
+/// The longest file name the kept copy may have (Linux `NAME_MAX`).
+const NAME_MAX: usize = 255;
+
 /// Moves user bytes that hrrdarr displaced and cannot put back (another edit holds the path) to a
 /// visible name beside the document, `<leaf>.hrrdarr-kept-<id>`, so nothing the user saved is lost.
+/// A long `leaf` is shortened (on a character boundary) so the name stays within `NAME_MAX`. If the
+/// move fails, the bytes stay parked and the next pass tries again.
 fn keep(dir: &File, temporary: &str, leaf: &str) -> std::result::Result<(), &'static str> {
-    let kept = format!("{leaf}.hrrdarr-kept-{}", uuid::Uuid::new_v4().simple());
+    let suffix = format!(".hrrdarr-kept-{}", uuid::Uuid::new_v4().simple());
+    let end = (0..=leaf.len().min(NAME_MAX - suffix.len()))
+        .rev()
+        .find(|&i| leaf.is_char_boundary(i))
+        .unwrap_or(0);
+    let kept = format!("{}{suffix}", &leaf[..end]);
     let moved = fs::renameat_with(dir, temporary, dir, kept.as_str(), RenameFlags::NOREPLACE);
     // Either way the bytes survive: under the kept name, or still under the temporary one.
     eprintln!(
@@ -518,6 +562,8 @@ enum Pass {
     Partial {
         consumer: usize,
         target: usize,
+        /// The episode of the document at `target`, which locates it again if the list shifted.
+        episode: Option<i64>,
         failure: Option<Failure>,
     },
 }
@@ -529,7 +575,7 @@ async fn pass(
     db: &Arc<Database>,
     permit: &Permit,
     (media, owner): (&str, i64),
-    start: (usize, usize),
+    start: (usize, usize, Option<i64>),
     deadline: std::time::Instant,
 ) -> Result<Pass> {
     let domain = if media == "tv" {
@@ -553,12 +599,24 @@ async fn pass(
             Err(e) => return Err(e),
         };
         drop(c);
-        let skip = if index == start.0 { start.1 } else { 0 };
+        // An episode document resumes by identity: an episode file deleted meanwhile shifts the list.
+        // If that episode's document is gone too, the episode documents start over (rewriting an
+        // unchanged one costs a read), so none is skipped.
+        let skip = match (index == start.0, start.2) {
+            (false, _) => 0,
+            (true, None) => start.1,
+            (true, Some(episode)) => targets
+                .iter()
+                .position(|t| t.episode_id == Some(episode))
+                .or_else(|| targets.iter().position(|t| t.episode_id.is_some()))
+                .unwrap_or(targets.len()),
+        };
         for (position, target) in targets.into_iter().enumerate().skip(skip) {
             if handled > 0 && std::time::Instant::now() >= deadline {
                 return Ok(Pass::Partial {
                     consumer: index,
                     target: position,
+                    episode: target.episode_id,
                     failure: first,
                 });
             }
@@ -729,6 +787,10 @@ fn remove(path: &str, owned: &[String]) -> std::result::Result<(), &'static str>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(UNAVAILABLE),
     };
+    // Bytes an interrupted retirement parked are settled first, so an edit parked by a crash is
+    // back at its name (and then left alone) before the path is judged.
+    let aside = parked("retire", leaf);
+    recover(&dir, &aside, leaf, owned)?;
     match existing(&dir, leaf) {
         Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {}
         Ok(_) | Err(true) => return Ok(()),
@@ -736,30 +798,15 @@ fn remove(path: &str, owned: &[String]) -> std::result::Result<(), &'static str>
     }
     race("before_aside");
     // An edit can land between that read and the removal, so the file is first moved aside
-    // atomically and the bytes actually moved are checked: only hrrdarr's are deleted.
-    let aside = format!(".hrrdarr-{}.tmp", uuid::Uuid::new_v4().simple());
+    // atomically and the bytes actually moved are checked: only hrrdarr's are deleted, and the
+    // user's go back to their name (or are kept beside it if a newer file already took it).
     match fs::renameat_with(&dir, leaf, &dir, aside.as_str(), RenameFlags::NOREPLACE) {
         Ok(()) => {}
         Err(Errno::NOENT) => return Ok(()),
         Err(_) => return Err(UNAVAILABLE),
     }
     race("aside");
-    match existing(&dir, &aside) {
-        Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {
-            fs::unlinkat(&dir, aside.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
-        }
-        // The user's: back to its name, or kept beside it if a newer file already took the name.
-        _ => match fs::renameat_with(&dir, aside.as_str(), &dir, leaf, RenameFlags::NOREPLACE) {
-            Ok(()) => {}
-            Err(Errno::EXIST) => keep(&dir, &aside, leaf)?,
-            Err(_) => {
-                eprintln!("event=metadata_sidecar_restore_failed code=filesystem_unavailable");
-                return Err(UNAVAILABLE);
-            }
-        },
-    }
-    dir.sync_all().map_err(|_| UNAVAILABLE)?;
-    Ok(())
+    recover(&dir, &aside, leaf, owned)
 }
 async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool> {
     if !db.permits_local_imports() {
@@ -769,7 +816,7 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
     let c = db.connect().await?;
     let Some(row) = c
         .query(
-            "SELECT media_type,owner_id,generation,attempts,resume_consumer,resume_target,last_error,last_path FROM metadata_write_jobs
+            "SELECT media_type,owner_id,generation,attempts,resume_consumer,resume_target,last_error,last_path,resume_episode FROM metadata_write_jobs
              WHERE state='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,updated_at,owner_id LIMIT 1",
             [at],
         )
@@ -783,7 +830,11 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
     let owner: i64 = row.get(1)?;
     let generation: i64 = row.get(2)?;
     let attempts: i64 = row.get(3)?;
-    let start = (row.get::<i64>(4)? as usize, row.get::<i64>(5)? as usize);
+    let start = (
+        row.get::<i64>(4)? as usize,
+        row.get::<i64>(5)? as usize,
+        row.get::<Option<i64>>(8)?,
+    );
     // A failure an earlier partial pass met; a transient error stored there is not carried.
     let carried = match row.get::<Option<String>>(6)? {
         Some(code) => PERMANENT
@@ -811,12 +862,14 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
         Ok(Pass::Partial {
             consumer,
             target,
+            episode,
             failure,
         }) => {
-            let failure = failure.or(carried);
+            // The first failure is kept across passes: an earlier pass's wins.
+            let failure = carried.or(failure);
             c.execute(
                 "UPDATE metadata_write_jobs SET resume_consumer=?4,resume_target=?5,last_error=?6,last_path=?7,
-                  next_attempt_at=0,updated_at=?8 WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
+                  next_attempt_at=0,updated_at=?8,resume_episode=?9 WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
                 params![
                     media.clone(),
                     owner,
@@ -825,13 +878,14 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
                     target.min(MAX_FILES as usize + 1) as i64,
                     failure.as_ref().map(|f| f.code),
                     failure.and_then(|f| f.path),
-                    at
+                    at,
+                    episode
                 ],
             )
             .await?;
             return Ok(true);
         }
-        Ok(Pass::Done(first)) => Ok(first.or(carried)),
+        Ok(Pass::Done(first)) => Ok(carried.or(first)),
         Err(e) => Err(e),
     };
     match result {
@@ -865,7 +919,8 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
             c.execute(
                 "UPDATE metadata_write_jobs SET state=?4,attempts=?5,next_attempt_at=?6,last_error=?7,last_path=NULL,updated_at=?8,
                   resume_consumer=CASE WHEN ?9 THEN 0 ELSE resume_consumer END,
-                  resume_target=CASE WHEN ?9 THEN 0 ELSE resume_target END
+                  resume_target=CASE WHEN ?9 THEN 0 ELSE resume_target END,
+                  resume_episode=CASE WHEN ?9 THEN NULL ELSE resume_episode END
                  WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
                 params![media, owner, generation, state, attempts.min(MAX_ATTEMPTS), at + delay, code, at, restart],
             )
@@ -886,9 +941,22 @@ pub(super) async fn intend(
     path: &str,
     media_path: Option<String>,
     content: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let at = now()?;
-    db.connect().await?.execute(
+    let c = db.connect().await?;
+    // Whether this writer already claims these exact bytes here (an earlier export or pass that may
+    // not have finished): such a claim is not this request's to withdraw.
+    let held = c
+        .query(
+            "SELECT 1 FROM metadata_files WHERE path=?1 AND media_type=?2 AND implementation=?3 AND owner_id=?4
+             AND (sha256=?5 OR pending_sha256=?5)",
+            params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes())],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    c.execute(
         "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
          VALUES(?1,?2,?3,?4,NULL,?5,?6,?7)
          ON CONFLICT(path) DO UPDATE SET
@@ -901,7 +969,7 @@ pub(super) async fn intend(
         params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), media_path, at],
     )
     .await?;
-    Ok(())
+    Ok(held)
 }
 /// Whether `folder/leaf` is a regular file holding exactly `content` (blocking). `None` when that
 /// cannot be told now (the folder or file cannot be read): an intent must then be kept.
@@ -1037,7 +1105,7 @@ pub(super) async fn retry(
         .await?
         .execute(
             "UPDATE metadata_write_jobs SET state='pending',reason='retry',attempts=0,next_attempt_at=0,last_error=NULL,
-              last_path=NULL,resume_consumer=0,resume_target=0,generation=min(generation+1,9007199254740991),updated_at=?3
+              last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(generation+1,9007199254740991),updated_at=?3
              WHERE media_type=?1 AND state='failed' AND (?2 IS NULL OR owner_id=?2)",
             params![consumer.media(), input.owner_id, at],
         )
@@ -1166,6 +1234,68 @@ mod tests {
                 ("a.nfo".into(), b"first edit".to_vec()),
                 ("a.nfo.hrrdarr-kept".into(), b"second edit".to_vec()),
             ]
+        );
+    }
+
+    /// Bytes a crash left parked are settled by the next write or retirement of that name:
+    /// hrrdarr's are deleted, the user's go back to the name or are kept beside it.
+    #[test]
+    fn bytes_a_crash_left_parked_are_settled_by_the_next_pass() {
+        let (tmp, dir) = folder();
+        let file = tmp.path().join("a.nfo");
+        let path = file.to_str().unwrap().to_owned();
+        // An interrupted retirement parked the user's edit; the name is free: it goes back.
+        std::fs::write(tmp.path().join(parked("retire", "a.nfo")), b"edit").unwrap();
+        assert_eq!(remove(&path, &[hex(b"ours")]), Ok(()));
+        assert_eq!(contents(tmp.path()), [("a.nfo".into(), b"edit".to_vec())]);
+        // An interrupted retirement parked hrrdarr's bytes: they go.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(tmp.path().join(parked("retire", "a.nfo")), b"ours").unwrap();
+        assert_eq!(remove(&path, &[hex(b"ours")]), Ok(()));
+        assert_eq!(contents(tmp.path()), []);
+        // An interrupted write left the user's edit parked under the new document: kept beside it.
+        std::fs::write(&file, b"new").unwrap();
+        std::fs::write(tmp.path().join(parked("write", "a.nfo")), b"edit").unwrap();
+        assert_eq!(
+            apply(&dir, "a.nfo", b"new", &[hex(b"new")]),
+            Ok(Outcome::Unchanged)
+        );
+        assert_eq!(
+            contents(tmp.path()),
+            [
+                ("a.nfo".into(), b"new".to_vec()),
+                ("a.nfo.hrrdarr-kept".into(), b"edit".to_vec()),
+            ]
+        );
+    }
+
+    /// A kept copy of a long name is shortened so it stays a valid file name.
+    #[test]
+    fn a_long_name_is_shortened_for_its_kept_copy() {
+        let (tmp, dir) = folder();
+        let leaf = format!("{}.nfo", "é".repeat(113));
+        assert!(leaf.len() > NAME_MAX - 46);
+        std::fs::write(tmp.path().join(&leaf), b"ours").unwrap();
+        let path = tmp.path().to_owned();
+        let name = leaf.clone();
+        on_race(move |point| match point {
+            "before_exchange" => save(&path, &name, b"first edit"),
+            "before_restore" => save(&path, &name, b"second edit"),
+            _ => {}
+        });
+        let outcome = apply(&dir, &leaf, b"new", &[hex(b"ours")]);
+        on_race(|_| {});
+        assert_eq!(outcome, Ok(Outcome::UserOwned));
+        let kept: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains(".hrrdarr-kept-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].len() <= NAME_MAX, "{}", kept[0].len());
+        assert_eq!(
+            std::fs::read(tmp.path().join(&kept[0])).unwrap(),
+            b"second edit"
         );
     }
 

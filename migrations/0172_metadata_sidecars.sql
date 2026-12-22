@@ -29,7 +29,8 @@ CREATE INDEX metadata_files_retired ON metadata_files(written_at) WHERE retired=
 -- in the way, a file shape the format cannot express) is `failed` at once and waits for a retry or the
 -- next import or refresh. `generation` changes with every enqueue, so a pass only settles the job it
 -- started with: an import during the pass leaves the job pending for another one. A pass has a time
--- budget; one that runs out records where it stopped (`resume_consumer`, `resume_target`) and the
+-- budget; one that runs out records where it stopped (`resume_consumer`, `resume_target`, and
+-- `resume_episode` for an episode document) and the
 -- next pass continues there, carrying the first failure in `last_error` while the job stays pending.
 CREATE TABLE metadata_write_jobs (
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -42,6 +43,7 @@ CREATE TABLE metadata_write_jobs (
  last_path TEXT CHECK(last_path IS NULL OR (typeof(last_path)='text' AND length(CAST(last_path AS BLOB)) BETWEEN 1 AND 4096)),
  resume_consumer INTEGER NOT NULL DEFAULT 0 CHECK(typeof(resume_consumer)='integer' AND resume_consumer BETWEEN 0 AND 3),
  resume_target INTEGER NOT NULL DEFAULT 0 CHECK(typeof(resume_target)='integer' AND resume_target BETWEEN 0 AND 10001),
+ resume_episode INTEGER CHECK(resume_episode IS NULL OR (typeof(resume_episode)='integer' AND resume_episode BETWEEN 1 AND 9007199254740991)),
  generation INTEGER NOT NULL DEFAULT 1 CHECK(typeof(generation)='integer' AND generation BETWEEN 1 AND 9007199254740991),
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
  PRIMARY KEY(media_type,owner_id),
@@ -55,7 +57,7 @@ BEGIN
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  SELECT 'tv',e.series_id,'import',CAST(strftime('%s','now') AS INTEGER) FROM episodes e WHERE e.id=NEW.episode_id
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
-  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
   updated_at=excluded.updated_at;
 END;
 CREATE TRIGGER metadata_write_job_import_movie AFTER INSERT ON import_history
@@ -64,7 +66,7 @@ BEGIN
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  VALUES('movies',NEW.movie_id,'import',CAST(strftime('%s','now') AS INTEGER))
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
-  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
   updated_at=excluded.updated_at;
 END;
 CREATE TRIGGER metadata_write_job_refresh AFTER UPDATE OF status ON metadata_refresh_commands
@@ -75,7 +77,7 @@ BEGIN
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  VALUES(NEW.media_type,coalesce(NEW.series_id,NEW.movie_id),'refresh',CAST(strftime('%s','now') AS INTEGER))
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
-  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
   updated_at=excluded.updated_at;
 END;
 
@@ -105,7 +107,7 @@ BEGIN
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  SELECT 'tv',NEW.id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
-  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
   updated_at=excluded.updated_at;
 END;
 CREATE TRIGGER metadata_files_movie_moved AFTER UPDATE OF path ON movies WHEN NEW.path IS NOT OLD.path
@@ -118,7 +120,7 @@ BEGIN
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  SELECT 'movies',NEW.id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
-  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
   updated_at=excluded.updated_at;
 END;
 -- A renamed media file: its documents now describe the new path. The rename moved same-stem sidecars
@@ -135,7 +137,7 @@ BEGIN
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  SELECT 'tv',NEW.series_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
-  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
   updated_at=excluded.updated_at;
 END;
 CREATE TRIGGER metadata_files_movie_file_moved AFTER UPDATE OF path ON movie_files WHEN NEW.path IS NOT OLD.path
@@ -144,7 +146,7 @@ BEGIN
  INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
  SELECT 'movies',NEW.movie_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
  ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
-  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
   updated_at=excluded.updated_at;
 END;
 CREATE TRIGGER metadata_files_sidecars_renamed AFTER UPDATE OF state ON rename_items

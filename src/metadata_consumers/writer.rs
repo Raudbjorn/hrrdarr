@@ -267,7 +267,7 @@ pub(super) async fn write(
         let media_path = sidecars::media_path_of(&prepared.plan);
         // The export's intent is recorded before anything is linked, so a request cancelled (or a
         // storage error) after publication still leaves the file recognizably hrrdarr's.
-        sidecars::intend(
+        let held = sidecars::intend(
             &db,
             consumer,
             target_owner,
@@ -303,7 +303,9 @@ pub(super) async fn write(
             Err(e) => {
                 // Nothing of ours was published (a file in the way, a changed folder): withdraw the
                 // intent. A file that did land keeps it, for the next pass to settle.
-                if !keep_intent {
+                // A claim that was already there (an earlier interrupted write of the same bytes)
+                // is not this request's, so it stays for the next pass to settle.
+                if !keep_intent && !held {
                     sidecars::withdraw(&db, &path, &content).await?;
                 }
                 return Err(e);

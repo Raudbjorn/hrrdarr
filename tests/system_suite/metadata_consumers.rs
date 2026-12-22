@@ -686,6 +686,9 @@ async fn passes_out_of_time_resume_where_they_stopped_and_keep_the_first_failure
     .await?;
     fs::write(show.join("Season 1/two.mkv"), b"media")?;
     fs::write(show.join("Season 1/three.mkv"), b"media")?;
+    // The user's own three.nfo: the last pass fails there too, but the first failure (carried from
+    // an earlier pass) is the one the job keeps.
+    fs::write(show.join("Season 1/three.nfo"), b"user")?;
     for consumer in ["plex", "kodi"] {
         f.call(
             "PUT",
@@ -737,6 +740,10 @@ async fn passes_out_of_time_resume_where_they_stopped_and_keep_the_first_failure
     Ok(())
 }
 
+/// Mode 000 makes a folder unreadable only without CAP_DAC_OVERRIDE; those checks skip under root.
+fn privileged() -> bool {
+    rustix::process::geteuid().is_root()
+}
 async fn count(c: &libsql::Connection, sql: &str) -> i64 {
     c.query(sql, ())
         .await
@@ -820,17 +827,17 @@ async fn moves_renames_and_deletions_carry_or_retire_hrrdarr_files() -> Result<(
         libsql::params![old.clone(), new.clone()],
     )
     .await?;
-    assert_eq!(
-        count(
-            &c,
-            &format!(
-                "SELECT count(*) FROM metadata_files WHERE substr(path,1,{})='{new}/'",
-                new.len() + 1
-            )
+    let under = c
+        .query(
+            "SELECT count(*) FROM metadata_files WHERE substr(path,1,length(?1))=?1",
+            [format!("{new}/")],
         )
-        .await,
-        recorded
-    );
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get::<i64>(0)?;
+    assert_eq!(under, recorded);
     assert_eq!(
         count(&c, "SELECT count(*) FROM metadata_files WHERE media_path IS NOT NULL AND media_path NOT IN (SELECT path FROM episode_files)").await,
         0
@@ -984,7 +991,7 @@ async fn automatic_passes_leave_an_identical_unrecorded_file_to_the_user() -> Re
     c.execute("DELETE FROM metadata_files", ()).await?;
     // A first attempt that cannot read the folder claims nothing, so no later recovery can promote
     // a hash onto the user's file.
-    {
+    if !privileged() {
         use std::os::unix::fs::PermissionsExt;
         let folder = f.dir.join("movies/Film");
         refreshed(&f, "movies", 7).await?;
@@ -1133,6 +1140,9 @@ async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> 
         ("pending", Some("metadata_shared_episode_file"))
     );
     // three.nfo meets an unreachable folder: a transient error with a backoff.
+    if privileged() {
+        return Ok(());
+    }
     fs::set_permissions(&show, fs::Permissions::from_mode(0o000))?;
     let transient = metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO).await;
     fs::set_permissions(&show, fs::Permissions::from_mode(0o755))?;
@@ -1186,6 +1196,9 @@ async fn an_unreadable_folder_keeps_the_pending_hash_for_later() -> Result<(), E
     .await?;
     let landed = metadata_hash(&fs::read_to_string(&nfo)?);
     retitled(&f, "Blocked").await?;
+    if privileged() {
+        return Ok(());
+    }
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
     let blocked = metadata_consumers::sidecars::execute_due(&f.db).await;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
@@ -1400,5 +1413,82 @@ async fn an_identical_standalone_export_keeps_a_companions_binding() -> Result<(
     c.execute("DELETE FROM movie_files WHERE id=8", ()).await?;
     assert!(run(&f).await);
     assert!(!f.dir.join("movies/Film/movie.nfo").exists());
+    Ok(())
+}
+
+/// A pass that runs out resumes an episode document by its episode, not its position: an earlier
+/// episode file deleted meanwhile shifts the list, and the next document must still be written.
+#[tokio::test]
+async fn a_resumed_pass_finds_its_episode_after_an_earlier_file_left() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let show = f.dir.join("tv/Show");
+    let c = f.db.connect().await?;
+    for (file, episode, name) in [(5, 8, "three"), (6, 9, "four")] {
+        let media = show.join(format!("Season 1/{name}.mkv"));
+        fs::write(&media, b"media")?;
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path)VALUES(?,7,?)",
+            libsql::params![file, media.to_str().unwrap()],
+        )
+        .await?;
+        c.execute(
+            "INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(?,7,1,?,'Next',?)",
+            libsql::params![episode, episode, file],
+        )
+        .await?;
+    }
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    f.call(
+        "PUT",
+        "tv",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "tv", 7).await?;
+    // tvshow.nfo, then the shared file (refused); the cursor now names three.nfo's episode.
+    for _ in 0..2 {
+        assert!(
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+    }
+    let mut rows = c
+        .query(
+            "SELECT resume_target,resume_episode FROM metadata_write_jobs",
+            (),
+        )
+        .await?;
+    let r = rows.next().await?.unwrap();
+    assert_eq!((r.get::<i64>(0)?, r.get::<Option<i64>>(1)?), (2, Some(8)));
+    drop(rows);
+    // The shared file leaves: three.nfo is now second in the list, not third.
+    c.execute_batch(
+        "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=4;
+         DELETE FROM episode_files WHERE id=4;",
+    )
+    .await?;
+    let mut passes = 0;
+    while job(&f, "tv")
+        .await
+        .is_some_and(|(state, ..)| state == "pending")
+    {
+        assert!(
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+        passes += 1;
+        assert!(passes <= 4, "no progress");
+    }
+    for name in ["three", "four"] {
+        assert!(
+            show.join(format!("Season 1/{name}.nfo")).exists(),
+            "{name}.nfo"
+        );
+    }
     Ok(())
 }
