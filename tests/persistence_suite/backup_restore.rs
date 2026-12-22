@@ -1899,6 +1899,21 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_detail_facts;
         let undo = match name.as_str() {
             // 0168 adds two tables with their triggers and touches nothing else.
+            // 0169 redefines both owner-delete triggers; restore 0063's.
+            "notification_owner_deleted_files" => {
+                let source = include_str!("../../migrations/0063_notifications.sql");
+                let start = source
+                    .find("CREATE TRIGGER notification_event_series_delete")
+                    .unwrap();
+                let end = source
+                    .find("-- File delete. The reason is derived")
+                    .unwrap();
+                previous_ownership = format!(
+                    "DROP TRIGGER notification_event_series_delete; DROP TRIGGER notification_event_movie_delete; {}",
+                    &source[start..end]
+                );
+                &previous_ownership
+            }
             "notification_trakt_authorization" => {
                 "DROP TABLE notification_oauth_sessions; DROP TABLE notification_oauth_connections;"
             }

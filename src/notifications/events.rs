@@ -625,6 +625,9 @@ pub async fn build(
         }
         (EventKind::Add | EventKind::Delete, _) => {
             let add = event.kind == EventKind::Add;
+            // Whether the removal deleted the owner's files (Sonarr's and Radarr's
+            // `deletedFiles`); events recorded before the field existed say no.
+            let deleted_files = i(payload, "deleted_files") == Some(1);
             let (tv_type, movie_type) = if add {
                 ("SeriesAdd", "MovieAdded")
             } else {
@@ -646,7 +649,15 @@ pub async fn build(
                 }
                 .into();
                 text = v.title.clone();
-                json = json!({"eventType":tv_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv","series":series_json(&v,!add)});
+                let mut body = json!({"eventType":tv_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv","series":series_json(&v,!add)});
+                if !add {
+                    body["deletedFiles"] = json!(deleted_files);
+                    env.push((
+                        "sonarr_series_deletedfiles".into(),
+                        pascal_bool(deleted_files).into(),
+                    ));
+                }
+                json = body;
                 // A series-add refresh is scoped to its directory, even though
                 // the public SeriesAdd webhook omits the filesystem path.
                 paths = vec![v.path.clone()];
@@ -661,7 +672,15 @@ pub async fn build(
                 movie_env(&mut env, &v, true);
                 title = if add { "Movie Added" } else { "Movie Deleted" }.into();
                 text = movie_label(&v);
-                json = json!({"eventType":movie_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies","movie":movie_json(&v,true)});
+                let mut body = json!({"eventType":movie_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies","movie":movie_json(&v,true)});
+                if !add {
+                    body["deletedFiles"] = json!(deleted_files);
+                    env.push((
+                        "radarr_movie_deletedfiles".into(),
+                        pascal_bool(deleted_files).into(),
+                    ));
+                }
+                json = body;
                 paths = if add {
                     Vec::new()
                 } else {

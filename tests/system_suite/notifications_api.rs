@@ -4100,3 +4100,59 @@ async fn trakt_collection_writes_keep_event_order_and_ignored_events_need_no_tok
     assert!(h.seen().is_empty(), "{:?}", h.seen());
     assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
 }
+
+/// Owner deletions say whether the removal deleted the owner's files (Sonarr's and Radarr's
+/// `deletedFiles`): a movie retired by a running file-removing list cleanup did; a plain
+/// removal and every series removal did not.
+#[tokio::test]
+async fn owner_deletions_report_whether_their_files_were_deleted() {
+    let h = harness().await;
+    h.sql("INSERT INTO series(id,title,path)VALUES(7,'Zephyrine','/tv/Zephyrine');\
+           INSERT INTO movie_metadata(id,tmdb_id,title,year)VALUES(7,9007,'Quillmoor',2001),(8,9008,'Kept',2002);\
+           INSERT INTO movies(id,metadata_id,path)VALUES(7,7,'/movies/Quillmoor'),(8,8,'/movies/Kept');")
+        .await;
+    let (code, body) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Deletes",
+                "webhook",
+                json!({"url":format!("{}/deletes", h.fake_base)}),
+                json!({}),
+                both(
+                    json!({"on_series_delete":true}),
+                    json!({"on_movie_delete":true}),
+                ),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{body}");
+    h.sql("INSERT INTO list_cleanup_effects(media_type,generation,owner_id,external_id,list_id,mode,result)\
+           VALUES('movies',1,7,9007,'00000000-0000-4000-8000-000000000001','remove_delete_files','running');\
+           DELETE FROM movies WHERE id IN (7,8); DELETE FROM series WHERE id=7;")
+        .await;
+    drain(&h).await;
+    let mut deleted: Vec<(String, Value)> = h
+        .seen()
+        .iter()
+        .map(|r| r.json())
+        .map(|j| {
+            let title = j["movie"]["title"]
+                .as_str()
+                .or(j["series"]["title"].as_str())
+                .unwrap()
+                .to_owned();
+            (title, j["deletedFiles"].clone())
+        })
+        .collect();
+    deleted.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        deleted,
+        vec![
+            ("Kept".to_owned(), json!(false)),
+            ("Quillmoor".to_owned(), json!(true)),
+            ("Zephyrine".to_owned(), json!(false)),
+        ]
+    );
+}
