@@ -1,6 +1,6 @@
-# Local metadata exports
+# Local metadata files
 
-Migration 0121 creates two disabled settings. Migration 0122 preserves these settings and adds six more disabled records. Enabling one permits a separate user-requested export. Enabling, disabling and previewing leave media files alone.
+Migration 0121 creates two disabled settings. Migration 0122 preserves these settings and adds six more disabled records. An enabled writer keeps its files current automatically after imports and metadata refreshes (migration 0172, below) and permits a user-requested export. Enabling, disabling and previewing leave media files alone.
 
 | Domain | Implementation | Target ID | Output |
 | --- | --- | --- | --- |
@@ -22,4 +22,36 @@ Use the domain prefix `/api/v1/{domain}/metadata-consumers`.
 
 Preview and write require local database ownership, a symlink-free directory walk, directory creation timestamps and at most 1 MiB of rendered content. Plex mappings use up to 10,000 linked episodes and reject ambiguous multi-season files or combined specials. The movie writer uses available title, year, IMDb ID, runtime, status and genres. These exports do not contact a server or download artwork.
 
-Publication uses a synchronized Linux anonymous temporary file and an atomic link through `/proc/self/fd`. Unsupported filesystems fail closed. An identical single-link regular file is accepted without modification. A different file requires manual reconciliation. The service never overwrites or deletes it. No output ownership record is created, and subsequent edits or renames do not trigger an export. As with imports, operate with exclusive control of library paths. A concurrent external rename during the final link cannot redirect that link away from the pinned directory, but can detach the directory from its expected path.
+Publication uses a synchronized Linux anonymous temporary file and an atomic link through `/proc/self/fd`. Unsupported filesystems fail closed. An identical single-link regular file is accepted without modification. A different file requires manual reconciliation. The export never overwrites or deletes it. A created or identical file is recorded as hrrdarr's (below), so later automatic writes keep it current. As with imports, operate with exclusive control of library paths. A concurrent external rename during the final link cannot redirect that link away from the pinned directory, but can detach the directory from its expected path.
+
+## Automatic writes
+
+Migration 0172 adds two tables.
+
+* `metadata_write_jobs` holds one durable job per series or movie. A committed import (`import_history`) and a metadata refresh that succeeds queue a job, but only while a writer in that domain is enabled. Repeated events coalesce into the one job, and each enqueue bumps its `generation`.
+* `metadata_files` records the sidecars hrrdarr wrote, by path, writer and owner, with a content hash.
+
+The command worker runs one due job per tick, and only when no command is waiting. A job runs under the same library permit as imports and explicit exports. A pass renders every enabled writer's documents for the title through the same planner as preview. Kodi movies are named after the media file, as Radarr's default is. A document is written only next to an existing regular media file.
+
+Ownership is content-addressed. A file at a sidecar path is hrrdarr's only while its bytes hash to the recorded `sha256`, or to the `pending_sha256` recorded before a write that may not have finished. The rules follow from that:
+
+* **Missing file:** created from an anonymous inode and linked. It is never partial.
+* **Identical file:** left untouched. Repeated passes do not rewrite.
+* **hrrdarr's own file:** replaced by `renameat2(RENAME_EXCHANGE)`. The file exchanged out is then checked. If it changed since it was read, it is the user's edit, so it is exchanged back and the new document is dropped.
+* **Anything else:** left exactly as it is. This includes a file that was there first, a file of ours that the user edited, a symbolic link or a hard-linked file. The job fails as `metadata_file_user_owned` and drops the ownership record. The pass still writes the title's other documents.
+
+A pass has a 20-second budget, which keeps it inside the worker's idle deadline. It always handles at least one document. A pass that runs out records where it stopped (`resume_consumer`, `resume_target`), and the next tick continues from there. The first failure is carried in `last_error` while the job stays pending. A pass that finishes deletes its job, unless its generation moved meanwhile, in which case the job runs again. Failures are handled by kind:
+
+* **Fixed failures** fail the job at once. These are a user-owned file, `metadata_shared_episode_file` (a file holding several episodes, which Kodi, WDTV and Roksbox episode documents cannot describe yet), and a title folder that is not directly inside a root folder. The job waits for a retry or the next import or refresh.
+* **Transient failures** (filesystem or storage) retry after 1, 5, 15 and 60 minutes. The fifth failure parks the job.
+
+The catalog (`GET /api/v1/{domain}/metadata-consumers`) includes `jobs`: the queued count and up to 50 failed jobs, each with title, error, affected path and attempts. `POST /retry` with `{}` or `{"owner_id": N}` queues failed jobs again. The settings page lists failures with a retry button for each title and one for all failures.
+
+Not covered yet:
+
+* Renames and folder moves do not carry sidecars along. The rename sidecar allowlist lacks `.xml`.
+* Removing a media file leaves its sidecars.
+* No artwork is written.
+* Writer options beyond `episode_mappings` (certification, image choices, the Kodi movie filename) are not configurable.
+
+Removing a series or movie drops its job and ownership records and deletes no file.

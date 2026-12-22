@@ -1,6 +1,6 @@
 use super::{
     render::{self, Plan},
-    *,
+    sidecars, *,
 };
 use crate::import::scan_fs::DirIdentity;
 use ring::digest::{SHA256, digest};
@@ -243,6 +243,7 @@ pub(super) async fn write(
     if input.proof.len() != 64 || !input.proof.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid());
     }
+    let target_owner = input.target.library_id;
     tokio::time::timeout(BUDGET, async {
         let target = input.target.clone();
         let (prepared, guard) = prepare(&db, consumer, input.target, Some(input.proof)).await?;
@@ -252,12 +253,18 @@ pub(super) async fn write(
             return Err(conflict());
         }
         let (sender, _receiver) = tokio::sync::oneshot::channel();
-        tokio::task::spawn_blocking(move || {
+        let path = FsPath::new(&prepared.plan.folder).join(&prepared.plan.leaf);
+        let path = path.to_str().ok_or_else(invalid)?.to_owned();
+        let content = prepared.plan.content.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            prepared.publish(&sender).map(Json)
+            prepared.publish(&sender)
         })
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())??;
+        // The exported file (created, or found identical) is now hrrdarr's to keep current.
+        sidecars::adopt(&db, consumer, target_owner, &path, &content).await?;
+        Ok(Json(outcome))
     })
     .await
     .map_err(|_| timeout())?

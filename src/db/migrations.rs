@@ -641,4 +641,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "notification_episode_file_episodes",
         include_str!("../../migrations/0171_notification_episode_file_episodes.sql"),
     ),
+    (
+        "metadata_sidecars",
+        include_str!("../../migrations/0172_metadata_sidecars.sql"),
+    ),
 ];

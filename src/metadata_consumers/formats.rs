@@ -126,8 +126,10 @@ pub(super) async fn episode(
         .next()
         .await?
         .ok_or_else(missing)?;
+    // One document per episode file: a file shared by several episodes needs a multi-episode
+    // document this format does not write yet.
     if r.get::<i64>(11)? != 1 {
-        return Err(conflict());
+        return Err(Error(StatusCode::CONFLICT, "metadata_shared_episode_file"));
     }
     let series = xml(&r.get::<String>(1)?)?;
     let title = xml(&r.get::<String>(2)?)?;

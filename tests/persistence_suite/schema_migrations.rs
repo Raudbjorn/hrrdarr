@@ -562,6 +562,13 @@ async fn import_journal_upgrade_rollback_domain_history_and_reopen() -> Result<(
     ] {
         assert!(c.execute(sql, ()).await.is_err(), "accepted {sql}");
     }
+    // A committed import queues an automatic metadata write only in a domain with an enabled
+    // consumer (migration 0172): TV here, not movies.
+    c.execute(
+        "UPDATE metadata_consumers SET enabled=1 WHERE media_type='tv' AND implementation='kodi'",
+        (),
+    )
+    .await?;
     let tx = c.transaction().await?;
     tx.execute_batch("INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256) VALUES('tv','episode',1,7,'/source/tv','/tv/new',12,printf('%064d',0));
         INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256) VALUES('movie','movie',1,7,'/source/movie','/movie/new',34,printf('%064d',1));
@@ -571,6 +578,23 @@ async fn import_journal_upgrade_rollback_domain_history_and_reopen() -> Result<(
         UPDATE import_journal SET stage_json=json_set(stage_json,'$.source_retired',json('true')) WHERE operation_id='movie';
         UPDATE import_journal SET phase='complete'; UPDATE operations SET status='complete';").await?;
     tx.commit().await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM metadata_write_jobs j JOIN episodes e ON e.series_id=j.owner_id
+            WHERE e.id=1 AND j.media_type='tv' AND j.reason='import' AND j.state='pending'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM metadata_write_jobs WHERE media_type='movies'"
+        )
+        .await,
+        0
+    );
     for field in [
         "created.secs_since_epoch",
         "created.nanos_since_epoch",

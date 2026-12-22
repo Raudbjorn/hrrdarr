@@ -1,6 +1,8 @@
-//! Explicit, local sidecar export. Configuration alone never writes media files.
+//! Local metadata sidecars: explicit export, and automatic writes after an import or a metadata
+//! refresh for enabled consumers (`sidecars`). Enabling a consumer writes nothing by itself.
 mod formats;
 mod render;
+pub mod sidecars;
 mod writer;
 use crate::{api::ApiErrorEnvelope, db::Database, import};
 use axum::{
@@ -12,12 +14,15 @@ use axum::{
 };
 use libsql::{Connection, params};
 use serde::{Deserialize, Serialize};
+pub use sidecars::{ConsumerJobFailure, ConsumerJobs, ConsumerRetried, ConsumerRetry};
 use std::sync::Arc;
 use ts_rs::TS;
 
 #[derive(Debug, Serialize, TS)]
 pub struct ConsumerCatalog {
     pub consumers: Vec<ConsumerSetting>,
+    /// Automatic write jobs in this domain: how many are queued, and the ones that failed.
+    pub jobs: ConsumerJobs,
 }
 #[derive(Debug, Serialize, TS)]
 pub struct ConsumerSetting {
@@ -159,6 +164,7 @@ pub fn router(db: Arc<Database>) -> Router {
                 .route(&item, put(update))
                 .route(&format!("{item}/preview"), post(writer::preview))
                 .route(&format!("{item}/write"), post(writer::write))
+                .route(&format!("{prefix}/retry"), post(sidecars::retry))
                 .layer(Extension(consumer))
                 .layer(DefaultBodyLimit::max(4096))
                 .with_state(db.clone()),
@@ -176,8 +182,9 @@ async fn catalog(
     for item in consumer.catalog() {
         consumers.push(item.setting(&tx).await?);
     }
+    let jobs = sidecars::jobs(&tx, consumer.media()).await?;
     tx.commit().await?;
-    Ok(Json(ConsumerCatalog { consumers }))
+    Ok(Json(ConsumerCatalog { consumers, jobs }))
 }
 pub(crate) async fn update(
     State(db): State<Arc<Database>>,

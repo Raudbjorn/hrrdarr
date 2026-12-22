@@ -1899,6 +1899,12 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_detail_facts;
         let previous_episode_file_delete;
         let undo = match name.as_str() {
+            // 0172 adds two tables and their triggers and touches nothing else.
+            "metadata_sidecars" => {
+                "DROP TRIGGER metadata_sidecars_movie_gone; DROP TRIGGER metadata_sidecars_series_gone; \
+                 DROP TRIGGER metadata_write_job_refresh; DROP TRIGGER metadata_write_job_import_movie; \
+                 DROP TRIGGER metadata_write_job_import_episode; DROP TABLE metadata_write_jobs; DROP TABLE metadata_files;"
+            }
             // 0171 adds the unlink table with its two triggers and redefines the episode
             // file-delete trigger; drop them and restore 0125's trigger.
             "notification_episode_file_episodes" => {

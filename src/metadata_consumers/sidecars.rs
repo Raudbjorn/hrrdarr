@@ -1,0 +1,717 @@
+//! Automatic sidecars (migration 0172). An enabled consumer writes its documents after an import or
+//! a successful metadata refresh, through the same `render::plan` the explicit export previews.
+//!
+//! Ownership is content-addressed: a sidecar path is hrrdarr's only while its bytes hash to the
+//! recorded `sha256` or to the `pending_sha256` recorded before a write that may not have finished.
+//! Anything else at that path is the user's and is never replaced or removed; meeting it fails the
+//! job visibly (`metadata_file_user_owned`) and leaves the file as it was.
+use super::{
+    render::{self, Plan},
+    *,
+};
+use ring::digest::{SHA256, digest};
+use rustix::{
+    fs::{self, AtFlags, Mode, OFlags, RenameFlags},
+    io::Errno,
+};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::Path as FsPath,
+};
+
+/// Transient failures retry with these delays; the fifth failure parks the job as `failed`.
+const BACKOFF_SECONDS: [i64; 4] = [60, 300, 900, 3_600];
+const MAX_ATTEMPTS: i64 = 5;
+/// At most this many episode files are written per series pass, as `render` caps episodes.
+const MAX_FILES: i64 = 10_000;
+const FAILURE_LIST: i64 = 50;
+/// A pass stops after this long (inside the worker's idle deadline) and the next one resumes.
+const PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn now() -> Result<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "metadata_clock_error"))
+}
+fn hex(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Failures no retry fixes by itself: the job waits for a retry or the next import or refresh.
+const PERMANENT: [&str; 5] = [
+    "metadata_file_user_owned",
+    "metadata_shared_episode_file",
+    "invalid_metadata_consumer_request",
+    "metadata_consumer_changed",
+    "metadata_root_folder_missing",
+];
+fn permanent(code: &str) -> bool {
+    PERMANENT.contains(&code)
+}
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Created,
+    Replaced,
+    Unchanged,
+    UserOwned,
+}
+
+/// Bytes at `leaf`, or `None` when absent. A link, a hard-linked or non-regular file, or one larger
+/// than any document is not something hrrdarr wrote: it reads as foreign (`Err(true)`).
+fn existing(dir: &File, leaf: &str) -> std::result::Result<Option<Vec<u8>>, bool> {
+    let file: File = match fs::openat(
+        dir,
+        leaf,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd.into(),
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP) => return Err(true),
+        Err(_) => return Err(false),
+    };
+    let m = file.metadata().map_err(|_| false)?;
+    if !m.is_file() || m.nlink() != 1 || m.len() > render::MAX_BYTES as u64 {
+        return Err(true);
+    }
+    let mut bytes = Vec::with_capacity(m.len() as usize);
+    file.take(render::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| false)?;
+    Ok(Some(bytes))
+}
+
+/// A complete, synced anonymous inode holding `content`; nothing is named until it is linked.
+fn stage(dir: &File, content: &[u8]) -> std::result::Result<File, &'static str> {
+    let mut file: File = fs::openat(
+        dir,
+        ".",
+        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
+    )
+    .map_err(|_| "metadata_consumer_filesystem_unavailable")?
+    .into();
+    file.write_all(content)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| "metadata_consumer_filesystem_unavailable")?;
+    Ok(file)
+}
+fn link(dir: &File, staged: &File, name: &str) -> std::result::Result<(), Errno> {
+    let source = format!("/proc/self/fd/{}", staged.as_raw_fd());
+    fs::linkat(fs::CWD, source.as_str(), dir, name, AtFlags::SYMLINK_FOLLOW)
+}
+
+/// Writes `content` at `leaf` unless a foreign file is there. `owned` lists the hashes that mark
+/// the current file as hrrdarr's.
+fn apply(
+    dir: &File,
+    leaf: &str,
+    content: &[u8],
+    owned: &[String],
+) -> std::result::Result<Outcome, &'static str> {
+    const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
+    let current = match existing(dir, leaf) {
+        Ok(current) => current,
+        Err(true) => return Ok(Outcome::UserOwned),
+        Err(false) => return Err(UNAVAILABLE),
+    };
+    let Some(current) = current else {
+        let staged = stage(dir, content)?;
+        return match link(dir, &staged, leaf) {
+            Ok(()) => {
+                dir.sync_all().map_err(|_| UNAVAILABLE)?;
+                Ok(Outcome::Created)
+            }
+            // Something took the name since it was read: it is not ours.
+            Err(Errno::EXIST) => Ok(Outcome::UserOwned),
+            Err(_) => Err(UNAVAILABLE),
+        };
+    };
+    if current == content {
+        return Ok(Outcome::Unchanged);
+    }
+    if !owned.contains(&hex(&current)) {
+        return Ok(Outcome::UserOwned);
+    }
+    // Replace by exchange, then check what was exchanged out: an edit that landed between the read
+    // above and the exchange is the user's, so it is exchanged back and the new document dropped.
+    let staged = stage(dir, content)?;
+    let temporary = format!(".hrrdarr-{}.tmp", uuid::Uuid::new_v4().simple());
+    link(dir, &staged, &temporary).map_err(|_| UNAVAILABLE)?;
+    if fs::renameat_with(dir, temporary.as_str(), dir, leaf, RenameFlags::EXCHANGE).is_err() {
+        let _ = fs::unlinkat(dir, temporary.as_str(), AtFlags::empty());
+        return Err(UNAVAILABLE);
+    }
+    let previous = existing(dir, &temporary);
+    if matches!(&previous, Ok(Some(bytes)) if owned.contains(&hex(bytes))) {
+        fs::unlinkat(dir, temporary.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+        dir.sync_all().map_err(|_| UNAVAILABLE)?;
+        return Ok(Outcome::Replaced);
+    }
+    if fs::renameat_with(dir, temporary.as_str(), dir, leaf, RenameFlags::EXCHANGE).is_err() {
+        // The user's file is still intact under the temporary name; never delete it.
+        eprintln!("event=metadata_sidecar_restore_failed code=filesystem_unavailable");
+        return Err(UNAVAILABLE);
+    }
+    fs::unlinkat(dir, temporary.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+    dir.sync_all().map_err(|_| UNAVAILABLE)?;
+    Ok(Outcome::UserOwned)
+}
+
+/// The library folder's root folder, which `render::plan` requires as the folder's parent.
+async fn targets(c: &Connection, consumer: Consumer, owner: i64) -> Result<Vec<ConsumerTarget>> {
+    let media = consumer.media();
+    let table = if media == "tv" { "series" } else { "movies" };
+    let Some(row) = c
+        .query(&format!("SELECT path FROM {table} WHERE id=?"), [owner])
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(vec![]);
+    };
+    let path: String = row.get(0)?;
+    let parent = FsPath::new(&path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .ok_or_else(invalid)?
+        .to_owned();
+    let root: i64 = c
+        .query(
+            "SELECT id FROM root_folders WHERE media_type=? AND path=?",
+            params![media, parent],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::CONFLICT, "metadata_root_folder_missing"))?
+        .get(0)?;
+    let revision = consumer.setting(c).await?.revision;
+    let target = |episode_id: Option<i64>, use_movie_filename: Option<bool>| ConsumerTarget {
+        episode_id,
+        use_movie_filename,
+        library_id: owner,
+        root_folder_id: root,
+        revision,
+    };
+    use Consumer::*;
+    let mut out = Vec::new();
+    if matches!(
+        consumer,
+        Plex | KodiTv | MediaBrowser | WdtvMovie | RoksboxMovie
+    ) {
+        out.push(target(None, None));
+    }
+    // Radarr's Kodi writer names the movie document after the file unless told otherwise.
+    if matches!(consumer, KodiMovie) {
+        out.push(target(None, Some(true)));
+    }
+    if matches!(consumer, KodiTv | WdtvTv | RoksboxTv) {
+        let mut rows = c
+            .query(
+                "SELECT (SELECT e.id FROM episodes e WHERE e.episode_file_id=f.id ORDER BY e.season,e.number,e.id LIMIT 1)
+                 FROM episode_files f WHERE f.series_id=? ORDER BY f.id LIMIT ?",
+                params![owner, MAX_FILES],
+            )
+            .await?;
+        while let Some(r) = rows.next().await? {
+            if let Some(id) = r.get::<Option<i64>>(0)? {
+                out.push(target(Some(id), None));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The first failure a pass met, and whether a retry may clear it by itself.
+struct Failure {
+    code: &'static str,
+    path: Option<String>,
+}
+
+async fn write(db: &Arc<Database>, consumer: Consumer, owner: i64, plan: Plan) -> Result<()> {
+    let path = FsPath::new(&plan.folder).join(&plan.leaf);
+    let path = path.to_str().ok_or_else(invalid)?.to_owned();
+    let hash = hex(plan.content.as_bytes());
+    let c = db.connect().await?;
+    let mut owned = Vec::new();
+    if let Some(r) = c
+        .query(
+            "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=? AND media_type=? AND implementation=? AND owner_id=?",
+            params![path.clone(), consumer.media(), consumer.name(), owner],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        owned.extend(r.get::<Option<String>>(0)?);
+        owned.extend(r.get::<Option<String>>(1)?);
+    }
+    // Recorded before the write, so a write interrupted after it landed still reads as ours.
+    let at = now()?;
+    c.execute(
+        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,written_at)
+         VALUES(?1,?2,?3,?4,NULL,?5,?6)
+         ON CONFLICT(path) DO UPDATE SET pending_sha256=excluded.pending_sha256,written_at=excluded.written_at
+         WHERE metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
+           AND metadata_files.owner_id=excluded.owner_id",
+        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), at],
+    )
+    .await?;
+    drop(c);
+    let folder = plan.folder.clone();
+    let leaf = plan.leaf.clone();
+    let media = plan.media_leaf.clone();
+    let content = plan.content.into_bytes();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let dir = import::filesystem_directory(FsPath::new(&folder))
+            .map_err(|_| "metadata_consumer_filesystem_unavailable")?;
+        // A document about a media file is only written next to that file.
+        if let Some(media) = media {
+            let present = fs::statat(&dir, media.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|s| fs::FileType::from_raw_mode(s.st_mode) == fs::FileType::RegularFile);
+            if !present {
+                return Ok(None);
+            }
+        }
+        apply(&dir, &leaf, &content, &owned).map(Some)
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|code| Error(StatusCode::SERVICE_UNAVAILABLE, code))?;
+    let c = db.connect().await?;
+    match outcome {
+        Some(Outcome::Created | Outcome::Replaced | Outcome::Unchanged) => {
+            c.execute(
+                "UPDATE metadata_files SET sha256=?2,pending_sha256=NULL,written_at=?3 WHERE path=?1 AND pending_sha256=?2",
+                params![path, hash, at],
+            )
+            .await?;
+            Ok(())
+        }
+        // The media file is gone (a rescan will settle it); leave the record as it was.
+        None => {
+            c.execute(
+                "UPDATE metadata_files SET pending_sha256=NULL WHERE path=? AND sha256 IS NOT NULL",
+                [path.clone()],
+            )
+            .await?;
+            c.execute(
+                "DELETE FROM metadata_files WHERE path=? AND sha256 IS NULL",
+                [path],
+            )
+            .await?;
+            Ok(())
+        }
+        Some(Outcome::UserOwned) => {
+            c.execute(
+                "DELETE FROM metadata_files WHERE path=? AND media_type=? AND implementation=? AND owner_id=?",
+                params![path, consumer.media(), consumer.name(), owner],
+            )
+            .await?;
+            Err(Error(StatusCode::CONFLICT, "metadata_file_user_owned"))
+        }
+    }
+}
+fn unavailable() -> Error {
+    Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "metadata_consumer_filesystem_unavailable",
+    )
+}
+
+async fn media_path(db: &Database, episode: Option<i64>) -> Result<Option<String>> {
+    let Some(episode) = episode else {
+        return Ok(None);
+    };
+    let c = db.connect().await?;
+    let mut rows = c
+        .query(
+            "SELECT f.path FROM episodes e JOIN episode_files f ON f.id=e.episode_file_id WHERE e.id=?",
+            [episode],
+        )
+        .await?;
+    Ok(match rows.next().await? {
+        Some(r) => Some(r.get(0)?),
+        None => None,
+    })
+}
+
+enum Pass {
+    Done(Option<Failure>),
+    /// The budget ran out before document `target` of catalog entry `consumer`.
+    Partial {
+        consumer: usize,
+        target: usize,
+        failure: Option<Failure>,
+    },
+}
+
+/// One pass over every enabled consumer's documents for one owner, from `start`. Later documents
+/// are still written after a failure; the first failure is reported. At least one document is
+/// handled before the budget is checked, so every pass makes progress.
+async fn pass(
+    db: &Arc<Database>,
+    media: &str,
+    owner: i64,
+    start: (usize, usize),
+    deadline: std::time::Instant,
+) -> Result<Pass> {
+    let domain = if media == "tv" {
+        Consumer::Plex
+    } else {
+        Consumer::MediaBrowser
+    };
+    let mut first: Option<Failure> = None;
+    let mut handled = 0usize;
+    for (index, consumer) in domain.catalog().into_iter().enumerate().skip(start.0) {
+        let c = db.connect().await?;
+        if !consumer.setting(&c).await?.enabled {
+            continue;
+        }
+        let targets = match targets(&c, consumer, owner).await {
+            Ok(targets) => targets,
+            Err(Error(_, code)) if permanent(code) || code == "metadata_consumer_not_found" => {
+                first.get_or_insert(Failure { code, path: None });
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        drop(c);
+        let skip = if index == start.0 { start.1 } else { 0 };
+        for (position, target) in targets.into_iter().enumerate().skip(skip) {
+            if handled > 0 && std::time::Instant::now() >= deadline {
+                return Ok(Pass::Partial {
+                    consumer: index,
+                    target: position,
+                    failure: first,
+                });
+            }
+            handled += 1;
+            let episode = target.episode_id;
+            let result = match render::plan(db, consumer, target).await {
+                // The owner, file or episode left since the targets were read.
+                Err(Error(_, "metadata_consumer_not_found")) => continue,
+                // No document path exists yet; an episode's media file locates the failure.
+                Err(e) => Err((e, media_path(db, episode).await?)),
+                Ok(plan) => {
+                    let path = FsPath::new(&plan.folder)
+                        .join(&plan.leaf)
+                        .to_str()
+                        .map(str::to_owned);
+                    write(db, consumer, owner, plan)
+                        .await
+                        .map_err(|e| (e, path))
+                }
+            };
+            match result {
+                Ok(()) => {}
+                Err((Error(_, code), path)) if permanent(code) => {
+                    first.get_or_insert(Failure { code, path });
+                }
+                Err((e, _)) => return Err(e),
+            }
+        }
+    }
+    Ok(Pass::Done(first))
+}
+
+/// Runs one due write job. `Ok(true)` when a job was taken (written, failed or deferred); `Err`
+/// carries the storage error code, and the job is untouched.
+pub async fn execute_due(db: &Arc<Database>) -> std::result::Result<bool, &'static str> {
+    run_due(db, PASS_BUDGET)
+        .await
+        .map_err(|Error(_, code)| code)
+}
+/// Test seam: [`execute_due`] with another pass budget (zero handles one document per pass).
+#[doc(hidden)]
+pub async fn execute_due_within(
+    db: &Arc<Database>,
+    budget: std::time::Duration,
+) -> std::result::Result<bool, &'static str> {
+    run_due(db, budget).await.map_err(|Error(_, code)| code)
+}
+async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool> {
+    if !db.permits_local_imports() {
+        return Ok(false);
+    }
+    let at = now()?;
+    let c = db.connect().await?;
+    let Some(row) = c
+        .query(
+            "SELECT media_type,owner_id,generation,attempts,resume_consumer,resume_target,last_error,last_path FROM metadata_write_jobs
+             WHERE state='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,updated_at,owner_id LIMIT 1",
+            [at],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(false);
+    };
+    let media: String = row.get(0)?;
+    let owner: i64 = row.get(1)?;
+    let generation: i64 = row.get(2)?;
+    let attempts: i64 = row.get(3)?;
+    let start = (row.get::<i64>(4)? as usize, row.get::<i64>(5)? as usize);
+    // A failure an earlier partial pass met; a transient error stored there is not carried.
+    let carried = match row.get::<Option<String>>(6)? {
+        Some(code) => PERMANENT
+            .iter()
+            .find(|known| **known == code)
+            .map(|code| Failure {
+                code,
+                path: row.get::<Option<String>>(7).ok().flatten(),
+            }),
+        None => None,
+    };
+    drop(c);
+    // Serialized with imports and explicit exports; a busy library defers the job to a later tick.
+    let Ok(_guard) = import::acquire_resume_guard(db) else {
+        return Ok(false);
+    };
+    let deadline = std::time::Instant::now() + budget;
+    let result = pass(db, &media, owner, start, deadline).await;
+    let c = db.connect().await?;
+    let at = now()?;
+    let fence = params![media.clone(), owner, generation];
+    let result = match result {
+        Ok(Pass::Partial {
+            consumer,
+            target,
+            failure,
+        }) => {
+            let failure = failure.or(carried);
+            c.execute(
+                "UPDATE metadata_write_jobs SET resume_consumer=?4,resume_target=?5,last_error=?6,last_path=?7,
+                  next_attempt_at=0,updated_at=?8 WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
+                params![
+                    media.clone(),
+                    owner,
+                    generation,
+                    consumer as i64,
+                    target.min(MAX_FILES as usize + 1) as i64,
+                    failure.as_ref().map(|f| f.code),
+                    failure.and_then(|f| f.path),
+                    at
+                ],
+            )
+            .await?;
+            return Ok(true);
+        }
+        Ok(Pass::Done(first)) => Ok(first.or(carried)),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(None) => {
+            c.execute(
+                "DELETE FROM metadata_write_jobs WHERE media_type=? AND owner_id=? AND generation=?",
+                fence,
+            )
+            .await?;
+        }
+        Ok(Some(Failure { code, path })) => {
+            eprintln!("event=metadata_sidecar_failed media={media} owner={owner} code={code}");
+            c.execute(
+                "UPDATE metadata_write_jobs SET state='failed',last_error=?4,last_path=?5,updated_at=?6
+                 WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
+                params![media, owner, generation, code, path, at],
+            )
+            .await?;
+        }
+        Err(Error(_, code)) => {
+            let attempts = attempts + 1;
+            eprintln!(
+                "event=metadata_sidecar_retry media={media} owner={owner} code={code} attempts={attempts}"
+            );
+            let (state, delay) = match BACKOFF_SECONDS.get(attempts as usize - 1) {
+                Some(delay) if attempts < MAX_ATTEMPTS => ("pending", *delay),
+                _ => ("failed", 0),
+            };
+            c.execute(
+                "UPDATE metadata_write_jobs SET state=?4,attempts=?5,next_attempt_at=?6,last_error=?7,last_path=NULL,updated_at=?8
+                 WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
+                params![media, owner, generation, state, attempts.min(MAX_ATTEMPTS), at + delay, code, at],
+            )
+            .await?;
+        }
+    }
+    Ok(true)
+}
+
+/// Records a file an explicit export just created or found identical, so later automatic writes
+/// may keep it current.
+pub(super) async fn adopt(
+    db: &Database,
+    consumer: Consumer,
+    owner: i64,
+    path: &str,
+    content: &str,
+) -> Result<()> {
+    let at = now()?;
+    db.connect().await?.execute(
+        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,written_at)
+         VALUES(?1,?2,?3,?4,?5,NULL,?6)
+         ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256,pending_sha256=NULL,written_at=excluded.written_at
+         WHERE metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
+           AND metadata_files.owner_id=excluded.owner_id",
+        params![path, consumer.media(), consumer.name(), owner, hex(content.as_bytes()), at],
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct ConsumerJobs {
+    pub pending: i64,
+    pub failed: Vec<ConsumerJobFailure>,
+}
+#[derive(Debug, Serialize, TS)]
+pub struct ConsumerJobFailure {
+    pub owner_id: i64,
+    pub title: String,
+    pub error: String,
+    #[ts(optional)]
+    pub path: Option<String>,
+    pub attempts: i64,
+    pub updated_at: i64,
+}
+pub(super) async fn jobs(c: &Connection, media: &str) -> Result<ConsumerJobs> {
+    let pending: i64 = c
+        .query(
+            "SELECT count(*) FROM metadata_write_jobs WHERE media_type=? AND state='pending'",
+            [media],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get(0)?;
+    let title = if media == "tv" {
+        "(SELECT s.title FROM series s WHERE s.id=j.owner_id)"
+    } else {
+        "(SELECT d.title FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=j.owner_id)"
+    };
+    let mut rows = c
+        .query(
+            &format!(
+                "SELECT j.owner_id,coalesce({title},''),j.last_error,j.last_path,j.attempts,j.updated_at
+                 FROM metadata_write_jobs j WHERE j.media_type=? AND j.state='failed'
+                 ORDER BY j.updated_at DESC,j.owner_id LIMIT ?"
+            ),
+            params![media, FAILURE_LIST],
+        )
+        .await?;
+    let mut failed = Vec::new();
+    while let Some(r) = rows.next().await? {
+        failed.push(ConsumerJobFailure {
+            owner_id: r.get(0)?,
+            title: r.get(1)?,
+            error: r.get(2)?,
+            path: r.get(3)?,
+            attempts: r.get(4)?,
+            updated_at: r.get(5)?,
+        });
+    }
+    Ok(ConsumerJobs { pending, failed })
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerRetry {
+    #[ts(optional)]
+    pub owner_id: Option<i64>,
+}
+#[derive(Debug, Serialize, TS)]
+pub struct ConsumerRetried {
+    pub retried: u64,
+}
+/// Returns failed write jobs (one, or every one in the domain) to the queue.
+pub(super) async fn retry(
+    State(db): State<Arc<Database>>,
+    Extension(consumer): Extension<Consumer>,
+    body: std::result::Result<Json<ConsumerRetry>, JsonRejection>,
+) -> Result<Json<ConsumerRetried>> {
+    let Json(input) = body.map_err(|_| invalid())?;
+    if input.owner_id.is_some_and(|id| id <= 0) {
+        return Err(invalid());
+    }
+    let at = now()?;
+    let retried = db
+        .connect()
+        .await?
+        .execute(
+            "UPDATE metadata_write_jobs SET state='pending',reason='retry',attempts=0,next_attempt_at=0,last_error=NULL,
+              last_path=NULL,resume_consumer=0,resume_target=0,generation=min(generation+1,9007199254740991),updated_at=?3
+             WHERE media_type=?1 AND state='failed' AND (?2 IS NULL OR owner_id=?2)",
+            params![consumer.media(), input.owner_id, at],
+        )
+        .await?;
+    Ok(Json(ConsumerRetried { retried }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(std::path::PathBuf);
+    impl Folder {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn folder() -> (Folder, File) {
+        let dir = std::env::temp_dir().join(format!("hrr-sidecar-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = File::open(&dir).unwrap();
+        (Folder(dir), file)
+    }
+
+    #[test]
+    fn writes_new_files_keeps_equal_ones_and_replaces_only_its_own() {
+        let (tmp, dir) = folder();
+        assert_eq!(apply(&dir, "a.nfo", b"one", &[]), Ok(Outcome::Created));
+        assert_eq!(apply(&dir, "a.nfo", b"one", &[]), Ok(Outcome::Unchanged));
+        // Unrecorded content differs: the user's.
+        assert_eq!(apply(&dir, "a.nfo", b"two", &[]), Ok(Outcome::UserOwned));
+        assert_eq!(std::fs::read(tmp.path().join("a.nfo")).unwrap(), b"one");
+        assert_eq!(
+            apply(&dir, "a.nfo", b"two", &[hex(b"one")]),
+            Ok(Outcome::Replaced)
+        );
+        assert_eq!(std::fs::read(tmp.path().join("a.nfo")).unwrap(), b"two");
+        // No temporary name is left behind.
+        let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+        assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn links_and_hard_links_are_never_written_through() {
+        let (tmp, dir) = folder();
+        std::fs::write(tmp.path().join("target"), b"user").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("target"), tmp.path().join("l.nfo")).unwrap();
+        assert_eq!(
+            apply(&dir, "l.nfo", b"doc", &[hex(b"user")]),
+            Ok(Outcome::UserOwned)
+        );
+        std::fs::hard_link(tmp.path().join("target"), tmp.path().join("h.nfo")).unwrap();
+        assert_eq!(
+            apply(&dir, "h.nfo", b"doc", &[hex(b"user")]),
+            Ok(Outcome::UserOwned)
+        );
+        assert_eq!(std::fs::read(tmp.path().join("target")).unwrap(), b"user");
+    }
+}

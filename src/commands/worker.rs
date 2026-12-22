@@ -434,7 +434,14 @@ async fn step(
             Err(error) => eprintln!("event=list_cleanup_removal_failed code={}", error.code),
         }
         let Some(command) = claim(db).await? else {
-            return Ok(false);
+            // Metadata sidecars are written only when no command waits, so they never delay one.
+            return match crate::metadata_consumers::sidecars::execute_due(db).await {
+                Ok(ran) => Ok(ran),
+                Err(code) => {
+                    eprintln!("event=metadata_sidecar_error code={code}");
+                    Ok(false)
+                }
+            };
         };
         crate::import::WORKER_HASH
             .scope(progress, run_claimed(db, client, metadata_client, command))
