@@ -233,6 +233,9 @@ IDs without labels remain visible and unchanged in the draft.
 `frontend/tests/ux-recovery-browser.mjs` covers both behaviours with transport faults injected
 against an in-process mock API; `frontend/tests/notifications-browser.mjs` also lets the real
 fixture commit creates, updates and deletes, drops their responses, and checks recovery by ID.
+The same script configures a movie-only webhook in the Movies scope and checks that a real movie
+add and a kept-files membership removal arrive as `MovieAdded` and `MovieDelete`
+(`deletedFiles: false`) with no series payload, beside the TV series-add delivery.
 
 ## Synology Indexer
 

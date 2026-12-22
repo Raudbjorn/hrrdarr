@@ -137,6 +137,60 @@ try {
 	await panel.getByRole("button", { name: "Delete Hook", exact: true }).click();
 	await panel.getByText("No notifications are configured.").waitFor();
 	assert.equal((await api("/api/v1/notifications")).items.length, 0);
+	// Movie scope: the same flow for a movie-only webhook. Its triggers live in the Movies scope
+	// alone, the draft test reports the movie domain, and a real movie add and a membership removal
+	// (files kept) reach the receiver as movie events with no series payload.
+	await panel.getByLabel("Add notification").selectOption({ label: "Webhook" });
+	await panel.getByLabel("Name", { exact: true }).fill("Movie hook");
+	await panel.getByLabel(/^URL/).fill(`${hook}/movies`);
+	const movieScope = panel.getByRole("group", { name: "Movies scope" }),
+		movieTvScope = panel.getByRole("group", { name: "TV scope" });
+	// A new draft starts TV-only: this one is switched to the movie domain alone.
+	await movieScope.getByLabel("Movies", { exact: true }).check();
+	await movieTvScope.getByLabel("TV", { exact: true }).uncheck();
+	assert.equal(await movieTvScope.getByLabel("On movie added").count(), 0);
+	assert.equal(await movieScope.getByLabel("On series add").count(), 0);
+	await movieScope.getByLabel("On movie added", { exact: true }).check();
+	await movieScope.getByLabel("On movie delete", { exact: true }).check();
+	await panel.getByRole("button", { name: "Test", exact: true }).click();
+	await panel.getByLabel("Test result").waitFor();
+	assert.equal(await panel.getByLabel("Test result").innerText(), "Movies: delivered");
+	await panel.getByRole("button", { name: "Save", exact: true }).click();
+	await panel.getByText('Notification "Movie hook" saved.').waitFor();
+	const movieHook = (await api("/api/v1/notifications")).items;
+	assert.equal(movieHook.length, 1);
+	assert.equal(movieHook[0].tv, null);
+	assert.equal(movieHook[0].movies.triggers.on_movie_added, true);
+	assert.equal(movieHook[0].movies.triggers.on_movie_delete, true);
+	const movieEvents = () => received.filter((r) => r.url === "/movies" && r.body?.eventType !== "Test");
+	await mkdir(`${scratch}/notify-movie`, { recursive: true });
+	const movieAdd = await page.request.post(`${origin}/api/v1/movies/lookup`, {
+		data: { tmdb_id: 203, path: `${scratch}/notify-movie`, settings: { monitored: true, minimum_availability: "released" } },
+	});
+	assert.equal(movieAdd.status(), 201, await movieAdd.text());
+	const movieId = (await movieAdd.json()).id;
+	await until(() => movieEvents().some((r) => r.body.eventType === "MovieAdded"), "movie add delivery");
+	const added = movieEvents().find((r) => r.body.eventType === "MovieAdded").body;
+	assert.equal(added.mediaType, "movies");
+	assert.ok(added.movie.title);
+	assert.equal(added.series, undefined);
+	const removed = await page.request.delete(`${origin}/api/v1/movies/${movieId}`, { data: { delete_files: false } });
+	assert.equal(removed.status(), 204, await removed.text());
+	await until(() => movieEvents().some((r) => r.body.eventType === "MovieDelete"), "movie delete delivery");
+	const deleted = movieEvents().find((r) => r.body.eventType === "MovieDelete").body;
+	assert.equal(deleted.mediaType, "movies");
+	assert.equal(deleted.movie.title, added.movie.title);
+	assert.equal(deleted.deletedFiles, false, "a membership removal keeps the files");
+	assert.equal(deleted.series, undefined);
+	assert.deepEqual(movieEvents().map((r) => r.body.eventType), ["MovieAdded", "MovieDelete"]);
+	assert.ok(!received.some((r) => r.url === "/movies" && r.body?.series), "no TV payload reaches the movie hook");
+	await page.reload();
+	await panel.getByText(/add \(movies\): delivered/).waitFor();
+	await panel.getByRole("button", { name: "Test Movie hook", exact: true }).click();
+	await panel.getByText("Movie hook: Movies: delivered").waitFor();
+	page.once("dialog", (d) => d.accept());
+	await panel.getByRole("button", { name: "Delete Movie hook", exact: true }).click();
+	await panel.getByText("No notifications are configured.").waitFor();
 	// A tag created in Settings -> Tags reaches the scope choices without a page reload, and the
 	// draft in progress survives that catalog refresh.
 	await panel.getByLabel("Add notification").selectOption({ label: "Webhook" });
@@ -304,7 +358,7 @@ try {
 	await page.unroute("**/api/v1/notifications/authorization/complete");
 	assert.deepEqual(errors, []);
 	console.log(
-		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload, a late X start superseded by a save, an address-bar X answer reported from the status read after it.",
+		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, movie scope (draft test, real movie add and kept-files removal delivered as movie events), tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload, a late X start superseded by a save, an address-bar X answer reported from the status read after it.",
 	);
 } catch (error) {
 	await page
