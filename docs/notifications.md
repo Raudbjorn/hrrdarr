@@ -17,6 +17,8 @@ All routes are under `/api/v1/notifications` (generated types: `Notification*` i
 | `POST /{id}/test` | Test one saved notification |
 | `POST /testall` | Test every **enabled** saved notification (disabled ones are skipped and not listed in the result) |
 | `GET /deliveries?limit=` | Recent delivery journal (class codes only) |
+| `GET /{id}/authorization`, `POST /{id}/authorization`, `DELETE /{id}/authorization` | Trakt account connection: status, start a device authorization (`201`), disconnect |
+| `POST /{id}/authorization/poll`, `DELETE /{id}/authorization/session` | Check a pending device authorization (paced by the server), cancel it |
 
 A notification has an `implementation`, non-secret `settings`, write-only `secrets`, and up to two
 **scopes**: `tv` and `movies`. Each scope carries its own trigger set and tag IDs. TV and movie
@@ -179,7 +181,7 @@ update, M manual intervention.
 | media_browser (Emby/Jellyfin) | GDCRAFXHBU | GDRFXHBU |
 | plex | DCRAFX | DRFX |
 | synology_indexer | DCRAF | DRF |
-| trakt | DC | D |
+| trakt | DCAX | DFX |
 
 Rename on push and mail services and movie added on Slack go beyond the parity matrix. They are
 kept because those handlers already delivered them, so no saved trigger stops working. A unit test
@@ -190,13 +192,16 @@ The schema (`GET /api/v1/notifications/schema`) serves the same table as `tv_eve
 `movie_events`. The settings UI offers only those triggers, saving any other trigger is refused,
 and `supportsOn*` in the v3 projection comes from the table. A trigger stored before the table
 existed reads back as off, is never delivered and is cleared by the next save. Synology folder
-removal on deletion and Trakt additions and removals are not delivered yet, so the table omits
-them rather than accepting a trigger that does nothing.
+removal on deletion and Trakt TV file-deletion removal are not delivered yet, so the table omits
+them rather than accepting a trigger that does nothing. Trakt's TV file-deletion removal waits on
+episode identity in the file-delete event, which does not yet name the episodes a file served.
 
 `tests/system_suite/notifications_api.rs::every_destination_delivers_exactly_its_events_in_each_domain`
 sends each listed event in each domain to every HTTP destination one at a time, requires at least
 one request per event and one delivered receipt, and checks that a domain's requests never name
-the other domain's subject. Import complete comes from a real downloaded scan in
+the other domain's subject. Trakt needs collection receipts the generic payloads lack;
+`trakt_delivers_collection_adds_and_removals_in_each_domain` covers its add and removal events in
+both domains instead. Import complete comes from a real downloaded scan in
 `tests/commands_suite/downloaded_scan_commands.rs::a_settled_scan_reaches_every_destination_that_delivers_import_complete`.
 
 Fixed-endpoint providers (Pushover, Telegram, Pushbullet, ...) point at the real vendor hosts; tests
@@ -329,6 +334,15 @@ those messages while still permitting library updates.
 
 ## Not claimed
 
+* A Trakt collection write that was acknowledged just before a crash, and whose delivery is
+  retried after the account token has since been refreshed, is sent again. Request identity
+  includes the credential on purpose (a new credential can mean another account), so the
+  refreshed token makes the acknowledged part look unsent. Adds are idempotent on Trakt; a
+  repeated removal answers "not found" and that delivery is reported failed although its
+  effect happened.
+* Changing a Trakt notification's client ID or secret ends its account connection and any
+  pending authorization in the same save; the next deliveries use the static token, if any,
+  until it is connected again.
 * No real third-party service was contacted; vendor wire formats are unverified against live APIs.
 * Application-update delivery was exercised through `events::emit` with the supervisor's payload shape, not by running a real update trial with destinations configured.
 * The event matrix emits grab, manual intervention, import, rename, add, delete and file delete through `events::emit` with the payload shapes the triggers write, not through each trigger. Email, custom scripts, Synology and Trakt are outside the matrix and keep their dedicated tests.
@@ -351,15 +365,60 @@ those messages while still permitting library updates.
 
 ### Trakt collection imports
 
-Configure `trakt` with separate sealed `client_id` and OAuth user `access_token` secrets.
-Replace expired tokens manually. The adapter never reads the credentials of an import list.
-Test reads account settings without writing to the collection. Select import and optionally
-upgrade triggers. Movies require a TMDB ID. TV imports require a TVDB series ID and 1 to 1000
-distinct numbered episodes. Empty or ambiguous episodes fail before sending a request.
-The adapter checks the collection receipt for missing items and reconciles the added, existing
-and updated counts before recording delivery. A partial response can leave remote changes.
-Inspect the collection before retrying. Automatic authorization and refresh, file metadata,
-non-scan completion, whole-series updates and removals remain open. No live account was tested.
+Configure `trakt` with a sealed `client_id` (and optionally `client_secret`), save it, then
+connect the account: **Connect with Trakt** starts a device authorization
+(`POST /api/v1/notifications/{id}/authorization`) and shows a code to enter on Trakt's
+activation page. The panel polls `…/authorization/poll`; the server contacts Trakt at most once
+per interval Trakt asked for (`next_poll_at` compare-and-set, widened after a slow-down answer),
+never after the code expires, and holds a poll claim until its outcome is recorded. A pasted
+static `access_token` still works while the notification has no connection, and again after
+**Disconnect**; once connected, the connection is the only token deliveries and saved tests use.
+A draft test that edits `access_token`, `client_id` or `client_secret` is the exception: it runs
+without the saved connection, with the draft's static token (or fails with `missing_credentials`
+when it has none), because saving that application change would end the connection. Its result
+says nothing about the connected account. Saving a new `client_id` or `client_secret` ends the
+connection and any pending authorization; a start whose code was issued while that save landed
+answers `409 notification_changed` instead of reviving the old application's code.
+
+The connection lives in `notification_oauth_connections` (migration 0168), sealed with the
+notification key under its own context, separate from the notification's own secrets and from
+import-list grants: the adapter never reads an import list's credentials. A delivery or test
+refreshes the token first when it is due (one day before expiry, or at half its lifetime), using
+the saved notification's client credentials, never a draft's. Refresh tokens are single-use: an
+in-process lock and a revision-checked `refreshing` claim admit one refresh at a time, and an
+answer that is lost or cannot be trusted (timeout after sending, server error, unreadable
+success, a claim older than 120 s) moves the connection to `reconnect_required` and drops the
+token instead of replaying it. If Trakt refuses a token that is at least an hour old, it is
+refreshed once more and the delivery resent once. A delivery without a usable token fails with
+`reconnect_required` (or `missing_credentials` with neither a connection nor a static token);
+token values never appear in responses, the journal or logs. Disconnect forgets the tokens
+locally; revoke the application on Trakt to end the grant there.
+
+Test reads account settings without writing to the collection. Events follow Sonarr's and
+Radarr's Trakt connections (TV `DCAX`, movies `DFX`): imports collect (`POST /sync/collection`),
+a series add collects the **whole show** by TVDB ID (as Sonarr does: every episode Trakt knows is
+marked collected, files or not), and a deleted series, movie or movie file removes the show or
+movie (`POST /sync/collection/remove`). Movies are addressed by TMDB ID, shows by TVDB ID; titles
+are not sent. TV imports require 1 to 1000 distinct numbered episodes; empty or ambiguous lists
+fail before any request.
+
+Collection adds and removals do not commute, so one notification's Trakt deliveries in a domain
+go out in event order: a later delivery is not claimed while an earlier one (including its
+retries and backoff) is still pending, and a delivery that fails permanently releases the ones
+behind it. A retried add therefore never lands after the removal that followed it.
+
+A file deleted for an upgrade is not removed, in either domain, and is delivered without a
+request (it needs no token, so it completes even while the connection awaits reconnection).
+Sonarr and Radarr remove it and then re-add the replacement; skipping it reaches the same end
+state without depending on which of the two events is recorded first. TV episode-file deletion is not delivered yet: it waits on episode identity
+in the file-delete event (deletion paths unlink a file's episodes before deleting it), and a show
+without seasons would remove the whole show.
+
+The adapter checks every receipt: nothing may be listed as not found; an import's added, existing
+and updated counts must equal what was sent (any total for a whole-show add); a removal may remove
+at most what was addressed, and removing items that were not collected succeeds. A partial
+response can leave remote changes; inspect the collection before retrying. File metadata (quality,
+resolution, audio), non-scan completion and live verification remain open.
 
 ### Twitter / X
 

@@ -1,6 +1,7 @@
 //! Notifications (Sonarr "Connections"): registry, durable event outbox, dispatcher and
 //! provider implementations. See `docs/notifications.md` for the contract and its limits.
 pub mod api;
+pub mod authorization;
 pub mod catalog;
 pub mod dispatcher;
 pub mod error;

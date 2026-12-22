@@ -1,5 +1,8 @@
-//! Import receipts only. An empty seasons list could collect an entire show,
-//! so reject incomplete payloads before constructing the request.
+//! Trakt collection writes: imports collect, movie file deletions and owner deletions remove, and a
+//! series add collects the whole show, as Sonarr and Radarr do. Episode lists must be complete and
+//! exact: an empty seasons list would address an entire show, so incomplete payloads fail before
+//! any request (only the deliberate whole-show add and delete omit seasons). TV file deletions are
+//! not handled yet (no episode identities in the event). Every write's receipt is checked.
 use super::{
     BOTH, Build, Config, EventKind, Field, Implementation, ImplementationKind, MediaDomain,
     Message, Outgoing,
@@ -13,13 +16,17 @@ pub(super) fn implementation() -> Implementation {
     Implementation {
         name: "trakt",
         label: "Trakt",
-        description: "Collect imported episodes and movies. Supply a separate Trakt OAuth user token and replace it on expiry. Test reads account settings only. No collection removals.",
+        description: "Collect imported episodes and movies and added series; remove deleted series, movies and movie files from the collection. Save the Trakt client id, then connect the account (renewed automatically) or paste a user token. Test reads account settings only.",
         kind: ImplementationKind::LibraryUpdate,
         domains: BOTH,
         fields: || {
             vec![
                 Field::secret("client_id", "Trakt client ID").required(),
-                Field::secret("access_token", "Trakt OAuth user access token").required(),
+                Field::secret("client_secret", "Trakt client secret")
+                    .help("Optional. Sent only when authorizing and renewing the account connection."),
+                Field::secret("access_token", "Trakt OAuth user access token").help(
+                    "Optional static token, used only while the notification has no account connection.",
+                ),
             ]
         },
         build: Build::CheckedHttp(build, |c, m, _, body| accepted(c, m, body)),
@@ -33,49 +40,137 @@ fn positive(value: &Value) -> Result<u64, &'static str> {
         .ok_or("trakt_missing_identity")
 }
 
-fn build(config: &Config<'_>, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
-    let request = match m.kind {
-        EventKind::Test => Outgoing::get("https://api.trakt.tv/users/settings"),
-        EventKind::Import | EventKind::ImportComplete => {
-            let payload = match m.domain {
-                MediaDomain::Movies => {
-                    json!({"movies":[{"ids":{"tmdb":positive(&m.json["movie"]["tmdbId"])?}}]})
-                }
-                MediaDomain::Tv => {
-                    let id = positive(&m.json["series"]["tvdbId"])?;
-                    let episodes = m.json["episodes"]
-                        .as_array()
-                        .filter(|v| (1..=MAX_EPISODES).contains(&v.len()))
-                        .ok_or("trakt_missing_episodes")?;
-                    let mut groups = BTreeMap::<u64, BTreeSet<u64>>::new();
-                    for episode in episodes {
-                        let season = episode["seasonNumber"]
-                            .as_u64()
-                            .ok_or("trakt_missing_identity")?;
-                        if !groups
-                            .entry(season)
-                            .or_default()
-                            .insert(positive(&episode["episodeNumber"])?)
-                        {
-                            return Err("trakt_duplicate_episode");
-                        }
-                    }
-                    let seasons = groups
-                        .into_iter()
-                        .map(|(season, numbers)| {
-                            let entries = numbers
-                                .into_iter()
-                                .map(|n| json!({"number":n}))
-                                .collect::<Vec<_>>();
-                            json!({"number":season,"episodes":entries})
-                        })
-                        .collect::<Vec<_>>();
-                    json!({"shows":[{"ids":{"tvdb":id},"seasons":seasons}]})
-                }
-            };
-            Outgoing::post_json("https://api.trakt.tv/sync/collection", payload)
+/// How Trakt's answer to one request is checked before the delivery counts.
+enum Receipt {
+    /// Test: the account settings name a user.
+    Account,
+    /// `sync/collection`: nothing unknown, and the added, updated and existing counts of `kind`
+    /// sum to `count` (any sum for a whole show, whose episode count is Trakt's).
+    Collected {
+        kind: &'static str,
+        count: Option<u64>,
+    },
+    /// `sync/collection/remove`: nothing unknown and at most `count` of `kind` removed (any number
+    /// for a whole show). Removing what is not collected removes nothing and still succeeds.
+    Removed {
+        kind: &'static str,
+        count: Option<u64>,
+    },
+}
+
+/// Seasons of exactly the listed episodes, and how many there are. An empty or ambiguous list is
+/// refused: a show without seasons would address the whole show.
+fn seasons(episodes: &Value) -> Result<(Vec<Value>, u64), &'static str> {
+    let episodes = episodes
+        .as_array()
+        .filter(|v| (1..=MAX_EPISODES).contains(&v.len()))
+        .ok_or("trakt_missing_episodes")?;
+    let mut groups = BTreeMap::<u64, BTreeSet<u64>>::new();
+    for episode in episodes {
+        let season = episode["seasonNumber"]
+            .as_u64()
+            .ok_or("trakt_missing_identity")?;
+        if !groups
+            .entry(season)
+            .or_default()
+            .insert(positive(&episode["episodeNumber"])?)
+        {
+            return Err("trakt_duplicate_episode");
         }
-        _ => return Ok(vec![]),
+    }
+    let seasons = groups
+        .into_iter()
+        .map(|(season, numbers)| {
+            let entries = numbers
+                .into_iter()
+                .map(|n| json!({"number":n}))
+                .collect::<Vec<_>>();
+            json!({"number":season,"episodes":entries})
+        })
+        .collect();
+    Ok((seasons, episodes.len() as u64))
+}
+
+/// The request an event asks for, if any. Sonarr and Radarr collect on import (and Sonarr on
+/// series add, for the whole show) and remove on file and owner deletion. A file deleted for an
+/// upgrade is not removed: the replacement's import collects the same items again, and the outbox
+/// does not order deliveries, so a removal delivered after that import would uncollect them.
+/// A TV file deletion sends nothing yet: its event does not name the episodes the file served,
+/// and a show without seasons would address the whole show.
+fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
+    const COLLECT: &str = "https://api.trakt.tv/sync/collection";
+    const REMOVE: &str = "https://api.trakt.tv/sync/collection/remove";
+    let upgrade = m.json["deleteReason"] == "Upgrade";
+    let request = match (m.domain, m.kind) {
+        (_, EventKind::Test) => (
+            Outgoing::get("https://api.trakt.tv/users/settings"),
+            Receipt::Account,
+        ),
+        (_, EventKind::FileDelete) if upgrade => return Ok(None),
+        (MediaDomain::Movies, EventKind::Import) => {
+            let movie = json!({"movies":[{"ids":{"tmdb":positive(&m.json["movie"]["tmdbId"])?}}]});
+            (
+                Outgoing::post_json(COLLECT, movie),
+                Receipt::Collected {
+                    kind: "movies",
+                    count: Some(1),
+                },
+            )
+        }
+        (MediaDomain::Movies, EventKind::FileDelete | EventKind::Delete) => {
+            let movie = json!({"movies":[{"ids":{"tmdb":positive(&m.json["movie"]["tmdbId"])?}}]});
+            (
+                Outgoing::post_json(REMOVE, movie),
+                Receipt::Removed {
+                    kind: "movies",
+                    count: Some(1),
+                },
+            )
+        }
+        (MediaDomain::Tv, EventKind::Import | EventKind::ImportComplete) => {
+            let ids = json!({"tvdb":positive(&m.json["series"]["tvdbId"])?});
+            let (seasons, count) = seasons(&m.json["episodes"])?;
+            (
+                Outgoing::post_json(COLLECT, json!({"shows":[{"ids":ids,"seasons":seasons}]})),
+                Receipt::Collected {
+                    kind: "episodes",
+                    count: Some(count),
+                },
+            )
+        }
+        (MediaDomain::Tv, EventKind::Add) => {
+            let ids = json!({"tvdb":positive(&m.json["series"]["tvdbId"])?});
+            (
+                Outgoing::post_json(COLLECT, json!({"shows":[{"ids":ids}]})),
+                Receipt::Collected {
+                    kind: "episodes",
+                    count: None,
+                },
+            )
+        }
+        (MediaDomain::Tv, EventKind::Delete) => {
+            let ids = json!({"tvdb":positive(&m.json["series"]["tvdbId"])?});
+            (
+                Outgoing::post_json(REMOVE, json!({"shows":[{"ids":ids}]})),
+                Receipt::Removed {
+                    kind: "episodes",
+                    count: None,
+                },
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(request))
+}
+
+/// The event is one Trakt deliberately ignores, such as a file retired by an upgrade.
+pub(super) fn sends_nothing(m: &Message) -> bool {
+    matches!(plan(m), Ok(None))
+}
+
+fn build(config: &Config<'_>, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
+    let Some((request, _)) = plan(m)? else {
+        return Ok(vec![]);
     };
     Ok(vec![
         request
@@ -94,29 +189,40 @@ fn build(config: &Config<'_>, m: &Message) -> Result<Vec<Outgoing>, &'static str
     ])
 }
 
+fn nothing_unknown(body: &Value) -> bool {
+    body["not_found"].as_object().is_some_and(|missing| {
+        missing
+            .values()
+            .all(|v| v.as_array().is_some_and(Vec::is_empty))
+    })
+}
+
 fn accepted(_config: &Config<'_>, m: &Message, body: &Value) -> bool {
-    if m.kind == EventKind::Test {
-        return body["user"]["username"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty());
-    }
-    let (kind, expected) = match m.domain {
-        MediaDomain::Movies => ("movies", 1),
-        MediaDomain::Tv => (
-            "episodes",
-            m.json["episodes"].as_array().map_or(0, Vec::len) as u64,
-        ),
+    let Ok(Some((_, receipt))) = plan(m) else {
+        return false;
     };
-    expected > 0
-        && body["not_found"].as_object().is_some_and(|missing| {
-            missing
-                .values()
-                .all(|v| v.as_array().is_some_and(Vec::is_empty))
-        })
-        && ["added", "updated", "existing"]
-            .into_iter()
-            .try_fold(0u64, |sum, key| sum.checked_add(body[key][kind].as_u64()?))
-            == Some(expected)
+    match receipt {
+        Receipt::Account => body["user"]["username"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        Receipt::Collected { kind, count } => {
+            let total = ["added", "updated", "existing"]
+                .into_iter()
+                .try_fold(0u64, |sum, key| sum.checked_add(body[key][kind].as_u64()?));
+            nothing_unknown(body)
+                && match (count, total) {
+                    (Some(count), Some(total)) => count > 0 && total == count,
+                    (None, total) => total.is_some(),
+                    (Some(_), None) => false,
+                }
+        }
+        Receipt::Removed { kind, count } => {
+            nothing_unknown(body)
+                && body["deleted"][kind]
+                    .as_u64()
+                    .is_some_and(|deleted| count.is_none_or(|count| deleted <= count))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,7 +266,107 @@ mod tests {
             m.json["episodes"] = episodes;
             assert!(build(&config, &m).is_err());
         }
-        m.kind = EventKind::FileDelete;
+        m.kind = EventKind::Rename;
         assert!(build(&config, &m).unwrap().is_empty());
+    }
+
+    fn request(m: &Message) -> (String, Value) {
+        let settings = BTreeMap::new();
+        let secrets = BTreeMap::from([
+            ("client_id".into(), "client".into()),
+            ("access_token".into(), "token".into()),
+        ]);
+        let config = Config {
+            settings: &settings,
+            secrets: &secrets,
+        };
+        let mut requests = build(&config, m).unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = requests.remove(0);
+        let Body::Json(body) = request.body else {
+            panic!("expected JSON")
+        };
+        (request.url, body)
+    }
+    fn receipt(m: &Message, body: Value) -> bool {
+        let settings = BTreeMap::new();
+        let secrets = BTreeMap::new();
+        let config = Config {
+            settings: &settings,
+            secrets: &secrets,
+        };
+        accepted(&config, m, &body)
+    }
+
+    #[test]
+    fn trakt_removes_exactly_what_a_deletion_addresses_and_collects_added_shows() {
+        let mut m = test_message(MediaDomain::Tv);
+        m.json = json!({"series":{"tvdbId":7},"episodes":[{"seasonNumber":2,"episodeNumber":5}],"deleteReason":"Manual"});
+        let remove = "https://api.trakt.tv/sync/collection/remove";
+        let none = json!({"movies":[],"shows":[],"seasons":[],"episodes":[],"people":[]});
+        // TV file deletions are pending: nothing is sent, whatever the payload, and before any
+        // identity or credential is needed.
+        m.kind = EventKind::FileDelete;
+        assert!(plan(&m).unwrap().is_none());
+        m.json["series"] = Value::Null;
+        assert!(plan(&m).unwrap().is_none());
+        m.json["series"] = json!({"tvdbId":7});
+
+        m.kind = EventKind::Delete;
+        assert_eq!(
+            request(&m),
+            (remove.into(), json!({"shows":[{"ids":{"tvdb":7}}]}))
+        );
+        assert!(receipt(
+            &m,
+            json!({"deleted":{"episodes":40},"not_found":none})
+        ));
+        assert!(!receipt(&m, json!({"deleted":{},"not_found":none})));
+        m.kind = EventKind::Add;
+        assert_eq!(
+            request(&m),
+            (
+                "https://api.trakt.tv/sync/collection".into(),
+                json!({"shows":[{"ids":{"tvdb":7}}]})
+            )
+        );
+        assert!(receipt(
+            &m,
+            json!({"added":{"episodes":12},"updated":{"episodes":0},"existing":{"episodes":3},"not_found":none})
+        ));
+        assert!(!receipt(
+            &m,
+            json!({"added":{"episodes":12},"existing":{"episodes":3},"not_found":none})
+        ));
+        m.json["series"]["tvdbId"] = Value::Null;
+        assert_eq!(plan(&m).err(), Some("trakt_missing_identity"));
+
+        let mut m = test_message(MediaDomain::Movies);
+        m.json = json!({"movie":{"tmdbId":201},"deleteReason":"Manual"});
+        for kind in [EventKind::FileDelete, EventKind::Delete] {
+            m.kind = kind;
+            assert_eq!(
+                request(&m),
+                (remove.into(), json!({"movies":[{"ids":{"tmdb":201}}]}))
+            );
+            assert!(receipt(
+                &m,
+                json!({"deleted":{"movies":1},"not_found":none})
+            ));
+            assert!(!receipt(
+                &m,
+                json!({"deleted":{"movies":2},"not_found":none})
+            ));
+            assert!(!receipt(
+                &m,
+                json!({"deleted":{"movies":0},"not_found":{"movies":[{}]}})
+            ));
+        }
+        m.kind = EventKind::FileDelete;
+        m.json["deleteReason"] = json!("Upgrade");
+        assert!(plan(&m).unwrap().is_none());
+        // Radarr has no movie-add handler.
+        m.kind = EventKind::Add;
+        assert!(plan(&m).unwrap().is_none());
     }
 }

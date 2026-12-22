@@ -211,6 +211,7 @@ pub fn schemas() -> Vec<ImplementationSchema> {
                 Vec::new()
             },
             fields: (i.fields)(),
+            authorization: super::authorization::method(i.name),
         })
         .collect()
 }
@@ -257,8 +258,9 @@ const EVENTS: &[(&str, &str, &str)] = &[
     // An owner deletion may keep its media, so no folder removal is sent for it yet.
     ("synology_indexer", "DCRAF", "DRF"),
     ("telegram", FULL_TV, FULL_MOVIES),
-    // Collection writes cover imports only; removals and additions are not synchronised yet.
-    ("trakt", "DC", "D"),
+    // Radarr has no movie-add handler; a series add collects the whole show. TV file deletion
+    // waits on the episodes a deleted file served, which the file-delete event does not carry.
+    ("trakt", "DCAX", "DFX"),
     ("twitter", MESSAGE_TV, MESSAGE_MOVIES),
     ("webhook", FULL_TV, FULL_MOVIES),
 ];
@@ -370,6 +372,12 @@ pub fn mask(
 }
 
 /// Library updaters react only to events that change files on disk.
+/// Whether this implementation deliberately sends nothing for the message, so a delivery needs
+/// no credentials (or account token) to complete.
+pub fn sends_nothing(implementation: &str, message: &Message) -> bool {
+    implementation == "trakt" && trakt::sends_nothing(message)
+}
+
 pub fn changes_library(kind: EventKind) -> bool {
     matches!(
         kind,
@@ -431,8 +439,7 @@ mod tests {
     ];
     /// Required events whose handlers do not exist yet. Each removal from this list must come
     /// with the handler and a delivery test.
-    const PENDING: &[(&str, &str, &str)] =
-        &[("synology_indexer", "X", "X"), ("trakt", "AFX", "FX")];
+    const PENDING: &[(&str, &str, &str)] = &[("synology_indexer", "X", "X"), ("trakt", "F", "")];
     /// Delivered events beyond the matrix, kept because handlers already sent them before the
     /// table existed: rename on push and mail services, movie added on Slack.
     const EXTRA: &[(&str, &str, &str)] = &[

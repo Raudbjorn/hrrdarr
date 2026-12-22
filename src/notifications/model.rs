@@ -149,8 +149,87 @@ pub struct Notification {
     pub secrets_configured: Vec<String>,
     pub tv: Option<TvScope>,
     pub movies: Option<MovieScope>,
+    /// Account authorization state; null for implementations without an authorization flow.
+    /// The full status is served by `/api/v1/notifications/{id}/authorization`.
+    pub authorization: Option<AuthorizationState>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Account connection state of a notification. `none`: no connection, so a pasted static token
+/// (if any) is used; once connected the connection is the only token its deliveries use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "NotificationAuthorizationState")]
+pub enum AuthorizationState {
+    None,
+    Connected,
+    /// A token refresh is in flight.
+    Refreshing,
+    /// Deliveries fail with `reconnect_required` until the user authorizes again.
+    ReconnectRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "NotificationAuthorizationSessionStatus")]
+pub enum SessionStatus {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+    Failed,
+}
+impl SessionStatus {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "pending" => Self::Pending,
+            "approved" => Self::Approved,
+            "denied" => Self::Denied,
+            "expired" => Self::Expired,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// A device authorization the user completes on the service's own site. The device code stays
+/// server-side.
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "NotificationAuthorizationSession")]
+pub struct AuthorizationSession {
+    pub status: SessionStatus,
+    /// Code the user enters at `verification_url`.
+    pub user_code: String,
+    pub verification_url: String,
+    /// Seconds between polls the service asked for (raised after a slow-down answer).
+    pub interval_seconds: i64,
+    pub expires_at: i64,
+    /// The server does not contact the service for this session before this time.
+    pub next_poll_at: i64,
+    /// Failure class of a finished session, or the transient class of the last poll while pending.
+    pub error_code: Option<String>,
+    pub created_at: i64,
+}
+
+/// Authorization status of one notification. Tokens and service responses are never part of it.
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "NotificationAuthorization")]
+pub struct Authorization {
+    pub notification_id: Uuid,
+    /// `device` for implementations with an authorization flow, otherwise null.
+    pub method: Option<String>,
+    pub state: AuthorizationState,
+    /// Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
+    /// `refresh_interrupted` or `credentials_unreadable`.
+    pub reason: Option<String>,
+    pub connected_at: Option<i64>,
+    pub refreshed_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    /// The token is refreshed by the first delivery or test after this time.
+    pub refresh_after: Option<i64>,
+    pub session: Option<AuthorizationSession>,
+    /// Server clock (seconds) when this status was read, for countdowns independent of the client clock.
+    pub server_time: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
@@ -217,6 +296,8 @@ pub struct ImplementationSchema {
     /// The events delivered for movies, in matrix order; empty without the movie domain.
     pub movie_events: Vec<super::events::EventKind>,
     pub fields: Vec<Field>,
+    /// `device` when a saved notification can be connected to an account, otherwise null.
+    pub authorization: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]

@@ -1,4 +1,4 @@
-import type { MovieNotificationTriggers, Notification, NotificationDelivery, NotificationEventKind, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
+import type { MovieNotificationTriggers, Notification, NotificationAuthorization, NotificationDelivery, NotificationEventKind, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
 import type { Result } from './api';
 
 /** `event` is the delivered event the trigger selects; a trigger shows only where the implementation delivers it. */
@@ -151,6 +151,9 @@ export function buildInput(draft: NotificationDraft, impl: NotificationImplement
 // Failure classes whose code alone does not tell the operator what to change.
 const ERROR_HINTS: ReadonlyMap<string, string> = new Map([
   ['script_not_allowed', 'the script path is not listed in the server setting HRRDARR_ALLOWED_SCRIPT_PATHS'],
+  ['reconnect_required', 'the account connection must be renewed; open Authorization and reconnect'],
+  ['authorization_refreshing', 'another worker is renewing the account token; this is retried'],
+  ['missing_credentials', 'connect the account under Authorization or save a token'],
 ]);
 
 /** A failure class code, with a plain-language hint where the code alone is not actionable. */
@@ -190,3 +193,54 @@ export const supportedTriggers = (defs: readonly TriggerDef<Record<string, boole
   defs.filter(def => events.includes(def.event));
 
 export const triggersOn = (triggers: Record<string, boolean>): number => Object.values(triggers).filter(Boolean).length;
+
+/** Why a notification's account connection needs the user again. */
+const NOTIFICATION_RECONNECT_REASONS: Readonly<Record<string, string>> = {
+  refresh_rejected: 'Trakt refused the stored refresh token (it was revoked, expired or replaced).',
+  refresh_ambiguous: 'A token refresh was sent but its answer was lost or unusable, so the old token may already be spent.',
+  refresh_interrupted: 'A token refresh was interrupted before its answer was saved, so the old token may already be spent.',
+  credentials_unreadable: 'The stored tokens could not be read with the current key.',
+};
+/** Outcome classes of a finished device session. */
+const NOTIFICATION_SESSION_ERRORS: Readonly<Record<string, string>> = {
+  already_used: 'This code was already approved but its tokens were not received. Start again.',
+  invalid_code: 'Trakt no longer recognises this code. Start again.',
+  client_rejected: 'Trakt rejected the client id or client secret. Check them, save the notification, and start again.',
+  invalid_response: 'Trakt answered with data that could not be used. Start again.',
+  invalid_settings: 'The notification has no Trakt client id. Edit it, then start again.',
+  credentials_unreadable: 'The pending code could not be read with the current key. Start again.',
+  slow_down: 'Trakt asked to check less often; the interval was widened.',
+  server_error: 'Trakt reported an error; checking continues at the interval.',
+  timeout: 'Trakt did not answer in time; checking continues at the interval.',
+  transport: 'Trakt could not be reached; checking continues at the interval.',
+  rejected: 'Trakt refused the check; checking continues at the interval.',
+};
+
+/** One sentence for a notification's account connection. */
+export function describeNotificationAuthorization(a: NotificationAuthorization): string {
+  switch (a.state) {
+    case 'connected': return a.refresh_after === null
+      ? 'Connected with Trakt. Deliveries use this authorization.'
+      : `Connected with Trakt. Deliveries use this authorization; its token is renewed automatically by the first delivery or test after ${new Date(a.refresh_after * 1000).toLocaleString()}.`;
+    case 'refreshing': return 'Connected with Trakt; the token is being renewed.';
+    case 'reconnect_required': return `Reconnect required: ${NOTIFICATION_RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.'} Deliveries fail until it is connected again.`;
+    default: return 'Not connected. Deliveries use the saved static token, if any.';
+  }
+}
+
+/** One sentence for the device session, if any. */
+export function describeNotificationSession(a: NotificationAuthorization): string {
+  const s = a.session;
+  if (!s) return '';
+  switch (s.status) {
+    case 'pending': {
+      if (a.server_time >= s.expires_at) return 'The code expired before it was approved. Start again.';
+      const extra = s.error_code ? ` ${NOTIFICATION_SESSION_ERRORS[s.error_code] ?? ''}` : '';
+      return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${extra}`.trim();
+    }
+    case 'approved': return a.state === 'connected' || a.state === 'refreshing' ? 'Authorization approved. The notification is connected.' : '';
+    case 'denied': return 'Authorization was denied on Trakt. Start again to retry.';
+    case 'expired': return 'The code expired before it was approved. Start again.';
+    default: return NOTIFICATION_SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.';
+  }
+}

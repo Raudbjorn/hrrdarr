@@ -21,6 +21,7 @@ use std::{
 const KEY_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const FIXED_ORIGINS: &[&str] = &[
     "https://api.trakt.tv",
+    "https://auth.trakt.tv",
     "https://api.x.com",
     "https://api.telegram.org",
     "https://api.pushover.net",
@@ -58,6 +59,92 @@ struct Fake {
     seen: Arc<Mutex<Vec<Captured>>>,
     /// Status returned for targets containing "/fail".
     fail_status: Arc<Mutex<u16>>,
+    trakt: Arc<Mutex<TraktFake>>,
+}
+
+/// Trakt's authorization host and account checks. Every credential it issues carries `SECRET`.
+#[derive(Default)]
+struct TraktFake {
+    devices: u32,
+    /// Device-token answers, in order; `400` (pending) once exhausted.
+    polls: std::collections::VecDeque<u16>,
+    issued: u32,
+    /// Unspent refresh tokens: a rotation spends the one presented.
+    refresh: std::collections::HashSet<String>,
+    /// `200` rotates, `400` rejects, `502` spends the token and answers a server error.
+    refresh_status: u16,
+    refresh_delay: std::time::Duration,
+    device_delay: std::time::Duration,
+    /// API reads and writes with this bearer answer `401`.
+    revoked: Option<String>,
+    /// Answer for `/sync/collection/remove`, when set.
+    removed: Option<Value>,
+    /// Answer for `/sync/collection`, when set.
+    added: Option<Value>,
+    /// Status for `/sync/collection`, when set.
+    collect_status: Option<u16>,
+}
+impl TraktFake {
+    fn issue(&mut self) -> Value {
+        self.issued += 1;
+        let refresh = format!("REFRESH-SECRET-{}", self.issued);
+        self.refresh.insert(refresh.clone());
+        json!({"access_token":format!("ACCESS-SECRET-{}",self.issued),"token_type":"bearer",
+            "expires_in":7200,"refresh_token":refresh,"scope":"public","created_at":1})
+    }
+}
+fn trakt_auth(fake: &Fake, path: &str, body: &Bytes) -> Option<axum::response::Response> {
+    let request: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let mut t = fake.trakt.lock().unwrap();
+    let answer = |status: u16, body: Value| {
+        (StatusCode::from_u16(status).unwrap(), body.to_string()).into_response()
+    };
+    Some(match path {
+        "/oauth/device/code" if request["client_id"] == "fixture-app" => {
+            t.devices += 1;
+            answer(
+                200,
+                json!({"device_code":format!("DEVICE-SECRET-{}",t.devices),"user_code":format!("UC{:02}-XY",t.devices),
+                    "verification_url":"https://trakt.example/activate","expires_in":600,"interval":30}),
+            )
+        }
+        "/oauth/device/code" => answer(401, json!({})),
+        "/oauth/device/token" => {
+            if request["code"] != format!("DEVICE-SECRET-{}", t.devices) {
+                return Some(answer(404, json!({})));
+            }
+            match t.polls.pop_front().unwrap_or(400) {
+                200 => {
+                    let pair = t.issue();
+                    answer(200, pair)
+                }
+                status => answer(status, json!({})),
+            }
+        }
+        "/oauth/token" => {
+            let presented = request["refresh_token"].as_str().unwrap_or("").to_owned();
+            let unspent = t.refresh.remove(&presented);
+            match t.refresh_status {
+                _ if request["grant_type"] != "refresh_token"
+                    || request["client_id"] != "fixture-app" =>
+                {
+                    answer(401, json!({}))
+                }
+                0 | 200 if unspent => {
+                    let pair = t.issue();
+                    answer(200, pair)
+                }
+                0 | 200 | 400 => {
+                    if unspent {
+                        t.refresh.insert(presented);
+                    }
+                    answer(400, json!({"error":"invalid_grant","detail":"SECRET-BODY"}))
+                }
+                status => answer(status, json!({"detail":"SECRET-BODY"})),
+            }
+        }
+        _ => return None,
+    })
 }
 async fn fake_handler(
     State(fake): State<Fake>,
@@ -81,6 +168,22 @@ async fn fake_handler(
     if target.contains("/slow") {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
+    if uri.path() == "/oauth/token" {
+        let delay = fake.trakt.lock().unwrap().refresh_delay;
+        tokio::time::sleep(delay).await;
+    }
+    if uri.path() == "/oauth/device/code" {
+        let delay = fake.trakt.lock().unwrap().device_delay;
+        tokio::time::sleep(delay).await;
+    }
+    if let Some(response) = trakt_auth(&fake, uri.path(), &body) {
+        return response;
+    }
+    let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let revoked = fake.trakt.lock().unwrap().revoked.clone();
+    if revoked.is_some_and(|r| bearer == Some(&format!("Bearer {r}")[..])) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     // "/fail" in the target, or a FAILME marker in the body (one request of a multi-request
     // delivery), answers `fail_status`.
     if target.contains("/fail") || String::from_utf8_lossy(&body).contains("FAILME") {
@@ -99,6 +202,21 @@ async fn fake_handler(
         return json!({"user":{"username":"fixture"}})
             .to_string()
             .into_response();
+    }
+    if uri.path() == "/sync/collection/remove"
+        && let Some(answer) = fake.trakt.lock().unwrap().removed.clone()
+    {
+        return answer.to_string().into_response();
+    }
+    if uri.path() == "/sync/collection"
+        && let Some(status) = fake.trakt.lock().unwrap().collect_status
+    {
+        return StatusCode::from_u16(status).unwrap().into_response();
+    }
+    if uri.path() == "/sync/collection"
+        && let Some(answer) = fake.trakt.lock().unwrap().added.clone()
+    {
+        return answer.to_string().into_response();
     }
     if uri.path() == "/sync/collection" {
         return json!({"added":{"movies":1},"existing":{"movies":0},"updated":{"movies":0},"not_found":{"movies":[]}}).to_string().into_response();
@@ -3018,7 +3136,15 @@ async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_deliver
     // Saving the row as read succeeds, because the masked trigger is not resent, and clears it.
     let mut edit = read.clone();
     edit["secrets"] = json!({});
-    for k in ["id", "secrets_configured", "created_at", "updated_at"] {
+    // `authorization` joined the read-only fields with the Trakt account connection (#125); like
+    // the others it is server state, so a client strips it before writing the row back.
+    for k in [
+        "id",
+        "secrets_configured",
+        "authorization",
+        "created_at",
+        "updated_at",
+    ] {
         edit.as_object_mut().unwrap().remove(k);
     }
     let (code, resaved) = h
@@ -3059,4 +3185,918 @@ async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_deliver
             .await,
         0
     );
+}
+
+// ---- Trakt account authorization (#125) ----
+
+const TRAKT_SCOPE: fn() -> Value = || both(json!({"on_import":true}), json!({"on_import":true}));
+
+async fn trakt_notification(h: &Harness, secrets: Value) -> String {
+    let (code, saved) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input("Trakt", "trakt", json!({}), secrets, TRAKT_SCOPE()),
+        )
+        .await;
+    assert_eq!(code, 201, "{saved}");
+    assert_eq!(saved["authorization"], "none", "{saved}");
+    saved["id"].as_str().unwrap().to_owned()
+}
+async fn authorization(h: &Harness, method: &str, id: &str, suffix: &str) -> (u16, Value) {
+    h.call(
+        method,
+        &format!("/api/v1/notifications/{id}/authorization{suffix}"),
+        json!(null),
+    )
+    .await
+}
+/// Starts a device authorization and approves it on the first poll.
+async fn connect_trakt(h: &Harness, id: &str) -> Value {
+    h.fake.trakt.lock().unwrap().polls.push_back(200);
+    let (code, started) = authorization(h, "POST", id, "").await;
+    assert_eq!(code, 201, "{started}");
+    h.sql("UPDATE notification_oauth_sessions SET next_poll_at=0")
+        .await;
+    let (code, status) = authorization(h, "POST", id, "/poll").await;
+    assert_eq!(code, 200, "{status}");
+    assert_eq!(status["state"], "connected", "{status}");
+    status
+}
+/// Seeds one series and one movie before any notification exists.
+async fn trakt_library(h: &Harness) {
+    h.sql("INSERT INTO series(id,title,year,tvdb_id,path)VALUES(7,'Zephyrine',2020,7001,'/tv/Zephyrine');\
+           INSERT INTO seasons(series_id,number)VALUES(7,1);\
+           INSERT INTO episodes(id,series_id,season,number,title)VALUES(71,7,1,1,'Pilot'),(72,7,1,2,'Second');\
+           INSERT INTO movie_metadata(id,tmdb_id,title,year)VALUES(7,9007,'Quillmoor',2001);\
+           INSERT INTO movies(id,metadata_id,path)VALUES(7,7,'/movies/Quillmoor');")
+        .await;
+}
+/// Records one movie import for delivery.
+async fn movie_import(h: &Harness) {
+    use events::{EventKind as K, Scope};
+    let c = h.db.connect().await.unwrap();
+    events::emit(
+        &c,
+        K::Import,
+        Scope::Domain(hrrdarr::api::MediaDomain::Movies),
+        Some(7),
+        &json!({"operation_id":"op","path":"/movies/Quillmoor/q.mkv","source_path":"/d/q.mkv","size":5}),
+    )
+    .await
+    .unwrap()
+    .expect("an import trigger is enabled");
+}
+fn bearers(h: &Harness, path: &str) -> Vec<String> {
+    h.seen()
+        .iter()
+        .filter(|r| r.target == path)
+        .map(|r| r.headers.get("authorization").cloned().unwrap_or_default())
+        .collect()
+}
+fn trakt_requests(h: &Harness, path: &str) -> Vec<Captured> {
+    h.seen().into_iter().filter(|r| r.target == path).collect()
+}
+async fn last_delivery(h: &Harness) -> (String, String) {
+    let c = h.db.connect().await.unwrap();
+    let mut rows = c
+        .query(
+            "SELECT state,coalesce(last_error,'') FROM notification_deliveries ORDER BY id DESC LIMIT 1",
+            (),
+        )
+        .await
+        .unwrap();
+    let r = rows.next().await.unwrap().unwrap();
+    (r.get(0).unwrap(), r.get(1).unwrap())
+}
+async fn read_notification(h: &Harness, id: &str) -> Value {
+    let (code, read) = h
+        .call("GET", &format!("/api/v1/notifications/{id}"), json!(null))
+        .await;
+    assert_eq!(code, 200, "{read}");
+    read
+}
+async fn assert_trakt_secrets_stay_sealed(h: &Harness, id: &str) {
+    for (_, body) in [
+        h.call("GET", "/api/v1/notifications", json!(null)).await,
+        authorization(h, "GET", id, "").await,
+        h.call("GET", "/api/v1/notifications/deliveries", json!(null))
+            .await,
+    ] {
+        assert!(!body.to_string().contains("SECRET"), "{body}");
+    }
+    let c = h.db.connect().await.unwrap();
+    for sql in [
+        "SELECT coalesce(credentials,x'') FROM notification_oauth_connections",
+        "SELECT coalesce(device_code,x'') FROM notification_oauth_sessions",
+    ] {
+        let mut rows = c.query(sql, ()).await.unwrap();
+        while let Some(r) = rows.next().await.unwrap() {
+            let blob: Vec<u8> = r.get(0).unwrap();
+            assert!(
+                !blob.windows(6).any(|w| w == b"SECRET"),
+                "plaintext token stored"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn trakt_device_authorization_is_paced_and_deliveries_use_the_connection() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(&h, json!({"client_id":"fixture-app"})).await;
+    let (code, schema) = h
+        .call("GET", "/api/v1/notifications/schema", json!(null))
+        .await;
+    assert_eq!(code, 200);
+    let methods: Vec<_> = schema["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| !i["authorization"].is_null())
+        .map(|i| (i["implementation"].clone(), i["authorization"].clone()))
+        .collect();
+    assert_eq!(methods, vec![(json!("trakt"), json!("device"))]);
+    // Without a connection or a static token there is nothing to send with.
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(
+        last_delivery(&h).await,
+        ("failed".into(), "missing_credentials".into())
+    );
+    assert!(trakt_requests(&h, "/sync/collection").is_empty());
+
+    let (code, started) = authorization(&h, "POST", &id, "").await;
+    assert_eq!(code, 201, "{started}");
+    assert_eq!(started["method"], "device");
+    assert_eq!(started["state"], "none");
+    assert_eq!(started["session"]["status"], "pending");
+    assert_eq!(started["session"]["user_code"], "UC01-XY");
+    let start = trakt_requests(&h, "/oauth/device/code");
+    assert_eq!(start.len(), 1);
+    assert_eq!(start[0].json()["client_id"], "fixture-app");
+
+    // Paced: nothing is sent before next_poll_at, and a claimed poll owns the session.
+    h.sql("UPDATE notification_oauth_sessions SET next_poll_at=next_poll_at+600")
+        .await;
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["session"]["status"], "pending", "{status}");
+    h.sql("UPDATE notification_oauth_sessions SET next_poll_at=0,poll_claimed_at=CAST(strftime('%s','now') AS INTEGER)")
+        .await;
+    authorization(&h, "POST", &id, "/poll").await;
+    assert!(trakt_requests(&h, "/oauth/device/token").is_empty());
+    // A stale claim lost its outcome: the next due poll proceeds. Trakt answers pending.
+    h.sql("UPDATE notification_oauth_sessions SET poll_claimed_at=1")
+        .await;
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["session"]["status"], "pending", "{status}");
+    assert!(status["session"]["next_poll_at"].as_i64().unwrap() > 0);
+    let polls = trakt_requests(&h, "/oauth/device/token");
+    assert_eq!(polls.len(), 1);
+    assert_eq!(polls[0].json()["code"], "DEVICE-SECRET-1");
+    // The interval has not elapsed again: only a report.
+    authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(trakt_requests(&h, "/oauth/device/token").len(), 1);
+
+    h.fake.trakt.lock().unwrap().polls.push_back(200);
+    h.sql("UPDATE notification_oauth_sessions SET next_poll_at=0")
+        .await;
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["state"], "connected", "{status}");
+    assert_eq!(status["session"]["status"], "approved", "{status}");
+    assert!(status["expires_at"].as_i64().unwrap() > status["refresh_after"].as_i64().unwrap());
+    assert_eq!(
+        read_notification(&h, &id).await["authorization"],
+        "connected"
+    );
+
+    h.clear();
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    assert_eq!(
+        bearers(&h, "/sync/collection"),
+        vec!["Bearer ACCESS-SECRET-1"]
+    );
+    let (code, tested) = h
+        .call(
+            "POST",
+            &format!("/api/v1/notifications/{id}/test"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(code, 200, "{tested}");
+    assert!(
+        tested["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "delivered"),
+        "{tested}"
+    );
+    assert_eq!(
+        bearers(&h, "/users/settings"),
+        vec!["Bearer ACCESS-SECRET-1"; 2]
+    );
+    assert!(trakt_requests(&h, "/oauth/token").is_empty());
+    assert_trakt_secrets_stay_sealed(&h, &id).await;
+
+    // Only Trakt notifications can hold a grant, through the API or the database.
+    let (code, hook) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Hook",
+                "webhook",
+                json!({"url":format!("{}/webhook",h.fake_base)}),
+                json!({}),
+                TRAKT_SCOPE(),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{hook}");
+    assert!(hook["authorization"].is_null(), "{hook}");
+    let hook = hook["id"].as_str().unwrap();
+    let (code, refused) = authorization(&h, "POST", hook, "").await;
+    assert_eq!(code, 400, "{refused}");
+    assert_eq!(refused["error"]["code"], "authorization_unsupported");
+    let c = h.db.connect().await.unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO notification_oauth_connections(notification_id,connection_id,state,reason,connected_at,updated_at) VALUES(?,'00000000-0000-0000-0000-000000000000','reconnect_required','x',0,0)",
+            [hook],
+        )
+        .await
+        .is_err()
+    );
+    let (code, _) = authorization(&h, "GET", &uuid::Uuid::new_v4().to_string(), "").await;
+    assert_eq!(code, 404);
+}
+
+#[tokio::test]
+async fn trakt_due_token_is_refreshed_once_for_concurrent_sends_with_saved_credentials() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(&h, json!({"client_id":"fixture-app"})).await;
+    connect_trakt(&h, &id).await;
+    h.clear();
+    h.fake.trakt.lock().unwrap().refresh_delay = std::time::Duration::from_millis(300);
+    h.sql("UPDATE notification_oauth_connections SET refresh_after=0,revision=revision+1")
+        .await;
+    // Two saved tests, each testing both domains at once: four sends wait on one refresh.
+    let path = format!("/api/v1/notifications/{id}/test");
+    let (a, b) = tokio::join!(
+        h.call("POST", &path, json!(null)),
+        h.call("POST", &path, json!(null))
+    );
+    for (code, result) in [a, b] {
+        assert_eq!(code, 200, "{result}");
+        assert!(
+            result["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["status"] == "delivered"),
+            "{result}"
+        );
+    }
+    let refreshes = trakt_requests(&h, "/oauth/token");
+    assert_eq!(refreshes.len(), 1);
+    let sent = refreshes[0].json();
+    assert_eq!(sent["refresh_token"], "REFRESH-SECRET-1");
+    assert_eq!(sent["client_id"], "fixture-app");
+    assert_eq!(sent["redirect_uri"], "urn:ietf:wg:oauth:2.0:oob");
+    assert_eq!(
+        bearers(&h, "/users/settings"),
+        vec!["Bearer ACCESS-SECRET-2"; 4]
+    );
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "connected", "{status}");
+    assert!(status["refreshed_at"].is_i64(), "{status}");
+
+    // A draft that edits the application is tested without the saved grant, so a due grant
+    // is neither refreshed nor spent under the draft's application.
+    h.clear();
+    h.sql("UPDATE notification_oauth_connections SET refresh_after=0,revision=revision+1")
+        .await;
+    let revision = read_notification(&h, &id).await["revision"].clone();
+    let mut draft = input(
+        "Trakt",
+        "trakt",
+        json!({}),
+        json!({"client_id":"draft-app"}),
+        TRAKT_SCOPE(),
+    );
+    draft["revision"] = revision.clone();
+    let (code, result) = h
+        .call(
+            "POST",
+            "/api/v1/notifications/test",
+            json!({"draft":draft,"existing_id":id}),
+        )
+        .await;
+    assert_eq!(code, 200, "{result}");
+    assert!(trakt_requests(&h, "/oauth/token").is_empty());
+
+    // A draft that keeps the saved application refreshes the due grant with the saved ones.
+    h.clear();
+    let mut draft = input("Trakt draft", "trakt", json!({}), json!({}), TRAKT_SCOPE());
+    draft["revision"] = revision;
+    let (code, result) = h
+        .call(
+            "POST",
+            "/api/v1/notifications/test",
+            json!({"draft":draft,"existing_id":id}),
+        )
+        .await;
+    assert_eq!(code, 200, "{result}");
+    let refreshes = trakt_requests(&h, "/oauth/token");
+    assert_eq!(refreshes.len(), 1);
+    assert_eq!(refreshes[0].json()["client_id"], "fixture-app");
+    assert_eq!(refreshes[0].json()["refresh_token"], "REFRESH-SECRET-2");
+
+    // The replacement is stored: the next delivery sends with it and does not refresh.
+    h.clear();
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    assert_eq!(
+        bearers(&h, "/sync/collection"),
+        vec!["Bearer ACCESS-SECRET-3"]
+    );
+    assert!(trakt_requests(&h, "/oauth/token").is_empty());
+    assert_trakt_secrets_stay_sealed(&h, &id).await;
+}
+
+#[tokio::test]
+async fn trakt_lost_or_refused_refreshes_require_reconnect_and_are_never_replayed() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(&h, json!({"client_id":"fixture-app"})).await;
+    for (status, reason) in [
+        (502, "refresh_ambiguous"),
+        (400, "refresh_rejected"),
+        (0, "refresh_interrupted"),
+    ] {
+        connect_trakt(&h, &id).await;
+        h.clear();
+        h.fake.trakt.lock().unwrap().refresh_status = status;
+        if status == 0 {
+            // A refresh whose claimant vanished long ago: the token may be spent.
+            h.sql("UPDATE notification_oauth_connections SET state='refreshing',refresh_claimed_at=1,revision=revision+1")
+                .await;
+        } else {
+            h.sql("UPDATE notification_oauth_connections SET refresh_after=0,revision=revision+1")
+                .await;
+        }
+        movie_import(&h).await;
+        drain(&h).await;
+        assert_eq!(
+            last_delivery(&h).await,
+            ("failed".into(), "reconnect_required".into()),
+            "{reason}"
+        );
+        assert!(
+            trakt_requests(&h, "/sync/collection").is_empty(),
+            "{reason}"
+        );
+        let (_, state) = authorization(&h, "GET", &id, "").await;
+        assert_eq!(state["state"], "reconnect_required", "{state}");
+        assert_eq!(state["reason"], reason, "{state}");
+        assert_eq!(
+            read_notification(&h, &id).await["authorization"],
+            "reconnect_required"
+        );
+        assert_eq!(
+            h.count(
+                "SELECT count(*) FROM notification_oauth_connections WHERE credentials IS NULL"
+            )
+            .await,
+            1
+        );
+        let refreshes = trakt_requests(&h, "/oauth/token").len();
+        assert_eq!(refreshes, usize::from(status != 0), "{reason}");
+        // Nothing is replayed: a later delivery fails the same way without contacting Trakt.
+        movie_import(&h).await;
+        drain(&h).await;
+        assert_eq!(
+            last_delivery(&h).await,
+            ("failed".into(), "reconnect_required".into())
+        );
+        assert_eq!(trakt_requests(&h, "/oauth/token").len(), refreshes);
+        assert!(trakt_requests(&h, "/sync/collection").is_empty());
+        assert_trakt_secrets_stay_sealed(&h, &id).await;
+        h.fake.trakt.lock().unwrap().refresh_status = 200;
+    }
+}
+
+#[tokio::test]
+async fn trakt_static_token_is_used_only_without_a_connection() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(
+        &h,
+        json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+    )
+    .await;
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(bearers(&h, "/sync/collection"), vec!["Bearer fixture-user"]);
+
+    // A started authorization does not replace anything until it is approved; cancel drops it.
+    h.clear();
+    let (code, _) = authorization(&h, "POST", &id, "").await;
+    assert_eq!(code, 201);
+    let (code, cancelled) = authorization(&h, "DELETE", &id, "/session").await;
+    assert_eq!(code, 200, "{cancelled}");
+    assert!(cancelled["session"].is_null(), "{cancelled}");
+    assert_eq!(cancelled["state"], "none");
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(bearers(&h, "/sync/collection"), vec!["Bearer fixture-user"]);
+
+    h.clear();
+    connect_trakt(&h, &id).await;
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(
+        bearers(&h, "/sync/collection"),
+        vec!["Bearer ACCESS-SECRET-1"]
+    );
+
+    h.clear();
+    let (code, disconnected) = authorization(&h, "DELETE", &id, "").await;
+    assert_eq!(code, 200, "{disconnected}");
+    assert_eq!(disconnected["state"], "none");
+    assert!(disconnected["session"].is_null());
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_oauth_connections")
+            .await,
+        0
+    );
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(bearers(&h, "/sync/collection"), vec!["Bearer fixture-user"]);
+    // Deleting the notification removes its grant.
+    connect_trakt(&h, &id).await;
+    let (code, _) = h
+        .call(
+            "DELETE",
+            &format!("/api/v1/notifications/{id}"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(code, 204);
+    assert_eq!(
+        h.count("SELECT (SELECT count(*) FROM notification_oauth_connections)+(SELECT count(*) FROM notification_oauth_sessions)")
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn trakt_rejected_token_is_refreshed_once_only_when_it_is_not_brand_new() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(&h, json!({"client_id":"fixture-app"})).await;
+    connect_trakt(&h, &id).await;
+    // An hour-old token that Trakt now refuses: refresh once and resend.
+    h.sql("UPDATE notification_oauth_connections SET connected_at=connected_at-7200,revision=revision+1")
+        .await;
+    h.fake.trakt.lock().unwrap().revoked = Some("ACCESS-SECRET-1".into());
+    h.clear();
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    assert_eq!(
+        bearers(&h, "/sync/collection"),
+        vec!["Bearer ACCESS-SECRET-1", "Bearer ACCESS-SECRET-2"]
+    );
+    assert_eq!(trakt_requests(&h, "/oauth/token").len(), 1);
+    // The fresh token is refused too: it is brand new, so it is not rotated again.
+    h.fake.trakt.lock().unwrap().revoked = Some("ACCESS-SECRET-2".into());
+    h.clear();
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(
+        last_delivery(&h).await,
+        ("failed".into(), "authentication".into())
+    );
+    assert!(trakt_requests(&h, "/oauth/token").is_empty());
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "connected", "{status}");
+}
+
+/// #125: Trakt removes from the collection on owner deletion in both domains and on movie file
+/// deletion, and collects a whole show on series add, as Sonarr and Radarr do, with every receipt
+/// checked. TV file deletion stays pending: its event does not name the file's episodes.
+#[tokio::test]
+async fn trakt_delivers_collection_adds_and_removals_in_each_domain() {
+    use events::{EventKind as K, Scope};
+    use hrrdarr::api::MediaDomain;
+    let h = harness().await;
+    trakt_library(&h).await;
+    let (code, schema) = h
+        .call("GET", "/api/v1/notifications/schema", json!(null))
+        .await;
+    assert_eq!(code, 200);
+    let trakt = schema["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["implementation"] == "trakt")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        trakt["tv_events"],
+        json!(["import", "import_complete", "add", "delete"])
+    );
+    assert_eq!(
+        trakt["movie_events"],
+        json!(["import", "file_delete", "delete"])
+    );
+    let triggers = |domain: &str, events: &Value| {
+        let mut triggers = json!({});
+        for event in events.as_array().unwrap() {
+            for key in trigger_keys(domain, event.as_str().unwrap()) {
+                triggers[*key] = json!(true);
+            }
+        }
+        // Upgrade retirements are delivered too, so their (empty) handling is observable.
+        if domain == "movies" {
+            triggers["on_movie_file_delete_for_upgrade"] = json!(true);
+        }
+        json!({"triggers":triggers})
+    };
+    let (code, saved) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Trakt",
+                "trakt",
+                json!({}),
+                json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+                json!({"tv":triggers("tv",&trakt["tv_events"]),"movies":triggers("movies",&trakt["movie_events"])}),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{saved}");
+    // TV file deletion is pending, so its trigger is refused rather than stored and dropped.
+    let (code, refused) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Trakt TV files",
+                "trakt",
+                json!({}),
+                json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+                tv_only(json!({"on_episode_file_delete":true})),
+            ),
+        )
+        .await;
+    assert_eq!(code, 400, "{refused}");
+    assert_eq!(refused["error"]["code"], "notification_event_unsupported");
+    let none = json!({"movies":[],"shows":[],"seasons":[],"episodes":[],"people":[]});
+    {
+        let mut t = h.fake.trakt.lock().unwrap();
+        t.removed = Some(json!({"deleted":{"movies":1,"episodes":1},"not_found":none}));
+        t.added = Some(
+            json!({"added":{"movies":0,"episodes":12},"updated":{"movies":0,"episodes":0},"existing":{"movies":0,"episodes":0},"not_found":none}),
+        );
+    }
+    let c = h.db.connect().await.unwrap();
+    let only = |h: &Harness| -> Captured {
+        let seen = h.seen();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        let request = seen[0].clone();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.headers["authorization"], "Bearer fixture-user");
+        assert_eq!(request.headers["trakt-api-key"], "fixture-app");
+        request
+    };
+
+    // TV series add: the real insert trigger; the whole show is collected.
+    h.clear();
+    h.sql("INSERT INTO series(id,title,year,tvdb_id,path)VALUES(8,'Brightwater',2021,8001,'/tv/Brightwater');")
+        .await;
+    drain(&h).await;
+    let request = only(&h);
+    assert_eq!(request.target, "/sync/collection");
+    assert_eq!(request.json(), json!({"shows":[{"ids":{"tvdb":8001}}]}));
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+
+    // TV and movie owner deletion, movie file deletion: removals by series or movie identity.
+    for (domain, kind, payload, body) in [
+        (
+            MediaDomain::Tv,
+            K::Delete,
+            json!({}),
+            json!({"shows":[{"ids":{"tvdb":7001}}]}),
+        ),
+        (
+            MediaDomain::Movies,
+            K::FileDelete,
+            json!({"path":"/movies/Quillmoor/q.mkv","reason":"Manual"}),
+            json!({"movies":[{"ids":{"tmdb":9007}}]}),
+        ),
+        (
+            MediaDomain::Movies,
+            K::Delete,
+            json!({}),
+            json!({"movies":[{"ids":{"tmdb":9007}}]}),
+        ),
+    ] {
+        h.clear();
+        events::emit(&c, kind, Scope::Domain(domain), Some(7), &payload)
+            .await
+            .unwrap()
+            .expect("the trigger is enabled");
+        drain(&h).await;
+        let request = only(&h);
+        assert_eq!(
+            request.target, "/sync/collection/remove",
+            "{domain:?} {kind:?}"
+        );
+        assert_eq!(request.json(), body, "{domain:?} {kind:?}");
+        assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    }
+
+    // A file retired by an upgrade is not removed: the replacement's import collects it again.
+    h.clear();
+    events::emit(
+        &c,
+        K::FileDelete,
+        Scope::Domain(MediaDomain::Movies),
+        Some(7),
+        &json!({"path":"/movies/Quillmoor/old.mkv","reason":"Upgrade"}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let before = h
+        .count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
+        .await;
+    drain(&h).await;
+    assert!(h.seen().is_empty());
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
+            .await,
+        before + 1,
+        "the upgrade retirement was delivered, without a request"
+    );
+
+    // Trakt naming an unknown item, or removing more than was addressed, is not a receipt.
+    for answer in [
+        json!({"deleted":{"movies":0},"not_found":{"movies":[{"ids":{"tmdb":9007}}]}}),
+        json!({"deleted":{"movies":2},"not_found":none}),
+    ] {
+        h.fake.trakt.lock().unwrap().removed = Some(answer);
+        events::emit(
+            &c,
+            K::Delete,
+            Scope::Domain(MediaDomain::Movies),
+            Some(7),
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drain(&h).await;
+        assert_eq!(
+            last_delivery(&h).await,
+            ("failed".into(), "invalid_receipt".into())
+        );
+    }
+}
+
+/// A grant belongs to the application that approved it: saving a new client ID ends the
+/// connection (and any pending authorization), while other edits keep it. A draft that edits the
+/// static token is tested with that token, not the saved connection's.
+#[tokio::test]
+async fn trakt_app_change_ends_the_connection_and_drafts_test_their_own_token() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(
+        &h,
+        json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+    )
+    .await;
+    connect_trakt(&h, &id).await;
+    let edit = |n: &Value, secrets: Value| {
+        let mut e = n.clone();
+        for k in [
+            "id",
+            "secrets_configured",
+            "created_at",
+            "updated_at",
+            "authorization",
+        ] {
+            e.as_object_mut().unwrap().remove(k);
+        }
+        e["secrets"] = secrets;
+        e
+    };
+    let (_, read) = h
+        .call("GET", &format!("/api/v1/notifications/{id}"), json!(null))
+        .await;
+    let mut renamed = edit(&read, json!({}));
+    renamed["name"] = json!("Trakt renamed");
+    let (code, saved) = h
+        .call("PUT", &format!("/api/v1/notifications/{id}"), renamed)
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["authorization"], "connected", "{saved}");
+
+    h.clear();
+    let draft = edit(&saved, json!({"access_token":"draft-user"}));
+    let (code, tested) = h
+        .call(
+            "POST",
+            "/api/v1/notifications/test",
+            json!({"existing_id":id,"draft":draft}),
+        )
+        .await;
+    assert_eq!(code, 200, "{tested}");
+    // One test per configured domain, each with the draft's token.
+    let tested_with = bearers(&h, "/users/settings");
+    assert!(!tested_with.is_empty());
+    assert!(
+        tested_with.iter().all(|b| b == "Bearer draft-user"),
+        "{tested_with:?}"
+    );
+
+    // A pending reauthorization is ended too.
+    let (code, _) = authorization(&h, "POST", &id, "").await;
+    assert_eq!(code, 201);
+    let (code, changed) = h
+        .call(
+            "PUT",
+            &format!("/api/v1/notifications/{id}"),
+            edit(&saved, json!({"client_id":"other-app"})),
+        )
+        .await;
+    assert_eq!(code, 200, "{changed}");
+    assert_eq!(changed["authorization"], "none", "{changed}");
+    assert_eq!(
+        h.count("SELECT (SELECT count(*) FROM notification_oauth_connections)+(SELECT count(*) FROM notification_oauth_sessions)")
+            .await,
+        0
+    );
+    h.clear();
+    movie_import(&h).await;
+    drain(&h).await;
+    assert_eq!(bearers(&h, "/sync/collection"), vec!["Bearer fixture-user"]);
+    let sent = h.seen();
+    let collect = sent
+        .iter()
+        .find(|r| r.target == "/sync/collection")
+        .unwrap();
+    assert_eq!(collect.headers["trakt-api-key"], "other-app");
+}
+
+/// A save that changes the application while a device authorization is starting wins: the code
+/// issued to the previous application is not stored as a pending authorization.
+#[tokio::test]
+async fn trakt_app_change_during_a_start_ends_that_start() {
+    let h = harness().await;
+    trakt_library(&h).await;
+    let id = trakt_notification(&h, json!({"client_id":"fixture-app"})).await;
+    let (_, read) = h
+        .call("GET", &format!("/api/v1/notifications/{id}"), json!(null))
+        .await;
+    let mut changed = read.clone();
+    for k in [
+        "id",
+        "secrets_configured",
+        "created_at",
+        "updated_at",
+        "authorization",
+    ] {
+        changed.as_object_mut().unwrap().remove(k);
+    }
+    changed["secrets"] = json!({"client_id":"other-app"});
+    h.fake.trakt.lock().unwrap().device_delay = std::time::Duration::from_millis(500);
+    let start = authorization(&h, "POST", &id, "");
+    let save = async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        h.call("PUT", &format!("/api/v1/notifications/{id}"), changed)
+            .await
+    };
+    let ((code, started), (saved, body)) = tokio::join!(start, save);
+    assert_eq!(saved, 200, "{body}");
+    assert_eq!(trakt_requests(&h, "/oauth/device/code").len(), 1);
+    assert_eq!(code, 409, "{started}");
+    assert_eq!(
+        started["error"]["code"], "notification_changed",
+        "{started}"
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_oauth_sessions")
+            .await,
+        0
+    );
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "none", "{status}");
+}
+
+/// Collection writes are not commutative: a removal that follows an add waits while the add (and
+/// its retries) is pending, so a retried add never lands after it. An event Trakt ignores needs
+/// no token, so it is delivered even while the connection awaits reconnection.
+#[tokio::test]
+async fn trakt_collection_writes_keep_event_order_and_ignored_events_need_no_token() {
+    use events::{EventKind as K, Scope};
+    use hrrdarr::api::MediaDomain;
+    let h = harness().await;
+    trakt_library(&h).await;
+    let mut triggers = json!({"on_movie_file_delete_for_upgrade":true});
+    for event in ["import", "file_delete"] {
+        for key in trigger_keys("movies", event) {
+            triggers[*key] = json!(true);
+        }
+    }
+    let (code, saved) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Trakt",
+                "trakt",
+                json!({}),
+                json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+                json!({"movies":{"triggers":triggers}}),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{saved}");
+    let id = saved["id"].as_str().unwrap().to_owned();
+    let none = json!({"movies":[],"shows":[],"seasons":[],"episodes":[],"people":[]});
+    {
+        let mut t = h.fake.trakt.lock().unwrap();
+        t.removed = Some(json!({"deleted":{"movies":1},"not_found":none}));
+        t.collect_status = Some(503);
+    }
+    let c = h.db.connect().await.unwrap();
+    h.clear();
+    movie_import(&h).await;
+    h.pump().await;
+    assert_eq!(trakt_requests(&h, "/sync/collection").len(), 1);
+    events::emit(
+        &c,
+        K::FileDelete,
+        Scope::Domain(MediaDomain::Movies),
+        Some(7),
+        &json!({"path":"/movies/Quillmoor/q.mkv","reason":"Manual"}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    for _ in 0..3 {
+        h.pump().await;
+    }
+    assert!(
+        trakt_requests(&h, "/sync/collection/remove").is_empty(),
+        "the removal waits for the add it follows"
+    );
+
+    h.fake.trakt.lock().unwrap().collect_status = None;
+    h.clear();
+    h.sql("UPDATE notification_deliveries SET next_attempt_at=0")
+        .await;
+    drain(&h).await;
+    let order: Vec<String> = h
+        .seen()
+        .iter()
+        .map(|r| r.target.clone())
+        .filter(|t| t.starts_with("/sync/"))
+        .collect();
+    assert_eq!(order, ["/sync/collection", "/sync/collection/remove"]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state!='delivered'")
+            .await,
+        0
+    );
+
+    // An upgrade retirement sends nothing, so a connection awaiting reconnection cannot fail it.
+    connect_trakt(&h, &id).await;
+    h.sql("UPDATE notification_oauth_connections SET state='reconnect_required',reason='refresh_rejected',credentials=NULL,expires_at=NULL,refresh_after=NULL,revision=revision+1")
+        .await;
+    h.clear();
+    events::emit(
+        &c,
+        K::FileDelete,
+        Scope::Domain(MediaDomain::Movies),
+        Some(7),
+        &json!({"path":"/movies/Quillmoor/old.mkv","reason":"Upgrade"}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drain(&h).await;
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
 }

@@ -84,6 +84,7 @@ pub fn render() -> String {
     registry.visit::<crate::notifications::model::TestResult>();
     registry.visit::<crate::notifications::model::TestAllResult>();
     registry.visit::<crate::notifications::model::DeliveryList>();
+    registry.visit::<crate::notifications::model::Authorization>();
     registry.visit::<crate::import_lists::model::ImportListInput>();
     registry.visit::<crate::import_lists::model::ImportList>();
     registry.visit::<crate::import_lists::model::ImportListCollection>();

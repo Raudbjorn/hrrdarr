@@ -478,6 +478,25 @@ impl Store {
         )
         .await?;
         write_scopes(&tx, &id, &v).await?;
+        // A grant belongs to the application that approved it. A new client ID or secret
+        // ends the connection and any pending authorization in this transaction, so the old
+        // grant is neither reported as connected nor refreshed (and spent) under another app.
+        if super::authorization::supported(v.implementation)
+            && v.secret_changes
+                .keys()
+                .any(|name| super::authorization::APP_SECRETS.contains(&name.as_str()))
+        {
+            for table in [
+                "notification_oauth_connections",
+                "notification_oauth_sessions",
+            ] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE notification_id=?"),
+                    [id.clone()],
+                )
+                .await?;
+            }
+        }
         tx.commit().await?;
         read(&c, &id).await?.ok_or_else(ApiError::not_found)
     }
@@ -702,9 +721,11 @@ pub(crate) async fn read(c: &Connection, id: &str) -> Result<Option<Notification
         secrets_configured,
         tv: None,
         movies: None,
+        authorization: None,
         created_at: r.get(6)?,
         updated_at: r.get(7)?,
     };
+    n.authorization = super::authorization::state(c, id, &n.implementation).await?;
     let mut rows = c
         .query(
             "SELECT media_type,on_grab,on_import,on_upgrade,on_import_complete,on_rename,on_add,on_delete,on_file_delete,on_file_delete_for_upgrade,on_health_issue,on_health_restored,include_health_warnings,on_application_update,on_manual_interaction FROM notification_scopes WHERE notification_id=?",

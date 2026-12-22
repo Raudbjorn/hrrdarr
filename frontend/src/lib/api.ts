@@ -1125,6 +1125,14 @@ export const pollImportListAuthorization = (id: string) => validUuid(id) ? reque
 export const cancelImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id, '/session'), undefined, 'DELETE', true) : badListId<ImportListAuthorization>();
 export const disconnectImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'DELETE', true) : badListId<ImportListAuthorization>();
 /** Relays a MyAnimeList redirect's `state` and `code`; the state alone names the list. */
+// Trakt account connection of a saved notification; the server paces polls.
+import type { NotificationAuthorization } from './api.generated';
+const ntfAuth = (id: string, suffix = '') => `/api/v1/notifications/${id}/authorization${suffix}`;
+export const getNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id), undefined, undefined, true) : badUuid<NotificationAuthorization>();
+export const startNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badUuid<NotificationAuthorization>();
+export const pollNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id, '/poll'), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badUuid<NotificationAuthorization>();
+export const cancelNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id, '/session'), undefined, 'DELETE', true) : badUuid<NotificationAuthorization>();
+export const disconnectNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id), undefined, 'DELETE', true) : badUuid<NotificationAuthorization>();
 export const completeImportListAuthorization = (state: string, code: string) =>
   request<ImportListAuthorization>(`${IL}/authorization/complete`, { state, code }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 

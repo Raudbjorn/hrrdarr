@@ -625,4 +625,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "list_cleanup_file_removal",
         include_str!("../../migrations/0167_list_cleanup_file_removal.sql"),
     ),
+    (
+        "notification_trakt_authorization",
+        include_str!("../../migrations/0168_notification_trakt_authorization.sql"),
+    ),
 ];

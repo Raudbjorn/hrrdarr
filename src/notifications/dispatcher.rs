@@ -6,6 +6,7 @@
 //! Likewise a custom-script delivery whose path this process's allowlist does not list is held,
 //! not failed: a process started with the path listed delivers it.
 use super::{
+    authorization,
     catalog::{self, Build, Config},
     events::{self, EventKind, EventRow, Message, Scope},
     model::{DomainTestResult, Notification, TestStatus},
@@ -78,6 +79,15 @@ impl From<script::ScriptError> for DeliveryError {
             retryable: false,
             retry_after: None,
         }
+    }
+}
+/// `rt` with its access token replaced by an account connection's.
+fn with_token(rt: &Runtime, token: &str) -> Runtime {
+    let mut secrets = rt.secrets.clone();
+    secrets.insert("access_token".into(), token.to_owned());
+    Runtime {
+        notification: rt.notification.clone(),
+        secrets,
     }
 }
 fn permanent(code: &'static str) -> DeliveryError {
@@ -228,11 +238,69 @@ impl Dispatcher {
     /// Like `send`; with `progress`, HTTP requests already acknowledged for this delivery are
     /// skipped and each newly acknowledged one is recorded before the next is sent. A request
     /// that timed out may still have arrived, so this narrows duplicates; it cannot remove them.
+    ///
+    /// A saved notification with an account connection sends with the connection's token, never
+    /// its static one, refreshing first when due. When the service rejects a token that is not
+    /// brand new, the token is refreshed once more and the unacknowledged requests are sent once
+    /// again. A token that cannot be obtained fails as a stable class such as
+    /// `reconnect_required`.
     async fn send_tracked(
         &self,
         rt: &Runtime,
         msg: &Message,
         mut progress: Option<Progress<'_>>,
+    ) -> Result<bool, DeliveryError> {
+        if !authorization::supported(&rt.notification.implementation) || rt.notification.id.is_nil()
+        {
+            return self.send_with(rt, msg, &mut progress).await;
+        }
+        // An event the destination ignores needs no token, so a connection awaiting
+        // reconnection cannot fail it.
+        if catalog::sends_nothing(&rt.notification.implementation, msg) {
+            return Ok(false);
+        }
+        let id = rt.notification.id.to_string();
+        let storage = |_| DeliveryError {
+            code: "storage",
+            retryable: true,
+            retry_after: None,
+        };
+        let access = authorization::access(&self.store, &self.transport, &id, None)
+            .await
+            .map_err(storage)?;
+        let Some(current) = access? else {
+            return self.send_with(rt, msg, &mut progress).await;
+        };
+        let first = self
+            .send_with(&with_token(rt, &current.token), msg, &mut progress)
+            .await;
+        if !matches!(
+            first,
+            Err(DeliveryError {
+                code: "authentication",
+                ..
+            })
+        ) {
+            return first;
+        }
+        match authorization::access(&self.store, &self.transport, &id, Some(current.revision))
+            .await
+            .map_err(storage)?
+        {
+            Ok(Some(fresh)) if fresh.revision != current.revision => {
+                self.send_with(&with_token(rt, &fresh.token), msg, &mut progress)
+                    .await
+            }
+            Ok(_) => first,
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn send_with(
+        &self,
+        rt: &Runtime,
+        msg: &Message,
+        progress: &mut Option<Progress<'_>>,
     ) -> Result<bool, DeliveryError> {
         let config = Config {
             settings: &rt.notification.settings,
@@ -487,13 +555,16 @@ impl Dispatcher {
         // Held script deliveries are skipped, as disabled notifications are, unless this process
         // lists the path; so they neither spin nor fill the batch ahead of other deliveries.
         // `IS`, not `=`: with a NULL last_error, `NOT (NULL AND ...)` would skip every row.
+        // Trakt writes are collection adds and removals, so one notification's deliveries in a
+        // domain go out in event order: a later one waits while an earlier one (including its
+        // retries) is pending, so a retried add never lands after the removal that followed it.
         let allowlist =
             serde_json::to_string(&*self.script_allowlist).expect("a list of strings serializes");
         let mut claimed = Vec::new();
         {
             let mut rows = c
                 .query(
-                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT EXISTS(SELECT 1 FROM notification_outages o WHERE o.notification_id=d.notification_id AND o.media_type=d.media_type AND o.disabled_until>?1) AND NOT (d.last_error IS 'script_not_allowed' AND CASE WHEN n.implementation='synology_indexer' THEN ?4 ELSE coalesce(json_extract(n.settings_json,'$.path'),'') END NOT IN (SELECT value FROM json_each(?3))) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
+                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT EXISTS(SELECT 1 FROM notification_outages o WHERE o.notification_id=d.notification_id AND o.media_type=d.media_type AND o.disabled_until>?1) AND NOT (d.last_error IS 'script_not_allowed' AND CASE WHEN n.implementation='synology_indexer' THEN ?4 ELSE coalesce(json_extract(n.settings_json,'$.path'),'') END NOT IN (SELECT value FROM json_each(?3))) AND NOT (n.implementation='trakt' AND EXISTS(SELECT 1 FROM notification_deliveries p WHERE p.notification_id=d.notification_id AND p.media_type=d.media_type AND p.state='pending' AND p.event_sequence<d.event_sequence)) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
                     params![t, DELIVERY_BATCH, allowlist,catalog::synology::EXECUTABLE],
                 )
                 .await?;

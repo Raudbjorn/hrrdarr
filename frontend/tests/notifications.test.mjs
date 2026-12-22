@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {blankDraft,buildInput,describeDelivery,describeError,describeTest,draftFromNotification,supportedTriggers,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
-import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries} from '../src/lib/api.ts';
+import {blankDraft,buildInput,describeDelivery,describeError,describeTest,describeNotificationAuthorization,describeNotificationSession,draftFromNotification,supportedTriggers,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
+import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization} from '../src/lib/api.ts';
+import {sessionActive} from '../src/lib/import-list-draft.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS} from '../src/lib/routes.ts';
 
 // Server event tables (catalog::EVENTS) for the fixtures below: email and X have no rename.
@@ -151,4 +152,26 @@ test('client stubs use the documented routes and validate ids',async()=>{
 test('the connect route is listed under settings',()=>{
   assert.deepEqual(parseHash(hashFor('notifications')),{kind:'view',view:'notifications'});
   assert.ok(SETTINGS_SECTIONS.some(s=>s.view==='notifications'));
+});
+
+test('trakt authorization routes and status wording never show tokens',async()=>{
+  const id='11111111-1111-4111-8111-111111111111',calls=[];
+  await withFetch(async(url,init)=>{calls.push([String(url),init?.method??'GET']);return json({});},async()=>{
+    await getNotificationAuthorization(id);await startNotificationAuthorization(id);await pollNotificationAuthorization(id);
+    await cancelNotificationAuthorization(id);await disconnectNotificationAuthorization(id);
+  });
+  const base=`/api/v1/notifications/${id}/authorization`;
+  assert.deepEqual(calls,[[base,'GET'],[base,'POST'],[`${base}/poll`,'POST'],[`${base}/session`,'DELETE'],[base,'DELETE']]);
+  assert.equal((await startNotificationAuthorization('../x')).ok,false);
+  const status={notification_id:id,method:'device',state:'none',reason:null,connected_at:null,refreshed_at:null,expires_at:null,refresh_after:null,session:null,server_time:100};
+  assert.match(describeNotificationAuthorization(status),/static token/);
+  assert.match(describeNotificationAuthorization({...status,state:'reconnect_required',reason:'refresh_ambiguous'}),/may already be spent.*Deliveries fail/);
+  const session={status:'pending',user_code:'UC01-XY',verification_url:'https://trakt.tv/activate',interval_seconds:5,expires_at:700,next_poll_at:105,error_code:null,created_at:100};
+  const pending={...status,session};
+  assert.ok(sessionActive(pending));
+  assert.equal(describeNotificationSession(pending),'Enter code UC01-XY at https://trakt.tv/activate. Waiting for approval.');
+  assert.ok(!sessionActive({...pending,server_time:700}));
+  assert.match(describeNotificationSession({...pending,session:{...session,status:'failed',error_code:'client_rejected'}}),/save the notification/);
+  assert.equal(describeNotificationSession({...status,state:'connected',session:{...session,status:'approved'}}),'Authorization approved. The notification is connected.');
+  assert.equal(describeError('reconnect_required'),'reconnect_required: the account connection must be renewed; open Authorization and reconnect');
 });

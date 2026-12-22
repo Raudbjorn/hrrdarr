@@ -378,14 +378,17 @@ export const formatCountdown = (seconds: number): string => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
+/** The parts of an account-grant status the shared polling helpers read (import lists and
+ * notifications report the same shape). */
+export type GrantStatus = Pick<ImportListAuthorization, 'session' | 'server_time'>;
 /** Whether the panel should keep checking: a pending session that has not expired. */
-export const sessionActive = (a: ImportListAuthorization | null | undefined): boolean =>
+export const sessionActive = (a: GrantStatus | null | undefined): boolean =>
   !!a?.session && a.session.status === 'pending' && a.server_time < a.session.expires_at;
 
 /** Milliseconds until the server will accept the next poll (never below one second, never past expiry). */
 export const AUTH_POLL_MIN_MS = 1000;
 export const MAX_AUTH_POLLS = 1000;
-export function authorizationPollDelay(a: ImportListAuthorization): number {
+export function authorizationPollDelay(a: GrantStatus): number {
   const s = a.session;
   if (!s) return AUTH_POLL_MIN_MS;
   const until = Math.min(s.next_poll_at, s.expires_at) - a.server_time;
