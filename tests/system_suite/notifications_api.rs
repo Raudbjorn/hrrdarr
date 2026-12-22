@@ -3563,6 +3563,38 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
     assert!(h.seen().is_empty());
     assert_eq!(last_delivery(&h).await.1, "trakt_missing_episodes");
 
+    // The list is also omitted when it and the path would not fit the payload limit, even under
+    // the episode cap; recording it would abort the deletion.
+    h.clear();
+    let long = format!("/tv/Saltmarsh/{}.mkv", "p".repeat(16_000));
+    h.sql(&format!(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(6,21,'{long}');\
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30)\
+           INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) SELECT 2000+i,21,3,500+i,'Long '||i,6 FROM n;"
+    ))
+    .await;
+    drain(&h).await;
+    h.clear();
+    h.sql("UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=6;DELETE FROM episode_files WHERE id=6;")
+        .await;
+    assert_eq!(
+        h.count("SELECT count(*) FROM episode_files WHERE id=6")
+            .await,
+        0
+    );
+    assert_eq!(
+        h.count("SELECT json_extract(payload_json,'$.episode_count') FROM notification_events WHERE kind='file_delete' ORDER BY sequence DESC LIMIT 1")
+            .await,
+        30
+    );
+    assert_eq!(
+        h.count("SELECT json_type(payload_json,'$.episodes') IS 'null' FROM notification_events WHERE kind='file_delete' ORDER BY sequence DESC LIMIT 1")
+            .await,
+        1
+    );
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await.1, "trakt_missing_episodes");
+
     // An event recorded before the snapshot existed fails visibly rather than remove the show.
     h.clear();
     let c = h.db.connect().await.unwrap();

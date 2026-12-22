@@ -27,9 +27,10 @@ END;
 
 -- 0125's definition plus the file's episodes: those whose latest unlink left this file and any still
 -- linked (a delete that skipped the unlink). `episodes` is a compact [id, season, number] list in
--- season and episode order, kept under the 16 KiB payload limit by recording at most 400 of them;
--- `episode_count` is always recorded, so a larger file is visible as one whose list was omitted
--- rather than silently truncated. Titles, air dates and whether each episode has a file are read
+-- season and episode order, kept under the 16 KiB payload limit: the list is recorded only for at
+-- most 400 episodes and only while it and the quoted path leave 256 bytes of the limit for the other
+-- fields. `episode_count` is always recorded, so a file over either bound is visible as one whose
+-- list was omitted rather than silently truncated, and its deletion is never refused. Titles, air dates and whether each episode has a file are read
 -- when the delivery is built, after the deleting transaction (a rescan that rebinds episodes to a
 -- replacement record deletes the old record first) has committed.
 DROP TRIGGER notification_event_episode_file_delete;
@@ -47,12 +48,14 @@ BEGIN
    'episode_count',(SELECT count(*) FROM episodes e
      WHERE e.id IN (SELECT u.episode_id FROM notification_episode_unlinks u WHERE u.episode_file_id=OLD.id)
         OR e.episode_file_id=OLD.id),
-   'episodes',(SELECT CASE WHEN count(*)<=400 THEN json_group_array(json(x.item)) END FROM (
-     SELECT json_array(e.id,e.season,e.number) AS item
-     FROM episodes e
-     WHERE e.id IN (SELECT u.episode_id FROM notification_episode_unlinks u WHERE u.episode_file_id=OLD.id)
-        OR e.episode_file_id=OLD.id
-     ORDER BY e.season,e.number,e.id) x)),
+   'episodes',(SELECT CASE WHEN y.n<=400
+       AND length(y.list)+length(CAST(json_quote(OLD.path) AS BLOB))<=16128 THEN json(y.list) END
+     FROM (SELECT count(*) AS n,json_group_array(json(x.item)) AS list FROM (
+       SELECT json_array(e.id,e.season,e.number) AS item
+       FROM episodes e
+       WHERE e.id IN (SELECT u.episode_id FROM notification_episode_unlinks u WHERE u.episode_file_id=OLD.id)
+          OR e.episode_file_id=OLD.id
+       ORDER BY e.season,e.number,e.id) x) y)),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=OLD.series_id),CAST(strftime('%s','now') AS INTEGER));
  DELETE FROM notification_episode_unlinks WHERE episode_file_id=OLD.id;
 END;
