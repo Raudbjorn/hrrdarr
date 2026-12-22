@@ -1911,7 +1911,6 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  BEGIN SELECT RAISE(ABORT,'notification implementation has no authorization flow'); END; \
                  ALTER TABLE notification_oauth_sessions DROP COLUMN authorize_url;"
             }
-            // 0168 adds two tables with their triggers and touches nothing else.
             // 0169 redefines both owner-delete triggers and adds the retirement flag; restore 0063's.
             "notification_owner_deleted_files" => {
                 let source = include_str!("../../migrations/0063_notifications.sql");
@@ -1927,6 +1926,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_ownership
             }
+            // 0168 adds two tables with their triggers and touches nothing else.
             "notification_trakt_authorization" => {
                 "DROP TABLE notification_oauth_sessions; DROP TABLE notification_oauth_connections;"
             }
