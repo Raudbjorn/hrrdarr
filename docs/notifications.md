@@ -437,8 +437,8 @@ state without depending on which of the two events is recorded first.
 
 An episode-file deletion removes by season and episode, never the whole show. Every deletion path
 unlinks a file's episodes before deleting it, so migration 0171 records each episode's latest
-unlink (`notification_episode_unlinks`, one row per episode, kept only while a TV notification
-listens for file deletions, and removed with their file whether or not its event is recorded) and
+unlink (`notification_episode_unlinks`, at most one row per episode, recorded whether or not a
+notification listens yet, and removed with their file whether or not its event is recorded) and
 the deletion event records the file's episodes as a compact `[id, season, number]` list and the
 show's TVDB ID, so a delivery built after the series was removed still addresses it. Titles, air dates and `hasFile` (whether another file serves the
 episode) are read when the delivery is built, after the deleting transaction has committed, so a
@@ -446,7 +446,10 @@ rescan that deletes a record before rebinding its episodes to the replacement se
 again. Trakt removes only the episodes with `hasFile` false, so an episode remapped to another file
 stays collected; a deletion that left none sends nothing. An event without the list (recorded
 before 0171, or for a file whose list did not fit) fails as `trakt_missing_episodes` rather
-than address the whole show; `Upgrade` retirements are skipped before the list is needed.
+than address the whole show; `Upgrade` retirements are skipped before the list is needed. That
+failure is final: the episodes stay collected and must be removed on Trakt by hand. It needs one
+media file serving several hundred episodes (paths are at most 4096 bytes), which is accepted as a
+limit rather than carried in chunked events.
 
 A rescan that finds a file renamed outside hrrdarr deletes the stale record (`MissingFromDisk`)
 in one transaction and adopts the renamed file in a later one. If the deletion is delivered in

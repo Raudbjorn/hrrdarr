@@ -3581,6 +3581,25 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
     );
     drain(&h).await;
 
+    // An episode unlinked while no listener was enabled is still named when its file is deleted
+    // after one is.
+    h.clear();
+    h.sql(
+        "UPDATE notifications SET enabled=0,revision=revision+1;\
+         INSERT INTO episode_files(id,series_id,path)VALUES(32,21,'/tv/Saltmarsh/e.mkv');\
+         UPDATE episodes SET episode_file_id=32 WHERE id=1;\
+         UPDATE episodes SET episode_file_id=NULL WHERE id=1;\
+         UPDATE notifications SET enabled=1,revision=revision+1;\
+         DELETE FROM episode_files WHERE id=32;",
+    )
+    .await;
+    assert_eq!(
+        h.count("SELECT json_array_length(payload_json,'$.episodes') FROM notification_events WHERE kind='file_delete' ORDER BY sequence DESC LIMIT 1")
+            .await,
+        1
+    );
+    drain(&h).await;
+
     // A file serving more episodes than the snapshot keeps is still deleted (the payload stays
     // under its limit); its list is omitted, not truncated, so Trakt fails it visibly.
     h.clear();

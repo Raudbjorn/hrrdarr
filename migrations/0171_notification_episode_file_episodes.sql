@@ -4,8 +4,9 @@
 -- so the deletion trigger cannot find them through `episode_file_id`. Instead each episode's latest
 -- unlink (which file it left) is kept here, one row per episode, and the deletion trigger reads the
 -- episodes of the file it deletes from it.
--- Rows are recorded only while a TV notification listens for file deletions, are
--- replaced by the episode's next unlink, and go with the episode or the file.
+-- Rows are recorded whether or not a notification listens yet (a listener enabled between an unlink
+-- and the file's deletion still sees the episode), so the table holds at most one row per episode:
+-- replaced by the episode's next unlink, and gone with the episode or the file.
 CREATE TABLE notification_episode_unlinks (
  episode_id INTEGER PRIMARY KEY,
  episode_file_id INTEGER NOT NULL
@@ -14,7 +15,6 @@ CREATE INDEX notification_episode_unlinks_file ON notification_episode_unlinks(e
 
 CREATE TRIGGER notification_episode_unlink AFTER UPDATE OF episode_file_id ON episodes
 WHEN OLD.episode_file_id IS NOT NULL AND NEW.episode_file_id IS NOT OLD.episode_file_id
- AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND (s.on_file_delete=1 OR s.on_file_delete_for_upgrade=1))
 BEGIN
  INSERT OR REPLACE INTO notification_episode_unlinks(episode_id,episode_file_id)
  VALUES(OLD.id,OLD.episode_file_id);
