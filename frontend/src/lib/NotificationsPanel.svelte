@@ -170,7 +170,15 @@
     const done=r.data.notification_id;
     if(authFor===done&&current){setAuth(r.data);await settled(done,r.data);if(!authNotice)authNotice=describeNotificationSession(r.data,authLabel(done));return;}
     await load();
-    notice=r.data.state==='connected'&&r.data.session?.status==='approved'
+    if(!alive)return;
+    const approved=r.data.state==='connected'&&r.data.session?.status==='approved';
+    // A save since this answer may have ended the connection it made: a superseded answer reports
+    // what the list read after it holds, never its own (older) success.
+    if(approved&&!(current&&authToken===token)&&items.find(n=>n.id===done)?.authorization!=='connected'){
+      notice='The X authorization completed, but the notification was changed since and that connection ended. Connect again.';
+      return;
+    }
+    notice=approved
       ?'Connected with X. Deliveries now use this authorization.'
       :`X authorization not completed: ${describeNotificationSession(r.data,'X')}`;
   }
