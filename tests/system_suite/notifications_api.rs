@@ -3442,6 +3442,8 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
         "{payload}"
     );
     assert_eq!(payload["episode_count"], 3);
+    // The show's identity is kept with the event, for a delivery built after the series is gone.
+    assert_eq!(payload["tvdb_id"], 2101);
     // Scripts and webhooks get Sonarr's episode-file variables and episodes from that snapshot.
     let message = events::build(
         &c,
@@ -3529,6 +3531,55 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
     drain(&h).await;
     assert!(trakt_requests(&h, "/sync/collection/remove").is_empty());
     assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+
+    // A series removed before the delivery is built still names its show: the removal goes out.
+    h.clear();
+    h.fake.trakt.lock().unwrap().removed = Some(json!({"deleted":{"episodes":1},"not_found":none}));
+    h.sql(
+        "INSERT INTO series(id,title,year,tvdb_id,path)VALUES(22,'Brine',2021,2202,'/tv/Brine');\
+         INSERT INTO seasons(series_id,number)VALUES(22,1);\
+         INSERT INTO episode_files(id,series_id,path)VALUES(30,22,'/tv/Brine/a.mkv');\
+         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(300,22,1,4,'Salt',30);",
+    )
+    .await;
+    drain(&h).await;
+    h.clear();
+    h.sql(
+        "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=30;DELETE FROM episode_files WHERE id=30;\
+         DELETE FROM episodes WHERE series_id=22;DELETE FROM seasons WHERE series_id=22;DELETE FROM series WHERE id=22;",
+    )
+    .await;
+    drain(&h).await;
+    let removals = trakt_requests(&h, "/sync/collection/remove");
+    assert_eq!(removals.len(), 1, "{:?}", h.seen());
+    assert_eq!(
+        removals[0].json(),
+        json!({"shows":[{"ids":{"tvdb":2202},"seasons":[{"number":1,"episodes":[{"number":4}]}]}]})
+    );
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+
+    // Unlink rows go with their file even when no listener records its deletion, so a later file
+    // reusing the id cannot inherit them.
+    h.clear();
+    h.sql(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(31,21,'/tv/Saltmarsh/d.mkv');\
+         UPDATE episodes SET episode_file_id=31 WHERE id=1;\
+         UPDATE episodes SET episode_file_id=NULL WHERE id=1;",
+    )
+    .await;
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_episode_unlinks WHERE episode_file_id=31")
+            .await,
+        1
+    );
+    h.sql("UPDATE notifications SET enabled=0,revision=revision+1;DELETE FROM episode_files WHERE id=31;UPDATE notifications SET enabled=1,revision=revision+1;")
+        .await;
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_episode_unlinks WHERE episode_file_id=31")
+            .await,
+        0
+    );
+    drain(&h).await;
 
     // A file serving more episodes than the snapshot keeps is still deleted (the payload stays
     // under its limit); its list is omitted, not truncated, so Trakt fails it visibly.

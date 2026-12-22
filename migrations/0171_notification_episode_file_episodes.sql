@@ -5,7 +5,7 @@
 -- unlink (which file it left) is kept here, one row per episode, and the deletion trigger reads the
 -- episodes of the file it deletes from it.
 -- Rows are recorded only while a TV notification listens for file deletions, are
--- replaced by the episode's next unlink, and go with the episode or the file's deletion event.
+-- replaced by the episode's next unlink, and go with the episode or the file.
 CREATE TABLE notification_episode_unlinks (
  episode_id INTEGER PRIMARY KEY,
  episode_file_id INTEGER NOT NULL
@@ -40,7 +40,7 @@ WHEN NOT EXISTS(SELECT 1 FROM membership_removal_guard WHERE media_type='tv' AND
 BEGIN
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
  VALUES('file_delete','tv',OLD.series_id,
-  json_object('episode_file_id',OLD.id,'path',OLD.path,
+  json_object('episode_file_id',OLD.id,'path',OLD.path,'tvdb_id',(SELECT tvdb_id FROM series WHERE id=OLD.series_id),
    'reason',CASE WHEN EXISTS(SELECT 1 FROM file_deletions d WHERE d.media_type='tv' AND d.file_id=OLD.id AND d.phase IN ('admitted','copied','committed')) THEN 'Manual'
      WHEN EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.old_episode_file_id=OLD.id) OR EXISTS(SELECT 1 FROM rss_candidate_imports r WHERE r.old_episode_file_id=OLD.id) THEN 'Upgrade'
      WHEN NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_file_id=OLD.id) THEN 'NoLinkedEpisodes'
@@ -57,5 +57,11 @@ BEGIN
           OR e.episode_file_id=OLD.id
        ORDER BY e.season,e.number,e.id) x) y)),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=OLD.series_id),CAST(strftime('%s','now') AS INTEGER));
+END;
+-- The file's unlink rows go with it whether or not its event was recorded (no listener, or a
+-- membership removal), so a later file that reuses the id never inherits them. AFTER DELETE runs once
+-- the BEFORE DELETE snapshot above has read them.
+CREATE TRIGGER notification_episode_unlink_file_gone AFTER DELETE ON episode_files
+BEGIN
  DELETE FROM notification_episode_unlinks WHERE episode_file_id=OLD.id;
 END;

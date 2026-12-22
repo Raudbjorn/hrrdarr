@@ -1911,7 +1911,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     .unwrap();
                 previous_episode_file_delete = format!(
                     "DROP TRIGGER notification_event_episode_file_delete; DROP TRIGGER notification_episode_unlink; \
-                     DROP TRIGGER notification_episode_unlink_gone; DROP TABLE notification_episode_unlinks; {}",
+                     DROP TRIGGER notification_episode_unlink_gone; DROP TRIGGER notification_episode_unlink_file_gone; \
+                     DROP TABLE notification_episode_unlinks; {}",
                     &source[start..end]
                 );
                 &previous_episode_file_delete

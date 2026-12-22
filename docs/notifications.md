@@ -438,8 +438,9 @@ state without depending on which of the two events is recorded first.
 An episode-file deletion removes by season and episode, never the whole show. Every deletion path
 unlinks a file's episodes before deleting it, so migration 0171 records each episode's latest
 unlink (`notification_episode_unlinks`, one row per episode, kept only while a TV notification
-listens for file deletions) and the deletion event records the file's episodes as a compact
-`[id, season, number]` list. Titles, air dates and `hasFile` (whether another file serves the
+listens for file deletions, and removed with their file whether or not its event is recorded) and
+the deletion event records the file's episodes as a compact `[id, season, number]` list and the
+show's TVDB ID, so a delivery built after the series was removed still addresses it. Titles, air dates and `hasFile` (whether another file serves the
 episode) are read when the delivery is built, after the deleting transaction has committed, so a
 rescan that deletes a record before rebinding its episodes to the replacement sees them served
 again. Trakt removes only the episodes with `hasFile` false, so an episode remapped to another file
