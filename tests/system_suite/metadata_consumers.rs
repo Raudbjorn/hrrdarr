@@ -976,6 +976,24 @@ async fn automatic_passes_leave_an_identical_unrecorded_file_to_the_user() -> Re
     let rendered = fs::read_to_string(&nfo)?;
     let c = f.db.connect().await?;
     c.execute("DELETE FROM metadata_files", ()).await?;
+    // A first attempt that cannot read the folder claims nothing, so no later recovery can promote
+    // a hash onto the user's file.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = f.dir.join("movies/Film");
+        refreshed(&f, "movies", 7).await?;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
+        let blocked = run(&f).await;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+        assert!(blocked);
+        assert_eq!(
+            job(&f, "movies").await.and_then(|j| j.1).as_deref(),
+            Some("metadata_consumer_filesystem_unavailable")
+        );
+        assert_eq!(count(&c, "SELECT count(*) FROM metadata_files").await, 0);
+        c.execute("UPDATE metadata_write_jobs SET next_attempt_at=0", ())
+            .await?;
+    }
     refreshed(&f, "movies", 7).await?;
     assert!(run(&f).await);
     assert_eq!(job(&f, "movies").await, None);

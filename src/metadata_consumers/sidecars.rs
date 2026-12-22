@@ -319,18 +319,40 @@ async fn write(
         }
     }
     let recorded = !owned.is_empty();
-    // Recorded before the write, so a write interrupted after it landed still reads as ours.
+    // A pending hash is a claim of ownership, so an unrecorded path is looked at before it is
+    // claimed. A file already there is compared without a claim (left if identical, refused
+    // otherwise): no failed or cancelled first attempt can leave a hash that a later recovery would
+    // promote onto the user's file.
+    let claim = recorded || {
+        let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
+        let present = tokio::task::spawn_blocking(move || {
+            let _permit = held;
+            let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
+            match existing(&dir, &leaf) {
+                Ok(bytes) => Ok(bytes.is_some()),
+                Err(true) => Ok(true),
+                Err(false) => Err(()),
+            }
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|()| unavailable())?;
+        !present
+    };
     let at = now()?;
-    c.execute(
+    // Recorded before the write, so a write interrupted after it landed still reads as ours.
+    if claim {
+        c.execute(
         "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
          VALUES(?1,?2,?3,?4,NULL,?5,?6,?7)
          ON CONFLICT(path) DO UPDATE SET pending_sha256=excluded.pending_sha256,media_path=excluded.media_path,retired=0,
            written_at=excluded.written_at
          WHERE metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
            AND metadata_files.owner_id=excluded.owner_id",
-        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path, at],
+        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path.clone(), at],
     )
     .await?;
+    }
     drop(c);
     let folder = plan.folder.clone();
     let leaf = plan.leaf.clone();
@@ -366,10 +388,20 @@ async fn write(
             .await?;
             Ok(())
         }
-        Some(Outcome::Created | Outcome::Replaced | Outcome::Unchanged) => {
+        Some(Outcome::Created | Outcome::Replaced | Outcome::Unchanged) if claim => {
             c.execute(
                 "UPDATE metadata_files SET sha256=?2,pending_sha256=NULL,written_at=?3 WHERE path=?1 AND pending_sha256=?2",
                 params![path, hash, at],
+            )
+            .await?;
+            Ok(())
+        }
+        // Unclaimed: the file that stood there left before the write, so this one is hrrdarr's.
+        Some(Outcome::Created | Outcome::Replaced | Outcome::Unchanged) => {
+            c.execute(
+                "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
+                 VALUES(?1,?2,?3,?4,?5,NULL,?6,?7) ON CONFLICT(path) DO NOTHING",
+                params![path, consumer.media(), consumer.name(), owner, hash, media_path, at],
             )
             .await?;
             Ok(())
