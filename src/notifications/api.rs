@@ -50,6 +50,10 @@ pub fn router(dispatcher: Arc<Dispatcher>) -> Router {
             "/api/v1/notifications/{id}/authorization/session",
             delete(authorization_cancel),
         )
+        .route(
+            "/api/v1/notifications/authorization/complete",
+            post(authorization_complete),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(dispatcher)
 }
@@ -96,7 +100,8 @@ async fn authorization_status(
 ) -> Result<Json<Authorization>> {
     Ok(Json(super::authorization::status(&d.store, &id).await?))
 }
-/// Starts a Trakt device authorization (one request to Trakt); `201` with the code to show.
+/// Starts an authorization: a Trakt device code (one request to Trakt), or an X authorization
+/// address (nothing is sent to X); `201` with what to show.
 async fn authorization_start(
     State(d): State_,
     Path(id): Path<String>,
@@ -106,13 +111,34 @@ async fn authorization_start(
         Json(super::authorization::start(&d.store, &d.transport, &id).await?),
     ))
 }
-/// Polls at most once per interval Trakt asked for; earlier calls only report.
+/// Polls Trakt at most once per interval it asked for; earlier calls, and X sessions, only report.
 async fn authorization_poll(
     State(d): State_,
     Path(id): Path<String>,
 ) -> Result<Json<Authorization>> {
     Ok(Json(
         super::authorization::poll(&d.store, &d.transport, &id).await?,
+    ))
+}
+/// The X redirect's answer, relayed by the settings UI: X sends the browser back without this
+/// server's session cookie (it is `SameSite=Strict`), so the page the user returns to posts the
+/// `state` and `code` here from the authenticated UI. The state alone selects the notification.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorizationAnswer {
+    state: String,
+    code: String,
+}
+async fn authorization_complete(
+    State(d): State_,
+    input: std::result::Result<Json<AuthorizationAnswer>, JsonRejection>,
+) -> Result<impl axum::response::IntoResponse> {
+    let answer = body(input)?;
+    let status =
+        super::authorization::complete(&d.store, &d.transport, &answer.state, &answer.code).await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(status),
     ))
 }
 async fn authorization_cancel(
@@ -183,8 +209,8 @@ pub(crate) async fn test_draft(
         None => (Default::default(), BTreeSet::new(), Uuid::nil(), None),
     };
     let v = store::validate(&input.draft, &stored)?;
-    if let Some(previous) = previous {
-        store::check_destination(&v, &previous)?;
+    if let Some(previous) = &previous {
+        store::check_destination(&v, previous)?;
     }
     for (name, change) in &v.secret_changes {
         match change {
@@ -196,11 +222,18 @@ pub(crate) async fn test_draft(
             }
         }
     }
-    // A draft that edits the application or its static token is tested with what it would
-    // send once saved: a saved app change ends the account connection, so no connection token.
-    let id = if v.secret_changes.keys().any(|name| {
-        name == "access_token" || super::authorization::APP_SECRETS.contains(&name.as_str())
-    }) {
+    // A draft that edits the application, a setting its grant depends on (X's delivery mode) or
+    // its static token is tested with what it would send once saved: a saved change of either
+    // ends the account connection, so no connection token.
+    let grant_setting_changed = previous.as_ref().is_some_and(|previous| {
+        super::authorization::grant_settings(v.implementation)
+            .iter()
+            .any(|name| previous.get(*name) != v.settings.get(*name))
+    });
+    let id = if grant_setting_changed
+        || v.secret_changes.keys().any(|name| {
+            name == "access_token" || super::authorization::APP_SECRETS.contains(&name.as_str())
+        }) {
         Uuid::nil()
     } else {
         id

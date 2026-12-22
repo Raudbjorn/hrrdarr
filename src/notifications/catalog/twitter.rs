@@ -4,6 +4,7 @@ use super::{
     BOTH, Build, Config, EventKind, Field, Implementation, ImplementationKind, MediaDomain,
     Message, Outgoing, SettingValue,
 };
+use crate::notifications::x_auth;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -11,12 +12,25 @@ pub(super) fn implementation() -> Implementation {
     Implementation {
         name: "twitter",
         label: "Twitter / X",
-        description: "X OAuth 2.0 user token with read and selected write permissions. Test looks up the account only. Public mode posts event names and library titles publicly.",
+        description: "Save your X app's client ID and callback URL, then connect the account (renewed automatically), or paste an OAuth 2.0 user token. Test looks up the account only. Public mode posts event names and library titles publicly.",
         kind: ImplementationKind::Message,
         domains: BOTH,
         fields: || {
             vec![
-                Field::secret("access_token", "OAuth 2.0 user token").required(),
+                Field::secret("client_id", "X OAuth 2.0 client ID").help(
+                    "From your X app's keys. Needed to connect the account.",
+                ),
+                Field::secret("client_secret", "X OAuth 2.0 client secret").help(
+                    "Only for a confidential client (web app, automated app or bot); sent when connecting and renewing.",
+                ),
+                Field::text("redirect_uri", "Callback URL")
+                    .max_length(x_auth::MAX_REDIRECT_URI_BYTES)
+                    .help(
+                        "A callback URL registered for the X app, for example this server's address ending in /. Needed to connect the account.",
+                    ),
+                Field::secret("access_token", "OAuth 2.0 user token").help(
+                    "Optional static token, used only while the notification has no account connection. It is not renewed.",
+                ),
                 Field::select("delivery", "Delivery", "direct", &["direct", "public"]),
                 Field::text("recipient_id", "Direct message recipient user ID")
                     .help("Numeric X user ID, direct mode only."),
@@ -40,6 +54,13 @@ pub(crate) fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), 
         settings,
         secrets: &secrets,
     };
+    if c.opt("redirect_uri")
+        .is_some_and(|u| !x_auth::redirect_ok(u))
+    {
+        return Err(
+            "Callback URL must be an absolute http(s) URL without user name, password or fragment",
+        );
+    }
     match c.text("delivery") {
         "direct" if c.opt("mention").is_none() && id(c.text("recipient_id")) => Ok(()),
         "public"

@@ -1228,7 +1228,8 @@ authorization: NotificationAuthorizationState | null, created_at: number, update
 
 export type NotificationAuthorization = { notification_id: string,
 /**
- * `device` for implementations with an authorization flow, otherwise null.
+ * `device` (Trakt) or `redirect` (X) for implementations with an authorization flow,
+ * otherwise null.
  */
 method: string | null, state: NotificationAuthorizationState,
 /**
@@ -1298,7 +1299,8 @@ tv_events: Array<NotificationEventKind>,
  */
 movie_events: Array<NotificationEventKind>, fields: Array<NotificationField>,
 /**
- * `device` when a saved notification can be connected to an account, otherwise null.
+ * `device` or `redirect` when a saved notification can be connected to an account,
+ * otherwise null.
  */
 authorization: string | null, };
 

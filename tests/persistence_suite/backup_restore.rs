@@ -1898,7 +1898,19 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let previous_detail_facts;
         let undo = match name.as_str() {
-            // 0168 adds two tables with their triggers and touches nothing else.
+            // 0170 adds one session column and widens the two implementation triggers; restore
+            // 0168's Trakt-only triggers and drop the column.
+            "notification_x_authorization" => {
+                "DROP TRIGGER notification_oauth_connections_implementation; \
+                 CREATE TRIGGER notification_oauth_connections_implementation BEFORE INSERT ON notification_oauth_connections \
+                 WHEN (SELECT implementation FROM notifications WHERE id=NEW.notification_id) IS NOT 'trakt' \
+                 BEGIN SELECT RAISE(ABORT,'notification implementation has no authorization flow'); END; \
+                 DROP TRIGGER notification_oauth_sessions_implementation; \
+                 CREATE TRIGGER notification_oauth_sessions_implementation BEFORE INSERT ON notification_oauth_sessions \
+                 WHEN (SELECT implementation FROM notifications WHERE id=NEW.notification_id) IS NOT 'trakt' \
+                 BEGIN SELECT RAISE(ABORT,'notification implementation has no authorization flow'); END; \
+                 ALTER TABLE notification_oauth_sessions DROP COLUMN authorize_url;"
+            }
             // 0169 redefines both owner-delete triggers and adds the retirement flag; restore 0063's.
             "notification_owner_deleted_files" => {
                 let source = include_str!("../../migrations/0063_notifications.sql");
@@ -1914,6 +1926,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_ownership
             }
+            // 0168 adds two tables with their triggers and touches nothing else.
             "notification_trakt_authorization" => {
                 "DROP TABLE notification_oauth_sessions; DROP TABLE notification_oauth_connections;"
             }

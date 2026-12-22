@@ -23,6 +23,7 @@ const FIXED_ORIGINS: &[&str] = &[
     "https://api.trakt.tv",
     "https://auth.trakt.tv",
     "https://api.x.com",
+    "https://x.com",
     "https://api.telegram.org",
     "https://api.pushover.net",
     "https://api.pushbullet.com",
@@ -60,6 +61,101 @@ struct Fake {
     /// Status returned for targets containing "/fail".
     fail_status: Arc<Mutex<u16>>,
     trakt: Arc<Mutex<TraktFake>>,
+    x: Arc<Mutex<XFake>>,
+}
+
+/// X's token endpoint. Every credential it issues carries `SECRET`.
+#[derive(Default)]
+struct XFake {
+    /// Unused authorization codes and the S256 challenge each was issued for: an exchange
+    /// spends the code it presents.
+    codes: HashMap<String, String>,
+    issued: u32,
+    /// Unspent refresh tokens: a rotation spends the one presented.
+    refresh: std::collections::HashSet<String>,
+    /// `200` rotates, `400` rejects, `502` spends the token and answers a server error.
+    refresh_status: u16,
+    refresh_delay: std::time::Duration,
+}
+impl XFake {
+    fn issue(&mut self) -> Value {
+        self.issued += 1;
+        let refresh = format!("X-REFRESH-SECRET-{}", self.issued);
+        self.refresh.insert(refresh.clone());
+        json!({"token_type":"bearer","expires_in":7200,"access_token":format!("X-ACCESS-SECRET-{}",self.issued),
+            "scope":"dm.write tweet.read users.read offline.access","refresh_token":refresh})
+    }
+}
+/// The app the fixtures register: public clients send `client_id`; confidential ones
+/// authenticate with Basic `x-app:x-secret` and send no `client_id`.
+fn x_client_ok(headers: &HeaderMap, form: &HashMap<String, String>) -> bool {
+    use base64::Engine;
+    let basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("x-app:x-secret")
+    );
+    match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        Some(auth) => auth == basic && !form.contains_key("client_id"),
+        None => form.get("client_id").map(String::as_str) == Some("x-app"),
+    }
+}
+fn x_auth(
+    fake: &Fake,
+    path: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Option<axum::response::Response> {
+    use base64::Engine;
+    if path != "/2/oauth2/token" {
+        return None;
+    }
+    let form: HashMap<String, String> = url::form_urlencoded::parse(body).into_owned().collect();
+    let mut x = fake.x.lock().unwrap();
+    let answer = |status: u16, body: Value| {
+        (StatusCode::from_u16(status).unwrap(), body.to_string()).into_response()
+    };
+    if !x_client_ok(headers, &form) {
+        return Some(answer(401, json!({"error":"unauthorized_client"})));
+    }
+    let field = |name: &str| form.get(name).map(String::as_str).unwrap_or("");
+    Some(match field("grant_type") {
+        "authorization_code" => {
+            let challenge = x.codes.remove(field("code"));
+            let digest =
+                ring::digest::digest(&ring::digest::SHA256, field("code_verifier").as_bytes());
+            let verified = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref());
+            if challenge != Some(verified) || field("redirect_uri") != "https://hrrdarr.example/" {
+                answer(
+                    400,
+                    json!({"error":"invalid_request","detail":"SECRET-BODY"}),
+                )
+            } else {
+                let pair = x.issue();
+                answer(200, pair)
+            }
+        }
+        "refresh_token" => {
+            let presented = field("refresh_token").to_owned();
+            let unspent = x.refresh.remove(&presented);
+            match x.refresh_status {
+                0 | 200 if unspent => {
+                    let pair = x.issue();
+                    answer(200, pair)
+                }
+                0 | 200 | 400 => {
+                    if unspent {
+                        x.refresh.insert(presented);
+                    }
+                    answer(
+                        400,
+                        json!({"error":"invalid_request","detail":"SECRET-BODY"}),
+                    )
+                }
+                status => answer(status, json!({"detail":"SECRET-BODY"})),
+            }
+        }
+        _ => answer(400, json!({})),
+    })
 }
 
 /// Trakt's authorization host and account checks. Every credential it issues carries `SECRET`.
@@ -176,7 +272,14 @@ async fn fake_handler(
         let delay = fake.trakt.lock().unwrap().device_delay;
         tokio::time::sleep(delay).await;
     }
+    if uri.path() == "/2/oauth2/token" {
+        let delay = fake.x.lock().unwrap().refresh_delay;
+        tokio::time::sleep(delay).await;
+    }
     if let Some(response) = trakt_auth(&fake, uri.path(), &body) {
+        return response;
+    }
+    if let Some(response) = x_auth(&fake, uri.path(), &headers, &body) {
         return response;
     }
     let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
@@ -3336,7 +3439,14 @@ async fn trakt_device_authorization_is_paced_and_deliveries_use_the_connection()
         .filter(|i| !i["authorization"].is_null())
         .map(|i| (i["implementation"].clone(), i["authorization"].clone()))
         .collect();
-    assert_eq!(methods, vec![(json!("trakt"), json!("device"))]);
+    // #125 part 3 gave X a redirect flow; Trakt's device method is unchanged.
+    assert_eq!(
+        methods,
+        vec![
+            (json!("trakt"), json!("device")),
+            (json!("twitter"), json!("redirect"))
+        ]
+    );
     // Without a connection or a static token there is nothing to send with.
     movie_import(&h).await;
     drain(&h).await;
@@ -4188,4 +4298,635 @@ async fn owner_deletions_report_whether_their_files_were_deleted() {
             ("Zephyrine".into(), "/tv/Zephyrine".into(), json!(false)),
         ]
     );
+}
+
+// X (Twitter) account authorization: the authorization code grant with PKCE, completed from the
+// browser redirect, and single-use refresh rotation. Only the fake token endpoint is contacted.
+const X_REDIRECT: &str = "https://hrrdarr.example/";
+const X_SCOPE: fn() -> Value = || tv_only(json!({"on_series_add":true}));
+
+async fn x_notification(h: &Harness, settings: Value, secrets: Value) -> String {
+    let mut all = json!({"recipient_id":"42","redirect_uri":X_REDIRECT});
+    for (k, v) in settings.as_object().unwrap() {
+        all[k] = v.clone();
+    }
+    let (code, saved) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input("X", "twitter", all, secrets, X_SCOPE()),
+        )
+        .await;
+    assert_eq!(code, 201, "{saved}");
+    assert_eq!(saved["authorization"], "none", "{saved}");
+    saved["id"].as_str().unwrap().to_owned()
+}
+/// The authorization address's query, from a started status.
+fn x_authorize_query(started: &Value) -> HashMap<String, String> {
+    let url = url::Url::parse(started["session"]["verification_url"].as_str().unwrap()).unwrap();
+    assert_eq!(url.origin().ascii_serialization(), "https://x.com");
+    assert_eq!(url.path(), "/i/oauth2/authorize");
+    url.query_pairs().into_owned().collect()
+}
+/// Starts an authorization and lets the fake approve it: the code X would put in the redirect.
+async fn x_start(h: &Harness, id: &str, code: &str) -> HashMap<String, String> {
+    let (status, started) = authorization(h, "POST", id, "").await;
+    assert_eq!(status, 201, "{started}");
+    let query = x_authorize_query(&started);
+    h.fake
+        .x
+        .lock()
+        .unwrap()
+        .codes
+        .insert(code.to_owned(), query["code_challenge"].clone());
+    query
+}
+async fn x_complete(h: &Harness, state: &str, code: &str) -> (u16, Value) {
+    h.call(
+        "POST",
+        "/api/v1/notifications/authorization/complete",
+        json!({"state":state,"code":code}),
+    )
+    .await
+}
+async fn connect_x(h: &Harness, id: &str) -> Value {
+    let query = x_start(h, id, "X-CODE").await;
+    let (code, status) = x_complete(h, &query["state"], "X-CODE").await;
+    assert_eq!(code, 200, "{status}");
+    assert_eq!(status["state"], "connected", "{status}");
+    status
+}
+/// Adds one series: its insert trigger records a series-added event for delivery.
+async fn x_event(h: &Harness, series: i64) {
+    h.sql(&format!(
+        "INSERT INTO series(id,title,year,path)VALUES({series},'Cartoon {series}',2020,'/tv/c{series}')"
+    ))
+    .await;
+}
+fn x_dm_bearers(h: &Harness) -> Vec<String> {
+    bearers(h, "/2/dm_conversations/with/42/messages")
+}
+fn x_token_requests(h: &Harness) -> Vec<Captured> {
+    trakt_requests(h, "/2/oauth2/token")
+}
+async fn assert_x_secrets_stay_sealed(h: &Harness, id: &str) {
+    for (_, body) in [
+        h.call("GET", "/api/v1/notifications", json!(null)).await,
+        authorization(h, "GET", id, "").await,
+        h.call("GET", "/api/v1/notifications/deliveries", json!(null))
+            .await,
+    ] {
+        let text = body.to_string();
+        assert!(!text.contains("SECRET"), "{body}");
+    }
+    let c = h.db.connect().await.unwrap();
+    for sql in [
+        "SELECT coalesce(credentials,x'') FROM notification_oauth_connections",
+        "SELECT coalesce(device_code,x'') FROM notification_oauth_sessions",
+    ] {
+        let mut rows = c.query(sql, ()).await.unwrap();
+        while let Some(r) = rows.next().await.unwrap() {
+            let blob: Vec<u8> = r.get(0).unwrap();
+            assert!(
+                !blob.windows(6).any(|w| w == b"SECRET"),
+                "plaintext token stored"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn x_redirect_authorization_connects_once_and_deliveries_use_the_connection() {
+    let h = harness().await;
+    let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;
+    // Without a connection or a static token there is nothing to send with.
+    x_event(&h, 1).await;
+    drain(&h).await;
+    assert_eq!(
+        last_delivery(&h).await,
+        ("failed".into(), "missing_credentials".into())
+    );
+
+    // Starting contacts nothing: the address carries the S256 challenge, never the verifier.
+    let (code, started) = authorization(&h, "POST", &id, "").await;
+    assert_eq!(code, 201, "{started}");
+    assert_eq!(started["method"], "redirect");
+    assert_eq!(started["state"], "none");
+    assert_eq!(started["session"]["status"], "pending");
+    assert_eq!(started["session"]["user_code"], "browser");
+    let query = x_authorize_query(&started);
+    assert_eq!(query["response_type"], "code");
+    assert_eq!(query["client_id"], "x-app");
+    assert_eq!(query["redirect_uri"], X_REDIRECT);
+    assert_eq!(
+        query["scope"],
+        "dm.write tweet.read users.read offline.access"
+    );
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["state"].len(), 96);
+    assert!(query["state"].starts_with(&id.replace('-', "")));
+    // Polling only reports: X is never asked.
+    let (_, polled) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(polled["session"]["status"], "pending", "{polled}");
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    h.fake
+        .x
+        .lock()
+        .unwrap()
+        .codes
+        .insert("X-CODE".into(), query["code_challenge"].clone());
+
+    let (code, done) = x_complete(&h, &query["state"], "X-CODE").await;
+    assert_eq!(code, 200, "{done}");
+    assert_eq!(done["state"], "connected", "{done}");
+    assert_eq!(done["session"]["status"], "approved", "{done}");
+    assert_eq!(
+        done["session"]["verification_url"],
+        "https://x.com/i/oauth2/authorize"
+    );
+    assert!(done["expires_at"].as_i64().unwrap() > done["refresh_after"].as_i64().unwrap());
+    let exchanged = x_token_requests(&h);
+    assert_eq!(exchanged.len(), 1);
+    let form = exchanged[0].form();
+    assert_eq!(form["grant_type"], "authorization_code");
+    assert_eq!(form["code"], "X-CODE");
+    assert_eq!(form["redirect_uri"], X_REDIRECT);
+    assert_eq!(form["client_id"], "x-app");
+    assert!(!exchanged[0].headers.contains_key("authorization"));
+    assert_eq!(
+        read_notification(&h, &id).await["authorization"],
+        "connected"
+    );
+
+    // The answer is single-use: a replay is refused without contacting X.
+    let (code, replayed) = x_complete(&h, &query["state"], "X-CODE").await;
+    assert_eq!(code, 400, "{replayed}");
+    assert_eq!(replayed["error"]["code"], "authorization_state_invalid");
+    assert_eq!(x_token_requests(&h).len(), 1);
+
+    h.clear();
+    x_event(&h, 2).await;
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    assert_eq!(x_dm_bearers(&h), vec!["Bearer X-ACCESS-SECRET-1"]);
+    let (code, tested) = h
+        .call(
+            "POST",
+            &format!("/api/v1/notifications/{id}/test"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(code, 200, "{tested}");
+    assert_eq!(tested["results"][0]["status"], "delivered", "{tested}");
+    assert_eq!(bearers(&h, "/2/users/me"), vec!["Bearer X-ACCESS-SECRET-1"]);
+    assert!(x_token_requests(&h).is_empty());
+    assert_x_secrets_stay_sealed(&h, &id).await;
+
+    // A redirect URL is required before an authorization can start.
+    let (code, bare) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "X without callback",
+                "twitter",
+                json!({"recipient_id":"42"}),
+                json!({"client_id":"x-app"}),
+                X_SCOPE(),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{bare}");
+    let bare = bare["id"].as_str().unwrap().to_owned();
+    let (code, refused) = authorization(&h, "POST", &bare, "").await;
+    assert_eq!(code, 400, "{refused}");
+    assert!(
+        h.count(&format!(
+            "SELECT count(*) FROM notification_oauth_sessions WHERE notification_id='{bare}'"
+        ))
+        .await
+            == 0
+    );
+}
+
+#[tokio::test]
+async fn x_bad_replayed_or_expired_states_are_refused_without_contacting_x() {
+    let h = harness().await;
+    let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;
+    let trakt = trakt_notification(&h, json!({"client_id":"fixture-app"})).await;
+    let query = x_start(&h, &id, "X-CODE").await;
+    let state = query["state"].clone();
+    let refused = |answer: (u16, Value)| {
+        assert_eq!(answer.0, 400, "{}", answer.1);
+        assert_eq!(answer.1["error"]["code"], "authorization_state_invalid");
+    };
+    // Another nonce for the same notification, a state naming another notification (a Trakt
+    // one), a list-shaped state, and malformed answers.
+    let other_nonce = format!("{}{}", &state[..32], "0".repeat(64));
+    let for_trakt = format!("{}{}", trakt.replace('-', ""), &state[32..]);
+    for bad in [
+        other_nonce.as_str(),
+        for_trakt.as_str(),
+        &state[..64],
+        "",
+        &format!("{state}0"),
+    ] {
+        refused(x_complete(&h, bad, "X-CODE").await);
+    }
+    refused(x_complete(&h, &state, "").await);
+    refused(x_complete(&h, &state, "bad code").await);
+    let (code, _) = h
+        .call(
+            "POST",
+            "/api/v1/notifications/authorization/complete",
+            json!({"state":state,"code":"X-CODE","extra":1}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    assert!(x_token_requests(&h).is_empty());
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["session"]["status"], "pending", "{status}");
+
+    // An expired session is refused, and the next status read records the expiry.
+    h.sql("UPDATE notification_oauth_sessions SET expires_at=1")
+        .await;
+    refused(x_complete(&h, &state, "X-CODE").await);
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["session"]["status"], "expired", "{status}");
+    assert_eq!(status["state"], "none", "{status}");
+    assert!(x_token_requests(&h).is_empty());
+
+    // A restart replaces the session: the earlier state is no longer accepted.
+    let first = x_start(&h, &id, "X-CODE").await["state"].clone();
+    let second = x_start(&h, &id, "X-CODE-2").await["state"].clone();
+    assert_ne!(first, second);
+    refused(x_complete(&h, &first, "X-CODE").await);
+    // A completion whose claim went stale lost its outcome: the session fails and its answer is
+    // never exchanged.
+    h.sql("UPDATE notification_oauth_sessions SET poll_claimed_at=1")
+        .await;
+    refused(x_complete(&h, &second, "X-CODE-2").await);
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["session"]["status"], "failed", "{status}");
+    assert_eq!(status["session"]["error_code"], "completion_interrupted");
+    assert!(x_token_requests(&h).is_empty());
+    // A status poll finalizes a stale completion claim too, so the panel stops offering approval
+    // without a replayed answer; a fresh claim stays pending.
+    let third = x_start(&h, &id, "X-CODE-4").await["state"].clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    h.sql(&format!(
+        "UPDATE notification_oauth_sessions SET poll_claimed_at={now}"
+    ))
+    .await;
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["session"]["status"], "pending", "{status}");
+    h.sql("UPDATE notification_oauth_sessions SET poll_claimed_at=1")
+        .await;
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["session"]["status"], "failed", "{status}");
+    assert_eq!(status["session"]["error_code"], "completion_interrupted");
+    refused(x_complete(&h, &third, "X-CODE-4").await);
+    assert!(x_token_requests(&h).is_empty());
+
+    // X refuses a code (expired after 30 s, say): the session fails and the state is spent.
+    let state = x_start(&h, &id, "X-CODE-3").await["state"].clone();
+    let (code, failed) = x_complete(&h, &state, "X-CODE-WRONG").await;
+    assert_eq!(code, 200, "{failed}");
+    assert_eq!(failed["state"], "none", "{failed}");
+    assert_eq!(failed["session"]["status"], "failed", "{failed}");
+    assert_eq!(failed["session"]["error_code"], "code_rejected");
+    assert_eq!(x_token_requests(&h).len(), 1);
+    refused(x_complete(&h, &state, "X-CODE-3").await);
+    assert_eq!(x_token_requests(&h).len(), 1);
+    assert!(!failed.to_string().contains("SECRET"));
+}
+
+#[tokio::test]
+async fn x_concurrent_completions_of_one_answer_exchange_its_code_once() {
+    let h = harness().await;
+    let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;
+    let query = x_start(&h, &id, "X-CODE").await;
+    // Both callers read the same pending session while the first exchange is still in flight.
+    h.fake.x.lock().unwrap().refresh_delay = std::time::Duration::from_millis(300);
+    let (a, b) = tokio::join!(
+        x_complete(&h, &query["state"], "X-CODE"),
+        x_complete(&h, &query["state"], "X-CODE")
+    );
+    let mut codes = [a.0, b.0];
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 400], "{} {}", a.1, b.1);
+    let connected = if a.0 == 200 { &a.1 } else { &b.1 };
+    assert_eq!(connected["state"], "connected", "{connected}");
+    assert_eq!(x_token_requests(&h).len(), 1);
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "connected", "{status}");
+}
+
+#[tokio::test]
+async fn x_due_token_is_refreshed_once_for_concurrent_sends_by_a_confidential_client() {
+    let h = harness().await;
+    let id = x_notification(
+        &h,
+        json!({}),
+        json!({"client_id":"x-app","client_secret":"x-secret"}),
+    )
+    .await;
+    connect_x(&h, &id).await;
+    // A confidential client authenticates with Basic and sends no client_id.
+    let exchange = &x_token_requests(&h)[0];
+    assert!(exchange.headers["authorization"].starts_with("Basic "));
+    assert!(!exchange.form().contains_key("client_id"));
+    h.clear();
+    h.fake.x.lock().unwrap().refresh_delay = std::time::Duration::from_millis(300);
+    h.sql("UPDATE notification_oauth_connections SET refresh_after=0,revision=revision+1")
+        .await;
+    let path = format!("/api/v1/notifications/{id}/test");
+    let (a, b, c, d) = tokio::join!(
+        h.call("POST", &path, json!(null)),
+        h.call("POST", &path, json!(null)),
+        h.call("POST", &path, json!(null)),
+        h.call("POST", &path, json!(null))
+    );
+    for (code, result) in [a, b, c, d] {
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result["results"][0]["status"], "delivered", "{result}");
+    }
+    let refreshes = x_token_requests(&h);
+    assert_eq!(refreshes.len(), 1);
+    let form = refreshes[0].form();
+    assert_eq!(form["grant_type"], "refresh_token");
+    assert_eq!(form["refresh_token"], "X-REFRESH-SECRET-1");
+    assert_eq!(
+        bearers(&h, "/2/users/me"),
+        vec!["Bearer X-ACCESS-SECRET-2"; 4]
+    );
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "connected", "{status}");
+    assert!(status["refreshed_at"].is_i64(), "{status}");
+
+    // The replacement is stored: the next delivery sends with it and does not refresh.
+    h.clear();
+    x_event(&h, 1).await;
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    assert_eq!(x_dm_bearers(&h), vec!["Bearer X-ACCESS-SECRET-2"]);
+    assert!(x_token_requests(&h).is_empty());
+    assert_x_secrets_stay_sealed(&h, &id).await;
+}
+
+#[tokio::test]
+async fn x_connection_refreshes_after_its_callback_url_is_cleared_but_cannot_be_restarted() {
+    let h = harness().await;
+    let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;
+    connect_x(&h, &id).await;
+    // The callback URL is optional once connected: clearing it keeps the connection.
+    let mut cleared = read_notification(&h, &id).await;
+    for k in [
+        "id",
+        "secrets_configured",
+        "created_at",
+        "updated_at",
+        "authorization",
+    ] {
+        cleared.as_object_mut().unwrap().remove(k);
+    }
+    cleared["settings"]["redirect_uri"] = json!("");
+    cleared["secrets"] = json!({});
+    let (code, saved) = h
+        .call("PUT", &format!("/api/v1/notifications/{id}"), cleared)
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["authorization"], "connected", "{saved}");
+
+    // A due token is still renewed: a refresh sends no callback URL.
+    h.clear();
+    h.sql("UPDATE notification_oauth_connections SET refresh_after=0,revision=revision+1")
+        .await;
+    x_event(&h, 1).await;
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    let refreshes = x_token_requests(&h);
+    assert_eq!(refreshes.len(), 1);
+    assert_eq!(refreshes[0].form()["grant_type"], "refresh_token");
+    assert!(!refreshes[0].form().contains_key("redirect_uri"));
+    assert_eq!(x_dm_bearers(&h), vec!["Bearer X-ACCESS-SECRET-2"]);
+
+    // Starting a new authorization still needs the callback URL it would be issued for.
+    let (code, refused) = authorization(&h, "POST", &id, "").await;
+    assert_eq!(code, 400, "{refused}");
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "connected", "{status}");
+}
+
+#[tokio::test]
+async fn x_lost_or_refused_refreshes_require_reconnect_and_are_never_replayed() {
+    let h = harness().await;
+    let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;
+    let mut series = 0;
+    for (status, reason) in [
+        (502, "refresh_ambiguous"),
+        (400, "refresh_rejected"),
+        (0, "refresh_interrupted"),
+    ] {
+        connect_x(&h, &id).await;
+        h.clear();
+        h.fake.x.lock().unwrap().refresh_status = status;
+        if status == 0 {
+            h.sql("UPDATE notification_oauth_connections SET state='refreshing',refresh_claimed_at=1,revision=revision+1")
+                .await;
+        } else {
+            h.sql("UPDATE notification_oauth_connections SET refresh_after=0,revision=revision+1")
+                .await;
+        }
+        series += 1;
+        x_event(&h, series).await;
+        drain(&h).await;
+        assert_eq!(
+            last_delivery(&h).await,
+            ("failed".into(), "reconnect_required".into()),
+            "{reason}"
+        );
+        assert!(x_dm_bearers(&h).is_empty(), "{reason}");
+        let (_, state) = authorization(&h, "GET", &id, "").await;
+        assert_eq!(state["state"], "reconnect_required", "{state}");
+        assert_eq!(state["reason"], reason, "{state}");
+        assert_eq!(
+            h.count(
+                "SELECT count(*) FROM notification_oauth_connections WHERE credentials IS NULL"
+            )
+            .await,
+            1
+        );
+        let refreshes = x_token_requests(&h).len();
+        assert_eq!(refreshes, usize::from(status != 0), "{reason}");
+        // Nothing is replayed: a later delivery fails the same way without contacting X.
+        series += 1;
+        x_event(&h, series).await;
+        drain(&h).await;
+        assert_eq!(
+            last_delivery(&h).await,
+            ("failed".into(), "reconnect_required".into())
+        );
+        assert_eq!(x_token_requests(&h).len(), refreshes);
+        assert!(x_dm_bearers(&h).is_empty());
+        assert_x_secrets_stay_sealed(&h, &id).await;
+        h.fake.x.lock().unwrap().refresh_status = 200;
+    }
+}
+
+#[tokio::test]
+async fn x_app_or_delivery_change_ends_the_connection_and_the_static_token_applies_without_one() {
+    let h = harness().await;
+    let id = x_notification(
+        &h,
+        json!({}),
+        json!({"client_id":"x-app","access_token":"fixture-user"}),
+    )
+    .await;
+    x_event(&h, 1).await;
+    drain(&h).await;
+    assert_eq!(x_dm_bearers(&h), vec!["Bearer fixture-user"]);
+    connect_x(&h, &id).await;
+    let edit = |n: &Value, settings: Option<Value>, secrets: Value| {
+        let mut e = n.clone();
+        for k in [
+            "id",
+            "secrets_configured",
+            "created_at",
+            "updated_at",
+            "authorization",
+        ] {
+            e.as_object_mut().unwrap().remove(k);
+        }
+        if let Some(settings) = settings {
+            for (k, v) in settings.as_object().unwrap() {
+                e["settings"][k] = v.clone();
+            }
+        }
+        e["secrets"] = secrets;
+        e
+    };
+    let save = |body: Value| {
+        let h = &h;
+        let id = id.clone();
+        async move {
+            let (code, saved) = h
+                .call("PUT", &format!("/api/v1/notifications/{id}"), body)
+                .await;
+            assert_eq!(code, 200, "{saved}");
+            saved
+        }
+    };
+    let grants = || {
+        h.count("SELECT (SELECT count(*) FROM notification_oauth_connections)+(SELECT count(*) FROM notification_oauth_sessions)")
+    };
+    // A rename keeps the connection.
+    let mut renamed = edit(&read_notification(&h, &id).await, None, json!({}));
+    renamed["name"] = json!("X renamed");
+    let saved = save(renamed).await;
+    assert_eq!(saved["authorization"], "connected", "{saved}");
+
+    // A draft that switches to public posting tests with what it would send once saved: the
+    // grant's scopes cover direct messages only, so the static token.
+    h.clear();
+    let draft = edit(
+        &saved,
+        Some(json!({"delivery":"public","recipient_id":""})),
+        json!({}),
+    );
+    let (code, tested) = h
+        .call(
+            "POST",
+            "/api/v1/notifications/test",
+            json!({"existing_id":id,"draft":draft}),
+        )
+        .await;
+    assert_eq!(code, 200, "{tested}");
+    assert_eq!(bearers(&h, "/2/users/me"), vec!["Bearer fixture-user"]);
+    // The same draft with the saved delivery mode tests with the connection.
+    h.clear();
+    let (code, tested) = h
+        .call(
+            "POST",
+            "/api/v1/notifications/test",
+            json!({"existing_id":id,"draft":edit(&saved, None, json!({}))}),
+        )
+        .await;
+    assert_eq!(code, 200, "{tested}");
+    assert_eq!(bearers(&h, "/2/users/me"), vec!["Bearer X-ACCESS-SECRET-1"]);
+
+    // A new callback URL ends a pending reauthorization, not the connection.
+    let state = x_start(&h, &id, "X-CODE-2").await["state"].clone();
+    let saved = save(edit(
+        &read_notification(&h, &id).await,
+        Some(json!({"redirect_uri":"https://other.example/"})),
+        json!({}),
+    ))
+    .await;
+    assert_eq!(saved["authorization"], "connected", "{saved}");
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_oauth_sessions")
+            .await,
+        0
+    );
+    let (code, _) = x_complete(&h, &state, "X-CODE-2").await;
+    assert_eq!(code, 400);
+
+    // A new client ID ends the connection and any pending authorization.
+    let saved = save(edit(
+        &saved,
+        Some(json!({"redirect_uri":X_REDIRECT})),
+        json!({}),
+    ))
+    .await;
+    x_start(&h, &id, "X-CODE-3").await;
+    let changed = save(edit(&saved, None, json!({"client_id":"x-other"}))).await;
+    assert_eq!(changed["authorization"], "none", "{changed}");
+    assert_eq!(grants().await, 0);
+    h.clear();
+    x_event(&h, 2).await;
+    drain(&h).await;
+    assert_eq!(x_dm_bearers(&h), vec!["Bearer fixture-user"]);
+
+    // A new delivery mode ends it too: the grant's scopes were for the old one.
+    let saved = save(edit(&changed, None, json!({"client_id":"x-app"}))).await;
+    connect_x(&h, &id).await;
+    let public = save(edit(
+        &saved,
+        Some(json!({"delivery":"public","recipient_id":""})),
+        json!({}),
+    ))
+    .await;
+    assert_eq!(public["authorization"], "none", "{public}");
+    assert_eq!(grants().await, 0);
+
+    // Disconnect returns to the static token; deleting the notification removes its grant.
+    let saved = save(edit(
+        &public,
+        Some(json!({"delivery":"direct","recipient_id":"42"})),
+        json!({}),
+    ))
+    .await;
+    connect_x(&h, &id).await;
+    let (code, disconnected) = authorization(&h, "DELETE", &id, "").await;
+    assert_eq!(code, 200, "{disconnected}");
+    assert_eq!(disconnected["state"], "none");
+    h.clear();
+    x_event(&h, 3).await;
+    drain(&h).await;
+    assert_eq!(x_dm_bearers(&h), vec!["Bearer fixture-user"]);
+    assert_eq!(saved["authorization"], "none");
+    connect_x(&h, &id).await;
+    let (code, _) = h
+        .call(
+            "DELETE",
+            &format!("/api/v1/notifications/{id}"),
+            json!(null),
+        )
+        .await;
+    assert_eq!(code, 204);
+    assert_eq!(grants().await, 0);
 }

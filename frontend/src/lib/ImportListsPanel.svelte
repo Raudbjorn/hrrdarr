@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {startTmdbGrant,createTmdbList} from './api';
+  import {startTmdbGrant,createTmdbList,appAddress} from './api';
   import {onMount} from 'svelte';
   import ListCleanup from './ListCleanup.svelte';
   import ImportListsBulk from './ImportListsBulk.svelte';
@@ -415,7 +415,7 @@
     window.history.replaceState(window.history.state,'',location.pathname+location.hash);
     await completeAuth(null,text);
   }
-  const suggestedRedirect=()=>`${location.origin}/`;
+  const suggestedRedirect=appAddress;
   async function copyCode(code:string) {
     try{await navigator.clipboard.writeText(code);authNotice='Code copied.';}
     catch{authNotice='Copying is not available here; select the code and copy it instead.';}

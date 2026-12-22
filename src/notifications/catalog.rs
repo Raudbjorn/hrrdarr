@@ -93,6 +93,10 @@ impl Field {
         self.required = true;
         self
     }
+    pub(super) fn max_length(mut self, bytes: usize) -> Self {
+        self.max_length = u32::try_from(bytes).ok();
+        self
+    }
     pub(super) fn help(mut self, help: &'static str) -> Self {
         self.help = help;
         self

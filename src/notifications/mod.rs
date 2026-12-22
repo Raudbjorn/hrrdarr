@@ -10,6 +10,7 @@ pub mod model;
 pub mod script;
 pub mod store;
 pub mod transport;
+pub mod x_auth;
 
 use crate::{db::Database, providers::CredentialKey};
 use std::sync::Arc;

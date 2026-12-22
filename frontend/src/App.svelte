@@ -25,6 +25,7 @@
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
   import { AVAILABILITIES, landsAuthorizationAnswer } from './lib/import-list-draft';
+  import { landsNotificationAnswer } from './lib/notification-draft';
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import type { EpisodeMonitoringPreset } from './lib/api.generated';
   import LibraryDestination from './lib/LibraryDestination.svelte';
@@ -643,6 +644,9 @@
     resetView();
     // A MyAnimeList answer on the app root opens the import lists: their panel completes it once
     // and removes it from the address. No other view reads it.
+    // An X answer (a longer state, never also a list answer) opens the notifications, whose panel
+    // completes it the same way.
+    if (landsNotificationAnswer(location.search, location.hash)) history.replaceState(history.state,'',location.pathname+location.search+hashFor('notifications'));
     if (landsAuthorizationAnswer(location.search, location.hash)) history.replaceState(history.state,'',location.pathname+location.search+hashFor('import-lists'));
     applyHash();
     if (!loading) void load();

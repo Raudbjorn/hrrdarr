@@ -633,4 +633,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "notification_owner_deleted_files",
         include_str!("../../migrations/0169_notification_owner_deleted_files.sql"),
     ),
+    (
+        "notification_x_authorization",
+        include_str!("../../migrations/0170_notification_x_authorization.sql"),
+    ),
 ];

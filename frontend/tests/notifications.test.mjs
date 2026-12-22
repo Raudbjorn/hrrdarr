@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {blankDraft,buildInput,describeDelivery,describeError,describeTest,describeNotificationAuthorization,describeNotificationSession,draftFromNotification,supportedTriggers,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
-import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization} from '../src/lib/api.ts';
-import {sessionActive} from '../src/lib/import-list-draft.ts';
+import {blankDraft,buildInput,describeDelivery,describeError,describeTest,describeNotificationAuthorization,describeNotificationSession,draftFromNotification,supportedTriggers,notificationGrantLabel,notificationRedirectAnswer,landsNotificationAnswer,completionNotice,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
+import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress} from '../src/lib/api.ts';
+import {sessionActive,redirectAnswer,landsAuthorizationAnswer} from '../src/lib/import-list-draft.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS} from '../src/lib/routes.ts';
 
 // Server event tables (catalog::EVENTS) for the fixtures below: email and X have no rename.
@@ -172,6 +172,76 @@ test('trakt authorization routes and status wording never show tokens',async()=>
   assert.equal(describeNotificationSession(pending),'Enter code UC01-XY at https://trakt.tv/activate. Waiting for approval.');
   assert.ok(!sessionActive({...pending,server_time:700}));
   assert.match(describeNotificationSession({...pending,session:{...session,status:'failed',error_code:'client_rejected'}}),/save the notification/);
+  // A pending device session keeps polling after a transient failure.
+  assert.match(describeNotificationSession({...pending,session:{...session,error_code:'transport'}}),/Trakt could not be reached; checking continues/);
   assert.equal(describeNotificationSession({...status,state:'connected',session:{...session,status:'approved'}}),'Authorization approved. The notification is connected.');
   assert.equal(describeError('reconnect_required'),'reconnect_required: the account connection must be renewed; open Authorization and reconnect');
+});
+
+test('x redirect answers are relayed once to the notifications and never mistaken for a list answer',async()=>{
+  const id='22222222-2222-4222-8222-222222222222';
+  const state=id.replaceAll('-','')+'ab'.repeat(32),listState='cd'.repeat(32);
+  assert.equal(state.length,96);
+  assert.deepEqual(notificationRedirectAnswer(`https://hrrdarr.example/?state=${state}&code=c1`),{state,code:'c1'});
+  assert.deepEqual(notificationRedirectAnswer(`?code=c1&state=${state}`),{state,code:'c1'});
+  for(const bad of [`?state=${listState}&code=c1`,`?state=${state}`,`?state=${state}&code=a%20b`,'','?error=access_denied']){
+    assert.equal(notificationRedirectAnswer(bad),null,bad);
+  }
+  // Each view claims only its own answers.
+  assert.ok(landsNotificationAnswer(`?state=${state}&code=c1`,''));
+  assert.ok(!landsNotificationAnswer(`?state=${state}&code=c1`,'#/notifications'));
+  assert.ok(!landsAuthorizationAnswer(`?state=${state}&code=c1`,'')&&redirectAnswer(`?state=${state}&code=c1`)===null);
+  assert.ok(!landsNotificationAnswer(`?state=${listState}&code=c1`,''));
+  const calls=[];
+  await withFetch(async(url,init)=>{calls.push([String(url),init?.method??'GET',init?.body]);return json({});},async()=>{
+    await completeNotificationAuthorization(state,'c1');
+  });
+  assert.deepEqual(calls,[['/api/v1/notifications/authorization/complete','POST',JSON.stringify({state,code:'c1'})]]);
+
+  assert.equal(notificationGrantLabel('twitter'),'X');
+  assert.equal(notificationGrantLabel('trakt'),'Trakt');
+  const status={notification_id:id,method:'redirect',state:'none',reason:null,connected_at:null,refreshed_at:null,expires_at:null,refresh_after:null,session:null,server_time:100};
+  const session={status:'pending',user_code:'browser',verification_url:'https://x.com/i/oauth2/authorize?state=s',interval_seconds:2,expires_at:700,next_poll_at:102,error_code:null,created_at:100};
+  assert.equal(describeNotificationSession({...status,session},'X'),'Approve access on X; it then sends you back here to complete the authorization.');
+  assert.match(describeNotificationSession({...status,session:{...session,status:'failed',error_code:'code_rejected'}},'X'),/X refused the authorization code.*30 seconds/);
+  assert.match(describeNotificationSession({...status,session:{...session,status:'expired'}},'X'),/authorization expired/);
+  // A failed exchange ends the session: no check follows, so the user is told to start again.
+  for(const code of ['server_error','timeout','transport','rejected']){
+    const text=describeNotificationSession({...status,session:{...session,status:'failed',error_code:code}},'X');
+    assert.match(text,/^X .*Start again\.$/,code);
+    assert.doesNotMatch(text,/checking continues/,code);
+  }
+  assert.match(describeNotificationAuthorization({...status,state:'reconnect_required',reason:'refresh_rejected'},'X'),/^Reconnect required: X refused/);
+  assert.match(describeNotificationAuthorization({...status,state:'connected',refresh_after:200},'X'),/^Connected with X\./);
+});
+
+test('the suggested callback URL is this app under its URL base',()=>{
+  const saved={document:globalThis.document,location:globalThis.location};
+  try{
+    globalThis.location={origin:'https://hrrdarr.example'};
+    globalThis.document={querySelector:()=>null};
+    assert.equal(appAddress(),'https://hrrdarr.example/');
+    globalThis.document={querySelector:sel=>sel==='meta[name="hrrdarr-base"]'?{content:'/media'}:null};
+    assert.equal(appAddress(),'https://hrrdarr.example/media/');
+  }finally{
+    for(const [k,v] of Object.entries(saved)){if(v===undefined)delete globalThis[k];else globalThis[k]=v;}
+  }
+});
+
+test('an approved X answer is reported from the status read after it',()=>{
+  const id='22222222-2222-4222-8222-222222222222';
+  const base={notification_id:id,method:'redirect',reason:null,connected_at:100,refreshed_at:null,expires_at:7300,refresh_after:3700,server_time:100};
+  const session={status:'approved',user_code:'browser',verification_url:'https://x.com/i/oauth2/authorize',interval_seconds:2,expires_at:700,next_poll_at:102,error_code:null,created_at:100};
+  const approved={...base,state:'connected',session};
+  assert.match(completionNotice(approved,{...approved,session:null}),/^Connected with X\./);
+  // A save while the answer was on its way ended the connection: the answer's success is not repeated.
+  for(const later of [{...base,state:'none',connected_at:null,session:null},{...base,state:'reconnect_required',reason:'refresh_rejected',session:null}]){
+    const text=completionNotice(approved,later);
+    assert.match(text,/connection ended\. Connect again\.$/,later.state);
+    assert.doesNotMatch(text,/^Connected/,later.state);
+  }
+  assert.match(completionNotice(approved,null),/could not be read again/);
+  // A refused answer is reported as such whatever the later status (an older connection may remain).
+  const refused={...base,state:'connected',session:{...session,status:'failed',error_code:'code_rejected'}};
+  assert.match(completionNotice(refused,approved),/^X authorization not completed: X refused the authorization code/);
 });

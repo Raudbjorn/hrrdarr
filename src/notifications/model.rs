@@ -192,8 +192,9 @@ impl SessionStatus {
     }
 }
 
-/// A device authorization the user completes on the service's own site. The device code stays
-/// server-side.
+/// An authorization the user completes on the service's own site: a Trakt device code, or an X
+/// redirect (`user_code` is `browser` and `verification_url` the authorization address while
+/// pending). The device code or PKCE verifier stays server-side.
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[ts(rename = "NotificationAuthorizationSession")]
 pub struct AuthorizationSession {
@@ -216,7 +217,8 @@ pub struct AuthorizationSession {
 #[ts(rename = "NotificationAuthorization")]
 pub struct Authorization {
     pub notification_id: Uuid,
-    /// `device` for implementations with an authorization flow, otherwise null.
+    /// `device` (Trakt) or `redirect` (X) for implementations with an authorization flow,
+    /// otherwise null.
     pub method: Option<String>,
     pub state: AuthorizationState,
     /// Why a reconnect is required: `refresh_rejected`, `refresh_ambiguous`,
@@ -296,7 +298,8 @@ pub struct ImplementationSchema {
     /// The events delivered for movies, in matrix order; empty without the movie domain.
     pub movie_events: Vec<super::events::EventKind>,
     pub fields: Vec<Field>,
-    /// `device` when a saved notification can be connected to an account, otherwise null.
+    /// `device` or `redirect` when a saved notification can be connected to an account,
+    /// otherwise null.
     pub authorization: Option<&'static str>,
 }
 

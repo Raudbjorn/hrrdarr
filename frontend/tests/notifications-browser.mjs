@@ -218,9 +218,93 @@ try {
 	await probe({ method: "DELETE", id, name: renamed, notice: `Notification "${renamed}" was deleted.` });
 	await panel.getByText("No notifications are configured.").waitFor();
 	assert.deepEqual((await api(collection)).items, [], "the deleted notification is absent");
+
+	// X: a save that ends a pending authorization supersedes a start whose answer is still on its
+	// way. The start commits on the server, its answer is held until the save has committed, and
+	// the late answer must neither replace the section nor open X. Nothing reaches X: the address
+	// is built locally and any navigation to it is recorded and aborted.
+	const made = await page.request.post(`${origin}${collection}`, {
+		data: {
+			name: "X late start", implementation: "twitter",
+			settings: { delivery: "direct", recipient_id: "42", redirect_uri: "https://hrrdarr.example/" },
+			secrets: { client_id: "fixture-x-app" },
+			tv: { triggers: { on_series_add: true } },
+		},
+	});
+	assert.equal(made.status(), 201, await made.text());
+	const xId = (await made.json()).id;
+	const toX = [];
+	await page.route("https://x.com/**", (route) => { toX.push(route.request().url()); return route.abort(); });
+	let release, startCommitted;
+	const held = new Promise((r) => (release = r));
+	const committed = new Promise((r) => (startCommitted = r));
+	const startPath = `${collection}/${xId}/authorization`;
+	await page.route(`**${startPath}`, async (route) => {
+		if (route.request().method() !== "POST") return route.fallback();
+		const answer = await route.fetch();
+		startCommitted();
+		await held;
+		await route.fulfill({ response: answer });
+	});
+	await page.route(`**${collection}/${xId}`, async (route) => {
+		if (route.request().method() !== "PUT") return route.fallback();
+		await route.fulfill({ response: await route.fetch() });
+		release();
+	});
+	await page.reload();
+	await panel.getByRole("button", { name: "Authorization X late start", exact: true }).click();
+	await panel.getByRole("button", { name: "Connect with X", exact: true }).click();
+	await committed;
+	await panel.getByRole("button", { name: "Edit X late start", exact: true }).click();
+	await panel.getByLabel("Callback URL", { exact: true }).fill("https://other.example/");
+	await panel.getByRole("button", { name: "Save", exact: true }).click();
+	const xSaved = panel.getByText('Notification "X late start" saved.');
+	await until(async () => toX.length > 0 || (await xSaved.isVisible()), "the save settled");
+	assert.deepEqual(toX, [], "a superseded start must not open X");
+	await until(async () => (await api(startPath)).session === null, "the save ended the pending authorization");
+	await panel
+		.getByRole("status", { name: "Authorization status X late start", exact: true })
+		.filter({ hasText: "Not connected." })
+		.waitFor();
+	await new Promise((r) => setTimeout(r, 1000));
+	assert.deepEqual(toX, [], "a superseded start must not open X");
+	assert.equal(new URL(page.url()).origin, new URL(origin).origin);
+	assert.equal(
+		await panel.getByRole("status", { name: "Authorization progress X late start", exact: true }).count(),
+		0,
+		"the late answer did not restore the ended authorization",
+	);
+	await page.unroute("https://x.com/**");
+	await page.unroute(`**${startPath}`);
+	await page.unroute(`**${collection}/${xId}`);
+
+	// The callback relayed from the address bar (no section open) reports what the server holds
+	// after its answer, not the answer: here the answer claims a connection the server does not
+	// hold, as when a save ended it while the answer was on its way. The answer is stubbed because
+	// completing needs X's token endpoint; the status read after it is the fixture's own.
+	const xState = xId.replaceAll("-", "") + "ab".repeat(32);
+	const t = Math.floor(Date.now() / 1000);
+	await page.route("**/api/v1/notifications/authorization/complete", (route) =>
+		route.fulfill({
+			json: {
+				notification_id: xId, method: "redirect", state: "connected", reason: null,
+				connected_at: t, refreshed_at: null, expires_at: t + 7200, refresh_after: t + 3600, server_time: t,
+				session: { status: "approved", user_code: "browser", verification_url: "https://x.com/i/oauth2/authorize",
+					interval_seconds: 2, expires_at: t + 600, next_poll_at: t, error_code: null, created_at: t },
+			},
+		}),
+	);
+	await page.goto(`${origin}/?state=${xState}&code=fixture-code`);
+	await panel
+		.getByText("The X authorization completed, but the notification was changed since and that connection ended. Connect again.")
+		.waitFor();
+	assert.equal(await panel.getByText("Connected with X. Deliveries now use this authorization.").count(), 0);
+	assert.equal(new URL(page.url()).search, "", "the relayed answer is removed from the address");
+	assert.equal((await api(startPath)).state, "none");
+	await page.unroute("**/api/v1/notifications/authorization/complete");
 	assert.deepEqual(errors, []);
 	console.log(
-		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload.",
+		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload, a late X start superseded by a save, an address-bar X answer reported from the status read after it.",
 	);
 } catch (error) {
 	await page

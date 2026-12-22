@@ -1,8 +1,10 @@
-//! Trakt account authorization for the `trakt` notification: the device flow, durable single-use
-//! refresh-token rotation and the reconnect state machine. The protocol (requests and response
-//! classification) is `import_lists::providers::trakt_auth`; this module owns persistence and
-//! follows the durability design of `import_lists::authorization`, with its own tables, seal
-//! contexts and locks, so a notification grant and an import-list grant never mix.
+//! Account authorization for notifications: the Trakt device flow (`trakt`) and the X OAuth 2.0
+//! authorization code grant with PKCE (`twitter`), durable single-use refresh-token rotation and the
+//! reconnect state machine. The protocols (requests and response classification) are
+//! `import_lists::providers::trakt_auth` and `notifications::x_auth`; this module owns persistence
+//! and follows the durability design of `import_lists::authorization`, with its own tables, seal
+//! contexts and locks, so a notification grant and an import-list grant never mix. Each provider
+//! seals under its own contexts, so a Trakt blob never opens as an X one.
 //!
 //! A notification without a connection keeps its pasted static token. Once a device
 //! authorization is approved, the connection (`notification_oauth_connections`) is the only token
@@ -19,6 +21,11 @@
 //! lost or cannot be trusted (timeout after sending, server error, unreadable success, crash before
 //! the write) becomes `reconnect_required` and the spent-or-not token is dropped, never replayed.
 //!
+//! An X authorization is completed by its redirect: the browser returns to the callback URL saved
+//! on the notification, and the settings UI relays the answer's `state` and `code` to
+//! `complete`. The state names one notification and is accepted once, before it expires; the PKCE
+//! verifier stays sealed server-side. X sessions are never polled remotely.
+//!
 //! Device polling is driven by the settings panel but paced here: `next_poll_at` is advanced by a
 //! compare-and-set before each poll, so Trakt is contacted at most once per interval and never after
 //! the session's expiry, and a slow-down answer widens the interval. The poll claim is held
@@ -31,6 +38,7 @@ use super::{
     model::{Authorization, AuthorizationSession, AuthorizationState, SessionStatus},
     store::Store,
     transport::Transport,
+    x_auth,
 };
 use crate::import_lists::providers::{
     FetchError,
@@ -44,16 +52,55 @@ use std::{
     sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-/// The only implementation with an authorization flow (the database admits exactly this one).
-pub const IMPLEMENTATION: &str = "trakt";
-/// How the user completes it: enter a code on the service's site.
-pub const METHOD: &str = "device";
-/// Sealing contexts: distinct from the notification's own secrets (sealed under its
-/// implementation name) and from each other.
-const TOKEN_CONTEXT: &str = "trakt-oauth-tokens";
-const DEVICE_CONTEXT: &str = "trakt-oauth-device";
+/// Implementations with an authorization flow (the database admits exactly these).
+pub const IMPLEMENTATIONS: [&str; 2] = ["trakt", "twitter"];
+
+/// The service a notification grant belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Provider {
+    Trakt,
+    X,
+}
+impl Provider {
+    pub fn of(implementation: &str) -> Option<Self> {
+        match implementation {
+            "trakt" => Some(Self::Trakt),
+            "twitter" => Some(Self::X),
+            _ => None,
+        }
+    }
+    /// How the user completes it: `device` (enter a code on the service's site) or `redirect`
+    /// (approve, then the service sends the browser back with a code).
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Trakt => "device",
+            Self::X => "redirect",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trakt => "Trakt",
+            Self::X => "X",
+        }
+    }
+    /// Sealing contexts: distinct from the notification's own secrets (sealed under its
+    /// implementation name), from each other and between providers.
+    fn token_context(self) -> &'static str {
+        match self {
+            Self::Trakt => "trakt-oauth-tokens",
+            Self::X => "x-oauth-tokens",
+        }
+    }
+    fn session_context(self) -> &'static str {
+        match self {
+            Self::Trakt => "trakt-oauth-device",
+            Self::X => "x-oauth-pkce",
+        }
+    }
+}
 /// A refresh claim older than this has lost its outcome (crash, cancellation, a stuck write).
 pub const CLAIM_STALE_SECONDS: i64 = 120;
 /// Last-resort bound on one refresh exchange, well inside the claim's lifetime. The transport
@@ -68,13 +115,29 @@ const REACTIVE_REFRESH_MIN_AGE_SECONDS: i64 = 3600;
 
 /// The secrets that identify the application a grant was approved for.
 pub(crate) const APP_SECRETS: [&str; 2] = ["client_id", "client_secret"];
+/// Settings a grant depends on, by implementation: saving a change to one ends the connection
+/// (X grants are approved for the scopes of one delivery mode).
+pub(crate) fn grant_settings(implementation: &str) -> &'static [&'static str] {
+    match Provider::of(implementation) {
+        Some(Provider::X) => &["delivery"],
+        _ => &[],
+    }
+}
+/// Settings a pending authorization depends on: saving a change to one ends the session only
+/// (an X code is exchanged with the redirect URL it was issued for).
+pub(crate) fn session_settings(implementation: &str) -> &'static [&'static str] {
+    match Provider::of(implementation) {
+        Some(Provider::X) => &["redirect_uri"],
+        _ => &[],
+    }
+}
 
 pub fn supported(implementation: &str) -> bool {
-    implementation == IMPLEMENTATION
+    Provider::of(implementation).is_some()
 }
 /// The authorization method a saved notification of this implementation offers, if any.
 pub fn method(implementation: &str) -> Option<&'static str> {
-    supported(implementation).then_some(METHOD)
+    Provider::of(implementation).map(Provider::method)
 }
 
 /// When a token issued at `issued` with the service's `expires_in` is refreshed and expires.
@@ -139,11 +202,12 @@ struct SessionRow {
     error_code: Option<String>,
     created_at: i64,
     poll_claimed_at: Option<i64>,
+    authorize_url: Option<String>,
 }
 async fn load_session(c: &Connection, id: &str) -> Result<Option<SessionRow>> {
     let mut rows = c
         .query(
-            "SELECT session_id,status,device_code,user_code,verification_url,interval_seconds,expires_at,next_poll_at,error_code,created_at,poll_claimed_at FROM notification_oauth_sessions WHERE notification_id=?",
+            "SELECT session_id,status,device_code,user_code,verification_url,interval_seconds,expires_at,next_poll_at,error_code,created_at,poll_claimed_at,authorize_url FROM notification_oauth_sessions WHERE notification_id=?",
             [id.to_owned()],
         )
         .await?;
@@ -162,6 +226,7 @@ async fn load_session(c: &Connection, id: &str) -> Result<Option<SessionRow>> {
         error_code: r.get(8)?,
         created_at: r.get(9)?,
         poll_claimed_at: r.get(10)?,
+        authorize_url: r.get(11)?,
     }))
 }
 
@@ -177,23 +242,34 @@ fn open(store: &Store, id: &str, context: &str, blob: &[u8]) -> Option<Vec<u8>> 
         .open_notification(id, context, blob)
         .ok()
 }
-fn open_pair(store: &Store, id: &str, blob: Option<&[u8]>) -> Option<Pair> {
-    serde_json::from_slice(&open(store, id, TOKEN_CONTEXT, blob?)?).ok()
+fn open_pair(store: &Store, provider: Provider, id: &str, blob: Option<&[u8]>) -> Option<Pair> {
+    serde_json::from_slice(&open(store, id, provider.token_context(), blob?)?).ok()
 }
-fn seal_pair(store: &Store, id: &str, pair: &Pair) -> Result<Vec<u8>> {
+fn seal_pair(store: &Store, provider: Provider, id: &str, pair: &Pair) -> Result<Vec<u8>> {
     let plain = serde_json::to_vec(pair).map_err(|_| ApiError::key_unavailable())?;
-    seal(store, id, TOKEN_CONTEXT, &plain)
+    seal(store, id, provider.token_context(), &plain)
 }
 
-/// Application credentials from the saved notification's decrypted secrets. Never `Debug`.
+/// Application credentials from the saved notification's decrypted secrets and settings. X also
+/// needs the callback URL registered for the client and the scopes of the saved delivery mode.
+/// Never `Debug`.
 #[derive(PartialEq, Eq)]
 struct OwnedApp {
+    provider: Provider,
     client_id: String,
     client_secret: Option<String>,
+    redirect_uri: String,
+    scope: &'static str,
 }
 impl OwnedApp {
     fn app(&self) -> App<'_> {
         App {
+            client_id: &self.client_id,
+            client_secret: self.client_secret.as_deref(),
+        }
+    }
+    fn x(&self) -> x_auth::App<'_> {
+        x_auth::App {
             client_id: &self.client_id,
             client_secret: self.client_secret.as_deref(),
         }
@@ -250,6 +326,9 @@ pub async fn access(
     let serial = lock(LockKind::Refresh, id);
     let _serial = serial.lock().await;
     let c = store.db.connect().await?;
+    let Some(provider) = implementation(&c, id).await?.and_then(|i| Provider::of(&i)) else {
+        return Ok(Ok(None));
+    };
     // Two passes: a claim lost to a concurrent writer re-reads once.
     for _ in 0..2 {
         let Some(row) = load_connection(&c, id).await? else {
@@ -278,7 +357,7 @@ pub async fn access(
             }
             _ => {}
         }
-        let Some(pair) = open_pair(store, id, row.credentials.as_deref()) else {
+        let Some(pair) = open_pair(store, provider, id, row.credentials.as_deref()) else {
             if give_up(
                 &c,
                 id,
@@ -303,7 +382,7 @@ pub async fn access(
             })));
         }
         // The saved notification's application credentials, never a draft's.
-        let app = match app_of(store, &c, id).await {
+        let app = match app_of(store, &c, id, Purpose::Refresh).await {
             Ok(app) => app,
             Err(error) if error.status == StatusCode::BAD_REQUEST => {
                 return Ok(Err(failure(FetchError::InvalidSettings)));
@@ -371,13 +450,20 @@ async fn rotate(
     claimed: i64,
     refresh_token: String,
 ) -> Result<Access> {
-    let credentials = app.app();
-    let exchange = trakt_auth::refresh(
-        &transport,
-        &credentials,
-        trakt_auth::DEFAULT_REDIRECT_URI,
-        &refresh_token,
-    );
+    let exchange = async {
+        match app.provider {
+            Provider::Trakt => {
+                trakt_auth::refresh(
+                    &transport,
+                    &app.app(),
+                    trakt_auth::DEFAULT_REDIRECT_URI,
+                    &refresh_token,
+                )
+                .await
+            }
+            Provider::X => x_auth::refresh(&transport, &app.x(), &refresh_token).await,
+        }
+    };
     let outcome = tokio::time::timeout(REFRESH_DEADLINE, exchange)
         .await
         .unwrap_or(Refresh::Ambiguous);
@@ -390,14 +476,17 @@ async fn rotate(
                 access_token: tokens.access_token,
                 refresh_token: tokens.refresh_token,
             };
-            let blob = seal_pair(&store, &id, &pair)?;
+            let blob = seal_pair(&store, app.provider, &id, &pair)?;
             let stored = c.execute(
                 "UPDATE notification_oauth_connections SET state='connected',credentials=?,expires_at=?,refresh_after=?,refresh_claimed_at=NULL,refreshed_at=?,updated_at=?,revision=revision+1 WHERE notification_id=? AND connection_id=? AND revision=? AND state='refreshing'",
                 params![blob, expires_at, refresh_after, t, t, id.clone(), grant, claimed],
             )
             .await?;
             if stored == 1 {
-                eprintln!("event=notification_token_refreshed notification_id={id}");
+                eprintln!(
+                    "event=notification_token_refreshed notification_id={id} provider={}",
+                    app.provider.label()
+                );
                 Ok(Ok(Some(Current {
                     token: pair.access_token,
                     revision: claimed + 1,
@@ -515,7 +604,8 @@ async fn read_status(c: &Connection, id: &str) -> Result<Authorization> {
         session: session.map(|s| AuthorizationSession {
             status: SessionStatus::parse(&s.status),
             user_code: s.user_code,
-            verification_url: s.verification_url,
+            // X: the full authorization address while pending (it never carries the verifier).
+            verification_url: s.authorize_url.unwrap_or(s.verification_url),
             interval_seconds: s.interval_seconds,
             expires_at: s.expires_at,
             next_poll_at: s.next_poll_at,
@@ -527,30 +617,97 @@ async fn read_status(c: &Connection, id: &str) -> Result<Authorization> {
 }
 
 /// Loads a notification that supports authorization, with its decrypted application credentials.
-async fn app_of(store: &Store, c: &Connection, id: &str) -> Result<OwnedApp> {
+/// What the saved application is read for. Starting or completing an authorization needs the
+/// callback URL and scopes it is issued with; a refresh sends only the client credentials and
+/// the refresh token, so a connection survives a later save that clears the callback URL.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Authorize,
+    Refresh,
+}
+
+async fn app_of(store: &Store, c: &Connection, id: &str, purpose: Purpose) -> Result<OwnedApp> {
     let runtime = store
         .runtime(c, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    if !supported(&runtime.notification.implementation) {
+    let Some(provider) = Provider::of(&runtime.notification.implementation) else {
         return Err(unsupported());
-    }
+    };
     let client_id = runtime
         .secrets
         .get("client_id")
         .filter(|v| !v.is_empty())
         .cloned()
         .ok_or_else(|| {
-            ApiError::invalid("Save the notification with its Trakt client id before authorizing")
+            ApiError::invalid(match provider {
+                Provider::Trakt => {
+                    "Save the notification with its Trakt client id before authorizing"
+                }
+                Provider::X => "Save the notification with its X client id before authorizing",
+            })
         })?;
+    let (redirect_uri, scope) = match (provider, purpose) {
+        (Provider::Trakt, _) | (Provider::X, Purpose::Refresh) => (String::new(), ""),
+        (Provider::X, Purpose::Authorize) => {
+            let config = super::catalog::Config {
+                settings: &runtime.notification.settings,
+                secrets: &runtime.secrets,
+            };
+            let redirect = config
+                .opt("redirect_uri")
+                .filter(|u| x_auth::redirect_ok(u))
+                .ok_or_else(|| {
+                    ApiError::invalid(
+                        "Save the notification with the callback URL registered for its X app before authorizing",
+                    )
+                })?;
+            let scope = x_auth::scopes(config.text("delivery")).ok_or_else(|| {
+                ApiError::invalid("Save the notification with a delivery mode before authorizing")
+            })?;
+            (redirect.to_owned(), scope)
+        }
+    };
     Ok(OwnedApp {
+        provider,
         client_id,
         client_secret: runtime
             .secrets
             .get("client_secret")
             .filter(|v| !v.is_empty())
             .cloned(),
+        redirect_uri,
+        scope,
     })
+}
+
+/// The X session secret: the PKCE verifier and the state it was issued with. Never `Debug`.
+#[derive(Serialize, Deserialize)]
+struct Pkce {
+    verifier: String,
+    state: String,
+}
+
+/// A started X authorization: nothing is sent to X until its redirect is completed.
+fn begin_x(app: &OwnedApp, id: &str) -> Result<(String, String)> {
+    let notification =
+        Uuid::parse_str(id).map_err(|_| ApiError::invalid("Notification ID must be a UUID"))?;
+    let (verifier, state) = x_auth::new_session(notification);
+    let url = x_auth::authorize_url(
+        &app.client_id,
+        &app.redirect_uri,
+        app.scope,
+        &state,
+        &verifier,
+    );
+    if url.len() > x_auth::MAX_AUTHORIZE_URL_BYTES {
+        return Err(ApiError::invalid(
+            "The X client id and callback URL are too long to authorize with",
+        ));
+    }
+    let secret = serde_json::to_string(&Pkce { verifier, state })
+        .map_err(|_| ApiError::key_unavailable())?;
+    Ok((secret, url))
 }
 
 /// Starts (or restarts) a device authorization. An existing connection keeps working until the
@@ -571,35 +728,66 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
     if store.key.is_none() {
         return Err(ApiError::key_unavailable());
     }
-    let app = app_of(store, &c, &id).await?;
-    let device = trakt_auth::device_code(transport, &app.app())
-        .await
-        .map_err(|error| {
-            let message = match error {
-                FetchError::Authentication => {
-                    "Trakt rejected this notification's client id. Check it, save the notification, and start again.".to_owned()
-                }
-                error => format!(
-                    "Trakt did not start an authorization ({})",
-                    error.code()
-                ),
-            };
-            ApiError::new(StatusCode::BAD_GATEWAY, "authorization_start_failed", message)
-        })?;
-    let sealed = seal(store, &id, DEVICE_CONTEXT, device.device_code.as_bytes())?;
+    let app = app_of(store, &c, &id, Purpose::Authorize).await?;
+    let started = match app.provider {
+        Provider::Trakt => {
+            let device = trakt_auth::device_code(transport, &app.app())
+                .await
+                .map_err(|error| {
+                    let message = match error {
+                        FetchError::Authentication => {
+                            "Trakt rejected this notification's client id. Check it, save the notification, and start again.".to_owned()
+                        }
+                        error => format!(
+                            "Trakt did not start an authorization ({})",
+                            error.code()
+                        ),
+                    };
+                    ApiError::new(StatusCode::BAD_GATEWAY, "authorization_start_failed", message)
+                })?;
+            Started {
+                secret: device.device_code,
+                user_code: device.user_code,
+                verification_url: device.verification_url,
+                authorize_url: None,
+                expires_in: device.expires_in,
+                interval: device.interval,
+            }
+        }
+        Provider::X => {
+            let (secret, url) = begin_x(&app, &id)?;
+            Started {
+                secret,
+                user_code: x_auth::USER_CODE.to_owned(),
+                verification_url: x_auth::AUTHORIZE_URL.to_owned(),
+                authorize_url: Some(url),
+                expires_in: x_auth::LIFETIME_SECONDS,
+                interval: x_auth::STATUS_INTERVAL_SECONDS,
+            }
+        }
+    };
+    let sealed = seal(
+        store,
+        &id,
+        app.provider.session_context(),
+        started.secret.as_bytes(),
+    )?;
     let t = now();
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     // A save that changed the application during the exchange has already ended this
     // notification's authorization; a code issued to the previous application must not revive it.
-    if app_of(store, &tx, &id).await? != app {
+    if app_of(store, &tx, &id, Purpose::Authorize).await? != app {
         tx.rollback().await?;
         eprintln!("event=notification_authorization_start_superseded notification_id={id}");
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "notification_changed",
-            "The notification's Trakt application changed while the authorization was starting. Start again.",
+            format!(
+                "The notification's {} application changed while the authorization was starting. Start again.",
+                app.provider.label()
+            ),
         ));
     }
     tx.execute(
@@ -608,24 +796,39 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
     )
     .await?;
     tx.execute(
-        "INSERT INTO notification_oauth_sessions(notification_id,session_id,status,device_code,user_code,verification_url,interval_seconds,expires_at,next_poll_at,created_at,updated_at) VALUES(?,?,'pending',?,?,?,?,?,?,?,?)",
+        "INSERT INTO notification_oauth_sessions(notification_id,session_id,status,device_code,user_code,verification_url,authorize_url,interval_seconds,expires_at,next_poll_at,created_at,updated_at) VALUES(?,?,'pending',?,?,?,?,?,?,?,?,?)",
         params![
             id.clone(),
             Uuid::new_v4().to_string(),
             sealed,
-            device.user_code,
-            device.verification_url,
-            device.interval,
-            t + device.expires_in,
-            t + device.interval,
+            started.user_code,
+            started.verification_url,
+            started.authorize_url,
+            started.interval,
+            t + started.expires_in,
+            t + started.interval,
             t,
             t
         ],
     )
     .await?;
     tx.commit().await?;
-    eprintln!("event=notification_authorization_started notification_id={id}");
+    eprintln!(
+        "event=notification_authorization_started notification_id={id} provider={}",
+        app.provider.label()
+    );
     read_status(&c, &id).await
+}
+
+/// A started session, before it is sealed and stored. Never `Debug`.
+struct Started {
+    /// Trakt's device code, or X's PKCE verifier with its state.
+    secret: String,
+    user_code: String,
+    verification_url: String,
+    authorize_url: Option<String>,
+    expires_in: i64,
+    interval: i64,
 }
 
 async fn finish_session(
@@ -636,8 +839,25 @@ async fn finish_session(
     error: Option<&str>,
 ) -> Result<()> {
     c.execute(
-        "UPDATE notification_oauth_sessions SET status=?,device_code=NULL,error_code=?,poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending'",
+        "UPDATE notification_oauth_sessions SET status=?,device_code=NULL,authorize_url=NULL,error_code=?,poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending'",
         params![status, error, now(), id, session_id],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Fails an X session whose completion claim went stale: the exchange may already have spent the
+/// code, so its answer is never exchanged again and a new authorization is needed.
+async fn fail_interrupted_completion(
+    c: &Connection,
+    id: &str,
+    session_id: &str,
+    claimed_at: i64,
+    t: i64,
+) -> Result<()> {
+    c.execute(
+        "UPDATE notification_oauth_sessions SET status='failed',device_code=NULL,authorize_url=NULL,error_code='completion_interrupted',poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending' AND poll_claimed_at=?",
+        params![t, id.to_owned(), session_id.to_owned(), claimed_at],
     )
     .await?;
     Ok(())
@@ -662,13 +882,25 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
     }
     if t >= session.expires_at {
         c.execute(
-            "UPDATE notification_oauth_sessions SET status='expired',device_code=NULL,error_code=NULL,poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending' AND (poll_claimed_at IS NULL OR poll_claimed_at<?)",
+            "UPDATE notification_oauth_sessions SET status='expired',device_code=NULL,authorize_url=NULL,error_code=NULL,poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending' AND (poll_claimed_at IS NULL OR poll_claimed_at<?)",
             params![t, id.clone(), session.session_id.clone(), stale],
         )
         .await?;
         return read_status(&c, &id).await;
     }
-    if t < session.next_poll_at {
+    // An X session is completed by its redirect: its poll only reports (and expires it). A
+    // completion claim still held here is stale (a fresh one returned above): its outcome was
+    // lost, so the session fails now rather than offering approval until it expires.
+    let provider = implementation(&c, &id)
+        .await?
+        .and_then(|i| Provider::of(&i));
+    if provider == Some(Provider::X) {
+        if let Some(claimed_at) = session.poll_claimed_at {
+            fail_interrupted_completion(&c, &id, &session.session_id, claimed_at, t).await?;
+        }
+        return read_status(&c, &id).await;
+    }
+    if t < session.next_poll_at || provider != Some(Provider::Trakt) {
         return read_status(&c, &id).await;
     }
     // Claim this poll until its outcome is recorded: concurrent callers that read the same
@@ -682,7 +914,7 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         return read_status(&c, &id).await;
     }
     let session_id = session.session_id.as_str();
-    let app = match app_of(store, &c, &id).await {
+    let app = match app_of(store, &c, &id, Purpose::Authorize).await {
         Ok(app) => app,
         Err(error) if error.status == StatusCode::BAD_REQUEST => {
             finish_session(&c, &id, session_id, "failed", Some("invalid_settings")).await?;
@@ -693,7 +925,7 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
     let secret = session
         .device_code
         .as_deref()
-        .and_then(|blob| open(store, &id, DEVICE_CONTEXT, blob))
+        .and_then(|blob| open(store, &id, Provider::Trakt.session_context(), blob))
         .and_then(|plain| String::from_utf8(plain).ok());
     let Some(secret) = secret else {
         finish_session(
@@ -711,6 +943,7 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
             approve(
                 store,
                 &c,
+                Provider::Trakt,
                 &id,
                 session_id,
                 Pair {
@@ -767,12 +1000,13 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
 async fn approve(
     store: &Store,
     c: &Connection,
+    provider: Provider,
     id: &str,
     session_id: &str,
     pair: Pair,
     expires_in: i64,
 ) -> Result<()> {
-    let blob = seal_pair(store, id, &pair)?;
+    let blob = seal_pair(store, provider, id, &pair)?;
     // A new grant identity: refreshes claimed against any earlier grant can no longer match.
     let grant = Uuid::new_v4().to_string();
     let t = now();
@@ -781,7 +1015,7 @@ async fn approve(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let closed = tx.execute(
-        "UPDATE notification_oauth_sessions SET status='approved',device_code=NULL,error_code=NULL,poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending'",
+        "UPDATE notification_oauth_sessions SET status='approved',device_code=NULL,authorize_url=NULL,error_code=NULL,poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending'",
         params![t, id, session_id],
     )
     .await?;
@@ -803,8 +1037,117 @@ async fn approve(
         .await?;
     }
     tx.commit().await?;
-    eprintln!("event=notification_authorized notification_id={id}");
+    eprintln!(
+        "event=notification_authorized notification_id={id} provider={}",
+        provider.label()
+    );
     Ok(())
+}
+
+/// Completes an X authorization from the redirect's `state` and `code`. The state names one
+/// notification and is accepted once: the session is claimed before the code is exchanged and
+/// closed whatever the outcome, and a state for another notification, an expired or finished
+/// session, or a mismatching state is refused without contacting X. A claimed session whose
+/// completion never finished fails rather than being reclaimed: its code is never exchanged twice.
+pub async fn complete(
+    store: &Store,
+    transport: &Transport,
+    state: &str,
+    code: &str,
+) -> Result<Authorization> {
+    let invalid = || {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "authorization_state_invalid",
+            "This authorization answer is not valid, has expired or was already used. Start again.",
+        )
+    };
+    let notification = x_auth::state_notification(state).ok_or_else(invalid)?;
+    if !x_auth::code_ok(code) {
+        return Err(invalid());
+    }
+    let id = notification.to_string();
+    let c = store.db.connect().await?;
+    let provider = implementation(&c, &id)
+        .await?
+        .and_then(|i| Provider::of(&i));
+    if provider != Some(Provider::X) {
+        return Err(invalid());
+    }
+    let Some(session) = load_session(&c, &id).await? else {
+        return Err(invalid());
+    };
+    let t = now();
+    if session.status != "pending" || t >= session.expires_at {
+        return Err(invalid());
+    }
+    if let Some(claimed_at) = session.poll_claimed_at {
+        // A completion owns the session. Once its claim is stale its outcome is lost, but its
+        // exchange may already have spent the code: the session fails and the answer is never
+        // exchanged again, so a new authorization is needed.
+        if t - claimed_at >= POLL_CLAIM_STALE_SECONDS {
+            fail_interrupted_completion(&c, &id, &session.session_id, claimed_at, t).await?;
+        }
+        return Err(invalid());
+    }
+    let pkce: Option<Pkce> = session
+        .device_code
+        .as_deref()
+        .and_then(|blob| open(store, &id, Provider::X.session_context(), blob))
+        .and_then(|plain| serde_json::from_slice(&plain).ok());
+    let Some(pkce) = pkce else {
+        return Err(invalid());
+    };
+    if !bool::from(pkce.state.as_bytes().ct_eq(state.as_bytes())) {
+        return Err(invalid());
+    }
+    // Single use: only the caller that claims the unclaimed pending session exchanges its code.
+    let claimed = c.execute(
+        "UPDATE notification_oauth_sessions SET poll_claimed_at=?,polls=polls+1,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending' AND poll_claimed_at IS NULL",
+        params![t, t, id.clone(), session.session_id.clone()],
+    )
+    .await?;
+    if claimed != 1 {
+        return Err(invalid());
+    }
+    let session_id = session.session_id.as_str();
+    let app = match app_of(store, &c, &id, Purpose::Authorize).await {
+        Ok(app) => app,
+        Err(error) if error.status == StatusCode::BAD_REQUEST => {
+            finish_session(&c, &id, session_id, "failed", Some("invalid_settings")).await?;
+            return read_status(&c, &id).await;
+        }
+        Err(error) => return Err(error),
+    };
+    let tokens = match x_auth::exchange(
+        transport,
+        &app.x(),
+        code,
+        &pkce.verifier,
+        &app.redirect_uri,
+    )
+    .await
+    {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            finish_session(&c, &id, session_id, "failed", Some(error)).await?;
+            return read_status(&c, &id).await;
+        }
+    };
+    approve(
+        store,
+        &c,
+        Provider::X,
+        &id,
+        session_id,
+        Pair {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+        },
+        tokens.expires_in,
+    )
+    .await?;
+    read_status(&c, &id).await
 }
 
 /// Abandons a device authorization; an existing connection is untouched. Local only.
@@ -867,15 +1210,24 @@ mod tests {
     }
 
     #[test]
-    fn only_trakt_has_a_flow_and_the_database_admits_only_trakt() {
-        let migration = include_str!("../../migrations/0168_notification_trakt_authorization.sql");
-        assert_eq!(migration.matches("IS NOT 'trakt'").count(), 2);
-        assert!(supported("trakt") && method("trakt") == Some("device"));
-        for other in ["webhook", "twitter", "plex", ""] {
+    fn trakt_and_x_have_flows_and_the_database_admits_exactly_them() {
+        // 0170 replaced 0168's Trakt-only triggers with ones admitting exactly these.
+        let migration = include_str!("../../migrations/0170_notification_x_authorization.sql");
+        assert_eq!(migration.matches("NOT IN ('trakt','twitter')").count(), 2);
+        assert_eq!(IMPLEMENTATIONS, ["trakt", "twitter"]);
+        assert_eq!(method("trakt"), Some("device"));
+        assert_eq!(method("twitter"), Some("redirect"));
+        for other in ["webhook", "plex", "mal", ""] {
             assert!(!supported(other) && method(other).is_none(), "{other}");
         }
-        // Sealed apart from each other and from the notification's own secrets.
-        assert_ne!(TOKEN_CONTEXT, DEVICE_CONTEXT);
-        assert!(![TOKEN_CONTEXT, DEVICE_CONTEXT].contains(&IMPLEMENTATION));
+        // Sealed apart from each other, between providers and from the notification's own
+        // secrets (sealed under the implementation name).
+        let contexts = [Provider::Trakt, Provider::X]
+            .iter()
+            .flat_map(|p| [p.token_context(), p.session_context()])
+            .collect::<Vec<_>>();
+        let unique = contexts.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique.len(), contexts.len());
+        assert!(contexts.iter().all(|c| !IMPLEMENTATIONS.contains(c)));
     }
 }
