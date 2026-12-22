@@ -269,8 +269,14 @@
     if(!input)return;
     const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,existingIds:items.map(n=>n.id)};
     write='busy';error='';notice='';
+    // A save can end the authorization of the open section, so section actions still in flight are
+    // superseded before it is sent, not once the list has been read again: a late start must not
+    // open X with an authorization the save ended. A failed save reads the section again.
+    const reopen=editing&&authFor===editing.id?editing.id:null;
+    if(reopen)authToken++;
     const result=editing?await updateNotification(editing.id,input):await createNotification(input);
     if(!alive)return;
+    if(!result.ok&&reopen&&authFor===reopen)void openAuth(reopen);
     if(!result.ok){
       if(target.kind==='update'&&result.code==='notification_revision_conflict'){
         pending=target;write='conflict';await load(target);return;
