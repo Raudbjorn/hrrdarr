@@ -181,7 +181,7 @@ update, M manual intervention.
 | media_browser (Emby/Jellyfin) | GDCRAFXHBU | GDRFXHBU |
 | plex | DCRAFX | DRFX |
 | synology_indexer | DCRAF | DRF |
-| trakt | DC | D |
+| trakt | DCAX | DFX |
 
 Rename on push and mail services and movie added on Slack go beyond the parity matrix. They are
 kept because those handlers already delivered them, so no saved trigger stops working. A unit test
@@ -192,13 +192,16 @@ The schema (`GET /api/v1/notifications/schema`) serves the same table as `tv_eve
 `movie_events`. The settings UI offers only those triggers, saving any other trigger is refused,
 and `supportsOn*` in the v3 projection comes from the table. A trigger stored before the table
 existed reads back as off, is never delivered and is cleared by the next save. Synology folder
-removal on deletion and Trakt additions and removals are not delivered yet, so the table omits
-them rather than accepting a trigger that does nothing.
+removal on deletion and Trakt TV file-deletion removal are not delivered yet, so the table omits
+them rather than accepting a trigger that does nothing. Trakt's TV file-deletion removal waits on
+episode identity in the file-delete event, which does not yet name the episodes a file served.
 
 `tests/system_suite/notifications_api.rs::every_destination_delivers_exactly_its_events_in_each_domain`
 sends each listed event in each domain to every HTTP destination one at a time, requires at least
 one request per event and one delivered receipt, and checks that a domain's requests never name
-the other domain's subject. Import complete comes from a real downloaded scan in
+the other domain's subject. Trakt needs collection receipts the generic payloads lack;
+`trakt_delivers_collection_adds_and_removals_in_each_domain` covers its add and removal events in
+both domains instead. Import complete comes from a real downloaded scan in
 `tests/commands_suite/downloaded_scan_commands.rs::a_settled_scan_reaches_every_destination_that_delivers_import_complete`.
 
 Fixed-endpoint providers (Pushover, Telegram, Pushbullet, ...) point at the real vendor hosts; tests
@@ -376,13 +379,26 @@ refreshed once more and the delivery resent once. A delivery without a usable to
 token values never appear in responses, the journal or logs. Disconnect forgets the tokens
 locally; revoke the application on Trakt to end the grant there.
 
-Test reads account settings without writing to the collection. Select import and optionally
-upgrade triggers. Movies require a TMDB ID. TV imports require a TVDB series ID and 1 to 1000
-distinct numbered episodes. Empty or ambiguous episodes fail before sending a request.
-The adapter checks the collection receipt for missing items and reconciles the added, existing
-and updated counts before recording delivery. A partial response can leave remote changes.
-Inspect the collection before retrying. File metadata, non-scan completion, whole-series updates
-and removals remain open. No live account was tested.
+Test reads account settings without writing to the collection. Events follow Sonarr's and
+Radarr's Trakt connections (TV `DCAX`, movies `DFX`): imports collect (`POST /sync/collection`),
+a series add collects the **whole show** by TVDB ID (as Sonarr does: every episode Trakt knows is
+marked collected, files or not), and a deleted series, movie or movie file removes the show or
+movie (`POST /sync/collection/remove`). Movies are addressed by TMDB ID, shows by TVDB ID; titles
+are not sent. TV imports require 1 to 1000 distinct numbered episodes; empty or ambiguous lists
+fail before any request.
+
+A file deleted for an upgrade is not removed, in either domain. Sonarr and Radarr remove it and
+then re-add the replacement in order; this outbox has no per-target ordering, so a removal
+delivered after the replacement's import would leave the item uncollected. Skipping it reaches
+the same end state. TV episode-file deletion is not delivered yet: it waits on episode identity
+in the file-delete event (deletion paths unlink a file's episodes before deleting it), and a show
+without seasons would remove the whole show.
+
+The adapter checks every receipt: nothing may be listed as not found; an import's added, existing
+and updated counts must equal what was sent (any total for a whole-show add); a removal may remove
+at most what was addressed, and removing items that were not collected succeeds. A partial
+response can leave remote changes; inspect the collection before retrying. File metadata (quality,
+resolution, audio), non-scan completion and live verification remain open.
 
 ### Twitter / X
 

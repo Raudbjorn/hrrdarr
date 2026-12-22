@@ -3660,3 +3660,188 @@ async fn trakt_rejected_token_is_refreshed_once_only_when_it_is_not_brand_new() 
     let (_, status) = authorization(&h, "GET", &id, "").await;
     assert_eq!(status["state"], "connected", "{status}");
 }
+
+/// #125: Trakt removes from the collection on owner deletion in both domains and on movie file
+/// deletion, and collects a whole show on series add, as Sonarr and Radarr do, with every receipt
+/// checked. TV file deletion stays pending: its event does not name the file's episodes.
+#[tokio::test]
+async fn trakt_delivers_collection_adds_and_removals_in_each_domain() {
+    use events::{EventKind as K, Scope};
+    use hrrdarr::api::MediaDomain;
+    let h = harness().await;
+    trakt_library(&h).await;
+    let (code, schema) = h
+        .call("GET", "/api/v1/notifications/schema", json!(null))
+        .await;
+    assert_eq!(code, 200);
+    let trakt = schema["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["implementation"] == "trakt")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        trakt["tv_events"],
+        json!(["import", "import_complete", "add", "delete"])
+    );
+    assert_eq!(
+        trakt["movie_events"],
+        json!(["import", "file_delete", "delete"])
+    );
+    let triggers = |domain: &str, events: &Value| {
+        let mut triggers = json!({});
+        for event in events.as_array().unwrap() {
+            for key in trigger_keys(domain, event.as_str().unwrap()) {
+                triggers[*key] = json!(true);
+            }
+        }
+        // Upgrade retirements are delivered too, so their (empty) handling is observable.
+        if domain == "movies" {
+            triggers["on_movie_file_delete_for_upgrade"] = json!(true);
+        }
+        json!({"triggers":triggers})
+    };
+    let (code, saved) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Trakt",
+                "trakt",
+                json!({}),
+                json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+                json!({"tv":triggers("tv",&trakt["tv_events"]),"movies":triggers("movies",&trakt["movie_events"])}),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{saved}");
+    // TV file deletion is pending, so its trigger is refused rather than stored and dropped.
+    let (code, refused) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Trakt TV files",
+                "trakt",
+                json!({}),
+                json!({"client_id":"fixture-app","access_token":"fixture-user"}),
+                tv_only(json!({"on_episode_file_delete":true})),
+            ),
+        )
+        .await;
+    assert_eq!(code, 400, "{refused}");
+    assert_eq!(refused["error"]["code"], "notification_event_unsupported");
+    let none = json!({"movies":[],"shows":[],"seasons":[],"episodes":[],"people":[]});
+    {
+        let mut t = h.fake.trakt.lock().unwrap();
+        t.removed = Some(json!({"deleted":{"movies":1,"episodes":1},"not_found":none}));
+        t.added = Some(
+            json!({"added":{"movies":0,"episodes":12},"updated":{"movies":0,"episodes":0},"existing":{"movies":0,"episodes":0},"not_found":none}),
+        );
+    }
+    let c = h.db.connect().await.unwrap();
+    let only = |h: &Harness| -> Captured {
+        let seen = h.seen();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        let request = seen[0].clone();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.headers["authorization"], "Bearer fixture-user");
+        assert_eq!(request.headers["trakt-api-key"], "fixture-app");
+        request
+    };
+
+    // TV series add: the real insert trigger; the whole show is collected.
+    h.clear();
+    h.sql("INSERT INTO series(id,title,year,tvdb_id,path)VALUES(8,'Brightwater',2021,8001,'/tv/Brightwater');")
+        .await;
+    drain(&h).await;
+    let request = only(&h);
+    assert_eq!(request.target, "/sync/collection");
+    assert_eq!(request.json(), json!({"shows":[{"ids":{"tvdb":8001}}]}));
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+
+    // TV and movie owner deletion, movie file deletion: removals by series or movie identity.
+    for (domain, kind, payload, body) in [
+        (
+            MediaDomain::Tv,
+            K::Delete,
+            json!({}),
+            json!({"shows":[{"ids":{"tvdb":7001}}]}),
+        ),
+        (
+            MediaDomain::Movies,
+            K::FileDelete,
+            json!({"path":"/movies/Quillmoor/q.mkv","reason":"Manual"}),
+            json!({"movies":[{"ids":{"tmdb":9007}}]}),
+        ),
+        (
+            MediaDomain::Movies,
+            K::Delete,
+            json!({}),
+            json!({"movies":[{"ids":{"tmdb":9007}}]}),
+        ),
+    ] {
+        h.clear();
+        events::emit(&c, kind, Scope::Domain(domain), Some(7), &payload)
+            .await
+            .unwrap()
+            .expect("the trigger is enabled");
+        drain(&h).await;
+        let request = only(&h);
+        assert_eq!(
+            request.target, "/sync/collection/remove",
+            "{domain:?} {kind:?}"
+        );
+        assert_eq!(request.json(), body, "{domain:?} {kind:?}");
+        assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    }
+
+    // A file retired by an upgrade is not removed: the replacement's import collects it again.
+    h.clear();
+    events::emit(
+        &c,
+        K::FileDelete,
+        Scope::Domain(MediaDomain::Movies),
+        Some(7),
+        &json!({"path":"/movies/Quillmoor/old.mkv","reason":"Upgrade"}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let before = h
+        .count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
+        .await;
+    drain(&h).await;
+    assert!(h.seen().is_empty());
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
+            .await,
+        before + 1,
+        "the upgrade retirement was delivered, without a request"
+    );
+
+    // Trakt naming an unknown item, or removing more than was addressed, is not a receipt.
+    for answer in [
+        json!({"deleted":{"movies":0},"not_found":{"movies":[{"ids":{"tmdb":9007}}]}}),
+        json!({"deleted":{"movies":2},"not_found":none}),
+    ] {
+        h.fake.trakt.lock().unwrap().removed = Some(answer);
+        events::emit(
+            &c,
+            K::Delete,
+            Scope::Domain(MediaDomain::Movies),
+            Some(7),
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drain(&h).await;
+        assert_eq!(
+            last_delivery(&h).await,
+            ("failed".into(), "invalid_receipt".into())
+        );
+    }
+}
