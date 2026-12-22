@@ -1986,24 +1986,51 @@ async fn a_settled_scan_reaches_every_destination_that_delivers_import_complete(
         "every destination delivered the one receipt"
     );
     let seen = fake_state.seen.lock().unwrap().clone();
-    let name_hits = seen
-        .iter()
-        .filter(|(t, b)| format!("{t}{b}").contains("Harbor"))
-        .count();
-    let messages = ids.iter().filter(|(_, _, message)| *message).count();
-    assert!(name_hits >= messages, "{name_hits} of {messages}: {seen:?}");
-    for (path, label) in [
-        ("/webhook", "webhook"),
-        ("/discord", "discord"),
-        ("/slack", "slack"),
-        ("/gotify/message", "gotify"),
-        ("/kodi/jsonrpc", "kodi"),
-        ("/library/sections/1/refresh", "plex"),
-    ] {
-        assert!(
-            seen.iter().any(|(t, _)| t.starts_with(path)),
-            "{label} sent nothing: {seen:?}"
-        );
+    // Each destination's own request, by its target: one destination cannot stand in for another.
+    let targets: [(&str, &str); 21] = [
+        ("webhook", "/webhook"),
+        ("discord", "/discord"),
+        ("slack", "/slack"),
+        ("telegram", "/bot123:ABC/sendMessage"),
+        ("ntfy", "/"),
+        ("gotify", "/gotify/message"),
+        ("pushover", "/1/messages.json"),
+        ("pushbullet", "/v2/pushes"),
+        ("simplepush", "/send"),
+        ("prowl", "/publicapi/add"),
+        ("join", "/_ah/api/messaging/v1/sendPush?"),
+        ("pushcut", "/v1/notifications/Alert"),
+        ("sendgrid", "/v3/mail/send"),
+        ("mailgun", "/v3/mg.example.com/messages"),
+        ("notifiarr", "/api/v1/notification/sonarr"),
+        ("apprise", "/apprise/notify/cfg"),
+        ("signal", "/signal/v2/send"),
+        ("twitter", "/2/dm_conversations/with/42/messages"),
+        ("kodi", "/kodi/jsonrpc"),
+        ("media_browser", "/emby/"),
+        ("plex", "/library/sections/1/refresh?"),
+    ];
+    assert_eq!(targets.len(), ids.len());
+    for (name, _, message) in &ids {
+        let (_, target) = targets.iter().find(|(n, _)| n == name).unwrap();
+        let own: Vec<_> = seen
+            .iter()
+            .filter(|(t, _)| {
+                if *target == "/" {
+                    t == "/"
+                } else {
+                    t.starts_with(target)
+                }
+            })
+            .collect();
+        assert!(!own.is_empty(), "{name} sent nothing: {seen:?}");
+        if *message {
+            assert!(
+                own.iter()
+                    .any(|(t, b)| format!("{t}{b}").contains("Harbor")),
+                "{name} did not name the series: {own:?}"
+            );
+        }
     }
     let webhook = seen.iter().find(|(t, _)| t == "/webhook").unwrap();
     let group: Value = serde_json::from_str(&webhook.1).unwrap();

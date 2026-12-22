@@ -2792,10 +2792,10 @@ async fn every_destination_delivers_exactly_its_events_in_each_domain() {
             "POST",
             "/api/v1/notifications",
             input(
-                "Gotify rename",
-                "gotify",
-                json!({"server_url":format!("{base}/gotify/")}),
-                json!({"app_token":"gt"}),
+                "X rename",
+                "twitter",
+                json!({"recipient_id":"42"}),
+                json!({"access_token":"fixture-user"}),
                 tv_only(json!({"on_rename":true})),
             ),
         )
@@ -2985,7 +2985,7 @@ async fn every_destination_delivers_exactly_its_events_in_each_domain() {
     assert!(covered > 200, "{covered}");
 }
 
-/// A trigger saved before the event table existed (here Gotify on rename) is reported off and
+/// A trigger saved before the event table existed (here X on rename) is reported off and
 /// never delivered, while the destination's other triggers keep working.
 #[tokio::test]
 async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_delivered() {
@@ -2999,9 +2999,9 @@ async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_deliver
             "/api/v1/notifications",
             input(
                 "Legacy",
-                "gotify",
-                json!({"server_url":format!("{}/gotify/", h.fake_base)}),
-                json!({"app_token":"gt"}),
+                "twitter",
+                json!({"recipient_id":"42"}),
+                json!({"access_token":"fixture-user"}),
                 tv_only(json!({"on_grab":true})),
             ),
         )
@@ -3053,7 +3053,7 @@ async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_deliver
     drain(&h).await;
     let seen = h.seen();
     assert_eq!(seen.len(), 1, "{seen:?}");
-    assert_eq!(seen[0].target, "/gotify/message");
+    assert_eq!(seen[0].target, "/2/dm_conversations/with/42/messages");
     assert_eq!(
         h.count("SELECT count(*) FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence WHERE e.kind='rename'")
             .await,

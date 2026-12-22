@@ -221,41 +221,42 @@ pub fn schemas() -> Vec<ImplementationSchema> {
 /// intervention.
 const FULL_TV: &str = "GDCRAFXHBUM";
 const FULL_MOVIES: &str = "GDRAFXHBUM";
-/// Message destinations have no rename message.
+/// Email and X send no rename message.
 const MESSAGE_TV: &str = "GDCAFXHBUM";
 const MESSAGE_MOVIES: &str = "GDAFXHBUM";
 
 /// The events each implementation actually delivers, per domain. A trigger outside this table is
 /// refused when saved and ignored when delivered, so a destination never claims an event its
-/// handler drops. Entries list what the handler does today, not what it may support later.
+/// handler drops. Entries list what the handler does today, not what it may support later, and
+/// keep events handlers already delivered beyond the parity matrix (rename on push and mail
+/// services, movie added on Slack), so no saved trigger stops working.
 const EVENTS: &[(&str, &str, &str)] = &[
-    ("apprise", MESSAGE_TV, MESSAGE_MOVIES),
+    ("apprise", FULL_TV, FULL_MOVIES),
     ("custom_script", FULL_TV, FULL_MOVIES),
     ("discord", FULL_TV, FULL_MOVIES),
     ("email", MESSAGE_TV, MESSAGE_MOVIES),
-    ("gotify", MESSAGE_TV, MESSAGE_MOVIES),
-    ("join", MESSAGE_TV, MESSAGE_MOVIES),
+    ("gotify", FULL_TV, FULL_MOVIES),
+    ("join", FULL_TV, FULL_MOVIES),
     // Kodi has no movie-add handler.
     ("kodi", FULL_TV, "GDRFXHBUM"),
-    ("mailgun", MESSAGE_TV, MESSAGE_MOVIES),
+    ("mailgun", FULL_TV, FULL_MOVIES),
     // Emby and Jellyfin have no manual-intervention message and no movie-add handler.
     ("media_browser", "GDCRAFXHBU", "GDRFXHBU"),
     ("notifiarr", FULL_TV, FULL_MOVIES),
-    ("ntfy", MESSAGE_TV, MESSAGE_MOVIES),
+    ("ntfy", FULL_TV, FULL_MOVIES),
     ("plex", "DCRAFX", "DRFX"),
-    ("prowl", MESSAGE_TV, MESSAGE_MOVIES),
-    ("pushbullet", MESSAGE_TV, MESSAGE_MOVIES),
-    ("pushcut", MESSAGE_TV, MESSAGE_MOVIES),
-    ("pushover", MESSAGE_TV, MESSAGE_MOVIES),
-    ("pushsafer", "", MESSAGE_MOVIES),
-    ("sendgrid", MESSAGE_TV, MESSAGE_MOVIES),
-    ("signal", MESSAGE_TV, MESSAGE_MOVIES),
-    ("simplepush", MESSAGE_TV, MESSAGE_MOVIES),
-    // Slack has no movie-add handler.
-    ("slack", FULL_TV, "GDRFXHBUM"),
+    ("prowl", FULL_TV, FULL_MOVIES),
+    ("pushbullet", FULL_TV, FULL_MOVIES),
+    ("pushcut", FULL_TV, FULL_MOVIES),
+    ("pushover", FULL_TV, FULL_MOVIES),
+    ("pushsafer", "", FULL_MOVIES),
+    ("sendgrid", FULL_TV, FULL_MOVIES),
+    ("signal", FULL_TV, FULL_MOVIES),
+    ("simplepush", FULL_TV, FULL_MOVIES),
+    ("slack", FULL_TV, FULL_MOVIES),
     // An owner deletion may keep its media, so no folder removal is sent for it yet.
     ("synology_indexer", "DCRAF", "DRF"),
-    ("telegram", MESSAGE_TV, MESSAGE_MOVIES),
+    ("telegram", FULL_TV, FULL_MOVIES),
     // Collection writes cover imports only; removals and additions are not synchronised yet.
     ("trakt", "DC", "D"),
     ("twitter", MESSAGE_TV, MESSAGE_MOVIES),
@@ -396,7 +397,7 @@ pub fn clip(value: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notifications::model::Flags;
+    use crate::notifications::model::{FieldKind, Flags, SettingValue};
     use std::collections::BTreeSet;
 
     /// The event codes #125 requires per destination, copied from the parity matrix.
@@ -432,6 +433,25 @@ mod tests {
     /// with the handler and a delivery test.
     const PENDING: &[(&str, &str, &str)] =
         &[("synology_indexer", "X", "X"), ("trakt", "AFX", "FX")];
+    /// Delivered events beyond the matrix, kept because handlers already sent them before the
+    /// table existed: rename on push and mail services, movie added on Slack.
+    const EXTRA: &[(&str, &str, &str)] = &[
+        ("apprise", "R", "R"),
+        ("gotify", "R", "R"),
+        ("join", "R", "R"),
+        ("mailgun", "R", "R"),
+        ("ntfy", "R", "R"),
+        ("prowl", "R", "R"),
+        ("pushbullet", "R", "R"),
+        ("pushcut", "R", "R"),
+        ("pushover", "R", "R"),
+        ("sendgrid", "R", "R"),
+        ("signal", "R", "R"),
+        ("simplepush", "R", "R"),
+        ("telegram", "R", "R"),
+        ("pushsafer", "", "R"),
+        ("slack", "", "A"),
+    ];
 
     #[test]
     fn the_event_table_covers_exactly_the_registered_implementations() {
@@ -459,27 +479,123 @@ mod tests {
     }
 
     #[test]
-    fn the_event_table_is_the_required_matrix_less_the_named_pending_handlers() {
-        let without = |all: &str, missing: &str| -> String {
-            all.chars().filter(|c| !missing.contains(*c)).collect()
+    fn the_event_table_is_the_required_matrix_less_pending_plus_kept_extras() {
+        let lookup = |list: &[(&str, &'static str, &'static str)], name: &str| {
+            list.iter()
+                .find(|(n, _, _)| *n == name)
+                .map_or(("", ""), |(_, t, m)| (*t, *m))
+        };
+        let expect = |required: &str, pending: &str, extra: &str| -> String {
+            "GDCRAFXHBUM"
+                .chars()
+                .filter(|c| (required.contains(*c) && !pending.contains(*c)) || extra.contains(*c))
+                .collect()
+        };
+        let ordered = |letters: &str| -> String {
+            "GDCRAFXHBUM"
+                .chars()
+                .filter(|c| letters.contains(*c))
+                .collect()
         };
         for (name, tv, movies) in REQUIRED {
-            let (pending_tv, pending_movies) = PENDING
-                .iter()
-                .find(|(n, _, _)| n == name)
-                .map_or(("", ""), |(_, t, m)| (*t, *m));
+            let (pending_tv, pending_movies) = lookup(PENDING, name);
+            let (extra_tv, extra_movies) = lookup(EXTRA, name);
             assert_eq!(
-                codes(name, MediaDomain::Tv),
-                without(tv, pending_tv),
+                ordered(codes(name, MediaDomain::Tv)),
+                expect(tv, pending_tv, extra_tv),
                 "{name} tv"
             );
             assert_eq!(
-                codes(name, MediaDomain::Movies),
-                without(movies, pending_movies),
+                ordered(codes(name, MediaDomain::Movies)),
+                expect(movies, pending_movies, extra_movies),
                 "{name} movies"
             );
         }
         assert_eq!(REQUIRED.len(), EVENTS.len());
+    }
+
+    /// Settings that satisfy every HTTP builder well enough to reach its event decision.
+    fn probe_config(
+        i: &Implementation,
+    ) -> (BTreeMap<String, SettingValue>, BTreeMap<String, String>) {
+        let (mut settings, mut secrets) = (BTreeMap::new(), BTreeMap::new());
+        for f in (i.fields)() {
+            // Optional free text stays unset: some fields exclude each other (an X mention
+            // with direct delivery).
+            let conditional = i.name == "twitter" && f.name == "recipient_id";
+            if matches!(f.kind, FieldKind::Text | FieldKind::Url | FieldKind::Path)
+                && f.default.is_none()
+                && !f.required
+                && !f.secret
+                && !conditional
+            {
+                continue;
+            }
+            let value = match (f.kind, &f.default) {
+                (FieldKind::Boolean, _) => SettingValue::Bool(true),
+                (_, Some(v)) => v.clone(),
+                (FieldKind::Url, _) => SettingValue::Text("http://127.0.0.1:1/probe".into()),
+                (FieldKind::Number, _) => SettingValue::Int(f.min.unwrap_or(1).max(1)),
+                (FieldKind::Select, _) => {
+                    SettingValue::Text(f.options.first().copied().unwrap_or("1").into())
+                }
+                (FieldKind::Path, _) => SettingValue::Text("/probe".into()),
+                _ => SettingValue::Text("42".into()),
+            };
+            if f.secret {
+                let text = match value {
+                    SettingValue::Text(t) => t,
+                    _ => "42".into(),
+                };
+                secrets.insert(f.name.to_owned(), text);
+            } else {
+                settings.insert(f.name.to_owned(), value);
+            }
+        }
+        (settings, secrets)
+    }
+
+    /// The table must not under-claim: an event it omits is one the handler really drops, so
+    /// refusing its trigger never removes a delivery that used to happen.
+    #[test]
+    fn no_http_handler_sends_an_event_its_table_omits() {
+        let mut sends = Vec::new();
+        for i in registry() {
+            let (Build::Http(build) | Build::CheckedHttp(build, _)) = i.build else {
+                continue;
+            };
+            let (settings, secrets) = probe_config(i);
+            let config = Config {
+                settings: &settings,
+                secrets: &secrets,
+            };
+            for domain in i.domains {
+                for kind in KINDS {
+                    // Movies have no import-complete event: no trigger, and the renderer refuses it.
+                    if supports(i.name, *domain, kind)
+                        || (*domain == MediaDomain::Movies && kind == EventKind::ImportComplete)
+                    {
+                        continue;
+                    }
+                    let mut message = crate::notifications::events::test_message(*domain);
+                    message.kind = kind;
+                    match build(&config, &message) {
+                        Ok(requests) if requests.is_empty() => {}
+                        other => sends.push(format!(
+                            "{} {domain:?} {}: {:?}",
+                            i.name,
+                            kind.as_str(),
+                            other.map(|r| r.len())
+                        )),
+                    }
+                }
+            }
+        }
+        assert!(
+            sends.is_empty(),
+            "handlers act on omitted events:\n{}",
+            sends.join("\n")
+        );
     }
 
     #[test]
@@ -508,9 +624,9 @@ mod tests {
         assert!(!plex.on_health_issue && !plex.include_health_warnings);
         assert!(!plex.on_health_restored && !plex.on_application_update);
         assert!(!plex.on_manual_interaction);
-        let gotify = mask("gotify", MediaDomain::Tv, every);
+        let twitter = mask("twitter", MediaDomain::Tv, every);
         assert_eq!(
-            gotify,
+            twitter,
             Flags {
                 on_rename: false,
                 ..every

@@ -1252,6 +1252,25 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(client.delete(&detail).send().await?.status(), 200);
     response(&client, &detail, 404).await;
 
+    // A library updater that delivers health events round-trips the health modifier the
+    // projection advertises for it (#125).
+    let kodi = json!({"name":"Wire kodi","implementation":"Xbmc","onHealthIssue":true,"includeHealthWarnings":true,"tags":[],"fields":[
+      {"name":"url","value":endpoint}
+    ]});
+    let mut kodi = write(client.post(format!("{route}?forceSave=true")), kodi, 201).await;
+    assert_eq!(kodi["supportsOnHealthIssue"], true, "{kodi}");
+    assert_eq!(kodi["includeHealthWarnings"], true, "{kodi}");
+    let kodi_detail = format!("{route}/{}", kodi["id"]);
+    kodi["name"] = json!("Wire kodi renamed");
+    let renamed = write(
+        client.put(format!("{kodi_detail}?forceSave=true")),
+        kodi.clone(),
+        202,
+    )
+    .await;
+    assert_eq!(renamed, kodi);
+    assert_eq!(client.delete(&kodi_detail).send().await?.status(), 200);
+
     let store = hrrdarr::import_lists::store::Store {
         db: db.clone(),
         key: Some(key.clone()),

@@ -172,14 +172,19 @@ update, M manual intervention.
 
 | Implementation | TV | Movies |
 | --- | --- | --- |
-| webhook, custom_script, discord, notifiarr | GDCRAFXHBUM | GDRAFXHBUM |
-| apprise, email, gotify, join, mailgun, ntfy, prowl, pushbullet, pushcut, pushover, sendgrid, signal, simplepush, telegram, twitter | GDCAFXHBUM | GDAFXHBUM |
-| pushsafer | (no TV) | GDAFXHBUM |
-| slack, kodi | GDCRAFXHBUM | GDRFXHBUM |
+| webhook, custom_script, discord, notifiarr, slack, apprise, gotify, join, mailgun, ntfy, prowl, pushbullet, pushcut, pushover, sendgrid, signal, simplepush, telegram | GDCRAFXHBUM | GDRAFXHBUM |
+| email, twitter | GDCAFXHBUM | GDAFXHBUM |
+| pushsafer | (no TV) | GDRAFXHBUM |
+| kodi | GDCRAFXHBUM | GDRFXHBUM |
 | media_browser (Emby/Jellyfin) | GDCRAFXHBU | GDRFXHBU |
 | plex | DCRAFX | DRFX |
 | synology_indexer | DCRAF | DRF |
 | trakt | DC | D |
+
+Rename on push and mail services and movie added on Slack go beyond the parity matrix. They are
+kept because those handlers already delivered them, so no saved trigger stops working. A unit test
+(`no_http_handler_sends_an_event_its_table_omits`) runs every HTTP builder against each event its
+row omits and requires zero requests, so the table never refuses an event a handler delivers.
 
 The schema (`GET /api/v1/notifications/schema`) serves the same table as `tv_events` and
 `movie_events`. The settings UI offers only those triggers, saving any other trigger is refused,

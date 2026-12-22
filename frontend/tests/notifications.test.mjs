@@ -4,17 +4,17 @@ import {blankDraft,buildInput,describeDelivery,describeError,describeTest,draftF
 import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS} from '../src/lib/routes.ts';
 
-// Server event tables (catalog::EVENTS) for the fixtures below.
+// Server event tables (catalog::EVENTS) for the fixtures below: email and X have no rename.
 const MESSAGE_TV=['grab','import','import_complete','add','file_delete','delete','health_issue','health_restored','application_update','manual_interaction'];
 const MESSAGE_MOVIES=MESSAGE_TV.filter(e=>e!=='import_complete');
 const FULL_TV=[...MESSAGE_TV,'rename'],FULL_MOVIES=[...MESSAGE_MOVIES,'rename'];
 const field=(over)=>({name:'x',label:'X',kind:'text',required:false,secret:false,help:'',default:null,options:[],min:null,max:null,max_length:512,...over});
-const gotify={implementation:'gotify',label:'Gotify',description:'',kind:'message',domains:['tv','movies'],tv_events:MESSAGE_TV,movie_events:MESSAGE_MOVIES,fields:[
+const gotify={implementation:'gotify',label:'Gotify',description:'',kind:'message',domains:['tv','movies'],tv_events:FULL_TV,movie_events:FULL_MOVIES,fields:[
   field({name:'server_url',label:'Server URL',kind:'url',required:true}),
   field({name:'app_token',label:'Application token',secret:true,required:true}),
   field({name:'priority',label:'Priority',kind:'number',min:0,max:10,default:5}),
 ]};
-const pushsafer={implementation:'pushsafer',label:'Pushsafer',description:'',kind:'message',domains:['movies'],tv_events:[],movie_events:MESSAGE_MOVIES,fields:[field({name:'private_key',label:'Key',secret:true,required:true})]};
+const pushsafer={implementation:'pushsafer',label:'Pushsafer',description:'',kind:'message',domains:['movies'],tv_events:[],movie_events:FULL_MOVIES,fields:[field({name:'private_key',label:'Key',secret:true,required:true})]};
 async function withFetch(stub,run){const original=globalThis.fetch;globalThis.fetch=stub;try{await run();}finally{globalThis.fetch=original;}}
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status});
 
@@ -84,16 +84,20 @@ test('a cleared optional number is omitted, not sent as zero',()=>{
 });
 
 test('only the triggers an implementation delivers are offered or sent',()=>{
-  const tv=supportedTriggers(TV_TRIGGERS,gotify.tv_events).map(t=>t.key);
+  const x={implementation:'twitter',label:'X',description:'',kind:'message',domains:['tv','movies'],tv_events:MESSAGE_TV,movie_events:MESSAGE_MOVIES,fields:[
+    field({name:'recipient_id',label:'Recipient ID'}),field({name:'access_token',label:'Access token',secret:true,required:true}),
+  ]};
+  const tv=supportedTriggers(TV_TRIGGERS,x.tv_events).map(t=>t.key);
   assert.ok(!tv.includes('on_rename')&&tv.includes('on_import_complete')&&tv.includes('on_upgrade'));
+  assert.ok(supportedTriggers(TV_TRIGGERS,gotify.tv_events).some(t=>t.key==='on_rename'));
   const plexMovies=supportedTriggers(MOVIE_TRIGGERS,['import','rename','file_delete','delete']).map(t=>t.key);
   assert.deepEqual(plexMovies,['on_import','on_upgrade','on_rename','on_movie_delete','on_movie_file_delete','on_movie_file_delete_for_upgrade']);
   for(const def of [...TV_TRIGGERS,...MOVIE_TRIGGERS])assert.ok(!/no updater/.test(def.label),def.label);
-  const d=blankDraft(gotify);d.name='G';d.settings.server_url='https://gotify.example';d.secrets.app_token='t';
+  const d=blankDraft(x);d.name='X';d.settings.recipient_id='42';d.secrets.access_token='t';
   d.tv.on=true;d.tv.triggers.on_rename=true;
-  assert.match(buildInput(d,gotify).error,/TV: Gotify does not deliver "On rename"/);
+  assert.match(buildInput(d,x).error,/TV: X does not deliver "On rename"/);
   d.tv.triggers.on_rename=false;d.tv.triggers.on_grab=true;
-  assert.equal(buildInput(d,gotify).ok,true);
+  assert.equal(buildInput(d,x).ok,true);
 });
 
 test('secret URL fields are checked as URLs before save',()=>{
