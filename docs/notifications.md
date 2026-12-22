@@ -259,9 +259,18 @@ TV scan completion rescans the series folder. A movie removal that deleted
 its files (`deletedFiles`, see below) removes the movie folder from the index
 (`-D`), as Sonarr's and Radarr's indexer does; a removal that kept the media,
 or an event recorded before migration 0169, sends nothing. Today the only such
-removal is list cleanup's `remove_delete_files`. The tests use a temporary
-executable and outbox fixtures. They do not establish behavior on a Synology
-device.
+removal is list cleanup's `remove_delete_files`.
+
+Index updates do not commute: a folder removal retried after a later re-index of that folder
+would undo it. So, as for Trakt, one notification's Synology deliveries in a domain go out in event
+order. A later one is not claimed while an earlier one, including its retries and backoff, is
+pending, and one that fails permanently releases the ones behind it
+(`synology_deliveries_keep_event_order_within_a_domain`). The cost is head-of-line delay: a
+retrying delivery holds back that notification's later updates in its domain, for any folder,
+until it settles, and a held delivery (see below) holds back the ones after it.
+
+The tests use a temporary executable and outbox fixtures. They do not establish behavior on a
+Synology device.
 
 ## Custom script contract
 

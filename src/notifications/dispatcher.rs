@@ -555,16 +555,18 @@ impl Dispatcher {
         // Held script deliveries are skipped, as disabled notifications are, unless this process
         // lists the path; so they neither spin nor fill the batch ahead of other deliveries.
         // `IS`, not `=`: with a NULL last_error, `NOT (NULL AND ...)` would skip every row.
-        // Trakt writes are collection adds and removals, so one notification's deliveries in a
-        // domain go out in event order: a later one waits while an earlier one (including its
-        // retries) is pending, so a retried add never lands after the removal that followed it.
+        // Trakt writes are collection adds and removals, and Synology index updates add, remove
+        // and rescan folders, so for both one notification's deliveries in a domain go out in
+        // event order: a later one waits while an earlier one (including its retries) is
+        // pending, so a retried add never lands after the removal that followed it (or a retried
+        // folder removal after a later re-index of that folder).
         let allowlist =
             serde_json::to_string(&*self.script_allowlist).expect("a list of strings serializes");
         let mut claimed = Vec::new();
         {
             let mut rows = c
                 .query(
-                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT EXISTS(SELECT 1 FROM notification_outages o WHERE o.notification_id=d.notification_id AND o.media_type=d.media_type AND o.disabled_until>?1) AND NOT (d.last_error IS 'script_not_allowed' AND CASE WHEN n.implementation='synology_indexer' THEN ?4 ELSE coalesce(json_extract(n.settings_json,'$.path'),'') END NOT IN (SELECT value FROM json_each(?3))) AND NOT (n.implementation='trakt' AND EXISTS(SELECT 1 FROM notification_deliveries p WHERE p.notification_id=d.notification_id AND p.media_type=d.media_type AND p.state='pending' AND p.event_sequence<d.event_sequence)) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
+                    "SELECT d.id,d.event_sequence,d.notification_id,d.attempts FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE d.state='pending' AND d.next_attempt_at<=?1 AND d.lease_until<=?1 AND n.enabled=1 AND NOT EXISTS(SELECT 1 FROM notification_outages o WHERE o.notification_id=d.notification_id AND o.media_type=d.media_type AND o.disabled_until>?1) AND NOT (d.last_error IS 'script_not_allowed' AND CASE WHEN n.implementation='synology_indexer' THEN ?4 ELSE coalesce(json_extract(n.settings_json,'$.path'),'') END NOT IN (SELECT value FROM json_each(?3))) AND NOT (n.implementation IN ('trakt','synology_indexer') AND EXISTS(SELECT 1 FROM notification_deliveries p WHERE p.notification_id=d.notification_id AND p.media_type=d.media_type AND p.state='pending' AND p.event_sequence<d.event_sequence)) ORDER BY d.next_attempt_at,d.id LIMIT ?2",
                     params![t, DELIVERY_BATCH, allowlist,catalog::synology::EXECUTABLE],
                 )
                 .await?;

@@ -2433,6 +2433,76 @@ async fn synology_indexer_refuses_custom_commands_and_holds_unlisted_work() {
     assert!(h.seen().is_empty());
 }
 
+// Synology index updates are not commutative either (`-D` then `-a` on one folder differs from
+// the reverse), so one notification's deliveries in a domain go out in event order, as Trakt's.
+#[tokio::test]
+async fn synology_deliveries_keep_event_order_within_a_domain() {
+    use events::{EventKind as K, Scope};
+    use hrrdarr::api::MediaDomain;
+    let h = harness().await;
+    let mut triggers = json!({});
+    for key in trigger_keys("movies", "delete") {
+        triggers[*key] = json!(true);
+    }
+    let (code, saved) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Local index",
+                "synology_indexer",
+                json!({}),
+                json!({}),
+                json!({"movies":{"triggers":triggers}}),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{saved}");
+    let c = h.db.connect().await.unwrap();
+    // A removal that deleted the folder's files, then a later event for the same domain.
+    let mut gone = deleted_owner(MediaDomain::Movies);
+    gone["deleted_files"] = json!(1);
+    for payload in [gone, deleted_owner(MediaDomain::Movies)] {
+        events::emit(
+            &c,
+            K::Delete,
+            Scope::Domain(MediaDomain::Movies),
+            Some(7),
+            &payload,
+        )
+        .await
+        .unwrap()
+        .expect("the trigger is enabled");
+    }
+    h.dispatcher.fan_out().await.unwrap();
+    let pending = || h.count("SELECT count(*) FROM notification_deliveries WHERE state='pending'");
+    assert_eq!(pending().await, 2);
+    // The earlier delivery is backing off after a failed attempt; the later one is due.
+    h.sql("UPDATE notification_deliveries SET attempts=1,next_attempt_at=4102444800,last_error='script_failed' WHERE id=(SELECT min(id) FROM notification_deliveries)")
+        .await;
+    let indexer = worker(&h, vec!["/usr/syno/bin/synoindex".into()]);
+    assert_eq!(
+        indexer.deliver_due().await.unwrap(),
+        0,
+        "the later delivery waits for the earlier one"
+    );
+    assert_eq!(
+        h.count("SELECT attempts FROM notification_deliveries WHERE id=(SELECT max(id) FROM notification_deliveries)")
+            .await,
+        0
+    );
+    // Once the earlier one settles (here it fails permanently), the later one goes.
+    h.sql("UPDATE notification_deliveries SET state='failed',completed_at=1 WHERE id=(SELECT min(id) FROM notification_deliveries)")
+        .await;
+    assert_eq!(indexer.deliver_due().await.unwrap(), 1);
+    assert_eq!(pending().await, 0);
+    assert_eq!(
+        h.count("SELECT count(*) FROM notification_deliveries WHERE state='delivered'")
+            .await,
+        1
+    );
+}
+
 #[tokio::test]
 async fn trakt_account_test_is_read_only_and_movie_receipt_uses_tmdb() {
     let h = harness().await;
