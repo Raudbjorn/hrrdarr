@@ -194,53 +194,82 @@ export const supportedTriggers = (defs: readonly TriggerDef<Record<string, boole
 
 export const triggersOn = (triggers: Record<string, boolean>): number => Object.values(triggers).filter(Boolean).length;
 
-/** Why a notification's account connection needs the user again. */
+/** The service a notification's account connection is with. */
+export const notificationGrantLabel = (implementation: string): string => implementation === 'twitter' ? 'X' : 'Trakt';
+
+/** Why a notification's account connection needs the user again. `{label}` names the service. */
 const NOTIFICATION_RECONNECT_REASONS: Readonly<Record<string, string>> = {
-  refresh_rejected: 'Trakt refused the stored refresh token (it was revoked, expired or replaced).',
+  refresh_rejected: '{label} refused the stored refresh token (it was revoked, expired or replaced).',
   refresh_ambiguous: 'A token refresh was sent but its answer was lost or unusable, so the old token may already be spent.',
   refresh_interrupted: 'A token refresh was interrupted before its answer was saved, so the old token may already be spent.',
   credentials_unreadable: 'The stored tokens could not be read with the current key.',
 };
-/** Outcome classes of a finished device session. */
+/** Outcome classes of a finished session (device or redirect). `{label}` names the service. */
 const NOTIFICATION_SESSION_ERRORS: Readonly<Record<string, string>> = {
   already_used: 'This code was already approved but its tokens were not received. Start again.',
-  invalid_code: 'Trakt no longer recognises this code. Start again.',
-  client_rejected: 'Trakt rejected the client id or client secret. Check them, save the notification, and start again.',
-  invalid_response: 'Trakt answered with data that could not be used. Start again.',
-  invalid_settings: 'The notification has no Trakt client id. Edit it, then start again.',
-  credentials_unreadable: 'The pending code could not be read with the current key. Start again.',
-  slow_down: 'Trakt asked to check less often; the interval was widened.',
-  server_error: 'Trakt reported an error; checking continues at the interval.',
-  timeout: 'Trakt did not answer in time; checking continues at the interval.',
-  transport: 'Trakt could not be reached; checking continues at the interval.',
-  rejected: 'Trakt refused the check; checking continues at the interval.',
+  invalid_code: '{label} no longer recognises this code. Start again.',
+  client_rejected: '{label} rejected the client id or client secret. Check them, save the notification, and start again.',
+  invalid_response: '{label} answered with data that could not be used. Start again.',
+  invalid_settings: 'The notification is missing its {label} client id or another setting needed to connect. Edit it, then start again.',
+  credentials_unreadable: 'The pending authorization could not be read with the current key. Start again.',
+  code_rejected: '{label} refused the authorization code (X accepts it for 30 seconds after approval). Start again.',
+  completion_interrupted: 'Completing the authorization was interrupted, so its answer cannot be used again. Start again.',
+  rate_limited: '{label} asked to slow down. Start again later.',
+  slow_down: '{label} asked to check less often; the interval was widened.',
+  server_error: '{label} reported an error; checking continues at the interval.',
+  timeout: '{label} did not answer in time; checking continues at the interval.',
+  transport: '{label} could not be reached; checking continues at the interval.',
+  rejected: '{label} refused the check; checking continues at the interval.',
 };
+const named = (text: string, label: string): string => text.replaceAll('{label}', label);
 
 /** One sentence for a notification's account connection. */
-export function describeNotificationAuthorization(a: NotificationAuthorization): string {
+export function describeNotificationAuthorization(a: NotificationAuthorization, label = 'Trakt'): string {
   switch (a.state) {
     case 'connected': return a.refresh_after === null
-      ? 'Connected with Trakt. Deliveries use this authorization.'
-      : `Connected with Trakt. Deliveries use this authorization; its token is renewed automatically by the first delivery or test after ${new Date(a.refresh_after * 1000).toLocaleString()}.`;
-    case 'refreshing': return 'Connected with Trakt; the token is being renewed.';
-    case 'reconnect_required': return `Reconnect required: ${NOTIFICATION_RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.'} Deliveries fail until it is connected again.`;
+      ? `Connected with ${label}. Deliveries use this authorization.`
+      : `Connected with ${label}. Deliveries use this authorization; its token is renewed automatically by the first delivery or test after ${new Date(a.refresh_after * 1000).toLocaleString()}.`;
+    case 'refreshing': return `Connected with ${label}; the token is being renewed.`;
+    case 'reconnect_required': return `Reconnect required: ${named(NOTIFICATION_RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.', label)} Deliveries fail until it is connected again.`;
     default: return 'Not connected. Deliveries use the saved static token, if any.';
   }
 }
 
-/** One sentence for the device session, if any. */
-export function describeNotificationSession(a: NotificationAuthorization): string {
+/** One sentence for the session, if any. */
+export function describeNotificationSession(a: NotificationAuthorization, label = 'Trakt'): string {
   const s = a.session;
   if (!s) return '';
   switch (s.status) {
     case 'pending': {
-      if (a.server_time >= s.expires_at) return 'The code expired before it was approved. Start again.';
-      const extra = s.error_code ? ` ${NOTIFICATION_SESSION_ERRORS[s.error_code] ?? ''}` : '';
+      if (a.server_time >= s.expires_at) return a.method === 'redirect' ? 'The authorization expired before it was completed. Start again.' : 'The code expired before it was approved. Start again.';
+      if (a.method === 'redirect') return `Approve access on ${label}; it then sends you back here to complete the authorization.`;
+      const extra = s.error_code ? ` ${named(NOTIFICATION_SESSION_ERRORS[s.error_code] ?? '', label)}` : '';
       return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${extra}`.trim();
     }
     case 'approved': return a.state === 'connected' || a.state === 'refreshing' ? 'Authorization approved. The notification is connected.' : '';
-    case 'denied': return 'Authorization was denied on Trakt. Start again to retry.';
-    case 'expired': return 'The code expired before it was approved. Start again.';
-    default: return NOTIFICATION_SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.';
+    case 'denied': return `Authorization was denied on ${label}. Start again to retry.`;
+    case 'expired': return a.method === 'redirect' ? 'The authorization expired before it was completed. Start again.' : 'The code expired before it was approved. Start again.';
+    default: return named(NOTIFICATION_SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.', label);
   }
 }
+
+/** The `state` and `code` an X redirect carried, from a pasted address or a query string; null
+ * unless both are present and the state has this server's notification shape (96 hex; import-list
+ * states are 64). */
+export function notificationRedirectAnswer(input: string): { state: string; code: string } | null {
+  const text = input.trim();
+  if (!text || text.length > 4096) return null;
+  let query = text;
+  try { query = new URL(text).search; } catch { /* a bare query string */ }
+  const params = new URLSearchParams(query.startsWith('?') ? query.slice(1) : query);
+  const state = params.get('state') ?? '';
+  const code = params.get('code') ?? '';
+  if (!/^[0-9a-f]{96}$/i.test(state) || !/^[\x21-\x7e]{1,2048}$/.test(code)) return null;
+  return { state, code };
+}
+
+/** Whether a fresh page load carries an X answer that the notifications should complete. X
+ * redirects without a fragment, so the answer lands on the app root; a page already routed
+ * elsewhere is left alone. */
+export const landsNotificationAnswer = (search: string, hash: string): boolean =>
+  (hash === '' || hash === '#' || hash === '#/') && notificationRedirectAnswer(search) !== null;

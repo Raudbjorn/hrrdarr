@@ -167,11 +167,15 @@
 /api/v1/movies/{id}/alternative-titles
 /api/v1/movies/{id}/artwork/{filename}
 /api/v1/notifications
+/api/v1/notifications/authorization/complete
 /api/v1/notifications/deliveries
 /api/v1/notifications/schema
 /api/v1/notifications/test
 /api/v1/notifications/testall
 /api/v1/notifications/{id}
+/api/v1/notifications/{id}/authorization
+/api/v1/notifications/{id}/authorization/poll
+/api/v1/notifications/{id}/authorization/session
 /api/v1/notifications/{id}/test
 /api/v1/quality-definitions/reset-commands
 /api/v1/quality-definitions/reset-commands/{id}

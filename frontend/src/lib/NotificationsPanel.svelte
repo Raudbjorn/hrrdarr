@@ -1,8 +1,8 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,NotificationAuthorization,MediaDomain} from './api.generated';
-  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,type SettingsWriteState} from './api';
-  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,describeNotificationAuthorization,describeNotificationSession,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,type SettingsWriteState} from './api';
+  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,describeNotificationAuthorization,describeNotificationSession,notificationGrantLabel,notificationRedirectAnswer,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validDeliveries,validNotifications} from './settings-reads';
@@ -29,13 +29,16 @@
 
   const draftBlocked=$derived(staleEdit||write==='review');
 
-  // Trakt account connection of a saved notification. The server paces device polls; this loop
-  // only waits for the time it reports. Every action advances authToken so a stale answer never
-  // overwrites what a later action showed.
+  // Account connection of a saved notification (Trakt device code, X redirect). The server paces
+  // device polls; this loop only waits for the time it reports. Every action advances authToken so
+  // a stale answer never overwrites what a later action showed.
   let authFor=$state<string|null>(null),auth=$state<NotificationAuthorization|null>(null),authBusy=$state(false),authError=$state(''),authNotice=$state('');
+  // X redirects back without this app's session cookie; the answer is relayed from here.
+  let authAnswer=$state('');
   let authAt=$state(0),authTick=$state(0),authToken=0,authPaused=false;
   const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
   const authSupported=(n:Notification)=>!!schema.find(s=>s.implementation===n.implementation)?.authorization;
+  const authLabel=(id:string)=>notificationGrantLabel(items.find(n=>n.id===id)?.implementation??'');
   const authRemaining=$derived(auth?.session?secondsLeft(auth.session.expires_at,auth.server_time+Math.max(0,authTick-authAt)/1000):0);
   const linkable=(url:string)=>/^https?:\/\//i.test(url);
   $effect(()=>{
@@ -44,7 +47,7 @@
     return()=>clearInterval(timer);
   });
   function setAuth(a:NotificationAuthorization) {auth=a;authAt=Date.now();authTick=authAt;}
-  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authPaused=false;}
+  function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authAnswer='';authPaused=false;}
   async function openAuth(id:string) {
     closeAuth();authFor=id;
     const token=authToken;
@@ -63,7 +66,7 @@
     authNotice='';
     if(a.state!=='connected'||a.session?.status!=='approved')return;
     await load();
-    if(alive&&authFor===id)authNotice='Connected with Trakt. Deliveries now use this authorization.';
+    if(alive&&authFor===id)authNotice=`Connected with ${authLabel(id)}. Deliveries now use this authorization.`;
   }
   async function pollAuth(id:string) {
     const token=++authToken;
@@ -101,6 +104,10 @@
     if(!alive||authFor!==n.id)return;
     if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(n.id);return;}
     setAuth(r.data);
+    // X: Connect opens the authorization page in this tab; X sends the browser back to the saved
+    // callback URL, where this panel completes it. The link stays shown if navigation is refused.
+    const url=r.data.session?.verification_url;
+    if(r.data.method==='redirect'&&url&&linkable(url)){window.location.assign(url);return;}
     void pollAuth(n.id);
   }
   async function checkAuth(id:string) {
@@ -124,7 +131,8 @@
     setAuth(r.data);authNotice='Authorization cancelled. The existing connection, if any, is unchanged.';
   }
   async function disconnectAuth(n:Notification) {
-    if(authBusy||!window.confirm(`Disconnect "${n.name}" from Trakt? Its stored tokens are forgotten here (revoke the app on Trakt to end the grant there).`))return;
+    const label=notificationGrantLabel(n.implementation);
+    if(authBusy||!window.confirm(`Disconnect "${n.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there).`))return;
     authBusy=true;authError='';authToken++;
     const r=await disconnectNotificationAuthorization(n.id);
     authBusy=false;
@@ -133,6 +141,38 @@
     setAuth(r.data);authNotice='Disconnected. Deliveries use the saved static token, if any.';
     await load();
   }
+  async function completeAuth(id:string|null,text:string) {
+    const answer=notificationRedirectAnswer(text);
+    if(!answer){authError='Paste the full address X sent you to; it must contain its code and state.';return;}
+    if(authBusy)return;
+    authBusy=true;authError='';authNotice='';authToken++;
+    const r=await completeNotificationAuthorization(answer.state,answer.code);
+    authBusy=false;
+    if(!alive)return;
+    // A lost or failed answer may hide a completed grant: an open section reads its status again;
+    // the single-use answer is never sent again.
+    if(!r.ok){
+      if(id!==null&&authFor===id){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);}
+      else error=r.error;
+      return;
+    }
+    authAnswer='';
+    // The answer's state names its notification, which need not be the open section.
+    const done=r.data.notification_id;
+    if(authFor===done){setAuth(r.data);await settled(done,r.data);if(!authNotice)authNotice=describeNotificationSession(r.data,authLabel(done));return;}
+    await load();
+    notice=r.data.state==='connected'&&r.data.session?.status==='approved'
+      ?'Connected with X. Deliveries now use this authorization.'
+      :`X authorization not completed: ${describeNotificationSession(r.data,'X')}`;
+  }
+  /** An X redirect that landed on this app: complete it once, then drop it from the address. */
+  async function completeFromAddress() {
+    if(!notificationRedirectAnswer(location.search))return;
+    const text=location.search;
+    window.history.replaceState(window.history.state,'',location.pathname+location.hash);
+    await completeAuth(null,text);
+  }
+  const suggestedRedirect=()=>`${location.origin}/`;
   async function copyCode(code:string) {
     try{await navigator.clipboard.writeText(code);authNotice='Code copied.';}
     catch{authNotice='Copying is not available here; select the code and copy it instead.';}
@@ -269,6 +309,7 @@
   }
   onMount(()=>{
     void load();
+    void completeFromAddress();
     document.addEventListener('visibilitychange',onVisibility);
     return()=>{alive=false;document.removeEventListener('visibilitychange',onVisibility);};
   });
@@ -296,14 +337,23 @@
           <button disabled={writeLocked} onclick={()=>testSaved(n)} aria-label={`Test ${n.name}`}>Test</button>
           {#if authSupported(n)}<button type="button" aria-expanded={authFor===n.id} onclick={()=>toggleAuth(n)} aria-label={`Authorization ${n.name}`}>Authorization</button>{/if}
           <button disabled={writeLocked} onclick={()=>remove(n)} aria-label={`Delete ${n.name}`}>Delete</button>
-          {#if n.authorization==='reconnect_required'}<p role="alert">{n.name}: the Trakt connection must be renewed; deliveries fail until it is connected again.</p>{/if}
+          {#if n.authorization==='reconnect_required'}<p role="alert">{n.name}: the {notificationGrantLabel(n.implementation)} connection must be renewed; deliveries fail until it is connected again.</p>{/if}
           {#if authFor===n.id}
             <div role="group" aria-label={`Authorization for ${n.name}`} class="sub" aria-busy={authBusy}>
               {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}
               {#if !auth&&!authError}<p role="status">Loading authorization…</p>{/if}
               {#if auth}
-                <p role="status" aria-label={`Authorization status ${n.name}`}>{describeNotificationAuthorization(auth)}</p>
-                {#if auth.session&&sessionActive(auth)}
+                <p role="status" aria-label={`Authorization status ${n.name}`}>{describeNotificationAuthorization(auth,authLabel(n.id))}</p>
+                {#if auth.session&&sessionActive(auth)&&auth.method==='redirect'}
+                  <div class="device">
+                    <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Approve access on X (opens a new tab)</a>{/if}. X then sends you to the callback URL saved on this notification. If that is this app, it completes the authorization there; otherwise paste the full address you were sent to:</p>
+                    <form class="code-row" onsubmit={e=>{e.preventDefault();void completeAuth(n.id,authAnswer);}}>
+                      <label>Address after approval<input type="url" autocomplete="off" spellcheck="false" maxlength="4096" bind:value={authAnswer} aria-describedby={`auth-expiry-${n.id}`}/></label>
+                      <button type="submit" disabled={authBusy||!authAnswer.trim()}>Complete authorization</button>
+                    </form>
+                    <p id={`auth-expiry-${n.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>, once. X accepts its code for 30 seconds after approval.</p>
+                  </div>
+                {:else if auth.session&&sessionActive(auth)}
                   <div class="device">
                     <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to Trakt and enter this code:</p>
                     <p class="code-row"><code class="user-code" aria-label="Trakt user code">{auth.session.user_code}</code>
@@ -311,13 +361,13 @@
                     <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
                   </div>
                 {/if}
-                {#if auth.session&&describeNotificationSession(auth)}<p role="status" aria-label={`Authorization progress ${n.name}`}>{describeNotificationSession(auth)}</p>{/if}
+                {#if auth.session&&describeNotificationSession(auth,authLabel(n.id))}<p role="status" aria-label={`Authorization progress ${n.name}`}>{describeNotificationSession(auth,authLabel(n.id))}</p>{/if}
                 <div class="actions">
                   {#if sessionActive(auth)}
-                    <button type="button" disabled={authBusy} onclick={()=>checkAuth(n.id)}>Check approval now</button>
+                    {#if auth.method!=='redirect'}<button type="button" disabled={authBusy} onclick={()=>checkAuth(n.id)}>Check approval now</button>{/if}
                     <button type="button" disabled={authBusy} onclick={()=>cancelAuth(n.id)}>Cancel authorization</button>
                   {:else}
-                    <button type="button" disabled={authBusy} onclick={()=>startAuth(n)}>{auth.state==='none'?'Connect with Trakt':'Reconnect with Trakt'}</button>
+                    <button type="button" disabled={authBusy} onclick={()=>startAuth(n)}>{auth.state==='none'?`Connect with ${authLabel(n.id)}`:`Reconnect with ${authLabel(n.id)}`}</button>
                   {/if}
                   {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(n)}>Disconnect</button>{/if}
                 </div>
@@ -371,6 +421,9 @@
             <label>{f.label}{f.required?' *':''}<input type="text" autocomplete="off" spellcheck="false" bind:value={draft.settings[f.name]}/></label>
           {/if}
           {#if f.help}<small>{f.help}</small>{/if}
+          {#if impl.implementation==='twitter'&&f.name==='redirect_uri'&&draft.settings.redirect_uri!==suggestedRedirect()}
+            <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>Use {suggestedRedirect()}</button>
+          {/if}
         {/each}
         {#each SCOPE_DEFS as {key,label,defs} (key)}
           {#if impl.domains.includes(key as 'tv'|'movies')}

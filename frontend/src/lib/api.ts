@@ -1133,6 +1133,9 @@ export const startNotificationAuthorization = (id: string) => validUuid(id) ? re
 export const pollNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id, '/poll'), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badUuid<NotificationAuthorization>();
 export const cancelNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id, '/session'), undefined, 'DELETE', true) : badUuid<NotificationAuthorization>();
 export const disconnectNotificationAuthorization = (id: string) => validUuid(id) ? request<NotificationAuthorization>(ntfAuth(id), undefined, 'DELETE', true) : badUuid<NotificationAuthorization>();
+/** Relays an X redirect's `state` and `code`; the state alone names the notification. */
+export const completeNotificationAuthorization = (state: string, code: string) =>
+  request<NotificationAuthorization>('/api/v1/notifications/authorization/complete', { state, code }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 export const completeImportListAuthorization = (state: string, code: string) =>
   request<ImportListAuthorization>(`${IL}/authorization/complete`, { state, code }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 

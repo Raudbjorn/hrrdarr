@@ -17,8 +17,9 @@ All routes are under `/api/v1/notifications` (generated types: `Notification*` i
 | `POST /{id}/test` | Test one saved notification |
 | `POST /testall` | Test every **enabled** saved notification (disabled ones are skipped and not listed in the result) |
 | `GET /deliveries?limit=` | Recent delivery journal (class codes only) |
-| `GET /{id}/authorization`, `POST /{id}/authorization`, `DELETE /{id}/authorization` | Trakt account connection: status, start a device authorization (`201`), disconnect |
-| `POST /{id}/authorization/poll`, `DELETE /{id}/authorization/session` | Check a pending device authorization (paced by the server), cancel it |
+| `GET /{id}/authorization`, `POST /{id}/authorization`, `DELETE /{id}/authorization` | Trakt or X account connection: status, start a device authorization (Trakt) or an authorization address (X) (`201`), disconnect |
+| `POST /{id}/authorization/poll`, `DELETE /{id}/authorization/session` | Check a pending authorization (Trakt is polled, paced by the server; X only reports), cancel it |
+| `POST /authorization/complete` | Complete an X authorization with the redirect's `{state, code}`, relayed by the settings UI; single use |
 
 A notification has an `implementation`, non-secret `settings`, write-only `secrets`, and up to two
 **scopes**: `tv` and `movies`. Each scope carries its own trigger set and tag IDs. TV and movie
@@ -343,9 +344,17 @@ those messages while still permitting library updates.
   refreshed token makes the acknowledged part look unsent. Adds are idempotent on Trakt; a
   repeated removal answers "not found" and that delivery is reported failed although its
   effect happened.
-* Changing a Trakt notification's client ID or secret ends its account connection and any
+* Changing a Trakt or X notification's client ID or secret ends its account connection and any
   pending authorization in the same save; the next deliveries use the static token, if any,
-  until it is connected again.
+  until it is connected again. For X, so does changing the delivery mode (the grant's scopes
+  cover one mode), and changing the callback URL ends a pending authorization.
+* No live X account or X app was used: the authorization address, token exchange, Basic client
+  authentication and refresh were checked only against an in-process fake that follows X's
+  published documentation. Whether X rotates refresh tokens is not documented; each refresh is
+  treated as spending the token it sends. X's acceptance of a given callback URL (for example a
+  plain `http://` address) is X's rule and was not checked.
+* An X authorization denied on X's page (`error=access_denied` in the redirect) is not relayed;
+  the session stays pending until it is cancelled or expires after 10 minutes.
 * No real third-party service was contacted; vendor wire formats are unverified against live APIs.
 * Application-update delivery was exercised through `events::emit` with the supervisor's payload shape, not by running a real update trial with destinations configured.
 * The event matrix emits grab, manual intervention, import, rename, add, delete and file delete through `events::emit` with the payload shapes the triggers write, not through each trigger. Email, custom scripts, Synology and Trakt are outside the matrix and keep their dedicated tests.
@@ -425,14 +434,52 @@ resolution, audio), non-scan completion and live verification remain open.
 
 ### Twitter / X
 
-Configure `twitter` with a sealed OAuth 2.0 user token for X API v2.
+Connect an X account with OAuth 2.0 (authorization code with PKCE), or paste a user token.
+Register an app with OAuth 2.0 user authentication in the X developer portal, add a callback URL
+that opens this app (for example its address ending in `/`), and save the notification with the
+sealed `client_id`, the `client_secret` for a confidential client (web app, automated app or bot;
+omit it for a native app), the callback URL as `redirect_uri`, and the delivery mode. Then
+**Connect with X** (`POST /api/v1/notifications/{id}/authorization`) builds the authorization
+address locally and opens it; nothing is sent to X yet. The address asks only for the scopes the
+saved delivery mode needs: `dm.write tweet.read users.read offline.access` for direct messages,
+`tweet.write tweet.read users.read offline.access` for public posts (`tweet.read users.read` also
+cover the read-only test). The PKCE challenge is S256; the verifier and the `state` are sealed
+server-side under an X-specific context (`x-oauth-pkce`), and the address is kept only while the
+authorization is pending (`notification_oauth_sessions.authorize_url`, migration 0170).
+
+X sends the browser back to the callback URL with `state` and `code`. The session cookie is
+`SameSite=Strict`, so that page load carries no session: the app routes the answer (a 96-hex state,
+distinct from the 64-hex states of import-list grants) to the notifications panel, which removes it
+from the address and posts it once to `POST /api/v1/notifications/authorization/complete`. A
+callback URL that is not this app works too: paste the address you were sent to. The state names
+one notification and expires after 10 minutes; it is accepted once (the session is claimed before
+the code is exchanged), compared in constant time, and refused without contacting X when it is
+malformed, mismatched, for another notification, replaced by a newer start, expired, or already
+used. A completion whose claim is older than 120 s fails as `completion_interrupted` and its code is
+never exchanged again. X accepts a code for 30 seconds after approval; a code X refuses fails the
+session as `code_rejected`. The token request authenticates a confidential client with HTTP Basic
+and sends `client_id` in the body only for a public client.
+
+The connection shares `notification_oauth_connections` with Trakt, sealed under `x-oauth-tokens`,
+and the same renewal rules: X access tokens last two hours, so a delivery or test refreshes after
+one hour (half the lifetime), with the saved notification's application credentials, never a
+draft's. The in-process lock and the revision-checked `refreshing` claim admit one refresh at a
+time; a lost or untrusted answer (timeout after sending, server error, unreadable success, a stale
+claim) moves the connection to `reconnect_required` and drops the token without replaying it, and a
+refused refresh does the same. Saving a new client ID or secret, or a new delivery mode, ends the
+connection and any pending authorization; a new callback URL ends only a pending authorization. A
+draft test that edits the application, the delivery mode or the static token tests without the
+connection. Without a connection the pasted static `access_token` is used, as before; it is never
+renewed. Disconnect forgets the tokens locally; revoke the app in X's connected apps to end the
+grant there.
+
 Test performs a read-only account lookup. A successful test does not confirm write access.
 Direct delivery requires a numeric recipient ID and DM permissions. A DM receipt must include its event ID, while a public post must return its post ID. Choose public delivery
 explicitly to publish library activity and optionally mention a single handle without `@`.
 Public and direct settings are mutually exclusive. Both modes use only event labels and
 sanitized titles, limited to 140 characters. No paths, release names or diagnostic bodies are
-included. A lost response can cause a duplicate message on retry. Replace expired tokens
-manually. Authorization UI, token renewal, TV grouped delivery verification and live verification remain open.
+included. A lost response can cause a duplicate message on retry. TV grouped delivery verification
+and live verification against X remain open.
 
 ### Email (SMTP)
 
