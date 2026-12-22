@@ -260,6 +260,18 @@ export function describeNotificationSession(a: NotificationAuthorization, label 
   }
 }
 
+/** The page notice for an X redirect answer. An approved answer is reported from the status read
+ * after it (`after`; null when that read failed), never from the answer alone: a change saved while
+ * the answer was on its way may already have ended the connection it made. */
+export function completionNotice(answer: NotificationAuthorization, after: NotificationAuthorization | null): string {
+  const approved = answer.state === 'connected' && answer.session?.status === 'approved';
+  if (!approved) return `X authorization not completed: ${describeNotificationSession(answer, 'X')}`;
+  if (!after) return 'X accepted the authorization, but its status could not be read again. Open Authorization to check it.';
+  return after.state === 'connected' || after.state === 'refreshing'
+    ? 'Connected with X. Deliveries now use this authorization.'
+    : 'The X authorization completed, but the notification was changed since and that connection ended. Connect again.';
+}
+
 /** The `state` and `code` an X redirect carried, from a pasted address or a query string; null
  * unless both are present and the state has this server's notification shape (96 hex; import-list
  * states are 64). */

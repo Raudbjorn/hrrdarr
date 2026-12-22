@@ -2,7 +2,7 @@
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,NotificationAuthorization,MediaDomain} from './api.generated';
   import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress,type SettingsWriteState} from './api';
-  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,describeNotificationAuthorization,describeNotificationSession,notificationGrantLabel,notificationRedirectAnswer,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
+  import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,describeNotificationAuthorization,describeNotificationSession,notificationGrantLabel,notificationRedirectAnswer,completionNotice,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validDeliveries,validNotifications} from './settings-reads';
@@ -171,16 +171,11 @@
     if(authFor===done&&current){setAuth(r.data);await settled(done,r.data);if(!authNotice)authNotice=describeNotificationSession(r.data,authLabel(done));return;}
     await load();
     if(!alive)return;
-    const approved=r.data.state==='connected'&&r.data.session?.status==='approved';
-    // A save since this answer may have ended the connection it made: a superseded answer reports
-    // what the list read after it holds, never its own (older) success.
-    if(approved&&!(current&&authToken===token)&&items.find(n=>n.id===done)?.authorization!=='connected'){
-      notice='The X authorization completed, but the notification was changed since and that connection ended. Connect again.';
-      return;
-    }
-    notice=approved
-      ?'Connected with X. Deliveries now use this authorization.'
-      :`X authorization not completed: ${describeNotificationSession(r.data,'X')}`;
+    // An approved answer is reported from the status read after it, not from itself or the list:
+    // a save while it was on its way (with or without an open section) may have ended it.
+    const after=r.data.session?.status==='approved'?await getNotificationAuthorization(done):null;
+    if(!alive)return;
+    notice=completionNotice(r.data,after?.ok?after.data:null);
   }
   /** An X redirect that landed on this app: complete it once, then drop it from the address. */
   async function completeFromAddress() {

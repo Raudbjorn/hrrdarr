@@ -277,9 +277,34 @@ try {
 	await page.unroute("https://x.com/**");
 	await page.unroute(`**${startPath}`);
 	await page.unroute(`**${collection}/${xId}`);
+
+	// The callback relayed from the address bar (no section open) reports what the server holds
+	// after its answer, not the answer: here the answer claims a connection the server does not
+	// hold, as when a save ended it while the answer was on its way. The answer is stubbed because
+	// completing needs X's token endpoint; the status read after it is the fixture's own.
+	const xState = xId.replaceAll("-", "") + "ab".repeat(32);
+	const t = Math.floor(Date.now() / 1000);
+	await page.route("**/api/v1/notifications/authorization/complete", (route) =>
+		route.fulfill({
+			json: {
+				notification_id: xId, method: "redirect", state: "connected", reason: null,
+				connected_at: t, refreshed_at: null, expires_at: t + 7200, refresh_after: t + 3600, server_time: t,
+				session: { status: "approved", user_code: "browser", verification_url: "https://x.com/i/oauth2/authorize",
+					interval_seconds: 2, expires_at: t + 600, next_poll_at: t, error_code: null, created_at: t },
+			},
+		}),
+	);
+	await page.goto(`${origin}/?state=${xState}&code=fixture-code`);
+	await panel
+		.getByText("The X authorization completed, but the notification was changed since and that connection ended. Connect again.")
+		.waitFor();
+	assert.equal(await panel.getByText("Connected with X. Deliveries now use this authorization.").count(), 0);
+	assert.equal(new URL(page.url()).search, "", "the relayed answer is removed from the address");
+	assert.equal((await api(startPath)).state, "none");
+	await page.unroute("**/api/v1/notifications/authorization/complete");
 	assert.deepEqual(errors, []);
 	console.log(
-		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload, a late X start superseded by a save.",
+		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload, a late X start superseded by a save, an address-bar X answer reported from the status read after it.",
 	);
 } catch (error) {
 	await page

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {blankDraft,buildInput,describeDelivery,describeError,describeTest,describeNotificationAuthorization,describeNotificationSession,draftFromNotification,supportedTriggers,notificationGrantLabel,notificationRedirectAnswer,landsNotificationAnswer,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
+import {blankDraft,buildInput,describeDelivery,describeError,describeTest,describeNotificationAuthorization,describeNotificationSession,draftFromNotification,supportedTriggers,notificationGrantLabel,notificationRedirectAnswer,landsNotificationAnswer,completionNotice,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
 import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress} from '../src/lib/api.ts';
 import {sessionActive,redirectAnswer,landsAuthorizationAnswer} from '../src/lib/import-list-draft.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS} from '../src/lib/routes.ts';
@@ -226,4 +226,22 @@ test('the suggested callback URL is this app under its URL base',()=>{
   }finally{
     for(const [k,v] of Object.entries(saved)){if(v===undefined)delete globalThis[k];else globalThis[k]=v;}
   }
+});
+
+test('an approved X answer is reported from the status read after it',()=>{
+  const id='22222222-2222-4222-8222-222222222222';
+  const base={notification_id:id,method:'redirect',reason:null,connected_at:100,refreshed_at:null,expires_at:7300,refresh_after:3700,server_time:100};
+  const session={status:'approved',user_code:'browser',verification_url:'https://x.com/i/oauth2/authorize',interval_seconds:2,expires_at:700,next_poll_at:102,error_code:null,created_at:100};
+  const approved={...base,state:'connected',session};
+  assert.match(completionNotice(approved,{...approved,session:null}),/^Connected with X\./);
+  // A save while the answer was on its way ended the connection: the answer's success is not repeated.
+  for(const later of [{...base,state:'none',connected_at:null,session:null},{...base,state:'reconnect_required',reason:'refresh_rejected',session:null}]){
+    const text=completionNotice(approved,later);
+    assert.match(text,/connection ended\. Connect again\.$/,later.state);
+    assert.doesNotMatch(text,/^Connected/,later.state);
+  }
+  assert.match(completionNotice(approved,null),/could not be read again/);
+  // A refused answer is reported as such whatever the later status (an older connection may remain).
+  const refused={...base,state:'connected',session:{...session,status:'failed',error_code:'code_rejected'}};
+  assert.match(completionNotice(refused,approved),/^X authorization not completed: X refused the authorization code/);
 });
