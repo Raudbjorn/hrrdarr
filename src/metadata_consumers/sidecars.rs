@@ -815,8 +815,9 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
 }
 
 /// Records an explicit export's intent before it publishes: the pending hash marks the file as
-/// hrrdarr's if the request ends before `adopt` runs. It takes over a record another writer left
-/// at the path (the export itself refuses a different file there).
+/// hrrdarr's if the request ends before `adopt` runs. The export holds the library permit from
+/// `prepare`, which refuses a path holding a different file, so the path is empty or identical
+/// here and a record another writer left there is stale: the intent takes it over.
 pub(super) async fn intend(
     db: &Database,
     consumer: Consumer,
@@ -838,6 +839,13 @@ pub(super) async fn intend(
     )
     .await?;
     Ok(())
+}
+/// Whether `folder/leaf` is a regular file holding exactly `content` (blocking).
+pub(super) fn holds(folder: &str, leaf: &str, content: &[u8]) -> bool {
+    import::filesystem_directory(FsPath::new(folder))
+        .ok()
+        .and_then(|dir| existing(&dir, leaf).ok().flatten())
+        .is_some_and(|bytes| bytes == content)
 }
 /// Withdraws an intent whose export published nothing.
 pub(super) async fn withdraw(db: &Database, path: &str, content: &str) -> Result<()> {

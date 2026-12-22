@@ -271,17 +271,28 @@ pub(super) async fn write(
         // The closure holds the library permit, so a cancelled request cannot release it while the
         // publication still runs; it hands the permit back so adoption is recorded under it too
         // (a folder move between the two would otherwise leave the record at the old path).
-        let (guard, outcome) = tokio::task::spawn_blocking(move || {
+        let (folder, leaf, expected) = (
+            prepared.plan.folder.clone(),
+            prepared.plan.leaf.clone(),
+            content.clone(),
+        );
+        let (guard, outcome, landed) = tokio::task::spawn_blocking(move || {
             let outcome = prepared.publish(&sender);
-            (guard, outcome)
+            // A failure after the link (a directory sync) still left the file: look before
+            // withdrawing the intent.
+            let landed = outcome.is_err() && sidecars::holds(&folder, &leaf, expected.as_bytes());
+            (guard, outcome, landed)
         })
         .await
         .map_err(|_| unavailable())?;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => {
-                // Nothing was published (a file in the way, a changed folder): withdraw the intent.
-                sidecars::withdraw(&db, &path, &content).await?;
+                // Nothing of ours was published (a file in the way, a changed folder): withdraw the
+                // intent. A file that did land keeps it, for the next pass to settle.
+                if !landed {
+                    sidecars::withdraw(&db, &path, &content).await?;
+                }
                 return Err(e);
             }
         };
