@@ -9,6 +9,7 @@ use super::{
     render::{self, Plan},
     *,
 };
+use crate::artwork;
 use ring::digest::{SHA256, digest};
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags, RenameFlags},
@@ -64,8 +65,11 @@ enum Outcome {
     UserOwned,
 }
 
+/// The largest file hrrdarr writes: an artwork copy (the artwork cache's cap); documents are smaller.
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Bytes at `leaf`, or `None` when absent. A link, a hard-linked or non-regular file, or one larger
-/// than any document is not something hrrdarr wrote: it reads as foreign (`Err(true)`).
+/// than anything hrrdarr writes is not hrrdarr's: it reads as foreign (`Err(true)`).
 fn existing(dir: &File, leaf: &str) -> std::result::Result<Option<Vec<u8>>, bool> {
     let file: File = match fs::openat(
         dir,
@@ -79,11 +83,11 @@ fn existing(dir: &File, leaf: &str) -> std::result::Result<Option<Vec<u8>>, bool
         Err(_) => return Err(false),
     };
     let m = file.metadata().map_err(|_| false)?;
-    if !m.is_file() || m.nlink() != 1 || m.len() > render::MAX_BYTES as u64 {
+    if !m.is_file() || m.nlink() != 1 || m.len() > MAX_FILE_BYTES {
         return Err(true);
     }
     let mut bytes = Vec::with_capacity(m.len() as usize);
-    file.take(render::MAX_BYTES as u64 + 1)
+    file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| false)?;
     Ok(Some(bytes))
@@ -395,7 +399,128 @@ fn keep(dir: &File, temporary: &str, leaf: &str) -> std::result::Result<(), &'st
 }
 
 /// The library folder's root folder, which `render::plan` requires as the folder's parent.
-async fn targets(c: &Connection, consumer: Consumer, owner: i64) -> Result<Vec<ConsumerTarget>> {
+/// One step of a pass: a rendered document, one artwork copy, or the removal of artwork the
+/// provider no longer has.
+enum Target {
+    Document(ConsumerTarget),
+    /// Provider artwork `cover` written as `<stem>.<extension>` in `folder`.
+    Artwork {
+        folder: String,
+        owner: artwork::ArtworkOwner,
+        cover: artwork::CoverType,
+        stem: String,
+    },
+    /// Retires recorded artwork in `folder` whose stem is not in `keep`.
+    Prune {
+        folder: String,
+        keep: Vec<String>,
+    },
+}
+
+impl Target {
+    /// The episode an episode document describes; `None` for every other target.
+    fn episode(&self) -> Option<i64> {
+        match self {
+            Target::Document(target) => target.episode_id,
+            _ => None,
+        }
+    }
+}
+
+/// Image extensions hrrdarr writes artwork with, by the cached copy's media type.
+const IMAGE_EXTENSIONS: [(&str, &str); 4] = [
+    ("image/jpeg", "jpg"),
+    ("image/png", "png"),
+    ("image/gif", "gif"),
+    ("image/webp", "webp"),
+];
+
+/// Upstream artwork names: Kodi writes every title cover as `<cover type>.<ext>`; WDTV writes the
+/// poster (or the first cover) as `folder.<ext>`; Roksbox writes it as `<folder name>.<ext>`.
+/// Season posters and episode stills have no recorded source and are not written.
+async fn artwork_targets(
+    c: &Connection,
+    consumer: Consumer,
+    owner: i64,
+    folder: &str,
+) -> Result<Vec<Target>> {
+    use Consumer::*;
+    if matches!(consumer, Plex | MediaBrowser) {
+        return Ok(vec![]);
+    }
+    let (domain, sql) = if consumer.media() == "tv" {
+        (
+            artwork::ArtworkDomain::Series,
+            "SELECT tvdb_id FROM series WHERE id=?",
+        )
+    } else {
+        (
+            artwork::ArtworkDomain::Movie,
+            "SELECT d.tmdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+        )
+    };
+    let provider = match c.query(sql, [owner]).await?.next().await? {
+        Some(r) => r.get::<Option<i64>>(0)?,
+        None => None,
+    };
+    let Some(owner_key) = provider.and_then(|id| artwork::ArtworkOwner::new(domain, id)) else {
+        return Ok(vec![Target::Prune {
+            folder: folder.to_owned(),
+            keep: vec![],
+        }]);
+    };
+    let mut rows = c
+        .query(
+            "SELECT cover_type FROM artwork_sources WHERE domain=? AND owner_id=? ORDER BY cover_type",
+            params![domain.as_str(), owner_key.id()],
+        )
+        .await?;
+    let mut covers = Vec::new();
+    while let Some(r) = rows.next().await? {
+        if let Some(cover) = artwork::CoverType::parse(&r.get::<String>(0)?)
+            && cover.allowed_for(domain)
+        {
+            covers.push(cover);
+        }
+    }
+    let poster = covers
+        .iter()
+        .copied()
+        .find(|c| c.as_str() == "poster")
+        .or_else(|| covers.first().copied());
+    let named: Vec<(artwork::CoverType, String)> = match consumer {
+        KodiTv | KodiMovie => covers.iter().map(|c| (*c, c.as_str().to_owned())).collect(),
+        WdtvTv | WdtvMovie => poster
+            .map(|c| (c, "folder".to_owned()))
+            .into_iter()
+            .collect(),
+        _ => {
+            let name = FsPath::new(folder)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.starts_with('.') && n.len() <= 240)
+                .ok_or_else(invalid)?;
+            poster.map(|c| (c, name.to_owned())).into_iter().collect()
+        }
+    };
+    let keep = named.iter().map(|(_, stem)| stem.clone()).collect();
+    let mut out: Vec<Target> = named
+        .into_iter()
+        .map(|(cover, stem)| Target::Artwork {
+            folder: folder.to_owned(),
+            owner: owner_key,
+            cover,
+            stem,
+        })
+        .collect();
+    out.push(Target::Prune {
+        folder: folder.to_owned(),
+        keep,
+    });
+    Ok(out)
+}
+
+async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> Result<Vec<Target>> {
     let media = consumer.media();
     let table = if media == "tv" { "series" } else { "movies" };
     let Some(row) = c
@@ -423,12 +548,14 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64) -> Result<Vec<C
         .ok_or(Error(StatusCode::CONFLICT, "metadata_root_folder_missing"))?
         .get(0)?;
     let revision = consumer.setting(c).await?.revision;
-    let target = |episode_id: Option<i64>, use_movie_filename: Option<bool>| ConsumerTarget {
-        episode_id,
-        use_movie_filename,
-        library_id: owner,
-        root_folder_id: root,
-        revision,
+    let target = |episode_id: Option<i64>, use_movie_filename: Option<bool>| {
+        Target::Document(ConsumerTarget {
+            episode_id,
+            use_movie_filename,
+            library_id: owner,
+            root_folder_id: root,
+            revision,
+        })
     };
     use Consumer::*;
     let mut out = Vec::new();
@@ -457,6 +584,12 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64) -> Result<Vec<C
             out.push(target(None, Some(false)));
         }
     }
+    // Artwork comes before the episode documents: everything ahead of them keeps its position when
+    // an episode file is deleted, and an episode document resumes by its episode (`pass`).
+    if art {
+        import::validate_path(&path).map_err(|_| invalid())?;
+        out.extend(artwork_targets(c, consumer, owner, &path).await?);
+    }
     if matches!(consumer, KodiTv | WdtvTv | RoksboxTv) {
         let mut rows = c
             .query(
@@ -472,6 +605,113 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64) -> Result<Vec<C
         }
     }
     Ok(out)
+}
+
+/// Writes one artwork copy. `Ok(false)` when the provider has no such image (nothing to write).
+async fn write_artwork(
+    db: &Arc<Database>,
+    permit: &Permit,
+    service: &artwork::Service,
+    consumer: Consumer,
+    owner: i64,
+    (folder, key, cover, stem): (String, artwork::ArtworkOwner, artwork::CoverType, String),
+) -> Result<bool> {
+    let image = match service.remote(key, cover).await {
+        Ok(image) => image,
+        Err(artwork::Failure::Missing) => return Ok(false),
+        Err(_) => {
+            return Err(Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "metadata_artwork_unavailable",
+            ));
+        }
+    };
+    let Some((_, extension)) = IMAGE_EXTENSIONS.iter().find(|(m, _)| *m == image.mime) else {
+        return Ok(false);
+    };
+    let leaf = format!("{stem}.{extension}");
+    let path = FsPath::new(&folder).join(&leaf);
+    let path = path.to_str().ok_or_else(invalid)?.to_owned();
+    import::validate_path(&path).map_err(|_| invalid())?;
+    let c = db.connect().await?;
+    // Never write over a tracked media file.
+    if c.query("SELECT 1 FROM episode_files WHERE path=?1 UNION ALL SELECT 1 FROM movie_files WHERE path=?1 LIMIT 1", [path.clone()])
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
+    }
+    drop(c);
+    write_file(
+        db,
+        permit,
+        consumer,
+        owner,
+        Output {
+            folder: folder.clone(),
+            leaf: leaf.clone(),
+            media_leaf: None,
+            media_path: None,
+            content: image.bytes,
+        },
+    )
+    .await?;
+    // The same artwork with another extension (the provider changed format) is now stale.
+    retire_artwork(db, consumer, owner, &folder, |name| {
+        name != leaf && stem_of(name) == Some(stem.as_str())
+    })
+    .await?;
+    Ok(true)
+}
+
+/// `name` without an image extension hrrdarr writes, or `None` for any other file.
+fn stem_of(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    IMAGE_EXTENSIONS
+        .iter()
+        .any(|(_, e)| *e == extension)
+        .then_some(stem)
+}
+
+/// Marks recorded artwork of this consumer and owner, directly in `folder`, for removal when
+/// `stale(file name)` holds. The worker removes each only while it is still hrrdarr's.
+async fn retire_artwork(
+    db: &Database,
+    consumer: Consumer,
+    owner: i64,
+    folder: &str,
+    stale: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let c = db.connect().await?;
+    let mut rows = c
+        .query(
+            "SELECT path FROM metadata_files WHERE media_type=? AND implementation=? AND owner_id=? AND media_path IS NULL AND retired=0",
+            params![consumer.media(), consumer.name(), owner],
+        )
+        .await?;
+    let mut paths = Vec::new();
+    while let Some(r) = rows.next().await? {
+        let path: String = r.get(0)?;
+        let file = FsPath::new(&path);
+        if file.parent() == Some(FsPath::new(folder))
+            && let Some(name) = file.file_name().and_then(|n| n.to_str())
+            && stem_of(name).is_some()
+            && stale(name)
+        {
+            paths.push(path);
+        }
+    }
+    drop(rows);
+    for path in paths {
+        c.execute(
+            "UPDATE metadata_files SET retired=1 WHERE path=? AND retired=0",
+            [path],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The first failure a pass met, and whether a retry may clear it by itself.
@@ -509,10 +749,43 @@ async fn write(
     owner: i64,
     plan: Plan,
 ) -> Result<()> {
-    let path = FsPath::new(&plan.folder).join(&plan.leaf);
-    let path = path.to_str().ok_or_else(invalid)?.to_owned();
-    let hash = hex(plan.content.as_bytes());
     let media_path = media_path_of(&plan);
+    let file = Output {
+        folder: plan.folder,
+        leaf: plan.leaf,
+        media_leaf: plan.media_leaf,
+        media_path,
+        content: plan.content.into_bytes(),
+    };
+    write_file(db, permit, consumer, owner, file).await
+}
+
+/// One file to write in `folder`; `media_leaf` names the media file it describes, if any.
+struct Output {
+    folder: String,
+    leaf: String,
+    media_leaf: Option<String>,
+    media_path: Option<String>,
+    content: Vec<u8>,
+}
+
+async fn write_file(
+    db: &Arc<Database>,
+    permit: &Permit,
+    consumer: Consumer,
+    owner: i64,
+    file: Output,
+) -> Result<()> {
+    let Output {
+        folder,
+        leaf,
+        media_leaf: media,
+        media_path,
+        content,
+    } = file;
+    let path = FsPath::new(&folder).join(&leaf);
+    let path = path.to_str().ok_or_else(invalid)?.to_owned();
+    let hash = hex(&content);
     let c = db.connect().await?;
     let mut owned = Vec::new();
     let mut interrupted = None;
@@ -532,15 +805,15 @@ async fn write(
     // What is on disk decides ownership, so it is read once, under the permit, before anything is
     // claimed. A folder or file that cannot be read now is a transient failure: nothing is claimed
     // or promoted until the disk can say whose the file is.
-    let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
+    let (look, name, held) = (folder.clone(), leaf.clone(), permit.clone());
     let recorded = owned.clone();
-    let neighbours = siblings(&c, permit, &plan.folder).await?;
+    let neighbours = siblings(&c, permit, &folder).await?;
     let disk = tokio::task::spawn_blocking(move || {
         let _permit = held;
-        let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
+        let dir = import::filesystem_directory(FsPath::new(&look)).map_err(|_| ())?;
         // Bytes a crash left parked go back (or away) first, judged by the recorded ownership.
-        settle(&dir, &leaf, &recorded, &neighbours).map_err(|_| ())?;
-        match existing(&dir, &leaf) {
+        settle(&dir, &name, &recorded, &neighbours).map_err(|_| ())?;
+        match existing(&dir, &name) {
             Ok(None) => Ok(Disk::Empty),
             Ok(Some(bytes)) => Ok(Disk::File(hex(&bytes))),
             Err(true) => Ok(Disk::Foreign),
@@ -606,10 +879,6 @@ async fn write(
         }
     }
     drop(c);
-    let folder = plan.folder.clone();
-    let leaf = plan.leaf.clone();
-    let media = plan.media_leaf.clone();
-    let content = plan.content.into_bytes();
     let held = permit.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = held;
@@ -703,16 +972,25 @@ async fn media_path(db: &Database, episode: Option<i64>) -> Result<Option<String
 }
 
 enum Pass {
-    Done(Option<Failure>),
-    /// The budget ran out before document `target` of catalog entry `consumer`.
+    /// Every target was handled. `deferred`: an artwork copy could not be fetched, so the job
+    /// retries later even though everything else is current.
+    Done {
+        first: Option<Failure>,
+        deferred: bool,
+    },
+    /// The budget ran out before target `target` of catalog entry `consumer`.
     Partial {
         consumer: usize,
         target: usize,
         /// The episode of the document at `target`, which locates it again if the list shifted.
         episode: Option<i64>,
         failure: Option<Failure>,
+        deferred: bool,
     },
 }
+
+/// An artwork copy could not be fetched (provider or cache unavailable): retried with backoff.
+const ARTWORK_UNAVAILABLE: &str = "metadata_artwork_unavailable";
 
 /// One pass over every enabled consumer's documents for one owner, from `start`. Later documents
 /// are still written after a failure; the first failure is reported. At least one document is
@@ -723,6 +1001,7 @@ async fn pass(
     (media, owner): (&str, i64),
     start: (usize, usize, Option<i64>),
     deadline: std::time::Instant,
+    service: Option<&artwork::Service>,
 ) -> Result<Pass> {
     let domain = if media == "tv" {
         Consumer::Plex
@@ -730,13 +1009,14 @@ async fn pass(
         Consumer::MediaBrowser
     };
     let mut first: Option<Failure> = None;
+    let mut deferred = false;
     let mut handled = 0usize;
     for (index, consumer) in domain.catalog().into_iter().enumerate().skip(start.0) {
         let c = db.connect().await?;
         if !consumer.setting(&c).await?.enabled {
             continue;
         }
-        let targets = match targets(&c, consumer, owner).await {
+        let targets = match targets(&c, consumer, owner, service.is_some()).await {
             Ok(targets) => targets,
             Err(Error(_, code)) if permanent(code) || code == "metadata_consumer_not_found" => {
                 first.get_or_insert(Failure { code, path: None });
@@ -753,8 +1033,8 @@ async fn pass(
             (true, None) => start.1,
             (true, Some(episode)) => targets
                 .iter()
-                .position(|t| t.episode_id == Some(episode))
-                .or_else(|| targets.iter().position(|t| t.episode_id.is_some()))
+                .position(|t| t.episode() == Some(episode))
+                .or_else(|| targets.iter().position(|t| t.episode().is_some()))
                 .unwrap_or(targets.len()),
         };
         for (position, target) in targets.into_iter().enumerate().skip(skip) {
@@ -762,26 +1042,68 @@ async fn pass(
                 return Ok(Pass::Partial {
                     consumer: index,
                     target: position,
-                    episode: target.episode_id,
+                    episode: target.episode(),
                     failure: first,
+                    deferred,
                 });
             }
             handled += 1;
-            let episode = target.episode_id;
-            let result = match render::plan(db, consumer, target).await {
-                // The owner, file or episode left since the targets were read.
-                Err(Error(_, "metadata_consumer_not_found")) => continue,
-                // No document path exists yet; an episode's media file locates the failure.
-                Err(e) => Err((e, media_path(db, episode).await?)),
-                Ok(plan) => {
-                    let path = FsPath::new(&plan.folder)
-                        .join(&plan.leaf)
-                        .to_str()
-                        .map(str::to_owned);
-                    write(db, permit, consumer, owner, plan)
-                        .await
-                        .map_err(|e| (e, path))
+            let result = match (target, service) {
+                (Target::Document(target), _) => {
+                    let episode = target.episode_id;
+                    match render::plan(db, consumer, target).await {
+                        // The owner, file or episode left since the targets were read.
+                        Err(Error(_, "metadata_consumer_not_found")) => continue,
+                        // No document path exists yet; an episode's media file locates it.
+                        Err(e) => Err((e, media_path(db, episode).await?)),
+                        Ok(plan) => {
+                            let path = FsPath::new(&plan.folder)
+                                .join(&plan.leaf)
+                                .to_str()
+                                .map(str::to_owned);
+                            write(db, permit, consumer, owner, plan)
+                                .await
+                                .map_err(|e| (e, path))
+                        }
+                    }
                 }
+                (
+                    Target::Artwork {
+                        folder,
+                        owner: key,
+                        cover,
+                        stem,
+                    },
+                    Some(service),
+                ) => {
+                    let path = Some(format!("{folder}/{stem}"));
+                    match write_artwork(
+                        db,
+                        permit,
+                        service,
+                        consumer,
+                        owner,
+                        (folder, key, cover, stem),
+                    )
+                    .await
+                    {
+                        Ok(_) => Ok(()),
+                        // A provider outage does not hold back the other files; the job retries.
+                        Err(Error(_, ARTWORK_UNAVAILABLE)) => {
+                            deferred = true;
+                            Ok(())
+                        }
+                        Err(e) => Err((e, path)),
+                    }
+                }
+                (Target::Prune { folder, keep }, Some(_)) => {
+                    retire_artwork(db, consumer, owner, &folder, |name| {
+                        stem_of(name).is_some_and(|stem| !keep.iter().any(|k| k == stem))
+                    })
+                    .await
+                    .map_err(|e| (e, None))
+                }
+                (_, None) => Ok(()),
             };
             match result {
                 Ok(()) => {}
@@ -792,25 +1114,30 @@ async fn pass(
             }
         }
     }
-    Ok(Pass::Done(first))
+    Ok(Pass::Done { first, deferred })
 }
 
 /// Runs one due write job. `Ok(true)` when a job was taken (written, failed or deferred); `Err`
 /// carries the storage error code, and the job is untouched.
-pub async fn execute_due(db: &Arc<Database>) -> std::result::Result<bool, &'static str> {
-    execute_due_within(db, PASS_BUDGET).await
+/// Artwork is copied from `artwork` (the provider cache); without one, only documents are written.
+pub async fn execute_due(
+    db: &Arc<Database>,
+    artwork: Option<&artwork::Service>,
+) -> std::result::Result<bool, &'static str> {
+    execute_due_within(db, PASS_BUDGET, artwork).await
 }
-/// Test seam: [`execute_due`] with another pass budget (zero handles one document per pass).
+/// Test seam: [`execute_due`] with another pass budget (zero handles one target per pass).
 #[doc(hidden)]
 pub async fn execute_due_within(
     db: &Arc<Database>,
     budget: std::time::Duration,
+    artwork: Option<&artwork::Service>,
 ) -> std::result::Result<bool, &'static str> {
     async {
         if remove_retired(db).await? {
             return Ok(true);
         }
-        run_due(db, budget).await
+        run_due(db, budget, artwork).await
     }
     .await
     .map_err(|Error(_, code)| code)
@@ -967,7 +1294,11 @@ fn remove(
     race("aside");
     recover(&dir, &aside, leaf, owned)
 }
-async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool> {
+async fn run_due(
+    db: &Arc<Database>,
+    budget: std::time::Duration,
+    service: Option<&artwork::Service>,
+) -> Result<bool> {
     if !db.permits_local_imports() {
         return Ok(false);
     }
@@ -994,8 +1325,11 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
         row.get::<i64>(5)? as usize,
         row.get::<Option<i64>>(8)?,
     );
-    // A failure an earlier partial pass met; a transient error stored there is not carried.
-    let carried = match row.get::<Option<String>>(6)? {
+    // A failure an earlier partial pass met; of transient errors only a deferred artwork copy is
+    // carried (others belong to a failed attempt, already counted).
+    let stored = row.get::<Option<String>>(6)?;
+    let carried_deferred = stored.as_deref() == Some(ARTWORK_UNAVAILABLE);
+    let carried = match stored {
         Some(code) => PERMANENT
             .iter()
             .find(|known| **known == code)
@@ -1013,7 +1347,7 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
     };
     let permit: Permit = Arc::new(guard);
     let deadline = std::time::Instant::now() + budget;
-    let result = pass(db, &permit, (&media, owner), start, deadline).await;
+    let result = pass(db, &permit, (&media, owner), start, deadline, service).await;
     let c = db.connect().await?;
     let at = now()?;
     let fence = params![media.clone(), owner, generation];
@@ -1023,9 +1357,14 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
             target,
             episode,
             failure,
+            deferred,
         }) => {
             // The first failure is kept across passes: an earlier pass's wins.
             let failure = carried.or(failure);
+            let code = failure
+                .as_ref()
+                .map(|f| f.code)
+                .or((deferred || carried_deferred).then_some(ARTWORK_UNAVAILABLE));
             c.execute(
                 "UPDATE metadata_write_jobs SET resume_consumer=?4,resume_target=?5,last_error=?6,last_path=?7,
                   next_attempt_at=0,updated_at=?8,resume_episode=?9 WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
@@ -1035,7 +1374,7 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
                     generation,
                     consumer as i64,
                     target.min(MAX_FILES as usize + 1) as i64,
-                    failure.as_ref().map(|f| f.code),
+                    code,
                     failure.and_then(|f| f.path),
                     at,
                     episode
@@ -1044,7 +1383,13 @@ async fn run_due(db: &Arc<Database>, budget: std::time::Duration) -> Result<bool
             .await?;
             return Ok(true);
         }
-        Ok(Pass::Done(first)) => Ok(carried.or(first)),
+        Ok(Pass::Done { first, deferred }) => match carried.or(first) {
+            Some(failure) => Ok(Some(failure)),
+            None if deferred || carried_deferred => {
+                Err(Error(StatusCode::SERVICE_UNAVAILABLE, ARTWORK_UNAVAILABLE))
+            }
+            None => Ok(None),
+        },
         Err(e) => Err(e),
     };
     match result {
