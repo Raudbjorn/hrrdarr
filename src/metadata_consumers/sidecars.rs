@@ -518,13 +518,19 @@ async fn artwork_targets(
         }
     }
     let named = stems(consumer, &covers, folder);
-    // A name another enabled writer gives this title's images is kept too (a title folder named
-    // `poster` gives Roksbox Kodi's poster name), so this writer's prune never retires a file that
-    // writer still needs.
+    // A name another enabled writer with images on gives this title's images is kept too (a title
+    // folder named `poster` gives Roksbox Kodi's poster name), so this writer's prune never retires
+    // a file that writer still needs.
     let mut keep: Vec<String> = named.iter().map(|(_, stem)| stem.clone()).collect();
     let mut others = Vec::new();
     for other in consumer.catalog() {
-        if other.name() != consumer.name() && other.setting(c).await?.enabled {
+        if other.name() == consumer.name() {
+            continue;
+        }
+        let setting = other.setting(c).await?;
+        let images = setting.options.on(super::Opt::SeriesImages)
+            || setting.options.on(super::Opt::MovieImages);
+        if setting.enabled && images {
             let given = stems(other, &covers, folder);
             keep.extend(given.iter().map(|(_, s)| s.clone()));
             others.push((other.name(), given));
@@ -582,7 +588,9 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> R
         .await?
         .ok_or(Error(StatusCode::CONFLICT, "metadata_root_folder_missing"))?
         .get(0)?;
-    let revision = consumer.setting(c).await?.revision;
+    let setting = consumer.setting(c).await?;
+    let (revision, options) = (setting.revision, setting.options);
+    let on = |option| options.on(option);
     let target = |episode_id: Option<i64>, use_movie_filename: Option<bool>| {
         Target::Document(ConsumerTarget {
             episode_id,
@@ -592,18 +600,23 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> R
             revision,
         })
     };
+    use super::Opt::*;
     use Consumer::*;
     let mut out = Vec::new();
-    if matches!(
-        consumer,
-        Plex | KodiTv | MediaBrowser | WdtvMovie | RoksboxMovie
-    ) {
+    // Each document only when the writer's options ask for it (Sonarr's and Radarr's settings).
+    let title = match consumer {
+        Plex => on(PlexMatchFile),
+        KodiTv => on(SeriesMetadata) || on(SeriesUrl),
+        MediaBrowser | WdtvMovie | RoksboxMovie => on(MovieMetadata),
+        _ => false,
+    };
+    if title {
         out.push(target(None, None));
     }
-    // Radarr's Kodi writer names the movie document after the file unless told otherwise. An explicit
-    // export's default `movie.nfo` that hrrdarr recorded is kept current as well.
-    if matches!(consumer, KodiMovie) {
-        out.push(target(None, Some(true)));
+    // Radarr's Kodi writer names the movie document after the file unless `movie_nfo` is on. An
+    // explicit export's default `movie.nfo` that hrrdarr recorded is kept current as well.
+    if matches!(consumer, KodiMovie) && (on(MovieMetadata) || on(MovieUrl)) {
+        out.push(target(None, Some(!on(MovieNfo))));
         let adopted = FsPath::new(&path).join("movie.nfo");
         if c.query(
             // Standalone only: a media file named `movie.mkv` has a file-bound companion at this path.
@@ -615,6 +628,7 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> R
         .next()
         .await?
         .is_some()
+            && !on(MovieNfo)
         {
             out.push(target(None, Some(false)));
         }
@@ -623,11 +637,11 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> R
     // an episode file is deleted, and an episode document resumes by its episode (`pass`).
     // A folder that is also another title's or a root folder is refused by the documents above
     // (`render::sole_owner`); its artwork is neither written nor pruned.
-    if art && render::sole_owner(c, &path).await? {
+    if art && (on(SeriesImages) || on(MovieImages)) && render::sole_owner(c, &path).await? {
         import::validate_path(&path).map_err(|_| invalid())?;
         out.extend(artwork_targets(c, consumer, owner, &path).await?);
     }
-    if matches!(consumer, KodiTv | WdtvTv | RoksboxTv) {
+    if matches!(consumer, KodiTv | WdtvTv | RoksboxTv) && on(EpisodeMetadata) {
         let mut rows = c
             .query(
                 "SELECT (SELECT e.id FROM episodes e WHERE e.episode_file_id=f.id ORDER BY e.season,e.number,e.id LIMIT 1)

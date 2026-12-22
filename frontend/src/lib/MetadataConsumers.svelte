@@ -3,6 +3,7 @@
   import type {
     ApiPage,
     ConsumerJobs,
+    ConsumerOptions,
     ConsumerPreview,
     ConsumerSetting,
     ConsumerTarget,
@@ -30,6 +31,7 @@
     roots = $state<ApiPage<RootFolder> | null>(null);
   let enabled = $state(false),
     episodes = $state(false);
+  let options = $state<ConsumerOptions>({});
   let titleId = $state(0),
     rootId = $state(0);
   let busy = $state(''),
@@ -52,6 +54,24 @@
     wdtv: 'WDTV',
     roksbox: 'Roksbox',
   };
+  // Sonarr's and Radarr's names for each option; a writer lists only the ones it offers.
+  const optionLabels: Record<keyof ConsumerOptions, string> = {
+    plex_match_file: 'Write the .plexmatch file',
+    series_metadata: 'Series metadata (tvshow.nfo)',
+    series_episode_guide: 'Add the episode guide to tvshow.nfo',
+    series_url: 'Add the TheTVDB URL to tvshow.nfo',
+    episode_metadata: 'Episode metadata',
+    series_images: 'Series images',
+    movie_metadata: 'Movie metadata',
+    movie_nfo: 'Name the document movie.nfo',
+    movie_url: 'Add the TMDb and IMDb URLs',
+    collection_name: 'Add the collection name',
+    movie_images: 'Movie images',
+  };
+  const optionKeys = (value: ConsumerOptions) =>
+    (Object.keys(optionLabels) as (keyof ConsumerOptions)[]).filter((key) => value[key] !== undefined);
+  const sameOptions = (a: ConsumerOptions, b: ConsumerOptions) =>
+    optionKeys(a).length === optionKeys(b).length && optionKeys(a).every((key) => a[key] === b[key]);
   let writers = $state<string[]>([]);
   let writer = $state<string>('plex');
   let episodePage = $state<ApiPage<Episode> | null>(null);
@@ -64,7 +84,9 @@
 
   const title = $derived(titles?.items.find((row) => row.id === titleId));
   const root = $derived(roots?.items.find((row) => row.id === rootId));
-  const dirty = $derived(!!saved && (enabled !== saved.enabled || episodes !== saved.episode_mappings));
+  const dirty = $derived(
+    !!saved && (enabled !== saved.enabled || episodes !== saved.episode_mappings || !sameOptions(options, saved.options)),
+  );
   const locked = $derived(!!busy || !!pending);
 
   function valid(setting: ConsumerSetting | undefined): setting is ConsumerSetting {
@@ -75,6 +97,9 @@
       typeof setting.enabled === 'boolean' &&
       typeof setting.episode_mappings === 'boolean' &&
       (setting.implementation === 'plex' || !setting.episode_mappings) &&
+      !!setting.options &&
+      typeof setting.options === 'object' &&
+      Object.entries(setting.options).every(([key, value]) => key in optionLabels && typeof value === 'boolean') &&
       Number.isSafeInteger(setting.revision) &&
       setting.revision > 0
     );
@@ -115,6 +140,7 @@
     saved = setting;
     enabled = setting.enabled;
     episodes = setting.episode_mappings;
+    options = { ...setting.options };
     reviewed = null;
   }
   function changed() {
@@ -209,7 +235,7 @@
     const revision = saved.revision;
     const result = await saveConsumer(
       domain,
-      { enabled, episode_mappings: writer === 'plex' && episodes, revision },
+      { enabled, episode_mappings: writer === 'plex' && episodes, options: { ...options }, revision },
       writer,
     );
     busy = '';
@@ -226,7 +252,8 @@
       result.data.implementation !== writer ||
       result.data.revision !== revision + 1 ||
       result.data.enabled !== enabled ||
-      result.data.episode_mappings !== episodes
+      result.data.episode_mappings !== episodes ||
+      !sameOptions(result.data.options, options)
     ) {
       pending = 'settings';
       return;
@@ -260,7 +287,10 @@
     const result = await previewConsumer(domain, target, writer);
     busy = '';
     if (!result.ok) {
-      error = 'Preview failed. Check the saved settings, title and parent folder. ' + result.error;
+      error =
+        result.code === 'metadata_option_disabled'
+          ? "This writer's options turn that file off."
+          : 'Preview failed. Check the saved settings, title and parent folder. ' + result.error;
       return;
     }
     if (!validPreview(result.data)) {
@@ -344,7 +374,7 @@
         }
       } else {
         message =
-          current.enabled === enabled && current.episode_mappings === episodes
+          current.enabled === enabled && current.episode_mappings === episodes && sameOptions(current.options, options)
             ? 'Matching settings found.'
             : 'Loaded current settings. Review them before making changes.';
       }
@@ -406,6 +436,9 @@
       <legend>Writer settings</legend>
       <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> Enable writer</label>
       {#if writer==='plex'}<label><input type="checkbox" bind:checked={episodes} onchange={changed}/> Include episode mappings</label>{/if}
+      {#each optionKeys(saved.options) as key (key)}
+        <label><input type="checkbox" checked={options[key]} onchange={event=>{options={...options,[key]:event.currentTarget.checked};changed();}}/> {optionLabels[key]}</label>
+      {/each}
       <button disabled={!dirty} onclick={save}>Save metadata settings</button>
     </fieldset>
     {#if saved.enabled&&titles&&roots}

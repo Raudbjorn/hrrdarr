@@ -75,7 +75,7 @@ fn number(field: &str, value: Option<i64>) -> String {
         .map(|v| format!("<{field}>{v}</{field}>"))
         .unwrap_or_default()
 }
-pub(super) async fn show(c: &Connection, id: i64) -> Result<Document> {
+pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> Result<Document> {
     let r = c
         .query(
             "SELECT path,title,tvdb_id,genres_json,status,year FROM series WHERE id=?
@@ -88,18 +88,32 @@ pub(super) async fn show(c: &Connection, id: i64) -> Result<Document> {
         .ok_or_else(missing)?;
     let title = xml(&r.get::<String>(1)?)?;
     let tvdb: Option<i64> = r.get(2)?;
-    let mut out = format!("<tvshow><title>{title}</title>");
-    out.push_str(&number("id", tvdb));
-    out.push_str(&identifier("tvdb", tvdb));
-    out.push_str(&genres(r.get(3)?, true)?);
-    out.push_str(&optional("status", r.get(4)?)?);
-    out.push_str(&number("year", r.get(5)?));
-    if let Some(tvdb) = tvdb {
-        out.push_str(&format!(
-            "<episodeguide>{{\"tvdb\":\"{tvdb}\"}}</episodeguide>"
-        ));
+    let mut out = String::new();
+    if options.on(Opt::SeriesMetadata) {
+        out.push_str(&format!("<tvshow><title>{title}</title>"));
+        out.push_str(&number("id", tvdb));
+        out.push_str(&identifier("tvdb", tvdb));
+        out.push_str(&genres(r.get(3)?, true)?);
+        out.push_str(&optional("status", r.get(4)?)?);
+        out.push_str(&number("year", r.get(5)?));
+        if let Some(tvdb) = tvdb
+            && options.on(Opt::SeriesEpisodeGuide)
+        {
+            out.push_str(&format!(
+                "<episodeguide>{{\"tvdb\":\"{tvdb}\"}}</episodeguide>"
+            ));
+        }
+        out.push_str("</tvshow>\n");
     }
-    out.push_str("</tvshow>\n");
+    // Sonarr's URL line follows the XML (or stands alone), so Kodi matches the series by it.
+    if let Some(tvdb) = tvdb
+        && options.on(Opt::SeriesUrl)
+    {
+        out.push_str(&format!("https://www.thetvdb.com/?tab=series&id={tvdb}\n"));
+    }
+    if out.is_empty() {
+        return Err(missing());
+    }
     Ok(Document::standalone("tvshow.nfo", (r.get(0)?, out)))
 }
 
@@ -181,6 +195,7 @@ pub(super) async fn film(
     c: &Connection,
     consumer: Consumer,
     target: &ConsumerTarget,
+    options: ConsumerOptions,
 ) -> Result<Document> {
     let id = target.library_id;
     let r=c.query("SELECT m.path,d.title,d.tmdb_id,d.year,d.imdb_id,d.runtime,d.genres_json,f.path,d.studio,d.certification,
@@ -193,23 +208,43 @@ pub(super) async fn film(
     let (ext, out) = match consumer {
         KodiMovie => {
             let tmdb: Option<i64> = r.get(2)?;
-            let mut out = format!("<movie><title>{title}</title>{genre}");
-            out.push_str(&number("id", tmdb));
-            out.push_str(&identifier("tmdb", tmdb));
-            if let Some(imdb) = r.get::<Option<String>>(4)? {
-                out.push_str(&format!(
-                    "<uniqueid type=\"imdb\">{}</uniqueid>",
-                    xml(&imdb)?
-                ));
+            let imdb: Option<String> = r.get(4)?;
+            let mut out = String::new();
+            if options.on(Opt::MovieMetadata) {
+                out.push_str(&format!("<movie><title>{title}</title>{genre}"));
+                out.push_str(&number("id", tmdb));
+                out.push_str(&identifier("tmdb", tmdb));
+                if let Some(imdb) = &imdb {
+                    out.push_str(&format!(
+                        "<uniqueid type=\"imdb\">{}</uniqueid>",
+                        xml(imdb)?
+                    ));
+                }
+                out.push_str(&number("year", r.get(3)?));
+                out.push_str(&number("runtime", r.get(5)?));
+                out.push_str(&optional("studio", r.get(8)?)?);
+                out.push_str(&optional("mpaa", r.get(9)?)?);
+                if let Some(set) = r.get::<Option<String>>(10)?
+                    && options.on(Opt::CollectionName)
+                {
+                    out.push_str(&format!("<set><name>{}</name></set>", xml(&set)?));
+                }
+                out.push_str("</movie>\n");
             }
-            out.push_str(&number("year", r.get(3)?));
-            out.push_str(&number("runtime", r.get(5)?));
-            out.push_str(&optional("studio", r.get(8)?)?);
-            out.push_str(&optional("mpaa", r.get(9)?)?);
-            if let Some(set) = r.get::<Option<String>>(10)? {
-                out.push_str(&format!("<set><name>{}</name></set>", xml(&set)?));
+            // Radarr's URL lines follow the XML (or stand alone): TMDb, then IMDb.
+            if options.on(Opt::MovieUrl) {
+                if let Some(tmdb) = tmdb {
+                    out.push_str(&format!("https://www.themoviedb.org/movie/{tmdb}\n"));
+                }
+                if let Some(imdb) = imdb
+                    .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+                {
+                    out.push_str(&format!("https://www.imdb.com/title/{imdb}\n"));
+                }
             }
-            out.push_str("</movie>\n");
+            if out.is_empty() {
+                return Err(missing());
+            }
             if !target.use_movie_filename.unwrap_or(false) {
                 return Ok(Document::standalone("movie.nfo", (r.get(0)?, out)));
             }

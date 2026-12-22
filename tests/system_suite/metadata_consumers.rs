@@ -72,7 +72,20 @@ async fn settings_are_scoped_opt_in_and_revision_checked() -> Result<(), Error> 
         let settings = f.call("GET", domain, "", Value::Null, 200).await;
         // Migration 0122 adds three disabled formats per domain without
         // invalidating the settings or revisions of the first implementation.
-        let expected:Vec<_>=[name,"kodi","wdtv","roksbox"].iter().map(|key|json!({"implementation":key,"enabled":false,"episode_mappings":false,"revision":1})).collect();
+        // Every writer lists the options it offers with Sonarr's or Radarr's defaults.
+        let options = |key: &str| match (domain, key) {
+            ("tv", "plex") => json!({"plex_match_file":true}),
+            ("tv", "kodi") => {
+                json!({"series_metadata":true,"series_episode_guide":false,"series_url":false,"episode_metadata":true,"series_images":true})
+            }
+            ("tv", _) => json!({"episode_metadata":true,"series_images":true}),
+            (_, "mediabrowser") => json!({"movie_metadata":true}),
+            (_, "kodi") => {
+                json!({"movie_metadata":true,"movie_nfo":false,"movie_url":false,"collection_name":true,"movie_images":true})
+            }
+            _ => json!({"movie_metadata":true,"movie_images":true}),
+        };
+        let expected:Vec<_>=[name,"kodi","wdtv","roksbox"].iter().map(|key|json!({"implementation":key,"enabled":false,"episode_mappings":false,"options":options(key),"revision":1})).collect();
         assert_eq!(settings["consumers"], json!(expected));
         let body = json!({"revision":1,"enabled":true,"episode_mappings":domain=="tv"});
         f.call("PUT", domain, &format!("/{foreign}"), body.clone(), 404)
@@ -2021,6 +2034,42 @@ async fn an_image_name_another_writer_still_needs_is_not_retired() -> Result<(),
     Ok(())
 }
 
+/// A writer whose images are off needs no image name: Kodi's copy of a name only Roksbox would
+/// share is retired as usual once Kodi no longer needs it.
+#[tokio::test]
+async fn a_writer_with_images_off_keeps_no_shared_image_name() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/roksbox",
+        json!({"enabled":true,"episode_mappings":false,"options":{"movie_images":false},"revision":1}),
+        200,
+    )
+    .await;
+    let images: Images = Arc::default();
+    for name in ["poster.gif", "fanart.gif"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(gif(6)));
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert!(!film.join("poster.gif").exists());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(6));
+    server.abort();
+    Ok(())
+}
+
 /// When the writer that copied a shared image name no longer needs it, the other writer takes the
 /// name over, even with other bytes, instead of calling the file the user's.
 #[tokio::test]
@@ -2532,5 +2581,102 @@ async fn roksbox_names_the_poster_copy_after_the_title_folder() -> Result<(), Er
     // Kodi's own copy is named by cover type.
     assert_eq!(fs::read(film.join("poster.gif"))?, gif(4));
     server.abort();
+    Ok(())
+}
+
+/// Writer options follow Sonarr's and Radarr's settings: a PUT changes only the keys it names,
+/// refuses keys the writer does not offer, and the documents a pass writes follow the result.
+#[tokio::test]
+async fn writer_options_choose_the_documents_and_their_lines() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let put = |revision: i64, options: Value, status: u16| {
+        let body =
+            json!({"enabled":true,"episode_mappings":false,"options":options,"revision":revision});
+        f.call("PUT", "movies", "/kodi", body, status)
+    };
+    put(2, json!({"plex_match_file":true}), 400).await;
+    put(2, json!({"movie_nfo":"yes"}), 400).await;
+    put(2, json!({"bogus":true}), 400).await;
+    let saved = put(
+        2,
+        json!({"movie_nfo":true,"movie_url":true,"collection_name":false}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        saved["options"],
+        json!({"movie_metadata":true,"movie_nfo":true,"movie_url":true,"collection_name":false,"movie_images":true})
+    );
+    // A PUT without options keeps them.
+    let kept = f
+        .call(
+            "PUT",
+            "movies",
+            "/kodi",
+            json!({"enabled":true,"episode_mappings":false,"revision":3}),
+            200,
+        )
+        .await;
+    assert_eq!(kept["options"], saved["options"]);
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let folder = f.dir.join("movies/Film");
+    assert!(
+        !folder.join("Feature.nfo").exists(),
+        "movie_nfo names the document movie.nfo"
+    );
+    let nfo = fs::read_to_string(folder.join("movie.nfo"))?;
+    assert!(nfo.starts_with("<movie><title>"), "{nfo}");
+    assert!(
+        nfo.ends_with(
+            "</movie>\nhttps://www.themoviedb.org/movie/83\nhttps://www.imdb.com/title/tt1234567\n"
+        ),
+        "{nfo}"
+    );
+    // URL lines alone, as Radarr writes them with movie metadata off.
+    put(4, json!({"movie_metadata":false}), 200).await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(
+        fs::read_to_string(folder.join("movie.nfo"))?,
+        "https://www.themoviedb.org/movie/83\nhttps://www.imdb.com/title/tt1234567\n"
+    );
+    // With neither, there is no document to preview or write.
+    put(5, json!({"movie_url":false}), 200).await;
+    let target = json!({"library_id":7,"root_folder_id":2,"revision":6});
+    let refused = f.call("POST", "movies", "/kodi/preview", target, 409).await;
+    assert_eq!(
+        refused["error"]["code"], "metadata_option_disabled",
+        "{refused}"
+    );
+    Ok(())
+}
+
+/// Kodi TV: the episode guide is off by default and opt-in; with episode documents off, a shared
+/// episode file no longer fails the pass because no episode document is attempted.
+#[tokio::test]
+async fn kodi_series_options_add_the_guide_and_skip_episode_documents() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    fs::write(f.dir.join("tv/Show/Season 1/two.mkv"), "media fixture")?;
+    let options = json!({"series_episode_guide":true,"series_url":true,"episode_metadata":false});
+    f.call(
+        "PUT",
+        "tv",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"options":options,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "tv", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "tv").await, None, "nothing failed");
+    let show = f.dir.join("tv/Show");
+    assert_eq!(
+        fs::read_to_string(show.join("tvshow.nfo"))?,
+        "<tvshow><title>Example</title><id>99</id><uniqueid type=\"tvdb\" default=\"true\">99</uniqueid><year>2024</year><episodeguide>{\"tvdb\":\"99\"}</episodeguide></tvshow>\nhttps://www.thetvdb.com/?tab=series&id=99\n"
+    );
+    assert!(!show.join("Season 1/two.nfo").exists());
     Ok(())
 }

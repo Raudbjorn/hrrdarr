@@ -212,6 +212,19 @@ pub(super) async fn plan(
     if target.use_movie_filename.is_some() && !matches!(consumer, KodiMovie) {
         return Err(invalid());
     }
+    // A document the writer's options turn off is not written, explicitly or automatically.
+    let on = |option| settings.options.on(option);
+    let wanted = match (consumer, target.episode_id) {
+        (Plex, None) => on(Opt::PlexMatchFile),
+        (KodiTv, None) => on(Opt::SeriesMetadata) || on(Opt::SeriesUrl),
+        (KodiTv | WdtvTv | RoksboxTv, Some(_)) => on(Opt::EpisodeMetadata),
+        (KodiMovie, None) => on(Opt::MovieMetadata) || on(Opt::MovieUrl),
+        (MediaBrowser | WdtvMovie | RoksboxMovie, None) => on(Opt::MovieMetadata),
+        _ => true,
+    };
+    if !wanted {
+        return Err(Error(StatusCode::CONFLICT, "metadata_option_disabled"));
+    }
     let document = match (consumer, target.episode_id) {
         (Plex, None) => Document::standalone(
             ".plexmatch",
@@ -220,12 +233,12 @@ pub(super) async fn plan(
         (MediaBrowser, None) => {
             Document::standalone("movie.xml", movie(&tx, target.library_id).await?)
         }
-        (KodiTv, None) => formats::show(&tx, target.library_id).await?,
+        (KodiTv, None) => formats::show(&tx, target.library_id, settings.options).await?,
         (KodiTv | WdtvTv | RoksboxTv, Some(id)) => {
             formats::episode(&tx, consumer, target.library_id, id).await?
         }
         (KodiMovie | WdtvMovie | RoksboxMovie, None) => {
-            formats::film(&tx, consumer, &target).await?
+            formats::film(&tx, consumer, &target, settings.options).await?
         }
         _ => return Err(invalid()),
     };

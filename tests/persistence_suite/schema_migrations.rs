@@ -5100,3 +5100,53 @@ async fn accepted_fresh_and_delete_mode_upgrade_paths_enable_write_ahead_logging
     assert_eq!(journal_mode(&db).await?, "wal");
     Ok(())
 }
+
+/// Migration 0173 adds writer options with the upstream defaults, except that a Kodi TV writer
+/// already enabled keeps writing the episode guide it wrote before. Replayed on the 0172 schema.
+#[tokio::test]
+async fn writer_options_keep_an_enabled_kodi_series_writers_episode_guide() -> Result<(), Error> {
+    let sandbox = Sandbox::new();
+    let db = Database::open_local(sandbox.db()).await?;
+    let c = db.connect().await?;
+    c.execute_batch(
+        "ALTER TABLE metadata_consumers DROP COLUMN options_json;
+         UPDATE metadata_consumers SET enabled=1 WHERE implementation IN ('kodi','plex');",
+    )
+    .await?;
+    c.execute_batch(include_str!(
+        "../../migrations/0173_metadata_consumer_options.sql"
+    ))
+    .await?;
+    let mut rows = c
+        .query(
+            "SELECT media_type||'/'||implementation,options_json FROM metadata_consumers ORDER BY 1",
+            (),
+        )
+        .await?;
+    let mut kept = vec![];
+    while let Some(row) = rows.next().await? {
+        let options: String = row.get(1)?;
+        if options != "{}" {
+            kept.push((row.get::<String>(0)?, options));
+        }
+    }
+    assert_eq!(
+        kept,
+        [(
+            "tv/kodi".to_owned(),
+            r#"{"series_episode_guide":true}"#.to_owned()
+        )]
+    );
+    for bad in ["'[]'", "'not json'", "printf('{\"a\":\"%01024d\"}',0)"] {
+        assert!(
+            c.execute(
+                &format!("UPDATE metadata_consumers SET options_json={bad}"),
+                ()
+            )
+            .await
+            .is_err(),
+            "accepted {bad}"
+        );
+    }
+    Ok(())
+}

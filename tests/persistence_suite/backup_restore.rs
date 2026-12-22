@@ -1899,6 +1899,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_detail_facts;
         let previous_episode_file_delete;
         let undo = match name.as_str() {
+            // 0173 adds one column to metadata_consumers.
+            "metadata_consumer_options" => "ALTER TABLE metadata_consumers DROP COLUMN options_json;",
             // 0172 adds two tables and the triggers that feed them, and touches nothing else.
             "metadata_sidecars" => {
                 "DROP TRIGGER metadata_files_movie_file_gone; DROP TRIGGER metadata_files_episode_file_gone; \
