@@ -17,7 +17,7 @@ pub(super) fn implementation() -> Implementation {
         domains: BOTH,
         fields: || {
             vec![Field::boolean("update_library","Update media index",true)
-            .help("Index imports and retired files, rescan renamed titles and newly added series. Removing a library record alone does not remove its folder from the index.")]
+            .help("Index imports and retired files, rescan renamed titles and newly added series, and remove the folder of a movie whose removal deleted its files. Removing a library record that keeps its media does not change the index.")]
         },
         build: Build::Synology,
     }
@@ -73,8 +73,12 @@ pub(crate) fn arguments(
             checked(folder.as_str().ok_or("script_path_invalid")?)?,
         ),
         EventKind::Add if message.domain == MediaDomain::Tv => ("-R", single_path()?),
-        // A library delete may keep all its media. No folder-removal
-        // instruction is justified by the current deletion event.
+        // A removal that deleted the owner's files takes its folder out of the index, as
+        // Sonarr's and Radarr's indexer does. One that kept its media leaves the index alone.
+        EventKind::Delete if message.json["deletedFiles"] == true => (
+            "-D",
+            checked(folder.as_str().ok_or("script_path_invalid")?)?,
+        ),
         _ => return Ok(None),
     };
     Ok(Some(vec![action.into(), path.to_owned()]))
@@ -117,6 +121,15 @@ mod tests {
                 arguments(&config, &msg).unwrap().is_some(),
                 domain == MediaDomain::Tv
             );
+            // A removal that deleted the owner's files takes its folder out of the index; one
+            // that kept the media, or an event from before the fact existed, does not.
+            msg.kind = EventKind::Delete;
+            let folder = msg.json.clone();
+            msg.json["deletedFiles"] = json!(true);
+            assert_eq!(arguments(&config, &msg).unwrap().unwrap(), ["-D", root]);
+            msg.json["deletedFiles"] = json!(false);
+            assert!(arguments(&config, &msg).unwrap().is_none());
+            msg.json = folder;
             for kind in [
                 EventKind::Grab,
                 EventKind::Delete,

@@ -174,5 +174,18 @@ pub(crate) async fn retire_list_movie(c: &Connection, id: i64, generation: i64) 
         return Err(dependency());
     }
     c.execute("DELETE FROM import_list_additions WHERE movie_id=? AND search_requested=0 AND NOT EXISTS(SELECT 1 FROM import_list_search_requests r WHERE r.addition_id=import_list_additions.id)",[id]).await?;
-    remove(c, Domain::Movies, &[id]).await
+    // A file-removing retirement runs only after every claimed file was deleted. The flag tells
+    // the movie-delete notification trigger (migration 0169) that this removal deleted the
+    // files; it is raised only around this delete, so a manual removal while the effect is
+    // still running is not mistaken for one.
+    let flag = |on: i64| {
+        c.execute(
+            "UPDATE list_cleanup_effects SET files_retiring=?3 WHERE media_type='movies' AND generation=?2 AND owner_id=?1 AND result='running' AND mode='remove_delete_files'",
+            params![id, generation, on],
+        )
+    };
+    flag(1).await?;
+    let removed = remove(c, Domain::Movies, &[id]).await;
+    flag(0).await?;
+    removed
 }

@@ -255,8 +255,9 @@ const EVENTS: &[(&str, &str, &str)] = &[
     ("signal", FULL_TV, FULL_MOVIES),
     ("simplepush", FULL_TV, FULL_MOVIES),
     ("slack", FULL_TV, FULL_MOVIES),
-    // An owner deletion may keep its media, so no folder removal is sent for it yet.
-    ("synology_indexer", "DCRAF", "DRF"),
+    // A movie removal that deleted its files removes the folder from the index. No series
+    // removal deletes files, so a series deletion has nothing to send.
+    ("synology_indexer", "DCRAF", "DRFX"),
     ("telegram", FULL_TV, FULL_MOVIES),
     // Radarr has no movie-add handler; a series add collects the whole show. TV file deletion
     // waits on the episodes a deleted file served, which the file-delete event does not carry.
@@ -439,7 +440,9 @@ mod tests {
     ];
     /// Required events whose handlers do not exist yet. Each removal from this list must come
     /// with the handler and a delivery test.
-    const PENDING: &[(&str, &str, &str)] = &[("synology_indexer", "X", "X"), ("trakt", "F", "")];
+    /// Synology TV X: no series removal deletes files, so there is no folder to remove.
+    /// Trakt TV F: the file-delete event carries no episode identities.
+    const PENDING: &[(&str, &str, &str)] = &[("synology_indexer", "X", ""), ("trakt", "F", "")];
     /// Delivered events beyond the matrix, kept because handlers already sent them before the
     /// table existed: rename on push and mail services, movie added on Slack.
     const EXTRA: &[(&str, &str, &str)] = &[

@@ -2946,7 +2946,14 @@ async fn every_destination_delivers_exactly_its_events_in_each_domain() {
             ),
             (K::Add, json!({})),
             (K::FileDelete, json!({"path":file,"reason":"Manual"})),
-            (K::Delete, json!({})),
+            (
+                K::Delete,
+                deleted_owner(if root.starts_with("/tv") {
+                    MediaDomain::Tv
+                } else {
+                    MediaDomain::Movies
+                }),
+            ),
         ]
     };
     let system_events = [
@@ -3231,6 +3238,18 @@ async fn trakt_library(h: &Harness) {
            INSERT INTO movie_metadata(id,tmdb_id,title,year)VALUES(7,9007,'Quillmoor',2001);\
            INSERT INTO movies(id,metadata_id,path)VALUES(7,7,'/movies/Quillmoor');")
         .await;
+}
+/// The snapshot an owner-delete trigger records for `trakt_library`'s series or movie: a delete
+/// is described from it alone, since the owner's row is gone.
+fn deleted_owner(domain: hrrdarr::api::MediaDomain) -> Value {
+    match domain {
+        hrrdarr::api::MediaDomain::Tv => {
+            json!({"title":"Zephyrine","year":2020,"tvdb_id":7001,"path":"/tv/Zephyrine","deleted_files":0})
+        }
+        hrrdarr::api::MediaDomain::Movies => {
+            json!({"title":"Quillmoor","year":2001,"tmdb_id":9007,"path":"/movies/Quillmoor","deleted_files":0})
+        }
+    }
 }
 /// Records one movie import for delivery.
 async fn movie_import(h: &Harness) {
@@ -3794,7 +3813,7 @@ async fn trakt_delivers_collection_adds_and_removals_in_each_domain() {
         (
             MediaDomain::Tv,
             K::Delete,
-            json!({}),
+            deleted_owner(MediaDomain::Tv),
             json!({"shows":[{"ids":{"tvdb":7001}}]}),
         ),
         (
@@ -3806,7 +3825,7 @@ async fn trakt_delivers_collection_adds_and_removals_in_each_domain() {
         (
             MediaDomain::Movies,
             K::Delete,
-            json!({}),
+            deleted_owner(MediaDomain::Movies),
             json!({"movies":[{"ids":{"tmdb":9007}}]}),
         ),
     ] {
@@ -3861,7 +3880,7 @@ async fn trakt_delivers_collection_adds_and_removals_in_each_domain() {
             K::Delete,
             Scope::Domain(MediaDomain::Movies),
             Some(7),
-            &json!({}),
+            &deleted_owner(MediaDomain::Movies),
         )
         .await
         .unwrap()
@@ -4099,4 +4118,74 @@ async fn trakt_collection_writes_keep_event_order_and_ignored_events_need_no_tok
     drain(&h).await;
     assert!(h.seen().is_empty(), "{:?}", h.seen());
     assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+}
+
+/// Owner deletions say whether the removal deleted the owner's files (Sonarr's and Radarr's
+/// `deletedFiles`): only a movie retired by a file-removing list cleanup (its effect raises
+/// `files_retiring` around the delete) did. A manual removal while that cleanup is still running,
+/// a plain removal and every series removal did not. A delete describes the removed owner from
+/// its snapshot, even when its id already names a new owner.
+#[tokio::test]
+async fn owner_deletions_report_whether_their_files_were_deleted() {
+    let h = harness().await;
+    h.sql("INSERT INTO series(id,title,path)VALUES(7,'Zephyrine','/tv/Zephyrine');\
+           INSERT INTO movie_metadata(id,tmdb_id,title,year)VALUES(7,9007,'Quillmoor',2001),(8,9008,'Kept',2002),(9,9009,'Midway',2003),(10,9010,'Newcomer',2004);\
+           INSERT INTO movies(id,metadata_id,path)VALUES(7,7,'/movies/Quillmoor'),(8,8,'/movies/Kept'),(9,9,'/movies/Midway');")
+        .await;
+    let (code, body) = h
+        .call(
+            "POST",
+            "/api/v1/notifications",
+            input(
+                "Deletes",
+                "webhook",
+                json!({"url":format!("{}/deletes", h.fake_base)}),
+                json!({}),
+                both(
+                    json!({"on_series_delete":true}),
+                    json!({"on_movie_delete":true}),
+                ),
+            ),
+        )
+        .await;
+    assert_eq!(code, 201, "{body}");
+    // 7 is retired by the cleanup itself; 9 is removed by hand while its cleanup still runs.
+    h.sql("INSERT INTO list_cleanup_effects(media_type,generation,owner_id,external_id,list_id,mode,result,files_retiring)\
+           VALUES('movies',1,7,9007,'00000000-0000-4000-8000-000000000001','remove_delete_files','running',1),\
+                 ('movies',1,9,9009,'00000000-0000-4000-8000-000000000001','remove_delete_files','running',0);\
+           DELETE FROM movies WHERE id IN (7,8,9); DELETE FROM series WHERE id=7;\
+           INSERT INTO movies(id,metadata_id,path)VALUES(8,10,'/movies/Newcomer');")
+        .await;
+    drain(&h).await;
+    let mut deleted: Vec<(String, String, Value)> = h
+        .seen()
+        .iter()
+        .map(|r| r.json())
+        .map(|j| {
+            let owner = if j["movie"].is_object() {
+                &j["movie"]
+            } else {
+                &j["series"]
+            };
+            (
+                owner["title"].as_str().unwrap().to_owned(),
+                owner["folderPath"]
+                    .as_str()
+                    .or(owner["path"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                j["deletedFiles"].clone(),
+            )
+        })
+        .collect();
+    deleted.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        deleted,
+        vec![
+            ("Kept".into(), "/movies/Kept".into(), json!(false)),
+            ("Midway".into(), "/movies/Midway".into(), json!(false)),
+            ("Quillmoor".into(), "/movies/Quillmoor".into(), json!(true)),
+            ("Zephyrine".into(), "/tv/Zephyrine".into(), json!(false)),
+        ]
+    );
 }

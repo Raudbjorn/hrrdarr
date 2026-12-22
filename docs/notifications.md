@@ -180,7 +180,7 @@ update, M manual intervention.
 | kodi | GDCRAFXHBUM | GDRFXHBUM |
 | media_browser (Emby/Jellyfin) | GDCRAFXHBU | GDRFXHBU |
 | plex | DCRAFX | DRFX |
-| synology_indexer | DCRAF | DRF |
+| synology_indexer | DCRAF | DRFX |
 | trakt | DCAX | DFX |
 
 Rename on push and mail services and movie added on Slack go beyond the parity matrix. They are
@@ -191,9 +191,10 @@ row omits and requires zero requests, so the table never refuses an event a hand
 The schema (`GET /api/v1/notifications/schema`) serves the same table as `tv_events` and
 `movie_events`. The settings UI offers only those triggers, saving any other trigger is refused,
 and `supportsOn*` in the v3 projection comes from the table. A trigger stored before the table
-existed reads back as off, is never delivered and is cleared by the next save. Synology folder
-removal on deletion and Trakt TV file-deletion removal are not delivered yet, so the table omits
-them rather than accepting a trigger that does nothing. Trakt's TV file-deletion removal waits on
+existed reads back as off, is never delivered and is cleared by the next save. Synology series
+removal and Trakt TV file-deletion removal are not delivered yet, so the table omits them rather
+than accepting a trigger that does nothing. No series removal deletes its files today, so a
+Synology series removal would have no folder to remove. Trakt's TV file-deletion removal waits on
 episode identity in the file-delete event, which does not yet name the episodes a file served.
 
 `tests/system_suite/notifications_api.rs::every_destination_delivers_exactly_its_events_in_each_domain`
@@ -250,10 +251,13 @@ title directory. The script timeout, concurrency limit, output cap and
 allowlist hold apply. A command failure or unexpected update output is
 reported without the command output. Interrupted delivery can repeat a command.
 
-TV scan completion rescans the series folder. Library deletion alone does
-not confirm removal of the media, so this adapter sends no folder-delete
-command. The tests use a temporary executable and outbox fixtures. They do
-not establish behavior on a Synology device.
+TV scan completion rescans the series folder. A movie removal that deleted
+its files (`deletedFiles`, see below) removes the movie folder from the index
+(`-D`), as Sonarr's and Radarr's indexer does; a removal that kept the media,
+or an event recorded before migration 0169, sends nothing. Today the only such
+removal is list cleanup's `remove_delete_files`. The tests use a temporary
+executable and outbox fixtures. They do not establish behavior on a Synology
+device.
 
 ## Custom script contract
 
@@ -302,7 +306,7 @@ community contract (`research/wiki/custom-scripts.md`):
   episodetitles, sourcepath, sourcefolder) or `moviefile_*` (id, path, relativepath, sourcepath,
   sourcefolder).
 * **File delete** (`EpisodeFileDelete` / `MovieFileDelete`): `*_deletereason`, identity, file id/path/relativepath.
-* **Add/Delete** (`SeriesAdd`, `SeriesDelete`, `MovieAdded`, `MovieDelete`): identity fields (+ path on delete/movie add).
+* **Add/Delete** (`SeriesAdd`, `SeriesDelete`, `MovieAdded`, `MovieDelete`): identity fields (+ path on delete/movie add). Deletions add `sonarr_series_deletedfiles` / `radarr_movie_deletedfiles` (`True`/`False`), and the webhook body carries `deletedFiles`: true only when the removal deleted the owner's files (migration 0169; earlier events say false).
 * **Health** (`HealthIssue`/`HealthRestored`): `<app>_health_issue_level|message|type|wiki` (or `restored`).
 * **ManualInteractionRequired**: identity plus release/client fields as for Grab.
 * **Rename**: `*_episodefile_paths` / `*_moviefile_paths` and the `previous` variants, `|`-joined. **ApplicationUpdate**: rendered, but no emitter exists yet.
@@ -310,8 +314,7 @@ community contract (`research/wiki/custom-scripts.md`):
 
 Not provided: quality, quality version, release group, scene name, indexer flags, custom format
 fields, media info fields, deleted-file lists (`*_deleted*`), `series_titleslug`, `tvmazeid`,
-`originallanguage`, genres, `*_series_deletedfiles` and
-`radarr_movie_folder_size` (the delete trigger does not know whether files were removed).
+`originallanguage`, genres and `radarr_movie_folder_size`.
 `sonarr_series_path` is present only on events with a path. The health payload is the wire shape of
 the health-check catalog (`type` = the check's compatibility type).
 
