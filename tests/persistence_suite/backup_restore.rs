@@ -1897,7 +1897,26 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_identity;
         let previous_placement;
         let previous_detail_facts;
+        let previous_episode_file_delete;
         let undo = match name.as_str() {
+            // 0171 adds the unlink table with its two triggers and redefines the episode
+            // file-delete trigger; drop them and restore 0125's trigger.
+            "notification_episode_file_episodes" => {
+                let source = include_str!("../../migrations/0125_membership_removal.sql");
+                let start = source
+                    .find("CREATE TRIGGER notification_event_episode_file_delete")
+                    .unwrap();
+                let end = source
+                    .find("DROP TRIGGER notification_event_movie_file_delete")
+                    .unwrap();
+                previous_episode_file_delete = format!(
+                    "DROP TRIGGER notification_event_episode_file_delete; DROP TRIGGER notification_episode_unlink; \
+                     DROP TRIGGER notification_episode_unlink_gone; DROP TRIGGER notification_episode_unlink_file_gone; \
+                     DROP TABLE notification_episode_unlinks; {}",
+                    &source[start..end]
+                );
+                &previous_episode_file_delete
+            }
             // 0170 adds one session column and widens the two implementation triggers; restore
             // 0168's Trakt-only triggers and drop the column.
             "notification_x_authorization" => {
