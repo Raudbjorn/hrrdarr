@@ -372,7 +372,13 @@ activation page. The panel polls `…/authorization/poll`; the server contacts T
 per interval Trakt asked for (`next_poll_at` compare-and-set, widened after a slow-down answer),
 never after the code expires, and holds a poll claim until its outcome is recorded. A pasted
 static `access_token` still works while the notification has no connection, and again after
-**Disconnect**; once connected, the connection is the only token deliveries and tests use.
+**Disconnect**; once connected, the connection is the only token deliveries and saved tests use.
+A draft test that edits `access_token`, `client_id` or `client_secret` is the exception: it runs
+without the saved connection, with the draft's static token (or fails with `missing_credentials`
+when it has none), because saving that application change would end the connection. Its result
+says nothing about the connected account. Saving a new `client_id` or `client_secret` ends the
+connection and any pending authorization; a start whose code was issued while that save landed
+answers `409 notification_changed` instead of reviving the old application's code.
 
 The connection lives in `notification_oauth_connections` (migration 0168), sealed with the
 notification key under its own context, separate from the notification's own secrets and from
@@ -396,10 +402,15 @@ movie (`POST /sync/collection/remove`). Movies are addressed by TMDB ID, shows b
 are not sent. TV imports require 1 to 1000 distinct numbered episodes; empty or ambiguous lists
 fail before any request.
 
-A file deleted for an upgrade is not removed, in either domain. Sonarr and Radarr remove it and
-then re-add the replacement in order; this outbox has no per-target ordering, so a removal
-delivered after the replacement's import would leave the item uncollected. Skipping it reaches
-the same end state. TV episode-file deletion is not delivered yet: it waits on episode identity
+Collection adds and removals do not commute, so one notification's Trakt deliveries in a domain
+go out in event order: a later delivery is not claimed while an earlier one (including its
+retries and backoff) is still pending, and a delivery that fails permanently releases the ones
+behind it. A retried add therefore never lands after the removal that followed it.
+
+A file deleted for an upgrade is not removed, in either domain, and is delivered without a
+request (it needs no token, so it completes even while the connection awaits reconnection).
+Sonarr and Radarr remove it and then re-add the replacement; skipping it reaches the same end
+state without depending on which of the two events is recorded first. TV episode-file deletion is not delivered yet: it waits on episode identity
 in the file-delete event (deletion paths unlink a file's episodes before deleting it), and a show
 without seasons would remove the whole show.
 

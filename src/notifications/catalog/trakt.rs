@@ -163,6 +163,11 @@ fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
     Ok(Some(request))
 }
 
+/// The event is one Trakt deliberately ignores, such as a file retired by an upgrade.
+pub(super) fn sends_nothing(m: &Message) -> bool {
+    matches!(plan(m), Ok(None))
+}
+
 fn build(config: &Config<'_>, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let Some((request, _)) = plan(m)? else {
         return Ok(vec![]);

@@ -186,6 +186,7 @@ fn seal_pair(store: &Store, id: &str, pair: &Pair) -> Result<Vec<u8>> {
 }
 
 /// Application credentials from the saved notification's decrypted secrets. Never `Debug`.
+#[derive(PartialEq, Eq)]
 struct OwnedApp {
     client_id: String,
     client_secret: Option<String>,
@@ -489,11 +490,17 @@ pub async fn status(store: &Store, id: &str) -> Result<Authorization> {
 }
 
 async fn read_status(c: &Connection, id: &str) -> Result<Authorization> {
-    let implementation = implementation(c, id)
+    // One read snapshot: an approval landing between the connection and session reads would
+    // otherwise report an approved session beside no connection.
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .await?;
+    let implementation = implementation(&tx, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let connection = load_connection(c, id).await?;
-    let session = load_session(c, id).await?;
+    let connection = load_connection(&tx, id).await?;
+    let session = load_session(&tx, id).await?;
+    tx.commit().await?;
     Ok(Authorization {
         notification_id: Uuid::parse_str(id).map_err(|_| ApiError::not_found())?,
         method: method(&implementation).map(str::to_owned),
@@ -584,6 +591,17 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    // A save that changed the application during the exchange has already ended this
+    // notification's authorization; a code issued to the previous application must not revive it.
+    if app_of(store, &tx, &id).await? != app {
+        tx.rollback().await?;
+        eprintln!("event=notification_authorization_start_superseded notification_id={id}");
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "notification_changed",
+            "The notification's Trakt application changed while the authorization was starting. Start again.",
+        ));
+    }
     tx.execute(
         "DELETE FROM notification_oauth_sessions WHERE notification_id=?",
         [id.clone()],

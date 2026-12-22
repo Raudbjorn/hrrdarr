@@ -45,15 +45,18 @@
   });
   function setAuth(a:NotificationAuthorization) {auth=a;authAt=Date.now();authTick=authAt;}
   function closeAuth() {authToken++;authFor=null;auth=null;authError='';authNotice='';authPaused=false;}
-  async function toggleAuth(n:Notification) {
-    if(authFor===n.id){closeAuth();return;}
-    closeAuth();authFor=n.id;
+  async function openAuth(id:string) {
+    closeAuth();authFor=id;
     const token=authToken;
-    const r=await getNotificationAuthorization(n.id);
-    if(!alive||authFor!==n.id||authToken!==token)return;
+    const r=await getNotificationAuthorization(id);
+    if(!alive||authFor!==id||authToken!==token)return;
     if(!r.ok){authError=r.error;return;}
     setAuth(r.data);
-    if(sessionActive(r.data))void pollAuth(n.id);
+    if(sessionActive(r.data))void pollAuth(id);
+  }
+  async function toggleAuth(n:Notification) {
+    if(authFor===n.id){closeAuth();return;}
+    await openAuth(n.id);
   }
   // The progress line already states denial, expiry and failure; approval also gets a notice.
   async function settled(id:string,a:NotificationAuthorization) {
@@ -219,7 +222,11 @@
       if(uncertainFailure(result)){pending=target;write='uncertain';}else write='idle';
       error=result.error;return;
     }
-    write='idle';notice=`Notification "${result.data.name}" saved.`;draft=null;editing=null;await load();
+    write='idle';notice=`Notification "${result.data.name}" saved.`;draft=null;editing=null;
+    // A saved application change ends the connection, so an open Authorization panel rereads it.
+    const saved=result.data.id;
+    await load();
+    if(alive&&authFor===saved)await openAuth(saved);
   }
   async function runTest() {
     if(!draft||writeLocked||draftBlocked)return;

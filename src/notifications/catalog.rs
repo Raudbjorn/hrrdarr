@@ -372,6 +372,12 @@ pub fn mask(
 }
 
 /// Library updaters react only to events that change files on disk.
+/// Whether this implementation deliberately sends nothing for the message, so a delivery needs
+/// no credentials (or account token) to complete.
+pub fn sends_nothing(implementation: &str, message: &Message) -> bool {
+    implementation == "trakt" && trakt::sends_nothing(message)
+}
+
 pub fn changes_library(kind: EventKind) -> bool {
     matches!(
         kind,
