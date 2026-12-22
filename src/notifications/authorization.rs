@@ -846,6 +846,23 @@ async fn finish_session(
     Ok(())
 }
 
+/// Fails an X session whose completion claim went stale: the exchange may already have spent the
+/// code, so its answer is never exchanged again and a new authorization is needed.
+async fn fail_interrupted_completion(
+    c: &Connection,
+    id: &str,
+    session_id: &str,
+    claimed_at: i64,
+    t: i64,
+) -> Result<()> {
+    c.execute(
+        "UPDATE notification_oauth_sessions SET status='failed',device_code=NULL,authorize_url=NULL,error_code='completion_interrupted',poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending' AND poll_claimed_at=?",
+        params![t, id.to_owned(), session_id.to_owned(), claimed_at],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Polls Trakt once if the session is pending and its interval has elapsed; otherwise only
 /// reports. Never polls after expiry.
 pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Authorization> {
@@ -871,10 +888,18 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         .await?;
         return read_status(&c, &id).await;
     }
-    // An X session is completed by its redirect: its poll only reports (and expires it).
+    // An X session is completed by its redirect: its poll only reports (and expires it). A
+    // completion claim still held here is stale (a fresh one returned above): its outcome was
+    // lost, so the session fails now rather than offering approval until it expires.
     let provider = implementation(&c, &id)
         .await?
         .and_then(|i| Provider::of(&i));
+    if provider == Some(Provider::X) {
+        if let Some(claimed_at) = session.poll_claimed_at {
+            fail_interrupted_completion(&c, &id, &session.session_id, claimed_at, t).await?;
+        }
+        return read_status(&c, &id).await;
+    }
     if t < session.next_poll_at || provider != Some(Provider::Trakt) {
         return read_status(&c, &id).await;
     }
@@ -1061,11 +1086,7 @@ pub async fn complete(
         // exchange may already have spent the code: the session fails and the answer is never
         // exchanged again, so a new authorization is needed.
         if t - claimed_at >= POLL_CLAIM_STALE_SECONDS {
-            c.execute(
-                "UPDATE notification_oauth_sessions SET status='failed',device_code=NULL,authorize_url=NULL,error_code='completion_interrupted',poll_claimed_at=NULL,updated_at=? WHERE notification_id=? AND session_id=? AND status='pending' AND poll_claimed_at=?",
-                params![t, id.clone(), session.session_id.clone(), claimed_at],
-            )
-            .await?;
+            fail_interrupted_completion(&c, &id, &session.session_id, claimed_at, t).await?;
         }
         return Err(invalid());
     }

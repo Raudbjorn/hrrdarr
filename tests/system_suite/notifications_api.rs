@@ -4570,6 +4570,26 @@ async fn x_bad_replayed_or_expired_states_are_refused_without_contacting_x() {
     assert_eq!(status["session"]["status"], "failed", "{status}");
     assert_eq!(status["session"]["error_code"], "completion_interrupted");
     assert!(x_token_requests(&h).is_empty());
+    // A status poll finalizes a stale completion claim too, so the panel stops offering approval
+    // without a replayed answer; a fresh claim stays pending.
+    let third = x_start(&h, &id, "X-CODE-4").await["state"].clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    h.sql(&format!(
+        "UPDATE notification_oauth_sessions SET poll_claimed_at={now}"
+    ))
+    .await;
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["session"]["status"], "pending", "{status}");
+    h.sql("UPDATE notification_oauth_sessions SET poll_claimed_at=1")
+        .await;
+    let (_, status) = authorization(&h, "POST", &id, "/poll").await;
+    assert_eq!(status["session"]["status"], "failed", "{status}");
+    assert_eq!(status["session"]["error_code"], "completion_interrupted");
+    refused(x_complete(&h, &third, "X-CODE-4").await);
+    assert!(x_token_requests(&h).is_empty());
 
     // X refuses a code (expired after 30 s, say): the session fails and the state is spent.
     let state = x_start(&h, &id, "X-CODE-3").await["state"].clone();
@@ -4582,6 +4602,27 @@ async fn x_bad_replayed_or_expired_states_are_refused_without_contacting_x() {
     refused(x_complete(&h, &state, "X-CODE-3").await);
     assert_eq!(x_token_requests(&h).len(), 1);
     assert!(!failed.to_string().contains("SECRET"));
+}
+
+#[tokio::test]
+async fn x_concurrent_completions_of_one_answer_exchange_its_code_once() {
+    let h = harness().await;
+    let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;
+    let query = x_start(&h, &id, "X-CODE").await;
+    // Both callers read the same pending session while the first exchange is still in flight.
+    h.fake.x.lock().unwrap().refresh_delay = std::time::Duration::from_millis(300);
+    let (a, b) = tokio::join!(
+        x_complete(&h, &query["state"], "X-CODE"),
+        x_complete(&h, &query["state"], "X-CODE")
+    );
+    let mut codes = [a.0, b.0];
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 400], "{} {}", a.1, b.1);
+    let connected = if a.0 == 200 { &a.1 } else { &b.1 };
+    assert_eq!(connected["state"], "connected", "{connected}");
+    assert_eq!(x_token_requests(&h).len(), 1);
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "connected", "{status}");
 }
 
 #[tokio::test]

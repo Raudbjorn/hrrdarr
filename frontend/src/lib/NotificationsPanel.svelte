@@ -98,10 +98,13 @@
   }
   async function startAuth(n:Notification) {
     if(authBusy)return;
-    authBusy=true;authError='';authNotice='';authToken++;
+    authBusy=true;authError='';authNotice='';
+    // Every section action takes a new generation: a save that reopens the section supersedes it,
+    // and a superseded answer neither replaces the newer state nor navigates away.
+    const token=++authToken;
     const r=await startNotificationAuthorization(n.id);
     authBusy=false;
-    if(!alive||authFor!==n.id)return;
+    if(!alive||authFor!==n.id||authToken!==token)return;
     if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(n.id);return;}
     setAuth(r.data);
     // X: Connect opens the authorization page in this tab; X sends the browser back to the saved
@@ -123,20 +126,22 @@
   }
   async function cancelAuth(id:string) {
     if(authBusy)return;
-    authBusy=true;authError='';authToken++;
+    authBusy=true;authError='';
+    const token=++authToken;
     const r=await cancelNotificationAuthorization(id);
     authBusy=false;
-    if(!alive||authFor!==id)return;
+    if(!alive||authFor!==id||authToken!==token)return;
     if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);return;}
     setAuth(r.data);authNotice='Authorization cancelled. The existing connection, if any, is unchanged.';
   }
   async function disconnectAuth(n:Notification) {
     const label=notificationGrantLabel(n.implementation);
     if(authBusy||!window.confirm(`Disconnect "${n.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there).`))return;
-    authBusy=true;authError='';authToken++;
+    authBusy=true;authError='';
+    const token=++authToken;
     const r=await disconnectNotificationAuthorization(n.id);
     authBusy=false;
-    if(!alive||authFor!==n.id)return;
+    if(!alive||authFor!==n.id||authToken!==token){if(alive)await load();return;}
     if(!r.ok){authError=r.error;if(uncertainFailure(r))await rereadAuth(n.id);return;}
     setAuth(r.data);authNotice='Disconnected. Deliveries use the saved static token, if any.';
     await load();
@@ -145,21 +150,25 @@
     const answer=notificationRedirectAnswer(text);
     if(!answer){authError='Paste the full address X sent you to; it must contain its code and state.';return;}
     if(authBusy)return;
-    authBusy=true;authError='';authNotice='';authToken++;
+    authBusy=true;authError='';authNotice='';
+    const token=++authToken;
     const r=await completeNotificationAuthorization(answer.state,answer.code);
     authBusy=false;
     if(!alive)return;
-    // A lost or failed answer may hide a completed grant: an open section reads its status again;
-    // the single-use answer is never sent again.
+    const current=authToken===token;
+    // A lost or failed answer may hide a completed grant: an open section reads its status again
+    // and the saved list is read again (each notification carries its authorization state); the
+    // single-use answer is never sent again.
     if(!r.ok){
-      if(id!==null&&authFor===id){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);}
-      else error=r.error;
+      if(id!==null&&authFor===id&&current){authError=r.error;if(uncertainFailure(r))await rereadAuth(id);}
+      else{error=r.error;if(uncertainFailure(r))await load();}
       return;
     }
     authAnswer='';
-    // The answer's state names its notification, which need not be the open section.
+    // The answer's state names its notification, which need not be the open section. A section
+    // reopened since (by a save) keeps its newer state; the list is still read again.
     const done=r.data.notification_id;
-    if(authFor===done){setAuth(r.data);await settled(done,r.data);if(!authNotice)authNotice=describeNotificationSession(r.data,authLabel(done));return;}
+    if(authFor===done&&current){setAuth(r.data);await settled(done,r.data);if(!authNotice)authNotice=describeNotificationSession(r.data,authLabel(done));return;}
     await load();
     notice=r.data.state==='connected'&&r.data.session?.status==='approved'
       ?'Connected with X. Deliveries now use this authorization.'
