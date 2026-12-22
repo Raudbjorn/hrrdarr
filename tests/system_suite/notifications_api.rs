@@ -3374,7 +3374,9 @@ async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_deliver
 
 // A TV file deletion removes from the Trakt collection only the episodes it left without a file.
 // Every deletion path unlinks the file's episodes before deleting it, so the event carries the
-// episodes recorded at their unlink (0171); one remapped to another file stays collected.
+// episodes recorded at their unlink (0171). Whether each still has a file is read when the delivery
+// is built: one remapped to another file, or rebound by a rescan in the deleting transaction, stays
+// collected.
 #[tokio::test]
 async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file() {
     use events::{EventKind as K, Scope};
@@ -3433,16 +3435,14 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
     )
     .unwrap();
     drop(rows);
+    // The event keeps a compact snapshot; details are read when the delivery is built.
     assert_eq!(
         payload["episodes"],
-        json!([
-            {"id":1,"seasonNumber":1,"episodeNumber":1,"title":"Tide","airDate":"2020-01-01","hasFile":false},
-            {"id":2,"seasonNumber":1,"episodeNumber":2,"title":"Flood","airDate":"2020-01-08","hasFile":true},
-            {"id":4,"seasonNumber":2,"episodeNumber":1,"title":"Spring","airDate":null,"hasFile":false}
-        ]),
+        json!([[1, 1, 1], [2, 1, 2], [4, 2, 1]]),
         "{payload}"
     );
-    // Scripts get Sonarr's episode-file variables from the same snapshot.
+    assert_eq!(payload["episode_count"], 3);
+    // Scripts and webhooks get Sonarr's episode-file variables and episodes from that snapshot.
     let message = events::build(
         &c,
         &events::EventRow {
@@ -3474,7 +3474,14 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
         "2020-01-01,2020-01-08,"
     );
     assert_eq!(var("sonarr_episodefile_episodetitles"), "Tide|Flood|Spring");
-    assert_eq!(message.json["episodes"], payload["episodes"]);
+    assert_eq!(
+        message.json["episodes"],
+        json!([
+            {"id":1,"seasonNumber":1,"episodeNumber":1,"title":"Tide","airDate":"2020-01-01","hasFile":false},
+            {"id":2,"seasonNumber":1,"episodeNumber":2,"title":"Flood","airDate":"2020-01-08","hasFile":true},
+            {"id":4,"seasonNumber":2,"episodeNumber":1,"title":"Spring","airDate":null,"hasFile":false}
+        ])
+    );
     // The deletion consumed the file's unlinks; 1x02's row went with it.
     assert_eq!(
         h.count("SELECT count(*) FROM notification_episode_unlinks")
@@ -3506,6 +3513,55 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
     drain(&h).await;
     assert!(trakt_requests(&h, "/sync/collection/remove").is_empty());
     assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+
+    // A rescan that corrects a file's episodes deletes the stale record before it inserts the
+    // replacement and rebinds the episodes, in one transaction: at the delete they have no file,
+    // but by the time the delivery is built they do, so nothing is removed.
+    h.clear();
+    h.sql(
+        "BEGIN;\
+         UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=3;DELETE FROM episode_files WHERE id=3;\
+         INSERT INTO episode_files(id,series_id,path)VALUES(4,21,'/tv/Saltmarsh/c.mkv');\
+         UPDATE episodes SET episode_file_id=4 WHERE id IN (2,3);\
+         COMMIT;",
+    )
+    .await;
+    drain(&h).await;
+    assert!(trakt_requests(&h, "/sync/collection/remove").is_empty());
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+
+    // A file serving more episodes than the snapshot keeps is still deleted (the payload stays
+    // under its limit); its list is omitted, not truncated, so Trakt fails it visibly.
+    h.clear();
+    h.sql(
+        "INSERT INTO seasons(series_id,number)VALUES(21,3);\
+         INSERT INTO episode_files(id,series_id,path)VALUES(5,21,'/tv/Saltmarsh/pack.mkv');\
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<401)\
+           INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) SELECT 1000+i,21,3,i,'Part '||i,5 FROM n;",
+    )
+    .await;
+    drain(&h).await;
+    h.clear();
+    h.sql("UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=5;DELETE FROM episode_files WHERE id=5;")
+        .await;
+    assert_eq!(
+        h.count("SELECT count(*) FROM episode_files WHERE id=5")
+            .await,
+        0
+    );
+    assert_eq!(
+        h.count("SELECT json_extract(payload_json,'$.episode_count') FROM notification_events WHERE kind='file_delete' ORDER BY sequence DESC LIMIT 1")
+            .await,
+        401
+    );
+    assert_eq!(
+        h.count("SELECT json_type(payload_json,'$.episodes') IS 'null' FROM notification_events WHERE kind='file_delete' ORDER BY sequence DESC LIMIT 1")
+            .await,
+        1
+    );
+    drain(&h).await;
+    assert!(h.seen().is_empty());
+    assert_eq!(last_delivery(&h).await.1, "trakt_missing_episodes");
 
     // An event recorded before the snapshot existed fails visibly rather than remove the show.
     h.clear();

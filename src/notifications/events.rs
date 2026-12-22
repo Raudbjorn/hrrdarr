@@ -347,6 +347,40 @@ async fn provider_name(c: &Connection, id: Option<String>) -> Result<Option<Stri
     })
 }
 
+/// The episodes a deleted episode file served, from the file-delete event's compact snapshot
+/// (`[id, season, number]`, 0171), each with its current title, air date and `hasFile`: whether a
+/// file serves it when the delivery is built, so an episode a rescan rebound to a replacement
+/// record in the deleting transaction counts as kept. An episode gone since keeps its numbers and
+/// has no title or file. None when the event has no usable snapshot (recorded before 0171, or a
+/// file with more episodes than the snapshot keeps).
+async fn file_episodes(c: &Connection, payload: &Value) -> Result<Option<Vec<Value>>, BuildError> {
+    let Some(snapshot) = payload.get("episodes").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    if snapshot
+        .iter()
+        .any(|e| !(e[0].is_i64() && e[1].is_i64() && e[2].is_i64()))
+    {
+        return Ok(None);
+    }
+    // One query for the whole list, in snapshot order (season and episode order, 0171).
+    let mut rows = c
+        .query(
+            "SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),\
+             e.title,e.air_date,e.episode_file_id IS NOT NULL \
+             FROM json_each(?1) j LEFT JOIN episodes e ON e.id=json_extract(j.value,'$[0]') ORDER BY j.key",
+            [Value::Array(snapshot.clone()).to_string()],
+        )
+        .await?;
+    let mut out = Vec::with_capacity(snapshot.len());
+    while let Some(r) = rows.next().await? {
+        let title = r.get::<Option<String>>(3)?.unwrap_or_default();
+        let has_file = r.get::<Option<i64>>(5)? == Some(1);
+        out.push(json!({"id":r.get::<i64>(0)?,"seasonNumber":r.get::<i64>(1)?,"episodeNumber":r.get::<i64>(2)?,
+            "title":title,"airDate":r.get::<Option<String>>(4)?,"hasFile":has_file}));
+    }
+    Ok(Some(out))
+}
 fn series_json(v: &Series, with_path: bool) -> Value {
     let mut value =
         json!({"id":v.id,"title":v.title,"year":v.year,"tvdbId":v.tvdb_id,"tags":v.tags});
@@ -749,10 +783,12 @@ pub async fn build(
                     relative(&path, &v.path),
                 ));
                 env.push(("sonarr_episodefile_path".into(), path.clone()));
-                // The episodes the file served, snapshotted when it was deleted (0171). An event
-                // recorded before then has none: its message omits them rather than claim none.
-                let episodes = payload.get("episodes").and_then(Value::as_array);
-                if let Some(list) = episodes {
+                // The episodes the file served, snapshotted when it was deleted (0171), with their
+                // current title, air date and file. An event recorded before then, or for a file
+                // with more episodes than the snapshot keeps, has none: its message omits them
+                // rather than claim none.
+                let episodes = file_episodes(c, payload).await?;
+                if let Some(list) = &episodes {
                     let field = |key: &str, sep: &str| {
                         list.iter()
                             .map(|e| match &e[key] {
@@ -793,7 +829,7 @@ pub async fn build(
                     "deleteReason":reason,"series":series_json(&v,true),
                     "episodeFile":{"id":i(payload,"episode_file_id"),"path":path,"relativePath":relative(&path,&v.path)}});
                 if let Some(list) = episodes {
-                    body["episodes"] = Value::Array(list.clone());
+                    body["episodes"] = Value::Array(list);
                 }
                 json = body;
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {

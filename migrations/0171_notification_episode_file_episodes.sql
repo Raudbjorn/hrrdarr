@@ -4,9 +4,7 @@
 -- so the deletion trigger cannot find them through `episode_file_id`. Instead each episode's latest
 -- unlink (which file it left) is kept here, one row per episode, and the deletion trigger reads the
 -- episodes of the file it deletes from it.
--- `hasFile` records whether the episode has another file when its old file is deleted (an
--- upgrade or a remapping), so a removal can skip episodes that are still collected through
--- another file. Rows are recorded only while a TV notification listens for file deletions, are
+-- Rows are recorded only while a TV notification listens for file deletions, are
 -- replaced by the episode's next unlink, and go with the episode or the file's deletion event.
 CREATE TABLE notification_episode_unlinks (
  episode_id INTEGER PRIMARY KEY,
@@ -27,8 +25,13 @@ BEGIN
  DELETE FROM notification_episode_unlinks WHERE episode_id=OLD.id;
 END;
 
--- 0125's definition plus `episodes`: the file's unlinked episodes and any still linked (a delete
--- that skipped the unlink), in season and episode order.
+-- 0125's definition plus the file's episodes: those whose latest unlink left this file and any still
+-- linked (a delete that skipped the unlink). `episodes` is a compact [id, season, number] list in
+-- season and episode order, kept under the 16 KiB payload limit by recording at most 400 of them;
+-- `episode_count` is always recorded, so a larger file is visible as one whose list was omitted
+-- rather than silently truncated. Titles, air dates and whether each episode has a file are read
+-- when the delivery is built, after the deleting transaction (a rescan that rebinds episodes to a
+-- replacement record deletes the old record first) has committed.
 DROP TRIGGER notification_event_episode_file_delete;
 CREATE TRIGGER notification_event_episode_file_delete BEFORE DELETE ON episode_files
 WHEN NOT EXISTS(SELECT 1 FROM membership_removal_guard WHERE media_type='tv' AND owner_id=OLD.series_id)
@@ -41,9 +44,11 @@ BEGIN
      WHEN EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.old_episode_file_id=OLD.id) OR EXISTS(SELECT 1 FROM rss_candidate_imports r WHERE r.old_episode_file_id=OLD.id) THEN 'Upgrade'
      WHEN NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_file_id=OLD.id) THEN 'NoLinkedEpisodes'
      ELSE 'MissingFromDisk' END,
-   'episodes',(SELECT json_group_array(json(x.item)) FROM (
-     SELECT json_object('id',e.id,'seasonNumber',e.season,'episodeNumber',e.number,'title',e.title,'airDate',e.air_date,
-       'hasFile',json(CASE WHEN e.episode_file_id IS NOT NULL AND e.episode_file_id IS NOT OLD.id THEN 'true' ELSE 'false' END)) AS item
+   'episode_count',(SELECT count(*) FROM episodes e
+     WHERE e.id IN (SELECT u.episode_id FROM notification_episode_unlinks u WHERE u.episode_file_id=OLD.id)
+        OR e.episode_file_id=OLD.id),
+   'episodes',(SELECT CASE WHEN count(*)<=400 THEN json_group_array(json(x.item)) END FROM (
+     SELECT json_array(e.id,e.season,e.number) AS item
      FROM episodes e
      WHERE e.id IN (SELECT u.episode_id FROM notification_episode_unlinks u WHERE u.episode_file_id=OLD.id)
         OR e.episode_file_id=OLD.id

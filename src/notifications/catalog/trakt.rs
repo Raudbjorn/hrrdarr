@@ -95,10 +95,12 @@ fn seasons(episodes: &Value) -> Result<(Vec<Value>, u64), &'static str> {
 /// series add, for the whole show) and remove on file and owner deletion. A file deleted for an
 /// upgrade is not removed: the replacement's import collects the same items again, and the outbox
 /// does not order deliveries, so a removal delivered after that import would uncollect them.
-/// A TV file deletion removes only the episodes it left without a file (`hasFile` false in the
-/// event's snapshot, 0171): an episode served by another file stays collected. A deletion that
-/// left none sends nothing; an event recorded before the snapshot existed fails visibly rather
-/// than address the whole show, which a show without seasons would.
+/// A TV file deletion removes only the episodes left without a file (`hasFile` false, read when
+/// the delivery is built from the event's snapshot, 0171): an episode served by another file,
+/// including one a rescan rebound in the same transaction, stays collected. A deletion that left
+/// none sends nothing; an event without a snapshot (recorded before 0171, or a file with more
+/// episodes than it keeps) fails visibly rather than address the whole show, which a show
+/// without seasons would.
 fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
     const COLLECT: &str = "https://api.trakt.tv/sync/collection";
     const REMOVE: &str = "https://api.trakt.tv/sync/collection/remove";

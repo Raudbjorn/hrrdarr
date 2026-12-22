@@ -316,7 +316,7 @@ community contract (`research/wiki/custom-scripts.md`):
   `episodefile_*` (id, path, relativepath, episodecount, episodeids, seasonnumber, episodenumbers,
   episodetitles, sourcepath, sourcefolder) or `moviefile_*` (id, path, relativepath, sourcepath,
   sourcefolder).
-* **File delete** (`EpisodeFileDelete` / `MovieFileDelete`): `*_deletereason`, identity, file id/path/relativepath. TV events recorded since 0171 also carry `episodes` (id, season and episode number, title, air date and `hasFile`) and the `sonarr_episodefile_episodecount`, `…_episodeids`, `…_seasonnumber`, `…_episodenumbers`, `…_episodeairdates` and `…_episodetitles` variables.
+* **File delete** (`EpisodeFileDelete` / `MovieFileDelete`): `*_deletereason`, identity, file id/path/relativepath. TV file deletions recorded since 0171 when the episode file row is deleted (manual deletion, missing from disk, no linked episodes, rescan replacement) also carry `episodes` (id, season and episode number, title, air date and `hasFile`) and the `sonarr_episodefile_episodecount`, `…_episodeids`, `…_seasonnumber`, `…_episodenumbers`, `…_episodeairdates` and `…_episodetitles` variables. Two kinds of TV event carry neither: the `Upgrade` retirements emitted when an RSS or downloaded-scan import quarantines the file it replaced, and a deletion of a file serving more than 400 episodes (its message has no `episodes`; the episode count is still recorded).
 * **Add/Delete** (`SeriesAdd`, `SeriesDelete`, `MovieAdded`, `MovieDelete`): identity fields (+ path on delete/movie add). Deletions add `sonarr_series_deletedfiles` / `radarr_movie_deletedfiles` (`True`/`False`), and the webhook body carries `deletedFiles`: true only when the removal deleted the owner's files (migration 0169; earlier events say false).
 * **Health** (`HealthIssue`/`HealthRestored`): `<app>_health_issue_level|message|type|wiki` (or `restored`).
 * **ManualInteractionRequired**: identity plus release/client fields as for Grab.
@@ -438,11 +438,14 @@ state without depending on which of the two events is recorded first.
 An episode-file deletion removes by season and episode, never the whole show. Every deletion path
 unlinks a file's episodes before deleting it, so migration 0171 records each episode's latest
 unlink (`notification_episode_unlinks`, one row per episode, kept only while a TV notification
-listens for file deletions) and the deletion event snapshots the file's episodes as `episodes`,
-each with `hasFile` (whether another file serves it by then). Trakt removes only the episodes
-with `hasFile` false, so an episode remapped to another file stays collected; a deletion that
-left none sends nothing. An event recorded before 0171 has no `episodes` and fails as
-`trakt_missing_episodes` rather than address the whole show.
+listens for file deletions) and the deletion event records the file's episodes as a compact
+`[id, season, number]` list. Titles, air dates and `hasFile` (whether another file serves the
+episode) are read when the delivery is built, after the deleting transaction has committed, so a
+rescan that deletes a record before rebinding its episodes to the replacement sees them served
+again. Trakt removes only the episodes with `hasFile` false, so an episode remapped to another file
+stays collected; a deletion that left none sends nothing. An event without the list (recorded
+before 0171, or for a file serving more than 400 episodes) fails as `trakt_missing_episodes` rather
+than address the whole show; `Upgrade` retirements are skipped before the list is needed.
 
 The adapter checks every receipt: nothing may be listed as not found; an import's added, existing
 and updated counts must equal what was sent (any total for a whole-show add); a removal may remove
