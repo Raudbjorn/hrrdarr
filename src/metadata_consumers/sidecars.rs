@@ -261,6 +261,15 @@ pub(super) fn media_path_of(plan: &Plan) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// What stands at a sidecar path before a write.
+enum Disk {
+    Empty,
+    /// A regular file, by content hash.
+    File(String),
+    /// Something hrrdarr never writes (a symbolic link, a hard-linked or oversized file).
+    Foreign,
+}
+
 /// The library permit a pass holds. Every blocking filesystem step keeps a clone, so a pass that is
 /// cancelled (the worker's deadline) cannot release the library while one of its writes still runs.
 type Permit = Arc<import::ResumeGuard>;
@@ -292,53 +301,51 @@ async fn write(
         interrupted = r.get::<Option<String>>(1)?;
         owned.extend(interrupted.clone());
     }
-    // An earlier write was interrupted. Settle which of its two hashes is on disk before a new
-    // pending hash replaces the old one, so a second interruption cannot orphan a landed write.
-    if let Some(pending) = interrupted {
-        let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
-        // A folder or file that cannot be read now is a transient failure: the pending hash must
-        // survive until the disk can say which write landed. A non-regular file is not ours.
-        let landed = tokio::task::spawn_blocking(move || {
-            let _permit = held;
-            let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
-            match existing(&dir, &leaf) {
-                Ok(bytes) => Ok(bytes.map(|bytes| hex(&bytes))),
-                Err(true) => Ok(None),
-                Err(false) => Err(()),
-            }
-        })
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|()| unavailable())?;
-        if landed.as_deref() == Some(pending.as_str()) {
-            c.execute(
-                "UPDATE metadata_files SET sha256=pending_sha256,pending_sha256=NULL WHERE path=? AND pending_sha256=?",
-                params![path.clone(), pending],
-            )
-            .await?;
+    // What is on disk decides ownership, so it is read once, under the permit, before anything is
+    // claimed. A folder or file that cannot be read now is a transient failure: nothing is claimed
+    // or promoted until the disk can say whose the file is.
+    let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
+    let disk = tokio::task::spawn_blocking(move || {
+        let _permit = held;
+        let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
+        match existing(&dir, &leaf) {
+            Ok(None) => Ok(Disk::Empty),
+            Ok(Some(bytes)) => Ok(Disk::File(hex(&bytes))),
+            Err(true) => Ok(Disk::Foreign),
+            Err(false) => Err(()),
         }
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|()| unavailable())?;
+    // An earlier write was interrupted after its bytes landed: settle its pending hash before a new
+    // one replaces it, so a second interruption cannot orphan that write.
+    if let (Some(pending), Disk::File(current)) = (&interrupted, &disk)
+        && current == pending
+    {
+        c.execute(
+            "UPDATE metadata_files SET sha256=pending_sha256,pending_sha256=NULL WHERE path=? AND pending_sha256=?",
+            params![path.clone(), pending.clone()],
+        )
+        .await?;
     }
-    let recorded = !owned.is_empty();
-    // A pending hash is a claim of ownership, so an unrecorded path is looked at before it is
-    // claimed. A file already there is compared without a claim (left if identical, refused
-    // otherwise): no failed or cancelled first attempt can leave a hash that a later recovery would
-    // promote onto the user's file.
-    let claim = recorded || {
-        let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
-        let present = tokio::task::spawn_blocking(move || {
-            let _permit = held;
-            let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
-            match existing(&dir, &leaf) {
-                Ok(bytes) => Ok(bytes.is_some()),
-                Err(true) => Ok(true),
-                Err(false) => Err(()),
-            }
-        })
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|()| unavailable())?;
-        !present
+    // A pending hash is a claim of ownership: only an empty path or bytes hrrdarr recorded are
+    // claimed. Anything else is the user's, including a recorded file the user edited, even one
+    // that now matches the render. Its record goes, and it is compared without a claim (left if
+    // identical, refused otherwise), so neither this pass nor a later recovery can adopt it.
+    let claim = match &disk {
+        Disk::Empty => true,
+        Disk::File(current) => owned.contains(current),
+        Disk::Foreign => false,
     };
+    if !claim {
+        owned.clear();
+        c.execute(
+            "DELETE FROM metadata_files WHERE path=? AND media_type=? AND implementation=? AND owner_id=?",
+            params![path.clone(), consumer.media(), consumer.name(), owner],
+        )
+        .await?;
+    }
     let at = now()?;
     // Recorded before the write, so a write interrupted after it landed still reads as ours.
     if claim {
@@ -378,16 +385,9 @@ async fn write(
     .map_err(|code| Error(StatusCode::SERVICE_UNAVAILABLE, code))?;
     let c = db.connect().await?;
     match outcome {
-        // An identical file hrrdarr never recorded stays the user's: only an explicit export adopts
+        // An identical file that is not hrrdarr's stays the user's: only an explicit export adopts
         // one (`adopt`), so an automatic pass never takes over a file it did not write.
-        Some(Outcome::Unchanged) if !recorded => {
-            c.execute(
-                "DELETE FROM metadata_files WHERE path=? AND sha256 IS NULL AND pending_sha256=?",
-                params![path, hash],
-            )
-            .await?;
-            Ok(())
-        }
+        Some(Outcome::Unchanged) if !claim => Ok(()),
         Some(Outcome::Created | Outcome::Replaced | Outcome::Unchanged) if claim => {
             c.execute(
                 "UPDATE metadata_files SET sha256=?2,pending_sha256=NULL,written_at=?3 WHERE path=?1 AND pending_sha256=?2",

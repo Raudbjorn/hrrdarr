@@ -1242,3 +1242,42 @@ async fn a_companion_named_movie_nfo_stays_bound_to_its_media_file() -> Result<(
     assert!(!f.dir.join("movies/Film/movie.nfo").exists());
     Ok(())
 }
+
+/// A recorded file the user edited is the user's, even when a later render matches the edit (the
+/// user corrected a title before the provider did): the pass leaves it, drops the record, and a
+/// later change fails as user-owned instead of overwriting the edit.
+#[tokio::test]
+async fn an_edit_that_a_later_render_matches_stays_the_users() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let nfo = f.dir.join("movies/Film/Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let c = f.db.connect().await?;
+    // The user's correction, byte for byte what the next render will be: rendered here by a pass,
+    // then the record rewound to hrrdarr's previous bytes, which is the state a user edit between
+    // two passes leaves.
+    let before = fs::read_to_string(&nfo)?;
+    retitled(&f, "Corrected").await?;
+    assert!(run(&f).await);
+    let edit = fs::read_to_string(&nfo)?;
+    assert!(edit.contains("Corrected") && edit != before);
+    c.execute(
+        "UPDATE metadata_files SET sha256=?",
+        [metadata_hash(&before)],
+    )
+    .await?;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert_eq!(count(&c, "SELECT count(*) FROM metadata_files").await, 0);
+    retitled(&f, "Later").await?;
+    assert!(run(&f).await);
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read_to_string(&nfo)?, edit);
+    Ok(())
+}
