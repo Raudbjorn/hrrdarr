@@ -436,7 +436,8 @@ resolution, audio), non-scan completion and live verification remain open.
 
 Connect an X account with OAuth 2.0 (authorization code with PKCE), or paste a user token.
 Register an app with OAuth 2.0 user authentication in the X developer portal, add a callback URL
-that opens this app (for example its address ending in `/`), and save the notification with the
+that opens this app (its address ending in `/`, including any `HRRDARR_URL_BASE`; **Use** fills it
+in), and save the notification with the
 sealed `client_id`, the `client_secret` for a confidential client (web app, automated app or bot;
 omit it for a native app), the callback URL as `redirect_uri`, and the delivery mode. Then
 **Connect with X** (`POST /api/v1/notifications/{id}/authorization`) builds the authorization
@@ -467,7 +468,9 @@ draft's. The in-process lock and the revision-checked `refreshing` claim admit o
 time; a lost or untrusted answer (timeout after sending, server error, unreadable success, a stale
 claim) moves the connection to `reconnect_required` and drops the token without replaying it, and a
 refused refresh does the same. Saving a new client ID or secret, or a new delivery mode, ends the
-connection and any pending authorization; a new callback URL ends only a pending authorization. A
+connection and any pending authorization; a new callback URL ends only a pending authorization.
+A refresh sends no callback URL, so clearing it keeps a connection renewing; connecting again
+needs one. A
 draft test that edits the application, the delivery mode or the static token tests without the
 connection. Without a connection the pasted static `access_token` is used, as before; it is never
 renewed. Disconnect forgets the tokens locally; revoke the app in X's connected apps to end the

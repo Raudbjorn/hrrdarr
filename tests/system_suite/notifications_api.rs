@@ -4637,6 +4637,50 @@ async fn x_due_token_is_refreshed_once_for_concurrent_sends_by_a_confidential_cl
 }
 
 #[tokio::test]
+async fn x_connection_refreshes_after_its_callback_url_is_cleared_but_cannot_be_restarted() {
+    let h = harness().await;
+    let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;
+    connect_x(&h, &id).await;
+    // The callback URL is optional once connected: clearing it keeps the connection.
+    let mut cleared = read_notification(&h, &id).await;
+    for k in [
+        "id",
+        "secrets_configured",
+        "created_at",
+        "updated_at",
+        "authorization",
+    ] {
+        cleared.as_object_mut().unwrap().remove(k);
+    }
+    cleared["settings"]["redirect_uri"] = json!("");
+    cleared["secrets"] = json!({});
+    let (code, saved) = h
+        .call("PUT", &format!("/api/v1/notifications/{id}"), cleared)
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["authorization"], "connected", "{saved}");
+
+    // A due token is still renewed: a refresh sends no callback URL.
+    h.clear();
+    h.sql("UPDATE notification_oauth_connections SET refresh_after=0,revision=revision+1")
+        .await;
+    x_event(&h, 1).await;
+    drain(&h).await;
+    assert_eq!(last_delivery(&h).await, ("delivered".into(), String::new()));
+    let refreshes = x_token_requests(&h);
+    assert_eq!(refreshes.len(), 1);
+    assert_eq!(refreshes[0].form()["grant_type"], "refresh_token");
+    assert!(!refreshes[0].form().contains_key("redirect_uri"));
+    assert_eq!(x_dm_bearers(&h), vec!["Bearer X-ACCESS-SECRET-2"]);
+
+    // Starting a new authorization still needs the callback URL it would be issued for.
+    let (code, refused) = authorization(&h, "POST", &id, "").await;
+    assert_eq!(code, 400, "{refused}");
+    let (_, status) = authorization(&h, "GET", &id, "").await;
+    assert_eq!(status["state"], "connected", "{status}");
+}
+
+#[tokio::test]
 async fn x_lost_or_refused_refreshes_require_reconnect_and_are_never_replayed() {
     let h = harness().await;
     let id = x_notification(&h, json!({}), json!({"client_id":"x-app"})).await;

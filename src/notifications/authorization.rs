@@ -382,7 +382,7 @@ pub async fn access(
             })));
         }
         // The saved notification's application credentials, never a draft's.
-        let app = match app_of(store, &c, id).await {
+        let app = match app_of(store, &c, id, Purpose::Refresh).await {
             Ok(app) => app,
             Err(error) if error.status == StatusCode::BAD_REQUEST => {
                 return Ok(Err(failure(FetchError::InvalidSettings)));
@@ -617,7 +617,16 @@ async fn read_status(c: &Connection, id: &str) -> Result<Authorization> {
 }
 
 /// Loads a notification that supports authorization, with its decrypted application credentials.
-async fn app_of(store: &Store, c: &Connection, id: &str) -> Result<OwnedApp> {
+/// What the saved application is read for. Starting or completing an authorization needs the
+/// callback URL and scopes it is issued with; a refresh sends only the client credentials and
+/// the refresh token, so a connection survives a later save that clears the callback URL.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Authorize,
+    Refresh,
+}
+
+async fn app_of(store: &Store, c: &Connection, id: &str, purpose: Purpose) -> Result<OwnedApp> {
     let runtime = store
         .runtime(c, id)
         .await?
@@ -638,9 +647,9 @@ async fn app_of(store: &Store, c: &Connection, id: &str) -> Result<OwnedApp> {
                 Provider::X => "Save the notification with its X client id before authorizing",
             })
         })?;
-    let (redirect_uri, scope) = match provider {
-        Provider::Trakt => (String::new(), ""),
-        Provider::X => {
+    let (redirect_uri, scope) = match (provider, purpose) {
+        (Provider::Trakt, _) | (Provider::X, Purpose::Refresh) => (String::new(), ""),
+        (Provider::X, Purpose::Authorize) => {
             let config = super::catalog::Config {
                 settings: &runtime.notification.settings,
                 secrets: &runtime.secrets,
@@ -719,7 +728,7 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
     if store.key.is_none() {
         return Err(ApiError::key_unavailable());
     }
-    let app = app_of(store, &c, &id).await?;
+    let app = app_of(store, &c, &id, Purpose::Authorize).await?;
     let started = match app.provider {
         Provider::Trakt => {
             let device = trakt_auth::device_code(transport, &app.app())
@@ -769,7 +778,7 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
         .await?;
     // A save that changed the application during the exchange has already ended this
     // notification's authorization; a code issued to the previous application must not revive it.
-    if app_of(store, &tx, &id).await? != app {
+    if app_of(store, &tx, &id, Purpose::Authorize).await? != app {
         tx.rollback().await?;
         eprintln!("event=notification_authorization_start_superseded notification_id={id}");
         return Err(ApiError::new(
@@ -880,7 +889,7 @@ pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Auth
         return read_status(&c, &id).await;
     }
     let session_id = session.session_id.as_str();
-    let app = match app_of(store, &c, &id).await {
+    let app = match app_of(store, &c, &id, Purpose::Authorize).await {
         Ok(app) => app,
         Err(error) if error.status == StatusCode::BAD_REQUEST => {
             finish_session(&c, &id, session_id, "failed", Some("invalid_settings")).await?;
@@ -1081,7 +1090,7 @@ pub async fn complete(
         return Err(invalid());
     }
     let session_id = session.session_id.as_str();
-    let app = match app_of(store, &c, &id).await {
+    let app = match app_of(store, &c, &id, Purpose::Authorize).await {
         Ok(app) => app,
         Err(error) if error.status == StatusCode::BAD_REQUEST => {
             finish_session(&c, &id, session_id, "failed", Some("invalid_settings")).await?;

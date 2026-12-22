@@ -19,6 +19,14 @@ import type { DownloadedScanInput, DownloadedScanCommand, DownloadedScanQuery, D
 import type { QualityProfile, QualityProfileInput, QualityDefinition } from './api.generated';
 import type { SearchCommandInput, SearchCommand, SearchResult, MediaTarget, ProcessingPolicy, ProcessingPolicyInput, ProcessingInput, DownloadProcessing, RssTargetInput, RssInput, RssCommand, RssCandidate, RssScheduleInput, RssSchedule, ReleasePolicy, ReleaseSearchInput, ReleaseSearchPage, QualityProfilePage, BlocklistClearCommand, BlocklistClearInput, BlocklistEntry, BlocklistIdentity, BlocklistQuery, BlocklistRemoval, MetadataCommand, MetadataCommandInput, MetadataCommandQuery, MetadataRefreshSchedule, SceneRefreshSchedule, SceneRefreshUpdate, MetadataRefreshTarget, Command, CommandInput, CommandQuery, CommandPriority, RefreshTarget, RefreshSchedule, RefreshScheduleInput, RefreshScheduleDelete, QueueSnapshot, Provider, ProviderInput, ProviderUpdate, ProviderSchema, ProviderKind, ProviderTestResult, ApiPage, MovieCredit, Episode, LibraryItem, LibraryPage, LibraryPatch, LookupResult, ManualImportRequest, MediaDomain, ApiErrorEnvelope, ImportRequest, LegacyEpisode, LegacyError, LegacySeries, Operation, TvNamingConfig, TvNamingUpdate, TvNamingExamples, TvNamingExamplesQuery, MovieNamingConfig, MovieNamingUpdate, MovieNamingExamples, MovieNamingExamplesQuery, RootFolder, RescanBatch, RescanCommand } from './api.generated';
 
+/** The URL base this app is served under (`HRRDARR_URL_BASE`, announced by the served page), or ''. */
+export const appBase = (): string =>
+  typeof document === 'undefined' ? '' : document.querySelector<HTMLMetaElement>('meta[name="hrrdarr-base"]')?.content ?? '';
+
+/** This app's own address, including its URL base: the callback URL an OAuth app returns to. */
+export const appAddress = (): string => `${location.origin}${appBase()}/`;
+
+
 export type SettingsWriteState = 'idle' | 'busy' | 'uncertain';
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; status?: number };
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -100,8 +108,7 @@ async function fetchApi(path: string, init: RequestInit, timeout: number): Promi
   }
   const deadline = AbortSignal.timeout(timeout);
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
-  const prefix = typeof document === 'undefined' ? '' : document.querySelector<HTMLMetaElement>('meta[name="hrrdarr-base"]')?.content ?? '';
-  const response = await fetch(prefix + path, { ...init, signal });
+  const response = await fetch(appBase() + path, { ...init, signal });
   if (response.status === 401 && session && session === installedSession && !publicAuth) {
     installedSession = { ...session, csrf: null };
     session.expired();

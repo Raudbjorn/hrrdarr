@@ -1,7 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,NotificationAuthorization,MediaDomain} from './api.generated';
-  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,type SettingsWriteState} from './api';
+  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress,type SettingsWriteState} from './api';
   import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,describeNotificationAuthorization,describeNotificationSession,notificationGrantLabel,notificationRedirectAnswer,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
@@ -172,7 +172,7 @@
     window.history.replaceState(window.history.state,'',location.pathname+location.hash);
     await completeAuth(null,text);
   }
-  const suggestedRedirect=()=>`${location.origin}/`;
+  const suggestedRedirect=appAddress;
   async function copyCode(code:string) {
     try{await navigator.clipboard.writeText(code);authNotice='Code copied.';}
     catch{authNotice='Copying is not available here; select the code and copy it instead.';}
@@ -187,8 +187,15 @@
     if(r.ok&&validDeliveries(r.data)){deliveries.items=r.data.items;deliveries.loaded=true;deliveries.error='';}
     else deliveries.error=`Recent deliveries could not be loaded: ${r.ok?'invalid API response.':r.error}`;
   }
+  // A plain reload asked for while a load runs (a completed authorization) is queued, not dropped:
+  // the running load's older response must not be the last word.
+  let reloadQueued=false;
   async function load(target:PendingWrite|null=null) {
-    if(loading)return;
+    if(loading){if(!target)reloadQueued=true;return;}
+    await loadOnce(target);
+    while(reloadQueued&&alive&&!loading){reloadQueued=false;await loadOnce(null);}
+  }
+  async function loadOnce(target:PendingWrite|null) {
     loading=true;error='';
     // Request the saved collection first, ahead of optional reads sharing the same connection pool.
     const required=Promise.all([target?null:getNotificationSchema(),listNotifications()]);

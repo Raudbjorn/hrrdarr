@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {blankDraft,buildInput,describeDelivery,describeError,describeTest,describeNotificationAuthorization,describeNotificationSession,draftFromNotification,supportedTriggers,notificationGrantLabel,notificationRedirectAnswer,landsNotificationAnswer,TV_TRIGGERS,MOVIE_TRIGGERS} from '../src/lib/notification-draft.ts';
-import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization} from '../src/lib/api.ts';
+import {listNotifications,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress} from '../src/lib/api.ts';
 import {sessionActive,redirectAnswer,landsAuthorizationAnswer} from '../src/lib/import-list-draft.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS} from '../src/lib/routes.ts';
 
@@ -172,6 +172,8 @@ test('trakt authorization routes and status wording never show tokens',async()=>
   assert.equal(describeNotificationSession(pending),'Enter code UC01-XY at https://trakt.tv/activate. Waiting for approval.');
   assert.ok(!sessionActive({...pending,server_time:700}));
   assert.match(describeNotificationSession({...pending,session:{...session,status:'failed',error_code:'client_rejected'}}),/save the notification/);
+  // A pending device session keeps polling after a transient failure.
+  assert.match(describeNotificationSession({...pending,session:{...session,error_code:'transport'}}),/Trakt could not be reached; checking continues/);
   assert.equal(describeNotificationSession({...status,state:'connected',session:{...session,status:'approved'}}),'Authorization approved. The notification is connected.');
   assert.equal(describeError('reconnect_required'),'reconnect_required: the account connection must be renewed; open Authorization and reconnect');
 });
@@ -203,6 +205,25 @@ test('x redirect answers are relayed once to the notifications and never mistake
   assert.equal(describeNotificationSession({...status,session},'X'),'Approve access on X; it then sends you back here to complete the authorization.');
   assert.match(describeNotificationSession({...status,session:{...session,status:'failed',error_code:'code_rejected'}},'X'),/X refused the authorization code.*30 seconds/);
   assert.match(describeNotificationSession({...status,session:{...session,status:'expired'}},'X'),/authorization expired/);
+  // A failed exchange ends the session: no check follows, so the user is told to start again.
+  for(const code of ['server_error','timeout','transport','rejected']){
+    const text=describeNotificationSession({...status,session:{...session,status:'failed',error_code:code}},'X');
+    assert.match(text,/^X .*Start again\.$/,code);
+    assert.doesNotMatch(text,/checking continues/,code);
+  }
   assert.match(describeNotificationAuthorization({...status,state:'reconnect_required',reason:'refresh_rejected'},'X'),/^Reconnect required: X refused/);
   assert.match(describeNotificationAuthorization({...status,state:'connected',refresh_after:200},'X'),/^Connected with X\./);
+});
+
+test('the suggested callback URL is this app under its URL base',()=>{
+  const saved={document:globalThis.document,location:globalThis.location};
+  try{
+    globalThis.location={origin:'https://hrrdarr.example'};
+    globalThis.document={querySelector:()=>null};
+    assert.equal(appAddress(),'https://hrrdarr.example/');
+    globalThis.document={querySelector:sel=>sel==='meta[name="hrrdarr-base"]'?{content:'/media'}:null};
+    assert.equal(appAddress(),'https://hrrdarr.example/media/');
+  }finally{
+    for(const [k,v] of Object.entries(saved)){if(v===undefined)delete globalThis[k];else globalThis[k]=v;}
+  }
 });

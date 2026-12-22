@@ -221,6 +221,13 @@ const NOTIFICATION_SESSION_ERRORS: Readonly<Record<string, string>> = {
   transport: '{label} could not be reached; checking continues at the interval.',
   rejected: '{label} refused the check; checking continues at the interval.',
 };
+/** A finished session is never checked again: its retryable classes say to start again instead. */
+const NOTIFICATION_SESSION_FAILURES: Readonly<Record<string, string>> = {
+  server_error: '{label} reported an error. Start again.',
+  timeout: '{label} did not answer in time. Start again.',
+  transport: '{label} could not be reached. Start again.',
+  rejected: '{label} refused the request. Start again.',
+};
 const named = (text: string, label: string): string => text.replaceAll('{label}', label);
 
 /** One sentence for a notification's account connection. */
@@ -249,7 +256,7 @@ export function describeNotificationSession(a: NotificationAuthorization, label 
     case 'approved': return a.state === 'connected' || a.state === 'refreshing' ? 'Authorization approved. The notification is connected.' : '';
     case 'denied': return `Authorization was denied on ${label}. Start again to retry.`;
     case 'expired': return a.method === 'redirect' ? 'The authorization expired before it was completed. Start again.' : 'The code expired before it was approved. Start again.';
-    default: return named(NOTIFICATION_SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.', label);
+    default: return named(NOTIFICATION_SESSION_FAILURES[s.error_code ?? ''] ?? NOTIFICATION_SESSION_ERRORS[s.error_code ?? ''] ?? 'Authorization failed. Start again.', label);
   }
 }
 
