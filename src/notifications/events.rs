@@ -749,11 +749,53 @@ pub async fn build(
                     relative(&path, &v.path),
                 ));
                 env.push(("sonarr_episodefile_path".into(), path.clone()));
+                // The episodes the file served, snapshotted when it was deleted (0171). An event
+                // recorded before then has none: its message omits them rather than claim none.
+                let episodes = payload.get("episodes").and_then(Value::as_array);
+                if let Some(list) = episodes {
+                    let field = |key: &str, sep: &str| {
+                        list.iter()
+                            .map(|e| match &e[key] {
+                                Value::String(s) => s.clone(),
+                                Value::Null => String::new(),
+                                other => other.to_string(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(sep)
+                    };
+                    env.push((
+                        "sonarr_episodefile_episodecount".into(),
+                        list.len().to_string(),
+                    ));
+                    env.push(("sonarr_episodefile_episodeids".into(), field("id", ",")));
+                    env.push((
+                        "sonarr_episodefile_seasonnumber".into(),
+                        list.first()
+                            .map(|e| e["seasonNumber"].to_string())
+                            .unwrap_or_default(),
+                    ));
+                    env.push((
+                        "sonarr_episodefile_episodenumbers".into(),
+                        field("episodeNumber", ","),
+                    ));
+                    env.push((
+                        "sonarr_episodefile_episodeairdates".into(),
+                        field("airDate", ","),
+                    ));
+                    env.push((
+                        "sonarr_episodefile_episodetitles".into(),
+                        field("title", "|"),
+                    ));
+                }
                 title = "Episode File Deleted".into();
                 text = format!("{}\n{}", v.title, path);
-                json = json!({"eventType":"EpisodeFileDelete","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
+                let mut body = json!({"eventType":"EpisodeFileDelete","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
                     "deleteReason":reason,"series":series_json(&v,true),
                     "episodeFile":{"id":i(payload,"episode_file_id"),"path":path,"relativePath":relative(&path,&v.path)}});
+                if let Some(list) = episodes {
+                    body["episodes"] = Value::Array(list.clone());
+                }
+                json = body;
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
                 let v = movie(c, id, payload).await?;
                 env = base_env(domain, "MovieFileDelete");

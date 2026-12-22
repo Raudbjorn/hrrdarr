@@ -637,4 +637,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "notification_x_authorization",
         include_str!("../../migrations/0170_notification_x_authorization.sql"),
     ),
+    (
+        "notification_episode_file_episodes",
+        include_str!("../../migrations/0171_notification_episode_file_episodes.sql"),
+    ),
 ];

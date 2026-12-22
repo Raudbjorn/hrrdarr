@@ -16,7 +16,7 @@ pub(super) fn implementation() -> Implementation {
     Implementation {
         name: "trakt",
         label: "Trakt",
-        description: "Collect imported episodes and movies and added series; remove deleted series, movies and movie files from the collection. Save the Trakt client id, then connect the account (renewed automatically) or paste a user token. Test reads account settings only.",
+        description: "Collect imported episodes and movies and added series; remove deleted series and movies, and the episodes and movies of deleted files, from the collection. Save the Trakt client id, then connect the account (renewed automatically) or paste a user token. Test reads account settings only.",
         kind: ImplementationKind::LibraryUpdate,
         domains: BOTH,
         fields: || {
@@ -95,8 +95,10 @@ fn seasons(episodes: &Value) -> Result<(Vec<Value>, u64), &'static str> {
 /// series add, for the whole show) and remove on file and owner deletion. A file deleted for an
 /// upgrade is not removed: the replacement's import collects the same items again, and the outbox
 /// does not order deliveries, so a removal delivered after that import would uncollect them.
-/// A TV file deletion sends nothing yet: its event does not name the episodes the file served,
-/// and a show without seasons would address the whole show.
+/// A TV file deletion removes only the episodes it left without a file (`hasFile` false in the
+/// event's snapshot, 0171): an episode served by another file stays collected. A deletion that
+/// left none sends nothing; an event recorded before the snapshot existed fails visibly rather
+/// than address the whole show, which a show without seasons would.
 fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
     const COLLECT: &str = "https://api.trakt.tv/sync/collection";
     const REMOVE: &str = "https://api.trakt.tv/sync/collection/remove";
@@ -133,6 +135,27 @@ fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
             (
                 Outgoing::post_json(COLLECT, json!({"shows":[{"ids":ids,"seasons":seasons}]})),
                 Receipt::Collected {
+                    kind: "episodes",
+                    count: Some(count),
+                },
+            )
+        }
+        (MediaDomain::Tv, EventKind::FileDelete) => {
+            let lost: Vec<Value> = m.json["episodes"]
+                .as_array()
+                .ok_or("trakt_missing_episodes")?
+                .iter()
+                .filter(|e| e["hasFile"] != true)
+                .cloned()
+                .collect();
+            if lost.is_empty() {
+                return Ok(None);
+            }
+            let ids = json!({"tvdb":positive(&m.json["series"]["tvdbId"])?});
+            let (seasons, count) = seasons(&Value::Array(lost))?;
+            (
+                Outgoing::post_json(REMOVE, json!({"shows":[{"ids":ids,"seasons":seasons}]})),
+                Receipt::Removed {
                     kind: "episodes",
                     count: Some(count),
                 },
@@ -304,13 +327,54 @@ mod tests {
         m.json = json!({"series":{"tvdbId":7},"episodes":[{"seasonNumber":2,"episodeNumber":5}],"deleteReason":"Manual"});
         let remove = "https://api.trakt.tv/sync/collection/remove";
         let none = json!({"movies":[],"shows":[],"seasons":[],"episodes":[],"people":[]});
-        // TV file deletions are pending: nothing is sent, whatever the payload, and before any
-        // identity or credential is needed.
+        // A TV file deletion removes the episodes it left without a file, and only those.
         m.kind = EventKind::FileDelete;
-        assert!(plan(&m).unwrap().is_none());
-        m.json["series"] = Value::Null;
-        assert!(plan(&m).unwrap().is_none());
+        m.json["episodes"] = json!([
+            {"seasonNumber":2,"episodeNumber":5,"hasFile":false},
+            {"seasonNumber":2,"episodeNumber":6,"hasFile":true},
+            {"seasonNumber":1,"episodeNumber":1,"hasFile":false}
+        ]);
+        assert_eq!(
+            request(&m),
+            (
+                remove.into(),
+                json!({"shows":[{"ids":{"tvdb":7},"seasons":[
+                    {"number":1,"episodes":[{"number":1}]},
+                    {"number":2,"episodes":[{"number":5}]}
+                ]}]})
+            )
+        );
+        assert!(receipt(
+            &m,
+            json!({"deleted":{"episodes":2},"not_found":none})
+        ));
+        assert!(receipt(
+            &m,
+            json!({"deleted":{"episodes":0},"not_found":none})
+        ));
+        assert!(!receipt(
+            &m,
+            json!({"deleted":{"episodes":3},"not_found":none})
+        ));
+        // Every episode still has a file, or the file served none: nothing is sent, before any
+        // identity or credential is needed.
+        for episodes in [
+            json!([{"seasonNumber":2,"episodeNumber":6,"hasFile":true}]),
+            json!([]),
+        ] {
+            m.json["episodes"] = episodes;
+            m.json["series"] = Value::Null;
+            assert!(plan(&m).unwrap().is_none());
+            assert!(sends_nothing(&m));
+        }
         m.json["series"] = json!({"tvdbId":7});
+        // An event recorded before the snapshot existed does not address the whole show.
+        m.json.as_object_mut().unwrap().remove("episodes");
+        assert_eq!(plan(&m).err(), Some("trakt_missing_episodes"));
+        // An upgrade's old file is still ignored.
+        m.json["deleteReason"] = json!("Upgrade");
+        assert!(plan(&m).unwrap().is_none());
+        m.json["deleteReason"] = json!("Manual");
 
         m.kind = EventKind::Delete;
         assert_eq!(

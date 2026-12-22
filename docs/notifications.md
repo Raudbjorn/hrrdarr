@@ -182,7 +182,7 @@ update, M manual intervention.
 | media_browser (Emby/Jellyfin) | GDCRAFXHBU | GDRFXHBU |
 | plex | DCRAFX | DRFX |
 | synology_indexer | DCRAF | DRFX |
-| trakt | DCAX | DFX |
+| trakt | DCAFX | DFX |
 
 Rename on push and mail services and movie added on Slack go beyond the parity matrix. They are
 kept because those handlers already delivered them, so no saved trigger stops working. A unit test
@@ -193,10 +193,8 @@ The schema (`GET /api/v1/notifications/schema`) serves the same table as `tv_eve
 `movie_events`. The settings UI offers only those triggers, saving any other trigger is refused,
 and `supportsOn*` in the v3 projection comes from the table. A trigger stored before the table
 existed reads back as off, is never delivered and is cleared by the next save. Synology series
-removal and Trakt TV file-deletion removal are not delivered yet, so the table omits them rather
-than accepting a trigger that does nothing. No series removal deletes its files today, so a
-Synology series removal would have no folder to remove. Trakt's TV file-deletion removal waits on
-episode identity in the file-delete event, which does not yet name the episodes a file served.
+removal is not delivered, so the table omits it rather than accepting a trigger that does nothing:
+no series removal deletes its files today, so it would have no folder to remove.
 
 `tests/system_suite/notifications_api.rs::every_destination_delivers_exactly_its_events_in_each_domain`
 sends each listed event in each domain to every HTTP destination one at a time, requires at least
@@ -318,7 +316,7 @@ community contract (`research/wiki/custom-scripts.md`):
   `episodefile_*` (id, path, relativepath, episodecount, episodeids, seasonnumber, episodenumbers,
   episodetitles, sourcepath, sourcefolder) or `moviefile_*` (id, path, relativepath, sourcepath,
   sourcefolder).
-* **File delete** (`EpisodeFileDelete` / `MovieFileDelete`): `*_deletereason`, identity, file id/path/relativepath.
+* **File delete** (`EpisodeFileDelete` / `MovieFileDelete`): `*_deletereason`, identity, file id/path/relativepath. TV events recorded since 0171 also carry `episodes` (id, season and episode number, title, air date and `hasFile`) and the `sonarr_episodefile_episodecount`, `…_episodeids`, `…_seasonnumber`, `…_episodenumbers`, `…_episodeairdates` and `…_episodetitles` variables.
 * **Add/Delete** (`SeriesAdd`, `SeriesDelete`, `MovieAdded`, `MovieDelete`): identity fields (+ path on delete/movie add). Deletions add `sonarr_series_deletedfiles` / `radarr_movie_deletedfiles` (`True`/`False`), and the webhook body carries `deletedFiles`: true only when the removal deleted the owner's files (migration 0169; earlier events say false).
 * **Health** (`HealthIssue`/`HealthRestored`): `<app>_health_issue_level|message|type|wiki` (or `restored`).
 * **ManualInteractionRequired**: identity plus release/client fields as for Grab.
@@ -419,10 +417,11 @@ token values never appear in responses, the journal or logs. Disconnect forgets 
 locally; revoke the application on Trakt to end the grant there.
 
 Test reads account settings without writing to the collection. Events follow Sonarr's and
-Radarr's Trakt connections (TV `DCAX`, movies `DFX`): imports collect (`POST /sync/collection`),
+Radarr's Trakt connections (TV `DCAFX`, movies `DFX`): imports collect (`POST /sync/collection`),
 a series add collects the **whole show** by TVDB ID (as Sonarr does: every episode Trakt knows is
-marked collected, files or not), and a deleted series, movie or movie file removes the show or
-movie (`POST /sync/collection/remove`). Movies are addressed by TMDB ID, shows by TVDB ID; titles
+marked collected, files or not), a deleted series, movie or movie file removes the show or
+movie (`POST /sync/collection/remove`), and a deleted episode file removes the episodes it left
+without a file. Movies are addressed by TMDB ID, shows by TVDB ID; titles
 are not sent. TV imports require 1 to 1000 distinct numbered episodes; empty or ambiguous lists
 fail before any request.
 
@@ -434,9 +433,16 @@ behind it. A retried add therefore never lands after the removal that followed i
 A file deleted for an upgrade is not removed, in either domain, and is delivered without a
 request (it needs no token, so it completes even while the connection awaits reconnection).
 Sonarr and Radarr remove it and then re-add the replacement; skipping it reaches the same end
-state without depending on which of the two events is recorded first. TV episode-file deletion is not delivered yet: it waits on episode identity
-in the file-delete event (deletion paths unlink a file's episodes before deleting it), and a show
-without seasons would remove the whole show.
+state without depending on which of the two events is recorded first.
+
+An episode-file deletion removes by season and episode, never the whole show. Every deletion path
+unlinks a file's episodes before deleting it, so migration 0171 records each episode's latest
+unlink (`notification_episode_unlinks`, one row per episode, kept only while a TV notification
+listens for file deletions) and the deletion event snapshots the file's episodes as `episodes`,
+each with `hasFile` (whether another file serves it by then). Trakt removes only the episodes
+with `hasFile` false, so an episode remapped to another file stays collected; a deletion that
+left none sends nothing. An event recorded before 0171 has no `episodes` and fails as
+`trakt_missing_episodes` rather than address the whole show.
 
 The adapter checks every receipt: nothing may be listed as not found; an import's added, existing
 and updated counts must equal what was sent (any total for a whole-show add); a removal may remove
