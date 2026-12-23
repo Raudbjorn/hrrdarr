@@ -285,7 +285,8 @@ async fn siblings(c: &Connection, permit: &Permit, folder: &str) -> Result<Sibli
         parked_names(&look)
     })
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(|_| unavailable())?
+    .map_err(|code| Error(StatusCode::SERVICE_UNAVAILABLE, code))?;
     let mut out = Siblings::new();
     for name in names {
         let path = FsPath::new(folder).join(&name);
@@ -308,29 +309,32 @@ async fn siblings(c: &Connection, permit: &Permit, folder: &str) -> Result<Sibli
     Ok(out)
 }
 
-/// The documents in `folder` with bytes under a named parking file (blocking). A folder that cannot
-/// be listed yields none here; `settle` lists it again and reports the failure.
-fn parked_names(folder: &str) -> Vec<String> {
-    let Ok(dir) = import::filesystem_directory(FsPath::new(folder)) else {
-        return vec![];
+/// The documents in `folder` with bytes under a named parking file (blocking). A folder that is
+/// gone has none; any other listing failure is an error, so the pass retries rather than judging a
+/// sibling's parked bytes without its recorded hashes. A name that is not UTF-8 is skipped.
+fn parked_names(folder: &str) -> std::result::Result<Vec<String>, &'static str> {
+    const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
+    let dir = match import::filesystem_directory(FsPath::new(folder)) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(_) => return Err(UNAVAILABLE),
     };
-    let Ok(entries) = fs::Dir::read_from(&dir) else {
-        return vec![];
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let name = entry.file_name().to_str().ok()?;
-            ["write", "retire"].iter().find_map(|kind| {
-                name.strip_prefix(&format!(".hrrdarr-{kind}."))
-                    .filter(|leaf| !leaf.is_empty())
-                    .map(str::to_owned)
-            })
-        })
-        .collect();
+    let mut names = Vec::new();
+    for entry in fs::Dir::read_from(&dir).map_err(|_| UNAVAILABLE)? {
+        let entry = entry.map_err(|_| UNAVAILABLE)?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if let Some(leaf) = ["write", "retire"].iter().find_map(|kind| {
+            name.strip_prefix(&format!(".hrrdarr-{kind}."))
+                .filter(|leaf| !leaf.is_empty())
+        }) {
+            names.push(leaf.to_owned());
+        }
+    }
     names.sort();
     names.dedup();
-    names
+    Ok(names)
 }
 
 /// Whether `name` is the hash form of a parking name (`.hrrdarr-<kind>-<16 hex>`).
@@ -882,13 +886,16 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
             .and_then(|p| p.to_str())
             .unwrap_or_default()
             .to_owned();
-        let neighbours = siblings(&db.connect().await?, &permit, &parent).await?;
-        let removed = tokio::task::spawn_blocking(move || {
-            let _permit = held;
-            remove(&target, &owned, &neighbours)
-        })
-        .await
-        .map_err(|_| unavailable())?;
+        // A folder that cannot be listed fails this path's removal (retried later), not the batch.
+        let removed = match siblings(&db.connect().await?, &permit, &parent).await {
+            Ok(neighbours) => tokio::task::spawn_blocking(move || {
+                let _permit = held;
+                remove(&target, &owned, &neighbours)
+            })
+            .await
+            .map_err(|_| unavailable())?,
+            Err(Error(_, code)) => Err(code),
+        };
         let c = db.connect().await?;
         match removed {
             // Gone, removed, or the user's: either way hrrdarr no longer has a file here.
@@ -1461,6 +1468,26 @@ mod tests {
         );
         assert!(!tmp.path().join(parked("write", &long)).exists());
         assert!(!tmp.path().join(&long).exists());
+    }
+
+    /// Finding parking files reports a folder that cannot be listed (so the pass retries) and
+    /// treats a folder that is gone as having none.
+    #[test]
+    fn parking_discovery_fails_when_the_folder_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, _dir) = folder();
+        let path = tmp.path().to_str().unwrap().to_owned();
+        std::fs::write(tmp.path().join(parked("write", "a.nfo")), b"x").unwrap();
+        std::fs::write(tmp.path().join(parked("retire", "a.nfo")), b"y").unwrap();
+        assert_eq!(parked_names(&path), Ok(vec!["a.nfo".to_owned()]));
+        assert_eq!(parked_names(&format!("{path}/missing")), Ok(vec![]));
+        // Permission denial is only observable without CAP_DAC_OVERRIDE.
+        if !rustix::process::geteuid().is_root() {
+            std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+            let blocked = parked_names(&path);
+            std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(blocked, Err("metadata_consumer_filesystem_unavailable"));
+        }
     }
 
     /// A kept copy of a long name is shortened so it stays a valid file name.
