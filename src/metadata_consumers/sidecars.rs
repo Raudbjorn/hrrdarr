@@ -1253,13 +1253,19 @@ async fn pass(
                         Err(e) => Err((e, path)),
                     }
                 }
-                (Target::Prune { folder, keep }, Some(_)) => {
+                (Target::Prune { folder, keep }, Some(_)) => async {
+                    // Saved when the job was planned: the folder may have become another title's or
+                    // a root folder since (`write_artwork`), and its records then stay untouched.
+                    if !render::sole_owner(&db.connect().await?, &folder).await? {
+                        return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
+                    }
                     retire_artwork(db, consumer, owner, &folder, (Writers::This, &[]), |name| {
                         stem_of(name).is_some_and(|stem| !keep.iter().any(|k| k == stem))
                     })
                     .await
-                    .map_err(|e| (e, None))
                 }
+                .await
+                .map_err(|e| (e, None)),
                 (_, None) => Ok(()),
             };
             match result {

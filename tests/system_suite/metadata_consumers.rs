@@ -1924,6 +1924,67 @@ async fn a_root_registered_during_the_artwork_fetch_gets_no_artwork() -> Result<
     Ok(())
 }
 
+/// A saved prune runs after the fetch too: once the title folder is registered as a root meanwhile,
+/// the artwork recorded there is neither retired nor removed.
+#[tokio::test]
+async fn a_root_registered_during_the_artwork_fetch_keeps_its_artwork() -> Result<(), Error> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = f.dir.join("movies/Film");
+    let register = Arc::new(AtomicBool::new(false));
+    let (db, path, flag) = (
+        f.db.clone(),
+        film.to_str().unwrap().to_owned(),
+        register.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let app = axum::Router::new().fallback(move || {
+        let (db, path, flag) = (db.clone(), path.clone(), flag.clone());
+        async move {
+            if flag.load(Ordering::SeqCst) {
+                db.connect()
+                    .await
+                    .unwrap()
+                    .execute(
+                        "INSERT OR IGNORE INTO root_folders(media_type,path) VALUES('movies',?)",
+                        [path],
+                    )
+                    .await
+                    .unwrap();
+            }
+            ([("content-type", "image/gif")], gif(4))
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = hrrdarr::artwork::Service::with_loopback_fixture(f.db.clone(), port)
+        .expect("artwork service");
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(4));
+
+    // Fanart is gone and a poster is fetched; the folder becomes a root during that fetch.
+    register.store(true, Ordering::SeqCst);
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let (status, code, _) = settle(&f, &service).await.expect("a failed job");
+    assert_eq!(
+        (status.as_str(), code.as_deref()),
+        ("failed", Some("metadata_consumer_changed"))
+    );
+    assert!(!film.join("poster.gif").exists());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(4));
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+    server.abort();
+    Ok(())
+}
+
 /// Two writers can give an image the same name (a title folder named `poster` gives Roksbox Kodi's
 /// poster name). When Kodi no longer needs that name, the file stays while Roksbox does.
 #[tokio::test]
