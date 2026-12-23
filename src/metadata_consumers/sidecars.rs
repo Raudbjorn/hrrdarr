@@ -261,7 +261,10 @@ fn settle(
             .find_map(|kind| name.strip_prefix(&format!(".hrrdarr-{kind}.")))
             .filter(|other| !other.is_empty());
         if let Some(other) = named {
-            let theirs = siblings.get(other).map_or(&[][..], Vec::as_slice);
+            // Every sibling with a parking file was looked up (an empty list: no record, such as a
+            // renamed document's old name). One that was not appeared after that lookup, so its
+            // ownership is unknown: the pass retries rather than keep hrrdarr's bytes as an edit.
+            let theirs = siblings.get(other).ok_or(UNAVAILABLE)?;
             recover(dir, name, other, theirs)?;
         } else if ["write", "retire"].iter().any(|kind| hashed(name, kind)) {
             // The hash form of a long name cannot be traced back to its document, so its bytes
@@ -272,8 +275,9 @@ fn settle(
     Ok(())
 }
 
-/// The ownership recorded for every document directly in a folder, by name: the hashes a sweep
-/// (`settle`) judges a sibling's parked bytes by, so hrrdarr's own are removed, not kept.
+/// The ownership recorded for each document in a folder that has a named parking file, by name:
+/// the hashes a sweep (`settle`) judges that sibling's parked bytes by, so hrrdarr's own are
+/// removed, not kept. A document without a record has an empty list.
 type Siblings = std::collections::HashMap<String, Vec<String>>;
 
 /// Parking files are rare, so the folder is listed first and only documents that have one are
@@ -293,6 +297,7 @@ async fn siblings(c: &Connection, permit: &Permit, folder: &str) -> Result<Sibli
         let Some(path) = path.to_str() else {
             continue;
         };
+        let mut hashes = Vec::new();
         if let Some(r) = c
             .query(
                 "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=?",
@@ -302,9 +307,13 @@ async fn siblings(c: &Connection, permit: &Permit, folder: &str) -> Result<Sibli
             .next()
             .await?
         {
-            let hashes = [r.get::<Option<String>>(0)?, r.get::<Option<String>>(1)?];
-            out.insert(name, hashes.into_iter().flatten().collect());
+            hashes.extend(
+                [r.get::<Option<String>>(0)?, r.get::<Option<String>>(1)?]
+                    .into_iter()
+                    .flatten(),
+            );
         }
+        out.insert(name, hashes);
     }
     Ok(out)
 }
@@ -1446,7 +1455,18 @@ mod tests {
         // A sibling whose parked bytes are recorded as hrrdarr's (a staged render): removed, not kept.
         std::fs::write(tmp.path().join("staged.nfo"), b"current").unwrap();
         std::fs::write(tmp.path().join(parked("write", "staged.nfo")), b"render").unwrap();
-        let siblings = Siblings::from([("staged.nfo".to_owned(), vec![hex(b"render")])]);
+        // A sibling parking file nobody looked up (it appeared after discovery): retry, untouched.
+        let only_staged = Siblings::from([("staged.nfo".to_owned(), vec![hex(b"render")])]);
+        assert_eq!(
+            settle(&dir, "new.nfo", &[], &only_staged),
+            Err("metadata_consumer_filesystem_unavailable")
+        );
+        assert!(tmp.path().join(parked("write", "old.nfo")).exists());
+        let siblings = Siblings::from([
+            ("staged.nfo".to_owned(), vec![hex(b"render")]),
+            ("old.nfo".to_owned(), vec![]),
+            ("gone.nfo".to_owned(), vec![]),
+        ]);
         assert_eq!(settle(&dir, "new.nfo", &[], &siblings), Ok(()));
         assert_eq!(
             contents(tmp.path())
