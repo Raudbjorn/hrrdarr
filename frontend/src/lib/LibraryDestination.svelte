@@ -1,11 +1,11 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import {checkRootPage, matchesRoot} from './root-readback';
-  import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
+  import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, getRootFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
-  let {domain, disabled, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
-    domain:MediaDomain; disabled:boolean; path:string; rootId:number|null; profileId:number|null;
+  let {domain, disabled, folder='', preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
+    domain:MediaDomain; disabled:boolean; folder?:string; preferredRoot?:number; preferredProfile?:number; path:string; rootId:number|null; profileId:number|null;
     monitored:boolean; createFolder:boolean; openSearch:boolean; rootLocked:boolean;
   }=$props();
   let roots=$state<ApiPage<RootFolder>|null>(null), chosen=$state<RootFolder|null>(null);
@@ -15,7 +15,10 @@
   let profileRequest=0, rootStatus=$state('');
   const current=$derived(roots?.items.find(r=>r.id===rootId)??chosen);
   function selectRoot(root:RootFolder|null) {
+    // Moving between roots keeps an untouched suggestion; an edited path is the user's own.
+    const suggested=!!folder && !!current && path===join(current,folder);
     chosen=root; rootId=root?.id??null; createFolder=false; check='';
+    if (root && suggested) {path=join(root,folder);createFolder=true;return;}
     if (root && !path.startsWith(root.path+'/')) path=root.path.replace(/\/$/,'')+'/';
   }
   async function loadRoots(offset=0) {
@@ -71,7 +74,24 @@
     if(requested!==path)return;
     check=result.ok&&result.data.type==='folder'?'Folder found. The server will check the selected root when adding.':'Could not confirm an existing folder. Check the path and permissions.';
   }
-  onMount(()=>{void loadRoots();void loadProfiles();});
+  const join=(root:RootFolder,name:string)=>root.path.replace(/\/$/,'')+'/'+name;
+  // Saved defaults fill only what is still untouched when their reads finish.
+  async function applyDefaults() {
+    if (preferredRoot===undefined || rootId!==null || path) return;
+    const root=await getRootFolder(domain,preferredRoot);
+    if (!root.ok || rootId!==null || path) return;
+    chosen=root.data; rootId=root.data.id; check='';
+    path=folder?join(root.data,folder):root.data.path.replace(/\/$/,'')+'/';
+    createFolder=!!folder;
+  }
+  async function applyProfile() {
+    // Set before the list loads, so a quick submit cannot miss it; drop it if it was since deleted.
+    if (profileId===null && preferredProfile!==undefined) profileId=preferredProfile;
+    await loadProfiles();
+    if (profileId===preferredProfile && profiles && profiles.total<=profiles.limit
+      && !profiles.items.some(p=>p.id===preferredProfile)) profileId=null;
+  }
+  onMount(()=>{void loadRoots();void applyDefaults();void applyProfile();});
 </script>
 
 <fieldset disabled={disabled||saving}>

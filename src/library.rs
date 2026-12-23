@@ -506,6 +506,14 @@ struct LibraryView {
     sort: LibrarySort,
     descending: bool,
     filters: Vec<String>,
+    // Defaults offered when adding a title. Either may later be deleted; clients ignore an ID
+    // that no longer resolves, so these are suggestions rather than foreign keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    quality_profile_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    root_folder_id: Option<i64>,
 }
 impl Default for LibraryView {
     fn default() -> Self {
@@ -516,6 +524,8 @@ impl Default for LibraryView {
             sort: LibrarySort::Title,
             descending: false,
             filters: Vec::new(),
+            quality_profile_id: None,
+            root_folder_id: None,
         }
     }
 }
@@ -534,6 +544,13 @@ impl LibraryPreferences {
             }
             if !matches!(view.limit, 10 | 25 | 50 | 100) {
                 return Err(bad("Choose 10, 25, 50 or 100 titles per page"));
+            }
+            if [view.quality_profile_id, view.root_folder_id]
+                .into_iter()
+                .flatten()
+                .any(|id| !(1..=9_007_199_254_740_991).contains(&id))
+            {
+                return Err(bad("Invalid default profile or library folder"));
             }
             let mut seen = BTreeSet::new();
             if view.filters.len() > 32

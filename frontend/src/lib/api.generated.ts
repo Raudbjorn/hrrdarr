@@ -1013,7 +1013,7 @@ export type LibraryTotalsQuery = { saved_filter?: number, filter_revision?: stri
 
 export type LibraryUpdate = { id: number, patch: LibraryPatch, expected_season_revision?: string, };
 
-export type LibraryView = { display?: LibraryDisplay, layout: LibraryLayout, limit: number, sort: LibrarySort, descending: boolean, filters: Array<string>, };
+export type LibraryView = { display?: LibraryDisplay, layout: LibraryLayout, limit: number, sort: LibrarySort, descending: boolean, filters: Array<string>, quality_profile_id?: number, root_folder_id?: number, };
 
 export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, };
 
