@@ -1903,8 +1903,8 @@ async fn a_writer_takes_over_an_image_name_another_writer_recorded() -> Result<(
     Ok(())
 }
 
-/// A shared image name whose cover changes format loses its old copy, even when the writer that
-/// recorded it last is no longer enabled.
+/// A copy another writer recorded under a name it no longer gives is retired when the name's cover
+/// arrives in another format.
 #[tokio::test]
 async fn a_format_change_retires_the_old_copy_another_writer_recorded() -> Result<(), Error> {
     let f = Fixture::new().await?;
@@ -1913,7 +1913,7 @@ async fn a_format_change_retires_the_old_copy_another_writer_recorded() -> Resul
     roksbox_on(&f).await;
     let images: Images = Arc::default();
     images.lock().unwrap().insert(
-        "/image.tmdb.org/t/p/original/poster.png".into(),
+        "/image.tmdb.org/t/p/original/fanart.png".into(),
         Some(png()),
     );
     images.lock().unwrap().insert(
@@ -1921,11 +1921,13 @@ async fn a_format_change_retires_the_old_copy_another_writer_recorded() -> Resul
         Some(gif(3)),
     );
     let (service, server) = artwork_service(&f, &images).await?;
-    sources(&f, &[("poster", "poster.png")]).await?;
+    // Without a poster, Roksbox copies the fanart under the folder's name and records it.
+    sources(&f, &[("fanart", "fanart.png")]).await?;
     refreshed(&f, "movies", 7).await?;
     assert_eq!(settle(&f, &service).await, None);
     assert_eq!(fs::read(film.join("poster.png"))?, png());
 
+    // Roksbox goes; Kodi's poster arrives as a GIF and the PNG under its name is stale.
     f.call(
         "PUT",
         "movies",
@@ -1934,11 +1936,70 @@ async fn a_format_change_retires_the_old_copy_another_writer_recorded() -> Resul
         200,
     )
     .await;
-    sources(&f, &[("poster", "poster2.gif")]).await?;
+    sources(&f, &[("fanart", "fanart.png"), ("poster", "poster2.gif")]).await?;
     refreshed(&f, "movies", 7).await?;
     assert_eq!(settle(&f, &service).await, None);
     assert_eq!(fs::read(film.join("poster.gif"))?, gif(3));
     assert!(!film.join("poster.png").exists());
+    assert_eq!(fs::read(film.join("fanart.png"))?, png());
+    server.abort();
+    Ok(())
+}
+
+/// Two writers that give one name to different covers in the same format conflict visibly: the
+/// writer that recorded the copy keeps it, and the other's differing bytes are refused.
+#[tokio::test]
+async fn one_name_for_two_covers_in_one_format_is_a_visible_conflict() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for (name, red) in [("poster.gif", 1), ("fanart.gif", 2)] {
+        images.lock().unwrap().insert(
+            format!("/image.tmdb.org/t/p/original/{name}"),
+            Some(gif(red)),
+        );
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif"), ("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let (state, error, _) = settle(&f, &service).await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(2));
+    server.abort();
+    Ok(())
+}
+
+/// Writers can give one name to different covers (in a title folder named `fanart`, Kodi's fanart
+/// copy and Roksbox's poster copy). In different formats both stay: neither retires the other's.
+#[tokio::test]
+async fn one_name_for_two_covers_keeps_both_formats() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.png".into(),
+        Some(png()),
+    );
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/fanart.gif".into(),
+        Some(gif(2)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.gif")]).await?;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert_eq!(settle(&f, &service).await, None);
+        assert_eq!(fs::read(film.join("fanart.gif"))?, gif(2));
+        assert_eq!(fs::read(film.join("fanart.png"))?, png());
+        assert_eq!(fs::read(film.join("poster.png"))?, png());
+    }
     server.abort();
     Ok(())
 }

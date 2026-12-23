@@ -403,12 +403,14 @@ fn keep(dir: &File, temporary: &str, leaf: &str) -> std::result::Result<(), &'st
 /// provider no longer has.
 enum Target {
     Document(ConsumerTarget),
-    /// Provider artwork `cover` written as `<stem>.<extension>` in `folder`.
+    /// Provider artwork `cover` written as `<stem>.<extension>` in `folder`. `users` are the other
+    /// enabled writers that give `stem` too (possibly to another cover): their copies stay theirs.
     Artwork {
         folder: String,
         owner: artwork::ArtworkOwner,
         cover: artwork::CoverType,
         stem: String,
+        users: Vec<&'static str>,
     },
     /// Retires recorded artwork in `folder` whose stem is not in `keep`.
     Prune {
@@ -519,9 +521,15 @@ async fn artwork_targets(
     // `poster` gives Roksbox Kodi's poster name), so this writer's prune never retires a file that
     // writer still needs.
     let mut keep: Vec<String> = named.iter().map(|(_, stem)| stem.clone()).collect();
+    let mut others = Vec::new();
     for other in consumer.catalog() {
         if other.name() != consumer.name() && other.setting(c).await?.enabled {
-            keep.extend(stems(other, &covers, folder).into_iter().map(|(_, s)| s));
+            let given: Vec<String> = stems(other, &covers, folder)
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect();
+            keep.extend(given.iter().cloned());
+            others.push((other.name(), given));
         }
     }
     let mut out: Vec<Target> = named
@@ -530,6 +538,11 @@ async fn artwork_targets(
             folder: folder.to_owned(),
             owner: owner_key,
             cover,
+            users: others
+                .iter()
+                .filter(|(_, given)| given.contains(&stem))
+                .map(|(name, _)| *name)
+                .collect(),
             stem,
         })
         .collect();
@@ -634,7 +647,13 @@ async fn write_artwork(
     service: &artwork::Service,
     consumer: Consumer,
     owner: i64,
-    (folder, key, cover, stem): (String, artwork::ArtworkOwner, artwork::CoverType, String),
+    (folder, key, cover, stem, users): (
+        String,
+        artwork::ArtworkOwner,
+        artwork::CoverType,
+        String,
+        Vec<&'static str>,
+    ),
 ) -> Result<bool> {
     // Bounded below the worker step's idle deadline, which each target renews (`pass`): a stalled
     // provider defers this copy (or answers a cached one) instead of dropping the pass before its
@@ -679,15 +698,21 @@ async fn write_artwork(
             media_leaf: None,
             media_path: None,
             content: image.bytes,
-            shared: true,
+            takeover: Some(users.clone()),
         },
     )
     .await?;
-    // The same artwork with another extension (the provider changed format) is now stale, whichever
-    // writer of the title recorded it: writers sharing a name copy the same cover.
-    retire_artwork(db, consumer, owner, &folder, Writers::Any, |name| {
-        name != leaf && stem_of(name) == Some(stem.as_str())
-    })
+    // The same name with another extension (the provider changed format) is now stale, including a
+    // copy another writer recorded, unless that writer still gives the name: it may hold another
+    // cover there (Roksbox names the poster after a title folder named `fanart`).
+    retire_artwork(
+        db,
+        consumer,
+        owner,
+        &folder,
+        Writers::AllBut(&users),
+        |name| name != leaf && stem_of(name) == Some(stem.as_str()),
+    )
     .await?;
     Ok(true)
 }
@@ -708,15 +733,19 @@ async fn retire_artwork(
     consumer: Consumer,
     owner: i64,
     folder: &str,
-    writers: Writers,
+    writers: Writers<'_>,
     stale: impl Fn(&str) -> bool,
 ) -> Result<()> {
+    let (others, spared) = match writers {
+        Writers::This => (false, "[]".to_owned()),
+        Writers::AllBut(spared) => (true, serde_json::to_string(spared).map_err(|_| invalid())?),
+    };
     let c = db.connect().await?;
     let mut rows = c
         .query(
-            "SELECT path FROM metadata_files WHERE media_type=?1 AND (implementation=?2 OR ?4) AND owner_id=?3
-             AND media_path IS NULL AND retired=0",
-            params![consumer.media(), consumer.name(), owner, matches!(writers, Writers::Any)],
+            "SELECT path FROM metadata_files WHERE media_type=?1 AND owner_id=?3 AND media_path IS NULL AND retired=0
+             AND (implementation=?2 OR (?4 AND implementation NOT IN (SELECT value FROM json_each(?5))))",
+            params![consumer.media(), consumer.name(), owner, others, spared],
         )
         .await?;
     let mut paths = Vec::new();
@@ -744,12 +773,11 @@ async fn retire_artwork(
 
 /// Whose artwork records [`retire_artwork`] considers.
 #[derive(Clone, Copy)]
-enum Writers {
+enum Writers<'a> {
     /// Only the retiring writer's: a name it no longer gives may be another writer's still.
     This,
-    /// Every writer of the title: an image name was replaced in another format, and a writer that
-    /// shares the name (and so the cover) recorded the old one.
-    Any,
+    /// Every writer of the title but these, which still give the name themselves.
+    AllBut(&'a [&'static str]),
 }
 
 /// The first failure a pass met, and whether a retry may clear it by itself.
@@ -794,7 +822,7 @@ async fn write(
         media_leaf: plan.media_leaf,
         media_path,
         content: plan.content.into_bytes(),
-        shared: false,
+        takeover: None,
     };
     write_file(db, permit, consumer, owner, file).await
 }
@@ -806,9 +834,10 @@ struct Output {
     media_leaf: Option<String>,
     media_path: Option<String>,
     content: Vec<u8>,
-    /// Whether another writer of the title may hand this path over (artwork copies; see
-    /// `write_file`). Documents stay with the writer that recorded them.
-    shared: bool,
+    /// For an artwork copy, the other writers that still give its name (see `write_file`): any other
+    /// writer of the title hands the path over. Documents (`None`) stay with the writer that
+    /// recorded them.
+    takeover: Option<Vec<&'static str>>,
 }
 
 async fn write_file(
@@ -824,8 +853,10 @@ async fn write_file(
         media_leaf: media,
         media_path,
         content,
-        shared,
+        takeover,
     } = file;
+    let shared = takeover.is_some();
+    let spared = serde_json::to_string(&takeover.unwrap_or_default()).map_err(|_| invalid())?;
     let path = FsPath::new(&folder).join(&leaf);
     let path = path.to_str().ok_or_else(invalid)?.to_owned();
     let hash = hex(&content);
@@ -833,14 +864,16 @@ async fn write_file(
     let mut owned = Vec::new();
     let mut interrupted = None;
     // An image another writer of this title recorded is hrrdarr's too (a title folder named
-    // `poster` gives Roksbox Kodi's poster name): this writer takes the name over with its record,
-    // instead of calling the file the user's. Documents are not handed over: WDTV and Roksbox share
-    // the `.xml` path with different formats, and the second one stays a visible conflict.
+    // `poster` gives Roksbox Kodi's poster name): once that writer no longer gives the name, this
+    // writer takes it over with its record instead of calling the file the user's. While both give
+    // it (possibly to different covers), the recording writer keeps it, and differing bytes stay a
+    // visible conflict, as for documents: WDTV and Roksbox share the `.xml` path with different
+    // formats, and documents are never handed over.
     if let Some(r) = c
         .query(
             "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=?1 AND media_type=?2 AND owner_id=?4
-             AND (implementation=?3 OR ?5)",
-            params![path.clone(), consumer.media(), consumer.name(), owner, shared],
+             AND (implementation=?3 OR (?5 AND implementation NOT IN (SELECT value FROM json_each(?6))))",
+            params![path.clone(), consumer.media(), consumer.name(), owner, shared, spared.clone()],
         )
         .await?
         .next()
@@ -917,8 +950,9 @@ async fn write_file(
          ON CONFLICT(path) DO UPDATE SET implementation=excluded.implementation,pending_sha256=excluded.pending_sha256,
            media_path=excluded.media_path,retired=0,written_at=excluded.written_at
          WHERE metadata_files.media_type=excluded.media_type AND metadata_files.owner_id=excluded.owner_id
-           AND (metadata_files.implementation=excluded.implementation OR ?8)",
-        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path.clone(), at, shared],
+           AND (metadata_files.implementation=excluded.implementation
+             OR (?8 AND metadata_files.implementation NOT IN (SELECT value FROM json_each(?9))))",
+        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path.clone(), at, shared, spared],
     )
     .await?;
         // Never publish without the claim on record: settlement would leave the file unowned.
@@ -1126,6 +1160,7 @@ async fn pass(
                         owner: key,
                         cover,
                         stem,
+                        users,
                     },
                     Some(service),
                 ) => {
@@ -1136,7 +1171,7 @@ async fn pass(
                         service,
                         consumer,
                         owner,
-                        (folder, key, cover, stem),
+                        (folder, key, cover, stem, users),
                     )
                     .await
                     {
