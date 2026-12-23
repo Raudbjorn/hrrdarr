@@ -404,13 +404,14 @@ fn keep(dir: &File, temporary: &str, leaf: &str) -> std::result::Result<(), &'st
 enum Target {
     Document(ConsumerTarget),
     /// Provider artwork `cover` written as `<stem>.<extension>` in `folder`. `users` are the other
-    /// enabled writers that give `stem` too (possibly to another cover): their copies stay theirs.
+    /// enabled writers that give `stem` too, each with the cover it gives it (possibly another):
+    /// their copies stay theirs.
     Artwork {
         folder: String,
         owner: artwork::ArtworkOwner,
         cover: artwork::CoverType,
         stem: String,
-        users: Vec<&'static str>,
+        users: Vec<(&'static str, artwork::CoverType)>,
     },
     /// Retires recorded artwork in `folder` whose stem is not in `keep`.
     Prune {
@@ -524,11 +525,8 @@ async fn artwork_targets(
     let mut others = Vec::new();
     for other in consumer.catalog() {
         if other.name() != consumer.name() && other.setting(c).await?.enabled {
-            let given: Vec<String> = stems(other, &covers, folder)
-                .into_iter()
-                .map(|(_, s)| s)
-                .collect();
-            keep.extend(given.iter().cloned());
+            let given = stems(other, &covers, folder);
+            keep.extend(given.iter().map(|(_, s)| s.clone()));
             others.push((other.name(), given));
         }
     }
@@ -540,8 +538,12 @@ async fn artwork_targets(
             cover,
             users: others
                 .iter()
-                .filter(|(_, given)| given.contains(&stem))
-                .map(|(name, _)| *name)
+                .filter_map(|(name, given)| {
+                    given
+                        .iter()
+                        .find(|(_, s)| *s == stem)
+                        .map(|(c, _)| (*name, *c))
+                })
                 .collect(),
             stem,
         })
@@ -652,7 +654,7 @@ async fn write_artwork(
         artwork::ArtworkOwner,
         artwork::CoverType,
         String,
-        Vec<&'static str>,
+        Vec<(&'static str, artwork::CoverType)>,
     ),
 ) -> Result<bool> {
     // Bounded below the worker step's idle deadline, which each target renews (`pass`): a stalled
@@ -673,6 +675,7 @@ async fn write_artwork(
         return Ok(false);
     };
     let leaf = format!("{stem}.{extension}");
+    let names: Vec<&'static str> = users.iter().map(|(name, _)| *name).collect();
     let path = FsPath::new(&folder).join(&leaf);
     let path = path.to_str().ok_or_else(invalid)?.to_owned();
     import::validate_path(&path).map_err(|_| invalid())?;
@@ -698,10 +701,27 @@ async fn write_artwork(
             media_leaf: None,
             media_path: None,
             content: image.bytes,
-            takeover: Some(users.clone()),
+            takeover: Some(names.clone()),
         },
     )
     .await?;
+    // A writer that gives this name to another cover writes it with that cover's extension, which
+    // may be one this writer just left (Kodi's fanart turns GIF while a title folder named `fanart`
+    // gives Roksbox the poster's PNG). Such a copy changes hands instead of being retired, whichever
+    // writer runs first. An extension that cannot be learnt now retires nothing: the stale copy
+    // waits for a later pass rather than taking one another writer needs.
+    let mut handover = Vec::new();
+    for (user, given) in users.iter().filter(|(_, given)| *given != cover) {
+        match service.remote_by(key, *given, Some(deadline)).await {
+            Ok(image) => {
+                if let Some((_, e)) = IMAGE_EXTENSIONS.iter().find(|(m, _)| *m == image.mime) {
+                    handover.push((format!("{stem}.{e}"), *user));
+                }
+            }
+            Err(artwork::Failure::Missing) => {}
+            Err(_) => return Ok(true),
+        }
+    }
     // The same name with another extension (the provider changed format) is now stale, including a
     // copy another writer recorded, unless that writer still gives the name: it may hold another
     // cover there (Roksbox names the poster after a title folder named `fanart`).
@@ -710,7 +730,7 @@ async fn write_artwork(
         consumer,
         owner,
         &folder,
-        Writers::AllBut(&users),
+        (Writers::AllBut(&names), &handover),
         |name| name != leaf && stem_of(name) == Some(stem.as_str()),
     )
     .await?;
@@ -727,13 +747,14 @@ fn stem_of(name: &str) -> Option<&str> {
 }
 
 /// Marks recorded artwork of this consumer and owner, directly in `folder`, for removal when
-/// `stale(file name)` holds. The worker removes each only while it is still hrrdarr's.
+/// `stale(file name)` holds. The worker removes each only while it is still hrrdarr's. A stale file
+/// named in `handover` goes to the writer named with it instead, which writes that very name.
 async fn retire_artwork(
     db: &Database,
     consumer: Consumer,
     owner: i64,
     folder: &str,
-    writers: Writers<'_>,
+    (writers, handover): (Writers<'_>, &[(String, &'static str)]),
     stale: impl Fn(&str) -> bool,
 ) -> Result<()> {
     let (others, spared) = match writers {
@@ -757,16 +778,29 @@ async fn retire_artwork(
             && stem_of(name).is_some()
             && stale(name)
         {
-            paths.push(path);
+            let heir = handover.iter().find(|(n, _)| n == name).map(|(_, w)| *w);
+            paths.push((path, heir));
         }
     }
     drop(rows);
-    for path in paths {
-        c.execute(
-            "UPDATE metadata_files SET retired=1 WHERE path=? AND retired=0",
-            [path],
-        )
-        .await?;
+    for (path, heir) in paths {
+        // A handed-over copy keeps its record and bytes; only its writer changes.
+        match heir {
+            Some(heir) => {
+                c.execute(
+                    "UPDATE metadata_files SET implementation=? WHERE path=? AND retired=0",
+                    params![heir, path],
+                )
+                .await?
+            }
+            None => {
+                c.execute(
+                    "UPDATE metadata_files SET retired=1 WHERE path=? AND retired=0",
+                    [path],
+                )
+                .await?
+            }
+        };
     }
     Ok(())
 }
@@ -1185,7 +1219,7 @@ async fn pass(
                     }
                 }
                 (Target::Prune { folder, keep }, Some(_)) => {
-                    retire_artwork(db, consumer, owner, &folder, Writers::This, |name| {
+                    retire_artwork(db, consumer, owner, &folder, (Writers::This, &[]), |name| {
                         stem_of(name).is_some_and(|stem| !keep.iter().any(|k| k == stem))
                     })
                     .await

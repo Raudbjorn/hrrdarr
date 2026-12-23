@@ -1946,6 +1946,119 @@ async fn a_format_change_retires_the_old_copy_another_writer_recorded() -> Resul
     Ok(())
 }
 
+/// The recorder of a name's copy for one cover in a shared folder.
+async fn recorder(f: &Fixture, path: &std::path::Path) -> Result<Option<String>, Error> {
+    let c = f.db.connect().await?;
+    let mut rows = c
+        .query(
+            "SELECT implementation FROM metadata_files WHERE path=? AND retired=0",
+            [path.to_str().unwrap()],
+        )
+        .await?;
+    Ok(match rows.next().await? {
+        Some(r) => Some(r.get::<String>(0)?),
+        None => None,
+    })
+}
+
+/// One name, two covers, one PNG: Kodi records the shared copy, then its fanart turns GIF. Roksbox
+/// still writes the poster's PNG under the folder's name, so the copy changes hands instead of
+/// being retired.
+#[tokio::test]
+async fn a_left_format_another_writer_still_writes_changes_hands() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for name in ["poster.png", "fanart.png"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(png()));
+    }
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/fanart2.gif".into(),
+        Some(gif(2)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart2.gif")]).await?;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert_eq!(settle(&f, &service).await, None);
+        assert_eq!(fs::read(film.join("fanart.gif"))?, gif(2));
+        assert_eq!(fs::read(film.join("fanart.png"))?, png());
+        assert_eq!(fs::read(film.join("poster.png"))?, png());
+    }
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+    server.abort();
+    Ok(())
+}
+
+/// The other order: Roksbox records the shared PNG before Kodi gives the name, then the poster
+/// turns GIF. Kodi, which ran first and still writes the fanart's PNG there, receives the copy.
+#[tokio::test]
+async fn a_left_format_an_earlier_writer_still_writes_changes_hands() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for name in ["poster.png", "fanart.png"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(png()));
+    }
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster2.gif".into(),
+        Some(gif(3)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    // Without a fanart, only Roksbox gives the folder's name.
+    sources(&f, &[("poster", "poster.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+    // Kodi's identical fanart copy leaves Roksbox's record in place.
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+
+    sources(&f, &[("poster", "poster2.gif"), ("fanart", "fanart.png")]).await?;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert_eq!(settle(&f, &service).await, None);
+        assert_eq!(fs::read(film.join("fanart.gif"))?, gif(3));
+        assert_eq!(fs::read(film.join("poster.gif"))?, gif(3));
+        assert_eq!(fs::read(film.join("fanart.png"))?, png());
+    }
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+    server.abort();
+    Ok(())
+}
+
 /// Two writers that give one name to different covers in the same format conflict visibly: the
 /// writer that recorded the copy keeps it, and the other's differing bytes are refused.
 #[tokio::test]
