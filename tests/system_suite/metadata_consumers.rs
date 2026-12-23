@@ -1856,6 +1856,37 @@ async fn an_image_name_another_writer_still_needs_is_not_retired() -> Result<(),
     Ok(())
 }
 
+/// When the writer that copied a shared image name no longer needs it, the other writer takes the
+/// name over, even with other bytes, instead of calling the file the user's.
+#[tokio::test]
+async fn a_writer_takes_over_an_image_name_another_writer_recorded() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for (name, red) in [("poster.gif", 6), ("fanart.gif", 7)] {
+        images.lock().unwrap().insert(
+            format!("/image.tmdb.org/t/p/original/{name}"),
+            Some(gif(red)),
+        );
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+
+    // Only fanart remains: Roksbox's copy under the folder's name now holds the fanart.
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(7));
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(7));
+    server.abort();
+    Ok(())
+}
+
 /// Roksbox names the poster copy after the title folder.
 #[tokio::test]
 async fn roksbox_names_the_poster_copy_after_the_title_folder() -> Result<(), Error> {

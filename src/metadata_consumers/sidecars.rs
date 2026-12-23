@@ -637,12 +637,13 @@ async fn write_artwork(
     (folder, key, cover, stem): (String, artwork::ArtworkOwner, artwork::CoverType, String),
 ) -> Result<bool> {
     // Bounded below the worker step's idle deadline, which each target renews (`pass`): a stalled
-    // provider defers this copy instead of dropping the pass before its cursor is saved.
-    let fetched = tokio::time::timeout(ARTWORK_FETCH_LIMIT, service.remote(key, cover)).await;
-    let image = match fetched {
-        Ok(Ok(image)) => image,
-        Ok(Err(artwork::Failure::Missing)) => return Ok(false),
-        Ok(Err(_)) | Err(_) => {
+    // provider defers this copy (or answers a cached one) instead of dropping the pass before its
+    // cursor is saved.
+    let deadline = tokio::time::Instant::now() + ARTWORK_FETCH_LIMIT;
+    let image = match service.remote_by(key, cover, Some(deadline)).await {
+        Ok(image) => image,
+        Err(artwork::Failure::Missing) => return Ok(false),
+        Err(_) => {
             return Err(Error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "metadata_artwork_unavailable",
@@ -678,6 +679,7 @@ async fn write_artwork(
             media_leaf: None,
             media_path: None,
             content: image.bytes,
+            shared: true,
         },
     )
     .await?;
@@ -779,6 +781,7 @@ async fn write(
         media_leaf: plan.media_leaf,
         media_path,
         content: plan.content.into_bytes(),
+        shared: false,
     };
     write_file(db, permit, consumer, owner, file).await
 }
@@ -790,6 +793,9 @@ struct Output {
     media_leaf: Option<String>,
     media_path: Option<String>,
     content: Vec<u8>,
+    /// Whether another writer of the title may hand this path over (artwork copies; see
+    /// `write_file`). Documents stay with the writer that recorded them.
+    shared: bool,
 }
 
 async fn write_file(
@@ -805,6 +811,7 @@ async fn write_file(
         media_leaf: media,
         media_path,
         content,
+        shared,
     } = file;
     let path = FsPath::new(&folder).join(&leaf);
     let path = path.to_str().ok_or_else(invalid)?.to_owned();
@@ -812,10 +819,15 @@ async fn write_file(
     let c = db.connect().await?;
     let mut owned = Vec::new();
     let mut interrupted = None;
+    // An image another writer of this title recorded is hrrdarr's too (a title folder named
+    // `poster` gives Roksbox Kodi's poster name): this writer takes the name over with its record,
+    // instead of calling the file the user's. Documents are not handed over: WDTV and Roksbox share
+    // the `.xml` path with different formats, and the second one stays a visible conflict.
     if let Some(r) = c
         .query(
-            "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=? AND media_type=? AND implementation=? AND owner_id=?",
-            params![path.clone(), consumer.media(), consumer.name(), owner],
+            "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=?1 AND media_type=?2 AND owner_id=?4
+             AND (implementation=?3 OR ?5)",
+            params![path.clone(), consumer.media(), consumer.name(), owner, shared],
         )
         .await?
         .next()
@@ -889,11 +901,11 @@ async fn write_file(
         let claimed = c.execute(
         "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,pending_sha256,media_path,written_at)
          VALUES(?1,?2,?3,?4,NULL,?5,?6,?7)
-         ON CONFLICT(path) DO UPDATE SET pending_sha256=excluded.pending_sha256,media_path=excluded.media_path,retired=0,
-           written_at=excluded.written_at
-         WHERE metadata_files.media_type=excluded.media_type AND metadata_files.implementation=excluded.implementation
-           AND metadata_files.owner_id=excluded.owner_id",
-        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path.clone(), at],
+         ON CONFLICT(path) DO UPDATE SET implementation=excluded.implementation,pending_sha256=excluded.pending_sha256,
+           media_path=excluded.media_path,retired=0,written_at=excluded.written_at
+         WHERE metadata_files.media_type=excluded.media_type AND metadata_files.owner_id=excluded.owner_id
+           AND (metadata_files.implementation=excluded.implementation OR ?8)",
+        params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path.clone(), at, shared],
     )
     .await?;
         // Never publish without the claim on record: settlement would leave the file unowned.
@@ -1014,8 +1026,8 @@ enum Pass {
 
 /// An artwork copy could not be fetched (provider or cache unavailable): retried with backoff.
 const ARTWORK_UNAVAILABLE: &str = "metadata_artwork_unavailable";
-/// Longest wait for one artwork image from the provider cache: below the worker step's 45 s idle
-/// deadline, so a copy cannot outlast it.
+/// Longest wait on other requests and the provider for one artwork image: below the worker step's
+/// 45 s idle deadline, so a copy cannot outlast it.
 const ARTWORK_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One pass over every enabled consumer's documents for one owner, from `start`. Later documents
