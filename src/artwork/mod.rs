@@ -562,7 +562,9 @@ impl Service {
 
     /// [`Self::remote`], waiting on other requests and the provider only until `deadline`. A
     /// download still running then counts as a failed one: a cached copy that needed revalidation is
-    /// answered, and the failure is remembered.
+    /// answered, and the failure is remembered. A copy that needed revalidation is also answered when
+    /// the wait for another request or for a download slot runs out; the provider was not asked, so
+    /// no failure is remembered and the copy stays due for revalidation.
     pub(crate) async fn remote_by(
         &self,
         owner: ArtworkOwner,
@@ -579,9 +581,16 @@ impl Service {
                 return Ok(image);
             }
         }
-        let _flight = by(deadline, self.flights.enter((owner, cover)))
-            .await
-            .ok_or(Failure::Unavailable)?;
+        let Some(_flight) = by(deadline, self.flights.enter((owner, cover))).await else {
+            // The request this one waited for is still running: answer a copy due for revalidation.
+            let c = self.db.connect().await?;
+            let entry = registry::entry(&c, owner, cover).await?;
+            return match entry {
+                Some(entry) => self.read(&dir, &entry).await?,
+                None => None,
+            }
+            .ok_or(Failure::Unavailable);
+        };
         // Re-read under the flight: the request this one waited for may have filled the cache.
         let c = self.db.connect().await?;
         let entry = registry::entry(&c, owner, cover).await?;
@@ -609,10 +618,11 @@ impl Service {
         let result = {
             let queue = tokio::time::Instant::now() + FETCH_QUEUE_WAIT;
             let queue = deadline.map_or(queue, |at| queue.min(at));
-            let _slot = tokio::time::timeout_at(queue, self.fetches.acquire())
-                .await
-                .map_err(|_| Failure::Unavailable)?
-                .map_err(|_| Failure::Unavailable)?;
+            // Every download slot stayed busy: the provider was not asked, so a copy due for
+            // revalidation is answered without remembering a failure.
+            let Ok(Ok(_slot)) = tokio::time::timeout_at(queue, self.fetches.acquire()).await else {
+                return stale.map(|(_, image)| image).ok_or(Failure::Unavailable);
+            };
             let fetch = self.fetcher.fetch(
                 &admitted,
                 stale.as_ref().map(|(entry, _)| &entry.validators),

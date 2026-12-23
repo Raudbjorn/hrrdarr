@@ -1589,6 +1589,16 @@ fn png() -> Vec<u8> {
         0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ]
 }
+/// A 1x1 RGB PNG, unlike [`png`].
+fn red_png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x38,
+        0x21, 0x17, 0x05, 0x00, 0x02, 0xf2, 0x01, 0x41, 0xd7, 0x2f, 0xd1, 0x66, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]
+}
 /// A loopback image provider: `Some(bytes)` serves a GIF (or a PNG), `None` answers 503.
 async fn provider(
     axum::extract::State(images): axum::extract::State<Images>,
@@ -1872,6 +1882,48 @@ async fn a_title_folder_that_is_also_a_root_gets_no_artwork() -> Result<(), Erro
     Ok(())
 }
 
+/// A title folder registered as a root while its artwork is being fetched gets no copy: ownership is
+/// checked again once the provider has answered.
+#[tokio::test]
+async fn a_root_registered_during_the_artwork_fetch_gets_no_artwork() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = f.dir.join("movies/Film");
+    let (db, path) = (f.db.clone(), film.to_str().unwrap().to_owned());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let app = axum::Router::new().fallback(move || {
+        let (db, path) = (db.clone(), path.clone());
+        async move {
+            db.connect()
+                .await
+                .unwrap()
+                .execute(
+                    "INSERT OR IGNORE INTO root_folders(media_type,path) VALUES('movies',?)",
+                    [path],
+                )
+                .await
+                .unwrap();
+            ([("content-type", "image/gif")], gif(4))
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = hrrdarr::artwork::Service::with_loopback_fixture(f.db.clone(), port)
+        .expect("artwork service");
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let affected = film.join("poster").to_str().unwrap().to_owned();
+    let failed = Some((
+        "failed".into(),
+        Some("metadata_consumer_changed".into()),
+        Some(affected),
+    ));
+    assert_eq!(settle(&f, &service).await, failed);
+    assert!(!film.join("poster.gif").exists());
+    server.abort();
+    Ok(())
+}
+
 /// Two writers can give an image the same name (a title folder named `poster` gives Roksbox Kodi's
 /// poster name). When Kodi no longer needs that name, the file stays while Roksbox does.
 #[tokio::test]
@@ -2087,6 +2139,49 @@ async fn a_left_format_an_earlier_writer_still_writes_changes_hands() -> Result<
         assert_eq!(fs::read(film.join("poster.gif"))?, gif(3));
         assert_eq!(fs::read(film.join("fanart.png"))?, png());
     }
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+    server.abort();
+    Ok(())
+}
+
+/// Roksbox holds `fanart.png` (the poster, in a title folder named `fanart`). When the poster turns
+/// GIF and Kodi's fanart becomes another PNG in the same refresh, Roksbox no longer writes that
+/// file, so Kodi takes it over with the new bytes instead of failing it as a user-owned file.
+#[tokio::test]
+async fn a_writer_leaving_a_shared_name_does_not_block_its_new_bytes() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let other = red_png();
+    let images: Images = Arc::default();
+    for (name, bytes) in [
+        ("poster.png", png()),
+        ("poster2.gif", gif(3)),
+        ("fanart2.png", other.clone()),
+    ] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(bytes));
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+
+    sources(&f, &[("poster", "poster2.gif"), ("fanart", "fanart2.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.png"))?, other);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(3));
     assert_eq!(
         recorder(&f, &film.join("fanart.png")).await?.as_deref(),
         Some("kodi")

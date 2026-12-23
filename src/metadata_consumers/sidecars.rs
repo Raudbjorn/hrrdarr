@@ -678,12 +678,39 @@ async fn write_artwork(
     };
     let leaf = format!("{stem}.{extension}");
     // Writers that give this name to the same cover write the same bytes, so neither keeps the copy
-    // from the other; only a writer giving the name to another cover is spared.
+    // from the other; only a writer giving the name to another cover is spared from retirement.
     let names: Vec<&'static str> = users
         .iter()
         .filter(|(_, given)| *given != cover)
         .map(|(name, _)| *name)
         .collect();
+    // A writer that gives this name to another cover writes it with that cover's extension, which
+    // may be one this writer just left (Kodi's fanart turns GIF while a title folder named `fanart`
+    // gives Roksbox the poster's PNG). Such a copy changes hands instead of being retired, whichever
+    // writer runs first. Only a writer still writing this very file keeps it from this one; one whose
+    // extension cannot be learnt now keeps it too, and the job is deferred after the write so the
+    // copy is reconciled on the retry rather than taking one another writer needs.
+    let mut handover = Vec::new();
+    let mut spared = Vec::new();
+    let mut unknown = false;
+    for (user, given) in users.iter().filter(|(_, given)| *given != cover) {
+        match service.remote_by(key, *given, Some(deadline)).await {
+            Ok(image) => {
+                if let Some((_, e)) = IMAGE_EXTENSIONS.iter().find(|(m, _)| *m == image.mime) {
+                    let name = format!("{stem}.{e}");
+                    if name == leaf {
+                        spared.push(*user);
+                    }
+                    handover.push((name, *user));
+                }
+            }
+            Err(artwork::Failure::Missing) => {}
+            Err(_) => {
+                unknown = true;
+                spared.push(*user);
+            }
+        }
+    }
     let path = FsPath::new(&folder).join(&leaf);
     let path = path.to_str().ok_or_else(invalid)?.to_owned();
     import::validate_path(&path).map_err(|_| invalid())?;
@@ -695,6 +722,11 @@ async fn write_artwork(
         .await?
         .is_some()
     {
+        return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
+    }
+    // Checked again after the provider answered: the folder may have become another title's or a
+    // root folder meanwhile (`targets`).
+    if !render::sole_owner(&c, &folder).await? {
         return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
     }
     drop(c);
@@ -709,31 +741,15 @@ async fn write_artwork(
             media_leaf: None,
             media_path: None,
             content: image.bytes,
-            takeover: Some(names.clone()),
+            takeover: Some(spared),
         },
     )
     .await?;
-    // A writer that gives this name to another cover writes it with that cover's extension, which
-    // may be one this writer just left (Kodi's fanart turns GIF while a title folder named `fanart`
-    // gives Roksbox the poster's PNG). Such a copy changes hands instead of being retired, whichever
-    // writer runs first. An extension that cannot be learnt now retires nothing and defers the job,
-    // so the stale copy is reconciled on the retry rather than taking one another writer needs.
-    let mut handover = Vec::new();
-    for (user, given) in users.iter().filter(|(_, given)| *given != cover) {
-        match service.remote_by(key, *given, Some(deadline)).await {
-            Ok(image) => {
-                if let Some((_, e)) = IMAGE_EXTENSIONS.iter().find(|(m, _)| *m == image.mime) {
-                    handover.push((format!("{stem}.{e}"), *user));
-                }
-            }
-            Err(artwork::Failure::Missing) => {}
-            Err(_) => {
-                return Err(Error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "metadata_artwork_unavailable",
-                ));
-            }
-        }
+    if unknown {
+        return Err(Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "metadata_artwork_unavailable",
+        ));
     }
     // The same name with another extension (the provider changed format) is now stale, including a
     // copy another writer recorded, unless that writer still gives the name: it may hold another
