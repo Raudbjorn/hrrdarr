@@ -191,10 +191,17 @@ fn apply(
     Ok(Outcome::UserOwned)
 }
 
-/// The fixed hidden name a write (`write`) or a retirement (`retire`) parks bytes under for `leaf`.
-/// It is the same on every pass, so bytes a crash left parked are found and settled by the next one.
+/// The hidden name a write (`write`) or a retirement (`retire`) parks bytes under for `leaf`:
+/// `.hrrdarr-<kind>.<leaf>`, which names the document it belongs to, so a folder sweep (`settle`)
+/// finds it again even after the document was renamed. A name too long for that falls back to a
+/// fixed hash of `leaf`, which only that document's own operations settle.
 fn parked(kind: &str, leaf: &str) -> String {
-    format!(".hrrdarr-{kind}-{}", &hex(leaf.as_bytes())[..16])
+    let named = format!(".hrrdarr-{kind}.{leaf}");
+    if named.len() <= NAME_MAX {
+        named
+    } else {
+        format!(".hrrdarr-{kind}-{}", &hex(leaf.as_bytes())[..16])
+    }
 }
 
 /// Settles bytes an interrupted write or retirement left at `name` for `leaf`: hrrdarr's (`owned`)
@@ -227,9 +234,25 @@ fn recover(
 /// Settles whatever an interrupted write or retirement left parked for `leaf`, under either name,
 /// before anything about the path is judged. `owned` must be the ownership recorded before this
 /// operation, so bytes put back here are never mistaken for a claim it is about to make.
+/// Bytes parked for other names in the folder (a document renamed after a crash left its bytes
+/// parked) are swept too: nothing recorded vouches for them here, so they go back to the name they
+/// were parked from, or are kept beside it.
 fn settle(dir: &File, leaf: &str, owned: &[String]) -> std::result::Result<(), &'static str> {
     recover(dir, &parked("write", leaf), leaf, owned)?;
-    recover(dir, &parked("retire", leaf), leaf, owned)
+    recover(dir, &parked("retire", leaf), leaf, owned)?;
+    let names: Vec<String> = fs::Dir::read_from(dir)
+        .map_err(|_| "metadata_consumer_filesystem_unavailable")?
+        .filter_map(|entry| entry.ok()?.file_name().to_str().ok().map(str::to_owned))
+        .collect();
+    for name in names {
+        let other = ["write", "retire"]
+            .iter()
+            .find_map(|kind| name.strip_prefix(&format!(".hrrdarr-{kind}.")));
+        if let Some(other) = other.filter(|other| !other.is_empty() && *other != leaf) {
+            recover(dir, &name, other, &[])?;
+        }
+    }
+    Ok(())
 }
 
 /// The longest file name the kept copy may have (Linux `NAME_MAX`).
@@ -1287,6 +1310,26 @@ mod tests {
         std::fs::write(tmp.path().join(parked("write", "a.nfo")), b"edit").unwrap();
         assert_eq!(remove(&path, &[hex(b"ours")]), Ok(()));
         assert_eq!(contents(tmp.path()), [("a.nfo".into(), b"edit".to_vec())]);
+    }
+
+    /// Bytes parked under a document's old name (it was renamed before the next pass) are swept
+    /// back to that name by any write in the folder; a name too long to describe uses a hash.
+    #[test]
+    fn a_sweep_returns_bytes_parked_under_a_renamed_documents_old_name() {
+        let (tmp, dir) = folder();
+        assert_eq!(parked("write", "old.nfo"), ".hrrdarr-write.old.nfo");
+        let long = "x".repeat(250);
+        assert!(parked("write", &long).starts_with(".hrrdarr-write-"));
+        std::fs::write(tmp.path().join(parked("write", "old.nfo")), b"edit").unwrap();
+        std::fs::write(tmp.path().join(parked("retire", "gone.nfo")), b"other").unwrap();
+        assert_eq!(settle(&dir, "new.nfo", &[]), Ok(()));
+        assert_eq!(
+            contents(tmp.path()),
+            [
+                ("gone.nfo".into(), b"other".to_vec()),
+                ("old.nfo".into(), b"edit".to_vec()),
+            ]
+        );
     }
 
     /// A kept copy of a long name is shortened so it stays a valid file name.

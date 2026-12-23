@@ -1515,12 +1515,12 @@ async fn a_parked_edit_put_back_by_a_pass_is_never_claimed() -> Result<(), Error
     )
     .await?;
     // A crash between the exchanges left the edit parked and the path empty.
-    let parked = format!(".hrrdarr-write-{}", &metadata_hash("Feature.nfo")[..16]);
-    fs::rename(&nfo, folder.join(&parked))?;
+    let parked = ".hrrdarr-write.Feature.nfo";
+    fs::rename(&nfo, folder.join(parked))?;
     refreshed(&f, "movies", 7).await?;
     assert!(run(&f).await);
     assert_eq!(fs::read_to_string(&nfo)?, edit);
-    assert!(!folder.join(&parked).exists());
+    assert!(!folder.join(parked).exists());
     // Still the user's: a different render fails instead of replacing it.
     retitled(&f, "Fourth").await?;
     assert!(run(&f).await);
