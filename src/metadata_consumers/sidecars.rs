@@ -237,7 +237,12 @@ fn recover(
 /// Bytes parked for other names in the folder (a document renamed after a crash left its bytes
 /// parked) are swept too: nothing recorded vouches for them here, so they go back to the name they
 /// were parked from, or are kept beside it.
-fn settle(dir: &File, leaf: &str, owned: &[String]) -> std::result::Result<(), &'static str> {
+fn settle(
+    dir: &File,
+    leaf: &str,
+    owned: &[String],
+    siblings: &Siblings,
+) -> std::result::Result<(), &'static str> {
     recover(dir, &parked("write", leaf), leaf, owned)?;
     recover(dir, &parked("retire", leaf), leaf, owned)?;
     const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
@@ -256,7 +261,8 @@ fn settle(dir: &File, leaf: &str, owned: &[String]) -> std::result::Result<(), &
             .find_map(|kind| name.strip_prefix(&format!(".hrrdarr-{kind}.")))
             .filter(|other| !other.is_empty());
         if let Some(other) = named {
-            recover(dir, name, other, &[])?;
+            let theirs = siblings.get(other).map_or(&[][..], Vec::as_slice);
+            recover(dir, name, other, theirs)?;
         } else if ["write", "retire"].iter().any(|kind| hashed(name, kind)) {
             // The hash form of a long name cannot be traced back to its document, so its bytes
             // are made visible instead of staying hidden: never deleted, never claimed.
@@ -264,6 +270,35 @@ fn settle(dir: &File, leaf: &str, owned: &[String]) -> std::result::Result<(), &
         }
     }
     Ok(())
+}
+
+/// The ownership recorded for every document directly in a folder, by name: the hashes a sweep
+/// (`settle`) judges a sibling's parked bytes by, so hrrdarr's own are removed, not kept.
+type Siblings = std::collections::HashMap<String, Vec<String>>;
+
+async fn siblings(c: &Connection, folder: &str) -> Result<Siblings> {
+    let mut rows = c
+        .query(
+            "SELECT path,sha256,pending_sha256 FROM metadata_files WHERE substr(path,1,length(?1))=?1",
+            [format!("{folder}/")],
+        )
+        .await?;
+    let mut out = Siblings::new();
+    while let Some(r) = rows.next().await? {
+        let path: String = r.get(0)?;
+        let file = FsPath::new(&path);
+        if file.parent() != Some(FsPath::new(folder)) {
+            continue;
+        }
+        if let Some(name) = file.file_name().and_then(|n| n.to_str()) {
+            out.entry(name.to_owned()).or_default().extend(
+                [r.get::<Option<String>>(1)?, r.get::<Option<String>>(2)?]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `name` is the hash form of a parking name (`.hrrdarr-<kind>-<16 hex>`).
@@ -454,11 +489,12 @@ async fn write(
     // or promoted until the disk can say whose the file is.
     let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
     let recorded = owned.clone();
+    let neighbours = siblings(&c, &plan.folder).await?;
     let disk = tokio::task::spawn_blocking(move || {
         let _permit = held;
         let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
         // Bytes a crash left parked go back (or away) first, judged by the recorded ownership.
-        settle(&dir, &leaf, &recorded).map_err(|_| ())?;
+        settle(&dir, &leaf, &recorded, &neighbours).map_err(|_| ())?;
         match existing(&dir, &leaf) {
             Ok(None) => Ok(Disk::Empty),
             Ok(Some(bytes)) => Ok(Disk::File(hex(&bytes))),
@@ -809,9 +845,15 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
     for (path, owned) in due {
         let target = path.clone();
         let held = permit.clone();
+        let parent = FsPath::new(&path)
+            .parent()
+            .and_then(|p| p.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let neighbours = siblings(&db.connect().await?, &parent).await?;
         let removed = tokio::task::spawn_blocking(move || {
             let _permit = held;
-            remove(&target, &owned)
+            remove(&target, &owned, &neighbours)
         })
         .await
         .map_err(|_| unavailable())?;
@@ -839,7 +881,11 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
 }
 
 /// Unlinks `path` if its bytes hash to one of `owned`; leaves anything else.
-fn remove(path: &str, owned: &[String]) -> std::result::Result<(), &'static str> {
+fn remove(
+    path: &str,
+    owned: &[String],
+    siblings: &Siblings,
+) -> std::result::Result<(), &'static str> {
     const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
     let file = FsPath::new(path);
     let (Some(parent), Some(leaf)) = (file.parent(), file.file_name().and_then(|n| n.to_str()))
@@ -855,7 +901,7 @@ fn remove(path: &str, owned: &[String]) -> std::result::Result<(), &'static str>
     // Bytes an interrupted retirement parked are settled first, so an edit parked by a crash is
     // back at its name (and then left alone) before the path is judged.
     let aside = parked("retire", leaf);
-    settle(&dir, leaf, owned)?;
+    settle(&dir, leaf, owned, siblings)?;
     match existing(&dir, leaf) {
         Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {}
         Ok(_) | Err(true) => return Ok(()),
@@ -1311,17 +1357,20 @@ mod tests {
         let path = file.to_str().unwrap().to_owned();
         // An interrupted retirement parked the user's edit; the name is free: it goes back.
         std::fs::write(tmp.path().join(parked("retire", "a.nfo")), b"edit").unwrap();
-        assert_eq!(remove(&path, &[hex(b"ours")]), Ok(()));
+        assert_eq!(remove(&path, &[hex(b"ours")], &Siblings::new()), Ok(()));
         assert_eq!(contents(tmp.path()), [("a.nfo".into(), b"edit".to_vec())]);
         // An interrupted retirement parked hrrdarr's bytes: they go.
         std::fs::remove_file(&file).unwrap();
         std::fs::write(tmp.path().join(parked("retire", "a.nfo")), b"ours").unwrap();
-        assert_eq!(remove(&path, &[hex(b"ours")]), Ok(()));
+        assert_eq!(remove(&path, &[hex(b"ours")], &Siblings::new()), Ok(()));
         assert_eq!(contents(tmp.path()), []);
         // An interrupted write left the user's edit parked under the new document: kept beside it.
         std::fs::write(&file, b"new").unwrap();
         std::fs::write(tmp.path().join(parked("write", "a.nfo")), b"edit").unwrap();
-        assert_eq!(settle(&dir, "a.nfo", &[hex(b"new")]), Ok(()));
+        assert_eq!(
+            settle(&dir, "a.nfo", &[hex(b"new")], &Siblings::new()),
+            Ok(())
+        );
         assert_eq!(
             apply(&dir, "a.nfo", b"new", &[hex(b"new")]),
             Ok(Outcome::Unchanged)
@@ -1339,7 +1388,7 @@ mod tests {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
         std::fs::write(tmp.path().join(parked("write", "a.nfo")), b"edit").unwrap();
-        assert_eq!(remove(&path, &[hex(b"ours")]), Ok(()));
+        assert_eq!(remove(&path, &[hex(b"ours")], &Siblings::new()), Ok(()));
         assert_eq!(contents(tmp.path()), [("a.nfo".into(), b"edit".to_vec())]);
     }
 
@@ -1355,7 +1404,11 @@ mod tests {
         std::fs::write(tmp.path().join(parked("retire", "gone.nfo")), b"other").unwrap();
         // A long name's hash-form parking file, left by a document since renamed: made visible.
         std::fs::write(tmp.path().join(parked("write", &long)), b"long edit").unwrap();
-        assert_eq!(settle(&dir, "new.nfo", &[]), Ok(()));
+        // A sibling whose parked bytes are recorded as hrrdarr's (a staged render): removed, not kept.
+        std::fs::write(tmp.path().join("staged.nfo"), b"current").unwrap();
+        std::fs::write(tmp.path().join(parked("write", "staged.nfo")), b"render").unwrap();
+        let siblings = Siblings::from([("staged.nfo".to_owned(), vec![hex(b"render")])]);
+        assert_eq!(settle(&dir, "new.nfo", &[], &siblings), Ok(()));
         assert_eq!(
             contents(tmp.path())
                 .into_iter()
@@ -1365,11 +1418,15 @@ mod tests {
                 ("gone.nfo".into(), b"other".to_vec()),
                 ("hrrdarr-kept".into(), b"long edit".to_vec()),
                 ("old.nfo".into(), b"edit".to_vec()),
+                ("staged.nfo".into(), b"current".to_vec()),
             ]
         );
         // The document's own hash-form parking file is settled by its own name, not made visible.
         std::fs::write(tmp.path().join(parked("write", &long)), b"mine").unwrap();
-        assert_eq!(settle(&dir, &long, &[hex(b"mine")]), Ok(()));
+        assert_eq!(
+            settle(&dir, &long, &[hex(b"mine")], &Siblings::new()),
+            Ok(())
+        );
         assert!(!tmp.path().join(parked("write", &long)).exists());
         assert!(!tmp.path().join(&long).exists());
     }
@@ -1412,7 +1469,7 @@ mod tests {
         let owned = [hex(b"ours")];
         // Untouched: removed.
         std::fs::write(&file, b"ours").unwrap();
-        assert_eq!(remove(&path, &owned), Ok(()));
+        assert_eq!(remove(&path, &owned, &Siblings::new()), Ok(()));
         assert_eq!(contents(tmp.path()), []);
         // Saved over after the ownership read: the edit is put back.
         std::fs::write(&file, b"ours").unwrap();
@@ -1422,7 +1479,7 @@ mod tests {
                 save(&folder, "a.nfo", b"edit")
             }
         });
-        assert_eq!(remove(&path, &owned), Ok(()));
+        assert_eq!(remove(&path, &owned, &Siblings::new()), Ok(()));
         assert_eq!(contents(tmp.path()), [("a.nfo".into(), b"edit".to_vec())]);
         // And a newer file at the name while it was aside: both are kept.
         std::fs::write(&file, b"ours").unwrap();
@@ -1432,7 +1489,7 @@ mod tests {
             "aside" => save(&folder, "a.nfo", b"newer"),
             _ => {}
         });
-        let outcome = remove(&path, &owned);
+        let outcome = remove(&path, &owned, &Siblings::new());
         on_race(|_| {});
         assert_eq!(outcome, Ok(()));
         assert_eq!(
