@@ -1763,6 +1763,99 @@ async fn artwork_copies_follow_recorded_sources_and_leave_with_them() -> Result<
     Ok(())
 }
 
+/// Moves the fixture film (and its media file) into the title folder `name`.
+async fn relocated(f: &Fixture, name: &str) -> Result<PathBuf, Error> {
+    let folder = f.dir.join("movies").join(name);
+    fs::create_dir_all(&folder)?;
+    fs::rename(
+        f.dir.join("movies/Film/Feature.mkv"),
+        folder.join("Feature.mkv"),
+    )?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "UPDATE movies SET path=? WHERE id=7",
+        [folder.to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "UPDATE movie_files SET path=? WHERE id=8",
+        [folder.join("Feature.mkv").to_str().unwrap()],
+    )
+    .await?;
+    Ok(folder)
+}
+async fn roksbox_on(f: &Fixture) {
+    f.call(
+        "PUT",
+        "movies",
+        "/roksbox",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+}
+
+/// A title folder whose name cannot name a file gets no Roksbox poster copy; the Roksbox document
+/// and the other writers' images are still written.
+#[tokio::test]
+async fn an_unusable_folder_name_skips_only_the_roksbox_copy() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let name = "x".repeat(245);
+    let film = relocated(&f, &name).await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.gif".into(),
+        Some(gif(4)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert!(film.join("Feature.xml").exists());
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(4));
+    assert!(!film.join(format!("{name}.gif")).exists());
+    server.abort();
+    Ok(())
+}
+
+/// Two writers can give an image the same name (a title folder named `poster` gives Roksbox Kodi's
+/// poster name). When Kodi no longer needs that name, the file stays while Roksbox does.
+#[tokio::test]
+async fn an_image_name_another_writer_still_needs_is_not_retired() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for name in ["poster.gif", "fanart.gif"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(gif(6)));
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+
+    // Only fanart remains: Kodi copies it, and Roksbox falls back to it under the folder's name.
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(6));
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+    server.abort();
+    Ok(())
+}
+
 /// Roksbox names the poster copy after the title folder.
 #[tokio::test]
 async fn roksbox_names_the_poster_copy_after_the_title_folder() -> Result<(), Error> {

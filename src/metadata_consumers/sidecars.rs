@@ -437,6 +437,37 @@ const IMAGE_EXTENSIONS: [(&str, &str); 4] = [
 
 /// Upstream artwork names: Kodi writes every title cover as `<cover type>.<ext>`; WDTV writes the
 /// poster (or the first cover) as `folder.<ext>`; Roksbox writes it as `<folder name>.<ext>`.
+/// The image names (without extension) `consumer` gives a title's `covers` in `folder`: Kodi one per
+/// cover type, WDTV the poster as `folder`, Roksbox the poster after the title folder. A folder name
+/// that cannot name a file gives Roksbox no image; its documents are still written.
+fn stems(
+    consumer: Consumer,
+    covers: &[artwork::CoverType],
+    folder: &str,
+) -> Vec<(artwork::CoverType, String)> {
+    use Consumer::*;
+    let poster = covers
+        .iter()
+        .copied()
+        .find(|c| c.as_str() == "poster")
+        .or_else(|| covers.first().copied());
+    match consumer {
+        KodiTv | KodiMovie => covers.iter().map(|c| (*c, c.as_str().to_owned())).collect(),
+        WdtvTv | WdtvMovie => poster
+            .map(|c| (c, "folder".to_owned()))
+            .into_iter()
+            .collect(),
+        RoksboxTv | RoksboxMovie => poster
+            .and_then(|c| {
+                let name = FsPath::new(folder).file_name()?.to_str()?;
+                (!name.starts_with('.') && name.len() <= 240).then(|| (c, name.to_owned()))
+            })
+            .into_iter()
+            .collect(),
+        Plex | MediaBrowser => vec![],
+    }
+}
+
 /// Season posters and episode stills have no recorded source and are not written.
 async fn artwork_targets(
     c: &Connection,
@@ -483,27 +514,16 @@ async fn artwork_targets(
             covers.push(cover);
         }
     }
-    let poster = covers
-        .iter()
-        .copied()
-        .find(|c| c.as_str() == "poster")
-        .or_else(|| covers.first().copied());
-    let named: Vec<(artwork::CoverType, String)> = match consumer {
-        KodiTv | KodiMovie => covers.iter().map(|c| (*c, c.as_str().to_owned())).collect(),
-        WdtvTv | WdtvMovie => poster
-            .map(|c| (c, "folder".to_owned()))
-            .into_iter()
-            .collect(),
-        _ => {
-            let name = FsPath::new(folder)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|n| !n.starts_with('.') && n.len() <= 240)
-                .ok_or_else(invalid)?;
-            poster.map(|c| (c, name.to_owned())).into_iter().collect()
+    let named = stems(consumer, &covers, folder);
+    // A name another enabled writer gives this title's images is kept too (a title folder named
+    // `poster` gives Roksbox Kodi's poster name), so this writer's prune never retires a file that
+    // writer still needs.
+    let mut keep: Vec<String> = named.iter().map(|(_, stem)| stem.clone()).collect();
+    for other in consumer.catalog() {
+        if other.name() != consumer.name() && other.setting(c).await?.enabled {
+            keep.extend(stems(other, &covers, folder).into_iter().map(|(_, s)| s));
         }
-    };
-    let keep = named.iter().map(|(_, stem)| stem.clone()).collect();
+    }
     let mut out: Vec<Target> = named
         .into_iter()
         .map(|(cover, stem)| Target::Artwork {
@@ -616,10 +636,13 @@ async fn write_artwork(
     owner: i64,
     (folder, key, cover, stem): (String, artwork::ArtworkOwner, artwork::CoverType, String),
 ) -> Result<bool> {
-    let image = match service.remote(key, cover).await {
-        Ok(image) => image,
-        Err(artwork::Failure::Missing) => return Ok(false),
-        Err(_) => {
+    // Bounded below the worker step's idle deadline, which each target renews (`pass`): a stalled
+    // provider defers this copy instead of dropping the pass before its cursor is saved.
+    let fetched = tokio::time::timeout(ARTWORK_FETCH_LIMIT, service.remote(key, cover)).await;
+    let image = match fetched {
+        Ok(Ok(image)) => image,
+        Ok(Err(artwork::Failure::Missing)) => return Ok(false),
+        Ok(Err(_)) | Err(_) => {
             return Err(Error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "metadata_artwork_unavailable",
@@ -991,6 +1014,9 @@ enum Pass {
 
 /// An artwork copy could not be fetched (provider or cache unavailable): retried with backoff.
 const ARTWORK_UNAVAILABLE: &str = "metadata_artwork_unavailable";
+/// Longest wait for one artwork image from the provider cache: below the worker step's 45 s idle
+/// deadline, so a copy cannot outlast it.
+const ARTWORK_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One pass over every enabled consumer's documents for one owner, from `start`. Later documents
 /// are still written after a failure; the first failure is reported. At least one document is
@@ -1048,6 +1074,8 @@ async fn pass(
                 });
             }
             handled += 1;
+            // Each target renews the worker step's idle deadline; one target stays within it.
+            let _ = import::WORKER_HASH.try_with(|progress| progress.send_replace(()));
             let result = match (target, service) {
                 (Target::Document(target), _) => {
                     let episode = target.episode_id;

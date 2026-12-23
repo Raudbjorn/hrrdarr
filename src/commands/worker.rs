@@ -449,7 +449,14 @@ async fn step(
         }
         let Some(command) = claim(db).await? else {
             // Metadata sidecars are written only when no command waits, so they never delay one.
-            return match crate::metadata_consumers::sidecars::execute_due(db, artwork).await {
+            // Each target the pass handles renews this step's idle deadline.
+            return match crate::import::WORKER_HASH
+                .scope(
+                    progress.clone(),
+                    crate::metadata_consumers::sidecars::execute_due(db, artwork),
+                )
+                .await
+            {
                 Ok(ran) => Ok(ran),
                 Err(code) => {
                     eprintln!("event=metadata_sidecar_error code={code}");
