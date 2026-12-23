@@ -225,7 +225,7 @@ pub(crate) async fn submit(
     let fingerprint = digest(release.guid.as_bytes());
     let title = release.title.clone();
     let release = release.into_release(source.media_type, protocol, &config.get::<String>(0)?)?;
-    let mut operation = crate::search::operation_evidence()
+    let mut operation = crate::search::operation_evidence(&db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
     crate::search::evaluate_with_evidence(
         &c,

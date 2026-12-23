@@ -136,11 +136,11 @@ impl std::ops::DerefMut for Operation {
         &mut self.evidence
     }
 }
-pub(crate) fn operation() -> Result<Operation> {
-    static ADMISSION: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::OnceLock::new();
-    let permit = ADMISSION
-        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)))
+// The limit belongs to the open database: one per server, and independent servers sharing a
+// process (as in the integration suites) do not refuse each other's work.
+pub(crate) fn operation(db: &crate::db::Database) -> Result<Operation> {
+    let permit = db
+        .release_operations
         .clone()
         .try_acquire_owned()
         .map_err(|_| SearchError("release_term_busy"))?;

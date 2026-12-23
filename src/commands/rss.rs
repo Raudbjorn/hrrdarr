@@ -614,7 +614,7 @@ async fn capture_feed(
     progress: worker::FetchProgress,
 ) -> Result<()> {
     let t = command.target;
-    let mut operation = crate::search::operation_evidence()
+    let mut operation = crate::search::operation_evidence(db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
     let mut releases = Vec::new();
     let mut query_index = 0;
@@ -2157,7 +2157,7 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, command: RssComma
     let id=c.query("SELECT id FROM rss_candidates WHERE command_id=? AND (status='prepared' OR (status='pending' AND (not_before IS NULL OR not_before<=?))) ORDER BY created_at,id LIMIT 1",params![command.id.to_string(),now()?]).await?.next().await?.map(|r|r.get::<String>(0)).transpose()?;
     if let Some(id) = id {
         let id = Uuid::parse_str(&id).map_err(|_| bad())?;
-        let mut operation = match crate::search::operation_evidence() {
+        let mut operation = match crate::search::operation_evidence(db) {
             Ok(value) => value,
             Err(error) => return settle_error(db, &command, error.0).await,
         };
@@ -2256,7 +2256,7 @@ async fn settle_due_error(c: &Connection, id: Uuid, error: Error) -> Result<()> 
 }
 pub(super) async fn run_due(db: &Database, client: &RefreshClient, id: Uuid) -> Result<()> {
     let c = connection(db).await?;
-    let mut operation = crate::search::operation_evidence()
+    let mut operation = crate::search::operation_evidence(db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
     let work =
         match pending::select_work(db, client, candidate(&c, id).await?, &mut operation).await {

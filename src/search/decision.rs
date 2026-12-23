@@ -34,6 +34,8 @@ fn id_agrees(actual: Option<i64>, supplied: Option<u32>) -> bool {
 }
 
 /// Evaluates current library facts, never supplied numeric targets or client categories alone.
+/// One release with its own evidence. Servers use `evaluate_with_evidence` under a database's
+/// operation permit; matcher CPU admission applies to both.
 pub async fn evaluate(
     c: &Connection,
     media: MediaDomain,
@@ -42,7 +44,7 @@ pub async fn evaluate(
     context: SearchContext,
     now: i64,
 ) -> Result<ReleaseDecision> {
-    let mut operation = super::operation_evidence()?;
+    let mut operation = crate::release_profile_terms::OperationEvidence::default();
     evaluate_with_evidence(c, media, indexer, release, context, now, &mut operation).await
 }
 pub(crate) async fn evaluate_with_evidence(
