@@ -2093,13 +2093,18 @@ async fn a_writer_sharing_the_cover_updates_a_copy_another_recorded() -> Result<
     Ok(())
 }
 
-/// A copy its writer retired (Kodi's fanart turned GIF while Roksbox was off) is free to take: a
-/// writer enabled before cleanup that writes the same bytes keeps it.
-#[tokio::test]
-async fn a_retired_copy_another_writer_writes_again_is_kept() -> Result<(), Error> {
-    let f = Fixture::new().await?;
-    kodi_movie(&f).await?;
-    let film = relocated(&f, "fanart").await?;
+/// The relocated title folder, the artwork service and its image server.
+type RetiredFanart = (
+    PathBuf,
+    Arc<hrrdarr::artwork::Service>,
+    tokio::task::JoinHandle<()>,
+);
+
+/// Kodi's fanart turns GIF while Roksbox is off: one pass writes the GIF and retires the PNG, which
+/// no enabled writer gives, leaving the retired copy on disk until cleanup.
+async fn retired_kodi_fanart(f: &Fixture) -> Result<RetiredFanart, Error> {
+    kodi_movie(f).await?;
+    let film = relocated(f, "fanart").await?;
     let images: Images = Arc::default();
     for name in ["poster.png", "fanart.png"] {
         images
@@ -2111,14 +2116,13 @@ async fn a_retired_copy_another_writer_writes_again_is_kept() -> Result<(), Erro
         "/image.tmdb.org/t/p/original/fanart2.gif".into(),
         Some(gif(2)),
     );
-    let (service, server) = artwork_service(&f, &images).await?;
-    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.png")]).await?;
-    refreshed(&f, "movies", 7).await?;
-    assert_eq!(settle(&f, &service).await, None);
+    let (service, server) = artwork_service(f, &images).await?;
+    sources(f, &[("poster", "poster.png"), ("fanart", "fanart.png")]).await?;
+    refreshed(f, "movies", 7).await?;
+    assert_eq!(settle(f, &service).await, None);
 
-    // One pass: Kodi writes the GIF and retires its PNG, which no enabled writer gives.
-    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart2.gif")]).await?;
-    refreshed(&f, "movies", 7).await?;
+    sources(f, &[("poster", "poster.png"), ("fanart", "fanart2.gif")]).await?;
+    refreshed(f, "movies", 7).await?;
     let c = f.db.connect().await?;
     c.execute(
         "UPDATE metadata_write_jobs SET next_attempt_at=0 WHERE state='pending'",
@@ -2140,6 +2144,15 @@ async fn a_retired_copy_another_writer_writes_again_is_kept() -> Result<(), Erro
         .await,
         1
     );
+    Ok((film, service, server))
+}
+
+/// A copy its writer retired is free to take: a writer enabled before cleanup that writes the same
+/// bytes keeps it.
+#[tokio::test]
+async fn a_retired_copy_another_writer_writes_again_is_kept() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    let (film, service, server) = retired_kodi_fanart(&f).await?;
     // Roksbox arrives before cleanup; its pending pass holds the removal.
     roksbox_on(&f).await;
     refreshed(&f, "movies", 7).await?;
@@ -2150,6 +2163,26 @@ async fn a_retired_copy_another_writer_writes_again_is_kept() -> Result<(), Erro
         recorder(&f, &film.join("fanart.png")).await?.as_deref(),
         Some("roksbox")
     );
+    server.abort();
+    Ok(())
+}
+
+/// The hash rule still decides a retired copy's claim: bytes the user replaced it with stay the
+/// user's, are reported, and survive cleanup.
+#[tokio::test]
+async fn a_retired_copy_the_user_replaced_stays_the_users() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    let (film, service, server) = retired_kodi_fanart(&f).await?;
+    fs::write(film.join("fanart.png"), gif(9))?;
+    roksbox_on(&f).await;
+    refreshed(&f, "movies", 7).await?;
+    let (state, error, _) = settle(&f, &service).await.expect("the claim is reported");
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read(film.join("fanart.png"))?, gif(9));
+    assert_eq!(recorder(&f, &film.join("fanart.png")).await?, None);
     server.abort();
     Ok(())
 }
