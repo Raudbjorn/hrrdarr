@@ -73,6 +73,15 @@ pub async fn start_with_metadata(
     metadata: Arc<crate::metadata::MetadataClient>,
 ) -> Result<Runtime> {
     let owner = acquire(&db, &client).await?;
+    // Metadata sidecar artwork is copied from the provider cache beside the database. Without a
+    // cache (its HTTP client could not be built) documents are still written; artwork is skipped.
+    let artwork = match crate::artwork::Service::new(db.clone()) {
+        Ok(service) => Some(service),
+        Err(_) => {
+            eprintln!("event=metadata_sidecar_artwork_disabled code=artwork_service_unavailable");
+            None
+        }
+    };
     let (stop, mut stopping) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let _owner = owner;
@@ -102,7 +111,7 @@ pub async fn start_with_metadata(
                 }
             }
             // Failures are logged and recovered inside; the next tick retries.
-            let _ = iteration(&db, &client, &metadata, &mut renames).await;
+            let _ = iteration(&db, &client, &metadata, artwork.as_deref(), &mut renames).await;
         }
     });
     Ok(Runtime {
@@ -120,6 +129,7 @@ pub struct Driver {
     db: Arc<Database>,
     client: RefreshClient,
     metadata: Arc<crate::metadata::MetadataClient>,
+    artwork: Option<Arc<crate::artwork::Service>>,
     gate: tokio::sync::Mutex<rename::FollowUp>,
     _owner: Owner,
 }
@@ -136,6 +146,7 @@ pub async fn start_driven_with_metadata(
 ) -> Result<Driver> {
     let owner = acquire(&db, &client).await?;
     Ok(Driver {
+        artwork: crate::artwork::Service::new(db.clone()).ok(),
         db,
         client,
         metadata,
@@ -153,6 +164,7 @@ impl Driver {
             &self.db,
             &self.client,
             &self.metadata,
+            self.artwork.as_deref(),
             &mut renames,
         ))
         .await
@@ -215,9 +227,10 @@ async fn iteration(
     db: &Arc<Database>,
     client: &RefreshClient,
     metadata: &crate::metadata::MetadataClient,
+    artwork: Option<&crate::artwork::Service>,
     renames: &mut rename::FollowUp,
 ) -> std::result::Result<bool, IterationFailed> {
-    if let Ok(claimed) = step(db, client, metadata, renames).await {
+    if let Ok(claimed) = step(db, client, metadata, artwork, renames).await {
         return Ok(claimed);
     }
     eprintln!("event=command_worker_error code=storage_error");
@@ -399,6 +412,7 @@ async fn step(
     db: &Arc<Database>,
     client: &RefreshClient,
     metadata_client: &crate::metadata::MetadataClient,
+    artwork: Option<&crate::artwork::Service>,
     renames: &mut rename::FollowUp,
 ) -> Result<bool> {
     let (progress, rx) = tokio::sync::watch::channel(());
@@ -435,7 +449,14 @@ async fn step(
         }
         let Some(command) = claim(db).await? else {
             // Metadata sidecars are written only when no command waits, so they never delay one.
-            return match crate::metadata_consumers::sidecars::execute_due(db).await {
+            // Each target the pass handles renews this step's idle deadline.
+            return match crate::import::WORKER_HASH
+                .scope(
+                    progress.clone(),
+                    crate::metadata_consumers::sidecars::execute_due(db, artwork),
+                )
+                .await
+            {
                 Ok(ran) => Ok(ran),
                 Err(code) => {
                     eprintln!("event=metadata_sidecar_error code={code}");
@@ -1109,7 +1130,7 @@ mod tests {
         .unwrap();
         let metadata = crate::metadata::MetadataClient::new().unwrap();
         let mut renames = rename::FollowUp::default();
-        let mut work = Box::pin(step(&db, &client, &metadata, &mut renames));
+        let mut work = Box::pin(step(&db, &client, &metadata, None, &mut renames));
         tokio::time::timeout(crate::TEST_HANG_DETECTOR, async {
             tokio::select! {
                 result = &mut work => panic!("probe unexpectedly settled: {}", result.is_ok()),

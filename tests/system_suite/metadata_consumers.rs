@@ -464,7 +464,7 @@ async fn refreshed(f: &Fixture, domain: &str, owner: i64) -> Result<(), Error> {
     Ok(())
 }
 async fn run(f: &Fixture) -> bool {
-    metadata_consumers::sidecars::execute_due(&f.db)
+    metadata_consumers::sidecars::execute_due(&f.db, None)
         .await
         .unwrap()
 }
@@ -709,7 +709,7 @@ async fn passes_out_of_time_resume_where_they_stopped_and_keep_the_first_failure
         .is_some_and(|(state, ..)| state == "pending")
     {
         assert!(
-            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, None)
                 .await
                 .unwrap()
         );
@@ -1135,7 +1135,7 @@ async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> 
     // tvshow.nfo, then the shared file's document (refused, carried), one per zero-budget pass.
     for _ in 0..2 {
         assert!(
-            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, None)
                 .await
                 .unwrap()
         );
@@ -1150,7 +1150,8 @@ async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> 
         return Ok(());
     }
     fs::set_permissions(&show, fs::Permissions::from_mode(0o000))?;
-    let transient = metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO).await;
+    let transient =
+        metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, None).await;
     fs::set_permissions(&show, fs::Permissions::from_mode(0o755))?;
     assert!(transient.unwrap());
     let (state, error, _) = job(&f, "tv").await.unwrap();
@@ -1206,7 +1207,7 @@ async fn an_unreadable_folder_keeps_the_pending_hash_for_later() -> Result<(), E
         return Ok(());
     }
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
-    let blocked = metadata_consumers::sidecars::execute_due(&f.db).await;
+    let blocked = metadata_consumers::sidecars::execute_due(&f.db, None).await;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
     assert!(blocked.unwrap());
     let (state, error, _) = job(&f, "movies").await.unwrap();
@@ -1457,7 +1458,7 @@ async fn a_resumed_pass_finds_its_episode_after_an_earlier_file_left() -> Result
     // tvshow.nfo, then the shared file (refused); the cursor now names three.nfo's episode.
     for _ in 0..2 {
         assert!(
-            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, None)
                 .await
                 .unwrap()
         );
@@ -1483,7 +1484,7 @@ async fn a_resumed_pass_finds_its_episode_after_an_earlier_file_left() -> Result
         .is_some_and(|(state, ..)| state == "pending")
     {
         assert!(
-            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, None)
                 .await
                 .unwrap()
         );
@@ -1569,5 +1570,967 @@ async fn a_sweep_removes_a_siblings_parked_render() -> Result<(), Error> {
         .collect();
     names.sort();
     assert_eq!(names, ["Feature.mkv", "Feature.nfo", "Feature.xml"]);
+    Ok(())
+}
+
+fn gif(red: u8) -> Vec<u8> {
+    vec![
+        71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, red, 0, 0, 255, 255, 255, 44, 0, 0, 0, 0, 1,
+        0, 1, 0, 0, 2, 2, 68, 1, 0, 59,
+    ]
+}
+type Images = Arc<std::sync::Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>>;
+/// A 1x1 PNG.
+fn png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0a, 0x49, 0x44,
+        0x41, 0x54, 0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0d, 0x0a, 0x2d, 0xb4, 0, 0, 0, 0,
+        0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]
+}
+/// A 1x1 RGB PNG, unlike [`png`].
+fn red_png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x38,
+        0x21, 0x17, 0x05, 0x00, 0x02, 0xf2, 0x01, 0x41, 0xd7, 0x2f, 0xd1, 0x66, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]
+}
+/// A loopback image provider: `Some(bytes)` serves a GIF (or a PNG), `None` answers 503.
+async fn provider(
+    axum::extract::State(images): axum::extract::State<Images>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match images.lock().unwrap().get(uri.path()).cloned() {
+        Some(Some(bytes)) => {
+            let mime = if bytes.starts_with(b"\x89PNG") {
+                "image/png"
+            } else {
+                "image/gif"
+            };
+            ([("content-type", mime)], bytes).into_response()
+        }
+        Some(None) => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+async fn artwork_service(
+    f: &Fixture,
+    images: &Images,
+) -> Result<(Arc<hrrdarr::artwork::Service>, tokio::task::JoinHandle<()>), Error> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let app = axum::Router::new()
+        .fallback(provider)
+        .with_state(images.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = hrrdarr::artwork::Service::with_loopback_fixture(f.db.clone(), port)
+        .expect("artwork service");
+    Ok((service, server))
+}
+async fn sources(f: &Fixture, covers: &[(&str, &str)]) -> Result<(), Error> {
+    let images: Vec<_> = covers
+        .iter()
+        .map(|(cover, name)| {
+            (
+                hrrdarr::artwork::CoverType::parse(cover).unwrap(),
+                format!("https://image.tmdb.org/t/p/original/{name}"),
+            )
+        })
+        .collect();
+    let c = f.db.connect().await?;
+    let tx = c.transaction().await?;
+    hrrdarr::artwork::record_sources(
+        &tx,
+        hrrdarr::artwork::ArtworkOwner::movie(83).unwrap(),
+        &images,
+    )
+    .await
+    .unwrap();
+    tx.commit().await?;
+    Ok(())
+}
+/// Runs due work with artwork until the movie's job settles and no retired record is left.
+async fn settle(
+    f: &Fixture,
+    service: &hrrdarr::artwork::Service,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let c = f.db.connect().await.unwrap();
+    for _ in 0..12 {
+        let pending = job(f, "movies")
+            .await
+            .is_some_and(|(state, ..)| state == "pending");
+        let retired = count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await;
+        if !pending && retired == 0 {
+            break;
+        }
+        c.execute(
+            "UPDATE metadata_write_jobs SET next_attempt_at=0 WHERE state='pending'",
+            (),
+        )
+        .await
+        .unwrap();
+        metadata_consumers::sidecars::execute_due_within(
+            &f.db,
+            Duration::from_secs(30),
+            Some(service),
+        )
+        .await
+        .unwrap();
+    }
+    job(f, "movies").await
+}
+
+/// Each enabled writer copies the title's recorded artwork under its own names (Kodi every cover by
+/// type, WDTV the poster as `folder`). A cover whose source is gone is
+/// removed while it is still hrrdarr's; an edited copy stays the user's.
+#[tokio::test]
+async fn artwork_copies_follow_recorded_sources_and_leave_with_them() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    // WDTV and Roksbox share the `.xml` document path (one per title), so Roksbox's name is
+    // checked in its own test.
+    f.call(
+        "PUT",
+        "movies",
+        "/wdtv",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    let images: Images = Arc::default();
+    for (name, red) in [("poster.gif", 1), ("fanart.gif", 2), ("banner.gif", 3)] {
+        images.lock().unwrap().insert(
+            format!("/image.tmdb.org/t/p/original/{name}"),
+            Some(gif(red)),
+        );
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(
+        &f,
+        &[
+            ("poster", "poster.gif"),
+            ("fanart", "fanart.gif"),
+            ("banner", "banner.gif"),
+        ],
+    )
+    .await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    let film = f.dir.join("movies/Film");
+    for (name, red) in [
+        ("poster.gif", 1),
+        ("fanart.gif", 2),
+        ("banner.gif", 3),
+        ("folder.gif", 1),
+    ] {
+        assert_eq!(fs::read(film.join(name))?, gif(red), "{name}");
+    }
+    assert!(film.join("Feature.nfo").exists());
+
+    // The fanart and banner sources go; the banner copy was edited and stays the user's.
+    fs::write(film.join("banner.gif"), gif(9))?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert!(!film.join("fanart.gif").exists());
+    assert_eq!(fs::read(film.join("banner.gif"))?, gif(9));
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(1));
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE path LIKE '%/banner.gif' OR path LIKE '%/fanart.gif'").await,
+        0
+    );
+
+    // A provider that cannot answer defers the job; the documents are still written.
+    images
+        .lock()
+        .unwrap()
+        .insert("/image.tmdb.org/t/p/original/poster2.gif".into(), None);
+    sources(&f, &[("poster", "poster2.gif")]).await?;
+    retitled(&f, "Later").await?;
+    // One target per pass, so the attempt's cursor ends past the deferred copy.
+    while metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, Some(&service))
+        .await
+        .unwrap()
+    {}
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_artwork_unavailable"))
+    );
+    assert!(fs::read_to_string(film.join("Feature.nfo"))?.contains("Later"));
+
+    // Once the provider answers, the retry starts over and copies the poster; the earlier outage is
+    // not carried into it. A new service stands in for its failure cooldown having passed.
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster2.gif".into(),
+        Some(gif(5)),
+    );
+    server.abort();
+    let (service, server) = artwork_service(&f, &images).await?;
+    c.execute(
+        "UPDATE metadata_write_jobs SET next_attempt_at=0 WHERE state='pending'",
+        (),
+    )
+    .await?;
+    while metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, Some(&service))
+        .await
+        .unwrap()
+    {}
+    assert_eq!(job(&f, "movies").await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(5));
+    assert_eq!(fs::read(film.join("folder.gif"))?, gif(5));
+    server.abort();
+    Ok(())
+}
+
+/// Moves the fixture film (and its media file) into the title folder `name`.
+async fn relocated(f: &Fixture, name: &str) -> Result<PathBuf, Error> {
+    let folder = f.dir.join("movies").join(name);
+    fs::create_dir_all(&folder)?;
+    fs::rename(
+        f.dir.join("movies/Film/Feature.mkv"),
+        folder.join("Feature.mkv"),
+    )?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "UPDATE movies SET path=? WHERE id=7",
+        [folder.to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "UPDATE movie_files SET path=? WHERE id=8",
+        [folder.join("Feature.mkv").to_str().unwrap()],
+    )
+    .await?;
+    Ok(folder)
+}
+async fn roksbox_on(f: &Fixture) {
+    f.call(
+        "PUT",
+        "movies",
+        "/roksbox",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+}
+
+/// A title folder whose name cannot name a file gets no Roksbox poster copy; the Roksbox document
+/// and the other writers' images are still written.
+#[tokio::test]
+async fn an_unusable_folder_name_skips_only_the_roksbox_copy() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let name = "x".repeat(245);
+    let film = relocated(&f, &name).await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.gif".into(),
+        Some(gif(4)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert!(film.join("Feature.xml").exists());
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(4));
+    assert!(!film.join(format!("{name}.gif")).exists());
+    server.abort();
+    Ok(())
+}
+
+/// A title folder that is also a root folder is refused by the documents; its artwork is neither
+/// written nor pruned there either.
+#[tokio::test]
+async fn a_title_folder_that_is_also_a_root_gets_no_artwork() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = f.dir.join("movies/Film");
+    fs::write(film.join("fanart.gif"), gif(9))?;
+    f.db.connect()
+        .await?
+        .execute(
+            "INSERT INTO root_folders(id,media_type,path) VALUES(3,'movies',?)",
+            [film.to_str().unwrap()],
+        )
+        .await?;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.gif".into(),
+        Some(gif(4)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let failed = Some((
+        "failed".into(),
+        Some("metadata_consumer_changed".into()),
+        None,
+    ));
+    assert_eq!(settle(&f, &service).await, failed);
+    assert!(!film.join("poster.gif").exists());
+    assert!(!film.join("movie.nfo").exists());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(9));
+    server.abort();
+    Ok(())
+}
+
+/// A title folder registered as a root while its artwork is being fetched gets no copy: ownership is
+/// checked again once the provider has answered.
+#[tokio::test]
+async fn a_root_registered_during_the_artwork_fetch_gets_no_artwork() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = f.dir.join("movies/Film");
+    let (db, path) = (f.db.clone(), film.to_str().unwrap().to_owned());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let app = axum::Router::new().fallback(move || {
+        let (db, path) = (db.clone(), path.clone());
+        async move {
+            db.connect()
+                .await
+                .unwrap()
+                .execute(
+                    "INSERT OR IGNORE INTO root_folders(media_type,path) VALUES('movies',?)",
+                    [path],
+                )
+                .await
+                .unwrap();
+            ([("content-type", "image/gif")], gif(4))
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = hrrdarr::artwork::Service::with_loopback_fixture(f.db.clone(), port)
+        .expect("artwork service");
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let affected = film.join("poster").to_str().unwrap().to_owned();
+    let failed = Some((
+        "failed".into(),
+        Some("metadata_consumer_changed".into()),
+        Some(affected),
+    ));
+    assert_eq!(settle(&f, &service).await, failed);
+    assert!(!film.join("poster.gif").exists());
+    server.abort();
+    Ok(())
+}
+
+/// A saved prune runs after the fetch too: once the title folder is registered as a root meanwhile,
+/// the artwork recorded there is neither retired nor removed.
+#[tokio::test]
+async fn a_root_registered_during_the_artwork_fetch_keeps_its_artwork() -> Result<(), Error> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = f.dir.join("movies/Film");
+    let register = Arc::new(AtomicBool::new(false));
+    let (db, path, flag) = (
+        f.db.clone(),
+        film.to_str().unwrap().to_owned(),
+        register.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let app = axum::Router::new().fallback(move || {
+        let (db, path, flag) = (db.clone(), path.clone(), flag.clone());
+        async move {
+            if flag.load(Ordering::SeqCst) {
+                db.connect()
+                    .await
+                    .unwrap()
+                    .execute(
+                        "INSERT OR IGNORE INTO root_folders(media_type,path) VALUES('movies',?)",
+                        [path],
+                    )
+                    .await
+                    .unwrap();
+            }
+            ([("content-type", "image/gif")], gif(4))
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = hrrdarr::artwork::Service::with_loopback_fixture(f.db.clone(), port)
+        .expect("artwork service");
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(4));
+
+    // Fanart is gone and a poster is fetched; the folder becomes a root during that fetch.
+    register.store(true, Ordering::SeqCst);
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let (status, code, _) = settle(&f, &service).await.expect("a failed job");
+    assert_eq!(
+        (status.as_str(), code.as_deref()),
+        ("failed", Some("metadata_consumer_changed"))
+    );
+    assert!(!film.join("poster.gif").exists());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(4));
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+    server.abort();
+    Ok(())
+}
+
+/// Two writers can give an image the same name (a title folder named `poster` gives Roksbox Kodi's
+/// poster name). When Kodi no longer needs that name, the file stays while Roksbox does.
+#[tokio::test]
+async fn an_image_name_another_writer_still_needs_is_not_retired() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for name in ["poster.gif", "fanart.gif"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(gif(6)));
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+
+    // Only fanart remains: Kodi copies it, and Roksbox falls back to it under the folder's name.
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(6));
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+    server.abort();
+    Ok(())
+}
+
+/// When the writer that copied a shared image name no longer needs it, the other writer takes the
+/// name over, even with other bytes, instead of calling the file the user's.
+#[tokio::test]
+async fn a_writer_takes_over_an_image_name_another_writer_recorded() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for (name, red) in [("poster.gif", 6), ("fanart.gif", 7)] {
+        images.lock().unwrap().insert(
+            format!("/image.tmdb.org/t/p/original/{name}"),
+            Some(gif(red)),
+        );
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+
+    // Only fanart remains: Roksbox's copy under the folder's name now holds the fanart.
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(7));
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(7));
+    server.abort();
+    Ok(())
+}
+
+/// A copy another writer recorded under a name it no longer gives is retired when the name's cover
+/// arrives in another format.
+#[tokio::test]
+async fn a_format_change_retires_the_old_copy_another_writer_recorded() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/fanart.png".into(),
+        Some(png()),
+    );
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster2.gif".into(),
+        Some(gif(3)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    // Without a poster, Roksbox copies the fanart under the folder's name and records it.
+    sources(&f, &[("fanart", "fanart.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.png"))?, png());
+
+    // Roksbox goes; Kodi's poster arrives as a GIF and the PNG under its name is stale.
+    f.call(
+        "PUT",
+        "movies",
+        "/roksbox",
+        json!({"enabled":false,"episode_mappings":false,"revision":2}),
+        200,
+    )
+    .await;
+    sources(&f, &[("fanart", "fanart.png"), ("poster", "poster2.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(3));
+    assert!(!film.join("poster.png").exists());
+    assert_eq!(fs::read(film.join("fanart.png"))?, png());
+    server.abort();
+    Ok(())
+}
+
+/// The recorder of a name's copy for one cover in a shared folder.
+async fn recorder(f: &Fixture, path: &std::path::Path) -> Result<Option<String>, Error> {
+    let c = f.db.connect().await?;
+    let mut rows = c
+        .query(
+            "SELECT implementation FROM metadata_files WHERE path=? AND retired=0",
+            [path.to_str().unwrap()],
+        )
+        .await?;
+    Ok(match rows.next().await? {
+        Some(r) => Some(r.get::<String>(0)?),
+        None => None,
+    })
+}
+
+/// One name, two covers, one PNG: Kodi records the shared copy, then its fanart turns GIF. Roksbox
+/// still writes the poster's PNG under the folder's name, so the copy changes hands instead of
+/// being retired.
+#[tokio::test]
+async fn a_left_format_another_writer_still_writes_changes_hands() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for name in ["poster.png", "fanart.png"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(png()));
+    }
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/fanart2.gif".into(),
+        Some(gif(2)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart2.gif")]).await?;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert_eq!(settle(&f, &service).await, None);
+        assert_eq!(fs::read(film.join("fanart.gif"))?, gif(2));
+        assert_eq!(fs::read(film.join("fanart.png"))?, png());
+        assert_eq!(fs::read(film.join("poster.png"))?, png());
+    }
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+    server.abort();
+    Ok(())
+}
+
+/// The other order: Roksbox records the shared PNG before Kodi gives the name, then the poster
+/// turns GIF. Kodi, which ran first and still writes the fanart's PNG there, receives the copy.
+#[tokio::test]
+async fn a_left_format_an_earlier_writer_still_writes_changes_hands() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for name in ["poster.png", "fanart.png"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(png()));
+    }
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster2.gif".into(),
+        Some(gif(3)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    // Without a fanart, only Roksbox gives the folder's name.
+    sources(&f, &[("poster", "poster.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+    // Kodi's identical fanart copy leaves Roksbox's record in place.
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+
+    sources(&f, &[("poster", "poster2.gif"), ("fanart", "fanart.png")]).await?;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert_eq!(settle(&f, &service).await, None);
+        assert_eq!(fs::read(film.join("fanart.gif"))?, gif(3));
+        assert_eq!(fs::read(film.join("poster.gif"))?, gif(3));
+        assert_eq!(fs::read(film.join("fanart.png"))?, png());
+    }
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+    server.abort();
+    Ok(())
+}
+
+/// Roksbox holds `fanart.png` (the poster, in a title folder named `fanart`). When the poster turns
+/// GIF and Kodi's fanart becomes another PNG in the same refresh, Roksbox no longer writes that
+/// file, so Kodi takes it over with the new bytes instead of failing it as a user-owned file.
+#[tokio::test]
+async fn a_writer_leaving_a_shared_name_does_not_block_its_new_bytes() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let other = red_png();
+    let images: Images = Arc::default();
+    for (name, bytes) in [
+        ("poster.png", png()),
+        ("poster2.gif", gif(3)),
+        ("fanart2.png", other.clone()),
+    ] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(bytes));
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+
+    sources(&f, &[("poster", "poster2.gif"), ("fanart", "fanart2.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.png"))?, other);
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(3));
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+    server.abort();
+    Ok(())
+}
+
+/// While the cover of a writer sharing a name cannot be learnt, that writer's copy is not taken and
+/// its refusal is not a fixed failure: the job waits for the cover instead of failing as user-owned.
+#[tokio::test]
+async fn an_unknown_cover_defers_a_shared_name_instead_of_failing() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for (name, bytes) in [
+        ("poster.png", Some(png())),
+        ("fanart.gif", Some(gif(2))),
+        ("fanart2.png", Some(red_png())),
+        ("down.gif", None),
+        ("poster3.gif", Some(gif(3))),
+    ] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), bytes);
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+
+    // The fanart turns PNG while the poster's new source is down.
+    sources(&f, &[("poster", "down.gif"), ("fanart", "fanart2.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "UPDATE metadata_write_jobs SET next_attempt_at=0 WHERE state='pending'",
+        (),
+    )
+    .await?;
+    metadata_consumers::sidecars::execute_due_within(
+        &f.db,
+        Duration::from_secs(30),
+        Some(&service),
+    )
+    .await
+    .unwrap();
+    let (state, error, _) = job(&f, "movies").await.expect("job");
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_artwork_unavailable"))
+    );
+    assert_eq!(fs::read(film.join("fanart.png"))?, png());
+
+    // Once the poster is known again, Kodi takes the PNG name and Roksbox the GIF one.
+    sources(&f, &[("poster", "poster3.gif"), ("fanart", "fanart2.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.png"))?, red_png());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(3));
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+    server.abort();
+    Ok(())
+}
+
+/// Two writers giving one name to the same cover write the same bytes. Roksbox recorded the copy
+/// (the fanart, before there was a poster); when the poster arrives, Kodi, which runs first, updates
+/// the copy instead of calling it the user's.
+#[tokio::test]
+async fn a_writer_sharing_the_cover_updates_a_copy_another_recorded() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for (name, red) in [("fanart.gif", 1), ("poster.gif", 2)] {
+        images.lock().unwrap().insert(
+            format!("/image.tmdb.org/t/p/original/{name}"),
+            Some(gif(red)),
+        );
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(1));
+    assert_eq!(
+        recorder(&f, &film.join("poster.gif")).await?.as_deref(),
+        Some("roksbox")
+    );
+
+    sources(&f, &[("fanart", "fanart.gif"), ("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(2));
+    server.abort();
+    Ok(())
+}
+
+/// The relocated title folder, the artwork service and its image server.
+type RetiredFanart = (
+    PathBuf,
+    Arc<hrrdarr::artwork::Service>,
+    tokio::task::JoinHandle<()>,
+);
+
+/// Kodi's fanart turns GIF while Roksbox is off: one pass writes the GIF and retires the PNG, which
+/// no enabled writer gives, leaving the retired copy on disk until cleanup.
+async fn retired_kodi_fanart(f: &Fixture) -> Result<RetiredFanart, Error> {
+    kodi_movie(f).await?;
+    let film = relocated(f, "fanart").await?;
+    let images: Images = Arc::default();
+    for name in ["poster.png", "fanart.png"] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), Some(png()));
+    }
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/fanart2.gif".into(),
+        Some(gif(2)),
+    );
+    let (service, server) = artwork_service(f, &images).await?;
+    sources(f, &[("poster", "poster.png"), ("fanart", "fanart.png")]).await?;
+    refreshed(f, "movies", 7).await?;
+    assert_eq!(settle(f, &service).await, None);
+
+    sources(f, &[("poster", "poster.png"), ("fanart", "fanart2.gif")]).await?;
+    refreshed(f, "movies", 7).await?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "UPDATE metadata_write_jobs SET next_attempt_at=0 WHERE state='pending'",
+        (),
+    )
+    .await?;
+    metadata_consumers::sidecars::execute_due_within(
+        &f.db,
+        Duration::from_secs(30),
+        Some(&service),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM metadata_files WHERE retired=1 AND path LIKE '%/fanart.png'"
+        )
+        .await,
+        1
+    );
+    Ok((film, service, server))
+}
+
+/// A copy its writer retired is free to take: a writer enabled before cleanup that writes the same
+/// bytes keeps it.
+#[tokio::test]
+async fn a_retired_copy_another_writer_writes_again_is_kept() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    let (film, service, server) = retired_kodi_fanart(&f).await?;
+    // Roksbox arrives before cleanup; its pending pass holds the removal.
+    roksbox_on(&f).await;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.png"))?, png());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(2));
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+    server.abort();
+    Ok(())
+}
+
+/// The hash rule still decides a retired copy's claim: bytes the user replaced it with stay the
+/// user's, are reported, and survive cleanup.
+#[tokio::test]
+async fn a_retired_copy_the_user_replaced_stays_the_users() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    let (film, service, server) = retired_kodi_fanart(&f).await?;
+    fs::write(film.join("fanart.png"), gif(9))?;
+    roksbox_on(&f).await;
+    refreshed(&f, "movies", 7).await?;
+    let (state, error, _) = settle(&f, &service).await.expect("the claim is reported");
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read(film.join("fanart.png"))?, gif(9));
+    assert_eq!(recorder(&f, &film.join("fanart.png")).await?, None);
+    server.abort();
+    Ok(())
+}
+
+/// Two writers that give one name to different covers in the same format conflict visibly: the
+/// writer that recorded the copy keeps it, and the other's differing bytes are refused.
+#[tokio::test]
+async fn one_name_for_two_covers_in_one_format_is_a_visible_conflict() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for (name, red) in [("poster.gif", 1), ("fanart.gif", 2)] {
+        images.lock().unwrap().insert(
+            format!("/image.tmdb.org/t/p/original/{name}"),
+            Some(gif(red)),
+        );
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif"), ("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let (state, error, _) = settle(&f, &service).await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(2));
+    server.abort();
+    Ok(())
+}
+
+/// Writers can give one name to different covers (in a title folder named `fanart`, Kodi's fanart
+/// copy and Roksbox's poster copy). In different formats both stay: neither retires the other's.
+#[tokio::test]
+async fn one_name_for_two_covers_keeps_both_formats() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.png".into(),
+        Some(png()),
+    );
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/fanart.gif".into(),
+        Some(gif(2)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.gif")]).await?;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert_eq!(settle(&f, &service).await, None);
+        assert_eq!(fs::read(film.join("fanart.gif"))?, gif(2));
+        assert_eq!(fs::read(film.join("fanart.png"))?, png());
+        assert_eq!(fs::read(film.join("poster.png"))?, png());
+    }
+    server.abort();
+    Ok(())
+}
+
+/// Roksbox names the poster copy after the title folder.
+#[tokio::test]
+async fn roksbox_names_the_poster_copy_after_the_title_folder() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/roksbox",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.gif".into(),
+        Some(gif(4)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    let film = f.dir.join("movies/Film");
+    assert_eq!(fs::read(film.join("Film.gif"))?, gif(4));
+    assert!(film.join("Feature.xml").exists());
+    // Kodi's own copy is named by cover type.
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(4));
+    server.abort();
     Ok(())
 }

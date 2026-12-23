@@ -295,6 +295,17 @@ impl Image {
 
 type Key = (ArtworkOwner, CoverType);
 
+/// `work`, or `None` once `deadline` passes first.
+async fn by<T>(
+    deadline: Option<tokio::time::Instant>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    match deadline {
+        Some(at) => tokio::time::timeout_at(at, work).await.ok(),
+        None => Some(work.await),
+    }
+}
+
 /// Per-key single flight: concurrent requests for one image wait for the first download
 /// instead of starting their own.
 #[derive(Default)]
@@ -546,6 +557,20 @@ impl Service {
         owner: ArtworkOwner,
         cover: CoverType,
     ) -> Result<Image, Failure> {
+        self.remote_by(owner, cover, None).await
+    }
+
+    /// [`Self::remote`], waiting on other requests and the provider only until `deadline`. A
+    /// download still running then counts as a failed one: a cached copy that needed revalidation is
+    /// answered, and the failure is remembered. A copy that needed revalidation is also answered when
+    /// the wait for another request or for a download slot runs out; the provider was not asked, so
+    /// no failure is remembered and the copy stays due for revalidation.
+    pub(crate) async fn remote_by(
+        &self,
+        owner: ArtworkOwner,
+        cover: CoverType,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Image, Failure> {
         let dir = self.cache.clone().ok_or(Failure::Unavailable)?;
         {
             let c = self.db.connect().await?;
@@ -556,7 +581,16 @@ impl Service {
                 return Ok(image);
             }
         }
-        let _flight = self.flights.enter((owner, cover)).await;
+        let Some(_flight) = by(deadline, self.flights.enter((owner, cover))).await else {
+            // The request this one waited for is still running: answer a copy due for revalidation.
+            let c = self.db.connect().await?;
+            let entry = registry::entry(&c, owner, cover).await?;
+            return match entry {
+                Some(entry) => self.read(&dir, &entry).await?,
+                None => None,
+            }
+            .ok_or(Failure::Unavailable);
+        };
         // Re-read under the flight: the request this one waited for may have filled the cache.
         let c = self.db.connect().await?;
         let entry = registry::entry(&c, owner, cover).await?;
@@ -582,16 +616,20 @@ impl Service {
             return stale.map(|(_, image)| image).ok_or(Failure::Upstream);
         }
         let result = {
-            let _slot = tokio::time::timeout(FETCH_QUEUE_WAIT, self.fetches.acquire())
+            let queue = tokio::time::Instant::now() + FETCH_QUEUE_WAIT;
+            let queue = deadline.map_or(queue, |at| queue.min(at));
+            // Every download slot stayed busy: the provider was not asked, so a copy due for
+            // revalidation is answered without remembering a failure.
+            let Ok(Ok(_slot)) = tokio::time::timeout_at(queue, self.fetches.acquire()).await else {
+                return stale.map(|(_, image)| image).ok_or(Failure::Unavailable);
+            };
+            let fetch = self.fetcher.fetch(
+                &admitted,
+                stale.as_ref().map(|(entry, _)| &entry.validators),
+            );
+            by(deadline, fetch)
                 .await
-                .map_err(|_| Failure::Unavailable)?
-                .map_err(|_| Failure::Unavailable)?;
-            self.fetcher
-                .fetch(
-                    &admitted,
-                    stale.as_ref().map(|(entry, _)| &entry.validators),
-                )
-                .await
+                .unwrap_or(Err(fetch::FetchError::Timeout))
         };
         match &result {
             Ok(_) => self.failures.forget(key),

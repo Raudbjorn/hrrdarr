@@ -166,6 +166,23 @@ async fn series(c: &Connection, id: i64, mappings: bool) -> Result<(String, Stri
     Ok((folder, out))
 }
 
+/// Whether `library` is one title's folder and nothing else's. Exports, documents and artwork alike,
+/// refuse a folder that is also another title's or a registered root folder.
+pub(super) async fn sole_owner(c: &Connection, library: &str) -> Result<bool> {
+    let owners: i64 = c
+        .query(
+            "SELECT (SELECT count(*) FROM series WHERE path=?1)+(SELECT count(*) FROM movies WHERE path=?1)
+             +(SELECT count(*) FROM root_folders WHERE path=?1)",
+            [library],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get(0)?;
+    Ok(owners == 1)
+}
+
 pub(super) async fn plan(
     db: &Database,
     consumer: Consumer,
@@ -224,8 +241,7 @@ pub(super) async fn plan(
     if content.len() > MAX_BYTES || FsPath::new(&library).parent() != Some(FsPath::new(&root)) {
         return Err(invalid());
     }
-    let owners:i64=tx.query("SELECT (SELECT count(*) FROM series WHERE path=?1)+(SELECT count(*) FROM movies WHERE path=?1)+(SELECT count(*) FROM root_folders WHERE path=?1)",[library.clone()]).await?.next().await?.ok_or_else(missing)?.get(0)?;
-    if owners != 1 {
+    if !sole_owner(&tx, &library).await? {
         return Err(conflict());
     }
     let (folder, media_leaf) = if let Some(path) = media_path {
