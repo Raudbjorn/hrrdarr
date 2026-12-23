@@ -918,6 +918,8 @@ impl OldFile {
             mtime_ns: self.file.mtime_ns,
         }
     }
+    /// `<dir>/.hrrdarr-replaced-…/original`: migration 0172's `metadata_files_episode_file_moved`
+    /// matches this shape to retire a replaced episode file's metadata documents.
     pub(super) fn recovery_path(&self) -> Result<String> {
         let path = parts(&self.path)?
             .0

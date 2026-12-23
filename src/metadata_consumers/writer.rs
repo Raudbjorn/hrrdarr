@@ -1,6 +1,6 @@
 use super::{
     render::{self, Plan},
-    *,
+    sidecars, *,
 };
 use crate::import::scan_fs::DirIdentity;
 use ring::digest::{SHA256, digest};
@@ -157,7 +157,13 @@ impl Prepared {
             unchanged,
         })
     }
-    fn publish(self, receiver: &tokio::sync::oneshot::Sender<()>) -> Result<ConsumerOutcome> {
+    /// `linked` is set once `linkat` may have installed the file (it did, or its error leaves that
+    /// open); a refusal before the link, or a name already taken, leaves it false.
+    fn publish(
+        self,
+        receiver: &tokio::sync::oneshot::Sender<()>,
+        linked: &mut bool,
+    ) -> Result<ConsumerOutcome> {
         if pin(&self.plan.root)?.1 != self.root
             || pin(&self.plan.library)?.1 != self.library
             || pin(&self.plan.folder)?.1 != self.folder
@@ -172,14 +178,16 @@ impl Prepared {
             }
             // linkat installs one complete inode or fails without replacing
             // any competing name (including a dangling symbolic link).
-            fs::linkat(
+            let link = fs::linkat(
                 fs::CWD,
                 source.as_str(),
                 &self.dir,
                 self.plan.leaf.as_str(),
                 AtFlags::SYMLINK_FOLLOW,
-            )
-            .map_err(|e| {
+            );
+            // EXIST: another file holds the name, so this request linked nothing.
+            *linked = !matches!(link, Err(Errno::EXIST));
+            link.map_err(|e| {
                 if e == Errno::EXIST {
                     conflict()
                 } else {
@@ -243,6 +251,7 @@ pub(super) async fn write(
     if input.proof.len() != 64 || !input.proof.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid());
     }
+    let target_owner = input.target.library_id;
     tokio::time::timeout(BUDGET, async {
         let target = input.target.clone();
         let (prepared, guard) = prepare(&db, consumer, input.target, Some(input.proof)).await?;
@@ -252,12 +261,60 @@ pub(super) async fn write(
             return Err(conflict());
         }
         let (sender, _receiver) = tokio::sync::oneshot::channel();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            prepared.publish(&sender).map(Json)
+        let path = FsPath::new(&prepared.plan.folder).join(&prepared.plan.leaf);
+        let path = path.to_str().ok_or_else(invalid)?.to_owned();
+        let content = prepared.plan.content.clone();
+        let media_path = sidecars::media_path_of(&prepared.plan);
+        // The export's intent is recorded before anything is linked, so a request cancelled (or a
+        // storage error) after publication still leaves the file recognizably hrrdarr's.
+        let held = sidecars::intend(
+            &db,
+            consumer,
+            target_owner,
+            &path,
+            media_path.clone(),
+            &content,
+        )
+        .await?;
+        // The closure holds the library permit, so a cancelled request cannot release it while the
+        // publication still runs; it hands the permit back so adoption is recorded under it too
+        // (a folder move between the two would otherwise leave the record at the old path).
+        let (folder, leaf, expected) = (
+            prepared.plan.folder.clone(),
+            prepared.plan.leaf.clone(),
+            content.clone(),
+        );
+        let (guard, outcome, keep_intent) = tokio::task::spawn_blocking(move || {
+            let mut linked = false;
+            let outcome = prepared.publish(&sender, &mut linked);
+            // A failure after the link (a directory sync) still left the file: look before
+            // withdrawing the intent. `None` (the path cannot be read now) keeps the intent too:
+            // withdraw only on a conclusive "not there". A refusal before any link withdraws even
+            // when identical bytes are there: those are the user's, not this export's.
+            let keep_intent = outcome.is_err()
+                && linked
+                && sidecars::holds(&folder, &leaf, expected.as_bytes()) != Some(false);
+            (guard, outcome, keep_intent)
         })
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                // Nothing of ours was published (a file in the way, a changed folder): withdraw the
+                // intent. A file that did land keeps it, for the next pass to settle.
+                // A claim that was already there (an earlier interrupted write of the same bytes)
+                // is not this request's, so it stays for the next pass to settle.
+                if !keep_intent && !held {
+                    sidecars::withdraw(&db, &path, &content).await?;
+                }
+                return Err(e);
+            }
+        };
+        // The exported file (created, or found identical) is now hrrdarr's to keep current.
+        sidecars::adopt(&db, consumer, target_owner, &path, media_path, &content).await?;
+        drop(guard);
+        Ok(Json(outcome))
     })
     .await
     .map_err(|_| timeout())?

@@ -435,3 +435,1139 @@ async fn format_upgrade_preserves_prior_revisions_and_opt_in() -> Result<(), Err
     );
     Ok(())
 }
+
+/// A metadata refresh of `owner` that succeeded, as the command worker records it.
+async fn refreshed(f: &Fixture, domain: &str, owner: i64) -> Result<(), Error> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let (name, column, external, metadata) = if domain == "tv" {
+        ("refresh_series", "series_id", 99, None)
+    } else {
+        ("refresh_movie", "movie_id", 83, Some(9))
+    };
+    let c = f.db.connect().await?;
+    c.execute(
+        &format!("INSERT INTO metadata_refresh_commands(id,name,media_type,{column},external_id,metadata_id,next_attempt_at,created_at)
+         VALUES(?,?,?,?,?,?,0,0)"),
+        libsql::params![id.clone(), name, domain, owner, external, metadata],
+    )
+    .await?;
+    c.execute(
+        "UPDATE metadata_refresh_commands SET status='running',attempts=1,started_at=0 WHERE id=?",
+        [id.clone()],
+    )
+    .await?;
+    c.execute(
+        "UPDATE metadata_refresh_commands SET status='succeeded',completed_at=1 WHERE id=?",
+        [id],
+    )
+    .await?;
+    Ok(())
+}
+async fn run(f: &Fixture) -> bool {
+    metadata_consumers::sidecars::execute_due(&f.db)
+        .await
+        .unwrap()
+}
+async fn job(f: &Fixture, domain: &str) -> Option<(String, Option<String>, Option<String>)> {
+    let c = f.db.connect().await.unwrap();
+    let mut rows = c
+        .query(
+            "SELECT state,last_error,last_path FROM metadata_write_jobs WHERE media_type=? AND owner_id=7",
+            [domain],
+        )
+        .await
+        .unwrap();
+    let r = rows.next().await.unwrap()?;
+    Some((r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap()))
+}
+
+#[tokio::test]
+async fn refreshes_write_enabled_sidecars_and_keep_only_their_own_files_current()
+-> Result<(), Error> {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let show = f.dir.join("tv/Show");
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(5,7,?)",
+        [show.join("Season 1/three.mkv").to_str().unwrap()],
+    )
+    .await?;
+    c.execute("INSERT INTO episodes(id,series_id,season,number,title,overview,episode_file_id)VALUES(8,7,1,3,'Three','Plot & more',5)", ()).await?;
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    fs::write(show.join("Season 1/three.mkv"), b"media")?;
+
+    // Enabling writes nothing, and a refresh with no consumer enabled queues nothing.
+    refreshed(&f, "tv", 7).await?;
+    assert_eq!(job(&f, "tv").await, None);
+    for consumer in ["plex", "kodi"] {
+        f.call(
+            "PUT",
+            "tv",
+            &format!("/{consumer}"),
+            json!({"enabled":true,"episode_mappings":false,"revision":1}),
+            200,
+        )
+        .await;
+    }
+    assert!(!run(&f).await);
+    assert!(!show.join(".plexmatch").exists());
+
+    refreshed(&f, "tv", 7).await?;
+    assert_eq!(
+        f.call("GET", "tv", "", Value::Null, 200).await["jobs"]["pending"],
+        1
+    );
+    assert!(run(&f).await);
+    assert_eq!(
+        fs::read_to_string(show.join(".plexmatch"))?,
+        "Title: Example\nYear: 2024\nTvdbId: 99\n"
+    );
+    let nfo = show.join("tvshow.nfo");
+    let tvshow = roxmltree::Document::parse(&fs::read_to_string(&nfo)?)?
+        .descendants()
+        .find(|n| n.has_tag_name("title"))
+        .and_then(|n| n.text().map(str::to_owned));
+    assert_eq!(tvshow.as_deref(), Some("Example"));
+    let episode = fs::read_to_string(show.join("Season 1/three.nfo"))?;
+    let xml = roxmltree::Document::parse(&episode)?;
+    assert_eq!(
+        xml.descendants()
+            .find(|n| n.has_tag_name("plot"))
+            .and_then(|n| n.text()),
+        Some("Plot & more")
+    );
+    // WDTV and Roksbox are disabled: no output.
+    assert!(!show.join("Season 1/three.xml").exists());
+    // The shared file cannot be expressed yet; the rest was written and the failure is visible.
+    assert!(!show.join("Season 1/two.nfo").exists());
+    let (state, error, path) = job(&f, "tv").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_shared_episode_file"))
+    );
+    assert!(path.unwrap().ends_with("Season 1/two.mkv"));
+    let listed = f.call("GET", "tv", "", Value::Null, 200).await["jobs"].clone();
+    assert_eq!(listed["pending"], 0);
+    assert_eq!(listed["failed"][0]["title"], "Example");
+    assert_eq!(listed["failed"][0]["error"], "metadata_shared_episode_file");
+
+    // Retrying rewrites nothing that is already current.
+    let before = fs::metadata(&nfo)?;
+    let retried = f
+        .call("POST", "tv", "/retry", json!({"owner_id":7}), 200)
+        .await;
+    assert_eq!(retried["retried"], 1);
+    assert_eq!(
+        f.call("POST", "tv", "/retry", json!({}), 200).await["retried"],
+        0
+    );
+    assert!(run(&f).await);
+    let after = fs::metadata(&nfo)?;
+    assert_eq!(
+        (before.ino(), before.mtime_nsec()),
+        (after.ino(), after.mtime_nsec())
+    );
+
+    // A changed title replaces hrrdarr's own files.
+    c.execute("UPDATE series SET title='Renamed' WHERE id=7", ())
+        .await?;
+    c.execute("DELETE FROM episodes WHERE id=6", ()).await?;
+    refreshed(&f, "tv", 7).await?;
+    assert!(run(&f).await);
+    assert!(fs::read_to_string(&nfo)?.contains("<title>Renamed</title>"));
+    assert!(fs::read_to_string(show.join(".plexmatch"))?.starts_with("Title: Renamed\n"));
+    // With the shared file now single-episode, the pass completes and the job is gone.
+    assert!(show.join("Season 1/two.nfo").exists());
+    assert_eq!(job(&f, "tv").await, None);
+    let names: Vec<_> = fs::read_dir(&show)?
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains("hrrdarr"))
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+
+    // An edit makes the file the user's: it is kept, the job fails visibly, and the other
+    // documents still follow the catalog.
+    fs::write(&nfo, "<tvshow><title>Mine</title></tvshow>\n")?;
+    c.execute("UPDATE series SET title='Third' WHERE id=7", ())
+        .await?;
+    refreshed(&f, "tv", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(
+        fs::read_to_string(&nfo)?,
+        "<tvshow><title>Mine</title></tvshow>\n"
+    );
+    assert!(fs::read_to_string(show.join(".plexmatch"))?.starts_with("Title: Third\n"));
+    let (state, error, path) = job(&f, "tv").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref(), path.as_deref()),
+        ("failed", Some("metadata_file_user_owned"), nfo.to_str())
+    );
+    let owned: i64 = c
+        .query(
+            "SELECT count(*) FROM metadata_files WHERE path=?",
+            [nfo.to_str().unwrap()],
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(owned, 0);
+
+    // A write recorded as pending (interrupted before its record settled) still marks the file as
+    // hrrdarr's: the next pass replaces it.
+    let plexmatch = show.join(".plexmatch");
+    c.execute(
+        "UPDATE metadata_files SET pending_sha256=sha256,sha256=? WHERE path=?",
+        libsql::params!["0".repeat(64), plexmatch.to_str().unwrap()],
+    )
+    .await?;
+    c.execute("UPDATE series SET title='Fourth' WHERE id=7", ())
+        .await?;
+    refreshed(&f, "tv", 7).await?;
+    assert!(run(&f).await);
+    assert!(fs::read_to_string(&plexmatch)?.starts_with("Title: Fourth\n"));
+
+    // A file already present before any write is never taken over.
+    let movie = f.dir.join("movies/Film/movie.xml");
+    fs::write(&movie, "operator content")?;
+    f.call(
+        "PUT",
+        "movies",
+        "/mediabrowser",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(fs::read_to_string(&movie)?, "operator content");
+    assert_eq!(
+        job(&f, "movies").await.unwrap().1.as_deref(),
+        Some("metadata_file_user_owned")
+    );
+
+    // Disabled consumers queue and write nothing.
+    for (consumer, revision) in [("plex", 2), ("kodi", 2)] {
+        f.call(
+            "PUT",
+            "tv",
+            &format!("/{consumer}"),
+            json!({"enabled":false,"episode_mappings":false,"revision":revision}),
+            200,
+        )
+        .await;
+    }
+    c.execute("DELETE FROM metadata_write_jobs WHERE media_type='tv'", ())
+        .await?;
+    refreshed(&f, "tv", 7).await?;
+    assert_eq!(job(&f, "tv").await, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn passes_out_of_time_resume_where_they_stopped_and_keep_the_first_failure()
+-> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let show = f.dir.join("tv/Show");
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(5,7,?)",
+        [show.join("Season 1/three.mkv").to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(8,7,1,3,'Three',5)",
+        (),
+    )
+    .await?;
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    fs::write(show.join("Season 1/three.mkv"), b"media")?;
+    // The user's own three.nfo: the last pass fails there too, but the first failure (carried from
+    // an earlier pass) is the one the job keeps.
+    fs::write(show.join("Season 1/three.nfo"), b"user")?;
+    for consumer in ["plex", "kodi"] {
+        f.call(
+            "PUT",
+            "tv",
+            &format!("/{consumer}"),
+            json!({"enabled":true,"episode_mappings":false,"revision":1}),
+            200,
+        )
+        .await;
+    }
+    refreshed(&f, "tv", 7).await?;
+    // Four documents: .plexmatch, tvshow.nfo, the shared file's (refused) and three.nfo. A zero
+    // budget handles one per pass.
+    let mut passes = 0;
+    let mut cursors = Vec::new();
+    while job(&f, "tv")
+        .await
+        .is_some_and(|(state, ..)| state == "pending")
+    {
+        assert!(
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+        passes += 1;
+        assert!(passes <= 4, "no progress");
+        let mut rows = c
+            .query(
+                "SELECT resume_consumer,resume_target FROM metadata_write_jobs WHERE media_type='tv'",
+                (),
+            )
+            .await?;
+        if let Some(r) = rows.next().await? {
+            cursors.push((r.get::<i64>(0)?, r.get::<i64>(1)?));
+        }
+    }
+    assert_eq!(passes, 4);
+    // Plex's only document, then Kodi's series document and each episode file in turn.
+    assert_eq!(&cursors[..3], &[(1, 0), (1, 1), (1, 2)]);
+    for name in [".plexmatch", "tvshow.nfo", "Season 1/three.nfo"] {
+        assert!(show.join(name).exists(), "{name}");
+    }
+    let (state, error, path) = job(&f, "tv").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_shared_episode_file"))
+    );
+    assert!(path.unwrap().ends_with("Season 1/two.mkv"));
+    Ok(())
+}
+
+/// Mode 000 makes a folder unreadable only without CAP_DAC_OVERRIDE; those checks skip under root.
+fn privileged() -> bool {
+    rustix::process::geteuid().is_root()
+}
+async fn count(c: &libsql::Connection, sql: &str) -> i64 {
+    c.query(sql, ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap()
+}
+
+/// Records whose companion media file is `media` (bound, so any path is valid SQL).
+async fn bound_to(c: &libsql::Connection, media: &std::path::Path) -> i64 {
+    c.query(
+        "SELECT count(*) FROM metadata_files WHERE media_path=?",
+        [media.to_str().unwrap()],
+    )
+    .await
+    .unwrap()
+    .next()
+    .await
+    .unwrap()
+    .unwrap()
+    .get(0)
+    .unwrap()
+}
+
+#[tokio::test]
+async fn moves_renames_and_deletions_carry_or_retire_hrrdarr_files() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let c = f.db.connect().await?;
+    // Single-episode files only: two.mkv serves 1x01, three.mkv 1x03.
+    let show = f.dir.join("tv/Show");
+    c.execute("DELETE FROM episodes WHERE id=6", ()).await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(5,7,?)",
+        [show.join("Season 1/three.mkv").to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(8,7,1,3,'Three',5)",
+        (),
+    )
+    .await?;
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    fs::write(show.join("Season 1/three.mkv"), b"media")?;
+    for consumer in ["plex", "kodi", "wdtv"] {
+        f.call(
+            "PUT",
+            "tv",
+            &format!("/{consumer}"),
+            json!({"enabled":true,"episode_mappings":consumer=="plex","revision":1}),
+            200,
+        )
+        .await;
+    }
+    refreshed(&f, "tv", 7).await?;
+    // A loaded machine can run a pass out of its time budget; the job then resumes.
+    for _ in 0..10 {
+        if job(&f, "tv").await.is_none() {
+            break;
+        }
+        assert!(run(&f).await);
+    }
+    assert_eq!(job(&f, "tv").await, None);
+    let recorded = count(&c, "SELECT count(*) FROM metadata_files").await;
+    // .plexmatch, tvshow.nfo, and a Kodi .nfo plus a WDTV .xml per episode file.
+    assert_eq!(recorded, 6);
+
+    // A folder move carries the records, so the moved documents stay hrrdarr's and a changed title
+    // replaces them in their new place.
+    let moved = f.dir.join("tv/Moved");
+    fs::rename(&show, &moved)?;
+    let (old, new) = (
+        show.to_str().unwrap().to_owned(),
+        moved.to_str().unwrap().to_owned(),
+    );
+    c.execute(
+        "UPDATE series SET path=?2,title='Moved' WHERE id=7 AND path=?1",
+        libsql::params![old.clone(), new.clone()],
+    )
+    .await?;
+    c.execute(
+        "UPDATE episode_files SET path=?2||substr(path,length(?1)+1) WHERE series_id=7",
+        libsql::params![old.clone(), new.clone()],
+    )
+    .await?;
+    let under = c
+        .query(
+            "SELECT count(*) FROM metadata_files WHERE substr(path,1,length(?1))=?1",
+            [format!("{new}/")],
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get::<i64>(0)?;
+    assert_eq!(under, recorded);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE media_path IS NOT NULL AND media_path NOT IN (SELECT path FROM episode_files)").await,
+        0
+    );
+    assert_eq!(job(&f, "tv").await.map(|j| j.0).as_deref(), Some("pending"));
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "tv").await, None);
+    assert!(fs::read_to_string(moved.join("tvshow.nfo"))?.contains("<title>Moved</title>"));
+    assert!(fs::read_to_string(moved.join(".plexmatch"))?.starts_with("Title: Moved\n"));
+
+    // A file rename moves same-stem sidecars, .xml included, and journals each move; the records
+    // follow, and the media file's documents are rewritten for its new name.
+    let (from, to) = (
+        moved.join("Season 1/three.mkv"),
+        moved.join("Season 1/Three.mkv"),
+    );
+    let mut sidecars = Vec::new();
+    for ext in ["nfo", "xml"] {
+        let (a, b) = (
+            moved.join(format!("Season 1/three.{ext}")),
+            moved.join(format!("Season 1/Three.{ext}")),
+        );
+        fs::rename(&a, &b)?;
+        sidecars.push(json!({"old":a.to_str().unwrap(),"new":b.to_str().unwrap(),"ident":{}}));
+    }
+    fs::rename(&from, &to)?;
+    let command = uuid::Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO rename_commands(id,name,media_type,next_attempt_at,created_at)VALUES(?,'rename_files','tv',0,0)",
+        [command.clone()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO rename_items(id,command_id,kind,series_id,file_id,old_path,new_path,identity_json,sidecars_json)
+         VALUES(1,?,'file',7,5,?,?,'{}',?)",
+        libsql::params![
+            command,
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+            Value::Array(sidecars).to_string()
+        ],
+    )
+    .await?;
+    c.execute(
+        "UPDATE episode_files SET path=? WHERE id=5",
+        [to.to_str().unwrap()],
+    )
+    .await?;
+    c.execute("UPDATE rename_items SET state='committed' WHERE id=1", ())
+        .await?;
+    assert_eq!(bound_to(&c, &to).await, 2);
+    c.execute("UPDATE episodes SET title='Renamed three' WHERE id=8", ())
+        .await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "tv").await, None);
+    assert!(fs::read_to_string(moved.join("Season 1/Three.nfo"))?.contains("Renamed three"));
+    assert!(fs::read_to_string(moved.join(".plexmatch"))?.contains("Season 1/Three.mkv"));
+
+    // Deleting a media file retires its documents: hrrdarr's are removed, an edited one is kept.
+    fs::write(moved.join("Season 1/Three.xml"), "<details>mine</details>")?;
+    c.execute(
+        "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=5",
+        (),
+    )
+    .await?;
+    c.execute("DELETE FROM episode_files WHERE id=5", ())
+        .await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        2
+    );
+    assert!(run(&f).await);
+    assert!(!moved.join("Season 1/Three.nfo").exists());
+    assert_eq!(
+        fs::read_to_string(moved.join("Season 1/Three.xml"))?,
+        "<details>mine</details>"
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+
+    // A deletion whose path is back in the library before removal (a rescan replaced the record)
+    // keeps its documents.
+    let two = moved.join("Season 1/two.mkv");
+    c.execute(
+        "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=4",
+        (),
+    )
+    .await?;
+    c.execute("DELETE FROM episode_files WHERE id=4", ())
+        .await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(6,7,?)",
+        [two.to_str().unwrap()],
+    )
+    .await?;
+    c.execute("UPDATE episodes SET episode_file_id=6 WHERE id=7", ())
+        .await?;
+    run(&f).await;
+    assert!(moved.join("Season 1/two.nfo").exists());
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE retired=1").await,
+        0
+    );
+    Ok(())
+}
+
+/// A movie with one file and the Kodi writer enabled; returns the movie file path.
+async fn kodi_movie(f: &Fixture) -> Result<PathBuf, Error> {
+    library(f).await?;
+    let film = f.dir.join("movies/Film/Feature.mkv");
+    fs::write(&film, "media fixture")?;
+    f.db.connect()
+        .await?
+        .execute(
+            "INSERT INTO movie_files(id,movie_id,path)VALUES(8,7,?)",
+            [film.to_str().unwrap()],
+        )
+        .await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    Ok(film)
+}
+async fn retitled(f: &Fixture, title: &str) -> Result<(), Error> {
+    f.db.connect()
+        .await?
+        .execute("UPDATE movie_metadata SET title=? WHERE id=9", [title])
+        .await?;
+    refreshed(f, "movies", 7).await
+}
+
+/// An automatic pass never takes over a file it did not write, even one identical to its render:
+/// only an explicit export adopts such a file. When the render later changes, the file is the
+/// user's and the write fails visibly instead of replacing it.
+#[tokio::test]
+async fn automatic_passes_leave_an_identical_unrecorded_file_to_the_user() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let nfo = f.dir.join("movies/Film/Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let rendered = fs::read_to_string(&nfo)?;
+    let c = f.db.connect().await?;
+    c.execute("DELETE FROM metadata_files", ()).await?;
+    // A first attempt that cannot read the folder claims nothing, so no later recovery can promote
+    // a hash onto the user's file.
+    if !privileged() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = f.dir.join("movies/Film");
+        refreshed(&f, "movies", 7).await?;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
+        let blocked = run(&f).await;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+        assert!(blocked);
+        assert_eq!(
+            job(&f, "movies").await.and_then(|j| j.1).as_deref(),
+            Some("metadata_consumer_filesystem_unavailable")
+        );
+        assert_eq!(count(&c, "SELECT count(*) FROM metadata_files").await, 0);
+        c.execute("UPDATE metadata_write_jobs SET next_attempt_at=0", ())
+            .await?;
+    }
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert_eq!(count(&c, "SELECT count(*) FROM metadata_files").await, 0);
+    retitled(&f, "Other").await?;
+    assert!(run(&f).await);
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read_to_string(&nfo)?, rendered);
+    Ok(())
+}
+
+/// A write interrupted after its bytes landed leaves the new hash pending. The next write settles
+/// which hash is on disk before recording its own, so that landed write stays hrrdarr's even when
+/// the next write does not finish either (here: its media file is briefly missing).
+#[tokio::test]
+async fn an_interrupted_write_stays_ours_through_a_second_unfinished_write() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    let film = kodi_movie(&f).await?;
+    let nfo = f.dir.join("movies/Film/Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    // A completed write, then the record rewound to "old hash written, landed hash pending",
+    // the state a write interrupted after its bytes landed leaves.
+    let c = f.db.connect().await?;
+    let before = fs::read_to_string(&nfo)?;
+    retitled(&f, "Landed").await?;
+    assert!(run(&f).await);
+    let landed = fs::read_to_string(&nfo)?;
+    assert!(landed.contains("Landed") && landed != before);
+    c.execute(
+        "UPDATE metadata_files SET pending_sha256=sha256,sha256=?",
+        [metadata_hash(&before)],
+    )
+    .await?;
+    // The next write cannot finish: the media file is gone from disk for now.
+    fs::rename(&film, f.dir.join("away.mkv"))?;
+    retitled(&f, "Unfinished").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    fs::rename(f.dir.join("away.mkv"), &film)?;
+    retitled(&f, "Final").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&nfo)?.contains("Final"));
+    Ok(())
+}
+fn metadata_hash(content: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, content.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An explicit Kodi export defaults to `movie.nfo` and adopts it; automatic passes keep that file
+/// current next to the file-named document they write themselves.
+#[tokio::test]
+async fn an_adopted_movie_nfo_is_kept_current() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let target = json!({"library_id":7,"root_folder_id":2,"revision":2});
+    let preview = f
+        .call("POST", "movies", "/kodi/preview", target.clone(), 200)
+        .await;
+    assert_eq!(preview["file_name"], "movie.nfo");
+    f.call(
+        "POST",
+        "movies",
+        "/kodi/write",
+        json!({"target":target,"proof":preview["proof"]}),
+        200,
+    )
+    .await;
+    retitled(&f, "Current").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    for name in ["movie.nfo", "Feature.nfo"] {
+        assert!(
+            fs::read_to_string(f.dir.join("movies/Film").join(name))?.contains("Current"),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+/// A transient error after a partial pass carried a permanent failure starts the retry over, so
+/// the failed document is met again and the job still ends failed instead of quietly succeeding.
+#[tokio::test]
+async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let show = f.dir.join("tv/Show");
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path)VALUES(5,7,?)",
+        [show.join("Season 1/three.mkv").to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(8,7,1,3,'Three',5)",
+        (),
+    )
+    .await?;
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    fs::write(show.join("Season 1/three.mkv"), b"media")?;
+    f.call(
+        "PUT",
+        "tv",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "tv", 7).await?;
+    // tvshow.nfo, then the shared file's document (refused, carried), one per zero-budget pass.
+    for _ in 0..2 {
+        assert!(
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+    }
+    let (state, error, _) = job(&f, "tv").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_shared_episode_file"))
+    );
+    // three.nfo meets an unreachable folder: a transient error with a backoff.
+    if privileged() {
+        return Ok(());
+    }
+    fs::set_permissions(&show, fs::Permissions::from_mode(0o000))?;
+    let transient = metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO).await;
+    fs::set_permissions(&show, fs::Permissions::from_mode(0o755))?;
+    assert!(transient.unwrap());
+    let (state, error, _) = job(&f, "tv").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_consumer_filesystem_unavailable"))
+    );
+    c.execute("UPDATE metadata_write_jobs SET next_attempt_at=0", ())
+        .await?;
+    let mut passes = 0;
+    while job(&f, "tv")
+        .await
+        .is_some_and(|(state, ..)| state == "pending")
+    {
+        assert!(run(&f).await);
+        passes += 1;
+        assert!(passes <= 4, "no progress");
+    }
+    assert!(show.join("Season 1/three.nfo").exists());
+    let (state, error, _) = job(&f, "tv").await.expect("the carried failure is kept");
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_shared_episode_file"))
+    );
+    Ok(())
+}
+
+/// Settling an interrupted write needs the disk. When the folder cannot be read, the pass fails
+/// transiently and keeps the pending hash, so the landed write is still recognized as hrrdarr's
+/// once the folder is back.
+#[tokio::test]
+async fn an_unreadable_folder_keeps_the_pending_hash_for_later() -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let folder = f.dir.join("movies/Film");
+    let nfo = folder.join("Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let before = fs::read_to_string(&nfo)?;
+    retitled(&f, "Landed").await?;
+    assert!(run(&f).await);
+    let c = f.db.connect().await?;
+    // Old hash written, landed hash pending: a write interrupted after its bytes landed.
+    c.execute(
+        "UPDATE metadata_files SET pending_sha256=sha256,sha256=?",
+        [metadata_hash(&before)],
+    )
+    .await?;
+    let landed = metadata_hash(&fs::read_to_string(&nfo)?);
+    retitled(&f, "Blocked").await?;
+    if privileged() {
+        return Ok(());
+    }
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
+    let blocked = metadata_consumers::sidecars::execute_due(&f.db).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+    assert!(blocked.unwrap());
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_consumer_filesystem_unavailable"))
+    );
+    let mut rows = c
+        .query("SELECT pending_sha256 FROM metadata_files", ())
+        .await?;
+    assert_eq!(
+        rows.next().await?.unwrap().get::<Option<String>>(0)?,
+        Some(landed)
+    );
+    drop(rows);
+    c.execute("UPDATE metadata_write_jobs SET next_attempt_at=0", ())
+        .await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&nfo)?.contains("Blocked"));
+    Ok(())
+}
+
+/// A media file named `movie.mkv` has a file-bound companion at `movie.nfo`; it is not mistaken for
+/// an adopted standalone `movie.nfo`, so deleting the media file still removes it.
+#[tokio::test]
+async fn a_companion_named_movie_nfo_stays_bound_to_its_media_file() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let film = f.dir.join("movies/Film/movie.mkv");
+    fs::write(&film, "media fixture")?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO movie_files(id,movie_id,path)VALUES(8,7,?)",
+        [film.to_str().unwrap()],
+    )
+    .await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    for _ in 0..2 {
+        refreshed(&f, "movies", 7).await?;
+        assert!(run(&f).await);
+        assert_eq!(job(&f, "movies").await, None);
+    }
+    assert_eq!(bound_to(&c, &film).await, 1);
+    c.execute("DELETE FROM movie_files WHERE id=8", ()).await?;
+    assert!(run(&f).await);
+    assert!(!f.dir.join("movies/Film/movie.nfo").exists());
+    Ok(())
+}
+
+/// A recorded file the user edited is the user's, even when a later render matches the edit (the
+/// user corrected a title before the provider did): the pass leaves it, drops the record, and a
+/// later change fails as user-owned instead of overwriting the edit.
+#[tokio::test]
+async fn an_edit_that_a_later_render_matches_stays_the_users() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let nfo = f.dir.join("movies/Film/Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let c = f.db.connect().await?;
+    // The user's correction, byte for byte what the next render will be: rendered here by a pass,
+    // then the record rewound to hrrdarr's previous bytes, which is the state a user edit between
+    // two passes leaves.
+    let before = fs::read_to_string(&nfo)?;
+    retitled(&f, "Corrected").await?;
+    assert!(run(&f).await);
+    let edit = fs::read_to_string(&nfo)?;
+    assert!(edit.contains("Corrected") && edit != before);
+    c.execute(
+        "UPDATE metadata_files SET sha256=?",
+        [metadata_hash(&before)],
+    )
+    .await?;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert_eq!(count(&c, "SELECT count(*) FROM metadata_files").await, 0);
+    retitled(&f, "Later").await?;
+    assert!(run(&f).await);
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    assert_eq!(fs::read_to_string(&nfo)?, edit);
+    Ok(())
+}
+
+/// WDTV and Roksbox share the `.xml` path. A record the first writer left after its file was
+/// deleted does not block the second: the empty path is claimed and kept current.
+#[tokio::test]
+async fn a_stale_record_from_another_writer_does_not_block_a_claim() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let xml = f.dir.join("movies/Film/Feature.xml");
+    let put = |consumer: &'static str, enabled: bool, revision: i64| {
+        f.call(
+            "PUT",
+            "movies",
+            consumer,
+            json!({"enabled":enabled,"episode_mappings":false,"revision":revision}),
+            200,
+        )
+    };
+    put("/wdtv", true, 1).await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert!(fs::read_to_string(&xml)?.starts_with("<details>"));
+    put("/wdtv", false, 2).await;
+    fs::remove_file(&xml)?;
+    put("/roksbox", true, 1).await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_files WHERE path LIKE '%/Feature.xml' AND implementation='roksbox' AND sha256 IS NOT NULL").await,
+        1
+    );
+    retitled(&f, "Roksbox later").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&xml)?.contains("Roksbox later"));
+    Ok(())
+}
+
+/// An explicit export records its intent before publishing, so an export whose ownership record
+/// could not be settled afterwards (here: a storage error in adoption) still leaves a file that
+/// later automatic passes keep current.
+#[tokio::test]
+async fn an_export_interrupted_after_publication_stays_hrrdarrs() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "CREATE TRIGGER block_adoption BEFORE UPDATE OF sha256 ON metadata_files
+         WHEN NEW.sha256 IS NOT NULL BEGIN SELECT RAISE(ABORT,'blocked'); END",
+        (),
+    )
+    .await?;
+    let target = json!({"library_id":7,"root_folder_id":2,"revision":2});
+    let preview = f
+        .call("POST", "movies", "/kodi/preview", target.clone(), 200)
+        .await;
+    let reply = f
+        .client
+        .post(format!("{}/movies/metadata-consumers/kodi/write", f.base))
+        .header("content-type", "application/json")
+        .body(json!({"target":target,"proof":preview["proof"]}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert!(!reply.status().is_success(), "adoption was blocked");
+    let nfo = f.dir.join("movies/Film/movie.nfo");
+    assert!(nfo.exists(), "the export published before adoption failed");
+    c.execute("DROP TRIGGER block_adoption", ()).await?;
+    retitled(&f, "After export").await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    assert!(fs::read_to_string(&nfo)?.contains("After export"));
+    Ok(())
+}
+
+/// An explicit standalone `movie.nfo` export identical to an existing `movie.mkv` companion keeps
+/// the companion's media binding, so deleting the media file still removes it.
+#[tokio::test]
+async fn an_identical_standalone_export_keeps_a_companions_binding() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let film = f.dir.join("movies/Film/movie.mkv");
+    fs::write(&film, "media fixture")?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "INSERT INTO movie_files(id,movie_id,path)VALUES(8,7,?)",
+        [film.to_str().unwrap()],
+    )
+    .await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let target = json!({"library_id":7,"root_folder_id":2,"revision":2});
+    let preview = f
+        .call("POST", "movies", "/kodi/preview", target.clone(), 200)
+        .await;
+    assert_eq!(preview["file_name"], "movie.nfo");
+    f.call(
+        "POST",
+        "movies",
+        "/kodi/write",
+        json!({"target":target,"proof":preview["proof"]}),
+        200,
+    )
+    .await;
+    assert_eq!(bound_to(&c, &film).await, 1);
+    c.execute("DELETE FROM movie_files WHERE id=8", ()).await?;
+    assert!(run(&f).await);
+    assert!(!f.dir.join("movies/Film/movie.nfo").exists());
+    Ok(())
+}
+
+/// A pass that runs out resumes an episode document by its episode, not its position: an earlier
+/// episode file deleted meanwhile shifts the list, and the next document must still be written.
+#[tokio::test]
+async fn a_resumed_pass_finds_its_episode_after_an_earlier_file_left() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let show = f.dir.join("tv/Show");
+    let c = f.db.connect().await?;
+    for (file, episode, name) in [(5, 8, "three"), (6, 9, "four")] {
+        let media = show.join(format!("Season 1/{name}.mkv"));
+        fs::write(&media, b"media")?;
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path)VALUES(?,7,?)",
+            libsql::params![file, media.to_str().unwrap()],
+        )
+        .await?;
+        c.execute(
+            "INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(?,7,1,?,'Next',?)",
+            libsql::params![episode, episode, file],
+        )
+        .await?;
+    }
+    fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    f.call(
+        "PUT",
+        "tv",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "tv", 7).await?;
+    // tvshow.nfo, then the shared file (refused); the cursor now names three.nfo's episode.
+    for _ in 0..2 {
+        assert!(
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+    }
+    let mut rows = c
+        .query(
+            "SELECT resume_target,resume_episode FROM metadata_write_jobs",
+            (),
+        )
+        .await?;
+    let r = rows.next().await?.unwrap();
+    assert_eq!((r.get::<i64>(0)?, r.get::<Option<i64>>(1)?), (2, Some(8)));
+    drop(rows);
+    // The shared file leaves: three.nfo is now second in the list, not third.
+    c.execute_batch(
+        "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=4;
+         DELETE FROM episode_files WHERE id=4;",
+    )
+    .await?;
+    let mut passes = 0;
+    while job(&f, "tv")
+        .await
+        .is_some_and(|(state, ..)| state == "pending")
+    {
+        assert!(
+            metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+        passes += 1;
+        assert!(passes <= 4, "no progress");
+    }
+    for name in ["three", "four"] {
+        assert!(
+            show.join(format!("Season 1/{name}.nfo")).exists(),
+            "{name}.nfo"
+        );
+    }
+    Ok(())
+}
+
+/// A user edit a crash left parked mid-write is put back before the next pass decides ownership:
+/// even when it matches the new render, it stays the user's and is never claimed or replaced.
+#[tokio::test]
+async fn a_parked_edit_put_back_by_a_pass_is_never_claimed() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let folder = f.dir.join("movies/Film");
+    let nfo = folder.join("Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let first = metadata_hash(&fs::read_to_string(&nfo)?);
+    // The user's edit happens to equal a later render ("Third"); hrrdarr only ever owned "first".
+    retitled(&f, "Third").await?;
+    assert!(run(&f).await);
+    let edit = fs::read_to_string(&nfo)?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "UPDATE metadata_files SET sha256=?,pending_sha256=NULL",
+        [first],
+    )
+    .await?;
+    // A crash between the exchanges left the edit parked and the path empty.
+    let parked = ".hrrdarr-write.Feature.nfo";
+    fs::rename(&nfo, folder.join(parked))?;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(fs::read_to_string(&nfo)?, edit);
+    assert!(!folder.join(parked).exists());
+    // Still the user's: a different render fails instead of replacing it.
+    retitled(&f, "Fourth").await?;
+    assert!(run(&f).await);
+    assert_eq!(fs::read_to_string(&nfo)?, edit);
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    Ok(())
+}
+
+/// A sweep judges another writer's parked bytes by that document's recorded hashes, looked up by
+/// path: hrrdarr's own parked render is removed, not kept as if it were a user edit.
+#[tokio::test]
+async fn a_sweep_removes_a_siblings_parked_render() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/wdtv",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let folder = f.dir.join("movies/Film");
+    // A WDTV write stopped after staging its (recorded) render under its parking name.
+    fs::copy(
+        folder.join("Feature.xml"),
+        folder.join(".hrrdarr-write.Feature.xml"),
+    )?;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    let mut names: Vec<_> = fs::read_dir(&folder)?
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Feature.mkv", "Feature.nfo", "Feature.xml"]);
+    Ok(())
+}

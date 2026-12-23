@@ -48,6 +48,8 @@ pub fn render() -> String {
     registry.visit::<crate::metadata_consumers::ConsumerPreview>();
     registry.visit::<crate::metadata_consumers::ConsumerWrite>();
     registry.visit::<crate::metadata_consumers::ConsumerOutcome>();
+    registry.visit::<crate::metadata_consumers::ConsumerRetry>();
+    registry.visit::<crate::metadata_consumers::ConsumerRetried>();
     registry.visit::<crate::release_profiles::Catalog>();
     registry.visit::<crate::release_profiles::Detail>();
     registry.visit::<crate::release_profiles::TvInput>();

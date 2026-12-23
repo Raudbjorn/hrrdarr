@@ -22,7 +22,7 @@ export async function exportMetadata(page, item, writer = item.category === 'tv'
   const selectWriter = button(labels[writer]);
   if ((await selectWriter.getAttribute('aria-pressed')) !== 'true') await selectWriter.click();
   await panel.getByRole('heading', { name: labels[writer] + (tv ? ' for TV' : ' for movies') }).waitFor();
-  await label('Enable local export').check();
+  await label('Enable writer').check();
   if (writer === 'plex') await label('Include episode mappings').check();
   else assert.equal(await label('Include episode mappings').count(), 0);
   async function discardResponse(path, method, submit, expected) {

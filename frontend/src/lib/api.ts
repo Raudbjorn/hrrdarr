@@ -4,7 +4,7 @@ import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
 import { validDisplay } from './display.ts';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
-import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome } from './api.generated';
+import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome, ConsumerRetry, ConsumerRetried } from './api.generated';
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
 import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
 import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
@@ -200,6 +200,9 @@ export const previewConsumer = (domain: MediaDomain, target: ConsumerTarget, wri
   request<ConsumerPreview>(`${consumerItem(domain, writer)}/preview`, target, 'POST', true);
 export const writeConsumer = (domain: MediaDomain, input: ConsumerWrite, writer: string = consumerName(domain)) =>
   request<ConsumerOutcome>(`${consumerItem(domain, writer)}/write`, input, 'POST', true);
+/** Returns failed automatic metadata writes (one title, or all in the domain) to the queue. */
+export const retryConsumerJobs = (domain: MediaDomain, input: ConsumerRetry) =>
+  request<ConsumerRetried>(`${consumerPath(domain)}/retry`, input, 'POST', true);
 
 const mappingsPath = (domain: MediaDomain) => `/api/v1/${domain}/remote-path-mappings`;
 export const fetchMappings = (domain: MediaDomain, offset: number) =>

@@ -1,6 +1,6 @@
-# Local metadata exports
+# Local metadata files
 
-Migration 0121 creates two disabled settings. Migration 0122 preserves these settings and adds six more disabled records. Enabling one permits a separate user-requested export. Enabling, disabling and previewing leave media files alone.
+Migration 0121 creates two disabled settings. Migration 0122 preserves these settings and adds six more disabled records. An enabled writer keeps its files current automatically after imports and metadata refreshes (migration 0172, below) and permits a user-requested export. Enabling, disabling and previewing leave media files alone.
 
 | Domain | Implementation | Target ID | Output |
 | --- | --- | --- | --- |
@@ -22,4 +22,52 @@ Use the domain prefix `/api/v1/{domain}/metadata-consumers`.
 
 Preview and write require local database ownership, a symlink-free directory walk, directory creation timestamps and at most 1 MiB of rendered content. Plex mappings use up to 10,000 linked episodes and reject ambiguous multi-season files or combined specials. The movie writer uses available title, year, IMDb ID, runtime, status and genres. These exports do not contact a server or download artwork.
 
-Publication uses a synchronized Linux anonymous temporary file and an atomic link through `/proc/self/fd`. Unsupported filesystems fail closed. An identical single-link regular file is accepted without modification. A different file requires manual reconciliation. The service never overwrites or deletes it. No output ownership record is created, and subsequent edits or renames do not trigger an export. As with imports, operate with exclusive control of library paths. A concurrent external rename during the final link cannot redirect that link away from the pinned directory, but can detach the directory from its expected path.
+Publication uses a synchronized Linux anonymous temporary file and an atomic link through `/proc/self/fd`. Unsupported filesystems fail closed. An identical single-link regular file is accepted without modification. A different file requires manual reconciliation. The export never overwrites or deletes it. A created or identical file is recorded as hrrdarr's (below), so later automatic writes keep it current. As with imports, operate with exclusive control of library paths. A concurrent external rename during the final link cannot redirect that link away from the pinned directory, but can detach the directory from its expected path.
+
+## Automatic writes
+
+Migration 0172 adds two tables.
+
+* `metadata_write_jobs` holds one durable job per series or movie. A committed import (`import_history`) and a metadata refresh that succeeds queue a job, but only while a writer in that domain is enabled. Repeated events coalesce into the one job, and each enqueue bumps its `generation`.
+* `metadata_files` records the sidecars hrrdarr wrote, by path, writer and owner, with a content hash.
+
+The command worker runs one due job per tick, and only when no command is waiting. A job runs under the same library permit as imports and explicit exports. A pass renders every enabled writer's documents for the title through the same planner as preview. Kodi movies are named after the media file, as Radarr's default is; a `movie.nfo` an explicit export created or adopted is kept current as well. A document is written only next to an existing regular media file.
+
+Ownership is content-addressed. A file at a sidecar path is hrrdarr's only while its bytes hash to the recorded `sha256`, or to the `pending_sha256` recorded before a write that may not have finished. The rules follow from that:
+
+* **Missing file:** created from an anonymous inode and linked. It is never partial.
+* **Identical file:** left untouched. Repeated passes do not rewrite. An identical file hrrdarr never recorded stays the user's: an automatic pass does not adopt it (only an explicit export does), so once the render changes, that write fails as `metadata_file_user_owned`.
+* **hrrdarr's own file:** replaced by `renameat2(RENAME_EXCHANGE)`. The file exchanged out is then checked. If it changed since it was read, it is the user's edit, so it is exchanged back and the new document is dropped. If yet another save landed before that exchange back, it comes out instead; it is kept beside the document as `<name>.hrrdarr-kept-<id>` rather than deleted. A long name is shortened so the kept name fits 255 bytes.
+* **Anything else:** left exactly as it is. This includes a file that was there first, a file of ours that the user edited, a symbolic link or a hard-linked file. The job fails as `metadata_file_user_owned` and drops the ownership record. The pass still writes the title's other documents.
+
+A pass has a 20-second budget, which keeps it inside the worker's idle deadline. It always handles at least one document. A pass that runs out records where it stopped (`resume_consumer`, `resume_target`, and `resume_episode` for an episode document, which finds it again if an earlier episode file was deleted meanwhile), and the next tick continues from there. The first failure is carried in `last_error` while the job stays pending. A pass that finishes deletes its job, unless its generation moved meanwhile, in which case the job runs again. Failures are handled by kind:
+
+* **Fixed failures** fail the job at once. These are a user-owned file, `metadata_shared_episode_file` (a file holding several episodes, which Kodi, WDTV and Roksbox episode documents cannot describe yet), and a title folder that is not directly inside a root folder. The job waits for a retry or the next import or refresh.
+* **Transient failures** (filesystem or storage) retry after 1, 5, 15 and 60 minutes. The fifth failure parks the job.
+
+The catalog (`GET /api/v1/{domain}/metadata-consumers`) includes `jobs`: the queued count and up to 50 failed jobs, each with title, error, affected path and attempts. `POST /retry` with `{}` or `{"owner_id": N}` queues failed jobs again. The settings page lists failures with a retry button for each title and one for all failures.
+
+### Moves, renames and deletions
+
+The ownership records follow the files. All of these triggers run inside the transaction that changes the library.
+
+* **Folder moves and renames.** When a series' or movie's path changes, the records under the old folder move to the new one: both the document path and the path of the media file it describes. The change covers folder renames and folder moves alike, and it queues a pass with reason `rename`.
+* **File renames.** A rename already moves same-stem sidecars with the media file, and `.xml` is now on that list, so WDTV and Roksbox documents travel too. Each move is journaled in `rename_items.sidecars_json`. Committing the item moves the matching records, and the media path change queues a pass. A Plex mapping and the documents then describe the new name.
+* **Stale records at a destination.** These are dropped before records move there. The move itself guaranteed nothing was on disk at that path, and a key clash must never abort a rename.
+
+When a media file leaves the library, the documents that describe it (its Kodi, WDTV or Roksbox file) are marked `retired`. An upgrade counts: a replaced movie file keeps its `movie_files` row with the new path, so the import retires the old file's documents first, and a replaced episode file's row moves into its `.hrrdarr-replaced-…/original` recovery artifact, where the trigger retires them instead of letting them follow. Standalone documents (`.plexmatch`, `tvshow.nfo`, MediaBrowser `movie.xml`, Kodi `movie.nfo`) describe the title, not one file, and are never retired this way. The worker settles retired records under the library permit before it runs any write job, and leaves a title's records alone while that title has a pending write job, which may claim the same path again:
+
+* **Our file:** removed if its bytes still hash to hrrdarr's. The file is first moved aside atomically and the bytes actually moved are checked, so an edit saved in between is put back (or kept as `<name>.hrrdarr-kept-<id>` if a newer file took the name meanwhile).
+
+Writes and retirements park bytes under a hidden name that names the document: `.hrrdarr-write.<name>` or `.hrrdarr-retire.<name>` (a name too long for that uses a hash of it instead; such a file cannot be traced back once its document is renamed, so a sweep moves it to a visible `hrrdarr-kept-<id>` instead of leaving it hidden). If hrrdarr stops partway, the next write or retirement of that document settles what was parked under either name first, before it decides whose the file at the path is. Every write and retirement also sweeps its folder for bytes parked under other names (a document renamed before the next pass, for example) and returns them to the name they were parked from, or keeps them beside it. For the parked document itself: hrrdarr's bytes are deleted, and anything else goes back to the document name, or is kept as `<name>.hrrdarr-kept-<id>` if that name is taken. Every kept or restored file is logged as `event=metadata_sidecar_edit_kept`. If even the kept name cannot be created, the bytes stay parked, and the log names the hidden file.
+* **Changed file:** kept, and its record is dropped.
+* **Path back in the library:** if a rescan replaced the record, or a new write claimed the path, the document is kept and the mark is cleared.
+* **Folder failure:** retried after five minutes.
+
+Removing a series or movie drops its job and ownership records and deletes no file. A removed folder takes its documents with it.
+
+Not covered yet:
+
+* No artwork is written.
+* Files shared by several episodes have no Kodi, WDTV or Roksbox episode document.
+* Writer options beyond `episode_mappings` (certification, image choices, the Kodi movie filename) are not configurable.

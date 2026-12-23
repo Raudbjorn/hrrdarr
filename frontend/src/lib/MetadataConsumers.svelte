@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type {
     ApiPage,
+    ConsumerJobs,
     ConsumerPreview,
     ConsumerSetting,
     ConsumerTarget,
@@ -17,6 +18,7 @@
     listLibrary,
     listRootFolders,
     previewConsumer,
+    retryConsumerJobs,
     saveConsumer,
     writeConsumer,
   } from './api';
@@ -35,6 +37,13 @@
     message = $state('');
   let pending = $state<'settings' | 'file' | null>(null);
   let reviewed = $state<{ target: ConsumerTarget; preview: ConsumerPreview } | null>(null);
+  let jobs = $state<ConsumerJobs | null>(null);
+  const failures: Record<string, string> = {
+    metadata_file_user_owned: 'A file you created or edited is at this path. It was kept; move or remove it, then retry.',
+    metadata_shared_episode_file: 'One file holds several episodes, which this writer cannot describe yet.',
+    metadata_root_folder_missing: 'The folder is not directly inside a configured root folder.',
+    metadata_consumer_filesystem_unavailable: 'The folder could not be written. Check its permissions and storage.',
+  };
   const tv = $derived(domain === 'tv');
   const labels: Record<string, string> = {
     plex: 'Plex',
@@ -112,6 +121,29 @@
     reviewed = null;
     message = error = '';
   }
+  function readJobs(value: ConsumerJobs | undefined): ConsumerJobs | null {
+    if (!value || !Number.isSafeInteger(value.pending) || !Array.isArray(value.failed)) return null;
+    return value.failed.every(
+      (row) => row && Number.isSafeInteger(row.owner_id) && typeof row.title === 'string' && typeof row.error === 'string',
+    )
+      ? value
+      : null;
+  }
+  async function retry(owner?: number) {
+    if (locked) return;
+    busy = 'Queuing metadata writes again…';
+    error = message = '';
+    const result = await retryConsumerJobs(domain, owner === undefined ? {} : { owner_id: owner });
+    if (!result.ok) {
+      busy = '';
+      error = result.error;
+      return;
+    }
+    const catalog = await listConsumers(domain);
+    busy = '';
+    jobs = catalog.ok ? readJobs(catalog.data?.jobs) : jobs;
+    message = `${result.data?.retried ?? 0} queued again. Writes run when the library is idle.`;
+  }
   async function load(
     next = domain,
     titleOffset = 0,
@@ -136,6 +168,7 @@
       listRootFolders(domain, rootOffset),
     ]);
     busy = '';
+    jobs = catalog.ok ? readJobs(catalog.data?.jobs) : null;
     const settings = catalog.ok ? catalog.data?.consumers : null;
     const selected = readSetting(settings);
     if (!selected) {
@@ -330,7 +363,7 @@
 
 <h1>Metadata</h1>
 <section class="surface" aria-label="Metadata files">
-  <p>Write one local metadata file in a series or movie folder. Enabling a writer leaves your files untouched until you confirm a preview.</p>
+  <p>An enabled writer keeps its metadata files current after each import and metadata refresh. Enabling one writes nothing by itself, and a file you created or edited is never replaced. You can also preview and write one file now.</p>
   <div class="actions">
     <button disabled={locked} aria-pressed={tv} onclick={()=>load('tv')}>TV</button>
     <button disabled={locked} aria-pressed={!tv} onclick={()=>load('movies')}>Movies</button>
@@ -349,11 +382,29 @@
         <button disabled={locked} aria-pressed={key===writer} onclick={()=>load(domain,0,0,key)}>{labels[key]}</button>
       {/each}
     </div>
+    {#if jobs}
+      <section aria-label="Automatic writes">
+        <h2>Automatic writes</h2>
+        <p role="status">{jobs.pending} {jobs.pending===1?'title':'titles'} queued{jobs.failed.length?` · ${jobs.failed.length} failed`:''}</p>
+        {#if jobs.failed.length}
+          <ul>
+            {#each jobs.failed as row (row.owner_id)}
+              <li>
+                <strong>{row.title||`#${row.owner_id}`}</strong>: {failures[row.error]??row.error}
+                {#if row.path}<code>{row.path}</code>{/if}
+                <button disabled={locked} onclick={()=>retry(row.owner_id)}>Retry {row.title||`#${row.owner_id}`}</button>
+              </li>
+            {/each}
+          </ul>
+          <button disabled={locked} onclick={()=>retry()}>Retry all failed writes</button>
+        {/if}
+      </section>
+    {/if}
     <h2>{labels[writer]} for {tv?'TV':'movies'}</h2>
     <p>Revision {saved.revision}{dirty?' · Unsaved changes':''}</p>
     <fieldset disabled={locked}>
       <legend>Writer settings</legend>
-      <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> Enable local export</label>
+      <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> Enable writer</label>
       {#if writer==='plex'}<label><input type="checkbox" bind:checked={episodes} onchange={changed}/> Include episode mappings</label>{/if}
       <button disabled={!dirty} onclick={save}>Save metadata settings</button>
     </fieldset>
@@ -418,4 +469,6 @@
   button{justify-self:start}
   select{max-width:100%;min-width:0}
   pre,code,p{overflow-wrap:anywhere;white-space:pre-wrap}
+  ul{display:grid;gap:.6rem;padding-left:1.2rem}
+  li{display:grid;gap:.3rem;justify-items:start}
 </style>

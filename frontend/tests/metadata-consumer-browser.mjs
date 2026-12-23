@@ -26,6 +26,26 @@ try {
         episode_mappings: false,
       })),
     );
+  // One failed automatic write per domain, cleared by the retry endpoint.
+  const jobs = new Map(
+    ['tv', 'movies'].map((domain) => [
+      domain,
+      {
+        pending: 0,
+        failed: [
+          {
+            owner_id: 8,
+            title: 'Title',
+            error: 'metadata_file_user_owned',
+            path: '/storage/' + domain + '/library/' + (domain === 'tv' ? 'tvshow.nfo' : 'movie.xml'),
+            attempts: 0,
+            updated_at: 1,
+          },
+        ],
+      },
+    ]),
+  );
+  const retries = [];
   const server = await import('node:http');
   const { once } = await import('node:events');
   const local = server.createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
@@ -58,9 +78,9 @@ try {
       );
     if (kind !== 'metadata-consumers') return json({}, 404);
     const consumers = saved.get(domain);
-    if (req.method === 'GET') return json({ consumers });
+    if (req.method === 'GET') return json({ consumers, jobs: jobs.get(domain) });
     const setting = consumers.find((row) => row.implementation === implementation);
-    if (!setting) return json({}, 404);
+    if (!setting && implementation !== 'retry') return json({}, 404);
     const chunks = [];
     let size = 0;
     for await (const chunk of req) {
@@ -75,6 +95,14 @@ try {
       return json({}, 400);
     }
 
+    if (implementation === 'retry' && req.method === 'POST') {
+      retries.push([domain, input]);
+      const state = jobs.get(domain);
+      const retried = state.failed.filter((row) => input.owner_id === undefined || row.owner_id === input.owner_id);
+      state.failed = state.failed.filter((row) => !retried.includes(row));
+      state.pending += retried.length;
+      return json({ retried: retried.length });
+    }
     if (req.method === 'PUT') {
       writes.push([domain, 'settings', input]);
       Object.assign(setting, input, { revision: setting.revision + 1 });
@@ -127,6 +155,18 @@ try {
       return route.fulfill({ status: 404, body: '' });
     });
     await page.goto(site + '/#/settings/metadata');
+    // A failed automatic write is listed with its reason and path, and can be queued again.
+    {
+      const writesRegion = page.getByRole('region', { name: 'Automatic writes' });
+      await writesRegion.getByText('0 titles queued · 1 failed').waitFor();
+      await writesRegion.getByText('A file you created or edited is at this path.', { exact: false }).waitFor();
+      await writesRegion.getByText('/storage/tv/library/tvshow.nfo').waitFor();
+      await writesRegion.getByRole('button', { name: 'Retry Title' }).click();
+      await page.getByText('1 queued again. Writes run when the library is idle.').waitFor();
+      await writesRegion.getByText('1 title queued').waitFor();
+      assert.equal(await writesRegion.getByRole('button', { name: 'Retry all failed writes' }).count(), 0);
+      assert.deepEqual(retries.splice(0), [['tv', { owner_id: 8 }]]);
+    }
     for (const category of ['tv', 'movies']) {
       for (const { implementation } of saved.get(category)) {
         const result = await exportMetadata(
@@ -158,7 +198,7 @@ try {
     }
     assert.deepEqual(errors, []);
     console.log(
-      'PASS mobile metadata settings, escaped preview, lost acknowledgements and unchanged file readback',
+      'PASS mobile metadata settings, failed automatic writes and retry, escaped preview, lost acknowledgements and unchanged file readback',
     );
   } finally {
     local.close();

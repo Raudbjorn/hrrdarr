@@ -43,7 +43,7 @@ problems, journal intent (`rename_items`, state `planned`, with identity and SHA
 and each sidecar), move with `renameat2(RENAME_NOREPLACE)` through descriptor-relative,
 no-symlink directory walks (`src/rename/fsops.rs`, built on the recycle-bin/importer
 primitives), then commit the new path, journal state, event row and counters in one
-transaction. Sidecars (same stem followed by `.`, extensions srt ass ssa sub idx sup vtt nfo
+transaction. Sidecars (same stem followed by `.`, extensions srt ass ssa sub idx sup vtt nfo xml
 jpg jpeg png tbn, not tracked as media) move with the media file. A failure attempts to roll the
 whole group back. If rollback cannot restore the layout, the item stays `planned` with
 `rollback_incomplete`, remains protected from history pruning, and stops that command attempt.

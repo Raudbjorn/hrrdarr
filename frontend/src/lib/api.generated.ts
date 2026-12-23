@@ -310,11 +310,23 @@ export type CompletedDownloadHandlingReconciliationReason = "pending" | "schedul
 
 export type CompletedDownloadHandlingUpdate = { enabled: boolean, revision: number, };
 
-export type ConsumerCatalog = { consumers: Array<ConsumerSetting>, };
+export type ConsumerCatalog = { consumers: Array<ConsumerSetting>,
+/**
+ * Automatic write jobs in this domain: how many are queued, and the ones that failed.
+ */
+jobs: ConsumerJobs, };
+
+export type ConsumerJobFailure = { owner_id: number, title: string, error: string, path?: string, attempts: number, updated_at: number, };
+
+export type ConsumerJobs = { pending: number, failed: Array<ConsumerJobFailure>, };
 
 export type ConsumerOutcome = { file_name: string, created: boolean, };
 
 export type ConsumerPreview = { file_name: string, content: string, proof: string, unchanged: boolean, };
+
+export type ConsumerRetried = { retried: number, };
+
+export type ConsumerRetry = { owner_id?: number, };
 
 export type ConsumerSetting = { implementation: string, enabled: boolean, episode_mappings: boolean, revision: number, };
 
