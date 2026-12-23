@@ -1580,14 +1580,30 @@ fn gif(red: u8) -> Vec<u8> {
     ]
 }
 type Images = Arc<std::sync::Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>>;
-/// A loopback image provider: `Some(bytes)` serves a GIF, `None` answers 503.
+/// A 1x1 PNG.
+fn png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0a, 0x49, 0x44,
+        0x41, 0x54, 0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0d, 0x0a, 0x2d, 0xb4, 0, 0, 0, 0,
+        0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]
+}
+/// A loopback image provider: `Some(bytes)` serves a GIF (or a PNG), `None` answers 503.
 async fn provider(
     axum::extract::State(images): axum::extract::State<Images>,
     uri: axum::http::Uri,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     match images.lock().unwrap().get(uri.path()).cloned() {
-        Some(Some(bytes)) => ([("content-type", "image/gif")], bytes).into_response(),
+        Some(Some(bytes)) => {
+            let mime = if bytes.starts_with(b"\x89PNG") {
+                "image/png"
+            } else {
+                "image/gif"
+            };
+            ([("content-type", mime)], bytes).into_response()
+        }
         Some(None) => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
         None => axum::http::StatusCode::NOT_FOUND.into_response(),
     }
@@ -1883,6 +1899,46 @@ async fn a_writer_takes_over_an_image_name_another_writer_recorded() -> Result<(
     assert_eq!(settle(&f, &service).await, None);
     assert_eq!(fs::read(film.join("fanart.gif"))?, gif(7));
     assert_eq!(fs::read(film.join("poster.gif"))?, gif(7));
+    server.abort();
+    Ok(())
+}
+
+/// A shared image name whose cover changes format loses its old copy, even when the writer that
+/// recorded it last is no longer enabled.
+#[tokio::test]
+async fn a_format_change_retires_the_old_copy_another_writer_recorded() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "poster").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.png".into(),
+        Some(png()),
+    );
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster2.gif".into(),
+        Some(gif(3)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.png"))?, png());
+
+    f.call(
+        "PUT",
+        "movies",
+        "/roksbox",
+        json!({"enabled":false,"episode_mappings":false,"revision":2}),
+        200,
+    )
+    .await;
+    sources(&f, &[("poster", "poster2.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(3));
+    assert!(!film.join("poster.png").exists());
     server.abort();
     Ok(())
 }

@@ -683,8 +683,9 @@ async fn write_artwork(
         },
     )
     .await?;
-    // The same artwork with another extension (the provider changed format) is now stale.
-    retire_artwork(db, consumer, owner, &folder, |name| {
+    // The same artwork with another extension (the provider changed format) is now stale, whichever
+    // writer of the title recorded it: writers sharing a name copy the same cover.
+    retire_artwork(db, consumer, owner, &folder, Writers::Any, |name| {
         name != leaf && stem_of(name) == Some(stem.as_str())
     })
     .await?;
@@ -707,13 +708,15 @@ async fn retire_artwork(
     consumer: Consumer,
     owner: i64,
     folder: &str,
+    writers: Writers,
     stale: impl Fn(&str) -> bool,
 ) -> Result<()> {
     let c = db.connect().await?;
     let mut rows = c
         .query(
-            "SELECT path FROM metadata_files WHERE media_type=? AND implementation=? AND owner_id=? AND media_path IS NULL AND retired=0",
-            params![consumer.media(), consumer.name(), owner],
+            "SELECT path FROM metadata_files WHERE media_type=?1 AND (implementation=?2 OR ?4) AND owner_id=?3
+             AND media_path IS NULL AND retired=0",
+            params![consumer.media(), consumer.name(), owner, matches!(writers, Writers::Any)],
         )
         .await?;
     let mut paths = Vec::new();
@@ -737,6 +740,16 @@ async fn retire_artwork(
         .await?;
     }
     Ok(())
+}
+
+/// Whose artwork records [`retire_artwork`] considers.
+#[derive(Clone, Copy)]
+enum Writers {
+    /// Only the retiring writer's: a name it no longer gives may be another writer's still.
+    This,
+    /// Every writer of the title: an image name was replaced in another format, and a writer that
+    /// shares the name (and so the cover) recorded the old one.
+    Any,
 }
 
 /// The first failure a pass met, and whether a retry may clear it by itself.
@@ -1137,7 +1150,7 @@ async fn pass(
                     }
                 }
                 (Target::Prune { folder, keep }, Some(_)) => {
-                    retire_artwork(db, consumer, owner, &folder, |name| {
+                    retire_artwork(db, consumer, owner, &folder, Writers::This, |name| {
                         stem_of(name).is_some_and(|stem| !keep.iter().any(|k| k == stem))
                     })
                     .await
