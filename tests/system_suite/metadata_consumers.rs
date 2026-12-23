@@ -1538,3 +1538,36 @@ async fn a_parked_edit_put_back_by_a_pass_is_never_claimed() -> Result<(), Error
     );
     Ok(())
 }
+
+/// A sweep judges another writer's parked bytes by that document's recorded hashes, looked up by
+/// path: hrrdarr's own parked render is removed, not kept as if it were a user edit.
+#[tokio::test]
+async fn a_sweep_removes_a_siblings_parked_render() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    f.call(
+        "PUT",
+        "movies",
+        "/wdtv",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let folder = f.dir.join("movies/Film");
+    // A WDTV write stopped after staging its (recorded) render under its parking name.
+    fs::copy(
+        folder.join("Feature.xml"),
+        folder.join(".hrrdarr-write.Feature.xml"),
+    )?;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(job(&f, "movies").await, None);
+    let mut names: Vec<_> = fs::read_dir(&folder)?
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Feature.mkv", "Feature.nfo", "Feature.xml"]);
+    Ok(())
+}

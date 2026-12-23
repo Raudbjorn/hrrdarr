@@ -276,29 +276,61 @@ fn settle(
 /// (`settle`) judges a sibling's parked bytes by, so hrrdarr's own are removed, not kept.
 type Siblings = std::collections::HashMap<String, Vec<String>>;
 
-async fn siblings(c: &Connection, folder: &str) -> Result<Siblings> {
-    let mut rows = c
-        .query(
-            "SELECT path,sha256,pending_sha256 FROM metadata_files WHERE substr(path,1,length(?1))=?1",
-            [format!("{folder}/")],
-        )
-        .await?;
+/// Parking files are rare, so the folder is listed first and only documents that have one are
+/// looked up (by path, which is indexed); a folder without any costs one listing and no query.
+async fn siblings(c: &Connection, permit: &Permit, folder: &str) -> Result<Siblings> {
+    let (look, held) = (folder.to_owned(), permit.clone());
+    let names = tokio::task::spawn_blocking(move || {
+        let _permit = held;
+        parked_names(&look)
+    })
+    .await
+    .map_err(|_| unavailable())?;
     let mut out = Siblings::new();
-    while let Some(r) = rows.next().await? {
-        let path: String = r.get(0)?;
-        let file = FsPath::new(&path);
-        if file.parent() != Some(FsPath::new(folder)) {
+    for name in names {
+        let path = FsPath::new(folder).join(&name);
+        let Some(path) = path.to_str() else {
             continue;
-        }
-        if let Some(name) = file.file_name().and_then(|n| n.to_str()) {
-            out.entry(name.to_owned()).or_default().extend(
-                [r.get::<Option<String>>(1)?, r.get::<Option<String>>(2)?]
-                    .into_iter()
-                    .flatten(),
-            );
+        };
+        if let Some(r) = c
+            .query(
+                "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=?",
+                [path],
+            )
+            .await?
+            .next()
+            .await?
+        {
+            let hashes = [r.get::<Option<String>>(0)?, r.get::<Option<String>>(1)?];
+            out.insert(name, hashes.into_iter().flatten().collect());
         }
     }
     Ok(out)
+}
+
+/// The documents in `folder` with bytes under a named parking file (blocking). A folder that cannot
+/// be listed yields none here; `settle` lists it again and reports the failure.
+fn parked_names(folder: &str) -> Vec<String> {
+    let Ok(dir) = import::filesystem_directory(FsPath::new(folder)) else {
+        return vec![];
+    };
+    let Ok(entries) = fs::Dir::read_from(&dir) else {
+        return vec![];
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().to_str().ok()?;
+            ["write", "retire"].iter().find_map(|kind| {
+                name.strip_prefix(&format!(".hrrdarr-{kind}."))
+                    .filter(|leaf| !leaf.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Whether `name` is the hash form of a parking name (`.hrrdarr-<kind>-<16 hex>`).
@@ -489,7 +521,7 @@ async fn write(
     // or promoted until the disk can say whose the file is.
     let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
     let recorded = owned.clone();
-    let neighbours = siblings(&c, &plan.folder).await?;
+    let neighbours = siblings(&c, permit, &plan.folder).await?;
     let disk = tokio::task::spawn_blocking(move || {
         let _permit = held;
         let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
@@ -850,7 +882,7 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
             .and_then(|p| p.to_str())
             .unwrap_or_default()
             .to_owned();
-        let neighbours = siblings(&db.connect().await?, &parent).await?;
+        let neighbours = siblings(&db.connect().await?, &permit, &parent).await?;
         let removed = tokio::task::spawn_blocking(move || {
             let _permit = held;
             remove(&target, &owned, &neighbours)
