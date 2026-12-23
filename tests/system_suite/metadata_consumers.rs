@@ -1836,6 +1836,42 @@ async fn an_unusable_folder_name_skips_only_the_roksbox_copy() -> Result<(), Err
     Ok(())
 }
 
+/// A title folder that is also a root folder is refused by the documents; its artwork is neither
+/// written nor pruned there either.
+#[tokio::test]
+async fn a_title_folder_that_is_also_a_root_gets_no_artwork() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = f.dir.join("movies/Film");
+    fs::write(film.join("fanart.gif"), gif(9))?;
+    f.db.connect()
+        .await?
+        .execute(
+            "INSERT INTO root_folders(id,media_type,path) VALUES(3,'movies',?)",
+            [film.to_str().unwrap()],
+        )
+        .await?;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.gif".into(),
+        Some(gif(4)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let failed = Some((
+        "failed".into(),
+        Some("metadata_consumer_changed".into()),
+        None,
+    ));
+    assert_eq!(settle(&f, &service).await, failed);
+    assert!(!film.join("poster.gif").exists());
+    assert!(!film.join("movie.nfo").exists());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(9));
+    server.abort();
+    Ok(())
+}
+
 /// Two writers can give an image the same name (a title folder named `poster` gives Roksbox Kodi's
 /// poster name). When Kodi no longer needs that name, the file stays while Roksbox does.
 #[tokio::test]

@@ -621,7 +621,9 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> R
     }
     // Artwork comes before the episode documents: everything ahead of them keeps its position when
     // an episode file is deleted, and an episode document resumes by its episode (`pass`).
-    if art {
+    // A folder that is also another title's or a root folder is refused by the documents above
+    // (`render::sole_owner`); its artwork is neither written nor pruned.
+    if art && render::sole_owner(c, &path).await? {
         import::validate_path(&path).map_err(|_| invalid())?;
         out.extend(artwork_targets(c, consumer, owner, &path).await?);
     }
