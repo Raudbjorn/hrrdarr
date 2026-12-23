@@ -2190,6 +2190,73 @@ async fn a_writer_leaving_a_shared_name_does_not_block_its_new_bytes() -> Result
     Ok(())
 }
 
+/// While the cover of a writer sharing a name cannot be learnt, that writer's copy is not taken and
+/// its refusal is not a fixed failure: the job waits for the cover instead of failing as user-owned.
+#[tokio::test]
+async fn an_unknown_cover_defers_a_shared_name_instead_of_failing() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = relocated(&f, "fanart").await?;
+    roksbox_on(&f).await;
+    let images: Images = Arc::default();
+    for (name, bytes) in [
+        ("poster.png", Some(png())),
+        ("fanart.gif", Some(gif(2))),
+        ("fanart2.png", Some(red_png())),
+        ("down.gif", None),
+        ("poster3.gif", Some(gif(3))),
+    ] {
+        images
+            .lock()
+            .unwrap()
+            .insert(format!("/image.tmdb.org/t/p/original/{name}"), bytes);
+    }
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.png"), ("fanart", "fanart.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("roksbox")
+    );
+
+    // The fanart turns PNG while the poster's new source is down.
+    sources(&f, &[("poster", "down.gif"), ("fanart", "fanart2.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "UPDATE metadata_write_jobs SET next_attempt_at=0 WHERE state='pending'",
+        (),
+    )
+    .await?;
+    metadata_consumers::sidecars::execute_due_within(
+        &f.db,
+        Duration::from_secs(30),
+        Some(&service),
+    )
+    .await
+    .unwrap();
+    let (state, error, _) = job(&f, "movies").await.expect("job");
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("pending", Some("metadata_artwork_unavailable"))
+    );
+    assert_eq!(fs::read(film.join("fanart.png"))?, png());
+
+    // Once the poster is known again, Kodi takes the PNG name and Roksbox the GIF one.
+    sources(&f, &[("poster", "poster3.gif"), ("fanart", "fanart2.png")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("fanart.png"))?, red_png());
+    assert_eq!(fs::read(film.join("fanart.gif"))?, gif(3));
+    assert_eq!(
+        recorder(&f, &film.join("fanart.png")).await?.as_deref(),
+        Some("kodi")
+    );
+    server.abort();
+    Ok(())
+}
+
 /// Two writers giving one name to the same cover write the same bytes. Roksbox recorded the copy
 /// (the fanart, before there was a poster); when the poster arrives, Kodi, which runs first, updates
 /// the copy instead of calling it the user's.

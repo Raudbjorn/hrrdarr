@@ -730,7 +730,7 @@ async fn write_artwork(
         return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
     }
     drop(c);
-    write_file(
+    let written = write_file(
         db,
         permit,
         consumer,
@@ -744,13 +744,18 @@ async fn write_artwork(
             takeover: Some(spared),
         },
     )
-    .await?;
+    .await;
     if unknown {
-        return Err(Error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "metadata_artwork_unavailable",
-        ));
+        // A writer kept from this copy only because its cover could not be learnt may turn out not
+        // to write it at all: its refusal is not a fixed failure until that cover is known.
+        return match written {
+            Ok(()) | Err(Error(_, "metadata_file_user_owned")) => {
+                Err(Error(StatusCode::SERVICE_UNAVAILABLE, ARTWORK_UNAVAILABLE))
+            }
+            Err(e) => Err(e),
+        };
     }
+    written?;
     // The same name with another extension (the provider changed format) is now stale, including a
     // copy another writer recorded, unless that writer still gives the name: it may hold another
     // cover there (Roksbox names the poster after a title folder named `fanart`).
