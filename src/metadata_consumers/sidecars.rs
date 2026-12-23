@@ -240,19 +240,50 @@ fn recover(
 fn settle(dir: &File, leaf: &str, owned: &[String]) -> std::result::Result<(), &'static str> {
     recover(dir, &parked("write", leaf), leaf, owned)?;
     recover(dir, &parked("retire", leaf), leaf, owned)?;
-    let names: Vec<String> = fs::Dir::read_from(dir)
-        .map_err(|_| "metadata_consumer_filesystem_unavailable")?
-        .filter_map(|entry| entry.ok()?.file_name().to_str().ok().map(str::to_owned))
-        .collect();
-    for name in names {
-        let other = ["write", "retire"]
+    const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
+    let mut names = Vec::new();
+    for entry in fs::Dir::read_from(dir).map_err(|_| UNAVAILABLE)? {
+        // A listing error is a failure (the pass retries); a name that is not UTF-8 is no parking
+        // file of hrrdarr's and is skipped.
+        if let Ok(name) = entry.map_err(|_| UNAVAILABLE)?.file_name().to_str() {
+            names.push(name.to_owned());
+        }
+    }
+    let own = [parked("write", leaf), parked("retire", leaf)];
+    for name in names.iter().filter(|name| !own.contains(name)) {
+        let named = ["write", "retire"]
             .iter()
-            .find_map(|kind| name.strip_prefix(&format!(".hrrdarr-{kind}.")));
-        if let Some(other) = other.filter(|other| !other.is_empty() && *other != leaf) {
-            recover(dir, &name, other, &[])?;
+            .find_map(|kind| name.strip_prefix(&format!(".hrrdarr-{kind}.")))
+            .filter(|other| !other.is_empty());
+        if let Some(other) = named {
+            recover(dir, name, other, &[])?;
+        } else if ["write", "retire"].iter().any(|kind| hashed(name, kind)) {
+            // The hash form of a long name cannot be traced back to its document, so its bytes
+            // are made visible instead of staying hidden: never deleted, never claimed.
+            unparked(dir, name)?;
         }
     }
     Ok(())
+}
+
+/// Whether `name` is the hash form of a parking name (`.hrrdarr-<kind>-<16 hex>`).
+fn hashed(name: &str, kind: &str) -> bool {
+    name.strip_prefix(&format!(".hrrdarr-{kind}-"))
+        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Moves a parking file whose document is unknown to a visible `hrrdarr-kept-<id>` beside it.
+fn unparked(dir: &File, name: &str) -> std::result::Result<(), &'static str> {
+    let kept = format!("hrrdarr-kept-{}", uuid::Uuid::new_v4().simple());
+    let moved = fs::renameat_with(dir, name, dir, kept.as_str(), RenameFlags::NOREPLACE);
+    eprintln!(
+        "event=metadata_sidecar_edit_kept file={} ok={}",
+        if moved.is_ok() { kept.as_str() } else { name },
+        moved.is_ok()
+    );
+    moved.map_err(|_| "metadata_consumer_filesystem_unavailable")?;
+    dir.sync_all()
+        .map_err(|_| "metadata_consumer_filesystem_unavailable")
 }
 
 /// The longest file name the kept copy may have (Linux `NAME_MAX`).
@@ -1322,14 +1353,25 @@ mod tests {
         assert!(parked("write", &long).starts_with(".hrrdarr-write-"));
         std::fs::write(tmp.path().join(parked("write", "old.nfo")), b"edit").unwrap();
         std::fs::write(tmp.path().join(parked("retire", "gone.nfo")), b"other").unwrap();
+        // A long name's hash-form parking file, left by a document since renamed: made visible.
+        std::fs::write(tmp.path().join(parked("write", &long)), b"long edit").unwrap();
         assert_eq!(settle(&dir, "new.nfo", &[]), Ok(()));
         assert_eq!(
-            contents(tmp.path()),
+            contents(tmp.path())
+                .into_iter()
+                .map(|(name, bytes)| (name.split('-').take(2).collect::<Vec<_>>().join("-"), bytes))
+                .collect::<Vec<_>>(),
             [
                 ("gone.nfo".into(), b"other".to_vec()),
+                ("hrrdarr-kept".into(), b"long edit".to_vec()),
                 ("old.nfo".into(), b"edit".to_vec()),
             ]
         );
+        // The document's own hash-form parking file is settled by its own name, not made visible.
+        std::fs::write(tmp.path().join(parked("write", &long)), b"mine").unwrap();
+        assert_eq!(settle(&dir, &long, &[hex(b"mine")]), Ok(()));
+        assert!(!tmp.path().join(parked("write", &long)).exists());
+        assert!(!tmp.path().join(&long).exists());
     }
 
     /// A kept copy of a long name is shortened so it stays a valid file name.

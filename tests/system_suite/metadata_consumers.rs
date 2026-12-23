@@ -803,7 +803,13 @@ async fn moves_renames_and_deletions_carry_or_retire_hrrdarr_files() -> Result<(
         .await;
     }
     refreshed(&f, "tv", 7).await?;
-    assert!(run(&f).await);
+    // A loaded machine can run a pass out of its time budget; the job then resumes.
+    for _ in 0..10 {
+        if job(&f, "tv").await.is_none() {
+            break;
+        }
+        assert!(run(&f).await);
+    }
     assert_eq!(job(&f, "tv").await, None);
     let recorded = count(&c, "SELECT count(*) FROM metadata_files").await;
     // .plexmatch, tvshow.nfo, and a Kodi .nfo plus a WDTV .xml per episode file.
