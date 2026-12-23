@@ -1492,3 +1492,43 @@ async fn a_resumed_pass_finds_its_episode_after_an_earlier_file_left() -> Result
     }
     Ok(())
 }
+
+/// A user edit a crash left parked mid-write is put back before the next pass decides ownership:
+/// even when it matches the new render, it stays the user's and is never claimed or replaced.
+#[tokio::test]
+async fn a_parked_edit_put_back_by_a_pass_is_never_claimed() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let folder = f.dir.join("movies/Film");
+    let nfo = folder.join("Feature.nfo");
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    let first = metadata_hash(&fs::read_to_string(&nfo)?);
+    // The user's edit happens to equal a later render ("Third"); hrrdarr only ever owned "first".
+    retitled(&f, "Third").await?;
+    assert!(run(&f).await);
+    let edit = fs::read_to_string(&nfo)?;
+    let c = f.db.connect().await?;
+    c.execute(
+        "UPDATE metadata_files SET sha256=?,pending_sha256=NULL",
+        [first],
+    )
+    .await?;
+    // A crash between the exchanges left the edit parked and the path empty.
+    let parked = format!(".hrrdarr-write-{}", &metadata_hash("Feature.nfo")[..16]);
+    fs::rename(&nfo, folder.join(&parked))?;
+    refreshed(&f, "movies", 7).await?;
+    assert!(run(&f).await);
+    assert_eq!(fs::read_to_string(&nfo)?, edit);
+    assert!(!folder.join(&parked).exists());
+    // Still the user's: a different render fails instead of replacing it.
+    retitled(&f, "Fourth").await?;
+    assert!(run(&f).await);
+    assert_eq!(fs::read_to_string(&nfo)?, edit);
+    let (state, error, _) = job(&f, "movies").await.unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("failed", Some("metadata_file_user_owned"))
+    );
+    Ok(())
+}

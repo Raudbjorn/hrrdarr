@@ -133,8 +133,8 @@ fn apply(
     owned: &[String],
 ) -> std::result::Result<Outcome, &'static str> {
     const UNAVAILABLE: &str = "metadata_consumer_filesystem_unavailable";
+    // Anything parked here was settled (`settle`) before the caller decided ownership.
     let temporary = parked("write", leaf);
-    recover(dir, &temporary, leaf, owned)?;
     let current = match existing(dir, leaf) {
         Ok(current) => current,
         Err(true) => return Ok(Outcome::UserOwned),
@@ -222,6 +222,14 @@ fn recover(
         },
     }
     dir.sync_all().map_err(|_| UNAVAILABLE)
+}
+
+/// Settles whatever an interrupted write or retirement left parked for `leaf`, under either name,
+/// before anything about the path is judged. `owned` must be the ownership recorded before this
+/// operation, so bytes put back here are never mistaken for a claim it is about to make.
+fn settle(dir: &File, leaf: &str, owned: &[String]) -> std::result::Result<(), &'static str> {
+    recover(dir, &parked("write", leaf), leaf, owned)?;
+    recover(dir, &parked("retire", leaf), leaf, owned)
 }
 
 /// The longest file name the kept copy may have (Linux `NAME_MAX`).
@@ -391,9 +399,12 @@ async fn write(
     // claimed. A folder or file that cannot be read now is a transient failure: nothing is claimed
     // or promoted until the disk can say whose the file is.
     let (folder, leaf, held) = (plan.folder.clone(), plan.leaf.clone(), permit.clone());
+    let recorded = owned.clone();
     let disk = tokio::task::spawn_blocking(move || {
         let _permit = held;
         let dir = import::filesystem_directory(FsPath::new(&folder)).map_err(|_| ())?;
+        // Bytes a crash left parked go back (or away) first, judged by the recorded ownership.
+        settle(&dir, &leaf, &recorded).map_err(|_| ())?;
         match existing(&dir, &leaf) {
             Ok(None) => Ok(Disk::Empty),
             Ok(Some(bytes)) => Ok(Disk::File(hex(&bytes))),
@@ -790,7 +801,7 @@ fn remove(path: &str, owned: &[String]) -> std::result::Result<(), &'static str>
     // Bytes an interrupted retirement parked are settled first, so an edit parked by a crash is
     // back at its name (and then left alone) before the path is judged.
     let aside = parked("retire", leaf);
-    recover(&dir, &aside, leaf, owned)?;
+    settle(&dir, leaf, owned)?;
     match existing(&dir, leaf) {
         Ok(Some(bytes)) if owned.contains(&hex(&bytes)) => {}
         Ok(_) | Err(true) => return Ok(()),
@@ -1256,6 +1267,7 @@ mod tests {
         // An interrupted write left the user's edit parked under the new document: kept beside it.
         std::fs::write(&file, b"new").unwrap();
         std::fs::write(tmp.path().join(parked("write", "a.nfo")), b"edit").unwrap();
+        assert_eq!(settle(&dir, "a.nfo", &[hex(b"new")]), Ok(()));
         assert_eq!(
             apply(&dir, "a.nfo", b"new", &[hex(b"new")]),
             Ok(Outcome::Unchanged)
@@ -1267,6 +1279,14 @@ mod tests {
                 ("a.nfo.hrrdarr-kept".into(), b"edit".to_vec()),
             ]
         );
+        // A retirement settles a write's leftovers too (and the reverse): hrrdarr's go, the
+        // user's come back.
+        for entry in std::fs::read_dir(tmp.path()).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        std::fs::write(tmp.path().join(parked("write", "a.nfo")), b"edit").unwrap();
+        assert_eq!(remove(&path, &[hex(b"ours")]), Ok(()));
+        assert_eq!(contents(tmp.path()), [("a.nfo".into(), b"edit".to_vec())]);
     }
 
     /// A kept copy of a long name is shortened so it stays a valid file name.
