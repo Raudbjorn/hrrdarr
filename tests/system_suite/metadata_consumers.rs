@@ -1727,19 +1727,38 @@ async fn artwork_copies_follow_recorded_sources_and_leave_with_them() -> Result<
         .insert("/image.tmdb.org/t/p/original/poster2.gif".into(), None);
     sources(&f, &[("poster", "poster2.gif")]).await?;
     retitled(&f, "Later").await?;
-    metadata_consumers::sidecars::execute_due_within(
-        &f.db,
-        Duration::from_secs(30),
-        Some(&service),
-    )
-    .await
-    .unwrap();
+    // One target per pass, so the attempt's cursor ends past the deferred copy.
+    while metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, Some(&service))
+        .await
+        .unwrap()
+    {}
     let (state, error, _) = job(&f, "movies").await.unwrap();
     assert_eq!(
         (state.as_str(), error.as_deref()),
         ("pending", Some("metadata_artwork_unavailable"))
     );
     assert!(fs::read_to_string(film.join("Feature.nfo"))?.contains("Later"));
+
+    // Once the provider answers, the retry starts over and copies the poster; the earlier outage is
+    // not carried into it. A new service stands in for its failure cooldown having passed.
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster2.gif".into(),
+        Some(gif(5)),
+    );
+    server.abort();
+    let (service, server) = artwork_service(&f, &images).await?;
+    c.execute(
+        "UPDATE metadata_write_jobs SET next_attempt_at=0 WHERE state='pending'",
+        (),
+    )
+    .await?;
+    while metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, Some(&service))
+        .await
+        .unwrap()
+    {}
+    assert_eq!(job(&f, "movies").await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(5));
+    assert_eq!(fs::read(film.join("folder.gif"))?, gif(5));
     server.abort();
     Ok(())
 }

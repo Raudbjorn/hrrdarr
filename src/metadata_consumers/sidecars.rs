@@ -1325,9 +1325,12 @@ async fn run_due(
         row.get::<i64>(5)? as usize,
         row.get::<Option<i64>>(8)?,
     );
-    // A failure an earlier partial pass met; of transient errors only a deferred artwork copy is
-    // carried (others belong to a failed attempt, already counted).
-    let stored = row.get::<Option<String>>(6)?;
+    // A failure an earlier partial pass of this attempt met; of transient errors only a deferred
+    // artwork copy is carried (others belong to a failed attempt, already counted). An attempt starts
+    // at the first target, and a partial pass always stops past it, so a job there begins a fresh
+    // attempt: the code stored by the attempt before it is only its retry reason.
+    let fresh = start == (0, 0, None);
+    let stored = row.get::<Option<String>>(6)?.filter(|_| !fresh);
     let carried_deferred = stored.as_deref() == Some(ARTWORK_UNAVAILABLE);
     let carried = match stored {
         Some(code) => PERMANENT
@@ -1339,7 +1342,6 @@ async fn run_due(
             }),
         None => None,
     };
-    let restart = i64::from(carried.is_some());
     drop(c);
     // Serialized with imports and explicit exports; a busy library defers the job to a later tick.
     let Ok(guard) = import::acquire_resume_guard(db) else {
@@ -1418,15 +1420,13 @@ async fn run_due(
                 Some(delay) if attempts < MAX_ATTEMPTS => ("pending", *delay),
                 _ => ("failed", 0),
             };
-            // The transient code replaces a permanent failure an earlier partial pass carried, so the
-            // retry starts over: the document that failed is met again and its failure reported.
+            // The retry is a fresh attempt from the first target: a permanent failure or deferred
+            // artwork copy an earlier partial pass carried lies behind the cursor and is met again.
             c.execute(
                 "UPDATE metadata_write_jobs SET state=?4,attempts=?5,next_attempt_at=?6,last_error=?7,last_path=NULL,updated_at=?8,
-                  resume_consumer=CASE WHEN ?9 THEN 0 ELSE resume_consumer END,
-                  resume_target=CASE WHEN ?9 THEN 0 ELSE resume_target END,
-                  resume_episode=CASE WHEN ?9 THEN NULL ELSE resume_episode END
+                  resume_consumer=0,resume_target=0,resume_episode=NULL
                  WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
-                params![media, owner, generation, state, attempts.min(MAX_ATTEMPTS), at + delay, code, at, restart],
+                params![media, owner, generation, state, attempts.min(MAX_ATTEMPTS), at + delay, code, at],
             )
             .await?;
         }
