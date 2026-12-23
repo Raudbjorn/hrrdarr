@@ -675,7 +675,13 @@ async fn write_artwork(
         return Ok(false);
     };
     let leaf = format!("{stem}.{extension}");
-    let names: Vec<&'static str> = users.iter().map(|(name, _)| *name).collect();
+    // Writers that give this name to the same cover write the same bytes, so neither keeps the copy
+    // from the other; only a writer giving the name to another cover is spared.
+    let names: Vec<&'static str> = users
+        .iter()
+        .filter(|(_, given)| *given != cover)
+        .map(|(name, _)| *name)
+        .collect();
     let path = FsPath::new(&folder).join(&leaf);
     let path = path.to_str().ok_or_else(invalid)?.to_owned();
     import::validate_path(&path).map_err(|_| invalid())?;
@@ -708,8 +714,8 @@ async fn write_artwork(
     // A writer that gives this name to another cover writes it with that cover's extension, which
     // may be one this writer just left (Kodi's fanart turns GIF while a title folder named `fanart`
     // gives Roksbox the poster's PNG). Such a copy changes hands instead of being retired, whichever
-    // writer runs first. An extension that cannot be learnt now retires nothing: the stale copy
-    // waits for a later pass rather than taking one another writer needs.
+    // writer runs first. An extension that cannot be learnt now retires nothing and defers the job,
+    // so the stale copy is reconciled on the retry rather than taking one another writer needs.
     let mut handover = Vec::new();
     for (user, given) in users.iter().filter(|(_, given)| *given != cover) {
         match service.remote_by(key, *given, Some(deadline)).await {
@@ -719,7 +725,12 @@ async fn write_artwork(
                 }
             }
             Err(artwork::Failure::Missing) => {}
-            Err(_) => return Ok(true),
+            Err(_) => {
+                return Err(Error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "metadata_artwork_unavailable",
+                ));
+            }
         }
     }
     // The same name with another extension (the provider changed format) is now stale, including a
@@ -868,8 +879,9 @@ struct Output {
     media_leaf: Option<String>,
     media_path: Option<String>,
     content: Vec<u8>,
-    /// For an artwork copy, the other writers that still give its name (see `write_file`): any other
-    /// writer of the title hands the path over. Documents (`None`) stay with the writer that
+    /// For an artwork copy, the other writers that still give its name to another cover (see
+    /// `write_file`): any other writer of the title, or a retired record of any writer, hands the
+    /// path over. Documents (`None`) stay with the writer that
     /// recorded them.
     takeover: Option<Vec<&'static str>>,
 }
@@ -899,14 +911,14 @@ async fn write_file(
     let mut interrupted = None;
     // An image another writer of this title recorded is hrrdarr's too (a title folder named
     // `poster` gives Roksbox Kodi's poster name): once that writer no longer gives the name, this
-    // writer takes it over with its record instead of calling the file the user's. While both give
-    // it (possibly to different covers), the recording writer keeps it, and differing bytes stay a
-    // visible conflict, as for documents: WDTV and Roksbox share the `.xml` path with different
+    // writer takes it over with its record instead of calling the file the user's, as it does a
+    // record its writer retired. While both give it to different covers, the recording writer keeps
+    // it, and differing bytes stay a visible conflict, as for documents: WDTV and Roksbox share the `.xml` path with different
     // formats, and documents are never handed over.
     if let Some(r) = c
         .query(
             "SELECT sha256,pending_sha256 FROM metadata_files WHERE path=?1 AND media_type=?2 AND owner_id=?4
-             AND (implementation=?3 OR (?5 AND implementation NOT IN (SELECT value FROM json_each(?6))))",
+             AND (implementation=?3 OR (?5 AND (retired=1 OR implementation NOT IN (SELECT value FROM json_each(?6)))))",
             params![path.clone(), consumer.media(), consumer.name(), owner, shared, spared.clone()],
         )
         .await?
@@ -985,7 +997,7 @@ async fn write_file(
            media_path=excluded.media_path,retired=0,written_at=excluded.written_at
          WHERE metadata_files.media_type=excluded.media_type AND metadata_files.owner_id=excluded.owner_id
            AND (metadata_files.implementation=excluded.implementation
-             OR (?8 AND metadata_files.implementation NOT IN (SELECT value FROM json_each(?9))))",
+             OR (?8 AND (metadata_files.retired=1 OR metadata_files.implementation NOT IN (SELECT value FROM json_each(?9)))))",
         params![path.clone(), consumer.media(), consumer.name(), owner, hash.clone(), media_path.clone(), at, shared, spared],
     )
     .await?;
