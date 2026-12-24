@@ -2070,6 +2070,129 @@ async fn a_writer_with_images_off_keeps_no_shared_image_name() -> Result<(), Err
     Ok(())
 }
 
+/// A pass stopped part-way keeps a cursor into the writer's target list. Options saved before it
+/// resumes can change that list, so the job starts again from the first target and skips nothing.
+#[tokio::test]
+async fn an_options_change_between_passes_restarts_the_job() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let film = f.dir.join("movies/Film");
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.gif".into(),
+        Some(gif(6)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    // One target per pass: the document is written and the cursor stops before the poster.
+    metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, Some(&service))
+        .await
+        .unwrap();
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(
+            &c,
+            "SELECT resume_target FROM metadata_write_jobs WHERE state='pending'"
+        )
+        .await,
+        1
+    );
+    let generation = count(&c, "SELECT generation FROM metadata_write_jobs").await;
+    assert!(!film.join("poster.gif").exists());
+    // Without the document target the poster is now first; a kept cursor would skip it.
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"options":{"movie_metadata":false},"revision":2}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        count(
+            &c,
+            "SELECT resume_target FROM metadata_write_jobs WHERE state='pending'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(&c, "SELECT generation FROM metadata_write_jobs").await,
+        generation + 1
+    );
+    assert_eq!(settle(&f, &service).await, None);
+    assert_eq!(fs::read(film.join("poster.gif"))?, gif(6));
+    server.abort();
+    Ok(())
+}
+
+/// A key the writer does not offer is refused even with a null value, and nothing is saved.
+#[tokio::test]
+async fn an_unoffered_option_key_is_refused_even_when_null() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    for options in [
+        json!({"series_metadata":null}),
+        json!({"plex_match_file":null}),
+    ] {
+        f.call(
+            "PUT",
+            "movies",
+            "/kodi",
+            json!({"enabled":true,"episode_mappings":false,"options":options,"revision":1}),
+            400,
+        )
+        .await;
+    }
+    // An offered key with null keeps its stored value and is accepted.
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"options":{"movie_metadata":null},"revision":1}),
+        200,
+    )
+    .await;
+    Ok(())
+}
+
+/// Saving options that change nothing leaves a paused job where it was.
+#[tokio::test]
+async fn an_unchanged_options_save_keeps_the_job_cursor() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let images: Images = Arc::default();
+    images.lock().unwrap().insert(
+        "/image.tmdb.org/t/p/original/poster.gif".into(),
+        Some(gif(6)),
+    );
+    let (service, server) = artwork_service(&f, &images).await?;
+    sources(&f, &[("poster", "poster.gif")]).await?;
+    refreshed(&f, "movies", 7).await?;
+    metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, Some(&service))
+        .await
+        .unwrap();
+    f.call(
+        "PUT",
+        "movies",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"options":{"movie_metadata":true},"revision":2}),
+        200,
+    )
+    .await;
+    let c = f.db.connect().await?;
+    assert_eq!(
+        count(
+            &c,
+            "SELECT resume_target FROM metadata_write_jobs WHERE state='pending'"
+        )
+        .await,
+        1
+    );
+    server.abort();
+    Ok(())
+}
+
 /// When the writer that copied a shared image name no longer needs it, the other writer takes the
 /// name over, even with other bytes, instead of calling the file the user's.
 #[tokio::test]

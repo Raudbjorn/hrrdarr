@@ -2,7 +2,6 @@
 //! consumer disables its slot and never removes an existing sidecar.
 use super::{edits::*, *};
 use crate::metadata_consumers::{Consumer, ConsumerOptions, ConsumerUpdate};
-use axum::Extension;
 
 struct Setting {
     key: String,
@@ -94,16 +93,16 @@ async fn persist(app: &Application, item: Setting) -> Result {
     } else {
         Consumer::MediaBrowser
     };
-    let Json(saved) = crate::metadata_consumers::update(
-        State(app.db.clone()),
-        Extension(consumer),
-        Path(item.key.clone()),
-        Ok(Json(ConsumerUpdate {
+    let Json(saved) = crate::metadata_consumers::save(
+        &app.db,
+        consumer,
+        item.key.clone(),
+        ConsumerUpdate {
             enabled: item.enabled,
             episode_mappings: item.mappings,
             options: Some(item.options),
             revision: item.revision,
-        })),
+        },
     )
     .await
     .map_err(|e| Failure(e.0))?;

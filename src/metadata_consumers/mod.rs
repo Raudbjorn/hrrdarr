@@ -350,10 +350,29 @@ pub(crate) async fn update(
     State(db): State<Arc<Database>>,
     Extension(consumer): Extension<Consumer>,
     Path(key): Path<String>,
-    body: std::result::Result<Json<ConsumerUpdate>, JsonRejection>,
+    body: std::result::Result<Json<serde_json::Value>, JsonRejection>,
+) -> Result<Json<ConsumerSetting>> {
+    let selected = consumer.select(&key)?;
+    let Json(raw) = body.map_err(|_| invalid())?;
+    // A key is refused when present at all, even as null (which would deserialize as absent).
+    if let Some(options) = raw.get("options").and_then(serde_json::Value::as_object) {
+        let offered = serde_json::to_value(selected.resolve(ConsumerOptions::default()))
+            .map_err(|_| invalid())?;
+        if options.keys().any(|k| offered.get(k).is_none()) {
+            return Err(invalid());
+        }
+    }
+    let input: ConsumerUpdate = serde_json::from_value(raw).map_err(|_| invalid())?;
+    save(&db, consumer, key, input).await
+}
+/// Saves one writer's settings (the native handler and the v3 resources).
+pub(crate) async fn save(
+    db: &Arc<Database>,
+    consumer: Consumer,
+    key: String,
+    input: ConsumerUpdate,
 ) -> Result<Json<ConsumerSetting>> {
     let consumer = consumer.select(&key)?;
-    let Json(input) = body.map_err(|_| invalid())?;
     if input.revision <= 0
         || (input.episode_mappings && !matches!(consumer, Consumer::Plex))
         || input
@@ -363,10 +382,12 @@ pub(crate) async fn update(
         return Err(invalid());
     }
     // Serialize settings changes with explicit writes and existing library jobs.
-    let _guard = import::acquire_resume_guard(&db).map_err(|_| busy())?;
+    let _guard = import::acquire_resume_guard(db).map_err(|_| busy())?;
     let c = db.connect().await?;
+    let tx = c.transaction().await?;
     // Changed keys over the current values; the revision fence below rejects a concurrent change.
-    let mut options = consumer.setting(&c).await?.options;
+    let previous = consumer.setting(&tx).await?.options;
+    let mut options = previous;
     if let Some(changes) = input.options {
         for option in ALL_OPTIONS {
             if let Some(value) = changes.get(option) {
@@ -375,8 +396,21 @@ pub(crate) async fn update(
         }
     }
     let stored = serde_json::to_string(&options).map_err(|_| invalid())?;
-    if c.execute("UPDATE metadata_consumers SET enabled=?,episode_mappings=?,options_json=?,revision=revision+1 WHERE media_type=? AND implementation=? AND revision=? AND revision<9007199254740991",
+    if tx.execute("UPDATE metadata_consumers SET enabled=?,episode_mappings=?,options_json=?,revision=revision+1 WHERE media_type=? AND implementation=? AND revision=? AND revision<9007199254740991",
         params![i64::from(input.enabled),i64::from(input.episode_mappings),stored,consumer.media(),consumer.name(),input.revision]).await?!=1 {return Err(conflict());}
+    // Options choose a writer's targets, so a job paused part-way holds a cursor into the old list.
+    // It starts again from the first target, its carried result dropped; the new generation keeps a
+    // pass that read the old cursor from settling it.
+    if consumer.resolve(options) != consumer.resolve(previous) {
+        tx.execute(
+            "UPDATE metadata_write_jobs SET resume_consumer=0,resume_target=0,resume_episode=NULL,last_error=NULL,last_path=NULL,
+              generation=min(generation+1,9007199254740991)
+             WHERE media_type=? AND state='pending' AND (resume_consumer!=0 OR resume_target!=0 OR resume_episode IS NOT NULL)",
+            [consumer.media()],
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok(Json(ConsumerSetting {
         implementation: key,
         enabled: input.enabled,
