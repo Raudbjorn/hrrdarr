@@ -2172,6 +2172,28 @@ async fn an_unchanged_options_save_keeps_the_job_cursor() -> Result<(), Error> {
     metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, Some(&service))
         .await
         .unwrap();
+    async fn paused(c: &libsql::Connection) -> (i64, i64, Option<String>, Option<String>) {
+        let row = c
+            .query(
+                "SELECT resume_target,generation,last_error,last_path FROM metadata_write_jobs",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        (
+            row.get(0).unwrap(),
+            row.get(1).unwrap(),
+            row.get(2).unwrap(),
+            row.get(3).unwrap(),
+        )
+    }
+    let c = f.db.connect().await?;
+    let before = paused(&c).await;
+    assert_eq!(before.0, 1);
     f.call(
         "PUT",
         "movies",
@@ -2180,15 +2202,8 @@ async fn an_unchanged_options_save_keeps_the_job_cursor() -> Result<(), Error> {
         200,
     )
     .await;
-    let c = f.db.connect().await?;
-    assert_eq!(
-        count(
-            &c,
-            "SELECT resume_target FROM metadata_write_jobs WHERE state='pending'"
-        )
-        .await,
-        1
-    );
+    // Cursor, generation and carried result are all untouched.
+    assert_eq!(paused(&c).await, before);
     server.abort();
     Ok(())
 }
