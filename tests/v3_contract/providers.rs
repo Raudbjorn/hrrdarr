@@ -1696,9 +1696,43 @@ async fn check(tv: bool) -> Result<(), Error> {
     response(&client, &format!("{other_api}/metadata/{id}"), 404).await;
     // Metadata slots are permanent. Deleting a configuration disables it without writing sidecars.
     let detail = format!("{route}/{id}");
-    let mut unsupported = item.clone();
-    unsupported["fields"][0]["value"] = json!(false);
-    write(client.put(&detail), unsupported, 400).await;
+    // Writer options are fields: switching one off is stored and reported back (#126).
+    let mut changed = item.clone();
+    changed["fields"][0]["value"] = json!(false);
+    let saved = write(client.put(&detail), changed, 202).await;
+    assert_eq!(field(&saved, flag), false);
+    let native_item = response(
+        &client,
+        &format!("{base}/api/v1/{domain}/metadata-consumers"),
+        200,
+    )
+    .await;
+    let native_options = native_item["consumers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["implementation"] == native)
+        .unwrap()["options"]
+        .clone();
+    assert_eq!(
+        native_options[if tv {
+            "plex_match_file"
+        } else {
+            "movie_metadata"
+        }],
+        false
+    );
+    // An option the writer does not offer, or a value that is not a boolean, is refused.
+    let mut unknown = item.clone();
+    unknown["fields"][0]["name"] = json!("seasonImages");
+    write(client.put(&detail), unknown, 400).await;
+    let mut wrong = item.clone();
+    wrong["fields"][0]["value"] = json!("yes");
+    write(client.put(&detail), wrong, 400).await;
+    assert_eq!(
+        field(&write(client.put(&detail), item.clone(), 202).await, flag),
+        true
+    );
     write(
         client.put(format!("{other_api}/metadata/{id}")),
         item.clone(),

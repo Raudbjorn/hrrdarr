@@ -59,6 +59,27 @@ A pass has a 20-second budget, which keeps it inside the worker's idle deadline.
 
 The catalog (`GET /api/v1/{domain}/metadata-consumers`) includes `jobs`: the queued count and up to 50 failed jobs, each with title, error, affected path and attempts. `POST /retry` with `{}` or `{"owner_id": N}` queues failed jobs again. The settings page lists failures with a retry button for each title and one for all failures.
 
+### Writer options
+
+Each writer offers the options Sonarr and Radarr offer for it, with their defaults (migration 0173). `GET` lists them under `options`; a `PUT` may carry `options` with the keys to change, and absent keys keep their value. A key the writer does not offer is refused with 400, even with a `null` value; `null` for an offered key keeps its value.
+
+| Writer | Options (default) |
+| --- | --- |
+| Plex | `plex_match_file` (on) |
+| Kodi TV | `series_metadata` (on), `series_episode_guide` (off), `series_url` (off), `episode_metadata` (on), `series_images` (on) |
+| WDTV, Roksbox TV | `episode_metadata` (on), `series_images` (on) |
+| Media Browser | `movie_metadata` (on) |
+| Kodi movies | `movie_metadata` (on), `movie_nfo` (off), `movie_url` (off), `collection_name` (on), `movie_images` (on) |
+| WDTV, Roksbox movies | `movie_metadata` (on), `movie_images` (on) |
+
+* `series_url` and `movie_url` add the URL lines Kodi matches by after the XML: TheTVDB for a series, TMDb then IMDb for a movie. With the metadata option off and the URL option on, the document holds only the URL lines, as upstream writes it.
+* `movie_nfo` names the automatic Kodi movie document `movie.nfo` instead of after the media file. An explicit export chooses its name with `use_movie_filename` (above) and still defaults to `movie.nfo`.
+* An option that is off stops that document or image from being written, automatically or by explicit export (a preview answers 409 `metadata_option_disabled`). Like disabling a writer, turning an option off leaves files already written where they are.
+* A Kodi TV writer that was enabled before migration 0173 keeps `series_episode_guide` on, since it has been writing the guide.
+* Options decide which targets a pass has, so a save that changes them sends every queued job of the domain that stopped part-way back to its first target. The job's earlier partial result is dropped. The restarted pass re-evaluates the targets, so it meets that failure again only if its cause remains: turning off the option behind it (for example `episode_metadata` with a `metadata_shared_episode_file` failure) removes the target. A pass that read the old position cannot settle the job. A save that changes nothing leaves the jobs where they are.
+
+The Sonarr and Radarr v3 metadata resources carry the same options as checkbox fields under the upstream names (`seriesMetadataEpisodeGuide`, `useMovieNfo`, `addCollectionName` and so on), and saving one updates them. The settings page shows each writer's options beside its enable switch.
+
 ### Moves, renames and deletions
 
 The ownership records follow the files. All of these triggers run inside the transaction that changes the library.
@@ -82,4 +103,4 @@ Not covered yet:
 
 * Season posters and episode stills are not written (no recorded source).
 * Files shared by several episodes have no Kodi, WDTV or Roksbox episode document.
-* Writer options beyond `episode_mappings` (certification, image choices, the Kodi movie filename) are not configurable.
+* Season and episode image options, Kodi's episode thumbnails and the certification country are not offered.

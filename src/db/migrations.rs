@@ -645,4 +645,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "metadata_sidecars",
         include_str!("../../migrations/0172_metadata_sidecars.sql"),
     ),
+    (
+        "metadata_consumer_options",
+        include_str!("../../migrations/0173_metadata_consumer_options.sql"),
+    ),
 ];
