@@ -135,6 +135,14 @@ try {
       await holdScan.promise;
       await route.continue();
     }, { times: 1 });
+    // Keep the real file commit but simulate a retry reporting only its final attempt.
+    await page.route('**/api/v1/tv/rescan-commands/*', async route => {
+      const response = await route.fetch();
+      const command = await response.json();
+      if (command.status === 'succeeded') {
+        await route.fulfill({ response, json: { ...command, attempts: 2, files_adopted: 0, files_removed: 0 } });
+      } else await route.fulfill({ response });
+    });
     await scan.click();
     try {
       await page.getByText('Requesting a scan…').waitFor();
@@ -142,7 +150,7 @@ try {
       await button(added.monitored ? 'Monitor series' : 'Unmonitor series').waitFor();
       assert.equal(await page.getByText('Requesting a scan…').count(), 1);
     } finally { holdScan.resolve(); }
-    await page.getByText('Scan finished. 1 file added to the library.').waitFor();
+    await page.getByText('Scan finished after a retry.').waitFor();
     await page.getByText('1 associated files').waitFor();
     assert.equal((await read('/api/v1/tv/series')).items[0].statistics.file_count, 1);
     await button('Refresh library').click();

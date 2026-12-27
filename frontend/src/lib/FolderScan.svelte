@@ -17,7 +17,7 @@
     command = next;
     clearTimeout(timer);
     if (!rescanSettled(next)) timer = setTimeout(() => void poll(), POLL_MS);
-    else if (next.status === 'succeeded') oncomplete(next);
+    else oncomplete(next);
   }
   async function poll() {
     if (!alive || !command) return;

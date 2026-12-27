@@ -781,7 +781,7 @@
     <article aria-label="Library detail" hidden={!selectionOwner}>
       {#if detailLoading}<p role="status">Loading details…</p>{/if}
         {#if view === 'library' && fileTarget && fileTarget.domain === selectionOwner?.domain && fileTarget.id === selectionOwner.id}{#key `${fileTarget.domain}:${fileTarget.id}`}<FolderScan domain={fileTarget.domain} id={fileTarget.id} consumeStart={consumeAddedScan}
-          disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{if(command.files_adopted||command.files_removed)refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
+          disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
       {/if}
       {#if selected && !detailLoading}
         <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated files · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>

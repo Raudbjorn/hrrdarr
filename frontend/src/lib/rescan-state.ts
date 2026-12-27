@@ -19,6 +19,7 @@ export function rescanText(command: RescanCommand): string {
     case 'running': return 'Scanning the folder…';
     case 'retry_wait': return 'The scan will be tried again shortly…';
     case 'succeeded': {
+      if (command.attempts > 1) return 'Scan finished after a retry.';
       if (!command.files_adopted && !command.files_removed) return 'Scan finished. Nothing new was found.';
       const removed = command.files_removed ? ` ${count(command.files_removed)} no longer on disk.` : '';
       return `Scan finished. ${count(command.files_adopted)} added to the library.${removed}`;
