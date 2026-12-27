@@ -26,7 +26,7 @@ try {
     await panel.getByLabel('Required',{exact:true}).check();
     await panel.getByLabel('Pattern',{exact:true}).fill('(');
     await panel.getByRole('button',{name:'Save custom format',exact:true}).click();
-    await panel.getByRole('alert').waitFor();
+    await panel.getByRole('alert').getByText('Condition 1 "Codec": the pattern is not a valid regular expression',{exact:true}).waitFor();
     assert.equal(await panel.getByLabel('Pattern',{exact:true}).inputValue(),'(');
     await panel.getByLabel('Pattern',{exact:true}).fill('(?<=WEB[.-])HEVC');
     await panel.getByRole('button',{name:'Save custom format',exact:true}).click();
@@ -34,6 +34,7 @@ try {
     let stored=await (await page.request.get(`${origin}/api/v1/${media}/custom-formats`)).json();
     assert.equal(stored.length,1);assert.equal(stored[0].specifications[0].negate,true);assert.equal(stored[0].specifications[0].required,true);
     const id=stored[0].id;
+    await panel.getByText('1 condition',{exact:true}).waitFor();
     await panel.getByLabel('Include when renaming',{exact:true}).check();
     // Workspace navigation must retain ownership of a pending write and its draft.
     const updatePattern=`**/api/v1/${media}/custom-formats/${id}`;
@@ -109,6 +110,10 @@ try {
   await panel.getByLabel('Custom format JSON',{exact:true}).fill('[');
   await panel.getByRole('button',{name:'Apply JSON to new draft',exact:true}).click();
   await panel.getByText('Invalid JSON.',{exact:true}).waitFor();
+  // Valid JSON over the limit is too large, not malformed: the field must not cut it.
+  await panel.getByLabel('Custom format JSON',{exact:true}).fill(JSON.stringify({...exported,padding:'x'.repeat(80*1024)}));
+  await panel.getByRole('button',{name:'Apply JSON to new draft',exact:true}).click();
+  await panel.getByText('JSON exceeds 72 KiB.',{exact:true}).waitFor();
   await panel.getByLabel('Custom format JSON',{exact:true}).fill(JSON.stringify(exported));
   await panel.getByRole('button',{name:'Apply JSON to new draft',exact:true}).click();
   assert.equal((await (await page.request.get(`${origin}/api/v1/movies/custom-formats`)).json()).length,1);
