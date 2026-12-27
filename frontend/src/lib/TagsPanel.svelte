@@ -11,12 +11,13 @@
   let usageStale=$state(false);
   $effect(()=>{const revision=usageVersions[domain];if(revision!==usageSeen[domain]){usageSeen[domain]=revision;usageStale=true;deleting=null;owners=null;ownerTag=null;}});
   const blocked = $derived(busy || loading || uncertain || relatedWrites[domain] !== 'idle');
-  async function load() {
+  // Only a reload the user asked for announces itself.
+  async function load(asked=false) {
     if (busy || relatedWrites[domain] !== 'idle') return;
-    const version=++epoch, scope=domain, usageVersion=usageVersions[domain]; loading=true; loaded=false; deleting=null; owners=null; ownerTag=null; error='';
+    const version=++epoch, scope=domain, usageVersion=usageVersions[domain]; loading=true; loaded=false; deleting=null; owners=null; ownerTag=null; error=''; notice='';
     const result=await listTagDetails(scope); if(!alive||version!==epoch)return; loading=false;
     if(usageVersion!==usageVersions[scope]||relatedWrites[scope]!=='idle'){usageStale=true;error='Tag usage changed during loading. Reload for current references.';return;}
-    if(result.ok){rows=result.data;loaded=true;usageStale=false;uncertain=false;onwrite(scope,'idle');onchange(scope);notice='Tags reloaded. Review the retained label before saving.';}else error=result.error;
+    if(result.ok){rows=result.data;loaded=true;usageStale=false;uncertain=false;onwrite(scope,'idle');onchange(scope);if(asked)notice=label.trim()||editing!==null?'Tags reloaded. Review the retained label before saving.':'Tags reloaded.';}else error=result.error;
   }
   function switchDomain(next:MediaDomain){if(blocked||next===domain)return;domain=next;rows=[];label='';editing=null;notice='';void load();}
   async function save(){
@@ -46,7 +47,7 @@
   {#if uncertain}<p role="alert">Write outcome unknown. Reload tags and review before any further write.</p>{/if}
   {#if relatedWrites[domain]!=='idle'}<p role="status">Finish or reconcile the library, download-client or delay-profile write before changing tags. Release-profile writes must also finish or reconcile.</p>{/if}
   {#if usageStale}<p role="status">Provider or profile usage changed. Reload tags for current references.</p>{/if}
-  <button disabled={busy||loading||relatedWrites[domain]!=='idle'} onclick={load}>Reload tags</button>
+  <button disabled={busy||loading||relatedWrites[domain]!=='idle'} onclick={()=>load(true)}>Reload tags</button>
   {#if loading}<p role="status">Loading tags…</p>{/if}{#if busy}<p role="status">Saving tag change…</p>{/if}
   <form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!loaded}><legend>{editing===null?'Create tag':`Rename tag ${editing}`}</legend><label>Tag label<input bind:value={label} required maxlength="128" /></label><button>{editing===null?'Create tag':'Save tag'}</button>{#if editing!==null}<button type="button" onclick={()=>{editing=null;label='';}}>Cancel rename</button>{/if}</fieldset></form>
   {#if loaded}<ul>{#each rows as row(row.tag.id)}<li><strong>{row.tag.label}</strong> · {row.download_client_ids.length} download clients · {row.provider_ids.length} provider scopes · {row.import_list_ids.length} lists · {row.notification_ids.length} notifications · {row.owner_count} library owners · {row.delay_profile_ids.length} delay profiles · {row.release_profile_ids.length} included / {row.excluded_release_profile_ids.length} excluded release profiles <button disabled={blocked} onclick={()=>{deleting=null;editing=row.tag.id;label=row.tag.label;}}>Rename {row.tag.label}</button> <button disabled={blocked||usageStale} onclick={()=>showOwners(row)}>Usage of {row.tag.label}</button> <button disabled={blocked||usageStale} onclick={()=>deleting=row}>Delete {row.tag.label}</button></li>{:else}<li>No tags in this media type.</li>{/each}</ul>{/if}

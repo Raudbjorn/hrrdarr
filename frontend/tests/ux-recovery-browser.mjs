@@ -383,7 +383,19 @@ try {
   step('#53 navigation and a tag catalog change keep the lock');
   const tagReadsBefore = reads.filter((r) => r === '/api/v1/tv/tags').length;
   await go('Tags'); // a successful Tags load bumps the shared tag catalog version
-  await page.getByRole('region', { name: 'Tags settings', exact: true }).getByText('Tags reloaded.', { exact: false }).waitFor();
+  const tagSettings = page.getByRole('region', { name: 'Tags settings', exact: true });
+  await tagSettings.getByText('No tags in this media type.').waitFor();
+  assert.equal(await tagSettings.getByText('Tags reloaded', { exact: false }).count(), 0, 'nobody asked for a reload (#285)');
+  await tagSettings.getByRole('button', { name: 'Reload tags', exact: true }).click();
+  await tagSettings.getByText('Tags reloaded.', { exact: true }).waitFor();
+  await tagSettings.getByLabel('Tag label').fill('kept');
+  await tagSettings.getByRole('button', { name: 'Reload tags', exact: true }).click();
+  await tagSettings.getByText('Tags reloaded. Review the retained label before saving.').waitFor();
+  await tagSettings.getByRole('button', { name: 'Movies', exact: true }).click();
+  await tagSettings.getByText('No tags in this media type.').waitFor();
+  assert.equal(await tagSettings.getByText('Tags reloaded', { exact: false }).count(), 0, 'a switch is not a reload');
+  await tagSettings.getByRole('button', { name: 'TV', exact: true }).click();
+  await tagSettings.getByText('No tags in this media type.').waitFor();
   await go('Connect');
   await page.waitForFunction((n) => performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname === '/api/v1/tv/tags').length > n, tagReadsBefore);
   assert.ok(reads.filter((r) => r === '/api/v1/tv/tags').length > tagReadsBefore, 'the catalog change must reload tags');
