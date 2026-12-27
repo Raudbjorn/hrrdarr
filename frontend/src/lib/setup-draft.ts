@@ -150,9 +150,9 @@ export function connectionProblem({ error, code }: Failure, name: string, endpoi
   }
 }
 
-/** Root-folder errors arrive as bare codes. */
-export function folderProblem({ error }: Failure): string {
-  switch (error) {
+/** Root-folder errors are told apart by code. Some servers repeat the code as the message. */
+export function folderProblem({ error, code }: Failure): string {
+  switch (code) {
     case 'root_unavailable_or_not_writable': return 'hrrdarr can’t use this folder. It must already exist, be writable by hrrdarr, and not be a symlink.';
     case 'invalid_root_request': return 'Enter a full path that starts with /.';
     default: return /^[a-z_]+$/.test(error) ? `This folder could not be added (${error}).` : sentence(error);

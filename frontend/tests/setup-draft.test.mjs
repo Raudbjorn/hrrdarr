@@ -91,7 +91,7 @@ test('test results name the version and warn about lost history', () => {
 test('failures say what to try and never show a bare code alone', () => {
   assert.match(connectionProblem({ error: 'Provider connection failed', code: 'transport_error' }, 'NZBGet', 'http://h:1'), /NZBGet at http:\/\/h:1.*running/);
   assert.equal(connectionProblem({ error: 'Category missing', code: 'sabnzbd_category_missing' }, 'SABnzbd', 'http://h'), 'Category missing.');
-  assert.match(folderProblem({ error: 'root_unavailable_or_not_writable' }), /already exist/);
-  assert.match(folderProblem({ error: 'root_exists' }), /could not be added/);
+  assert.match(folderProblem({ code: 'root_unavailable_or_not_writable', error: 'Any text.' }), /already exist/);
+  assert.match(folderProblem({ code: 'root_exists', error: 'root_exists' }), /could not be added/);
   assert.equal(folderProblem({ error: 'Offline.' }), 'Offline.');
 });
