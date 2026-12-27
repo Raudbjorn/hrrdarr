@@ -49,6 +49,36 @@ notification providers, movie discovery, advanced TV numbering and season packs,
 deeper failed-download handling. Each gap is a row in the
 [ledger](docs/parity-ledger.md), linked to an issue where one exists.
 
+## Install
+
+On Linux with systemd, Python 3.10+, [Rust](https://rustup.rs) and Node.js 20.19+:
+
+```sh
+./install.py
+```
+
+It asks for a username, a password and your media folder, each with a default. It then builds
+hrrdarr, starts it as a service for your user and opens <http://127.0.0.1:8760>. Sign in and the
+setup wizard covers the rest: library folders, quality, download client and indexer. It tests every
+connection before saving it, and any step can wait. Open it again at any time from **Settings**.
+
+| Command | Effect |
+| --- | --- |
+| `./install.py --yes` | Accept every default and print a generated password once. |
+| `./install.py` again | Upgrade in place. The library, settings and encryption key stay. |
+| `./install.py --uninstall` | Remove the service and program. The library, key and media stay. |
+| `./install.py --help` | Other options: port, media folder, install location, start at login only. |
+| `journalctl --user -u hrrdarr -f` | Follow the log. |
+
+| Path | Contents |
+| --- | --- |
+| `~/.local/share/hrrdarr/app` | Program and web interface |
+| `~/.local/share/hrrdarr/data` | Database, backups and artwork cache |
+| `~/.config/hrrdarr/hrrdarr.env` | Address and encryption key. **Back this file up:** without the key, saved provider logins cannot be read. |
+
+The service listens on this machine only and never needs root. The installer turns on systemd
+lingering so that it starts at boot; pass `--no-linger` to start it at login instead.
+
 ## Development quickstart
 
 Prerequisites, all reproducible from checked-in files:
@@ -107,7 +137,7 @@ enabled.
 
 ### Installed loopback UI
 
-Build with `npm --prefix frontend run build` and `cargo build --locked --release --bin hrrdarr`.
+[`install.py`](#install) automates this section. To do it by hand, build with `npm --prefix frontend run build` and `cargo build --locked --release --bin hrrdarr`.
 Install `target/release/hrrdarr` and place the **contents** of `frontend/dist/` in a `web/`
 directory beside the executable. Keep this bundle owner-controlled and immutable while the
 server runs. Store the database and credentials separately. On loopback, open the printed

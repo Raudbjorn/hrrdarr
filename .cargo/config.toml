@@ -1,0 +1,7 @@
+[env]
+# libsql-ffi builds its bundled SQLite with SQLITE_ENABLE_MEMORY_MANAGEMENT, which puts every
+# connection's page cache behind one process-wide mutex. Memory statistics add a second one, taken
+# on each allocation. Nothing here calls the APIs that need them (sqlite3_release_memory,
+# sqlite3_memory_used, heap limits), and with a dozen busy connections the process spent over 70%
+# of its CPU time in the kernel waiting on them. Neither flag affects the database file.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_DEFAULT_MEMSTATUS=0"

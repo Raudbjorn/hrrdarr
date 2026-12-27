@@ -45,6 +45,8 @@ async function signIn(page, setup) {
     await page.keyboard.type(text);
   }
   await enter(page, page.getByRole('button', { name: setup ? 'Create administrator' : 'Sign in', exact: true }));
+  // A new installation opens the setup wizard. Leaving it must also work from the keyboard.
+  if (setup) await enter(page, page.getByRole('button', { name: 'Skip setup', exact: true }));
   await heading(page, 'No series yet').waitFor();
 }
 

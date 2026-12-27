@@ -312,15 +312,18 @@ async fn search(
             .as_secs() as i64;
         let mut items = Vec::new();
         for release in page.items {
-            let mut decision = evaluate(
+            let mut operation = operation_evidence(&s.db)?;
+            let mut decision = evaluate_with_evidence(
                 &c,
                 media,
                 input.provider_id,
                 &release,
                 SearchContext::UserSearch,
                 now,
+                &mut operation,
             )
             .await?;
+            drop(operation);
             let matches = match (&input.target, &decision.target) {
                 (
                     crate::db::MediaTarget::Episode(id),

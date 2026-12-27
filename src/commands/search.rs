@@ -1422,7 +1422,7 @@ pub(crate) async fn grab_with_client(
     selection: Option<ClientSelection>,
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
     let c = connection(&s.db).await?;
-    let mut operation = crate::search::operation_evidence()
+    let mut operation = crate::search::operation_evidence(&s.db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
     if let Some(row)=c.query("SELECT command_id,private_payload FROM search_results WHERE id=? AND selected_candidate_id IS NULL",[id.to_string()]).await?.next().await? {
         if let Some(payload)=row.get::<Option<Vec<u8>>>(1)? {
@@ -1690,7 +1690,7 @@ async fn publish(
     releases: Vec<Vec<u8>>,
 ) -> Result<()> {
     let c = connection(db).await?;
-    let mut operation = crate::search::operation_evidence()
+    let mut operation = crate::search::operation_evidence(db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
     // Prepare bounded CPU decisions before taking the writer; exact-input cache hits guard inside.
     for bytes in &releases {

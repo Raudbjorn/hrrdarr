@@ -712,14 +712,17 @@ async fn library_preferences_validate_scope_and_reject_stale_writes() -> Result<
     assert_eq!(settings["revision"], 0);
     assert_eq!(settings["library"]["default_domain"], "tv");
     settings["library"]["default_domain"] = json!("movies");
-    settings["library"]["movies"] =
-        json!({"layout":"posters","sort":"year","descending":true,"limit":10,"filters":["Harbor"]});
+    settings["library"]["movies"] = json!({"layout":"posters","sort":"year","descending":true,"limit":10,"filters":["Harbor"],
+            "quality_profile_id":12,"root_folder_id":2});
     for (field, value) in [
         ("limit", json!(501)),
         ("sort", json!("path")),
         ("layout", json!("oversize")),
         ("filters", json!(["a", "A"])),
         ("filters", json!(vec!["a"; 33])),
+        ("quality_profile_id", json!(0)),
+        ("root_folder_id", json!(-1)),
+        ("root_folder_id", json!(9_007_199_254_740_992_i64)),
     ] {
         let mut invalid = settings.clone();
         invalid["library"]["tv"][field] = value;
