@@ -140,7 +140,7 @@ create or delete.
 | GET `/api/v1/movies/config/naming/examples` | Live preview against a fixed example movie |
 | GET `/api/v1/movies/config/naming/title-folder` | `?title=…&year=…`: the same for the movie folder format |
 
-`title-folder` answers `{"folder": "…"}`. It is `null` when no folder format is saved, or when the
+`title-folder` answers `{"folder": "…"}`. It is `null` when no folder format is saved, when a legacy format fails validation, or when the
 format nests folders, because adding a title creates one directory and never its parents. The Add
 form then suggests `Title (Year)`.
 
@@ -163,6 +163,14 @@ is `custom`, 1–16 bytes, and free of control characters, `/`, `\`, and `:`.
 `multi_episode_style` (TV only) is nullable: `0` Extend, `1` Duplicate,
 `2` Repeat, `3` Scene, `4` Range, `5` Prefixed range. Historical NULL remains
 unknown; no migration supplies a default. See multi-episode previews below.
+
+A saved format must tell apart what it names, or the write fails with `400
+naming_format_not_identifying`: the standard format needs `{season:…}` and `{episode:…}`; the daily
+format those two or `{Air-Date}`; the anime format those two or `{absolute:…}`; the series folder
+`{Series Title}`; the season folder `{season:…}`; both movie formats `{Movie Title}`. The specials
+folder may be fixed text. Older versions accepted more. Such stored formats stay in effect
+unchanged, and `GET` lists them in `format_problems` (`field`, `message`), which is absent when
+there is nothing to report. The next `PUT` has to correct them. Previews still render any draft.
 
 On a fresh install `GET` returns `rename_enabled: false`,
 `replace_illegal_characters: true`, `colon_replacement: "smart"`,
