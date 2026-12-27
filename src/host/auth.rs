@@ -464,10 +464,15 @@ impl Auth {
             )
             .nest("/sonarr", sonarr)
             .nest("/radarr", radarr)
+            .route(
+                "/ping",
+                get(crate::v3::instance_ping).with_state(self.0.db.clone()),
+            )
             .merge(credentials::router(self.clone()))
             .route_layer(middleware::from_fn_with_state(self.clone(), require))
             .merge(routes)
-            .layer(middleware::from_fn(no_store));
+            .layer(middleware::from_fn(no_store))
+            .layer(middleware::from_fn(v3_clients));
         crate::root_folders::with_route_inventory(app, tv, movies)
     }
     fn allows_basic(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
@@ -621,6 +626,44 @@ fn unique_cookie<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     }
     Some(supplied)
 }
+/// Browser dashboards call the V3 API with a key from their own origin, as they do upstream.
+/// Only a key authorizes these paths, and `enforce_authority` drops the session cookie from
+/// cross-origin writes, so any origin may read the reply.
+async fn v3_clients(OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
+    use axum::http::HeaderValue;
+    let Some(domain) = credentials::v3_domain(uri.path()) else {
+        return next.run(request).await;
+    };
+    let preflight = request.method() == axum::http::Method::OPTIONS
+        && request
+            .headers()
+            .contains_key("access-control-request-method");
+    let mut response = if preflight {
+        (
+            StatusCode::NO_CONTENT,
+            [
+                ("access-control-allow-methods", "GET, POST, PUT, DELETE"),
+                (
+                    "access-control-allow-headers",
+                    "x-api-key, authorization, content-type",
+                ),
+                ("access-control-max-age", "86400"),
+            ],
+        )
+            .into_response()
+    } else {
+        next.run(request).await
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("access-control-allow-origin", "*"),
+        ("access-control-expose-headers", "x-application-version"),
+        ("x-application-version", crate::v3::reported_version(domain)),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
 async fn no_store(OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
     let sensitive = uri.path().starts_with("/api/") || credentials::requires_client_key(uri.path());
     let mut res = next.run(request).await;
@@ -690,6 +733,9 @@ async fn require(
     // A nested client router sees a stripped path. Authorize using the original
     // application prefix, never the relative path or a caller-selected domain.
     let path = uri.path();
+    if credentials::is_ping(path) && request.method().is_safe() {
+        return next.run(request).await;
+    }
     if let Err(response) = client_query(&mut request, &uri) {
         return response;
     }

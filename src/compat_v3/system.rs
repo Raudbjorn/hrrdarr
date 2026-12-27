@@ -25,7 +25,10 @@ async fn database_status(db: &Database) -> Result<(String, i32)> {
     Ok((row.get(0)?, wire_id(row.get(1)?)?))
 }
 pub(super) async fn ping(State(app): State<Application>) -> (StatusCode, Json<Value>) {
-    match database_status(&app.db).await {
+    liveness(&app.db).await
+}
+async fn liveness(db: &Database) -> (StatusCode, Json<Value>) {
+    match database_status(db).await {
         Ok(_) => (StatusCode::OK, Json(json!({"status":"OK"}))),
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -33,12 +36,24 @@ pub(super) async fn ping(State(app): State<Application>) -> (StatusCode, Json<Va
         ),
     }
 }
+/// The application version whose V3 contract is offered. Clients refuse or downgrade to an older
+/// API below their minimum, so hrrdarr's own version is `packageVersion` instead.
+pub(crate) fn reported_version(domain: MediaDomain) -> &'static str {
+    match domain {
+        MediaDomain::Tv => "4.0.16.0",
+        MediaDomain::Movies => "6.0.4.0",
+    }
+}
+/// `/ping` outside both applications.
+pub(crate) async fn instance_ping(State(db): State<Arc<Database>>) -> (StatusCode, Json<Value>) {
+    liveness(&db).await
+}
 pub(super) async fn status(State(app): State<Application>) -> Result {
     let (sqlite, version) = database_status(&app.db).await?;
     let mut response = json!({
         "appName":if app.is_tv(){"Sonarr"}else{"Radarr"},
         "instanceName":"hrrdarr",
-        "version":env!("CARGO_PKG_VERSION"),
+        "version":reported_version(app.domain),
         "packageVersion":env!("CARGO_PKG_VERSION"),
         "isDebug":cfg!(debug_assertions),
         "isProduction":!cfg!(debug_assertions),

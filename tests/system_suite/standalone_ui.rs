@@ -143,7 +143,8 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
     fs::write(web.join("index.html"), html).unwrap();
     fs::write(assets.join("index-12_4abcD.js"), "export {};").unwrap();
     install.invalid().await;
-    fs::write(assets.join("index-abCD1234.css"), "body{}").unwrap();
+    // Small replies are not worth compressing, so the stylesheet is large enough to be.
+    fs::write(assets.join("index-abCD1234.css"), "body{}".repeat(1000)).unwrap();
     #[cfg(unix)]
     {
         let link = assets.join("alias");
@@ -164,6 +165,12 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
             let r = client.get(format!("{origin}{url}")).send().await.unwrap();
             assert_eq!(r.status(), 200);
             assert_eq!(r.headers()[CACHE_CONTROL], "no-cache");
+            assert_eq!(r.headers()["x-frame-options"], "DENY");
+            assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+            assert_eq!(r.headers()["referrer-policy"], "same-origin");
+            let policy = r.headers()["content-security-policy"].to_str().unwrap();
+            assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+            assert!(policy.contains("default-src 'self'"), "{policy}");
             // Installed HTML carries a bootstrap marker. The bundle content remains intact.
             let marked = r.text().await.unwrap();
             assert_eq!(
@@ -192,6 +199,15 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
                     .contains("immutable")
             );
         }
+        let compressed = client
+            .get(format!("{origin}/assets/index-abCD1234.css"))
+            .header("accept-encoding", "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(compressed.headers()["content-encoding"], "gzip");
+        assert_eq!(compressed.headers()["vary"], "accept-encoding");
+        assert!(compressed.bytes().await.unwrap().len() < 1000);
         for path in [
             "/assets/",
             "/assets/gone-abcd1234.js",

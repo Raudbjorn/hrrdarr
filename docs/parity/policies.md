@@ -105,3 +105,8 @@ Rows name upstream V3 controllers; they are judged on the equivalent native `/ap
 [i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
 [i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
 [i139]: https://github.com/Raudbjorn/hrrdarr/issues/139
+[i304]: https://github.com/Raudbjorn/hrrdarr/issues/304
+[i305]: https://github.com/Raudbjorn/hrrdarr/issues/305
+[i376]: https://github.com/Raudbjorn/hrrdarr/issues/376
+[i396]: https://github.com/Raudbjorn/hrrdarr/issues/396
+[i397]: https://github.com/Raudbjorn/hrrdarr/issues/397
