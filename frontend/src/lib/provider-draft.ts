@@ -1,4 +1,4 @@
-import type {DownloadScope,FeedScope,HealthSnapshot,IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,TorrentLabelScope,TorrentPlacement,TrackerScope,TransmissionScope,TvIndexerScope} from './api.generated';
+import type {DownloadScope,FeedScope,HealthSnapshot,IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,RssSchedule,TorrentLabelScope,TorrentPlacement,TrackerScope,TransmissionScope,TvIndexerScope} from './api.generated';
 export type PendingProvider = Omit<ProviderInput,'credentials'>;
 const encoder=new TextEncoder();
 // Compare structured public settings regardless of JSON object key order; arrays retain order.
@@ -71,6 +71,27 @@ export function eligibleDownloadClient(provider:Provider|null,domain:MediaDomain
   if(!provider || !provider.enabled || !isDownloadClient(provider) || provider.settings[domain]===null)return false;
   const indexerImplementation=typeof indexer==='string'?indexer:indexer?.settings.implementation;
   return !indexerImplementation || protocolOf(indexerImplementation)===protocolOf(provider.settings.implementation);
+}
+// Without an explicit client, the server uses only the one the indexer is bound to, if any.
+const defaultClient=(client:Provider,domain:MediaDomain,indexer:Provider)=>
+  eligibleDownloadClient(client,domain,indexer)&&[null,undefined,client.id].includes(indexerScope(indexer,domain)?.download_client_id);
+/** What a library still lacks before new releases can download by themselves; null when nothing. */
+export function missingForDownloads(providers:readonly Provider[],domain:MediaDomain):string|null {
+  const indexers=providers.filter(item=>item.enabled&&isIndexer(item)&&indexerScope(item,domain)?.enable_rss!==false&&!!indexerScope(item,domain));
+  const clients=providers.filter(item=>eligibleDownloadClient(item,domain));
+  if(!indexers.length)return clients.length?'an indexer':'a download client and an indexer';
+  if(indexers.some(indexer=>clients.some(client=>defaultClient(client,domain,indexer))))return null;
+  if(indexers.some(indexer=>clients.some(client=>eligibleDownloadClient(client,domain,indexer))))return 'the download client chosen for your indexer enabled';
+  const needed=new Set(indexers.map(indexer=>protocolOf(indexer.settings.implementation)==='usenet'?'Usenet':'torrent'));
+  return `a ${[...needed].join(' or ')} download client`;
+}
+/** Whether an enabled schedule checks this library's current indexers for a client that can take the result. */
+export function checksReleases(providers:readonly Provider[],schedules:readonly RssSchedule[],domain:MediaDomain):boolean {
+  return schedules.some(({enabled,target})=>{
+    const indexer=providers.find(item=>item.id===target.indexer_id);
+    if(!enabled||target.media_type!==domain||!indexer?.enabled||indexer.revision!==target.indexer_revision||!indexerScope(indexer,domain)||indexerScope(indexer,domain)?.enable_rss===false)return false;
+    return providers.some(client=>target.client_id===null?defaultClient(client,domain,indexer):client.id===target.client_id&&client.revision===target.client_revision&&eligibleDownloadClient(client,domain,indexer));
+  });
 }
 // A saved preference is a configuration fact, even if the client is no longer eligible.
 // An unsaved choice that has gone stale must not replace it.

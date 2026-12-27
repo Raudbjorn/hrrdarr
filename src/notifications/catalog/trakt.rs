@@ -29,7 +29,9 @@ pub(super) fn implementation() -> Implementation {
                 ),
             ]
         },
-        build: Build::CheckedHttp(build, |c, m, _, body| accepted(c, m, body)),
+        build: Build::CheckedHttp(build, |c, m, _, body| {
+            accepted(c, m, body).then_some(()).ok_or("invalid_receipt")
+        }),
     }
 }
 
