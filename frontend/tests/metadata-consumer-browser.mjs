@@ -13,6 +13,19 @@ try {
   const origin = 'http://127.0.0.1';
   const writes = [];
   const saved = new Map();
+  // The options each writer offers, with Sonarr's or Radarr's defaults (as the server lists them).
+  const defaults = (domain, key) =>
+    domain === 'tv'
+      ? key === 'plex'
+        ? { plex_match_file: true }
+        : key === 'kodi'
+          ? { series_metadata: true, series_episode_guide: false, series_url: false, episode_metadata: true, series_images: true }
+          : { episode_metadata: true, series_images: true }
+      : key === 'mediabrowser'
+        ? { movie_metadata: true }
+        : key === 'kodi'
+          ? { movie_metadata: true, movie_nfo: false, movie_url: false, collection_name: true, movie_images: true }
+          : { movie_metadata: true, movie_images: true };
   for (const [domain, implementation] of [
     ['tv', 'plex'],
     ['movies', 'mediabrowser'],
@@ -24,6 +37,7 @@ try {
         revision: 1,
         enabled: false,
         episode_mappings: false,
+        options: defaults(domain, key),
       })),
     );
   // One failed automatic write per domain, cleared by the retry endpoint.
@@ -105,7 +119,10 @@ try {
     }
     if (req.method === 'PUT') {
       writes.push([domain, 'settings', input]);
-      Object.assign(setting, input, { revision: setting.revision + 1 });
+      Object.assign(setting, input, {
+        options: { ...setting.options, ...input.options },
+        revision: setting.revision + 1,
+      });
       return json(setting);
     }
     const target = action === 'write' ? input.target : input;
@@ -123,6 +140,8 @@ try {
     if (action === 'preview') {
       if (input.library_id !== 8 || input.root_folder_id !== 11 || input.revision !== setting.revision)
         return json({}, 409);
+      if (implementation === 'mediabrowser' && !setting.options.movie_metadata)
+        return json({ error: { code: 'metadata_option_disabled', message: 'metadata_option_disabled' } }, 409);
       return json({
         proof,
         file_name,
@@ -178,7 +197,16 @@ try {
         assert.equal(await page.locator('pre sample').count(), 0);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         assert.deepEqual(writes.splice(0), [
-          [category, 'settings', { revision: 1, enabled: true, episode_mappings: implementation === 'plex' }],
+          [
+            category,
+            'settings',
+            {
+              revision: 1,
+              enabled: true,
+              episode_mappings: implementation === 'plex',
+              options: defaults(category, implementation),
+            },
+          ],
           [
             category,
             'file',
@@ -196,9 +224,47 @@ try {
         ]);
       }
     }
+    // Writer options: only the selected writer's are listed, a change marks the form unsaved, the
+    // saved revision carries it, and a preview of a document the options turn off says so.
+    {
+      const panel = page.getByRole('region', { name: 'Metadata files' });
+      const label = (name) => panel.getByLabel(name, { exact: true });
+      await panel.getByRole('button', { name: 'Kodi', exact: true }).click();
+      await panel.getByRole('heading', { name: 'Kodi for movies' }).waitFor();
+      assert.equal(await label('Series images').count(), 0);
+      assert.equal(await label('Add the collection name').isChecked(), true);
+      await label('Name the document movie.nfo').check();
+      await label('Add the collection name').uncheck();
+      await panel.getByText('Revision 2 · Unsaved changes').waitFor();
+      await panel.getByRole('button', { name: 'Save metadata settings', exact: true }).click();
+      await panel.getByText('Metadata settings saved.').waitFor();
+      await panel.getByText('Revision 3', { exact: true }).waitFor();
+      assert.deepEqual(writes.splice(0), [
+        [
+          'movies',
+          'settings',
+          {
+            revision: 2,
+            enabled: true,
+            episode_mappings: false,
+            options: { ...defaults('movies', 'kodi'), movie_nfo: true, collection_name: false },
+          },
+        ],
+      ]);
+      await panel.getByRole('button', { name: 'Media Browser', exact: true }).click();
+      await panel.getByRole('heading', { name: 'Media Browser for movies' }).waitFor();
+      await label('Movie metadata').uncheck();
+      await panel.getByRole('button', { name: 'Save metadata settings', exact: true }).click();
+      await panel.getByText('Metadata settings saved.').waitFor();
+      await panel.getByRole('combobox', { name: 'Library title', exact: true }).selectOption('8');
+      await panel.getByRole('combobox', { name: 'Parent library root', exact: true }).selectOption({ label: '/storage/movies' });
+      await panel.getByRole('button', { name: 'Preview metadata file', exact: true }).click();
+      await panel.getByText("This writer's options turn that file off.").waitFor();
+      writes.splice(0);
+    }
     assert.deepEqual(errors, []);
     console.log(
-      'PASS mobile metadata settings, failed automatic writes and retry, escaped preview, lost acknowledgements and unchanged file readback',
+      'PASS mobile metadata settings, writer options, failed automatic writes and retry, escaped preview, lost acknowledgements and unchanged file readback',
     );
   } finally {
     local.close();

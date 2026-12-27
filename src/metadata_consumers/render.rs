@@ -166,6 +166,23 @@ async fn series(c: &Connection, id: i64, mappings: bool) -> Result<(String, Stri
     Ok((folder, out))
 }
 
+/// Whether `library` is one title's folder and nothing else's. Exports, documents and artwork alike,
+/// refuse a folder that is also another title's or a registered root folder.
+pub(super) async fn sole_owner(c: &Connection, library: &str) -> Result<bool> {
+    let owners: i64 = c
+        .query(
+            "SELECT (SELECT count(*) FROM series WHERE path=?1)+(SELECT count(*) FROM movies WHERE path=?1)
+             +(SELECT count(*) FROM root_folders WHERE path=?1)",
+            [library],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get(0)?;
+    Ok(owners == 1)
+}
+
 pub(super) async fn plan(
     db: &Database,
     consumer: Consumer,
@@ -195,6 +212,19 @@ pub(super) async fn plan(
     if target.use_movie_filename.is_some() && !matches!(consumer, KodiMovie) {
         return Err(invalid());
     }
+    // A document the writer's options turn off is not written, explicitly or automatically.
+    let on = |option| settings.options.on(option);
+    let wanted = match (consumer, target.episode_id) {
+        (Plex, None) => on(Opt::PlexMatchFile),
+        (KodiTv, None) => on(Opt::SeriesMetadata) || on(Opt::SeriesUrl),
+        (KodiTv | WdtvTv | RoksboxTv, Some(_)) => on(Opt::EpisodeMetadata),
+        (KodiMovie, None) => on(Opt::MovieMetadata) || on(Opt::MovieUrl),
+        (MediaBrowser | WdtvMovie | RoksboxMovie, None) => on(Opt::MovieMetadata),
+        _ => true,
+    };
+    if !wanted {
+        return Err(Error(StatusCode::CONFLICT, "metadata_option_disabled"));
+    }
     let document = match (consumer, target.episode_id) {
         (Plex, None) => Document::standalone(
             ".plexmatch",
@@ -203,12 +233,12 @@ pub(super) async fn plan(
         (MediaBrowser, None) => {
             Document::standalone("movie.xml", movie(&tx, target.library_id).await?)
         }
-        (KodiTv, None) => formats::show(&tx, target.library_id).await?,
+        (KodiTv, None) => formats::show(&tx, target.library_id, settings.options).await?,
         (KodiTv | WdtvTv | RoksboxTv, Some(id)) => {
             formats::episode(&tx, consumer, target.library_id, id).await?
         }
         (KodiMovie | WdtvMovie | RoksboxMovie, None) => {
-            formats::film(&tx, consumer, &target).await?
+            formats::film(&tx, consumer, &target, settings.options).await?
         }
         _ => return Err(invalid()),
     };
@@ -224,8 +254,7 @@ pub(super) async fn plan(
     if content.len() > MAX_BYTES || FsPath::new(&library).parent() != Some(FsPath::new(&root)) {
         return Err(invalid());
     }
-    let owners:i64=tx.query("SELECT (SELECT count(*) FROM series WHERE path=?1)+(SELECT count(*) FROM movies WHERE path=?1)+(SELECT count(*) FROM root_folders WHERE path=?1)",[library.clone()]).await?.next().await?.ok_or_else(missing)?.get(0)?;
-    if owners != 1 {
+    if !sole_owner(&tx, &library).await? {
         return Err(conflict());
     }
     let (folder, media_leaf) = if let Some(path) = media_path {

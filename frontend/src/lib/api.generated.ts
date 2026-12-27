@@ -320,6 +320,52 @@ export type ConsumerJobFailure = { owner_id: number, title: string, error: strin
 
 export type ConsumerJobs = { pending: number, failed: Array<ConsumerJobFailure>, };
 
+export type ConsumerOptions = {
+/**
+ * Plex: write `.plexmatch`.
+ */
+plex_match_file?: boolean,
+/**
+ * Kodi TV: write `tvshow.nfo`.
+ */
+series_metadata?: boolean,
+/**
+ * Kodi TV: add the `<episodeguide>` element to `tvshow.nfo`.
+ */
+series_episode_guide?: boolean,
+/**
+ * Kodi TV: add the TheTVDB URL line to `tvshow.nfo`.
+ */
+series_url?: boolean,
+/**
+ * Kodi, WDTV, Roksbox TV: write an episode document per episode file.
+ */
+episode_metadata?: boolean,
+/**
+ * Kodi, WDTV, Roksbox TV: copy the series artwork.
+ */
+series_images?: boolean,
+/**
+ * Movie writers: write the movie document.
+ */
+movie_metadata?: boolean,
+/**
+ * Kodi movies: name the document `movie.nfo` instead of after the media file.
+ */
+movie_nfo?: boolean,
+/**
+ * Kodi movies: add the TMDb and IMDb URL lines.
+ */
+movie_url?: boolean,
+/**
+ * Kodi movies: add the collection (`<set>`).
+ */
+collection_name?: boolean,
+/**
+ * Kodi, WDTV, Roksbox movies: copy the movie artwork.
+ */
+movie_images?: boolean, };
+
 export type ConsumerOutcome = { file_name: string, created: boolean, };
 
 export type ConsumerPreview = { file_name: string, content: string, proof: string, unchanged: boolean, };
@@ -328,11 +374,19 @@ export type ConsumerRetried = { retried: number, };
 
 export type ConsumerRetry = { owner_id?: number, };
 
-export type ConsumerSetting = { implementation: string, enabled: boolean, episode_mappings: boolean, revision: number, };
+export type ConsumerSetting = { implementation: string, enabled: boolean, episode_mappings: boolean,
+/**
+ * Every option this writer offers, resolved (stored value or the upstream default).
+ */
+options: ConsumerOptions, revision: number, };
 
 export type ConsumerTarget = { episode_id?: number, use_movie_filename?: boolean, library_id: number, root_folder_id: number, revision: number, };
 
-export type ConsumerUpdate = { enabled: boolean, episode_mappings: boolean, revision: number, };
+export type ConsumerUpdate = { enabled: boolean, episode_mappings: boolean,
+/**
+ * Options to change; absent keys keep their value. A key the writer does not offer is refused.
+ */
+options?: ConsumerOptions, revision: number, };
 
 export type ConsumerWrite = { target: ConsumerTarget, proof: string, };
 

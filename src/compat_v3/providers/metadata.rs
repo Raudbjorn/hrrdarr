@@ -1,14 +1,15 @@
 //! Each consumer has one immutable slot per domain. Removing a configured
 //! consumer disables its slot and never removes an existing sidecar.
 use super::{edits::*, *};
-use crate::metadata_consumers::{Consumer, ConsumerUpdate};
-use axum::Extension;
+use crate::metadata_consumers::{Consumer, ConsumerOptions, ConsumerUpdate};
 
 struct Setting {
     key: String,
     revision: i64,
     enabled: bool,
     mappings: bool,
+    /// Option changes the request makes.
+    options: ConsumerOptions,
 }
 async fn resolve(
     app: &Application,
@@ -30,7 +31,7 @@ async fn resolve(
             continue;
         }
         if let Some(v) = implementation
-            && metadata_item(app.is_tv(), &key, false, false)?["implementation"] != v
+            && metadata_item(app.is_tv(), &key, false, false, None)?["implementation"] != v
         {
             continue;
         }
@@ -39,13 +40,15 @@ async fn resolve(
             revision: row.get(1)?,
             enabled: row.get::<i64>(2)? == 1,
             mappings: row.get::<i64>(3)? == 1,
+            options: ConsumerOptions::default(),
         });
     }
     Err(missing())
 }
 async fn validate(app: &Application, id: Option<i32>, mut input: Resource) -> Result<Setting> {
     let mut setting = resolve(app, id, Some(&input.implementation)).await?;
-    let template = metadata_item(app.is_tv(), &setting.key, false, false)?;
+    let template = metadata_item(app.is_tv(), &setting.key, false, false, None)?;
+    let consumer = Consumer::for_key(app.is_tv(), &setting.key).ok_or_else(invalid)?;
     if !input.tags.is_empty()
         || input
             .name
@@ -65,15 +68,22 @@ async fn validate(app: &Application, id: Option<i32>, mut input: Resource) -> Re
         return Err(invalid());
     }
     for field in input.fields {
-        let expected = template["fields"]
+        template["fields"]
             .as_array()
             .and_then(|items| items.iter().find(|v| v["name"] == field.name))
             .ok_or_else(invalid)?;
+        let value = field.value.as_bool().ok_or_else(invalid)?;
         if field.name == "episodeMappings" {
-            setting.mappings = field.value.as_bool().ok_or_else(invalid)?
-        } else if expected["value"] != field.value {
-            return Err(invalid());
+            setting.mappings = value;
+            continue;
         }
+        // Every other field is one of the writer's options (the template lists only those).
+        let (option, _) = consumer
+            .offered()
+            .iter()
+            .find(|(option, _)| super::metadata_field(*option).0 == field.name)
+            .ok_or_else(invalid)?;
+        *setting.options.slot(*option) = Some(value);
     }
     Ok(setting)
 }
@@ -83,15 +93,16 @@ async fn persist(app: &Application, item: Setting) -> Result {
     } else {
         Consumer::MediaBrowser
     };
-    let Json(saved) = crate::metadata_consumers::update(
-        State(app.db.clone()),
-        Extension(consumer),
-        Path(item.key.clone()),
-        Ok(Json(ConsumerUpdate {
+    let Json(saved) = crate::metadata_consumers::save(
+        &app.db,
+        consumer,
+        item.key.clone(),
+        ConsumerUpdate {
             enabled: item.enabled,
             episode_mappings: item.mappings,
+            options: Some(item.options),
             revision: item.revision,
-        })),
+        },
     )
     .await
     .map_err(|e| Failure(e.0))?;
@@ -100,6 +111,7 @@ async fn persist(app: &Application, item: Setting) -> Result {
         &item.key,
         saved.enabled,
         saved.episode_mappings,
+        Some(saved.options),
     )?;
     row["name"] = row["implementationName"].clone();
     let Json(rows) = scoped_resources(app, "metadata", None, vec![(item.key, row)]).await?;

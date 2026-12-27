@@ -40,12 +40,45 @@ Ownership is content-addressed. A file at a sidecar path is hrrdarr's only while
 * **hrrdarr's own file:** replaced by `renameat2(RENAME_EXCHANGE)`. The file exchanged out is then checked. If it changed since it was read, it is the user's edit, so it is exchanged back and the new document is dropped. If yet another save landed before that exchange back, it comes out instead; it is kept beside the document as `<name>.hrrdarr-kept-<id>` rather than deleted. A long name is shortened so the kept name fits 255 bytes.
 * **Anything else:** left exactly as it is. This includes a file that was there first, a file of ours that the user edited, a symbolic link or a hard-linked file. The job fails as `metadata_file_user_owned` and drops the ownership record. The pass still writes the title's other documents.
 
+### Artwork
+
+A worker pass also copies the title's artwork for the Kodi, WDTV and Roksbox writers. Plex and MediaBrowser write no images. The copies come from the artwork cache (`src/artwork`), whose sources are the covers the last metadata refresh recorded in `artwork_sources`. Names follow the upstream writers, and the extension follows the cached image type (`jpg`, `png`, `gif` or `webp`):
+
+| Writer | Files in the title folder |
+| --- | --- |
+| Kodi | every recorded cover by type: `poster`, `fanart`, `banner`, `clearlogo`, `logo`, `landscape` |
+| WDTV | the poster (or the first recorded cover) as `folder` |
+| Roksbox | the poster (or the first recorded cover) named after the title folder |
+
+Artwork copies follow the same ownership rules as documents. Two writers can give an image the same name (a title folder named `poster` gives Roksbox the name of Kodi's poster, and one named `fanart` gives Roksbox's poster the name of Kodi's fanart). The copy stays while either enabled writer gives the name. Writers that give it to the same cover write the same bytes, so either updates it. For different covers, the writer that recorded it keeps it; once that writer no longer writes that very file (its cover may now have another image type, and so another extension), or has retired the copy, the other takes it over. If both give the name different bytes, the second fails as a user-owned file. When a cover changes image type, the old copy is retired, including another writer's, unless that writer still gives the name. If another writer still writes that exact file (one PNG shared by Kodi's fanart and Roksbox's poster, until the fanart turns GIF), the copy passes to that writer instead, whichever runs first. If the other writer's image type cannot be learnt at that moment, nothing is retired, that writer keeps its copy, and the job is deferred like an unavailable copy (below) rather than failing as a user-owned file. Documents are never handed over this way. A cover whose source disappears, or whose image type changes, has its old copy retired, and the worker removes it only while its bytes are still hrrdarr's. If the provider cannot answer and the cache holds no earlier copy of the same source, the copy is deferred: the pass still writes everything else, and the job retries with the transient backoff (`metadata_artwork_unavailable`). When the cache does hold an earlier copy, that copy is written and nothing is deferred, including when every download slot stays busy until the pass's artwork deadline. When the pass otherwise finishes, a fixed failure in it takes precedence: the job fails instead and waits for a retry or the next import or refresh (see the failure kinds below). A filesystem or storage error later in the same pass ends it as a transient failure, which retries even after an earlier fixed failure. A provider without the image writes nothing. Season posters and episode stills have no recorded source yet and are not written. A title folder that is also another title's or a root folder gets no artwork, as it gets no documents; this is checked again once the provider has answered, so a folder registered as a root meanwhile gets no copy either, and the artwork already recorded there is not retired. If the artwork cache cannot start (its HTTP client fails to build; the log shows `metadata_sidecar_artwork_disabled`), the worker writes documents only: artwork targets are skipped, nothing is deferred, and the jobs finish without `metadata_artwork_unavailable`. The copies are written by the next pass after a restart, which an import or refresh queues.
+
 A pass has a 20-second budget, which keeps it inside the worker's idle deadline. It always handles at least one document. A pass that runs out records where it stopped (`resume_consumer`, `resume_target`, and `resume_episode` for an episode document, which finds it again if an earlier episode file was deleted meanwhile), and the next tick continues from there. The first failure is carried in `last_error` while the job stays pending. A pass that finishes deletes its job, unless its generation moved meanwhile, in which case the job runs again. Failures are handled by kind:
 
 * **Fixed failures** fail the job at once. These are a user-owned file, `metadata_shared_episode_file` (a file holding several episodes, which Kodi, WDTV and Roksbox episode documents cannot describe yet), and a title folder that is not directly inside a root folder. The job waits for a retry or the next import or refresh.
 * **Transient failures** (filesystem or storage) retry after 1, 5, 15 and 60 minutes. The fifth failure parks the job.
 
 The catalog (`GET /api/v1/{domain}/metadata-consumers`) includes `jobs`: the queued count and up to 50 failed jobs, each with title, error, affected path and attempts. `POST /retry` with `{}` or `{"owner_id": N}` queues failed jobs again. The settings page lists failures with a retry button for each title and one for all failures.
+
+### Writer options
+
+Each writer offers the options Sonarr and Radarr offer for it, with their defaults (migration 0173). `GET` lists them under `options`; a `PUT` may carry `options` with the keys to change, and absent keys keep their value. A key the writer does not offer is refused with 400, even with a `null` value; `null` for an offered key keeps its value.
+
+| Writer | Options (default) |
+| --- | --- |
+| Plex | `plex_match_file` (on) |
+| Kodi TV | `series_metadata` (on), `series_episode_guide` (off), `series_url` (off), `episode_metadata` (on), `series_images` (on) |
+| WDTV, Roksbox TV | `episode_metadata` (on), `series_images` (on) |
+| Media Browser | `movie_metadata` (on) |
+| Kodi movies | `movie_metadata` (on), `movie_nfo` (off), `movie_url` (off), `collection_name` (on), `movie_images` (on) |
+| WDTV, Roksbox movies | `movie_metadata` (on), `movie_images` (on) |
+
+* `series_url` and `movie_url` add the URL lines Kodi matches by after the XML: TheTVDB for a series, TMDb then IMDb for a movie. With the metadata option off and the URL option on, the document holds only the URL lines, as upstream writes it.
+* `movie_nfo` names the automatic Kodi movie document `movie.nfo` instead of after the media file. An explicit export chooses its name with `use_movie_filename` (above) and still defaults to `movie.nfo`.
+* An option that is off stops that document or image from being written, automatically or by explicit export (a preview answers 409 `metadata_option_disabled`). Like disabling a writer, turning an option off leaves files already written where they are.
+* A Kodi TV writer that was enabled before migration 0173 keeps `series_episode_guide` on, since it has been writing the guide.
+* Options decide which targets a pass has, so a save that changes them sends every queued job of the domain that stopped part-way back to its first target. The job's earlier partial result is dropped. The restarted pass re-evaluates the targets, so it meets that failure again only if its cause remains: turning off the option behind it (for example `episode_metadata` with a `metadata_shared_episode_file` failure) removes the target. A pass that read the old position cannot settle the job. A save that changes nothing leaves the jobs where they are.
+
+The Sonarr and Radarr v3 metadata resources carry the same options as checkbox fields under the upstream names (`seriesMetadataEpisodeGuide`, `useMovieNfo`, `addCollectionName` and so on), and saving one updates them. The settings page shows each writer's options beside its enable switch.
 
 ### Moves, renames and deletions
 
@@ -68,6 +101,6 @@ Removing a series or movie drops its job and ownership records and deletes no fi
 
 Not covered yet:
 
-* No artwork is written.
+* Season posters and episode stills are not written (no recorded source).
 * Files shared by several episodes have no Kodi, WDTV or Roksbox episode document.
-* Writer options beyond `episode_mappings` (certification, image choices, the Kodi movie filename) are not configurable.
+* Season and episode image options, Kodi's episode thumbnails and the certification country are not offered.

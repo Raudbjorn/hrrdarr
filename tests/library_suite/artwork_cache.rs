@@ -61,6 +61,9 @@ enum Reply {
     Redirect(&'static str),
     /// Sends half the body, then aborts the connection.
     Interrupted(Vec<u8>),
+    /// Sends the body in four chunks four seconds apart: each read stays inside the fetcher's read
+    /// timeout while the download holds its slot for about sixteen seconds.
+    Trickle(Vec<u8>),
     /// A catalog document for the metadata client.
     Json(&'static str),
 }
@@ -155,6 +158,22 @@ async fn provider(State(f): State<Arc<Fixture>>, uri: Uri, headers: HeaderMap) -
             (
                 [(header::CONTENT_TYPE, "image/gif")],
                 Body::from_stream(futures_util::stream::iter(chunks)),
+            )
+                .into_response()
+        }
+        Some(Reply::Trickle(bytes)) => {
+            let chunks: Vec<Vec<u8>> = bytes
+                .chunks(bytes.len().div_ceil(4))
+                .map(<[u8]>::to_vec)
+                .collect();
+            let stream = futures_util::stream::unfold(chunks.into_iter(), |mut rest| async move {
+                let chunk = rest.next()?;
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                Some((Ok::<_, std::io::Error>(chunk), rest))
+            });
+            (
+                [(header::CONTENT_TYPE, "image/gif")],
+                Body::from_stream(stream),
             )
                 .into_response()
         }
@@ -715,6 +734,53 @@ async fn invalid_downloads_leave_no_file_or_entry() -> TestResult {
             .await,
         0
     );
+    Ok(())
+}
+
+/// While every download slot stays busy past the queue wait, a cached copy due for revalidation is
+/// answered instead of an error. The provider is never asked for it.
+#[tokio::test]
+async fn a_cached_copy_is_answered_while_every_download_slot_is_busy() -> TestResult {
+    let env = Env::new().await?;
+    let owner = ArtworkOwner::collection(10).unwrap();
+    env.fixture.image(POSTER_PATH, gif(1));
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    env.image("/api/v1/artwork/collection/10/poster", &gif(1))
+        .await;
+    // An unchanged source marks the copy due for revalidation.
+    assert!(!env.record(owner, &[(CoverType::Poster, POSTER)]).await);
+    let mut busy = Vec::new();
+    for id in 31..35_i64 {
+        let source = format!("https://image.tmdb.org/t/p/original/slow{id}.gif");
+        env.fixture.set(
+            &format!("/image.tmdb.org/t/p/original/slow{id}.gif"),
+            Reply::Trickle(gif(id as u8)),
+        );
+        env.record(
+            ArtworkOwner::movie(id).unwrap(),
+            &[(CoverType::Poster, source.as_str())],
+        )
+        .await;
+        let (client, url) = (
+            env.client.clone(),
+            format!("{}/api/v1/artwork/movie/{id}/poster", env.base),
+        );
+        busy.push(tokio::spawn(
+            async move { client.get(url).send().await.is_ok() },
+        ));
+    }
+    // The four downloads have reached the provider and hold every slot.
+    while env.fixture.total() < 5 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let started = std::time::Instant::now();
+    env.image("/api/v1/artwork/collection/10/poster", &gif(1))
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(14));
+    assert_eq!(env.fixture.hits(POSTER_PATH), 1);
+    for request in busy {
+        request.abort();
+    }
     Ok(())
 }
 

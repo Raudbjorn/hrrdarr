@@ -29,6 +29,8 @@ pub struct ConsumerSetting {
     pub implementation: String,
     pub enabled: bool,
     pub episode_mappings: bool,
+    /// Every option this writer offers, resolved (stored value or the upstream default).
+    pub options: ConsumerOptions,
     pub revision: i64,
 }
 #[derive(Debug, Deserialize, TS)]
@@ -36,7 +38,113 @@ pub struct ConsumerSetting {
 pub struct ConsumerUpdate {
     pub enabled: bool,
     pub episode_mappings: bool,
+    /// Options to change; absent keys keep their value. A key the writer does not offer is refused.
+    #[serde(default)]
+    #[ts(optional)]
+    pub options: Option<ConsumerOptions>,
     pub revision: i64,
+}
+/// A writer's options, after Sonarr's and Radarr's metadata settings. A writer offers only the keys
+/// that apply to it (`Consumer::offered`); the others stay absent.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerOptions {
+    /// Plex: write `.plexmatch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plex_match_file: Option<bool>,
+    /// Kodi TV: write `tvshow.nfo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub series_metadata: Option<bool>,
+    /// Kodi TV: add the `<episodeguide>` element to `tvshow.nfo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub series_episode_guide: Option<bool>,
+    /// Kodi TV: add the TheTVDB URL line to `tvshow.nfo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub series_url: Option<bool>,
+    /// Kodi, WDTV, Roksbox TV: write an episode document per episode file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub episode_metadata: Option<bool>,
+    /// Kodi, WDTV, Roksbox TV: copy the series artwork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub series_images: Option<bool>,
+    /// Movie writers: write the movie document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub movie_metadata: Option<bool>,
+    /// Kodi movies: name the document `movie.nfo` instead of after the media file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub movie_nfo: Option<bool>,
+    /// Kodi movies: add the TMDb and IMDb URL lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub movie_url: Option<bool>,
+    /// Kodi movies: add the collection (`<set>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub collection_name: Option<bool>,
+    /// Kodi, WDTV, Roksbox movies: copy the movie artwork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub movie_images: Option<bool>,
+}
+/// One writer option, by key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opt {
+    PlexMatchFile,
+    SeriesMetadata,
+    SeriesEpisodeGuide,
+    SeriesUrl,
+    EpisodeMetadata,
+    SeriesImages,
+    MovieMetadata,
+    MovieNfo,
+    MovieUrl,
+    CollectionName,
+    MovieImages,
+}
+const ALL_OPTIONS: [Opt; 11] = [
+    Opt::PlexMatchFile,
+    Opt::SeriesMetadata,
+    Opt::SeriesEpisodeGuide,
+    Opt::SeriesUrl,
+    Opt::EpisodeMetadata,
+    Opt::SeriesImages,
+    Opt::MovieMetadata,
+    Opt::MovieNfo,
+    Opt::MovieUrl,
+    Opt::CollectionName,
+    Opt::MovieImages,
+];
+impl ConsumerOptions {
+    pub(crate) fn slot(&mut self, option: Opt) -> &mut Option<bool> {
+        match option {
+            Opt::PlexMatchFile => &mut self.plex_match_file,
+            Opt::SeriesMetadata => &mut self.series_metadata,
+            Opt::SeriesEpisodeGuide => &mut self.series_episode_guide,
+            Opt::SeriesUrl => &mut self.series_url,
+            Opt::EpisodeMetadata => &mut self.episode_metadata,
+            Opt::SeriesImages => &mut self.series_images,
+            Opt::MovieMetadata => &mut self.movie_metadata,
+            Opt::MovieNfo => &mut self.movie_nfo,
+            Opt::MovieUrl => &mut self.movie_url,
+            Opt::CollectionName => &mut self.collection_name,
+            Opt::MovieImages => &mut self.movie_images,
+        }
+    }
+    pub(crate) fn get(mut self, option: Opt) -> Option<bool> {
+        *self.slot(option)
+    }
+    /// Whether `option` is on; options are resolved, so an absent key is one the writer lacks.
+    pub(crate) fn on(self, option: Opt) -> bool {
+        self.get(option).unwrap_or(false)
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
@@ -136,18 +244,70 @@ impl Consumer {
             ]
         }
     }
+    /// The writer `key` names in a domain.
+    pub(crate) fn for_key(tv: bool, key: &str) -> Option<Self> {
+        let domain = if tv { Self::Plex } else { Self::MediaBrowser };
+        domain.select(key).ok()
+    }
     fn select(self, key: &str) -> Result<Self> {
         self.catalog()
             .into_iter()
             .find(|c| c.name() == key)
             .ok_or_else(missing)
     }
+    /// The options this writer offers, with Sonarr's or Radarr's default for each. Image options
+    /// cover title artwork; season and episode images are not written yet and are not offered.
+    pub(crate) fn offered(self) -> &'static [(Opt, bool)] {
+        use Opt::*;
+        match self {
+            Self::Plex => &[(PlexMatchFile, true)],
+            Self::KodiTv => &[
+                (SeriesMetadata, true),
+                (SeriesEpisodeGuide, false),
+                (SeriesUrl, false),
+                (EpisodeMetadata, true),
+                (SeriesImages, true),
+            ],
+            Self::WdtvTv | Self::RoksboxTv => &[(EpisodeMetadata, true), (SeriesImages, true)],
+            Self::MediaBrowser => &[(MovieMetadata, true)],
+            Self::KodiMovie => &[
+                (MovieMetadata, true),
+                (MovieNfo, false),
+                (MovieUrl, false),
+                (CollectionName, true),
+                (MovieImages, true),
+            ],
+            Self::WdtvMovie | Self::RoksboxMovie => &[(MovieMetadata, true), (MovieImages, true)],
+        }
+    }
+    /// `stored` with every offered option filled (its default when absent) and nothing else.
+    pub(crate) fn resolve(self, stored: ConsumerOptions) -> ConsumerOptions {
+        let mut out = ConsumerOptions::default();
+        for (option, default) in self.offered() {
+            *out.slot(*option) = Some(stored.get(*option).unwrap_or(*default));
+        }
+        out
+    }
+    /// Whether every key in `input` is one this writer offers.
+    fn accepts(self, input: ConsumerOptions) -> bool {
+        ALL_OPTIONS.iter().all(|option| {
+            input.get(*option).is_none() || self.offered().iter().any(|(o, _)| o == option)
+        })
+    }
     async fn setting(self, c: &Connection) -> Result<ConsumerSetting> {
-        let row=c.query("SELECT enabled,episode_mappings,revision FROM metadata_consumers WHERE media_type=? AND implementation=?",params![self.media(),self.name()]).await?.next().await?.ok_or_else(missing)?;
+        let row=c.query("SELECT enabled,episode_mappings,revision,options_json FROM metadata_consumers WHERE media_type=? AND implementation=?",params![self.media(),self.name()]).await?.next().await?.ok_or_else(missing)?;
+        let stored: ConsumerOptions =
+            serde_json::from_str(&row.get::<String>(3)?).map_err(|_| {
+                Error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "metadata_consumer_storage_error",
+                )
+            })?;
         Ok(ConsumerSetting {
             implementation: self.name().into(),
             enabled: row.get::<i64>(0)? == 1,
             episode_mappings: row.get::<i64>(1)? == 1,
+            options: self.resolve(stored),
             revision: row.get(2)?,
         })
     }
@@ -190,22 +350,72 @@ pub(crate) async fn update(
     State(db): State<Arc<Database>>,
     Extension(consumer): Extension<Consumer>,
     Path(key): Path<String>,
-    body: std::result::Result<Json<ConsumerUpdate>, JsonRejection>,
+    body: std::result::Result<Json<serde_json::Value>, JsonRejection>,
+) -> Result<Json<ConsumerSetting>> {
+    let selected = consumer.select(&key)?;
+    let Json(raw) = body.map_err(|_| invalid())?;
+    // A key is refused when present at all, even as null (which would deserialize as absent).
+    if let Some(options) = raw.get("options").and_then(serde_json::Value::as_object) {
+        let offered = serde_json::to_value(selected.resolve(ConsumerOptions::default()))
+            .map_err(|_| invalid())?;
+        if options.keys().any(|k| offered.get(k).is_none()) {
+            return Err(invalid());
+        }
+    }
+    let input: ConsumerUpdate = serde_json::from_value(raw).map_err(|_| invalid())?;
+    save(&db, consumer, key, input).await
+}
+/// Saves one writer's settings (the native handler and the v3 resources).
+pub(crate) async fn save(
+    db: &Arc<Database>,
+    consumer: Consumer,
+    key: String,
+    input: ConsumerUpdate,
 ) -> Result<Json<ConsumerSetting>> {
     let consumer = consumer.select(&key)?;
-    let Json(input) = body.map_err(|_| invalid())?;
-    if input.revision <= 0 || (input.episode_mappings && !matches!(consumer, Consumer::Plex)) {
+    if input.revision <= 0
+        || (input.episode_mappings && !matches!(consumer, Consumer::Plex))
+        || input
+            .options
+            .is_some_and(|options| !consumer.accepts(options))
+    {
         return Err(invalid());
     }
     // Serialize settings changes with explicit writes and existing library jobs.
-    let _guard = import::acquire_resume_guard(&db).map_err(|_| busy())?;
+    let _guard = import::acquire_resume_guard(db).map_err(|_| busy())?;
     let c = db.connect().await?;
-    if c.execute("UPDATE metadata_consumers SET enabled=?,episode_mappings=?,revision=revision+1 WHERE media_type=? AND implementation=? AND revision=? AND revision<9007199254740991",
-        params![i64::from(input.enabled),i64::from(input.episode_mappings),consumer.media(),consumer.name(),input.revision]).await?!=1 {return Err(conflict());}
+    let tx = c.transaction().await?;
+    // Changed keys over the current values; the revision fence below rejects a concurrent change.
+    let previous = consumer.setting(&tx).await?.options;
+    let mut options = previous;
+    if let Some(changes) = input.options {
+        for option in ALL_OPTIONS {
+            if let Some(value) = changes.get(option) {
+                *options.slot(option) = Some(value);
+            }
+        }
+    }
+    let stored = serde_json::to_string(&options).map_err(|_| invalid())?;
+    if tx.execute("UPDATE metadata_consumers SET enabled=?,episode_mappings=?,options_json=?,revision=revision+1 WHERE media_type=? AND implementation=? AND revision=? AND revision<9007199254740991",
+        params![i64::from(input.enabled),i64::from(input.episode_mappings),stored,consumer.media(),consumer.name(),input.revision]).await?!=1 {return Err(conflict());}
+    // Options choose a writer's targets, so a job paused part-way holds a cursor into the old list.
+    // It starts again from the first target, its carried result dropped; the new generation keeps a
+    // pass that read the old cursor from settling it.
+    if consumer.resolve(options) != consumer.resolve(previous) {
+        tx.execute(
+            "UPDATE metadata_write_jobs SET resume_consumer=0,resume_target=0,resume_episode=NULL,last_error=NULL,last_path=NULL,
+              generation=min(generation+1,9007199254740991)
+             WHERE media_type=? AND state='pending' AND (resume_consumer!=0 OR resume_target!=0 OR resume_episode IS NOT NULL)",
+            [consumer.media()],
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok(Json(ConsumerSetting {
         implementation: key,
         enabled: input.enabled,
         episode_mappings: input.episode_mappings,
+        options,
         revision: input.revision + 1,
     }))
 }

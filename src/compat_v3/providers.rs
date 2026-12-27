@@ -61,6 +61,7 @@ pub(super) fn write_only(path: &str) -> bool {
     })
 }
 
+use crate::metadata_consumers::{Consumer, ConsumerOptions, Opt};
 use crate::providers::{
     self as native, IndexerOperation,
     administration::{self, ProviderFilter, ProviderKind as Kind},
@@ -1059,68 +1060,52 @@ async fn import_lists(
     scoped_resources(&app, "importlist", selected, records).await
 }
 
-fn metadata_item(tv: bool, key: &str, enabled: bool, mappings: bool) -> Result<Value> {
+/// Sonarr's and Radarr's field name and label for each writer option.
+pub(super) fn metadata_field(option: Opt) -> (&'static str, &'static str) {
+    match option {
+        Opt::PlexMatchFile => ("seriesPlexMatchFile", "Series match file"),
+        Opt::SeriesMetadata => ("seriesMetadata", "Series metadata"),
+        Opt::SeriesEpisodeGuide => ("seriesMetadataEpisodeGuide", "Episode guide"),
+        Opt::SeriesUrl => ("seriesMetadataUrl", "Series metadata URL"),
+        Opt::EpisodeMetadata => ("episodeMetadata", "Episode metadata"),
+        Opt::SeriesImages => ("seriesImages", "Series images"),
+        Opt::MovieMetadata => ("movieMetadata", "Movie metadata"),
+        Opt::MovieNfo => ("useMovieNfo", "Use movie.nfo"),
+        Opt::MovieUrl => ("movieMetadataURL", "Movie metadata URL"),
+        Opt::CollectionName => ("addCollectionName", "Add collection name"),
+        Opt::MovieImages => ("movieImages", "Movie images"),
+    }
+}
+/// A writer's v3 resource. `options` are the stored options (`None`: the schema's defaults); every
+/// option the writer offers is a field, after Plex's `episodeMappings`.
+fn metadata_item(
+    tv: bool,
+    key: &str,
+    enabled: bool,
+    mappings: bool,
+    options: Option<ConsumerOptions>,
+) -> Result<Value> {
+    let consumer = Consumer::for_key(tv, key).ok_or_else(unavailable)?;
+    let options = consumer.resolve(options.unwrap_or_default());
     let mut fields = Fields::default();
-    let (implementation, name) = match key {
-        "plex" => {
-            fields.push(
-                "seriesPlexMatchFile",
-                "Series match file",
-                "checkbox",
-                &json!(true),
-            );
+    for (option, _) in consumer.offered() {
+        let (name, label) = metadata_field(*option);
+        fields.push(name, label, "checkbox", &json!(options.on(*option)));
+        if *option == Opt::PlexMatchFile {
             fields.push(
                 "episodeMappings",
                 "Episode mappings",
                 "checkbox",
                 &json!(mappings),
             );
-            ("PlexMetadata", "Plex")
         }
-        "mediabrowser" => {
-            fields.push("movieMetadata", "Movie metadata", "checkbox", &json!(true));
-            ("MediaBrowserMetadata", "Emby (Legacy)")
-        }
-        "kodi" | "wdtv" | "roksbox" => {
-            if tv {
-                fields.push(
-                    "episodeMetadata",
-                    "Episode metadata",
-                    "checkbox",
-                    &json!(true),
-                );
-                if key == "kodi" {
-                    fields.push(
-                        "seriesMetadata",
-                        "Series metadata",
-                        "checkbox",
-                        &json!(true),
-                    );
-                    fields.push(
-                        "seriesMetadataEpisodeGuide",
-                        "Episode guide",
-                        "checkbox",
-                        &json!(true),
-                    );
-                }
-            } else {
-                fields.push("movieMetadata", "Movie metadata", "checkbox", &json!(true));
-                if key == "kodi" {
-                    fields.push("useMovieNfo", "Use movie.nfo", "checkbox", &json!(true));
-                    fields.push(
-                        "addCollectionName",
-                        "Add collection name",
-                        "checkbox",
-                        &json!(true),
-                    );
-                }
-            }
-            match key {
-                "kodi" => ("XbmcMetadata", "Kodi"),
-                "wdtv" => ("WdtvMetadata", "WDTV"),
-                _ => ("RoksboxMetadata", "Roksbox"),
-            }
-        }
+    }
+    let (implementation, name) = match key {
+        "plex" => ("PlexMetadata", "Plex"),
+        "mediabrowser" => ("MediaBrowserMetadata", "Emby (Legacy)"),
+        "kodi" => ("XbmcMetadata", "Kodi"),
+        "wdtv" => ("WdtvMetadata", "WDTV"),
+        "roksbox" => ("RoksboxMetadata", "Roksbox"),
         _ => return Err(unavailable()),
     };
     Ok(
@@ -1134,7 +1119,7 @@ async fn metadata_schema(State(app): State<Application>, query: RawQuery) -> Res
     Ok(Json(Value::Array(
         [key, "kodi", "wdtv", "roksbox"]
             .into_iter()
-            .map(|key| metadata_item(app.is_tv(), key, false, false))
+            .map(|key| metadata_item(app.is_tv(), key, false, false, None))
             .collect::<Result<Vec<_>>>()?,
     )))
 }
@@ -1146,15 +1131,17 @@ async fn metadata_consumers(
     no_parameters(query)?;
     let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
     let c = app.db.connect().await?;
-    let mut rows=c.query("SELECT implementation,enabled,episode_mappings FROM metadata_consumers WHERE media_type=? ORDER BY implementation LIMIT 5",[app.media()]).await?;
+    let mut rows=c.query("SELECT implementation,enabled,episode_mappings,options_json FROM metadata_consumers WHERE media_type=? ORDER BY implementation LIMIT 5",[app.media()]).await?;
     let mut records = vec![];
     while let Some(row) = rows.next().await? {
         let key: String = row.get(0)?;
+        let options = serde_json::from_str(&row.get::<String>(3)?).map_err(|_| unavailable())?;
         let mut item = metadata_item(
             app.is_tv(),
             &key,
             row.get::<i64>(1)? == 1,
             row.get::<i64>(2)? == 1,
+            Some(options),
         )?;
         item["name"] = item["implementationName"].clone();
         records.push((key, item));
