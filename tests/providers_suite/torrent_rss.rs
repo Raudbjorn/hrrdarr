@@ -416,7 +416,7 @@ fn feed_credentials() -> Value {
         "movie_parameters":[{"name":"kind","value":"movies"},{"name":"passkey","value":PASSKEY}]})
 }
 fn feed_body(remote: &str, tv: Option<Value>, movies: Option<Value>) -> Value {
-    json!({"name":"feed","enabled":true,"priority":1,
+    json!({"name":format!("feed {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,
         "settings":{"implementation":"torrentrss","endpoint":format!("{remote}/feed"),"tv":tv,"movies":movies},
         "credentials":feed_credentials()})
 }

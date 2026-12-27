@@ -2887,12 +2887,18 @@ pub(crate) async fn create(
 }
 /// Indexers and download clients are picked and reported by name, so each kind keeps its own
 /// unique names. Older databases may hold duplicates, which is why storage does not enforce it.
+/// V3 writes follow the check in `save_mounted` instead: one manager may sync the same name to both
+/// applications, and neither application can see the other's entry.
 async fn name_available(
+    context: &Context,
     conn: &Connection,
     id: &str,
     implementation: &str,
     name: &str,
 ) -> Result<()> {
+    if context.mounted_domain.is_some() {
+        return Ok(());
+    }
     let taken: i64 = conn
         .query(
             "SELECT EXISTS(SELECT 1 FROM providers p JOIN provider_implementations i USING(implementation) WHERE p.id<>?1 AND lower(trim(p.name))=lower(trim(?3)) AND i.kind=(SELECT kind FROM provider_implementations WHERE implementation=?2))",
@@ -2932,7 +2938,7 @@ pub(crate) async fn create_with_options(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
-    name_available(&tx, &id, input.settings.implementation(), &input.name).await?;
+    name_available(&context, &tx, &id, input.settings.implementation(), &input.name).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
@@ -2985,7 +2991,7 @@ pub(crate) async fn update_with_options(
     }
     // Entries that already share a name stay editable; only a new name has to be free.
     if !old.name.trim().eq_ignore_ascii_case(input.config.name.trim()) {
-        name_available(&tx, &id, old.settings.implementation(), &input.config.name).await?;
+        name_available(&context, &tx, &id, old.settings.implementation(), &input.config.name).await?;
     }
     let secret = credentials(
         &context,

@@ -730,7 +730,7 @@ fn scopes(spec: &Spec) -> (Value, Value) {
 }
 fn body(h: &Harness, spec: &Spec) -> Value {
     let (tv, movies) = scopes(spec);
-    let mut value = json!({"name":spec.kind,"enabled":true,"priority":1,
+    let mut value = json!({"name":format!("{} {}",spec.kind,uuid::Uuid::new_v4()),"enabled":true,"priority":1,
         "settings":{"implementation":spec.kind,"endpoint":format!("{}{}",h.remote,spec.path),"tv":tv,"movies":movies}});
     if let Some(credentials) = &spec.credentials {
         value["credentials"] = credentials.clone();

@@ -574,7 +574,7 @@ async fn rpc_app(label: &str, client_kind: Client) -> App {
             Value::Null,
         ),
     ] {
-        let mut body = json!({"name":"owned","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }

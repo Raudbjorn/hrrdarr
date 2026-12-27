@@ -1055,7 +1055,7 @@ async fn provider_names_are_unique_within_a_kind_and_old_duplicates_stay_editabl
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
     let (address, server) = serve(db.clone(), None).await;
     let route = "/api/v1/providers";
-    let indexer = |name: &str, implementation: &str| json!({"name":name,"enabled":false,"priority":10,"settings":{"implementation":implementation,"endpoint":"http://127.0.0.1:9/feed","tv":{"categories":[5030],"anime_categories":[],"anime_standard_search":false},"movies":null}});
+    let indexer = |name: &str, implementation: &str| json!({"name":name,"enabled":false,"priority":10,"settings":{"implementation":implementation,"endpoint":"http://127.0.0.1:9/feed","tv":{"categories":[5030],"anime_categories":[]},"movies":null}});
     let client = json!({"name":"Alpha","enabled":false,"priority":10,"settings":{"implementation":"qbittorrent","endpoint":"http://127.0.0.1:9","tv":{"category":"tv","imported_category":null,"recent_priority":0,"older_priority":0},"movies":null}});
     let post = async |body: Value| request(address, "POST", route, &body.to_string()).await;
     let (status, alpha) = post(indexer("Alpha", "torznab")).await;

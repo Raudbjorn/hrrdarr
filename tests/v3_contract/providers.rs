@@ -618,6 +618,20 @@ async fn check(tv: bool) -> Result<(), Error> {
         json!({"categories":[5030],"anime_categories":[]})
     };
     write(client.post(&native), foreign_only, 201).await;
+    // Managers such as Prowlarr sync one name to both applications (#291).
+    let family = format!(
+        "{base}/{}/api/v3/indexer",
+        if tv { "sonarr" } else { "radarr" }
+    );
+    let twin = json!({"name":"Foreign only","implementation":"Newznab","enableRss":false,
+        "enableAutomaticSearch":false,"enableInteractiveSearch":false,"fields":[
+        {"name":"baseUrl","value":endpoint},{"name":"categories","value":[if tv{5000}else{2000}]}]});
+    let twin = write(client.post(&family), twin, 201).await;
+    let removed = client
+        .delete(format!("{family}/{}", twin["id"]))
+        .send()
+        .await?;
+    assert_eq!(removed.status(), 200);
 
     let (app, other, tag, category) = if tv {
         ("sonarr", "radarr", 11, "tv-only")
