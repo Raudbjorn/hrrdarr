@@ -393,6 +393,10 @@
   function changed(){
     dirty=true;confirmingDelete=false;testResult=null;notice='';
   }
+  function savedNotice(saved:Provider) {
+    if(saved.test_status==='failure')return `Provider saved${saved.enabled?' and enabled':''}, but these settings failed their last test${saved.last_test?.error_code?` (${saved.last_test.error_code.replaceAll('_',' ')})`:''}. Test it again before relying on it.`;
+    return saved.test_status==='success'?'Provider saved. Its connection settings are unchanged since the last successful test.':'Provider saved. Test it to check the saved connection.';
+  }
   async function submit(event:SubmitEvent) {
     event.preventDefault();
     if(cannotSubmit||!(event.submitter instanceof HTMLButtonElement))return;
@@ -423,7 +427,7 @@
     if (!alive || version !== selectionVersion) return;
     busy = false;
     if(result.ok){
-      fill(result.data);notice='Provider saved. Test it to check the saved connection.';busy=true;
+      fill(result.data);notice=savedNotice(result.data);busy=true;
       const checked=await readDownloadHandling(result.data.id);
       if(!alive||version!==selectionVersion)return;
       busy=false;
