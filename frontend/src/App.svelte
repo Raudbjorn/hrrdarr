@@ -35,6 +35,7 @@
   import WorkspaceNav from './lib/WorkspaceNav.svelte';
   import ReceiptPanel from './lib/ReceiptPanel.svelte';
   import SettingsIndex from './lib/SettingsIndex.svelte';
+  import SetupWizard from './lib/SetupWizard.svelte';
   import NotFound from './lib/NotFound.svelte';
   import { parseHash, hashFor, importRootHash, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
   import type { QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
@@ -53,6 +54,7 @@
   import HistoryPanel from './lib/HistoryPanel.svelte';
   import ActivityPanel from './lib/ActivityPanel.svelte';
   import BlocklistPanel from './lib/BlocklistPanel.svelte';
+  import FolderScan from './lib/FolderScan.svelte';
   import MetadataRefreshPanel from './lib/MetadataRefreshPanel.svelte';
   import MovieCreditsPanel from './lib/MovieCreditsPanel.svelte';
   import QualityDefinitionsPanel from './lib/QualityDefinitionsPanel.svelte';
@@ -105,7 +107,7 @@
   const seasonDirty = $derived(Object.values(seasonChoices).some(Boolean));
   const labels: Partial<Record<ViewId,string>> = {
     events:'System events',logs:'Application logs','update-logs':'Update logs',updates:'Updates',
-    statistics:'Statistics', tasks:'System tasks',
+    statistics:'Statistics', tasks:'System tasks', setup:'Setup',
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
     'import-existing':'Import existing', calendar:'Calendar', collections:'Collections', discover:'Discover movies',
     'wanted-missing':'Missing', 'wanted-cutoff':'Cutoff unmet', activity:'Queue',
@@ -272,6 +274,12 @@
   let newAvailability=$state<MinimumAvailability>('released');
   let newPreset=$state<EpisodeMonitoringPreset | ''>('');
   let conflictingItem=$state<LibraryItem|null>(null), searchAddedId:number|null=null;
+  let scanAdded=$state('');
+  function consumeAddedScan() {
+    if (!selected || scanAdded !== `${selected.media_type}:${selected.id}`) return false;
+    scanAdded = '';
+    return true;
+  }
   let moveEditor = $state<ReturnType<typeof LibraryMoves>>();
   let moveWriting = $state(false);
   function moveSelection(ids:number[], owners:LibraryItem[]=page?.items ?? []){
@@ -511,7 +519,7 @@
     if(libraryLocked)return;const version = ++searchVersion, scope = domain; searching = true; searched = false; results = []; choice = null; error = '';
     const result = await lookupLibrary(scope, term);
     if (!alive || version !== searchVersion) return;
-    searching = false; searched = true;
+    searching = false; searched = result.ok;
     if (result.ok) results = result.data.filter(item => item.media_type === scope); else error = result.error;
   }
   async function add() {
@@ -530,6 +538,8 @@
       adding = false; choice = null;
       if (view==='library') {
         searchAddedId=openSearch?result.data.id:null;
+        // A folder that already holds media is only connected to the title by a scan.
+        scanAdded=rootId===null?'':`${scope}:${result.data.id}`;
         transition(libraryHash(scope,result.data.id));
       }
       notice = rootId===null?'Added to library. Catalog only; directory not checked.':'Added to library. Import folder checked.';
@@ -639,6 +649,13 @@
       if(importVersions[scope]===revision)importDetailOwner=null;
     }
   }
+  /** Opens the wizard once: only on a new installation, and never over a page someone asked for. */
+  async function offerSetup() {
+    if (!account || !initialSettings.ok || initialSettings.data.revision!==0 || !['','#','#/'].includes(location.hash)) return;
+    const library = await Promise.all([listLibrary('tv'),listLibrary('movies')]);
+    if (!alive || view!=='library' || adding || !['','#','#/'].includes(location.hash)) return;
+    if (library.every(result=>result.ok && !result.data.total)) transition(hashFor('setup'));
+  }
   onMount(() => {
     alive=true;
     resetView();
@@ -650,6 +667,7 @@
     if (landsAuthorizationAnswer(location.search, location.hash)) history.replaceState(history.state,'',location.pathname+location.search+hashFor('import-lists'));
     applyHash();
     if (!loading) void load();
+    void offerSetup();
     window.addEventListener('hashchange',applyHash);
     return () => {
       window.removeEventListener('hashchange',applyHash);
@@ -695,6 +713,7 @@
   {/if}
   {#if view==='status'}<SystemStatusPanel/>{/if}
   {#if view==='tasks'}<SystemTasks/>{/if}
+  {#if view==='setup'}<SetupWizard onsaved={applyPreferences} onproviders={()=>providerVersion++} onclose={hash=>{transition(hash);}} />{/if}
   {#if view==='backup'}<BackupPanel/>{/if}
   {#if healthNavigation&&view==='activity'}<p role="status">{healthNavigation}</p>{/if}
   {#if view === 'blocklist'}<BlocklistPanel />{/if}
@@ -730,6 +749,7 @@
           <h2>{choice.title}</h2>
           {#key `${domain}:${choice.external_id}`}
             <LibraryDestination {domain} disabled={saving||creationUncertain}
+              title={choice.title} year={choice.year} preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={preferences?.[domain].quality_profile_id}
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
             {#if domain==='tv'}
@@ -760,11 +780,15 @@
   <div class="workspace" class:overview={!selectionOwner}>
     <article aria-label="Library detail" hidden={!selectionOwner}>
       {#if detailLoading}<p role="status">Loading details…</p>{/if}
+        {#if view === 'library' && fileTarget && fileTarget.domain === selectionOwner?.domain && fileTarget.id === selectionOwner.id}{#key `${fileTarget.domain}:${fileTarget.id}`}<FolderScan domain={fileTarget.domain} id={fileTarget.id} consumeStart={consumeAddedScan}
+          disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
+      {/if}
       {#if selected && !detailLoading}
         <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated files · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
-        {#if view === 'library'}{#key `${selected.media_type}:${selected.id}`}<MetadataRefreshPanel target={selected.media_type === 'tv' ? {media_type:'tv',series_id:selected.id} : {media_type:'movies',movie_id:selected.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
+        {#if view === 'library'}
+        {#key `${selected.media_type}:${selected.id}`}<MetadataRefreshPanel target={selected.media_type === 'tv' ? {media_type:'tv',series_id:selected.id} : {media_type:'movies',movie_id:selected.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
         {#if view === 'library' && selected.media_type === 'movies'}{#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}{/if}
         <details><summary>Library settings</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
           <fieldset disabled={saving||seasonDirty}>

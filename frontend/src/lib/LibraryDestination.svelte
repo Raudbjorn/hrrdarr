@@ -1,21 +1,27 @@
 <script lang="ts">
-  import {onMount} from 'svelte';
+  import {onMount,untrack} from 'svelte';
   import {checkRootPage, matchesRoot} from './root-readback';
-  import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
+  import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, getQualityProfile, getRootFolder, getTitleFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
+  import {folderName} from './setup-draft';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
-  let {domain, disabled, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
-    domain:MediaDomain; disabled:boolean; path:string; rootId:number|null; profileId:number|null;
+  let {domain, disabled, title, year=null, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
+    domain:MediaDomain; disabled:boolean; title:string; year?:number|null; preferredRoot?:number; preferredProfile?:number; path:string; rootId:number|null; profileId:number|null;
     monitored:boolean; createFolder:boolean; openSearch:boolean; rootLocked:boolean;
   }=$props();
   let roots=$state<ApiPage<RootFolder>|null>(null), chosen=$state<RootFolder|null>(null);
   let profiles=$state<QualityProfilePage|null>(null), newRoot=$state('');
   let rootError=$state(''), profileError=$state(''), check=$state(''), reading=$state(false), checking=$state(false);
   let saving=$state(false), uncertain=$state(false);
+  // The parent remounts this form for every title, so the first value is the only one.
+  let folder=$state(untrack(()=>folderName(title,year)));
   let profileRequest=0, rootStatus=$state('');
   const current=$derived(roots?.items.find(r=>r.id===rootId)??chosen);
   function selectRoot(root:RootFolder|null) {
+    // Moving between roots keeps an untouched suggestion; an edited path is the user's own.
+    const suggested=!!folder && !!current && path===join(current,folder);
     chosen=root; rootId=root?.id??null; createFolder=false; check='';
+    if (root && suggested) {path=join(root,folder);createFolder=true;return;}
     if (root && !path.startsWith(root.path+'/')) path=root.path.replace(/\/$/,'')+'/';
   }
   async function loadRoots(offset=0) {
@@ -71,7 +77,35 @@
     if(requested!==path)return;
     check=result.ok&&result.data.type==='folder'?'Folder found. The server will check the selected root when adding.':'Could not confirm an existing folder. Check the path and permissions.';
   }
-  onMount(()=>{void loadRoots();void loadProfiles();});
+  // The parent's fields outlive this form: a late default must not land in the next title's.
+  let alive=true;
+  const join=(root:RootFolder,name:string)=>root.path.replace(/\/$/,'')+'/'+name;
+  // The saved folder format decides the name; until it answers, and without one, it is Title (Year).
+  async function applyFormat() {
+    const named=await getTitleFolder(domain,title,year);
+    if (!alive || !named.ok || !named.data.folder) return;
+    const untouched=!!current && !!folder && path===join(current,folder);
+    folder=named.data.folder;
+    if (untouched) path=join(current!,folder);
+  }
+  // Saved defaults fill only what is still untouched when their reads finish.
+  async function applyDefaults() {
+    if (preferredRoot===undefined || rootId!==null || path) return;
+    const root=await getRootFolder(domain,preferredRoot);
+    if (!alive || !root.ok || rootId!==null || path) return;
+    chosen=root.data; rootId=root.data.id; check='';
+    path=folder?join(root.data,folder):root.data.path.replace(/\/$/,'')+'/';
+    createFolder=!!folder;
+  }
+  async function applyProfile() {
+    // Set before the list loads, so a quick submit cannot miss it; drop it if it was since deleted.
+    if (profileId===null && preferredProfile!==undefined) profileId=preferredProfile;
+    await loadProfiles();
+    if (!alive || preferredProfile===undefined || profileId!==preferredProfile || profiles?.items.some(p=>p.id===preferredProfile)) return;
+    const saved=await getQualityProfile(domain,preferredProfile);
+    if (alive && !saved.ok && saved.status===404 && profileId===preferredProfile) profileId=null;
+  }
+  onMount(()=>{void loadRoots();void applyFormat();void applyDefaults();void applyProfile();return()=>{alive=false;};});
 </script>
 
 <fieldset disabled={disabled||saving}>

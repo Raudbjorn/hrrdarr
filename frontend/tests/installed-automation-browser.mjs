@@ -68,6 +68,8 @@ async function login(current, first) {
   await label(page, first ? 'New password' : 'Password').fill(password);
   await button(page, first ? 'Create administrator' : 'Sign in').click();
   await button(page, 'Sign out').waitFor();
+  // A new installation opens the setup wizard. This journey configures everything by hand.
+  if (first) await button(page, 'Skip setup').click();
 }
 // Route changes intentionally focus the new heading, so the skip link is
 // earlier in tab order. Use the keyboard to get there without forcing focus.

@@ -149,7 +149,8 @@ impl Config<'_> {
 
 pub use library::plex_requests as plex;
 
-pub type HttpAck = fn(&Config, &Message, &Outgoing, &serde_json::Value) -> bool;
+/// Reads the JSON body of an HTTP success: `Err` is the permanent failure code it amounts to.
+pub type HttpAck = fn(&Config, &Message, &Outgoing, &serde_json::Value) -> Result<(), &'static str>;
 pub type HttpBuild = fn(&Config, &Message) -> Result<Vec<Outgoing>, &'static str>;
 
 #[derive(Clone, Copy)]
