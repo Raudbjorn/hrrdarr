@@ -324,8 +324,9 @@ Production origins are fixed; tests inject owned loopback origins through the cl
 
 A TV selected add creates the series, library settings, every returned season and
 all returned episodes together. A validated empty upcoming catalog is allowed;
-missing, contradictory, duplicate or oversized metadata is rejected. Every source
-season defaults to monitored, independently from series-level monitoring. Explicit
+missing, contradictory, duplicate or oversized metadata is rejected. Every regular
+season defaults to monitored and specials (season zero) to unmonitored, independently
+from series-level monitoring. Explicit
 `settings.seasons` overrides must identify distinct seasons present in that catalog
 and determine the initial episode flags for those seasons. `monitor_new_items` does
 not reinterpret this initial graph. All nullable episode facts remain absent when

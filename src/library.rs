@@ -2507,7 +2507,8 @@ async fn add_inner(
             monitoring.extend(
                 std::mem::take(&mut detail.seasons)
                     .into_iter()
-                    .map(|number| (number, true)),
+                    // Specials are opt-in, as in the `all` preset and on refresh.
+                    .map(|number| (number, number > 0)),
             );
             let source = list.is_some_and(|list| list.season_monitor == SeasonMonitor::Source);
             if source {
