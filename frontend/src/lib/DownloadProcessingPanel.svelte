@@ -3,8 +3,9 @@
   import type { ApiPage, DownloadProcessing, MediaDomain, ProcessingMode, ProcessingPolicy, Provider } from './api.generated';
   import type {SettingsWriteState} from './api';
   import { canResumeProcessing, processingDiagnostic } from './pathDiagnostics';
+  import { scanHash } from './routes';
   import { cancelDownloadProcessing, inheritProcessingPolicy, listDownloadProcessing, processDownloads, saveProcessingPolicy } from './api';
-  let { provider, media, currentPolicy, active=true, relatedWrite='idle', onreload, onwrite=()=>{}, ondirty=()=>{}, onscan }: {provider:Provider; media:MediaDomain;currentPolicy:ProcessingPolicy|null;active?:boolean;relatedWrite?:SettingsWriteState;onreload:()=>Promise<boolean>;onwrite?:(state:SettingsWriteState)=>void;ondirty?:(dirty:boolean)=>void;onscan?:(domain:MediaDomain,id:string)=>void} = $props();
+  let { provider, media, currentPolicy, active=true, relatedWrite='idle', onreload, onwrite=()=>{}, ondirty=()=>{} }: {provider:Provider; media:MediaDomain;currentPolicy:ProcessingPolicy|null;active?:boolean;relatedWrite?:SettingsWriteState;onreload:()=>Promise<boolean>;onwrite?:(state:SettingsWriteState)=>void;ondirty?:(dirty:boolean)=>void} = $props();
   let policy:ProcessingPolicy|null = $state(null), rows:ApiPage<DownloadProcessing>|null = $state(null);
   let override=$state<'inherit'|'on'|'off'>('inherit'), mode:ProcessingMode = $state('copy'), offset = $state(0), dirty = $state(false), stale=$state(false);
   let writeReadback=$state(false);
@@ -99,7 +100,7 @@
         {:else if row.retirement_state==='pending'}<p>Previous file retirement is pending. Original or recovery bytes are retained.</p>{/if}
         {#if row.error_code && row.status !== 'imported' && row.import_phase !== 'complete'}<p role="alert">{row.error_code}{row.reasons.filter(reason=>!reason.startsWith('hc021_')).length?`: ${row.reasons.filter(reason=>!reason.startsWith('hc021_')).join(', ')}`:''}</p>{/if}
         {#if diagnostic}<p role={row.recovery_required ? 'alert' : 'status'}>{diagnostic}</p>{/if}
-        {#if row.scan_command_id}<p>{row.scan_reserved ? 'Owned by downloaded-folder scan' : 'Last read by downloaded-folder scan'} <button type="button" class="link" onclick={()=>row.scan_command_id && onscan?.(media,row.scan_command_id)}>Open scan {row.scan_command_id}</button></p>{/if}
+        {#if row.scan_command_id}<p>{row.scan_reserved ? 'Owned by downloaded-folder scan' : 'Last read by downloaded-folder scan'} <a href={scanHash(media,row.scan_command_id)}>Open scan</a></p>{/if}
         {#if row.scan_reserved}
           {#if row.status==='blocked'||row.status==='cancelled'}<p role="status">A downloaded-folder scan holds this download's coverage. Retry is not offered here; open the scan and use “Scan remaining files” after the missing files are in place.</p>{/if}
         {:else}
@@ -114,5 +115,5 @@
 </section>
 
 <style>
-  .surface{background:white;border:1px solid #cbd5de;padding:1.25rem;margin:1rem 0}.surface h2{margin-top:0}fieldset{display:grid;gap:.8rem;border:1px solid #cbd5de;padding:1rem;min-width:0;margin-top:1rem}li{margin:1rem 0;overflow-wrap:anywhere}li p{margin:.4rem 0}[role=alert]{color:#a12637}.link{background:none;border:none;padding:0;color:#245ba8;text-decoration:underline;cursor:pointer;overflow-wrap:anywhere;text-align:left}.actions{display:flex;gap:.5rem;flex-wrap:wrap}@media(max-width:700px){.surface{padding:1rem}}
+  .surface{background:white;border:1px solid #cbd5de;padding:1.25rem;margin:1rem 0}.surface h2{margin-top:0}fieldset{display:grid;gap:.8rem;border:1px solid #cbd5de;padding:1rem;min-width:0;margin-top:1rem}li{margin:1rem 0;overflow-wrap:anywhere}li p{margin:.4rem 0}[role=alert]{color:#a12637}a{color:#245ba8}.actions{display:flex;gap:.5rem;flex-wrap:wrap}@media(max-width:700px){.surface{padding:1rem}}
 </style>

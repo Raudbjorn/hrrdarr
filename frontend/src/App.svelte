@@ -78,14 +78,10 @@
   let healthSettingsRequest = $state<{ domain: MediaDomain; nonce: number } | null>(null);
   let healthSettingsNonce = 0;
   let healthNavigation = $state('');
-  // A receipt's scan link opens that scan in the library view; it never starts or retries anything.
+  // A scan link opens that scan in the library view; it never starts or retries anything.
   let scanRequest = $state<{ domain: MediaDomain; id: string; nonce: number } | null>(null);
   let scanNonce = 0;
-  function openScan(scope: MediaDomain, id: string) {
-    scanOpen = true;
-    scanRequest = { domain: scope, id, nonce: ++scanNonce };
-    navigate('library');
-  }
+  let scanSection: HTMLElement;
   function openHealthSettings(domain: MediaDomain) {
     healthSettingsRequest = { domain, nonce: ++healthSettingsNonce };
     healthNavigation = `Opening ${domain} completed-download settings…`;
@@ -149,7 +145,10 @@
       const nextId = next.kind==='detail' ? next.id : null;
       const changesOwner = next.domain!==domain || nextId!==(selectionOwner?.id??null);
       const closeAdd = adding && (next.kind!=='add'||next.domain!==domain);
-      if ((changesOwner || closeAdd || (next.kind==='add' && !adding)) && libraryLocked) return false;
+      if ((changesOwner || closeAdd || (next.kind==='add' && !adding)) && libraryLocked) {
+        notice='A library change was still in progress, so this page stayed open. Try again when it has finished.';
+        return false;
+      }
       if (closeAdd && (choice || term) && !window.confirm('Discard the current add form?')) return false;
       if (changesOwner && settingsDirty && !window.confirm('Discard unsaved library settings?')) return false;
       if (changesOwner && seasonDirty && !window.confirm('Discard unsaved season changes?')) return false;
@@ -174,6 +173,12 @@
       showView('import-existing');
     } else if (next.kind==='receipt') {
       view='activity';
+    } else if (next.kind==='scan') {
+      // A new tab starts on the default library; follow the link's unless a title or form is open.
+      if (next.domain!==domain && !selectionOwner && !adding && !libraryLocked) changeDomain(next.domain);
+      scanOpen=true;
+      scanRequest={domain:next.domain,id:next.id,nonce:++scanNonce};
+      showView('library');
     } else if (next.kind==='view') {
       showView(next.view);
     } else if (next.kind==='settings-index') {
@@ -185,7 +190,9 @@
     route=next;
     acceptedHash=hash;
     if(location.hash!==hash) history.pushState(null,'',hash);
-    void focusHeading();
+    // The scan panel is far below the page heading.
+    if (next.kind==='scan') void tick().then(()=>scanSection.focus());
+    else void focusHeading();
     return true;
   }
   function applyHash() {
@@ -698,7 +705,7 @@
   {#if view === 'autotagging'}<AutoTaggingPanel />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}
   {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
-  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state} onscan={openScan}/></div>{/if}
+  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
   {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
   {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
     {#key view}<SystemDiagnostics {view}/>{/key}
@@ -831,8 +838,7 @@
     </article>
     {#key domain}
       <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
-        {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
-        onselect={id=>transition(libraryHash(domain,id))} />
+        {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles} />
     {/key}
   </div>
   </div>
@@ -841,7 +847,7 @@
     <details bind:open={manualOpen}><summary>Manual import</summary>
     <ImportPanel onrestore={()=>manualOpen=true} {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
     </details>
-    <details bind:open={scanOpen}><summary>Downloaded scan</summary>
+    <details bind:open={scanOpen}><summary bind:this={scanSection}>Downloaded scan</summary>
     <DownloadedScanPanel {domain} active={view==='library'&&scanOpen} request={scanRequest} relatedWrite={scanRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;scanWrite=state;}} oncomplete={refreshAfterScan} />
     </details>
   </div>

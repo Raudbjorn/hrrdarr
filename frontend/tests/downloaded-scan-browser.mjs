@@ -57,7 +57,8 @@ try {
 
  // 1. TV success with in-place library refresh: copy keeps the source and the selected
  // series' episode row picks up the new file without a reload.
- await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:/^Fixture series/}).click();
+ // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+ await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:/^Fixture series/}).click();
  await libraryDetail.getByRole('button',{name:'Import Pilot',exact:true}).waitFor();
  assert.match(await panel.getByText('Copy leaves every downloaded file in place.',{exact:true}).textContent(),/Copy/);
  await panel.getByLabel('Scan transfer mode',{exact:true}).selectOption('auto');
@@ -114,7 +115,7 @@ try {
  assert.ok(existsSync(join(movieRoot,movieFile)));
  await until(async()=>(await api('get',`/api/v1/movies/${movie.id}`)).statistics.file_count,count=>count===1,'Movie file was not associated');
  // The count and monitoring status share a row. Require the imported movie, not an unrelated count.
- await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:/^Fixture movie.*\b1 file\b/}).waitFor();
+ await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:/^Fixture movie.*\b1 file\b/}).waitFor();
 
  // 4. Zero-import outcomes stay successful commands with visible reasons; keyboard submission.
  await libraryType('tv');await panel.getByRole('heading',{name:'New TV scan',exact:true}).waitFor();
@@ -215,7 +216,8 @@ try {
  await processing.getByText(`Episode ${seeded.episode_id}: blocked`,{exact:true}).waitFor();
  await processing.getByText('A downloaded-folder scan holds this download\'s coverage.',{exact:false}).waitFor();
  assert.equal(await processing.getByRole('button',{name:`Retry processing ${seeded.candidate_id}`,exact:true}).count(),0,'No singleton retry for a scan-reserved receipt');
- await processing.getByRole('button',{name:`Open scan ${trackedScan.body.id}`,exact:true}).click();
+ // The scan id moved from the link's spoken name to its address.
+ await processing.getByRole('link',{name:'Open scan',exact:true}).and(page.locator(`[href="#/tv/series/scans/${trackedScan.body.id}"]`)).click();
  await detail.getByText(`${trackedScan.body.id}`,{exact:true}).waitFor();await remaining.waitFor();
  // The missing file arrives; the reviewed successor is a NEW request naming the settled scan.
  writeFileSync(join(trackedFolder,trackedFile),Buffer.concat([readFileSync(join(recoveryFolder,recoveryFile)),Buffer.from([9])]));
@@ -232,12 +234,15 @@ try {
  assert.deepEqual([handedBack.status,handedBack.scan_command_id,handedBack.scan_reserved,handedBack.reasons],['imported',successor.body.id,true,[]]);
  const original=await api('get',`/api/v1/tv/downloaded-scan-commands/${trackedScan.body.id}`);
  assert.deepEqual([original.coverage.state,original.successor_command_id,original.successor_allowed],['incomplete',successor.body.id,false]);
- await detail.getByRole('button',{name:`Open earlier scan ${trackedScan.body.id}`,exact:true}).click();
- await detail.getByRole('button',{name:`Open later scan ${successor.body.id}`,exact:true}).waitFor();
+ await detail.getByRole('link',{name:'Open earlier scan',exact:true}).and(page.locator(`[href="#/tv/series/scans/${trackedScan.body.id}"]`)).click();
+ await detail.getByRole('link',{name:'Open later scan',exact:true}).and(page.locator(`[href="#/tv/series/scans/${successor.body.id}"]`)).waitFor();
  assert.equal(await remaining.count(),0,'A continued scan offers no second successor');
 
  // 8. List rediscovery and mobile layout without storage: the parent list comes from the API.
- await page.evaluate(key=>localStorage.removeItem(key),KEY);await page.setViewportSize({width:390,height:844});await page.reload();await page.locator('details > summary').filter({hasText:/^Downloaded scan$/}).click();
+ await page.evaluate(key=>localStorage.removeItem(key),KEY);await page.setViewportSize({width:390,height:844});await page.reload();
+ // The address names the opened scan, so a reload opens the panel on it without a click.
+ await page.locator('details[open] > summary').filter({hasText:/^Downloaded scan$/}).waitFor();
+ await detail.getByText(trackedScan.body.id,{exact:true}).waitFor();
  await navigate(page, 'Library');
  await until(()=>panel.getByRole('listitem').filter({has:page.getByRole('button',{name:new RegExp(`^${escape(recoveryFolder)}`)})}).count(),n=>n===1,'Parent not rediscovered from the list');
  assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'Scan panel overflows on mobile');

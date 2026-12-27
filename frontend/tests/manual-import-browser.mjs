@@ -71,7 +71,8 @@ async function reload(){allowUnload=true;try{await page.reload();await page.loca
 async function choose(domain,title,episodeTitle=null){
   await navigate(page, 'Library');
   await domains.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
-  await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^${title}`)}).click();
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:new RegExp(`^${title}`)}).click();
   await detail.getByRole('heading',{name:title,exact:true}).waitFor();
   if(episodeTitle)await detail.getByRole('button',{name:`Import ${episodeTitle}`,exact:true}).click();
 }
@@ -263,7 +264,7 @@ try{
   const selectionGate=await holdOnce(url=>url.pathname===`/api/v1/tv/series/${tv.id}`);
   try{
     await domains.getByRole('button',{name:'TV',exact:true}).click();
-    await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:/^Fixture series/}).click();
+    await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:/^Fixture series/}).click();
     await until(()=>Promise.resolve(selectionGate.body),Boolean,'Selection detail did not enter response gate');
     assert.equal(selectionGate.body.statistics.file_count,0,'Held selection response must predate import');
     const started=await page.request.post(origin+'/api/fixture/start-command-worker',{timeout:10000});

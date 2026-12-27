@@ -24,7 +24,7 @@
       case 'view': return hashFor(route.view);
       case 'settings-index': return SETTINGS_INDEX_HASH;
       case 'add': return `#/add/${route.domain}`;
-      case 'collection': case 'detail': return libraryHash(route.domain);
+      case 'collection': case 'detail': case 'scan': return libraryHash(route.domain);
       case 'import-root': return importHref;
       case 'receipt': return hashFor('activity');
       default: return '';

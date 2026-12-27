@@ -10,6 +10,7 @@
     resumeFailureMessage, resumeRequest, scanPhaseText, shouldPoll, successorConfirmation, successorRequest, trackingProviders, validScanChild, validScanCommand, validateScanForm,
   } from './downloaded-scan-state';
   import type { PendingScan } from './downloaded-scan-state';
+  import { scanHash } from './routes';
 
   let { domain, active = true, relatedWrite = 'idle', request = null, onwrite, oncomplete }: {
     domain: MediaDomain; active?: boolean; relatedWrite?: SettingsWriteState;
@@ -424,8 +425,8 @@
         {#if parent.source}<dt>Source</dt><dd>{parent.source === 'missing' ? 'Path not found' : 'Found'}</dd>{/if}
         {#if parent.tracked}<dt>Tracked download</dt><dd>{providerName(parent.tracked.provider_id)} · <code>{parent.tracked.remote_id}</code>{parent.tracking === 'unknown_fallback' ? ' (not known to that client; files were identified normally)' : ''}</dd>{/if}
         {#if describeCoverage(parent.coverage)}<dt>Tracked coverage</dt><dd>{describeCoverage(parent.coverage)}</dd>{/if}
-        {#if parent.supersedes_command_id}<dt>Continues scan</dt><dd><button type="button" class="link" onclick={() => parent.supersedes_command_id && select(parent.supersedes_command_id)}>Open earlier scan <code>{parent.supersedes_command_id}</code></button></dd>{/if}
-        {#if parent.successor_command_id}<dt>Continued by</dt><dd><button type="button" class="link" onclick={() => parent.successor_command_id && select(parent.successor_command_id)}>Open later scan <code>{parent.successor_command_id}</code></button></dd>{/if}
+        {#if parent.supersedes_command_id}<dt>Continues scan</dt><dd><a href={scanHash(parent.media_type, parent.supersedes_command_id)}>Open earlier scan</a></dd>{/if}
+        {#if parent.successor_command_id}<dt>Continued by</dt><dd><a href={scanHash(parent.media_type, parent.successor_command_id)}>Open later scan</a></dd>{/if}
         <dt>Source cleanup</dt><dd>{describeCleanup(parent.cleanup)}</dd>
         {#if parent.error_code}<dt>Error</dt><dd><code>{parent.error_code}</code></dd>{/if}
         <dt>Attempts</dt><dd>{parent.attempts} of 3</dd>
@@ -506,6 +507,6 @@
   .pagination { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem; }
   .empty { color:#596b7b; }
   .tracked { display:grid;gap:.6rem;border:1px solid #cbd5de;padding:.75rem;min-width:0; }
-  .link { background:none;border:none;padding:0;color:#245ba8;text-decoration:underline;cursor:pointer;text-align:left; }
+  dd a { color:#245ba8; }
   @media(max-width:600px) { .scan-panel{padding:1rem;} dl{grid-template-columns:1fr;} dd{margin-bottom:.4rem;} article{padding:.75rem;} }
 </style>

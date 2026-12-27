@@ -67,7 +67,8 @@ async function importFile(media_type, id, source, destination) {
 async function choose(domain, title) {
   await navigate(page, 'Library');
   await domains.getByRole('button', {name: domain === 'tv' ? 'TV' : 'Movies', exact: true}).click();
-  await page.getByRole('complementary', {name: 'Library collection'}).getByRole('button', {name: new RegExp(`^${title}`)}).click();
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  await page.getByRole('complementary', {name: 'Library collection'}).getByRole('link', {name: new RegExp(`^${title}`)}).click();
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
   await idle(files);
 }
