@@ -1,6 +1,6 @@
 //! Linux descriptor-relative transfers. No path component may be a symlink.
 pub(crate) mod scan;
-use super::{Error, Mode, PathKind, PathRole, Result};
+use super::{Error, Mode, PathKind, PathRole, Result, owned::LibraryRoot};
 use ring::digest::{Context, SHA256};
 use rustix::fs::{self, AtFlags, Mode as Permissions, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
@@ -194,6 +194,50 @@ pub fn validate_path(path: &str) -> Result<()> {
 }
 pub(super) fn directory(path: &Path) -> Result<File> {
     directory_io(path).map_err(io)
+}
+/// Create a title's missing folder below its configured root folder. The root itself is never
+/// created: an absent root, or an empty one whose library has files, is probably unmounted.
+pub(super) fn create_title_folder(library: &LibraryRoot, title: &str) -> Result<()> {
+    match directory(Path::new(title)) {
+        Err(e) if matches!(e.path_kind, Some(PathKind::Missing)) => {}
+        // Anything else is reported by the plan that opens the same folder next.
+        _ => return Ok(()),
+    }
+    (|| {
+        let mut dir = directory(Path::new(&library.path))?;
+        if library.has_files {
+            let mut entries = fs::Dir::read_from(&dir).map_err(io)?;
+            let occupied = entries.any(|entry| {
+                entry.is_ok_and(|entry| !matches!(entry.file_name().to_bytes(), b"." | b".."))
+            });
+            if !occupied {
+                return Err(io(std::io::Error::from(std::io::ErrorKind::NotFound)));
+            }
+        }
+        let below = Path::new(title)
+            .strip_prefix(&library.path)
+            .map_err(|_| invalid())?;
+        for component in below.components() {
+            let Component::Normal(name) = component else {
+                return Err(invalid());
+            };
+            match fs::mkdirat(&dir, name, Permissions::from_bits_truncate(0o755)) {
+                Ok(()) => sync(&dir)?,
+                Err(rustix::io::Errno::EXIST) => {}
+                Err(e) => return Err(io(e)),
+            }
+            dir = fs::openat(
+                &dir,
+                name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Permissions::empty(),
+            )
+            .map_err(io)?
+            .into();
+        }
+        Ok(())
+    })()
+    .map_err(|e: Error| e.at(PathRole::Root))
 }
 pub(crate) fn directory_io(path: &Path) -> std::io::Result<File> {
     let mut fd: File = fs::open(
@@ -1164,6 +1208,35 @@ mod diagnostic_tests {
     use super::*;
     use crate::import::PathBoundary;
 
+    #[test]
+    fn title_folders_are_created_only_below_a_present_library_root() {
+        let scratch = std::env::temp_dir().join(format!("hrrdarr-title-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&scratch).unwrap();
+        let library = |has_files| LibraryRoot {
+            path: scratch.join("library").to_str().unwrap().into(),
+            has_files,
+        };
+        let title = scratch.join("library/A/Harbor (2020)");
+        let create = |has_files| {
+            create_title_folder(&library(has_files), title.to_str().unwrap())
+                .map_err(|e| e.prepare_failure_code())
+        };
+        assert_eq!(create(false), Err(Some("hc021_root_missing_prepare")));
+        assert!(!scratch.join("library").exists());
+        // An empty root whose library has recorded files is an unmounted disk, not a new library.
+        std::fs::create_dir(scratch.join("library")).unwrap();
+        assert_eq!(create(true), Err(Some("hc021_root_missing_prepare")));
+        assert!(!scratch.join("library/A").exists());
+        std::fs::create_dir(scratch.join("library/Other")).unwrap();
+        assert_eq!(create(true), Ok(()));
+        assert!(title.is_dir());
+        assert_eq!(create(true), Ok(()));
+        std::fs::remove_dir_all(scratch.join("library/A")).unwrap();
+        std::os::unix::fs::symlink(&scratch, scratch.join("library/A")).unwrap();
+        assert_eq!(create(false), Err(Some("hc021_root_invalid_prepare")));
+        assert!(!scratch.join("Harbor (2020)").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
     #[test]
     fn syscall_classification_and_ambiguous_endpoints_preserve_public_codes() {
         for (errno, expected) in [

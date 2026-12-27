@@ -86,7 +86,9 @@ Use **Settings → Providers** to test the draft, then **Save disabled** or
 use **Search and download** and follow the receipt in [Queue](activity-ui.md).
 
 Import preview shows the target, source, destination and transfer mode before the
-user authorizes execution. Library and destination directories must already exist.
+user authorizes execution. Library and destination directories must already exist for a
+manual import; automatic imports create a title's missing folder
+([download processing](download-processing.md)).
 This is an initial import, not replacement or automatic discovery. Copy, move and
 hardlink retain their backend meanings; see [manual-import.md](manual-import.md).
 

@@ -881,6 +881,7 @@ pub(crate) async fn prepare_scan(
     if Some(own.0) != current.series_id.or(current.movie_id) {
         return Err(target_changed("Scan owner changed"));
     }
+    let library = owned::library_root(&c, &s.target, &own.1).await?;
     source_unmanaged(&c, &current.source).await?;
     associations_unchanged(&c, &current, &s).await?;
     let mut captured = Vec::new();
@@ -914,6 +915,9 @@ pub(crate) async fn prepare_scan(
             .into_iter()
             .map(|(fid, (path, metadata))| OldFile::capture_scan(fid, path, metadata, &root, &op))
             .collect::<Result<Vec<_>>>()?;
+        if let Some(library) = &library {
+            super::fs::create_title_folder(library, &root)?;
+        }
         let plan = Plan::preview_replacement(
             own.0,
             root.clone(),
