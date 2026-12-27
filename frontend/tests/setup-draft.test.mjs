@@ -85,6 +85,7 @@ test('test results name the version and warn about lost history', () => {
   assert.equal(testSummary({ application_version: 'v4.6.0', domains: [] }), 'Connected to version 4.6.0.');
   assert.equal(testSummary({ capabilities: {}, domains: [] }), 'Connection works.');
   assert.match(testSummary({ sabnzbd_version: '4.3', domains: [], warnings: ['removes_completed_downloads'] }), /4\.3\..*imports can be missed/);
+  assert.match(testSummary({ nzbget_version: '24.3', domains: [], warnings: ['testing_version', 'short_history_retention'] }), /24\.3\..*KeepHistory/);
 });
 
 test('failures say what to try and never show a bare code alone', () => {

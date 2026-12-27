@@ -187,13 +187,17 @@ def read_env(path: Path) -> dict[str, str]:
     return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
 
 
+def configured_port(known: dict[str, str]) -> int:
+    return int(known.get("HRRDARR_BIND", f":{DEFAULT_PORT}").rpartition(":")[2])
+
+
 def write_config(layout: Layout, port: int | None) -> int:
     """Create the environment file once. Later runs keep it: the key decrypts saved logins."""
     known = read_env(layout.env)
     if known:
         if known.get("HRRDARR_DATABASE_PATH") != str(layout.database):
             raise InstallError(f"{layout.env} belongs to an installation elsewhere. Pass the same --prefix.")
-        current = int(known.get("HRRDARR_BIND", f":{DEFAULT_PORT}").rpartition(":")[2])
+        current = configured_port(known)
         if port is not None and port != current:
             text = re.sub(r"(?m)^HRRDARR_BIND=.*$", f"HRRDARR_BIND=127.0.0.1:{port}", layout.env.read_text())
             write_private(layout.env, text)
@@ -386,6 +390,16 @@ def port_taken(port: int) -> bool:
     return False
 
 
+def check_port(layout: Layout, requested: int | None, running: bool) -> None:
+    """Refuse an occupied port while the installed service, if any, is still untouched."""
+    known = read_env(layout.env)
+    current = configured_port(known) if known else None
+    port = requested or current or DEFAULT_PORT
+    ours = running and port == current
+    if not ours and port_taken(port):
+        raise InstallError(f"Port {port} is in use. Choose another with --port.")
+
+
 def check_host(layout: Layout) -> None:
     if sys.platform != "linux":
         raise InstallError("This installer supports Linux only.")
@@ -403,10 +417,7 @@ def check_host(layout: Layout) -> None:
 def install(args: argparse.Namespace, layout: Layout) -> None:
     check_host(layout)
     upgrade = layout.database.exists()
-    port = args.port or DEFAULT_PORT
-    running = quiet("systemctl", "--user", "is-active", UNIT)
-    if not upgrade and not running and port_taken(port):
-        raise InstallError(f"Port {port} is in use. Choose another with --port.")
+    check_port(layout, args.port, running=quiet("systemctl", "--user", "is-active", UNIT))
     if not upgrade and not args.yes and not sys.stdin.isatty():
         raise InstallError("There is no terminal to ask questions on. Add --yes to accept the defaults.")
     answers = None if upgrade else interview(args)
@@ -423,12 +434,13 @@ def install(args: argparse.Namespace, layout: Layout) -> None:
         say(f"\nhrrdarr is running at {api.origin}")
         return
     create_owner(api, layout, answers)
-    say("Library folders:")
-    register_media(api, answers.media)
+    # Nothing after this point may fail before a generated password has been shown.
     say(f"\nhrrdarr is running at {api.origin}")
     say(f"  Username: {answers.username}")
     if answers.generated:
         say(f"  Password: {answers.password}   (save it now; it is not stored anywhere)")
+    say("Library folders:")
+    register_media(api, answers.media)
     say("Sign in and the setup wizard covers the rest: quality, download client and indexer.")
     if not args.no_open and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         webbrowser.open(api.origin)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import socket
 import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import install as installer
@@ -32,6 +34,35 @@ class InstallTest(unittest.TestCase):
         moved = installer.read_env(self.layout.env)
         self.assertEqual(moved, first | {"HRRDARR_BIND": "127.0.0.1:9000"})
         self.assertEqual(stat.S_IMODE(self.layout.env.stat().st_mode), 0o600)
+
+    def test_an_occupied_port_is_refused_before_anything_changes(self) -> None:
+        with socket.socket() as other, socket.socket() as own:
+            for listener in (other, own):
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+            taken, current = other.getsockname()[1], own.getsockname()[1]
+            with self.assertRaisesRegex(installer.InstallError, f"Port {taken} is in use"):
+                installer.check_port(self.layout, taken, running=False)
+            installer.write_config(self.layout, current)
+            # The running service holds its own port; moving onto someone else's still fails.
+            installer.check_port(self.layout, None, running=True)
+            with self.assertRaisesRegex(installer.InstallError, f"Port {taken} is in use"):
+                installer.check_port(self.layout, taken, running=True)
+            with self.assertRaisesRegex(installer.InstallError, f"Port {current} is in use"):
+                installer.check_port(self.layout, None, running=False)
+
+    def test_a_generated_password_is_shown_before_folders_are_touched(self) -> None:
+        said: list[str] = []
+        answers = installer.Answers("me", "generated-secret", True, self.root)
+        api = mock.Mock(origin="http://127.0.0.1:1", wait=lambda: {"configured": False})
+        with mock.patch.multiple(
+            installer,
+            check_host=mock.DEFAULT, check_port=mock.DEFAULT, build=mock.DEFAULT, install_files=mock.DEFAULT,
+            start_service=mock.DEFAULT, create_owner=mock.DEFAULT, quiet=lambda *_: True, say=said.append,
+            interview=lambda _: answers, Api=lambda _: api, register_media=mock.Mock(side_effect=OSError("denied")),
+        ), self.assertRaises(OSError):
+            installer.install(installer.parse(["--yes", "--no-open"]), self.layout)
+        self.assertTrue(any("generated-secret" in line for line in said))
 
     def test_a_library_without_its_key_is_refused(self) -> None:
         self.layout.data.mkdir()

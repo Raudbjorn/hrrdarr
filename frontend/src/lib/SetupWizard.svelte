@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { createProvider, createRootFolder, getProviderSchema, getUiSettings, listDirectories, listProviders, listQualityProfiles, listRootFolders, saveRssSchedule, saveUiSettings, testProviderDraft, type Result } from './api';
-  import type { FilesystemContents, MediaDomain, Provider, ProviderInput, ProviderPreset, QualityProfileSummary, UiSettings } from './api.generated';
+  import { createProvider, createRootFolder, getProviderSchema, getQualityProfile, getRootFolder, getUiSettings, listDirectories, listProviders, listQualityProfiles, listRootFolders, saveRssSchedule, saveUiSettings, testProviderDraft, type Result } from './api';
+  import type { FilesystemContents, MediaDomain, Provider, ProviderInput, ProviderPreset, UiSettings } from './api.generated';
   import { hashFor, libraryHash } from './routes';
   import { isDownloadClient, isIndexer } from './provider-draft';
-  import { CLIENTS, DOMAINS, RSS_INTERVAL_SECONDS, chooseProfile, clientDraft, clientSpec, connectionProblem, domainLabel, folderProblem, freeName, indexerDraft, isRecommended, testSummary, withDefaults, type ClientKind, type Draft, type IndexerKind } from './setup-draft';
+  import { CLIENTS, DOMAINS, RSS_INTERVAL_SECONDS, chooseProfile, clientDraft, clientSpec, connectionProblem, domainLabel, folderProblem, freeName, indexerDraft, isRecommended, testSummary, withDefaults, type ClientKind, type ProfileChoice, type Draft, type IndexerKind } from './setup-draft';
 
   interface Props {
     onsaved: (settings: UiSettings) => void;
@@ -21,9 +21,10 @@
   let folders = $state<Record<MediaDomain, string>>({ tv: '', movies: '' });
   let folderErrors = $state<Record<MediaDomain, string>>({ tv: '', movies: '' });
   let roots = $state<Record<MediaDomain, number | null>>({ tv: null, movies: null });
+  let browseRequest = 0;
   let browsing = $state<MediaDomain | null>(null), listing = $state<FilesystemContents | null>(null);
 
-  let profiles = $state<Record<MediaDomain, QualityProfileSummary[]>>({ tv: [], movies: [] });
+  let profiles = $state<Record<MediaDomain, ProfileChoice[]>>({ tv: [], movies: [] });
   let profile = $state<Record<MediaDomain, number | null>>({ tv: null, movies: null });
 
   let providers = $state<Provider[]>([]), presets = $state<ProviderPreset[]>([]);
@@ -56,6 +57,17 @@
     return true;
   }
 
+  /** The saved row, even off the first page. Undefined when there is none; null, with `error` set, when unknown. */
+  async function savedChoice<T extends { id: number }>(page: { items: T[]; total: number }, id: number | undefined, read: (id: number) => Promise<Result<T>>): Promise<T | undefined | null> {
+    const listed = page.items.find(item => item.id === id);
+    if (listed || id === undefined || page.total <= page.items.length) return listed;
+    const found = await read(id);
+    if (found.ok) return found.data;
+    if (found.status === 404) return undefined;
+    error = found.error;
+    return null;
+  }
+
   async function load() {
     busy = 'Reading current settings…'; error = '';
     const [settings, tvRoots, movieRoots, tvProfiles, movieProfiles, schema] = await Promise.all([
@@ -63,28 +75,37 @@
       listQualityProfiles('tv'), listQualityProfiles('movies'), getProviderSchema('tv', 'indexer')]);
     const listed = await loadProviders();
     if (!alive) return;
-    busy = '';
     const failed = [settings, tvRoots, movieRoots, tvProfiles, movieProfiles].find(result => !result.ok);
-    if (failed && !failed.ok) { error = failed.error; return; }
+    if (failed && !failed.ok) { busy = ''; error = failed.error; return; }
+    if (!listed) busy = '';
     if (!listed || !settings.ok || !tvRoots.ok || !movieRoots.ok || !tvProfiles.ok || !movieProfiles.ok) return;
     const saved = settings.data.library;
     for (const [domain, found, available] of [['tv', tvRoots.data, tvProfiles.data], ['movies', movieRoots.data, movieProfiles.data]] as const) {
       // The installer registers folders first. Keeping their IDs lets even a skipped setup use them.
-      const root = found.items.find(item => item.id === saved[domain].root_folder_id) ?? found.items[0];
+      const savedRoot = await savedChoice(found, saved[domain].root_folder_id, id => getRootFolder(domain, id));
+      const chosen = savedRoot === null ? null : await savedChoice<ProfileChoice>(available, saved[domain].quality_profile_id, id => getQualityProfile(domain, id));
+      if (!alive) return;
+      // Guessing here would let a skipped setup overwrite a default that still exists.
+      if (savedRoot === null || chosen === null) { busy = ''; return; }
+      const root = savedRoot ?? found.items[0];
       folders[domain] = root?.path ?? '';
       roots[domain] = root?.id ?? null;
-      profiles[domain] = available.items;
-      profile[domain] = chooseProfile(available.items, saved[domain].quality_profile_id);
+      profiles[domain] = chosen && !available.items.some(item => item.id === chosen.id) ? [chosen, ...available.items] : available.items;
+      profile[domain] = chooseProfile(profiles[domain], saved[domain].quality_profile_id);
     }
     // Presets only prefill addresses. Without them the form still works.
     presets = schema.ok ? schema.data.templates.flatMap(t => t.implementation === 'newznab' ? t.presets.filter(p => p.endpoint) : []) : [];
+    busy = '';
     ready = true;
   }
 
   async function browse(domain: MediaDomain, path: string) {
+    const request = ++browseRequest;
+    // Another library's listing must not be selectable while this one loads.
+    if (browsing !== domain) listing = null;
     browsing = domain; error = '';
     const result = await listDirectories(path.trim() || '/');
-    if (!alive || browsing !== domain) return;
+    if (!alive || request !== browseRequest || browsing !== domain) return;
     if (result.ok) listing = result.data;
     else { listing = null; error = `Could not open that folder. ${result.error}`; }
   }

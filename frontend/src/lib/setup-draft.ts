@@ -92,10 +92,11 @@ export function freeName(wanted: string, taken: readonly string[]): string {
   return name;
 }
 
+export type ProfileChoice = Pick<QualityProfileSummary, 'id' | 'name'>;
 const RECOMMENDED = 'HD - 720p/1080p';
-export const isRecommended = (profile: QualityProfileSummary) => profile.name === RECOMMENDED;
+export const isRecommended = (profile: ProfileChoice) => profile.name === RECOMMENDED;
 /** A still-valid earlier choice, else the recommended built-in, else any profile. */
-export function chooseProfile(profiles: readonly QualityProfileSummary[], saved?: number): number | null {
+export function chooseProfile(profiles: readonly ProfileChoice[], saved?: number): number | null {
   return (profiles.find(p => p.id === saved) ?? profiles.find(isRecommended) ?? profiles[0])?.id ?? null;
 }
 
@@ -130,7 +131,8 @@ export function testSummary(result: ProviderTestOutcome): string {
     ['application_version', 'sabnzbd_version', 'nzbget_version', 'transmission_version'].includes(key) && typeof value === 'string')?.[1];
   const warnings = 'warnings' in result ? result.warnings as readonly string[] : [];
   return (version ? `Connected to version ${String(version).replace(/^v/i, '')}.` : 'Connection works.')
-    + (warnings.includes('removes_completed_downloads') ? ' It is set to remove finished downloads from its history, so imports can be missed. Turn that off in the client.' : '');
+    + (warnings.includes('removes_completed_downloads') ? ' It is set to remove finished downloads from its history, so imports can be missed. Turn that off in the client.' : '')
+    + (warnings.includes('short_history_retention') ? ' It forgets finished downloads after a short time, so imports can be missed. Raise KeepHistory in its settings.' : '');
 }
 
 type Failure = { readonly error: string; readonly code?: string };

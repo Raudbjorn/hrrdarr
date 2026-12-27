@@ -1,7 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte';
   import {checkRootPage, matchesRoot} from './root-readback';
-  import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, getRootFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
+  import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, getQualityProfile, getRootFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
   let {domain, disabled, folder='', preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
@@ -74,12 +74,14 @@
     if(requested!==path)return;
     check=result.ok&&result.data.type==='folder'?'Folder found. The server will check the selected root when adding.':'Could not confirm an existing folder. Check the path and permissions.';
   }
+  // The parent's fields outlive this form: a late default must not land in the next title's.
+  let alive=true;
   const join=(root:RootFolder,name:string)=>root.path.replace(/\/$/,'')+'/'+name;
   // Saved defaults fill only what is still untouched when their reads finish.
   async function applyDefaults() {
     if (preferredRoot===undefined || rootId!==null || path) return;
     const root=await getRootFolder(domain,preferredRoot);
-    if (!root.ok || rootId!==null || path) return;
+    if (!alive || !root.ok || rootId!==null || path) return;
     chosen=root.data; rootId=root.data.id; check='';
     path=folder?join(root.data,folder):root.data.path.replace(/\/$/,'')+'/';
     createFolder=!!folder;
@@ -88,10 +90,11 @@
     // Set before the list loads, so a quick submit cannot miss it; drop it if it was since deleted.
     if (profileId===null && preferredProfile!==undefined) profileId=preferredProfile;
     await loadProfiles();
-    if (profileId===preferredProfile && profiles && profiles.total<=profiles.limit
-      && !profiles.items.some(p=>p.id===preferredProfile)) profileId=null;
+    if (!alive || preferredProfile===undefined || profileId!==preferredProfile || profiles?.items.some(p=>p.id===preferredProfile)) return;
+    const saved=await getQualityProfile(domain,preferredProfile);
+    if (alive && !saved.ok && saved.status===404 && profileId===preferredProfile) profileId=null;
   }
-  onMount(()=>{void loadRoots();void applyDefaults();void applyProfile();});
+  onMount(()=>{void loadRoots();void applyDefaults();void applyProfile();return()=>{alive=false;};});
 </script>
 
 <fieldset disabled={disabled||saving}>
