@@ -470,19 +470,35 @@ async function verifyDownloadProcessing() {
     // A real inherited periodic observation admits the receipt; no manual refresh or policy save.
     const blocked=await poll(timeout=>processing(domain,timeout),rows=>rows.some(r=>r.status==='blocked'),'mapping conflict');
     assert.ok(blocked.some(r=>r.error_code==='path_mapping_missing'));assert.ok(blocked.every(r=>r.operation_id===null));
-    await expectStatus(await page.request.post(`${origin}/api/v1/${domain}/remote-path-mappings`,{data:{host:'127.0.0.1',remote_path:'/remote',local_path:`${scratch}/incoming`}}),201);
-    if(domain==='movies')await expectStatus(await page.request.post(`${origin}/api/fixture/fail-import-history?enabled=1`),204);
+    // Saving the mapping retries the blocked import by itself, so manual retries are exercised before it.
+    const saveMapping=async()=>expectStatus(await page.request.post(`${origin}/api/v1/${domain}/remote-path-mappings`,{data:{host:'127.0.0.1',remote_path:'/remote',local_path:`${scratch}/incoming`}}),201);
+    const blockedAgain=attempts=>poll(timeout=>processing(domain,timeout),rows=>rows.some(r=>r.receipt_id===receipt.id&&r.status==='blocked'&&r.total_preflight_attempts===attempts),`blocked after ${attempts} checks`);
+    const checks=blocked.find(r=>r.receipt_id===receipt.id).total_preflight_attempts;
     await panel.getByRole('button',{name:'Check processing status',exact:true}).click();
     let retryAccepted=false,retryWrites=0;
     if(domain==='tv'){
       await page.route('**/api/v1/download-processing',async route=>{if(route.request().method()!=='POST')return route.continue();retryWrites++;const response=await route.fetch();assert.equal(response.status(),202);retryAccepted=true;await route.fulfill({response});});
       await page.route('**/api/v1/download-processing?*',route=>retryAccepted?route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'processing_storage_error',message:'Owned accepted retry readback failure'}})}):route.continue());
     }
-    await panel.getByRole('button',{name:`Retry processing ${receipt.id}`,exact:true}).click();
-    if(domain==='tv'){
+    if(domain==='movies'){
+      await page.goto(`${origin}/#/activity/queue/receipts/${receipt.id}`);
+      const detail=page.getByRole('region',{name:'Download receipt',exact:true});
+      await detail.getByText('Saving the mapping retries this import.').waitFor();
+      await detail.getByRole('button',{name:'Retry import',exact:true}).click();
+      await blockedAgain(checks+1);
+      await detail.getByRole('link',{name:'Back to Queue',exact:true}).click();
+      const row=page.getByRole('row').filter({has:page.locator(`a[href="#/activity/queue/receipts/${receipt.id}"]`)});
+      await row.getByRole('button',{name:/^Retry import of /}).click();
+      await blockedAgain(checks+2);
+      await page.getByLabel('Download client').selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
+      await expectStatus(await page.request.post(`${origin}/api/fixture/fail-import-history?enabled=1`),204);
+      await saveMapping();
+    } else {
+      await panel.getByRole('button',{name:`Retry processing ${receipt.id}`,exact:true}).click();
       await panel.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();assert.equal(await panel.getByRole('button',{name:`Retry processing ${receipt.id}`,exact:true}).isDisabled(),true,'An old blocked row cannot retry after accepted write with failed status readback');
       await navigate(page, 'Providers');assert.equal(await page.getByRole('button',{name:'New provider',exact:true}).isDisabled(),true);await navigate(page, 'Queue');
       await page.unroute('**/api/v1/download-processing?*');await page.unroute('**/api/v1/download-processing');await panel.getByRole('button',{name:'Check processing status',exact:true}).click();await panel.getByText('Saved policy and related settings checked. Review before another action.',{exact:true}).waitFor();assert.equal(retryWrites,1);
+      await blockedAgain(checks+1);await saveMapping();
     }
     if(domain==='movies'){
       const failed=(await poll(timeout=>processing(domain,timeout),rows=>rows.some(r=>r.status==='importing'&&r.error_code==='import_failed'),'failed replacement'))[0];

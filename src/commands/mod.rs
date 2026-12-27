@@ -34,6 +34,7 @@ pub mod housekeeping;
 pub mod manual_import;
 pub mod metadata;
 pub mod processing;
+pub(crate) use processing::requeue_mapping_blocked;
 pub mod quality_reset;
 pub mod recycle_cleanup;
 pub mod rename;

@@ -443,6 +443,61 @@ pub(crate) async fn resolve(
     }
     Ok(result)
 }
+/// The mapping that translated a client path, at the revision that was read.
+#[derive(Clone, Copy)]
+pub(crate) struct MappingRef {
+    pub id: i64,
+    pub revision: i64,
+}
+impl Resolution {
+    pub(crate) fn mapping(&self) -> Option<MappingRef> {
+        Some(MappingRef {
+            id: self.mapping_id?,
+            revision: self.mapping_revision?,
+        })
+    }
+}
+/// A client path without a mapping is usable only when this host has it: the client runs here or
+/// shares the mount. The path is never searched for or adjusted.
+pub(crate) async fn exists_unmapped(path: &str) -> bool {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+    if path.starts_with("//") {
+        return false;
+    }
+    let Some(path) = crate::library::normalized_path(path) else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(LIMIT, tokio::fs::symlink_metadata(path)).await,
+        Ok(Ok(_))
+    )
+}
+/// Whether `path` would still be translated the same way. Without a mapping, a new one that
+/// covers the path would redirect it.
+pub(crate) async fn still_selected(
+    c: &Connection,
+    media: MediaDomain,
+    host: &str,
+    path: &str,
+    mapping: Option<MappingRef>,
+) -> Result<bool> {
+    let Some(mapping) = mapping else {
+        let input = ResolveInput {
+            host: host.to_owned(),
+            path: path.to_owned(),
+            direction: Direction::RemoteToLocal,
+        };
+        return Ok(resolve(c, media, input).await?.mapping_id.is_none());
+    };
+    Ok(c.query(
+        "SELECT 1 FROM remote_path_mappings WHERE id=? AND revision=? AND host=? AND media_type=?",
+        params![mapping.id, mapping.revision, host, name(media)],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
+}
 pub fn router(db: Arc<Database>) -> Router {
     let mut router = Router::new();
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
@@ -599,6 +654,9 @@ pub(crate) async fn write(
             return Err(conflict());
         }
         crate::health::download_roots_changed(&tx, Some(media)).await?;
+        crate::commands::requeue_mapping_blocked(&tx, media)
+            .await
+            .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"))?;
         read(&tx, media, id).await
     }
     .await;

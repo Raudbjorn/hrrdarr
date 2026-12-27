@@ -1767,7 +1767,8 @@ async fn refresh_items(
 }
 impl RefreshClient {
     /// SABnzbd reports only a completed job's final folder. The files beneath it are listed from
-    /// the explicitly mapped local path; an unmapped output is a visible blocker, never a guess.
+    /// the mapped local path, or the same path when no mapping covers it and this host has it.
+    /// Any other unmapped output is a visible blocker, never a guess.
     async fn usenet_details(
         &self,
         job: sabnzbd::UsenetJob,
@@ -1803,7 +1804,9 @@ impl RefreshClient {
         .await
         .map_err(|_| RefreshError::new("path_mapping_missing", false))?;
         drop(connection);
-        if resolution.mapping_id.is_none() {
+        if resolution.mapping_id.is_none()
+            && !crate::remote_paths::exists_unmapped(&resolution.output).await
+        {
             return Err(RefreshError::new("path_mapping_missing", false));
         }
         let local = local_download_root(&resolution.output)

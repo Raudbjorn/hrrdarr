@@ -69,7 +69,12 @@ That preview still enforces source identity, no-follow traversal, target ownersh
 and destination constraints. Translation alone grants no filesystem authority.
 This endpoint does not bypass durable client submissions. Automatic download processing
 now consumes these mappings separately: it resolves each completed download's client path
-remote-to-local. `path_mapping_missing` means no usable mapping was found.
+remote-to-local. When no mapping matches, the client's path is used unchanged if this host has it,
+so a client on the same host, or a container that shares the mount at the same path, needs no mapping.
+`path_mapping_missing` means that no mapping matched and the path is not on this host.
+Creating or updating a mapping requeues up to 100 of the newest imports in that library that
+are blocked by `path_mapping_missing` or `path_mapping_changed`. Receipts held by a downloaded-folder
+scan are left to that scan.
 `path_mapping_changed` means the captured mapping failed revalidation while recording
 a preparation failure. A newer revision can still match the same host and remote path
 (`src/commands/processing.rs`; see `docs/download-processing.md`).

@@ -3,7 +3,7 @@
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
   import {savedQueueView, type QueueView} from './saved-views';
-  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
+  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients, processDownloads } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
 
@@ -44,6 +44,16 @@
       else markError = result.error + ' Check the refreshed queue and failure history before retrying.';
       refresh++;
     } finally { marking = false; }
+  }
+  async function retryImport(snapshot: QueueSnapshot, item: QueueObservation) {
+    if (marking || !item.receipt_id) return;
+    marking = true;
+    markNotice = markError = '';
+    const result = await processDownloads({ ...snapshot.target, provider_revision: snapshot.provider_revision, receipt_ids: [item.receipt_id] });
+    if (result.ok) markNotice = `Import of ${item.download.name} queued again.`;
+    else markError = `Import of ${item.download.name} was not confirmed as queued: ${result.error}`;
+    marking = false;
+    refresh++;
   }
   function defaults():QueueView{return {media:'',search:'',sort:'name',descending:false};}
   let view=$state<QueueView>(defaults()), search=$state('');
@@ -119,7 +129,7 @@
 
 <section aria-labelledby="queue-title" aria-busy={busy}>
   <header><h2 id="queue-title">Client downloads</h2><button disabled={busy} onclick={() => refresh++}>Reload client downloads</button></header>
-  {#if marking}<p role="status">Checking failure request...</p>{/if}
+  {#if marking}<p role="status">Sending the request…</p>{/if}
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
   <div role="search" aria-label="Queue filters">
@@ -164,6 +174,9 @@
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
                   <a href={receiptHash(item.receipt_id)}>{item.association.media_type} {item.association.id} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
+                  {#if item.processing === 'blocked' && !item.failed}
+                    <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                  {/if}
                   {#if item.can_mark_failed}
                     <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
                   {/if}
