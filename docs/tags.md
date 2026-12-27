@@ -10,7 +10,8 @@ Renaming to an occupied label returns 409; deleting an assigned tag returns 409
 
 GET `/detail` and `/detail/{id}` report `in_use`, library `owner_count` and
 settings references. `provider_ids`, `notification_ids` and `import_list_ids`
-identify scoped assignments, including disabled configurations. Remove these
+identify scoped assignments, including disabled configurations. `auto_tagging_ids` and,
+for movies, `collection_ids` identify the rules and collections that hold the tag. Remove these
 references explicitly before deleting a tag. GET
 `/{id}/owners?limit=100&offset=0` returns `{ids,total,limit,offset}`, where IDs
 identify series or movies according to the route. Limits are 1–200. Eligibility-tag
@@ -59,7 +60,8 @@ not a claim of V3 wire compatibility or unlimited upstream capacity.
 ## Browser workflows
 
 Tags settings supports both domain catalogs, normalized create-or-return, rename,
-usage counts, paged owner links, and explicit delete confirmation. Assigned tags
+usage counts, paged owner links, and explicit delete confirmation. The counts and the
+confirmation cover auto-tagging rules and movie collections, and usage opens the rule or collection. Assigned tags
 remain protected by the real API. The library add form offers optional catalog
 selection; Library tags applies add, remove, or replace to up to 25 selected owners
 atomically. Empty replacement explicitly clears their tags. Assignment requests
@@ -88,10 +90,7 @@ The API/helper tests cover scope, payload projection, label bounds and empty sem
 Concurrent external clients have no revision/CAS protection. A full browser reload
 can discard local pending/uncertain state; this editor does not introduce durable
 mutation receipts. Owner links identify native series/movie IDs rather than
-upstream provider references. Provider, release profile,
-list, notification and autotag tag references are not yet implemented; their
-source fields remain archived unsupported and do not silently become active.
-No external services or real media are used. Tag reconstruction does not complete
+upstream provider references. No external services or real media are used. Tag reconstruction does not complete
 collection/list defaults, exclusions, advanced numbering, or the full parity gate.
 
 Delay profiles additionally contribute typed `delay_profile_ids` to tag details.
@@ -99,4 +98,3 @@ The UI displays those references separately and opens the correct scoped delay
 editor. Library owner counts/pages retain their original meaning. Delay mutations
 invalidate usage reads; a response captured before a mutation cannot clear that
 stale state. Tags referenced only by delay profiles remain protected from deletion.
-AutoTagging and the other unsupported reference categories above remain absent.
