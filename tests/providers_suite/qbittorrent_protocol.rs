@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 const TV_HASH: &str = "1111111111111111111111111111111111111111";
 const MOVIE_HASH: &str = "2222222222222222222222222222222222222222";
+/// 5.2 names the cookie after the port and fills it with standard base64.
+const MODERN_COOKIE: &str = "QBT_SID_8080=private+SID/123==";
 #[derive(Clone)]
 struct Fixture(Arc<Mutex<FixtureState>>);
 struct FixtureState {
@@ -52,11 +54,25 @@ struct FixtureState {
     lose_move_reply: bool,
     incomplete_after_move: bool,
     pause_state: Option<&'static str>,
+    /// States reported after an add, one per listing; the last one stays.
+    states_after_add: Vec<&'static str>,
+    /// Replaces the add reply; the torrent is stored only for a 2xx.
+    add_reply: Option<(u16, Value)>,
 }
 fn item(hash: &str, category: &str, state: &str) -> Value {
     // Uploading is a complete transfer too, even though its wire name lacks the UP suffix.
     let complete = state.ends_with("UP") || state == "uploading";
     json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"safe item","state":state,"progress":if complete{1.0}else{0.5},"size":100,"amount_left":if complete{0}else{50},"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"save_path":"/remote","content_path":"/remote/item","priority":5,"force_start":false,"file_priority":1,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":"external"})
+}
+impl FixtureState {
+    /// Reply shapes of Web API 2.14 (qBittorrent 5.2) and later.
+    fn modern_replies(&self) -> bool {
+        let mut parts = self
+            .version
+            .split('.')
+            .map(|part| part.parse::<u16>().unwrap_or(0));
+        !self.legacy && (parts.next(), parts.next()) >= (Some(2), Some(14))
+    }
 }
 async fn handler(
     State(f): State<Fixture>,
@@ -83,8 +99,23 @@ async fn handler(
         assert_eq!(method, Method::POST);
         assert!(body.contains("username=user") && body.contains("password=private-password"));
         assert!(headers.get("referer").is_some());
+        let modern = f.modern_replies();
         if f.fail_login {
-            return "Fails.".into_response();
+            return if modern {
+                StatusCode::UNAUTHORIZED.into_response()
+            } else {
+                "Fails.".into_response()
+            };
+        }
+        if modern {
+            return (
+                StatusCode::NO_CONTENT,
+                [(
+                    "set-cookie",
+                    format!("{MODERN_COOKIE}; HttpOnly; SameSite=Strict; path=/"),
+                )],
+            )
+                .into_response();
         }
         return (
             [("set-cookie", "SID=privateSID123; path=/; HttpOnly")],
@@ -92,7 +123,12 @@ async fn handler(
         )
             .into_response();
     }
-    if f.login && headers.get("cookie").and_then(|v| v.to_str().ok()) != Some("SID=privateSID123") {
+    let session = if f.modern_replies() {
+        MODERN_COOKIE
+    } else {
+        "SID=privateSID123"
+    };
+    if f.login && headers.get("cookie").and_then(|v| v.to_str().ok()) != Some(session) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if path.ends_with("webapiVersion") || path == "/version/api" {
@@ -133,6 +169,14 @@ async fn handler(
     }
     let pairs = url::form_urlencoded::parse(query.as_bytes()).collect::<Vec<_>>();
     if path.ends_with("torrents/info") || path == "/query/torrents" {
+        if let Some(state) = f.states_after_add.first().copied()
+            && let Some(added) = f.items.last_mut()
+        {
+            added["state"] = json!(state);
+            if f.states_after_add.len() > 1 {
+                f.states_after_add.remove(0);
+            }
+        }
         let mut items = f.items.clone();
         for item in &mut items {
             match f.tag_fault {
@@ -371,11 +415,19 @@ async fn handler(
                 registry.push(added["category"].clone());
             }
         }
-        if !f.delay_add {
+        let reply = f.add_reply.clone();
+        if !f.delay_add && reply.as_ref().is_none_or(|(status, _)| *status == 200) {
             f.items.push(added);
         }
         if f.unknown_add {
             return StatusCode::BAD_GATEWAY.into_response();
+        }
+        if f.modern_replies() {
+            let (status, body) = reply.unwrap_or((
+                200,
+                json!({"added_torrent_ids":[h],"failure_count":0,"pending_count":0,"success_count":1}),
+            ));
+            return (StatusCode::from_u16(status).unwrap(), axum::Json(body)).into_response();
         }
         return if path == "/command/upload" { "" } else { "Ok." }.into_response();
     }
@@ -517,6 +569,8 @@ async fn fixture(legacy: bool) -> (Fixture, String, tokio::task::JoinHandle<()>)
         lose_move_reply: false,
         incomplete_after_move: false,
         pause_state: None,
+        states_after_add: vec![],
+        add_reply: None,
     })));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -4049,6 +4103,221 @@ async fn refresh_pages_share_auth_redaction_and_enforce_complete_bounds() {
             }
             task.abort();
             let _ = task.await;
+        }
+    }
+}
+
+/// One submission to a client that answers like qBittorrent 5.2 or later.
+async fn submit_modern(
+    movie: bool,
+    prepare: impl FnOnce(&mut FixtureState),
+) -> (Fixture, Result<AddOutcome, QbitError>) {
+    let (f, url, task) = fixture(false).await;
+    {
+        let mut state = f.0.lock().unwrap();
+        state.version = "2.16.2".into();
+        state.items.clear();
+        prepare(&mut state);
+    }
+    let (target, hash) = if movie {
+        (MediaTarget::Movie(1), MOVIE_HASH)
+    } else {
+        (MediaTarget::Episode(1), TV_HASH)
+    };
+    let client = HttpClient::new().unwrap();
+    let result = submit_source(
+        &client.operation(Uuid::new_v4()).unwrap(),
+        &settings(url),
+        Some(&credentials()),
+        &target,
+        AddSource::Magnet(format!("magnet:?xt=urn:btih:{hash}")),
+        false,
+        QbitOptions::default(),
+    )
+    .await;
+    task.abort();
+    let _ = task.await;
+    (f, result)
+}
+fn adds(f: &Fixture) -> usize {
+    let state = f.0.lock().unwrap();
+    state
+        .calls
+        .iter()
+        .filter(|(p, _, _)| p.ends_with("/add"))
+        .count()
+}
+
+#[tokio::test]
+async fn current_login_and_add_replies_are_accepted_while_the_torrent_is_still_checked() {
+    for movie in [false, true] {
+        let expected = if movie { MOVIE_HASH } else { TV_HASH };
+        for states in [
+            vec!["checkingResumeData", "checkingResumeData", "stalledDL"],
+            // A long check outlasts the wait and is still not a failure.
+            vec!["checkingDL"],
+        ] {
+            let (f, result) = submit_modern(movie, |state| state.states_after_add = states).await;
+            assert_eq!(
+                result,
+                Ok(AddOutcome::Observed {
+                    hash: expected.into()
+                })
+            );
+            assert_eq!(adds(&f), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn current_refusals_and_contradictory_states_keep_their_meaning() {
+    let refused =
+        json!({"added_torrent_ids":[],"failure_count":1,"pending_count":0,"success_count":0});
+    let waiting =
+        json!({"added_torrent_ids":[],"failure_count":0,"pending_count":1,"success_count":0});
+    for (reply, expected, expected_adds) in [
+        ((409, json!("Conflict")), Err(QbitError::Rejected), 1),
+        ((200, refused), Err(QbitError::Rejected), 1),
+        (
+            (200, json!({"unexpected":true})),
+            Err(QbitError::MutationUnknown),
+            1,
+        ),
+        (
+            (202, waiting),
+            Ok(AddOutcome::Pending {
+                hashes: vec![TV_HASH.into()],
+            }),
+            1,
+        ),
+    ] {
+        let (f, result) = submit_modern(false, |state| state.add_reply = Some(reply)).await;
+        assert_eq!(result, expected);
+        assert_eq!(adds(&f), expected_adds);
+    }
+    for state in ["missingFiles", "error", "stoppedDL"] {
+        let (f, result) = submit_modern(false, |f| f.states_after_add = vec![state]).await;
+        assert_eq!(result, Err(QbitError::MutationUnknown), "{state}");
+        assert_eq!(adds(&f), 1);
+    }
+    let (f, result) = submit_modern(false, |state| state.fail_login = true).await;
+    assert_eq!(result, Err(QbitError::Http(HttpError::Authentication)));
+    assert_eq!(adds(&f), 0);
+}
+
+#[tokio::test]
+async fn share_limits_send_back_the_settings_newer_versions_require() {
+    for (version, action, mode) in [
+        ("2.11.4", false, false),
+        ("2.15.1", true, false),
+        ("2.16.2", true, true),
+    ] {
+        let (f, url, task) = fixture(false).await;
+        {
+            let mut state = f.0.lock().unwrap();
+            state.version = version.into();
+            for item in &mut state.items {
+                item["share_limit_action"] = json!("Stop");
+                item["share_limits_mode"] = json!("MatchAll");
+            }
+        }
+        let client = HttpClient::new().unwrap();
+        qbittorrent::control(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &settings(url),
+            Some(&credentials()),
+            &MediaTarget::Episode(1),
+            TV_HASH,
+            Control::ShareLimits {
+                ratio: 1.5,
+                seeding_minutes: 30,
+                inactive_seeding_minutes: None,
+            },
+        )
+        .await
+        .unwrap();
+        let state = f.0.lock().unwrap();
+        let body = &state
+            .calls
+            .iter()
+            .find(|(p, _, _)| p.ends_with("setShareLimits"))
+            .unwrap()
+            .2;
+        assert_eq!(
+            body.contains("shareLimitAction=Stop"),
+            action,
+            "{version}: {body}"
+        );
+        assert_eq!(
+            body.contains("shareLimitsMode=MatchAll"),
+            mode,
+            "{version}: {body}"
+        );
+        task.abort();
+    }
+}
+
+/// Runs against a disposable client: `HRRDARR_LIVE_QBITTORRENT` is its URL, with user `user` and
+/// the password in `HRRDARR_LIVE_QBITTORRENT_PASSWORD`. Torrents it adds are removed again.
+#[tokio::test]
+#[ignore = "needs a disposable real qBittorrent"]
+async fn live_client_confirms_every_add_and_control() {
+    let url = std::env::var("HRRDARR_LIVE_QBITTORRENT").unwrap();
+    let credentials = Credentials::UsernamePassword {
+        username: "user".into(),
+        password: std::env::var("HRRDARR_LIVE_QBITTORRENT_PASSWORD").unwrap(),
+    };
+    let settings = settings(url);
+    let client = HttpClient::new().unwrap();
+    let target = MediaTarget::Episode(1);
+    for round in 0..10 {
+        let name = Uuid::new_v4().simple().to_string();
+        let bytes = [
+            format!("d4:infod6:lengthi1048576e4:name32:{name}12:piece lengthi1048576e6:pieces20:")
+                .as_bytes(),
+            &[7; 20],
+            b"ee",
+        ]
+        .concat();
+        let result = submit_source(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &settings,
+            Some(&credentials),
+            &target,
+            AddSource::Torrent {
+                filename: "live.torrent".into(),
+                bytes,
+            },
+            false,
+            QbitOptions::default(),
+        )
+        .await;
+        let Ok(AddOutcome::Observed { hash }) = result else {
+            panic!("round {round}: {result:?}");
+        };
+        let limits = Control::ShareLimits {
+            ratio: 1.5,
+            seeding_minutes: 30,
+            inactive_seeding_minutes: None,
+        };
+        for action in [
+            limits,
+            Control::ForceStart { enabled: true },
+            Control::Pause,
+            Control::Remove { delete_files: true },
+        ] {
+            let operation = client.operation(Uuid::new_v4()).unwrap();
+            let label = format!("round {round}: {}", std::any::type_name_of_val(&action));
+            qbittorrent::control(
+                &operation,
+                &settings,
+                Some(&credentials),
+                &target,
+                &hash,
+                action,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
         }
     }
 }
