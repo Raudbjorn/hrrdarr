@@ -102,6 +102,7 @@ try {
     await shot('4-indexer');
     await button('Continue').click();
     await heading('You’re set up');
+    await page.getByText('will download new releases as they appear').waitFor();
     await shot('5-finish');
     const schedules = await read('/api/v1/rss/schedules');
     assert.deepEqual(schedules.map(s => [s.target.media_type, s.enabled, s.interval_seconds]).sort(), [['movies', true, 900], ['tv', true, 900]]);

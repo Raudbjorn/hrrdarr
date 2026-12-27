@@ -72,6 +72,15 @@ export function eligibleDownloadClient(provider:Provider|null,domain:MediaDomain
   const indexerImplementation=typeof indexer==='string'?indexer:indexer?.settings.implementation;
   return !indexerImplementation || protocolOf(indexerImplementation)===protocolOf(provider.settings.implementation);
 }
+/** What a library still lacks before new releases can download by themselves; null when nothing. */
+export function missingForDownloads(providers:readonly Provider[],domain:MediaDomain):string|null {
+  const indexers=providers.filter(item=>item.enabled&&isIndexer(item)&&indexerScope(item,domain)?.enable_rss!==false&&!!indexerScope(item,domain));
+  const clients=providers.filter(item=>eligibleDownloadClient(item,domain));
+  if(!indexers.length)return clients.length?'an indexer':'a download client and an indexer';
+  if(indexers.some(indexer=>clients.some(client=>eligibleDownloadClient(client,domain,indexer))))return null;
+  const needed=new Set(indexers.map(indexer=>protocolOf(indexer.settings.implementation)==='usenet'?'Usenet':'torrent'));
+  return `a ${[...needed].join(' or ')} download client`;
+}
 // A saved preference is a configuration fact, even if the client is no longer eligible.
 // An unsaved choice that has gone stale must not replace it.
 export function clientBinding(chosen:string|null,saved:string|null,clients:readonly Provider[],domain:MediaDomain,indexer:ProviderImplementation):string|null {

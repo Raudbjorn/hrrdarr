@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {labelDraft,labelScope,torrentScopeConflict} from '../src/lib/provider-draft.ts';
-import {eligibleInteractiveIndexer,parseParameters,trackerCredentials,trackerDraft,trackerScope,TRACKERS,isTrackerImplementation,clientAttemptLabel,eligibleDownloadClient,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,matchesPendingProvider,mergeProviderPages,normalizeUrlBase,parseTransmissionEndpoint,protocolOf,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,validTransmissionCategory,validTransmissionDirectory,FEED_INFO,feedScope,scopeSummary,clientBinding,backoffSummary} from '../src/lib/provider-draft.ts';
+import {eligibleInteractiveIndexer,parseParameters,trackerCredentials,trackerDraft,trackerScope,TRACKERS,isTrackerImplementation,clientAttemptLabel,eligibleDownloadClient,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,matchesPendingProvider,mergeProviderPages,normalizeUrlBase,parseTransmissionEndpoint,protocolOf,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,validTransmissionCategory,validTransmissionDirectory,FEED_INFO,feedScope,scopeSummary,clientBinding,backoffSummary,missingForDownloads} from '../src/lib/provider-draft.ts';
 test('provider selections survive loading another page',()=>{
  const first={id:'indexer',revision:1,name:'Indexer',enabled:true,priority:1,has_credentials:true,settings:{implementation:'torznab',endpoint:'http://x',tv:{enable_automatic_search:true},movies:null}};
  const second={id:'client',revision:1,name:'Client',enabled:true,priority:1,has_credentials:true,settings:{implementation:'qbittorrent',endpoint:'http://x',tv:{category:'tv'},movies:null}};
@@ -419,4 +419,23 @@ test('Pneumatic accepts both Usenet domains and rejects torrents',()=>{
   assert.equal(clientBinding('kodi',null,providers,media,'newznab'),'kodi');
   assert.equal(clientBinding('kodi',null,providers,media,'torznab'),null);
  }
+});
+
+test('downloads are ready only when a client can take what an indexer offers',()=>{
+  const provider=(implementation,tv={},movies={},enabled=true)=>({enabled,settings:{implementation,tv,movies}});
+  const torrent=provider('qbittorrent'),usenet=provider('sabnzbd'),torznab=provider('torznab'),newznab=provider('newznab');
+  for(const [providers,need] of [
+    [[],'a download client and an indexer'],
+    [[torrent],'an indexer'],
+    [[torznab],'a torrent download client'],
+    [[torrent,newznab],'a Usenet download client'],
+    [[torznab,newznab],'a torrent or Usenet download client'],
+    [[torrent,torznab],null],
+    [[torrent,newznab,torznab],null],
+    [[torrent,newznab,usenet],null],
+    [[torrent,provider('torznab',{},{},false)],'an indexer'],
+    [[torrent,provider('torznab',{enable_rss:false})],'an indexer'],
+    [[provider('qbittorrent',null),torznab],'a torrent download client'],
+  ])assert.equal(missingForDownloads(providers,'tv'),need);
+  assert.equal(missingForDownloads([torrent,provider('torznab',{},null)],'movies'),'an indexer');
 });

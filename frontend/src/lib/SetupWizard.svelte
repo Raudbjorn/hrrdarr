@@ -3,7 +3,7 @@
   import { createProvider, createRootFolder, getProviderSchema, getQualityProfile, getRootFolder, getUiSettings, listDirectories, listProviders, listQualityProfiles, listRootFolders, saveRssSchedule, saveUiSettings, testProviderDraft, type Result } from './api';
   import type { FilesystemContents, MediaDomain, Provider, ProviderInput, ProviderPreset, UiSettings } from './api.generated';
   import { hashFor, libraryHash } from './routes';
-  import { isDownloadClient, isIndexer } from './provider-draft';
+  import { isDownloadClient, isIndexer, missingForDownloads } from './provider-draft';
   import { CLIENTS, DOMAINS, RSS_INTERVAL_SECONDS, chooseProfile, clientDraft, clientSpec, connectionProblem, domainLabel, folderProblem, freeName, indexerDraft, isRecommended, testSummary, withDefaults, type ClientKind, type ProfileChoice, type Draft, type IndexerKind } from './setup-draft';
 
   interface Props {
@@ -36,6 +36,12 @@
   const spec = $derived(clientSpec(clientKind));
   const clients = $derived(providers.filter(isDownloadClient));
   const indexers = $derived(providers.filter(isIndexer));
+  // One need for every library reads as one sentence; otherwise each names its own.
+  const missing = $derived.by(() => {
+    const needs = active.map(domain => ({ domain, need: missingForDownloads(providers, domain) }));
+    if (needs.length && needs.every(({ need }) => need === needs[0]?.need)) return needs[0]?.need ?? '';
+    return needs.filter(({ need }) => need).map(({ domain, need }) => `${need} for ${domainLabel(domain)}`).join(' and ');
+  });
 
   async function go(next: number) {
     step = next; error = notice = ''; browsing = null;
@@ -329,10 +335,10 @@
       <dt>Download client</dt><dd>{clients.map(item => item.name).join(', ') || 'None yet'}</dd>
       <dt>Indexer</dt><dd>{indexers.map(item => item.name).join(', ') || 'None yet'}</dd>
     </dl>
-    {#if clients.length && indexers.length}
+    {#if !missing}
       <p>Add a title and hrrdarr will download new releases as they appear.</p>
     {:else}
-      <p>You can add titles now. Downloads start once you have {!clients.length && !indexers.length ? 'a download client and an indexer' : !clients.length ? 'a download client' : 'an indexer'}.</p>
+      <p>You can add titles now. Downloads start once you have {missing}.</p>
     {/if}
     <div class="actions">
       {#each active as domain, index (domain)}<button type="button" class:primary={index === 0} onclick={() => onclose(`#/add/${domain}`)}>{domain === 'tv' ? 'Add a series' : 'Add a movie'}</button>{/each}
