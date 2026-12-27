@@ -195,6 +195,7 @@ async function handle(route) {
       });
     }
   }
+  if (m === 'GET' && p === '/api/v1/tv/series/lookup') return serveRead(route, 'GET series lookup', () => []);
   if (m === 'GET' && p === '/api/v1/movies/lookup') return serveRead(route, 'GET lookup', () => []);
   unknown.push(`${m} ${p}`);
   return json(route, { items: [], total: 0, limit: 50, offset: 0 });
@@ -980,7 +981,8 @@ try {
 
   step('#287 only an answered catalogue search says that nothing matched');
   await page.goto(`${origin}/#/add/movies`);
-  const noMatches = page.getByText('No matches.', { exact: false });
+  // The hidden import panel may also have empty folder lookups. Check only Add.
+  const noMatches = page.getByText('No matches. Try a different title or catalogue ID.', { exact: true });
   const search = page.getByRole('button', { name: 'Search', exact: true });
   await page.getByRole('textbox', { name: 'Search catalogue' }).fill('imdb:tt0');
   fault('GET lookup', { status: 400, code: 'invalid_metadata_input', message: 'Use a title or a valid scoped catalog identifier' });
@@ -988,6 +990,9 @@ try {
   await page.getByText('Use a title or a valid scoped catalog identifier').waitFor();
   await page.waitForFunction(() => !document.body.innerText.includes('Searching catalogue'));
   assert.equal(await noMatches.count(), 0, 'a failed search did not answer');
+  fault('GET lookup', { body: { items: [] } });
+  await search.click();
+  await page.getByText('Invalid catalogue response.').waitFor();
   await search.click();
   await noMatches.waitFor();
 

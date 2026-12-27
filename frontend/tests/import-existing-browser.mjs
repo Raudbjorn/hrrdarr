@@ -54,6 +54,20 @@ async function matchFolder(name, title) {
 await panel.getByRole('button', { name: 'TV', exact: true }).click();
 await addAndSelectRoot(tvPath);
 await panel.getByRole('heading', { name: tvPath, exact: true }).waitFor();
+// Replacing a pending manual query cancels it before the next result can be selected.
+const firstRow = panel.locator('li.row').filter({ hasText: 'Fixture Import Show' });
+const query = firstRow.getByRole('textbox');
+const oldQuery = '**/api/v1/tv/series/lookup?term=old';
+const oldStarted = page.waitForRequest(oldQuery);
+const oldAborted = page.waitForEvent('requestfailed', r => r.url().endsWith('?term=old'));
+const releaseOld = Promise.withResolvers();
+await page.route(oldQuery, async route => { await releaseOld.promise; await route.abort(); }, { times: 1 });
+await query.fill('old');
+await firstRow.getByRole('button', { name: 'Search for Fixture Import Show' }).click();
+await oldStarted;
+await query.fill('Fixture Import Show');
+await oldAborted;
+releaseOld.resolve();
 await matchFolder('Fixture Import Show', 'Fixture series');
 await matchFolder('Second Fixture Show', 'Fixture series');
 await panel.getByRole('button', { name: /^Review 2 selected folder/ }).click();

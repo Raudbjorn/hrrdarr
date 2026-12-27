@@ -16,6 +16,7 @@
     included: boolean;
     term: string;
     searching: boolean;
+    request?: AbortController;
     searched: boolean;
     searchError: string;
     results: LookupResult[];
@@ -304,12 +305,13 @@
   async function searchFolder(row: Row) {
     if (row.searching) return;
     const term = row.term.trim() || row.folder.name;
-    updateRow(row.key, { searching: true, searchError: '', searched: false, results: [], manual: true });
+    const request = new AbortController();
+    updateRow(row.key, { request, searching: true, searchError: '', searched: false, results: [], manual: true });
     const scope = domain;
-    const result = await lookupLibrary(scope, term);
-    if (!alive || scope !== domain || !rows.some(item => item.key === row.key && item.searching && item.manual && !item.skipped)) return;
-    if (result.ok) updateRow(row.key, { searching: false, searched: true, results: result.data.filter(item => item.media_type === scope) });
-    else updateRow(row.key, { searching: false, searched: true, searchError: result.error });
+    const result = await lookupLibrary(scope, term, request.signal);
+    if (!alive || scope !== domain || request.signal.aborted || !rows.some(item => item.request === request)) return;
+    if (result.ok) updateRow(row.key, { request: undefined, searching: false, searched: true, results: result.data.filter(item => item.media_type === scope) });
+    else updateRow(row.key, { request: undefined, searching: false, searched: true, searchError: result.error });
   }
   function pickResult(row: Row, choice: LookupResult) {
     updateRow(row.key, { choice, skipped: false, included: true, matchedByName: false, manual: true });
@@ -317,7 +319,15 @@
   function changeMatch(row: Row) {
     updateRow(row.key, { choice: null, included: false, matchedByName: false, manual: true, searched: row.results.length > 0, searchError: '' });
   }
+  function editTerm(row: Row) {
+    row.request?.abort();
+    row.manual = true;
+    row.searching = row.searched = false;
+    row.results = [];
+    row.searchError = '';
+  }
   function toggleSkip(row: Row) {
+    row.request?.abort();
     updateRow(row.key, row.skipped ? { skipped: false } : { skipped: true, searching: false, manual: true, included: false, choice: null, matchedByName: false, results: [], searched: false });
   }
   function toggleIncluded(row: Row) {
@@ -567,7 +577,7 @@
                 <button onclick={() => changeMatch(row)}>Change match for {row.folder.name}</button>
               {:else}
                 <form onsubmit={(event) => { event.preventDefault(); void searchFolder(row); }}>
-                  <label>Search catalogue for {'"'}{row.folder.name}{'"'}<input bind:value={row.term} oninput={() => { row.manual = true; row.searching = false; }} maxlength="256" /></label>
+                  <label>Search catalogue for {'"'}{row.folder.name}{'"'}<input bind:value={row.term} oninput={() => editTerm(row)} maxlength="256" /></label>
                   <button disabled={row.searching}>{row.searching ? 'Searching…' : `Search for ${row.folder.name}`}</button>
                 </form>
                 {#if row.searchError}<p role="alert" class="error">{row.searchError}</p>{/if}
