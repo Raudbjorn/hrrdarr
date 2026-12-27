@@ -347,7 +347,16 @@ export const listDirectories = (path: string) =>
 export const libraryDirectoryType = (path:string) =>
   request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();
-export const lookupLibrary = (domain: MediaDomain, term: string) => request<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, undefined, undefined, true, 35_000);
+export async function lookupLibrary(domain: MediaDomain, term: string, signal?: AbortSignal): Promise<Result<LookupResult[]>> {
+  const result = await send<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, {signal}, undefined, true, 35_000);
+  if (!result.ok) return result;
+  const rows = result.data;
+  if (!Array.isArray(rows) || rows.some(item => item?.media_type !== domain || !validId(item.external_id) ||
+      typeof item.title !== 'string' || !item.title.trim() || (item.year != null && !Number.isInteger(item.year))) ||
+      new Set(rows.map(item => item.external_id)).size !== rows.length)
+    return {ok: false, error: 'Invalid catalogue response.'};
+  return result;
+}
 export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}) {
   if (!validId(id)) return invalid<LibraryItem>();
   const body: SeriesLookupAdd | MovieLookupAdd = domain === 'tv'
