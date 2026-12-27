@@ -2,7 +2,7 @@
 // Run after a frontend build with HRRDARR_TEST_BINARY set to a debug build. Peers are loopback only.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startPeers } from './automation-fixture.mjs';
@@ -123,6 +123,28 @@ try {
     assert.ok((await stat(target)).isDirectory());
     const added = (await read('/api/v1/tv/series')).items[0];
     assert.equal(added.settings.profile_name, 'HD - 720p/1080p');
+
+    step('connect files to a title: on request for a series, on adding for a movie');
+    const scan = button('Scan folder for files');
+    await page.getByText('Scan finished. Nothing new was found.').waitFor();
+    await writeFile(join(target, 'Search.series.203.S01E01.1080p.WEB-DL.mkv'), 'fixture media');
+    await scan.click();
+    await page.getByText('Scan finished. 1 file added to the library.').waitFor();
+    await page.getByText('1 associated files').waitFor();
+    assert.equal((await read('/api/v1/tv/series')).items[0].statistics.file_count, 1);
+    await button('Refresh library').click();
+    await page.getByText('List reloaded.', { exact: false }).waitFor();
+    const film = join(root, 'movies', 'Search movie 203 (2030)');
+    await mkdir(film);
+    await writeFile(join(film, 'Search.movie.203.2030.1080p.WEB-DL.mkv'), 'fixture media');
+    await page.goto(origin + '/#/add/movies');
+    await page.getByRole('textbox', { name: 'Search catalogue' }).fill('tmdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
+    await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value === path), film);
+    await button('Add to library').click();
+    await page.getByText('Scan finished. 1 file added to the library.').waitFor();
+    assert.equal((await read('/api/v1/movies')).items[0].statistics.file_count, 1);
 
     step('a folder cannot be used while another one is still opening');
     await page.goto(origin + '/#/setup');
