@@ -74,7 +74,7 @@ const writeCount = (prefix) => writes.filter((w) => w.startsWith(prefix)).length
 
 const urlField = { name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], min: null, max: null, max_length: 2048 };
 const secretField = (name, label) => ({ name, label, kind: 'text', required: false, secret: true, help: '', default: null, options: [], min: null, max: null, max_length: 1024 });
-const NOTIF_SCHEMA = { items: [{ implementation: 'webhook', label: 'Webhook', description: 'HTTP webhook', kind: 'structured', domains: ['tv', 'movies'],
+const NOTIF_SCHEMA = { items: [{ implementation: 'webhook', label: 'Webhook', description: 'HTTP webhook', kind: 'structured', domains: ['tv', 'movies'], tv_events: ['grab', 'import'], movie_events: ['grab', 'import'],
   fields: [urlField, secretField('password', 'Password')] }] };
 const LIST_SCHEMA = { items: [{ implementation: 'rss', label: 'RSS list', description: 'Generic RSS list', domains: ['tv', 'movies'], default_interval_minutes: 360, min_interval_minutes: 60,
   fields: [urlField, secretField('bearer_token', 'Bearer token')] }] };
@@ -195,6 +195,7 @@ async function handle(route) {
       });
     }
   }
+  if (m === 'GET' && p === '/api/v1/movies/lookup') return serveRead(route, 'GET lookup', () => []);
   unknown.push(`${m} ${p}`);
   return json(route, { items: [], total: 0, limit: 50, offset: 0 });
 }
@@ -383,7 +384,19 @@ try {
   step('#53 navigation and a tag catalog change keep the lock');
   const tagReadsBefore = reads.filter((r) => r === '/api/v1/tv/tags').length;
   await go('Tags'); // a successful Tags load bumps the shared tag catalog version
-  await page.getByRole('region', { name: 'Tags settings', exact: true }).getByText('Tags reloaded.', { exact: false }).waitFor();
+  const tagSettings = page.getByRole('region', { name: 'Tags settings', exact: true });
+  await tagSettings.getByText('No tags in this media type.').waitFor();
+  assert.equal(await tagSettings.getByText('Tags reloaded', { exact: false }).count(), 0, 'nobody asked for a reload (#285)');
+  await tagSettings.getByRole('button', { name: 'Reload tags', exact: true }).click();
+  await tagSettings.getByText('Tags reloaded.', { exact: true }).waitFor();
+  await tagSettings.getByLabel('Tag label').fill('kept');
+  await tagSettings.getByRole('button', { name: 'Reload tags', exact: true }).click();
+  await tagSettings.getByText('Tags reloaded. Review the retained label before saving.').waitFor();
+  await tagSettings.getByRole('button', { name: 'Movies', exact: true }).click();
+  await tagSettings.getByText('No tags in this media type.').waitFor();
+  assert.equal(await tagSettings.getByText('Tags reloaded', { exact: false }).count(), 0, 'a switch is not a reload');
+  await tagSettings.getByRole('button', { name: 'TV', exact: true }).click();
+  await tagSettings.getByText('No tags in this media type.').waitFor();
   await go('Connect');
   await page.waitForFunction((n) => performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname === '/api/v1/tv/tags').length > n, tagReadsBefore);
   assert.ok(reads.filter((r) => r === '/api/v1/tv/tags').length > tagReadsBefore, 'the catalog change must reload tags');
@@ -791,7 +804,7 @@ try {
 
   step('#73 delayed failure: the domain switch is blocked, then the control is released');
   const heldMovieRoot = deferred();
-  fault('POST roots:movies', { hold: heldMovieRoot.promise, status: 422, code: 'root_unavailable_or_not_writable', message: 'Unwritable.' });
+  fault('POST roots:movies', { hold: heldMovieRoot.promise, status: 422, code: 'root_unavailable_or_not_writable', message: 'That path could not be confirmed as an accessible, writable directory.' });
   await rootInput.fill('/library/new-movies');
   await addRoot.click();
   await checking.waitFor();
@@ -819,6 +832,12 @@ try {
   assert.equal(await addRoot.isEnabled(), true);
   assert.equal(writeCount('POST /api/v1/tv/root-folders'), 1, 'exactly one root write');
   assert.equal(writeCount('POST /api/v1/movies/root-folders'), 1, 'no write leaked into the other domain');
+  step('#284 resubmitting a saved path clears the earlier success notice');
+  fault('POST roots:tv', { status: 409, code: 'root_exists', message: 'This path is already registered as a root folder.' });
+  await rootInput.fill('/library/tv-66');
+  await addRoot.click();
+  await importer.getByText('This path is already registered as a root folder.').waitFor();
+  assert.equal(await importer.getByText('Added root folder').count(), 0);
   step('#74 a busy page observation keeps the usable root returned by Add selectable');
   const direct = importer.getByRole('button', { name: 'Select /library/tv-66', exact: true });
   assert.equal(await direct.count(), 0, 'no duplicate action when the page has usable folders');
@@ -917,7 +936,7 @@ try {
   assert.ok(await addRoot.isDisabled());
   await checkRoots.click();
   await importer.getByText('Matching root folder found at /library/tv-102.').waitFor();
-  assert.equal(writeCount('POST /api/v1/tv/root-folders'), 2);
+  assert.equal(writeCount('POST /api/v1/tv/root-folders'), 3, 'tv-66, its rejected duplicate (#284) and tv-102');
   await rootItems.filter({ hasText: '/library/tv-102' }).getByRole('button').click();
   await importer.getByRole('heading', { name: '/library/tv-102' }).waitFor();
 
@@ -958,6 +977,19 @@ try {
   await focused(mainHeading);
   await closedWorkspace.waitFor({ timeout: 3000 });
   assert.equal(writes.length, beforeNavigation, 'A quick keyboard transition must not submit a form');
+
+  step('#287 only an answered catalogue search says that nothing matched');
+  await page.goto(`${origin}/#/add/movies`);
+  const noMatches = page.getByText('No matches.', { exact: false });
+  const search = page.getByRole('button', { name: 'Search', exact: true });
+  await page.getByRole('textbox', { name: 'Search catalogue' }).fill('imdb:tt0');
+  fault('GET lookup', { status: 400, code: 'invalid_metadata_input', message: 'Use a title or a valid scoped catalog identifier' });
+  await search.click();
+  await page.getByText('Use a title or a valid scoped catalog identifier').waitFor();
+  await page.waitForFunction(() => !document.body.innerText.includes('Searching catalogue'));
+  assert.equal(await noMatches.count(), 0, 'a failed search did not answer');
+  await search.click();
+  await noMatches.waitFor();
 
   const unexpectedWrites = unknown.filter((u) => !u.startsWith('GET '));
   assert.deepEqual(unexpectedWrites, [], 'no unmocked writes');

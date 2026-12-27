@@ -1,3 +1,4 @@
+/api/v1/artwork/{kind}/{id}/{cover}
 /api/v1/auth/basic
 /api/v1/auth/keys
 /api/v1/auth/keys/{application}/revoke
@@ -44,6 +45,8 @@
 /api/v1/health/transitions
 /api/v1/history
 /api/v1/importlist
+/api/v1/importlist/authorization/complete
+/api/v1/importlist/bulk
 /api/v1/importlist/exclusions
 /api/v1/importlist/exclusions/bulk
 /api/v1/importlist/exclusions/{id}
@@ -88,6 +91,7 @@
 /api/v1/movies/completed-download-handling
 /api/v1/movies/config/naming
 /api/v1/movies/config/naming/examples
+/api/v1/movies/config/naming/title-folder
 /api/v1/movies/credits
 /api/v1/movies/credits/{id}
 /api/v1/movies/custom-filters
@@ -101,6 +105,8 @@
 /api/v1/movies/delay-profiles/schema
 /api/v1/movies/delay-profiles/{id}
 /api/v1/movies/discover
+/api/v1/movies/discover/refresh-commands
+/api/v1/movies/discover/refresh-commands/{id}
 /api/v1/movies/downloaded-scan-commands
 /api/v1/movies/downloaded-scan-commands/{id}
 /api/v1/movies/downloaded-scan-commands/{id}/cancel
@@ -123,6 +129,7 @@
 /api/v1/movies/library-moves/{id}/cancel
 /api/v1/movies/library-moves/{id}/retry
 /api/v1/movies/metadata-consumers
+/api/v1/movies/metadata-consumers/retry
 /api/v1/movies/metadata-consumers/{implementation}
 /api/v1/movies/metadata-consumers/{implementation}/preview
 /api/v1/movies/metadata-consumers/{implementation}/write
@@ -166,6 +173,7 @@
 /api/v1/movies/{id}
 /api/v1/movies/{id}/alternative-titles
 /api/v1/movies/{id}/artwork/{filename}
+/api/v1/movies/{id}/facts
 /api/v1/notifications
 /api/v1/notifications/authorization/complete
 /api/v1/notifications/deliveries
@@ -240,6 +248,7 @@
 /api/v1/tv/completed-download-handling
 /api/v1/tv/config/naming
 /api/v1/tv/config/naming/examples
+/api/v1/tv/config/naming/title-folder
 /api/v1/tv/custom-filters
 /api/v1/tv/custom-filters/{id}
 /api/v1/tv/custom-formats
@@ -271,6 +280,7 @@
 /api/v1/tv/library-moves/{id}/cancel
 /api/v1/tv/library-moves/{id}/retry
 /api/v1/tv/metadata-consumers
+/api/v1/tv/metadata-consumers/retry
 /api/v1/tv/metadata-consumers/{implementation}
 /api/v1/tv/metadata-consumers/{implementation}/preview
 /api/v1/tv/metadata-consumers/{implementation}/write

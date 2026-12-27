@@ -1837,7 +1837,9 @@ async fn fallback_import_uses_winning_client_http() {
     let (code, failed) = request(&ctx.base, "POST", "/api/v1/providers", json!({"name":"failed first client","enabled":true,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":failed_origin,"tv":ctx.download["settings"]["tv"],"movies":null}})).await;
     assert_eq!(code, 201, "{failed}");
     let command = enqueue(&ctx.base, json!({"media_type":"tv","indexer_id":ctx.indexer["id"],"indexer_revision":ctx.indexer["revision"],"client_selection":{"kind":"default"}})).await;
-    let receipt = tokio::time::timeout(Duration::from_secs(30), async {
+    // Only a hang guard. Seven transitions at the worker's one-second pace take 10 to 13 s on an
+    // idle machine, so 30 s failed whenever a many-core run shared the CPU with other tests.
+    let receipt = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let (code, rows) = request(
                 &ctx.base,

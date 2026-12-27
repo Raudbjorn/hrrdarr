@@ -233,6 +233,8 @@ pub struct Database {
     pub(crate) unfiltered_host: std::sync::atomic::AtomicBool,
     pub(crate) deployment: std::sync::OnceLock<std::sync::Arc<crate::health::deployment::Settings>>,
     pub(crate) update_available: std::sync::atomic::AtomicBool,
+    // At most two release evaluations at once; see `search::restrictions::operation`.
+    pub(crate) release_operations: std::sync::Arc<tokio::sync::Semaphore>,
     // Local database file; absent for remote storage.
     path: Option<PathBuf>,
 }
@@ -277,6 +279,7 @@ impl Database {
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
             update_available: Default::default(),
+            release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: Some(path.clone()),
         };
         let conn = db.connect().await?;
@@ -311,6 +314,7 @@ impl Database {
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
             update_available: Default::default(),
+            release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: None,
         };
         migrate(db.connect().await?, None).await?;

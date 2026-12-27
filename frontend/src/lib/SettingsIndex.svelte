@@ -4,6 +4,7 @@
 
 <section class="settings-index">
   <h1>Settings</h1>
+  <p><a href={hashFor('setup')}>Run the setup wizard</a> <span>Folders, quality, download client and indexer in a few steps</span></p>
   <nav aria-label="Settings sections">
     <ul>
       {#each SETTINGS_SECTIONS as section (section.view)}
