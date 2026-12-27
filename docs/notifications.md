@@ -522,7 +522,9 @@ Configure `email` with an SMTP server, port and required STARTTLS (default port 
 or implicit TLS (typically port 465). Both modes verify certificates using platform trust.
 Plaintext and invalid-certificate overrides are unavailable. Set username and sealed password
 together, or leave both unset for a trusted relay. Re-enter the password to change SMTP
-connection settings, including draft tests. From, To, Cc and Bcc take bare addresses.
+connection settings, including draft tests. From, To, Cc and Bcc take bare
+addresses or `Name <user@example.com>`; quote a name that contains a comma. An invalid address
+is refused with the name of its field.
 Use commas for multiple recipients, up to 32 unique recipients per notification.
 Test sends mail to the configured recipients for each selected domain.
 

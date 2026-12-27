@@ -2681,6 +2681,15 @@ async fn email_refuses_cleartext_and_binds_saved_password_to_relay() {
             400
         );
     }
+    let mut invalid = draft.clone();
+    invalid["settings"]["cc"] = json!("hrr-test");
+    let (code, refused) = h.call("POST", "/api/v1/notifications", invalid).await;
+    assert_eq!(code, 400, "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "Cc: \"hrr-test\" is not an email address"
+    );
+    draft["settings"]["from"] = json!("hrrdarr <sender@example.com>");
     let (code, result) = h
         .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
         .await;
