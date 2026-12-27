@@ -66,8 +66,7 @@ export function lastSearchLabel(item: TvWantedItem | MovieWantedItem): string {
 }
 
 export function availabilityLabel(item: MovieWantedItem): string {
-  return item.availability === 'available' ? 'Available' : item.availability === 'unavailable'
-    ? `Not yet available (${item.minimum_availability ?? 'no minimum availability'})` : 'No availability policy';
+  return item.availability === 'available' ? 'Available' : `Not yet available (${item.minimum_availability ?? 'released'})`;
 }
 
 export function monitoredLabel(item: TvWantedItem | MovieWantedItem): string {

@@ -1953,7 +1953,7 @@ export type WantedLastSearchSource = "native" | "imported";
 
 export type WantedMonitored = "monitored" | "unmonitored" | "all";
 
-export type WantedMovieAvailability = "available" | "unavailable" | "ungated";
+export type WantedMovieAvailability = "available" | "unavailable";
 
 export type WantedPage<T> = { media_type: MediaDomain, kind: WantedKind, items: Array<T>, total: number, limit: number, offset: number, sort: WantedSort, direction: WantedDirection, monitored: WantedMonitored, evaluated_at: number, diagnostics: WantedDiagnostics, };
 

@@ -47,7 +47,7 @@
   onMount(()=>{alive=true;void loadProviders();void read();const visibility=()=>{clearTimeout(timer);if(!document.hidden)void read();};document.addEventListener('visibilitychange',visibility);return()=>{alive=false;++version;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);};});
 </script>
 <section class="rss-panel" aria-label="RSS automation">
-  <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Configure a quality profile and background release delays in Library first.</p>
+  <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Titles need a quality profile. Release delays are optional: <a href="#/settings/profiles">Settings → Profiles → Delay profiles</a>.</p>
   <label>RSS media<select bind:value={domain} disabled={busy} onchange={scope}><option value="tv">TV</option><option value="movies">Movies</option></select></label>
   <form onsubmit={e=>{e.preventDefault();void mutate('run');}}>
     <label>RSS indexer<select bind:value={indexerId} disabled={busy||loadingProviders} onchange={chooseIndexer}><option value="">Choose an indexer</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'indexer'))??[] as p(p.id)}<option value={p.id}>{p.name} · revision {p.revision}</option>{/each}</select></label>

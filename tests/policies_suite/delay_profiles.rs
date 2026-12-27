@@ -149,13 +149,14 @@ async fn delay_http_order_selection_cas_and_wake() {
         let (status, all) = request(&base, "GET", path, Value::Null).await;
         assert_eq!(status, 200);
         assert_eq!(all["configured"], false);
-        assert_eq!(
-            all["profiles"][0]["settings"]["semantics"],
-            "legacy_age_only"
-        );
+        // Nothing saved: the documented defaults are what applies, not a refusal (#440).
+        let defaults = hrrdarr::delay_profiles::Input::default().settings;
+        let shown = &all["profiles"][0]["settings"];
+        assert_eq!(shown["semantics"], "profile");
+        assert_eq!(shown["usenet_delay_minutes"], 0);
         assert!(matches!(
             hrrdarr::delay_profiles::select(&c, media, 1).await.unwrap(),
-            hrrdarr::delay_profiles::EffectiveDelay::Unconfigured { revision: 1 }
+            hrrdarr::delay_profiles::EffectiveDelay::Profile { revision: 1, settings, .. } if settings == defaults
         ));
         let (status, all) = request(
             &base,
@@ -724,4 +725,28 @@ async fn legacy_source_with_newer_score_fields_stays_archived() {
         scalar(&c, "SELECT delay_profile_version FROM snapshot_imports").await,
         0
     );
+}
+
+/// #366: an untouched domain accepts a tagged profile, and its defaults stay in effect behind it.
+#[tokio::test]
+async fn the_first_tagged_profile_needs_no_saved_fallback() {
+    for (d, tag) in [("tv", 10), ("movies", 11)] {
+        let s = Scratch::new();
+        let db = Arc::new(Database::open_local(s.0.join("db")).await.unwrap());
+        let c = db.connect().await.unwrap();
+        let sql = format!("INSERT INTO tags(id,media_type,label)VALUES({tag},'{d}','first')");
+        c.execute(&sql, ()).await.unwrap();
+        let (base, _server) = server(db.clone()).await;
+        let path = format!("/api/v1/{d}/delay-profiles");
+        let (_, before) = request(&base, "GET", &path, Value::Null).await;
+        assert_eq!(before["configured"], false);
+        let body = json!({"revision":before["revision"],"profile":input(&[tag],60)});
+        let (status, after) = request(&base, "POST", &path, body).await;
+        assert_eq!(status, 201, "{after}");
+        assert_eq!(after["configured"], true);
+        assert_eq!(after["availability_delay_days"], 0);
+        assert_eq!(after["profiles"].as_array().unwrap().len(), 2);
+        assert_eq!(after["profiles"][0]["tag_ids"], json!([tag]));
+        assert_eq!(after["profiles"][1], before["profiles"][0]);
+    }
 }

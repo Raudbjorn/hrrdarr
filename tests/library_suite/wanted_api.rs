@@ -401,7 +401,7 @@ async fn missing_and_cutoff_lists_classify_both_domains_without_writes() {
     assert_eq!(movie_cutoff["items"][1]["file"]["quality_id"], 1);
     assert_eq!(movie_cutoff["items"][0]["cutoff"]["threshold_rank"], 2);
 
-    // Ungated: with no persisted movie availability policy, background applies no veto.
+    // Without a saved adjustment each movie is still rated by its own minimum availability (#337).
     observer
         .execute(
             "DELETE FROM release_delay_policies WHERE media_type='movies'",
@@ -409,8 +409,8 @@ async fn missing_and_cutoff_lists_classify_both_domains_without_writes() {
         )
         .await
         .unwrap();
-    let ungated = get(base, "/api/v1/movies/wanted/missing").await;
-    assert_eq!(ungated["items"][1]["availability"], "ungated");
+    let unsaved = get(base, "/api/v1/movies/wanted/missing").await;
+    assert_eq!(unsaved["items"], movies["items"]);
     assert_eq!(
         ids(&get(base, "/api/v1/movies/wanted/missing?availability=available").await),
         [1, 2]
