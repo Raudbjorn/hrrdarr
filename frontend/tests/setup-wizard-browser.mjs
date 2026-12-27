@@ -150,11 +150,11 @@ try {
     await page.goto(origin + '/#/add/tv');
     await catalogue.fill('tvdb:203');
     await button('Search').click();
-    await page.getByRole('button', { name: /^Search series 203 / }).click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search series 203/ }).click();
     await page.goto(origin + '/#/add/movies');
     await catalogue.fill('tmdb:203');
     await button('Search').click();
-    await page.getByRole('button', { name: /^Search movie 203 / }).click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
     const tvAnswer = page.waitForResponse(`**/api/v1/tv/root-folders/${defaults.tv.root_folder_id}`);
     releaseTv();
     await tvAnswer;
