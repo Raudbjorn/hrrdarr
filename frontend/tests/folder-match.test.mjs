@@ -24,3 +24,12 @@ test('only one exact title and year is chosen without a person', () => {
   assert.equal(certainMatch(folderIdentity('Amelie & Co (2001)', 'movies'), [result('Amélie: and Co.', 2001, 5)])?.external_id, 5);
   assert.equal(certainMatch(folderIdentity('?? (2001)', 'movies'), [result('!!', 2001)]), null);
 });
+
+test('an ID lookup must be unique and agree with every tag', () => {
+  const movie = { ...result('The Matrix', 1999, 603), imdb_id: 'tt0133093' };
+  const folder = folderIdentity('The Matrix (1999) {tmdb-603} [IMDB-TT0133093]', 'movies');
+  assert.equal(certainMatch(folder, [movie]), movie);
+  assert.equal(certainMatch(folder, [movie, movie]), null);
+  assert.equal(certainMatch(folder, [{ ...movie, imdb_id: 'tt0000001' }]), null);
+  assert.equal(certainMatch(folder, [{ ...movie, external_id: 1 }]), null);
+});

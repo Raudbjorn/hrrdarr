@@ -20,7 +20,7 @@ export function folderIdentity(name: string, domain: MediaDomain): FolderIdentit
     const key = source.toLowerCase();
     // The TV catalogue is searched by TVDB ID only; the movie catalogue by TMDB or IMDb ID.
     const usable = domain === 'tv' ? key === 'tvdb' : key !== 'tvdb';
-    if (usable && (key === 'imdb') === id.startsWith('tt')) ids.push(`${key}:${id}`);
+    if (usable && (key === 'imdb') === id.toLowerCase().startsWith('tt')) ids.push(`${key}:${id.toLowerCase()}`);
     return ' ';
   }).replace(/\s+/g, ' ').trim();
   const match = YEAR.exec(bare);
@@ -34,8 +34,15 @@ function comparable(title: string): string {
   return title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{N}]/gu, '');
 }
 
-/** The only result with the folder's exact title and year, or null when a person has to choose. */
+/** A unique result matching every ID or the exact title and year, or null when a person has to choose. */
 export function certainMatch(folder: FolderIdentity, results: readonly LookupResult[]): LookupResult | null {
+  if (folder.ids.length) {
+    // Never let one ID overrule another or fall back to a similarly named title.
+    const item = results.length === 1 ? results[0] : null;
+    if (!item) return null;
+    const key = item.media_type === 'tv' ? 'tvdb' : 'tmdb';
+    return folder.ids.every(id => id === `${key}:${item.external_id}` || id === `imdb:${item.imdb_id}`) ? item : null;
+  }
   const title = comparable(folder.title);
   if (folder.year === null || !title) return null;
   const exact = results.filter(result => result.year === folder.year && comparable(result.title) === title);

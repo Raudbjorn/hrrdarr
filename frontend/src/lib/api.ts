@@ -347,7 +347,7 @@ export const listDirectories = (path: string) =>
 export const libraryDirectoryType = (path:string) =>
   request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();
-export const lookupLibrary = (domain: MediaDomain, term: string) => request<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, undefined, undefined, true, 35_000);
+export const lookupLibrary = (domain: MediaDomain, term: string, signal?: AbortSignal) => send<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, {signal}, undefined, true, 35_000);
 export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}) {
   if (!validId(id)) return invalid<LibraryItem>();
   const body: SeriesLookupAdd | MovieLookupAdd = domain === 'tv'

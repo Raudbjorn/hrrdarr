@@ -248,15 +248,20 @@
   // Looks up every folder nobody has touched yet, a few at a time. Only an ID tag or one exact
   // title and year selects a match; other results are listed for a person to choose from.
   const MATCH_CONCURRENCY = 3, MATCH_FAILURE_LIMIT = 3;
-  let matching = $state(false), matchVersion = 0, matchTotal = $state(0), matchDone = $state(0), matchNotice = $state('');
+  let activeMatch: AbortController | undefined;
+  let matching = $state(false), matchTotal = $state(0), matchDone = $state(0), matchNotice = $state('');
   const untouched = (row: Row) => row.phase === 'idle' && !row.manual && !row.choice && !row.searching && (!row.searched || row.searchError !== '');
   const unmatched = $derived(rows.filter(untouched).length);
   function stopMatching() {
-    ++matchVersion; matching = false;
+    activeMatch?.abort();
+    matching = false;
+    rows = rows.map(row => row.searching && !row.manual ? {...row, searching: false} : row);
   }
   async function matchByName() {
-    const version = ++matchVersion, scope = domain;
-    const current = () => alive && version === matchVersion && scope === domain;
+    stopMatching();
+    activeMatch = new AbortController();
+    const { signal } = activeMatch, scope = domain;
+    const current = () => alive && !signal.aborted && scope === domain;
     const queue = rows.filter(untouched).map(row => row.key);
     matchNotice = ''; matchDone = 0; matchTotal = queue.length;
     if (!queue.length) { matching = false; return; }
@@ -268,8 +273,8 @@
         if (key === undefined) return;
         const row = rows.find(candidate => candidate.key === key);
         if (row && untouched(row)) {
-          const answered = await matchRow(row, scope);
-          failures = answered ? 0 : failures + 1;
+          const answered = await matchRow(row, scope, signal);
+          if (failures < MATCH_FAILURE_LIMIT) failures = answered ? 0 : failures + 1;
         }
         if (current()) matchDone++;
       }
@@ -280,22 +285,16 @@
     if (failures >= MATCH_FAILURE_LIMIT && queue.length) matchNotice = 'Automatic matching stopped because the catalogue is not answering.';
   }
   // Returns whether the catalogue answered.
-  async function matchRow(row: Row, scope: MediaDomain): Promise<boolean> {
+  async function matchRow(row: Row, scope: MediaDomain, signal: AbortSignal): Promise<boolean> {
     const folder = folderIdentity(row.folder.name, scope);
     updateRow(row.key, { searching: true, searchError: '', results: [] });
     const settle = (patch: Partial<Row>) => {
-      if (!alive || scope !== domain) return;
-      // Skipping the folder during its search wins over the answer.
-      const skipped = rows.find(candidate => candidate.key === row.key)?.skipped;
-      updateRow(row.key, skipped ? { searching: false } : { searching: false, searched: true, ...patch });
+      if (!alive || signal.aborted || scope !== domain) return;
+      const latest = rows.find(candidate => candidate.key === row.key);
+      if (!latest || latest.manual || step !== 'folders') return;
+      updateRow(row.key, { searching: false, searched: true, ...patch });
     };
-    for (const id of folder.ids) {
-      const found = await lookupLibrary(scope, id);
-      if (!found.ok) { settle({ searchError: found.error }); return false; }
-      const choice = found.data.find(item => item.media_type === scope);
-      if (choice) { settle({ choice, included: true, matchedByName: true }); return true; }
-    }
-    const result = await lookupLibrary(scope, folder.term);
+    const result = await lookupLibrary(scope, folder.ids[0] ?? folder.term, signal);
     if (!result.ok) { settle({ searchError: result.error }); return false; }
     const results = result.data.filter(item => item.media_type === scope);
     const choice = certainMatch(folder, results);
@@ -308,7 +307,7 @@
     updateRow(row.key, { searching: true, searchError: '', searched: false, results: [], manual: true });
     const scope = domain;
     const result = await lookupLibrary(scope, term);
-    if (!alive || scope !== domain) return;
+    if (!alive || scope !== domain || !rows.some(item => item.key === row.key && item.searching && item.manual && !item.skipped)) return;
     if (result.ok) updateRow(row.key, { searching: false, searched: true, results: result.data.filter(item => item.media_type === scope) });
     else updateRow(row.key, { searching: false, searched: true, searchError: result.error });
   }
@@ -319,7 +318,7 @@
     updateRow(row.key, { choice: null, included: false, matchedByName: false, manual: true, searched: row.results.length > 0, searchError: '' });
   }
   function toggleSkip(row: Row) {
-    updateRow(row.key, row.skipped ? { skipped: false } : { skipped: true, manual: true, included: false, choice: null, matchedByName: false, results: [], searched: false });
+    updateRow(row.key, row.skipped ? { skipped: false } : { skipped: true, searching: false, manual: true, included: false, choice: null, matchedByName: false, results: [], searched: false });
   }
   function toggleIncluded(row: Row) {
     if (!row.choice) return;
@@ -466,7 +465,7 @@
     if (initial) openRoot(initial); else void loadRoots(0);
     const visible = () => { clearTimeout(pollTimer); if (!document.hidden) void pollRescans(); };
     document.addEventListener('visibilitychange', visible);
-    return () => { alive = false; ++matchVersion; ++rootsVersion; ++foldersVersion; clearTimeout(pollTimer); document.removeEventListener('visibilitychange', visible); };
+    return () => { alive = false; activeMatch?.abort(); ++rootsVersion; ++foldersVersion; clearTimeout(pollTimer); document.removeEventListener('visibilitychange', visible); };
   });
 </script>
 
@@ -540,7 +539,7 @@
 
   {#if step === 'folders' && selectedRoot}
     <div class="step-body">
-      <div class="section-heading"><h2>{selectedRoot.path}</h2><button disabled={foldersLoading} onclick={refreshFolders}>{foldersLoading ? 'Refreshing…' : 'Refresh folder list'}</button></div>
+      <div class="section-heading"><h2>{selectedRoot.path}</h2><button disabled={foldersLoading || matching} onclick={refreshFolders}>{foldersLoading ? 'Refreshing…' : 'Refresh folder list'}</button></div>
       {#if foldersError}<p role="alert" class="error">{foldersError}</p>{/if}
       {#if rows.length === 0}
         <p>No unmapped folders under this root. Every folder here already belongs to your library.</p>
@@ -568,7 +567,7 @@
                 <button onclick={() => changeMatch(row)}>Change match for {row.folder.name}</button>
               {:else}
                 <form onsubmit={(event) => { event.preventDefault(); void searchFolder(row); }}>
-                  <label>Search catalogue for {'"'}{row.folder.name}{'"'}<input bind:value={row.term} maxlength="256" /></label>
+                  <label>Search catalogue for {'"'}{row.folder.name}{'"'}<input bind:value={row.term} oninput={() => { row.manual = true; row.searching = false; }} maxlength="256" /></label>
                   <button disabled={row.searching}>{row.searching ? 'Searching…' : `Search for ${row.folder.name}`}</button>
                 </form>
                 {#if row.searchError}<p role="alert" class="error">{row.searchError}</p>{/if}
@@ -588,7 +587,7 @@
       {/if}
       <div class="actions">
         <button disabled={switchingLocked} onclick={() => onroute(hashFor('import-existing'))}>Back to root folders</button>
-        <button class="primary" disabled={importable.length === 0} onclick={() => step = 'summary'}>Review {importable.length} selected folder(s)</button>
+        <button class="primary" disabled={matching || foldersLoading || importable.length === 0} onclick={() => step = 'summary'}>Review {importable.length} selected folder(s)</button>
       </div>
     </div>
   {/if}
@@ -623,7 +622,7 @@
 
   {#if step === 'progress'}
     <div class="step-body">
-      <div class="section-heading"><h2>Import progress</h2><button disabled={foldersLoading} onclick={refreshFolders}>{foldersLoading ? 'Refreshing…' : 'Refresh root folder observation'}</button></div>
+      <div class="section-heading"><h2>Import progress</h2><button disabled={foldersLoading || matching} onclick={refreshFolders}>{foldersLoading ? 'Refreshing…' : 'Refresh root folder observation'}</button></div>
       {#if foldersError}<p role="alert" class="error">{foldersError}</p>{/if}
       <ul class="rows">
         {#each importable as row (row.key)}

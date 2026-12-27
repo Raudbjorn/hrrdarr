@@ -1080,8 +1080,6 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
 [i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
 [i139]: https://github.com/Raudbjorn/hrrdarr/issues/139
-[i292]: https://github.com/Raudbjorn/hrrdarr/issues/292
-[i348]: https://github.com/Raudbjorn/hrrdarr/issues/348
 
 [ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
 [pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
@@ -1128,5 +1126,3 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i137]: https://github.com/Raudbjorn/hrrdarr/issues/137
 [i138]: https://github.com/Raudbjorn/hrrdarr/issues/138
 [i139]: https://github.com/Raudbjorn/hrrdarr/issues/139
-[i292]: https://github.com/Raudbjorn/hrrdarr/issues/292
-[i348]: https://github.com/Raudbjorn/hrrdarr/issues/348

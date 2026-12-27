@@ -89,9 +89,22 @@ assert.ok(!tvRoot.unmapped_folders.some(f => f.name === 'Fixture Import Show'), 
 await navigate(page, 'Library');
 await navigate(page, 'Import existing');
 await panel.getByRole('button', { name: 'Movies', exact: true }).click();
+// Stop an outstanding automatic lookup before allowing the real lookup to run.
+const lookup = '**/api/v1/movies/lookup?*';
+const held = page.waitForRequest(lookup);
+const release = Promise.withResolvers();
+await page.route(lookup, async route => {
+  await release.promise;
+  await route.abort();
+}, { times: 1 });
 await addAndSelectRoot(moviePath);
 await panel.getByRole('heading', { name: moviePath, exact: true }).waitFor();
-// The folder names one exact title and year, so it is preselected without a search.
+await held;
+await panel.getByRole('button', { name: 'Stop matching' }).click();
+release.resolve();
+assert.equal(await panel.getByRole('checkbox', { name: 'Fixture movie (2021)' }).isChecked(), false);
+await panel.getByRole('button', { name: /^Match .* remaining folder/ }).click();
+// A fresh lookup has one exact title and year, so manual search is unnecessary.
 await panel.getByText('Matched by folder name', { exact: true }).waitFor();
 assert.equal(await panel.getByRole('checkbox', { name: 'Fixture movie (2021)' }).isChecked(), true);
 await panel.getByRole('button', { name: /^Review 1 selected folder/ }).click();
