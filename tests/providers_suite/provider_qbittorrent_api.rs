@@ -565,6 +565,7 @@ async fn bypass_and_expired_sid_reads_are_scoped_bounded_and_redacted() -> Resul
     // Run bypass after SID scenarios too: per-operation cookies must never become ambient credentials.
     for mode in [0, 1, 2, 3, 0] {
         let mut input = base.clone();
+        input["name"] = json!(format!("Auth fixture {}", uuid::Uuid::new_v4()));
         if mode != 0 {
             input["credentials"] = json!({"kind":"username_password","username":SESSION_USER,"password":SESSION_PASSWORD});
         }

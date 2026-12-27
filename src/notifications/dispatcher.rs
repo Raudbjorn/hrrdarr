@@ -423,9 +423,7 @@ impl Dispatcher {
                     .await?;
                 let body = serde_json::from_slice(&response.body)
                     .map_err(|_| permanent("invalid_receipt"))?;
-                if !accepted(&config, msg, request, &body) {
-                    return Err(permanent("invalid_receipt"));
-                }
+                accepted(&config, msg, request, &body).map_err(permanent)?;
             } else {
                 self.transport.send(request).await?;
             }

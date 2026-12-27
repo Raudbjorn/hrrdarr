@@ -1046,3 +1046,59 @@ async fn download_client_capacity_enforces_domain_bounds_across_implementations_
     assert_eq!(seeded_ids.len(), 127);
     server.abort();
 }
+
+/// #291: a name identifies one indexer or one download client.
+#[tokio::test]
+async fn provider_names_are_unique_within_a_kind_and_old_duplicates_stay_editable()
+-> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let (address, server) = serve(db.clone(), None).await;
+    let route = "/api/v1/providers";
+    let indexer = |name: &str, implementation: &str| json!({"name":name,"enabled":false,"priority":10,"settings":{"implementation":implementation,"endpoint":"http://127.0.0.1:9/feed","tv":{"categories":[5030],"anime_categories":[]},"movies":null}});
+    let client = json!({"name":"Alpha","enabled":false,"priority":10,"settings":{"implementation":"qbittorrent","endpoint":"http://127.0.0.1:9","tv":{"category":"tv","imported_category":null,"recent_priority":0,"older_priority":0},"movies":null}});
+    let post = async |body: Value| request(address, "POST", route, &body.to_string()).await;
+    let (status, alpha) = post(indexer("Alpha", "torznab")).await;
+    assert_eq!(status, 201, "{alpha}");
+    for (name, implementation) in [("Alpha", "torznab"), (" aLPHA ", "newznab")] {
+        let (status, refused) = post(indexer(name, implementation)).await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["error"]["code"], "provider_name_conflict");
+        assert_eq!(
+            refused["error"]["message"],
+            "Name: another provider already uses this name"
+        );
+    }
+    // A download client is chosen from its own list, so it may share an indexer's name.
+    assert_eq!(post(client.clone()).await.0, 201);
+    assert_eq!(post(client).await.0, 409);
+    let (status, beta) = post(indexer("Beta", "newznab")).await;
+    assert_eq!(status, 201, "{beta}");
+
+    let put = async |row: &Value, name: &str| {
+        let mut body = indexer(name, row["settings"]["implementation"].as_str().unwrap());
+        body["revision"] = row["revision"].clone();
+        let path = format!("{route}/{}", row["id"].as_str().unwrap());
+        request(address, "PUT", &path, &body.to_string()).await
+    };
+    assert_eq!(put(&beta, "ALPHA").await.0, 409);
+    let (status, alpha) = put(&alpha, "ALPHA").await;
+    assert_eq!(
+        status, 200,
+        "a provider may change its own name's case: {alpha}"
+    );
+    // Duplicates from before this rule: editing one must not require renaming it first.
+    let c = db.connect().await?;
+    c.execute(
+        "UPDATE providers SET name='ALPHA',revision=revision+1 WHERE id=?",
+        [beta["id"].as_str().unwrap()],
+    )
+    .await?;
+    let mut beta = beta;
+    beta["revision"] = json!(beta["revision"].as_i64().unwrap() + 1);
+    let (status, beta) = put(&beta, "ALPHA").await;
+    assert_eq!(status, 200, "{beta}");
+    assert_eq!(put(&beta, "Beta").await.0, 200);
+    server.abort();
+    Ok(())
+}

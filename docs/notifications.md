@@ -346,6 +346,12 @@ result (`pong` for a ping, `OK` otherwise). An HTTP success with an invalid RPC 
 as `invalid_receipt`. GUI and admin messages can also report non-library events. Renames suppress
 those messages while still permitting library updates.
 
+Join and Pushsafer report refusals in the body of an HTTP success. A refused key fails as
+`authentication`, any other refusal as `rejected` and an unreadable body as `invalid_receipt`; none
+is retried. Telegram, Pushover, Pushbullet, Prowl and Pushcut were seen to refuse an invalid key with
+a 4xx status, which already fails. Simplepush answers `OK` to any key, so a wrong key cannot be
+detected.
+
 ## Not claimed
 
 * A Trakt collection write that was acknowledged just before a crash, and whose delivery is
