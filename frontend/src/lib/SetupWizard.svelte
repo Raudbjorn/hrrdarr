@@ -114,12 +114,12 @@
     if (!failed) await go(1);
   }
 
-  async function persist(): Promise<boolean> {
+  async function persist(replace: boolean): Promise<boolean> {
     const choices = { tv: { root: roots.tv, profile: roots.tv === null ? null : profile.tv }, movies: { root: roots.movies, profile: roots.movies === null ? null : profile.movies } };
     // Reread before writing: these preferences are shared, and another editor may be open.
     for (let attempt = 0; ; attempt++) {
       const current = await getUiSettings();
-      const saved = current.ok ? await saveUiSettings(withDefaults(current.data, choices)) : current;
+      const saved = current.ok ? await saveUiSettings(withDefaults(current.data, choices, replace)) : current;
       if (!alive) return false;
       if (saved.ok) { onsaved(saved.data); return true; }
       if (saved.status === 409 && attempt < 2) continue;
@@ -127,16 +127,17 @@
       return false;
     }
   }
+  /** Every folder was checked on the way here, so a library without one was left out on purpose. */
   async function saveQuality() {
     busy = 'Saving…'; error = '';
-    const saved = await persist();
+    const saved = await persist(true);
     busy = '';
     if (saved) await go(2);
   }
   /** Skipping is a choice too: saving records it, so the wizard never opens by itself again. */
   async function skip() {
     busy = 'Saving…'; error = '';
-    const saved = await persist();
+    const saved = await persist(false);
     busy = '';
     if (saved) onclose(hashFor('library'));
   }
@@ -258,7 +259,7 @@
       <summary>{clients.length ? 'Add another client' : 'Client details'}</summary>
       <form onsubmit={event => { event.preventDefault(); void addClient(); }}>
         <label>Client
-          <select bind:value={clientKind} disabled={!!busy} onchange={() => { clientAddress = spec.endpoint; error = ''; }}>
+          <select bind:value={clientKind} disabled={!!busy} onchange={event => { clientAddress = clientSpec(event.currentTarget.value as ClientKind).endpoint; error = ''; }}>
             {#each CLIENTS as item (item.kind)}<option value={item.kind}>{item.label} ({item.transfer === 'torrent' ? 'torrents' : 'Usenet'})</option>{/each}
           </select>
         </label>

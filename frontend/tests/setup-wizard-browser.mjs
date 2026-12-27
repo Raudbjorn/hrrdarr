@@ -74,6 +74,10 @@ try {
 
     step('refuse to store a client that cannot connect');
     await heading('Connect a download client');
+    for (const [kind, address] of [['transmission', '9091/transmission'], ['sabnzbd', '8080/sabnzbd'], ['nzbget', '6789'], ['qbittorrent', '8080']]) {
+      await page.getByRole('combobox', { name: /^Client/ }).selectOption(kind);
+      assert.equal(await field('Address').inputValue(), `http://127.0.0.1:${address}`);
+    }
     await field('Address').fill('http://127.0.0.1:9');
     await button('Test and save').click();
     await alert('No answer from qBittorrent at http://127.0.0.1:9. Check that it is running');
@@ -135,6 +139,18 @@ try {
     const kept = (await read('/api/v1/config/ui')).library;
     assert.ok(kept.tv.root_folder_id && kept.movies.root_folder_id && kept.tv.quality_profile_id);
     await page.goto(origin + '/#/setup');
+    await heading('Where is your media?');
+
+    step('finishing without a library forgets its defaults but not the other one');
+    await field('TV folder').fill('');
+    await button('Continue').click();
+    await heading('What quality do you want?');
+    await button('Continue').click();
+    await heading('Connect a download client');
+    const { library } = await read('/api/v1/config/ui');
+    assert.deepEqual([library.tv.root_folder_id, library.tv.quality_profile_id], [undefined, undefined]);
+    assert.ok(library.movies.root_folder_id && library.movies.quality_profile_id);
+    await page.reload();
     await heading('Where is your media?');
 
     step('fit a phone');

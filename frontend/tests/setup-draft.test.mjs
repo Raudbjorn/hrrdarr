@@ -64,6 +64,11 @@ test('defaults change only the wizard fields and leave the input alone', () => {
   // Skipping without a choice must not move anyone's starting library.
   const none = { root: null, profile: null };
   assert.deepEqual(withDefaults(saved, { tv: none, movies: none }), saved);
+  // Completing the wizard without TV forgets its old defaults, and nothing else.
+  const movies = { root: 2, profile: 12 };
+  const { root_folder_id: _, ...cleared } = saved.library.tv;
+  assert.deepEqual(withDefaults(saved, { tv: none, movies }, true).library.tv, cleared);
+  assert.deepEqual(withDefaults(saved, { tv: none, movies }, true).library.movies, { ...view, root_folder_id: 2, quality_profile_id: 12 });
 });
 
 test('folder names are safe path components', () => {

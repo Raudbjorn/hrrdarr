@@ -99,13 +99,18 @@ export function chooseProfile(profiles: readonly QualityProfileSummary[], saved?
   return (profiles.find(p => p.id === saved) ?? profiles.find(isRecommended) ?? profiles[0])?.id ?? null;
 }
 
-/** Only the wizard's own fields change; every other shared preference is carried over. */
-export function withDefaults(settings: UiSettings, choices: Record<MediaDomain, { root: number | null; profile: number | null }>): UiSettings {
+/**
+ * Only the wizard's own fields change; every other shared preference is carried over.
+ * With `replace`, a missing choice clears the saved default; otherwise it leaves it alone.
+ */
+export function withDefaults(settings: UiSettings, choices: Record<MediaDomain, { root: number | null; profile: number | null }>, replace = false): UiSettings {
   const next = structuredClone(settings);
   for (const domain of DOMAINS) {
     const { root, profile } = choices[domain];
     if (root !== null) next.library[domain].root_folder_id = root;
+    else if (replace) delete next.library[domain].root_folder_id;
     if (profile !== null) next.library[domain].quality_profile_id = profile;
+    else if (replace) delete next.library[domain].quality_profile_id;
   }
   // Somebody who only keeps movies should not land on an empty TV library.
   if (choices.tv.root === null && choices.movies.root !== null) next.library.default_domain = 'movies';
