@@ -4,9 +4,9 @@
   import { rescanSettled, rescanText } from './rescan-state';
   import type { MediaDomain, RescanCommand } from './api.generated';
 
-  // `start` scans once on arrival, for a title that was just added with its folder.
-  let { domain, id, start = false, disabled, oncomplete }: {
-    domain: MediaDomain; id: number; start?: boolean; disabled: boolean; oncomplete: (command: RescanCommand) => void;
+  // Scan once on arrival, for a title that was just added with its folder.
+  let { domain, id, consumeStart, disabled, oncomplete }: {
+    domain: MediaDomain; id: number; consumeStart: () => boolean; disabled: boolean; oncomplete: (command: RescanCommand) => void;
   } = $props();
   const POLL_MS = 2000;
   let command = $state<RescanCommand | null>(null), requesting = $state(false), error = $state('');
@@ -42,7 +42,7 @@
       : 'Files of this title are being imported or moved. Scan again when that has finished.';
   }
   onMount(() => {
-    if (start) void scan();
+    if (consumeStart()) void scan();
     return () => { alive = false; clearTimeout(timer); };
   });
 </script>

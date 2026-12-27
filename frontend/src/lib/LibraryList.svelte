@@ -105,7 +105,7 @@
 
 <aside aria-label="Library collection" aria-busy={loading}>
   <div class="row"><h2>{collection}</h2><button disabled={loading} onclick={()=>{load(page?.offset??0);reloaded=true;}}>Refresh library</button></div>
-  {#if reloaded && !loading}<p role="status">List reloaded. To look for files on disk, open a title and scan its folder.</p>{/if}
+  {#if reloaded && !loading}<p role="status">Refresh library only reloads the list. To look for files on disk, open a title and scan its folder.</p>{/if}
   <LibraryFilters {domain} active={savedFilter} disabled={loading||locked}
     onapply={next=>{clearSelection();onfilter(next);}} />
   {#if loading}<p role="status">Loading library…</p>{/if}

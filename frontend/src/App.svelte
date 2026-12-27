@@ -275,6 +275,11 @@
   let newPreset=$state<EpisodeMonitoringPreset | ''>('');
   let conflictingItem=$state<LibraryItem|null>(null), searchAddedId:number|null=null;
   let scanAdded=$state('');
+  function consumeAddedScan() {
+    if (!selected || scanAdded !== `${selected.media_type}:${selected.id}`) return false;
+    scanAdded = '';
+    return true;
+  }
   let moveEditor = $state<ReturnType<typeof LibraryMoves>>();
   let moveWriting = $state(false);
   function moveSelection(ids:number[], owners:LibraryItem[]=page?.items ?? []){
@@ -779,8 +784,8 @@
         <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated files · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
-        {#if view === 'library'}{#key `${selected.media_type}:${selected.id}`}<FolderScan domain={selected.media_type} id={selected.id} start={scanAdded===`${selected.media_type}:${selected.id}`}
-          disabled={libraryLocked || fileDirty} oncomplete={command=>{scanAdded='';if(command.files_adopted||command.files_removed)refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
+        {#if view === 'library'}{#key `${selected.media_type}:${selected.id}`}<FolderScan domain={selected.media_type} id={selected.id} consumeStart={consumeAddedScan}
+          disabled={libraryLocked || fileDirty} oncomplete={command=>{if(command.files_adopted||command.files_removed)refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
         {#key `${selected.media_type}:${selected.id}`}<MetadataRefreshPanel target={selected.media_type === 'tv' ? {media_type:'tv',series_id:selected.id} : {media_type:'movies',movie_id:selected.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
         {#if view === 'library' && selected.media_type === 'movies'}{#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}{/if}
         <details><summary>Library settings</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>

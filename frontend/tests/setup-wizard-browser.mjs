@@ -134,7 +134,7 @@ try {
     await page.getByText('1 associated files').waitFor();
     assert.equal((await read('/api/v1/tv/series')).items[0].statistics.file_count, 1);
     await button('Refresh library').click();
-    await page.getByText('List reloaded.', { exact: false }).waitFor();
+    await page.getByText('Refresh library only reloads the list.', { exact: false }).waitFor();
     const film = join(root, 'movies', 'Search movie 203 (2030)');
     await mkdir(film);
     await writeFile(join(film, 'Search.movie.203.2030.1080p.WEB-DL.mkv'), 'fixture media');
