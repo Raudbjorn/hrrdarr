@@ -95,11 +95,11 @@
   <button disabled={busy} onclick={() => { notice = ''; void load(); }}>Reload custom formats</button>
   {#if loading}<p role="status">Loading custom formats…</p>{:else if schema}
     {#if formats.length === 0}<p>No custom formats in this library.</p>{/if}
-    <ul>{#each formats as format (format.id)}<li><button disabled={busy || uncertain} aria-pressed={selected === format.id} onclick={() => edit(format)}>{format.name}</button><span>{format.specifications.length} conditions</span></li>{/each}</ul>
+    <ul>{#each formats as format (format.id)}<li><button disabled={busy || uncertain} aria-pressed={selected === format.id} onclick={() => edit(format)}>{format.name}</button><span>{format.specifications.length} {format.specifications.length === 1 ? 'condition' : 'conditions'}</span></li>{/each}</ul>
     <button disabled={busy || uncertain || formats.length >= schema.max_formats} onclick={() => edit()}>New custom format</button>
     <details><summary>Import or export JSON</summary>
       <label>JSON format<select aria-label="JSON format" bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">Native</option><option value="community">Sonarr / Radarr community</option></select></label>
-      <label>Custom format JSON<textarea aria-label="Custom format JSON" rows="8" maxlength="73728" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
+      <label>Custom format JSON<textarea aria-label="Custom format JSON" rows="8" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
       <p>Choose the document format and library domain explicitly. Up to 72 KiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.</p>
       <button disabled={busy || uncertain} onclick={applyJson}>Apply JSON to new draft</button>
       <button disabled={busy || uncertain || !draft} onclick={exportJson}>Export draft as JSON</button>

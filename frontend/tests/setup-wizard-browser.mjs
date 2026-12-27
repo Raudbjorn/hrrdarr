@@ -2,7 +2,7 @@
 // Run after a frontend build with HRRDARR_TEST_BINARY set to a debug build. Peers are loopback only.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startPeers } from './automation-fixture.mjs';
@@ -125,6 +125,48 @@ try {
     const added = (await read('/api/v1/tv/series')).items[0];
     assert.equal(added.settings.profile_name, 'HD - 720p/1080p');
 
+    step('connect files to a title: on request for a series, on adding for a movie');
+    const scan = button('Scan folder for files');
+    await page.getByText('Scan finished. Nothing new was found.').waitFor();
+    await writeFile(join(target, 'Search.series.203.S01E01.1080p.WEB-DL.mkv'), 'fixture media');
+    // A same-title detail reload must keep the in-flight scan and its eventual file count.
+    const holdScan = Promise.withResolvers();
+    await page.route('**/api/v1/tv/rescan-commands', async route => {
+      await holdScan.promise;
+      await route.continue();
+    }, { times: 1 });
+    // Keep the real file commit but simulate a retry reporting only its final attempt.
+    await page.route('**/api/v1/tv/rescan-commands/*', async route => {
+      const response = await route.fetch();
+      const command = await response.json();
+      if (command.status === 'succeeded') {
+        await route.fulfill({ response, json: { ...command, attempts: 2, files_adopted: 0, files_removed: 0 } });
+      } else await route.fulfill({ response });
+    });
+    await scan.click();
+    try {
+      await page.getByText('Requesting a scan…').waitFor();
+      await button(added.monitored ? 'Unmonitor series' : 'Monitor series').click();
+      await button(added.monitored ? 'Monitor series' : 'Unmonitor series').waitFor();
+      assert.equal(await page.getByText('Requesting a scan…').count(), 1);
+    } finally { holdScan.resolve(); }
+    await page.getByText('Scan finished after a retry.').waitFor();
+    await page.getByText('1 associated files').waitFor();
+    assert.equal((await read('/api/v1/tv/series')).items[0].statistics.file_count, 1);
+    await button('Refresh library').click();
+    await page.getByText('Refresh library only reloads the list.', { exact: false }).waitFor();
+    const film = join(root, 'movies', 'Search movie 203 (2030)');
+    await mkdir(film);
+    await writeFile(join(film, 'Search.movie.203.2030.1080p.WEB-DL.mkv'), 'fixture media');
+    await page.goto(origin + '/#/add/movies');
+    await page.getByRole('textbox', { name: 'Search catalogue' }).fill('tmdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
+    await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value === path), film);
+    await button('Add to library').click();
+    await page.getByText('Scan finished. 1 file added to the library.').waitFor();
+    assert.equal((await read('/api/v1/movies')).items[0].statistics.file_count, 1);
+
     step('a folder cannot be used while another one is still opening');
     await page.goto(origin + '/#/setup');
     await heading('Where is your media?');
@@ -201,6 +243,22 @@ try {
     await page.unroute(profileList);
     await page.unroute(profileUrl);
     await page.unroute(uiConfig);
+
+    step('suggest the folder the saved format gives the title');
+    const status = await page.evaluate(async () => {
+      const headers = { 'X-CSRF-Token': sessionStorage.getItem('hrrdarr.session-proof'), 'Content-Type': 'application/json' };
+      const naming = await (await fetch('/api/v1/movies/config/naming', { headers })).json();
+      const body = JSON.stringify({ ...naming, movie_folder_format: '{Release Year} {Movie Title}' });
+      return (await fetch('/api/v1/movies/config/naming', { method: 'PUT', headers, body })).status;
+    });
+    assert.equal(status, 200);
+    await page.goto(origin + '/#/add/tv');
+    await page.goto(origin + '/#/add/movies');
+    await catalogue.fill('tmdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
+    const formatted = join(root, 'movies', '2030 Search movie 203');
+    await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value === path), formatted);
 
     step('never open by itself again, but stay available');
     await page.goto(origin + '/#/');

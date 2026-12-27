@@ -416,7 +416,7 @@ fn feed_credentials() -> Value {
         "movie_parameters":[{"name":"kind","value":"movies"},{"name":"passkey","value":PASSKEY}]})
 }
 fn feed_body(remote: &str, tv: Option<Value>, movies: Option<Value>) -> Value {
-    json!({"name":"feed","enabled":true,"priority":1,
+    json!({"name":format!("feed {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,
         "settings":{"implementation":"torrentrss","endpoint":format!("{remote}/feed"),"tv":tv,"movies":movies},
         "credentials":feed_credentials()})
 }
@@ -866,6 +866,7 @@ async fn test_route_reports_stats_and_typed_failures_bound_to_the_revision() {
     // A configuration change invalidates the observation (revision-bound).
     let mut update = feed_body(&remote_base, Some(scope(Some(3))), Some(scope(None)));
     update.as_object_mut().unwrap().remove("credentials");
+    update["name"] = feed["name"].clone();
     update["revision"] = feed["revision"].clone();
     let (code, updated) = request(&base, "PUT", &format!("/api/v1/providers/{id}"), update).await;
     assert_eq!(code, 200, "{updated}");
@@ -1177,6 +1178,7 @@ async fn rss_sync_grabs_both_domains_with_colliding_ids_and_replay_does_not_dupl
     };
     let mut update = feed_body(&remote_base, Some(scope(None)), None);
     update.as_object_mut().unwrap().remove("credentials");
+    update["name"] = feed["name"].clone();
     update["revision"] = feed["revision"].clone();
     let (code, tv_only) = request(&base, "PUT", &format!("/api/v1/providers/{id}"), update).await;
     assert_eq!(code, 200, "{tv_only}");
@@ -1184,6 +1186,7 @@ async fn rss_sync_grabs_both_domains_with_colliding_ids_and_replay_does_not_dupl
     refuse(target(&tv_only, &download, "movies")).await; // absent scope
     let mut off = feed_body(&remote_base, Some(json!({"enable_rss":false})), None);
     off.as_object_mut().unwrap().remove("credentials");
+    off["name"] = tv_only["name"].clone();
     off["revision"] = tv_only["revision"].clone();
     let (code, rss_off) = request(&base, "PUT", &format!("/api/v1/providers/{id}"), off).await;
     assert_eq!(code, 200, "{rss_off}");
@@ -1191,6 +1194,7 @@ async fn rss_sync_grabs_both_domains_with_colliding_ids_and_replay_does_not_dupl
     let mut disabled = feed_body(&remote_base, Some(scope(None)), None);
     disabled.as_object_mut().unwrap().remove("credentials");
     disabled["enabled"] = json!(false);
+    disabled["name"] = rss_off["name"].clone();
     disabled["revision"] = rss_off["revision"].clone();
     let (code, provider_off) =
         request(&base, "PUT", &format!("/api/v1/providers/{id}"), disabled).await;
@@ -1443,6 +1447,7 @@ async fn in_flight_cookie_rotation_prevents_revalidation_or_submission_under_the
         .await
         .expect("authenticated torrent fetch");
     let mut update = feed_body(&remote_base, Some(scope(None)), Some(scope(None)));
+    update["name"] = feed["name"].clone();
     update["revision"] = feed["revision"].clone();
     update["credentials"]["cookie"] = json!("pass=PRIVATE_ROTATED");
     let (code, _) = request(
@@ -1670,6 +1675,7 @@ async fn dispatch_cases(cases: &[(&str, Pause, bool)]) {
             assert_eq!(disabled["enabled"], false);
         } else if change == "indexer" {
             let mut update = feed_body(&remote_base, Some(scope(None)), Some(scope(None)));
+            update["name"] = feed["name"].clone();
             update["revision"] = feed["revision"].clone();
             update["credentials"]["cookie"] = json!("pass=PRIVATE_ROTATED");
             let (code, edited) = request(
@@ -1969,6 +1975,7 @@ async fn release_profile_references_allow_feed_updates_but_block_scope_removal()
     let path = format!("/api/v1/providers/{}", feed["id"].as_str().unwrap());
     let mut change = feed_body(&remote_base, Some(scope(Some(3))), Some(scope(None)));
     change.as_object_mut().unwrap().remove("credentials");
+    change["name"] = feed["name"].clone();
     change["revision"] = feed["revision"].clone();
     let (code, updated) = request(&base, "PUT", &path, change.clone()).await;
     assert_eq!(

@@ -44,6 +44,17 @@ const communityKinds = {
 } as const;
 const allowedKeys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every(key=>allowed.includes(key));
 
+// The Sonarr/Radarr API lists fields as {name, value} entries with display metadata; their editors export an object.
+function fieldsObject(fields: unknown): unknown {
+  if (!Array.isArray(fields)) return fields;
+  const entries: [string, unknown][] = [];
+  for (const field of fields) {
+    if (!object(field) || typeof field.name !== 'string' || entries.some(([key])=>key===field.name)) return null;
+    entries.push([field.name, field.value]);
+  }
+  return Object.fromEntries(entries);
+}
+
 // Source specifications default to numeric zero, boolean false and null regex strings.
 // Native editor examples are not interchange defaults. No partially converted graph escapes.
 export function parseCommunityCustomFormat(text: string, schema: CustomFormatSchema): Result<CustomFormatInput> {
@@ -64,10 +75,11 @@ export function parseCommunityCustomFormat(text: string, schema: CustomFormatSch
     if (!object(row) || typeof row.implementation!=='string' || !Object.hasOwn(communityKinds,row.implementation)) return invalid('Unknown community condition or condition fields.');
     const kind=communityKinds[row.implementation as keyof typeof communityKinds];
     if (!schema.conditions.some(condition=>condition.kind===kind)) return invalid('Community condition is unsupported in this library.');
-    const fields=schema.media_type==='tv' ? row.fields ?? {} : Object.hasOwn(row,'fields') ? row.fields : {};
+    const fields=fieldsObject(schema.media_type==='tv' ? row.fields ?? {} : Object.hasOwn(row,'fields') ? row.fields : {});
     const options=kind==='size'||kind==='year' ? ['min','max'] : kind==='language' ? ['value','exceptLanguage'] : ['value'];
     if (!object(fields) || !allowedKeys(fields,options)) return invalid('Unknown community condition option.');
-    const field=(key:string, fallback:unknown)=>Object.hasOwn(fields,key) ? fields[key] : fallback;
+    // A listed field can lack a value; JSON itself has no undefined.
+    const field=(key:string, fallback:unknown)=>fields[key]===undefined || !Object.hasOwn(fields,key) ? fallback : fields[key];
     const condition=['release_title','release_group','edition'].includes(kind) ? {kind,pattern:field('value',null)}
       : kind==='size' ? {kind,min_gib:field('min',0),max_gib:field('max',0)}
       : kind==='year' ? {kind,min:field('min',0),max:field('max',0)}
