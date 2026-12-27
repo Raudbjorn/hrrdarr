@@ -23,8 +23,8 @@ mkdirSync(`${tvPath}/Fixture Import Show`, { recursive: true });
 writeFileSync(`${tvPath}/Fixture Import Show/Fixture.Import.Show.S01E01.mkv`, Buffer.alloc(65536));
 mkdirSync(`${tvPath}/Second Fixture Show`, { recursive: true });
 writeFileSync(`${tvPath}/Second Fixture Show/Second.Fixture.Show.S01E01.mkv`, Buffer.alloc(65536));
-mkdirSync(`${moviePath}/Fixture Import Movie`, { recursive: true });
-writeFileSync(`${moviePath}/Fixture Import Movie/Fixture.Import.Movie.2021.1080p.WEB-DL.mkv`, Buffer.alloc(65536));
+mkdirSync(`${moviePath}/Fixture movie (2021)`, { recursive: true });
+writeFileSync(`${moviePath}/Fixture movie (2021)/Fixture.Import.Movie.2021.1080p.WEB-DL.mkv`, Buffer.alloc(65536));
 
 const browser = await launchChromium();
 const page = await browser.newPage();
@@ -91,10 +91,12 @@ await navigate(page, 'Import existing');
 await panel.getByRole('button', { name: 'Movies', exact: true }).click();
 await addAndSelectRoot(moviePath);
 await panel.getByRole('heading', { name: moviePath, exact: true }).waitFor();
-await matchFolder('Fixture Import Movie', 'Fixture movie');
+// The folder names one exact title and year, so it is preselected without a search.
+await panel.getByText('Matched by folder name', { exact: true }).waitFor();
+assert.equal(await panel.getByRole('checkbox', { name: 'Fixture movie (2021)' }).isChecked(), true);
 await panel.getByRole('button', { name: /^Review 1 selected folder/ }).click();
 await panel.getByRole('button', { name: 'Start import', exact: true }).click();
-const movieRow = panel.locator('li.row').filter({ hasText: 'Fixture Import Movie' });
+const movieRow = panel.locator('li.row').filter({ hasText: 'Fixture movie (2021)' });
 await movieRow.getByText('Done', { exact: true }).waitFor({ timeout: 20000 });
 assert.match(await movieRow.innerText(), /1 file\(s\) adopted, 0 removed/);
 

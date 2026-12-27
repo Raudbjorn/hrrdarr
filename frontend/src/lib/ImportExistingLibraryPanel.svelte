@@ -3,6 +3,7 @@
   import { hashFor, importRootHash, type Route } from './routes';
   import { checkRootPage, matchesRoot, validRoot } from './root-readback';
   import type { MediaDomain, RootFolder, UnmappedFolder, LookupResult, RescanCommand, RescanStatus } from './api.generated';
+  import { certainMatch, folderIdentity } from './folder-match';
   import { listRootFolders, getRootFolder, createRootFolder, lookupLibrary, addLibrary, findLibraryByExternalId, createRescanCommand, getRescanCommand, ROOT_FOLDER_PAGE_SIZE } from './api';
 
   type ImportRoot = Extract<Route, { kind: 'import-root' }>;
@@ -19,6 +20,10 @@
     searchError: string;
     results: LookupResult[];
     choice: LookupResult | null;
+    /** The match came from the folder name, so discarding it loses no work. */
+    matchedByName: boolean;
+    /** A person has searched, chosen, rejected or skipped here, so automatic matching stays away. */
+    manual: boolean;
     skipped: boolean;
     phase: Phase;
     libraryItemId: number | null;
@@ -55,7 +60,7 @@
 
   function freshRow(folder: UnmappedFolder): Row {
     return {
-      key: folder.path, folder, included: false, term: folder.name, searching: false, searched: false, searchError: '', results: [], choice: null, skipped: false,
+      key: folder.path, folder, included: false, term: folderIdentity(folder.name, domain).term, matchedByName: false, manual: false, searching: false, searched: false, searchError: '', results: [], choice: null, skipped: false,
       phase: 'idle', libraryItemId: null, createError: '', rescanId: null, rescanStatus: null, rescanDetail: null, rescanError: '',
     };
   }
@@ -128,9 +133,9 @@
   export function openRoot(next: ImportRoot | null): boolean {
     if (next ? domain === next.domain && rootId === next.id : rootId === null) return true;
     if (switchingLocked) return false;
-    if (rows.some(row => row.phase === 'create_uncertain' || (row.phase === 'idle' && row.choice)) &&
+    if (rows.some(row => row.phase === 'create_uncertain' || (row.phase === 'idle' && row.choice && !row.matchedByName)) &&
         !window.confirm('Leave this root and discard the current matches and recovery details?')) return false;
-    ++rootsVersion; ++foldersVersion;
+    ++rootsVersion; ++foldersVersion; stopMatching();
     rootsLoading = false; foldersLoading = false; foldersError = '';
     selectedRoot = null; rows = [];
     rootId = next?.id ?? null;
@@ -219,6 +224,7 @@
     selectedRoot = root;
     rows = root.unmapped_folders.map(freshRow);
     step = 'folders';
+    void matchByName();
   }
 
   async function refreshFolders() {
@@ -237,15 +243,73 @@
       const current = freshList.map(folder => existingByPath.get(folder.path) ?? freshRow(folder));
       const keepInProgress = rows.filter(row => !freshPaths.has(row.folder.path) && row.phase !== 'idle');
       rows = [...current, ...keepInProgress];
+      if (step === 'folders') void matchByName();
     } else {
       foldersError = `Folder contents could not be refreshed: ${observationText(result.data)}`;
     }
   }
 
+  // Looks up every folder nobody has touched yet, a few at a time. Only an ID tag or one exact
+  // title and year selects a match; other results are listed for a person to choose from.
+  const MATCH_CONCURRENCY = 3, MATCH_FAILURE_LIMIT = 3;
+  let matching = $state(false), matchVersion = 0, matchTotal = $state(0), matchDone = $state(0), matchNotice = $state('');
+  const untouched = (row: Row) => row.phase === 'idle' && !row.manual && !row.choice && !row.searching && (!row.searched || row.searchError !== '');
+  const unmatched = $derived(rows.filter(untouched).length);
+  function stopMatching() {
+    ++matchVersion; matching = false;
+  }
+  async function matchByName() {
+    const version = ++matchVersion, scope = domain;
+    const current = () => alive && version === matchVersion && scope === domain;
+    const queue = rows.filter(untouched).map(row => row.key);
+    matchNotice = ''; matchDone = 0; matchTotal = queue.length;
+    if (!queue.length) { matching = false; return; }
+    matching = true;
+    let failures = 0;
+    const worker = async () => {
+      while (current() && failures < MATCH_FAILURE_LIMIT) {
+        const key = queue.shift();
+        if (key === undefined) return;
+        const row = rows.find(candidate => candidate.key === key);
+        if (row && untouched(row)) {
+          const answered = await matchRow(row, scope);
+          failures = answered ? 0 : failures + 1;
+        }
+        if (current()) matchDone++;
+      }
+    };
+    await Promise.all(Array.from({ length: MATCH_CONCURRENCY }, worker));
+    if (!current()) return;
+    matching = false;
+    if (failures >= MATCH_FAILURE_LIMIT && queue.length) matchNotice = 'Automatic matching stopped because the catalogue is not answering.';
+  }
+  // Returns whether the catalogue answered.
+  async function matchRow(row: Row, scope: MediaDomain): Promise<boolean> {
+    const folder = folderIdentity(row.folder.name, scope);
+    updateRow(row.key, { searching: true, searchError: '', results: [] });
+    const settle = (patch: Partial<Row>) => {
+      if (!alive || scope !== domain) return;
+      // Skipping the folder during its search wins over the answer.
+      const skipped = rows.find(candidate => candidate.key === row.key)?.skipped;
+      updateRow(row.key, skipped ? { searching: false } : { searching: false, searched: true, ...patch });
+    };
+    for (const id of folder.ids) {
+      const found = await lookupLibrary(scope, id);
+      if (!found.ok) { settle({ searchError: found.error }); return false; }
+      const choice = found.data.find(item => item.media_type === scope);
+      if (choice) { settle({ choice, included: true, matchedByName: true }); return true; }
+    }
+    const result = await lookupLibrary(scope, folder.term);
+    if (!result.ok) { settle({ searchError: result.error }); return false; }
+    const results = result.data.filter(item => item.media_type === scope);
+    const choice = certainMatch(folder, results);
+    settle(choice ? { results, choice, included: true, matchedByName: true } : { results });
+    return true;
+  }
   async function searchFolder(row: Row) {
     if (row.searching) return;
     const term = row.term.trim() || row.folder.name;
-    updateRow(row.key, { searching: true, searchError: '', searched: false, results: [] });
+    updateRow(row.key, { searching: true, searchError: '', searched: false, results: [], manual: true });
     const scope = domain;
     const result = await lookupLibrary(scope, term);
     if (!alive || scope !== domain) return;
@@ -253,13 +317,13 @@
     else updateRow(row.key, { searching: false, searched: true, searchError: result.error });
   }
   function pickResult(row: Row, choice: LookupResult) {
-    updateRow(row.key, { choice, skipped: false, included: true });
+    updateRow(row.key, { choice, skipped: false, included: true, matchedByName: false, manual: true });
   }
   function changeMatch(row: Row) {
-    updateRow(row.key, { choice: null, results: [], searched: false, searchError: '' });
+    updateRow(row.key, { choice: null, included: false, matchedByName: false, manual: true, searched: row.results.length > 0, searchError: '' });
   }
   function toggleSkip(row: Row) {
-    updateRow(row.key, row.skipped ? { skipped: false } : { skipped: true, included: false, choice: null, results: [], searched: false });
+    updateRow(row.key, row.skipped ? { skipped: false } : { skipped: true, manual: true, included: false, choice: null, matchedByName: false, results: [], searched: false });
   }
   function toggleIncluded(row: Row) {
     if (!row.choice) return;
@@ -406,7 +470,7 @@
     if (initial) openRoot(initial); else void loadRoots(0);
     const visible = () => { clearTimeout(pollTimer); if (!document.hidden) void pollRescans(); };
     document.addEventListener('visibilitychange', visible);
-    return () => { alive = false; ++rootsVersion; ++foldersVersion; clearTimeout(pollTimer); document.removeEventListener('visibilitychange', visible); };
+    return () => { alive = false; ++matchVersion; ++rootsVersion; ++foldersVersion; clearTimeout(pollTimer); document.removeEventListener('visibilitychange', visible); };
   });
 </script>
 
@@ -488,6 +552,15 @@
       {#if rows.length === 0}
         <p>No unmapped folders under this root. Every folder here already belongs to your library.</p>
       {:else}
+        <div class="matching">
+          {#if matching}
+            <p role="status">Matching folders by name: {matchDone} of {matchTotal}</p>
+            <button onclick={stopMatching}>Stop matching</button>
+          {:else}
+            <p role="status">{matchNotice} {importable.length} of {rows.length} folder(s) selected. Check each match before importing.</p>
+            {#if unmatched > 0}<button onclick={() => void matchByName()}>Match {unmatched} remaining folder(s)</button>{/if}
+          {/if}
+        </div>
         <ul class="rows">
           {#each rows as row (row.key)}
             <li class="row">
@@ -498,7 +571,7 @@
               {#if row.skipped}
                 <button onclick={() => toggleSkip(row)}>Undo skip for {row.folder.name}</button>
               {:else if row.choice}
-                <p>Matched: <strong>{row.choice.title}</strong> {row.choice.year ?? ''} <small>{domain === 'tv' ? 'TVDB' : 'TMDB'} {row.choice.external_id}</small></p>
+                <p>Matched: <strong>{row.choice.title}</strong> {row.choice.year ?? ''} <small>{domain === 'tv' ? 'TVDB' : 'TMDB'} {row.choice.external_id}</small>{#if row.matchedByName} <small>Matched by folder name</small>{/if}</p>
                 <button onclick={() => changeMatch(row)}>Change match for {row.folder.name}</button>
               {:else}
                 <form onsubmit={(event) => { event.preventDefault(); void searchFolder(row); }}>
@@ -589,6 +662,7 @@
   .steps li[aria-current=step]{color:#173f79;font-weight:700}
   .step-body{margin-top:1rem}
   .section-heading{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+  .matching{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}
   .row{border-top:1px solid #dce3e9;padding:1rem 0}
   .row-head{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}
   .check{display:flex;gap:.5rem;align-items:center;font-weight:600}

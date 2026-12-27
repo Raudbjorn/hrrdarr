@@ -539,11 +539,17 @@ impl MetadataClient {
                 return Err(MetadataError::InvalidInput);
             }
         }
+        if let Some(split) = split_year(term) {
+            return by_year(split, |term| self.search_tv(term.to_owned(), language)).await;
+        }
+        self.search_tv(term.to_owned(), language).await
+    }
+    async fn search_tv(&self, term: String, language: &str) -> Result<Vec<LookupResult>> {
         let results: Vec<Show> = match self
             .fetch(
                 true,
                 &format!("search/{language}"),
-                &[("term".into(), term.into())],
+                &[("term".into(), term)],
             )
             .await
         {
@@ -592,10 +598,13 @@ impl MetadataClient {
                 _ => (),
             }
         }
-        let results: Vec<Movie> = match self
-            .fetch(false, "search", &[("q".into(), term.into())])
-            .await
-        {
+        if let Some(split) = split_year(term) {
+            return by_year(split, |term| self.search_movie(term.to_owned())).await;
+        }
+        self.search_movie(term.to_owned()).await
+    }
+    async fn search_movie(&self, term: String) -> Result<Vec<LookupResult>> {
+        let results: Vec<Movie> = match self.fetch(false, "search", &[("q".into(), term)]).await {
             Ok(results) => results,
             Err(MetadataError::NotFound) => return Ok(vec![]),
             Err(error) => return Err(error),
@@ -607,6 +616,56 @@ impl MetadataClient {
                 .collect::<Result<Vec<_>>>()?,
         )
     }
+}
+/// A search term that ends in a release year.
+#[derive(Debug, PartialEq)]
+struct YearTerm<'a> {
+    whole: &'a str,
+    title: &'a str,
+    year: i64,
+    /// `Title (2021)` can only be a year. In `Title 2049` the number may belong to the title.
+    certain: bool,
+}
+fn split_year(term: &str) -> Option<YearTerm<'_>> {
+    let (head, year, certain) = match term.strip_suffix(')') {
+        Some(inner) => {
+            let (head, year) = inner.rsplit_once('(')?;
+            (head, year, true)
+        }
+        None => {
+            let (head, year) = term.rsplit_once(char::is_whitespace)?;
+            (head, year, false)
+        }
+    };
+    let title = head.trim();
+    let year = (year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| year.parse::<i64>().ok())
+        .flatten()
+        .filter(|year| (1870..=2199).contains(year))?;
+    (!title.is_empty()).then_some(YearTerm {
+        whole: term,
+        title,
+        year,
+        certain,
+    })
+}
+/// The catalogues treat a year as title text, so search the title and put its year first.
+async fn by_year<'a, F>(
+    term: YearTerm<'a>,
+    search: impl Fn(&'a str) -> F,
+) -> Result<Vec<LookupResult>>
+where
+    F: Future<Output = Result<Vec<LookupResult>>>,
+{
+    if !term.certain {
+        let results = search(term.whole).await?;
+        if !results.is_empty() {
+            return Ok(results);
+        }
+    }
+    let mut results = search(term.title).await?;
+    results.sort_by_key(|result| result.year != Some(term.year));
+    Ok(results)
 }
 fn query(value: &str) -> Result<&str> {
     let value = value.trim();
@@ -1420,6 +1479,50 @@ impl MovieDetails {
 
 #[cfg(test)]
 mod tests {
+    fn found(title: &str, year: i64) -> LookupResult {
+        LookupResult {
+            media_type: crate::api::MediaDomain::Movies,
+            external_id: year,
+            title: title.into(),
+            year: Some(year),
+            imdb_id: None,
+        }
+    }
+    #[tokio::test]
+    async fn a_trailing_year_ranks_the_title_search() {
+        assert_eq!(split_year("(2021)"), None);
+        assert_eq!(split_year("1917"), None);
+        assert_eq!(split_year("Room 1408"), None);
+        assert_eq!(split_year("Harbor (Part 2)"), None);
+        assert_eq!(split_year("1917 (2019)").unwrap().title, "1917");
+        // The catalogue finds nothing for "Dune 2021", and "Blade Runner 2049" is a title.
+        let catalogue = |term: &str| {
+            let results = match term {
+                "Dune" => vec![
+                    found("Dune", 1984),
+                    found("Dune", 2021),
+                    found("Dune", 2000),
+                ],
+                "Blade Runner 2049" => vec![found("Blade Runner 2049", 2017)],
+                "Blade Runner" => vec![found("Blade Runner", 1982)],
+                _ => vec![],
+            };
+            std::future::ready(Ok(results))
+        };
+        for (term, years) in [
+            ("Dune (2021)", vec![2021, 1984, 2000]),
+            ("Dune 2021", vec![2021, 1984, 2000]),
+            ("Dune (1999)", vec![1984, 2021, 2000]),
+            ("Blade Runner 2049", vec![2017]),
+        ] {
+            let results = by_year(split_year(term).unwrap(), catalogue).await.unwrap();
+            assert_eq!(
+                results.iter().filter_map(|r| r.year).collect::<Vec<_>>(),
+                years,
+                "{term}"
+            );
+        }
+    }
     /// A descriptive group of the wrong type is absent: it never rejects the movie, and the
     /// identity and the other groups survive. An explicit empty group stays present, and the
     /// identity fields stay strict.
