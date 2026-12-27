@@ -5,6 +5,8 @@
   import { unknownTagWrite } from './tag-draft';
   import { emptyRule, newSpec, initFields, draftFromRule, toInput, summarizeSpecification, MAX_RULE_TAGS, MAX_SPECIFICATIONS, type RuleDraft, type SpecDraft } from './autotag-draft';
 
+  // A rule another workspace asked to open; taken once, so a later visit starts normally.
+  let { target = null, ontaken }: { target?: { domain: MediaDomain; id: number } | null; ontaken?: () => void } = $props();
   let domain = $state<MediaDomain>('tv'), rules = $state<AutoTag[]>([]), tags = $state<Tag[]>([]), schema = $state<AutoTagSchemaEntry[]>([]);
   let loading = $state(false), loaded = $state(false), busy = $state(false), uncertain = $state(false);
   let error = $state(''), notice = $state('');
@@ -169,7 +171,15 @@
     await load();
     if (alive && scope === domain) notice = 'Rule deleted.';
   }
-  onMount(() => { void load(); return () => { alive = false; ++epoch; }; });
+  async function start() {
+    const wanted = target;
+    if (wanted) { domain = wanted.domain; ontaken?.(); }
+    await load();
+    if (!alive || !wanted || !loaded || domain !== wanted.domain) return;
+    const rule = rules.find(r => r.id === wanted.id);
+    if (rule) startEdit(rule); else error = `Auto tagging rule ${wanted.id} no longer exists.`;
+  }
+  onMount(() => { void start(); return () => { alive = false; ++epoch; }; });
 </script>
 
 <section aria-label="Auto tagging settings">
