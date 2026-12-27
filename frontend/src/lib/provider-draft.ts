@@ -16,6 +16,9 @@ export function matchesPendingProvider(provider:Provider,pending:PendingProvider
 export type TransferProtocol='torrent'|'usenet';
 const protocols:Record<ProviderImplementation,TransferProtocol>={torrentblackhole:'torrent',usenetblackhole:'usenet',pneumatic:'usenet',torznab:'torrent',torrentrss:'torrent',qbittorrent:'torrent',transmission:'torrent',vuze:'torrent',deluge:'torrent',rtorrent:'torrent',utorrent:'torrent',aria2:'torrent',flood:'torrent',downloadstation:'torrent',rqbit:'torrent',freebox:'torrent',hadouken:'torrent',tribler:'torrent',newznab:'usenet',sabnzbd:'usenet',nzbvortex:'usenet',usenetdownloadstation:'usenet',nzbget:'usenet',fanzub:'usenet',nyaa:'torrent',iptorrents:'torrent',torrentleech:'torrent',broadcasthenet:'torrent',filelist:'torrent',hdbits:'torrent',passthepopcorn:'torrent',torrentpotato:'torrent'};
 export const protocolOf=(implementation:ProviderImplementation):TransferProtocol=>protocols[implementation];
+// Clients whose API always signs in; mirrors the server's `requires_credentials`.
+const SIGN_IN:ReadonlySet<ProviderImplementation>=new Set(['deluge','utorrent','downloadstation','usenetdownloadstation','freebox','hadouken','tribler','nzbvortex']);
+export const requiresCredentials=(implementation:ProviderImplementation)=>SIGN_IN.has(implementation);
 export type TrackerImplementation='nyaa'|'fanzub'|'iptorrents'|'torrentleech'|'broadcasthenet'|'filelist'|'hdbits'|'passthepopcorn'|'torrentpotato';
 export type IndexerImplementation='torznab'|'newznab'|'torrentrss'|TrackerImplementation;
 // Credential shape per tracker: nothing, a write-only feed bundle (cookie and query parameters), one API key,
