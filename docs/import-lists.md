@@ -485,6 +485,11 @@ nav button and is mounted lazily.
   minimum availability (movies), search on add, automatic add, interval, all scoped to the chosen
   domain. Save is blocked client-side (mirroring the server) when automatic add lacks a profile or
   root folder. Test fetches the unsaved draft and writes nothing.
+* The form shows a field only for the presets, list types and statuses that use it: the RSS feed URL
+  or IMDb ID, the Trakt period, sorting, progress, filter, user and Smart List fields, the TMDb
+  target ID or chart filters, and the AniList list statuses ticked for `multiple`. TV lists are not
+  offered the RSS IMDb presets or the Trakt box office. A hidden field keeps its value while the
+  form is open, but is not submitted, so saving an edit drops a stored value its list type ignores.
 * TV and movie tags load independently. If one catalog fails or contains invalid entries, the
   editor offers Retry for that domain, marks previously loaded choices as stale and shows any
   selected IDs without labels. Retrying does not change the draft or its selections.
