@@ -140,7 +140,7 @@ create or delete.
 | GET `/api/v1/movies/config/naming/examples` | Live preview against a fixed example movie |
 | GET `/api/v1/movies/config/naming/title-folder` | `?title=…&year=…`: the same for the movie folder format |
 
-`title-folder` answers `{"folder": "…"}`. It is `null` when no folder format is saved, or when the
+`title-folder` answers `{"folder": "…"}`. It is `null` when no folder format is saved, when a legacy format fails validation, or when the
 format nests folders, because adding a title creates one directory and never its parents. The Add
 form then suggests `Title (Year)`.
 

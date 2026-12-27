@@ -166,7 +166,8 @@ async fn tv_put_stale_revision_conflicts_and_leaves_state_unchanged() {
     let (status, _) = request(address, "PUT", TV_ROUTE, &first.to_string()).await;
     assert_eq!(status, 200);
     let mut stale = fresh_tv_body(1);
-    stale["standard_episode_format"] = json!("{Series Title}");
+    // Keep the stale request valid so it reaches revision validation.
+    stale["standard_episode_format"] = json!("S{season:00}E{episode:00}");
     let (status, error) = request(address, "PUT", TV_ROUTE, &stale.to_string()).await;
     assert_eq!(status, 409, "{error}");
     assert_eq!(error["error"]["code"], "naming_revision_conflict");
@@ -372,7 +373,7 @@ async fn examples_override_away_from_custom_colon_does_not_require_stored_custom
     let mut body = fresh_tv_body(1);
     body["colon_replacement"] = json!("custom");
     body["custom_colon_replacement"] = json!("~");
-    body["standard_episode_format"] = json!("{Episode Title}");
+    body["standard_episode_format"] = json!("S{season:00}E{episode:00} {Episode Title}");
     let (status, _) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 200);
 
@@ -382,7 +383,8 @@ async fn examples_override_away_from_custom_colon_does_not_require_stored_custom
     let overridden = format!("{TV_ROUTE}/examples?colon_replacement=smart");
     let (status, preview) = request(address, "GET", &overridden, "").await;
     assert_eq!(status, 200, "{preview}");
-    assert_eq!(preview["standard_episode_format"], "The Long Dark");
+    // The saved template includes the required numbering.
+    assert_eq!(preview["standard_episode_format"], "S03E07 The Long Dark");
     server.abort();
     let _ = server.await;
 }
@@ -590,6 +592,15 @@ async fn formats_that_cannot_identify_an_item_are_refused_and_older_ones_reporte
     let problems = stored["format_problems"].as_array().unwrap();
     assert_eq!(problems.len(), 1, "{stored}");
     assert_eq!(problems[0]["field"], "series_folder_format");
+    // The Add form should fall back to a per-title name instead of reusing "-1".
+    let (status, suggestion) = request(
+        address,
+        "GET",
+        &format!("{TV_ROUTE}/title-folder?title=Arrival"),
+        "",
+    )
+    .await;
+    assert_eq!((status, suggestion), (200, json!({"folder":null})));
     server.abort();
     let _ = server.await;
 }

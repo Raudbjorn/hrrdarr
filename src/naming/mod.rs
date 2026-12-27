@@ -1004,6 +1004,15 @@ async fn title_folder(
         return Err(bad("title must be 1 to 1024 bytes"));
     }
     let row = fetch(&ctx.db.connect().await?, if tv { "tv" } else { "movies" }).await?;
+    // A legacy constant would suggest the same directory for every new title.
+    let (field, template) = if tv {
+        (TemplateField::SeriesFolder, &row.series_folder_format)
+    } else {
+        (TemplateField::MovieFolder, &row.movie_folder_format)
+    };
+    if validate_template(field, template).is_err() {
+        return Ok(Json(TitleFolder { folder: None }));
+    }
     let colon = colon_from_db(&row.colon_replacement)?;
     validate_common(colon, row.custom_colon_replacement.as_deref())?;
     let config = RenderConfig {
@@ -1158,7 +1167,7 @@ mod tests {
             replace_illegal_characters: true,
             colon_replacement: ColonReplacement::Dash,
             custom_colon_replacement: None,
-            standard_episode_format: Some("{Series Title}".into()),
+            standard_episode_format: Some("{Series Title} S{season:00}E{episode:00}".into()),
             daily_episode_format: None,
             anime_episode_format: None,
             series_folder_format: None,
@@ -1189,7 +1198,8 @@ mod tests {
         assert!(updated.rename_enabled);
         assert_eq!(
             updated.standard_episode_format.as_deref(),
-            Some("{Series Title}")
+            // The saved standard template must distinguish episodes.
+            Some("{Series Title} S{season:00}E{episode:00}")
         );
         let fetched = get_tv(State(ctx.clone())).await.unwrap().0;
         assert_eq!(fetched.revision, 2);
@@ -1403,7 +1413,8 @@ mod tests {
         );
         assert_eq!(unknown.code, "unknown_naming_token");
         assert!(unknown.message.contains("{Foo}"));
-        assert!(unknown.message.contains("standard_episode_format"));
+        // Messages use the label displayed by the form.
+        assert!(unknown.message.contains("Standard episode format"));
         let cross = template_error(
             TemplateField::StandardEpisode,
             render::TemplateError::WrongDomain("{Movie Title}".into()),
