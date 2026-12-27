@@ -513,7 +513,7 @@
     if(libraryLocked)return;const version = ++searchVersion, scope = domain; searching = true; searched = false; results = []; choice = null; error = '';
     const result = await lookupLibrary(scope, term);
     if (!alive || version !== searchVersion) return;
-    searching = false; searched = true;
+    searching = false; searched = result.ok;
     if (result.ok) results = result.data.filter(item => item.media_type === scope); else error = result.error;
   }
   async function add() {

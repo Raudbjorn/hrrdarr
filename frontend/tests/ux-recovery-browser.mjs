@@ -195,6 +195,7 @@ async function handle(route) {
       });
     }
   }
+  if (m === 'GET' && p === '/api/v1/movies/lookup') return serveRead(route, 'GET lookup', () => []);
   unknown.push(`${m} ${p}`);
   return json(route, { items: [], total: 0, limit: 50, offset: 0 });
 }
@@ -976,6 +977,19 @@ try {
   await focused(mainHeading);
   await closedWorkspace.waitFor({ timeout: 3000 });
   assert.equal(writes.length, beforeNavigation, 'A quick keyboard transition must not submit a form');
+
+  step('#287 only an answered catalogue search says that nothing matched');
+  await page.goto(`${origin}/#/add/movies`);
+  const noMatches = page.getByText('No matches.', { exact: false });
+  const search = page.getByRole('button', { name: 'Search', exact: true });
+  await page.getByRole('textbox', { name: 'Search catalogue' }).fill('imdb:tt0');
+  fault('GET lookup', { status: 400, code: 'invalid_metadata_input', message: 'Use a title or a valid scoped catalog identifier' });
+  await search.click();
+  await page.getByText('Use a title or a valid scoped catalog identifier').waitFor();
+  await page.waitForFunction(() => !document.body.innerText.includes('Searching catalogue'));
+  assert.equal(await noMatches.count(), 0, 'a failed search did not answer');
+  await search.click();
+  await noMatches.waitFor();
 
   const unexpectedWrites = unknown.filter((u) => !u.startsWith('GET '));
   assert.deepEqual(unexpectedWrites, [], 'no unmocked writes');
