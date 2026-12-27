@@ -310,6 +310,10 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
 export const describeError = (code: string | null | undefined): string =>
   !code ? '' : ERROR_MESSAGES[code] ?? 'The sync failed for an unrecognised reason.';
 
+/** The sentence for a failed import-list sync in System tasks (key `list-<id>`), or '' when the text is not a failure code. */
+export const describeTaskFailure = (key: string, detail: string | null): string =>
+  key.startsWith('list-') && detail !== null && Object.hasOwn(ERROR_MESSAGES, detail) ? ERROR_MESSAGES[detail] : '';
+
 /** Search-on-add progress fields of a membership item. */
 export type SearchProgress = Pick<ImportListItem, 'search_progress' | 'search_targets_total' | 'search_targets_admitted' | 'search_commands_admitted'>;
 
