@@ -210,7 +210,8 @@ try{
  // 2c. The Web UI password rotates: the saved Test logs in with the stale credential.
  mock.password=PASSWORD_ROTATED;
  tested=await testSaved(created,502);assert.equal(tested.body.error.code,'authentication');assertAuth(tested.calls,'stale');
- assert.deepEqual(tested.calls.map(c=>c.rpc),['auth.login'],'Authentication failure ends the probe');
+ // Health checks can also log in during this window. Every stale probe must stop at login.
+ for(const call of tested.calls) assert.equal(call.rpc,'auth.login','Authentication failure ends the probe');
  await page.getByRole('alert').filter({hasText:'Provider rejected authentication'}).waitFor();
  stored=await api('get',`/api/v1/providers/${created.id}`);assert.equal(stored.test_status,'failure');assert.equal(stored.last_test.error_code,'authentication');
  await screenshot('test-authentication-failure');
