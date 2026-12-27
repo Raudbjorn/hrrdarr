@@ -221,7 +221,7 @@ pub(super) fn create_title_folder(library: &LibraryRoot, title: &str) -> Result<
             let Component::Normal(name) = component else {
                 return Err(invalid());
             };
-            match fs::mkdirat(&dir, name, Permissions::from_bits_truncate(0o755)) {
+            match fs::mkdirat(&dir, name, Permissions::from_bits_truncate(0o777)) {
                 Ok(()) => sync(&dir)?,
                 Err(rustix::io::Errno::EXIST) => {}
                 Err(e) => return Err(io(e)),
@@ -268,7 +268,9 @@ fn child(dir: &File, name: &str, flags: OFlags) -> Result<File> {
         dir,
         name,
         flags | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Permissions::from_bits_truncate(0o600),
+        // Only a stage creates files, and its directory is private. Publishing links this inode,
+        // so the umask decides who can read the imported file.
+        Permissions::from_bits_truncate(0o666),
     )
     .map_err(io)?
     .into();
@@ -637,9 +639,12 @@ impl Plan {
                     sync(&dir)?;
                 }
             }
-            // Keep the empty private directories as durable ownership receipts. Later housekeeping
-            // may retire them after operation retention expires; never guess ownership after restart.
-            let dir = self.stage_dir(stage, &d)?;
+            // The destination was verified above, so an absent stage means an earlier cleanup
+            // finished without recording it.
+            let dir = match self.stage_dir(stage, &d) {
+                Err(e) if matches!(e.path_kind, Some(PathKind::Missing)) => return Ok(()),
+                dir => dir?,
+            };
             if let Some(file) = optional(&dir, "media").map_err(|e| e.at(PathRole::Stage))? {
                 check(
                     stage
@@ -651,7 +656,11 @@ impl Plan {
                     .map_err(|e| io(e).at(PathRole::Stage))?;
                 sync(&dir).map_err(|e| e.at(PathRole::Stage))?;
             }
-            Ok(())
+            match fs::unlinkat(&d, self.stage_name.as_str(), AtFlags::REMOVEDIR) {
+                // Something else was put in it: that is not this import's to delete.
+                Ok(()) | Err(rustix::io::Errno::NOTEMPTY | rustix::io::Errno::EXIST) => sync(&d),
+                Err(e) => Err(io(e).at(PathRole::Stage)),
+            }
         })()
         .map_err(|e: Error| e.at(PathRole::Source))
     }
