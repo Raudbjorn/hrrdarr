@@ -394,6 +394,8 @@ try {
   await tagSettings.getByRole('button', { name: 'Movies', exact: true }).click();
   await tagSettings.getByText('No tags in this media type.').waitFor();
   assert.equal(await tagSettings.getByText('Tags reloaded', { exact: false }).count(), 0, 'a switch is not a reload');
+  await tagSettings.getByRole('button', { name: 'TV', exact: true }).click();
+  await tagSettings.getByText('No tags in this media type.').waitFor();
   await go('Connect');
   await page.waitForFunction((n) => performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname === '/api/v1/tv/tags').length > n, tagReadsBefore);
   assert.ok(reads.filter((r) => r === '/api/v1/tv/tags').length > tagReadsBefore, 'the catalog change must reload tags');
