@@ -388,6 +388,7 @@ fn validated_basename(root: &str, basename: &str) -> Result<(), DestinationError
         || basename
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+        || crate::text::has_direction_controls(basename)
     {
         return Err(scan_failure(
             TemplateField::StandardEpisode,

@@ -665,6 +665,9 @@ fn is_illegal(c: char) -> bool {
     c.is_control() || c == '/' || c == '\\' || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
 }
 fn replace_illegal(raw: &str, replace: bool) -> Result<String, RenderError> {
+    // A file manager would show the rest of the name reversed.
+    let raw = crate::text::strip_direction_controls(raw);
+    let raw = raw.as_ref();
     if !raw.chars().any(is_illegal) {
         return Ok(raw.to_owned());
     }

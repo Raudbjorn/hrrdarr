@@ -486,13 +486,6 @@ pub(crate) fn parsed(
 ) -> Evidence {
     use crate::search::parser::Numbering;
     let (source, resolution, modifier) = (0, 0, 0);
-    let tail = title.rsplit_once('-').map(|(_, s)| s).filter(|s| {
-        !s.is_empty()
-            && s.len() <= 64
-            && s.chars().all(|c| c.is_ascii_alphanumeric())
-            && !matches!(s.to_ascii_lowercase().as_str(), "dl" | "ray")
-            && !s.chars().all(|c| c.is_ascii_digit())
-    });
     let tokens = title
         .get(parsed.technical_start.unwrap_or(title.len())..)
         .unwrap_or("")
@@ -514,7 +507,7 @@ pub(crate) fn parsed(
         title: title.into(),
         filename: None,
         languages: (!languages.is_empty()).then_some(languages),
-        release_group: tail.map(str::to_owned),
+        release_group: crate::search::parser::release_group(title, tv).map(str::to_owned),
         indexer_flags: None,
         release_type: if tv {
             Some(match &parsed.numbering {
