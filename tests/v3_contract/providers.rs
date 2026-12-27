@@ -314,7 +314,12 @@ async fn probe_transports(client: &reqwest::Client, base: &str, api: &str, tv: b
             duplicate["enable"] = json!(false);
         }
         let saved = write(client.post(format!("{url}?forceSave=true")), draft, 201).await;
-        write(client.post(&url), duplicate, 400).await;
+        // The mounted form needs the field as well as a rejected status.
+        let refused = write(client.post(&url), duplicate.clone(), 400).await;
+        assert_eq!(refused[0]["propertyName"], "Name");
+        duplicate["name"] = json!(format!(" {} ", saved["name"].as_str().unwrap()));
+        let refused = write(client.post(&url), duplicate, 400).await;
+        assert_eq!(refused[0]["propertyName"], "Name");
         assert_eq!(response(client, &url, 200).await, json!([saved]));
         let report = write(client.post(format!("{url}/testall")), json!({}), 200).await;
         assert_eq!(
@@ -618,6 +623,35 @@ async fn check(tv: bool) -> Result<(), Error> {
         json!({"categories":[5030],"anime_categories":[]})
     };
     write(client.post(&native), foreign_only, 201).await;
+    // Managers such as Prowlarr sync one name to both applications (#291).
+    let family = format!(
+        "{base}/{}/api/v3/indexer",
+        if tv { "sonarr" } else { "radarr" }
+    );
+    let twin = json!({"name":"Foreign only","implementation":"Newznab","enableRss":false,
+        "enableAutomaticSearch":false,"enableInteractiveSearch":false,"fields":[
+        {"name":"baseUrl","value":endpoint},{"name":"categories","value":[if tv{5000}else{2000}]}]});
+    let mut second = twin.clone();
+    let twin = write(client.post(&family), twin, 201).await;
+    second["name"] = json!("Legacy fixture");
+    let second = write(client.post(&family), second, 201).await;
+    let detail = format!("{family}/{}", second["id"]);
+    let mut edit = second.clone();
+    edit["name"] = json!(" Foreign only ");
+    let refused = write(client.put(&detail), edit, 400).await;
+    assert_eq!(refused[0]["propertyName"], "Name");
+    // Reproduce a pre-existing duplicate. Editing priority must not require a rename.
+    conn.execute("UPDATE providers SET name=' Foreign only ',revision=revision+1 WHERE name='Legacy fixture'", ()).await?;
+    let mut legacy = response(&client, &detail, 200).await;
+    legacy["priority"] = json!(17);
+    let edited = write(client.put(&detail), legacy, 202).await;
+    assert_eq!(edited["priority"], 17);
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
+    let removed = client
+        .delete(format!("{family}/{}", twin["id"]))
+        .send()
+        .await?;
+    assert_eq!(removed.status(), 200);
 
     let (app, other, tag, category) = if tv {
         ("sonarr", "radarr", 11, "tv-only")

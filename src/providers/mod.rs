@@ -2895,6 +2895,52 @@ pub(crate) async fn create(
     )
     .await
 }
+fn name_conflict() -> Error {
+    Error::Plain(
+        StatusCode::CONFLICT,
+        "provider_name_conflict",
+        "Name: another provider already uses this name",
+    )
+}
+
+/// Indexers and download clients are picked and reported by name, so each kind keeps its own
+/// unique names. Older databases may hold duplicates, which is why storage does not enforce it.
+/// V3 checks only the mounted domain: one manager may sync the same name to both
+/// applications, and neither application can see the other's entry.
+async fn name_available(
+    context: &Context,
+    conn: &Connection,
+    id: &str,
+    implementation: &str,
+    name: &str,
+) -> Result<()> {
+    let taken: i64 = conn
+        .query(
+            "SELECT EXISTS(
+                SELECT 1 FROM providers p JOIN provider_implementations i USING(implementation)
+                WHERE p.id<>?1 AND trim(p.name)=trim(?3) COLLATE NOCASE
+                AND i.kind=(SELECT kind FROM provider_implementations WHERE implementation=?2)
+                AND (?4 IS NULL OR EXISTS(
+                    SELECT 1 FROM provider_scopes WHERE provider_id=p.id AND media_type=?4
+                ))
+            )",
+            params![
+                id,
+                implementation,
+                name,
+                context.mounted_scopes().map(|(media, _)| media)
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    if taken != 0 {
+        return Err(name_conflict());
+    }
+    Ok(())
+}
 pub(crate) async fn create_with_options(
     context: Context,
     input: ProviderInput,
@@ -2915,6 +2961,7 @@ pub(crate) async fn create_with_options(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
+    name_available(&context, &tx, &id, input.settings.implementation(), &input.name).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
@@ -2964,6 +3011,10 @@ pub(crate) async fn update_with_options(
         || old.settings.implementation() != input.config.settings.implementation()
     {
         return Err(conflict());
+    }
+    // Entries that already share a name stay editable; only a new name has to be free.
+    if !old.name.trim_matches(' ').eq_ignore_ascii_case(input.config.name.trim_matches(' ')) {
+        name_available(&context, &tx, &id, old.settings.implementation(), &input.config.name).await?;
     }
     let secret = credentials(
         &context,
