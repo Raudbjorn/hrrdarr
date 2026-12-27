@@ -2885,6 +2885,33 @@ pub(crate) async fn create(
     )
     .await
 }
+/// Indexers and download clients are picked and reported by name, so each kind keeps its own
+/// unique names. Older databases may hold duplicates, which is why storage does not enforce it.
+async fn name_available(
+    conn: &Connection,
+    id: &str,
+    implementation: &str,
+    name: &str,
+) -> Result<()> {
+    let taken: i64 = conn
+        .query(
+            "SELECT EXISTS(SELECT 1 FROM providers p JOIN provider_implementations i USING(implementation) WHERE p.id<>?1 AND lower(trim(p.name))=lower(trim(?3)) AND i.kind=(SELECT kind FROM provider_implementations WHERE implementation=?2))",
+            params![id, implementation, name],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    if taken != 0 {
+        return Err(Error::Plain(
+            StatusCode::CONFLICT,
+            "provider_name_conflict",
+            "Name: another provider already uses this name",
+        ));
+    }
+    Ok(())
+}
 pub(crate) async fn create_with_options(
     context: Context,
     input: ProviderInput,
@@ -2905,6 +2932,7 @@ pub(crate) async fn create_with_options(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
+    name_available(&tx, &id, input.settings.implementation(), &input.name).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
@@ -2954,6 +2982,10 @@ pub(crate) async fn update_with_options(
         || old.settings.implementation() != input.config.settings.implementation()
     {
         return Err(conflict());
+    }
+    // Entries that already share a name stay editable; only a new name has to be free.
+    if !old.name.trim().eq_ignore_ascii_case(input.config.name.trim()) {
+        name_available(&tx, &id, old.settings.implementation(), &input.config.name).await?;
     }
     let secret = credentials(
         &context,
