@@ -231,6 +231,17 @@ try {
     await page.reload();
     await heading('Where is your media?');
 
+    step('the finish page does not promise release checks that are switched off');
+    await page.route('**/api/v1/rss/schedules', route => route.fulfill({ json: [] }));
+    await button('Continue').click();
+    await heading('What quality do you want?');
+    await button('Continue').click();
+    await heading('Connect a download client');
+    await button('Continue').click();
+    await heading('Add an indexer');
+    await button('Continue').click();
+    await page.getByText('nothing checks for new TV and Movies releases yet').waitFor();
+
     step('fit a phone');
     await page.setViewportSize({ width: 390, height: 844 });
     await shot('7-phone');

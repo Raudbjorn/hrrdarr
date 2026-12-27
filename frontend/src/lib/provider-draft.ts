@@ -1,4 +1,4 @@
-import type {DownloadScope,FeedScope,HealthSnapshot,IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,TorrentLabelScope,TorrentPlacement,TrackerScope,TransmissionScope,TvIndexerScope} from './api.generated';
+import type {DownloadScope,FeedScope,HealthSnapshot,IndexerParameter,MediaDomain,MovieIndexerScope,Provider,ProviderCredentials,ProviderImplementation,ProviderInput,RssSchedule,TorrentLabelScope,TorrentPlacement,TrackerScope,TransmissionScope,TvIndexerScope} from './api.generated';
 export type PendingProvider = Omit<ProviderInput,'credentials'>;
 const encoder=new TextEncoder();
 // Compare structured public settings regardless of JSON object key order; arrays retain order.
@@ -80,6 +80,14 @@ export function missingForDownloads(providers:readonly Provider[],domain:MediaDo
   if(indexers.some(indexer=>clients.some(client=>eligibleDownloadClient(client,domain,indexer))))return null;
   const needed=new Set(indexers.map(indexer=>protocolOf(indexer.settings.implementation)==='usenet'?'Usenet':'torrent'));
   return `a ${[...needed].join(' or ')} download client`;
+}
+/** Whether an enabled schedule checks this library's current indexers for a client that can take the result. */
+export function checksReleases(providers:readonly Provider[],schedules:readonly RssSchedule[],domain:MediaDomain):boolean {
+  return schedules.some(({enabled,target})=>{
+    const indexer=providers.find(item=>item.id===target.indexer_id);
+    if(!enabled||target.media_type!==domain||!indexer?.enabled||indexer.revision!==target.indexer_revision||!indexerScope(indexer,domain)||indexerScope(indexer,domain)?.enable_rss===false)return false;
+    return providers.some(client=>(target.client_id===null||client.id===target.client_id&&client.revision===target.client_revision)&&eligibleDownloadClient(client,domain,indexer));
+  });
 }
 // A saved preference is a configuration fact, even if the client is no longer eligible.
 // An unsaved choice that has gone stale must not replace it.
