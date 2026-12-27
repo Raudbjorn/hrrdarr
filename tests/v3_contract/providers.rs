@@ -314,7 +314,12 @@ async fn probe_transports(client: &reqwest::Client, base: &str, api: &str, tv: b
             duplicate["enable"] = json!(false);
         }
         let saved = write(client.post(format!("{url}?forceSave=true")), draft, 201).await;
-        write(client.post(&url), duplicate, 400).await;
+        // The mounted form needs the field as well as a rejected status.
+        let refused = write(client.post(&url), duplicate.clone(), 400).await;
+        assert_eq!(refused[0]["propertyName"], "Name");
+        duplicate["name"] = json!(format!(" {} ", saved["name"].as_str().unwrap()));
+        let refused = write(client.post(&url), duplicate, 400).await;
+        assert_eq!(refused[0]["propertyName"], "Name");
         assert_eq!(response(client, &url, 200).await, json!([saved]));
         let report = write(client.post(format!("{url}/testall")), json!({}), 200).await;
         assert_eq!(

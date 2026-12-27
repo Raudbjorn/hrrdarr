@@ -2895,6 +2895,14 @@ pub(crate) async fn create(
     )
     .await
 }
+fn name_conflict() -> Error {
+    Error::Plain(
+        StatusCode::CONFLICT,
+        "provider_name_conflict",
+        "Name: another provider already uses this name",
+    )
+}
+
 /// Indexers and download clients are picked and reported by name, so each kind keeps its own
 /// unique names. Older databases may hold duplicates, which is why storage does not enforce it.
 /// V3 writes follow the check in `save_mounted` instead: one manager may sync the same name to both
@@ -2920,11 +2928,7 @@ async fn name_available(
         .ok_or_else(bad)?
         .get(0)?;
     if taken != 0 {
-        return Err(Error::Plain(
-            StatusCode::CONFLICT,
-            "provider_name_conflict",
-            "Name: another provider already uses this name",
-        ));
+        return Err(name_conflict());
     }
     Ok(())
 }
