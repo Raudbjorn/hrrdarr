@@ -5,6 +5,7 @@ The UI uses dependency-free hash routing (`#/...`), implemented by the pure tabl
 | Hash | View |
 | --- | --- |
 | `#/` (also empty, `#`) | Library |
+| `#/setup` | Setup wizard: folders, quality, download client, indexer. A new installation opens it once, when the hash is empty, no preferences are saved and the library is empty. Finishing the quality step or skipping saves preferences, so it does not open by itself again |
 | `#/settings` | Settings index |
 | `#/settings/providers` | Providers (indexers and download clients) |
 | `#/settings/quality` | Quality definitions |

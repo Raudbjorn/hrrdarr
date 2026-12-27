@@ -36,6 +36,7 @@ pub(crate) struct PinnedScore {
 }
 const MATCH_WORKER_SLOTS: usize = 2;
 const MATCH_CALL_TIMEOUT_SECONDS: u64 = 10;
+const ADMISSION_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const MATCH_COOPERATIVE_DEADLINE_SECONDS: u64 = 9;
 const MAX_REGEX_AST_DEPTH: usize = 64;
 const MAX_REGEX_AST_WORK: usize = 262_144;
@@ -50,10 +51,14 @@ static CPU: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 async fn bounded<T: Send + 'static>(
     work: impl FnOnce() -> std::result::Result<T, &'static str> + Send + 'static,
 ) -> std::result::Result<T, &'static str> {
-    let permit = CPU
+    let slots = CPU
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MATCH_WORKER_SLOTS)))
-        .clone()
-        .try_acquire_owned()
+        .clone();
+    // Matches take milliseconds, so a full house is usually about to clear. Refusing at once
+    // made the caller repeat its indexer requests; a stalled matcher still ends in Busy.
+    let permit = tokio::time::timeout(ADMISSION_WAIT, slots.acquire_owned())
+        .await
+        .map_err(|_| "custom_format_busy")?
         .map_err(|_| "custom_format_busy")?;
     // Cancellation cannot release admission while the blocking worker is still running.
     tokio::time::timeout(

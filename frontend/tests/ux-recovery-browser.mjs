@@ -74,7 +74,7 @@ const writeCount = (prefix) => writes.filter((w) => w.startsWith(prefix)).length
 
 const urlField = { name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], min: null, max: null, max_length: 2048 };
 const secretField = (name, label) => ({ name, label, kind: 'text', required: false, secret: true, help: '', default: null, options: [], min: null, max: null, max_length: 1024 });
-const NOTIF_SCHEMA = { items: [{ implementation: 'webhook', label: 'Webhook', description: 'HTTP webhook', kind: 'structured', domains: ['tv', 'movies'],
+const NOTIF_SCHEMA = { items: [{ implementation: 'webhook', label: 'Webhook', description: 'HTTP webhook', kind: 'structured', domains: ['tv', 'movies'], tv_events: ['grab', 'import'], movie_events: ['grab', 'import'],
   fields: [urlField, secretField('password', 'Password')] }] };
 const LIST_SCHEMA = { items: [{ implementation: 'rss', label: 'RSS list', description: 'Generic RSS list', domains: ['tv', 'movies'], default_interval_minutes: 360, min_interval_minutes: 60,
   fields: [urlField, secretField('bearer_token', 'Bearer token')] }] };
@@ -803,7 +803,7 @@ try {
 
   step('#73 delayed failure: the domain switch is blocked, then the control is released');
   const heldMovieRoot = deferred();
-  fault('POST roots:movies', { hold: heldMovieRoot.promise, status: 422, code: 'root_unavailable_or_not_writable', message: 'Unwritable.' });
+  fault('POST roots:movies', { hold: heldMovieRoot.promise, status: 422, code: 'root_unavailable_or_not_writable', message: 'That path could not be confirmed as an accessible, writable directory.' });
   await rootInput.fill('/library/new-movies');
   await addRoot.click();
   await checking.waitFor();
@@ -831,6 +831,12 @@ try {
   assert.equal(await addRoot.isEnabled(), true);
   assert.equal(writeCount('POST /api/v1/tv/root-folders'), 1, 'exactly one root write');
   assert.equal(writeCount('POST /api/v1/movies/root-folders'), 1, 'no write leaked into the other domain');
+  step('#284 resubmitting a saved path clears the earlier success notice');
+  fault('POST roots:tv', { status: 409, code: 'root_exists', message: 'This path is already registered as a root folder.' });
+  await rootInput.fill('/library/tv-66');
+  await addRoot.click();
+  await importer.getByText('This path is already registered as a root folder.').waitFor();
+  assert.equal(await importer.getByText('Added root folder').count(), 0);
   step('#74 a busy page observation keeps the usable root returned by Add selectable');
   const direct = importer.getByRole('button', { name: 'Select /library/tv-66', exact: true });
   assert.equal(await direct.count(), 0, 'no duplicate action when the page has usable folders');
@@ -929,7 +935,7 @@ try {
   assert.ok(await addRoot.isDisabled());
   await checkRoots.click();
   await importer.getByText('Matching root folder found at /library/tv-102.').waitFor();
-  assert.equal(writeCount('POST /api/v1/tv/root-folders'), 2);
+  assert.equal(writeCount('POST /api/v1/tv/root-folders'), 3, 'tv-66, its rejected duplicate (#284) and tv-102');
   await rootItems.filter({ hasText: '/library/tv-102' }).getByRole('button').click();
   await importer.getByRole('heading', { name: '/library/tv-102' }).waitFor();
 

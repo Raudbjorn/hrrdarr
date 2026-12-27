@@ -4,3 +4,4 @@
 frontend/dist/
 /target/
 codex-session-*.md
+__pycache__/

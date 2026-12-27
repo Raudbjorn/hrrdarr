@@ -26,6 +26,7 @@ pub const MAX_TITLE_BYTES: usize = 4096;
 const SEMANTIC_VERSION: u32 = 1;
 const WORKER_SLOTS: usize = 2;
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+const ADMISSION_WAIT: Duration = Duration::from_secs(1);
 const WORK_DEADLINE: Duration = Duration::from_secs(9);
 const MAX_AST_DEPTH: usize = 64;
 const MAX_REPEAT: usize = 4096;
@@ -177,10 +178,14 @@ async fn bounded_with_timeout<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
     timeout: Duration,
 ) -> Result<T> {
-    let permit = CPU
+    let slots = CPU
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(WORKER_SLOTS)))
-        .clone()
-        .try_acquire_owned()
+        .clone();
+    // Matches take milliseconds, so a full house is usually about to clear. Refusing at once
+    // made the caller repeat its indexer requests; a stalled matcher still ends in Busy.
+    let permit = tokio::time::timeout(ADMISSION_WAIT, slots.acquire_owned())
+        .await
+        .map_err(|_| TermError::Busy)?
         .map_err(|_| TermError::Busy)?;
     // spawn_blocking cannot be stopped once running. If the caller is cancelled or
     // its deadline expires, at most WORKER_SLOTS bounded closures may finish in

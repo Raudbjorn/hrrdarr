@@ -289,6 +289,10 @@ folder template without editing the series or moving files. A missing template
 returns a null folder. A concurrent selection or naming change invalidates the
 preview. Changing the effective language retires affected in-flight refreshes.
 
+Each library can also store `quality_profile_id` and `root_folder_id`, set by the setup wizard.
+Adding a title starts from them, with a `Title (Year)` folder that is created if missing. Both are
+suggestions: the form ignores an ID that no longer exists. A PUT that omits either one clears it.
+
 Preferences are shared server-wide. GET and PUT `/api/v1/config/ui` read
 and replace the current preferences. The initial revision is zero. A stale
 revision returns 409. Reload before saving after a conflict or an uncertain
