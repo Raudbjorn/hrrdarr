@@ -11,7 +11,7 @@ import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, Ap
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
 import type { IndexerOptions, ProviderDraftInput, ProviderDraftResult } from './api.generated';
-import type { FilesystemType, LibraryBulk, LibraryEditor, LibraryQuery, LibraryUpdate, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
+import type { FilesystemContents, FilesystemType, LibraryBulk, LibraryEditor, LibraryQuery, LibraryUpdate, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
 import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
@@ -342,6 +342,8 @@ export const saveSelectedSeasons = (items: LibraryUpdate[]) =>
     /^[0-9a-f]{64}$/.test(item.expected_season_revision ?? '') && item.patch.seasons?.length)
     ? request<LibraryItem[]>('/api/v1/tv/series/bulk', {items} satisfies LibraryBulk, 'PUT', true)
     : invalid<LibraryItem[]>();
+export const listDirectories = (path: string) =>
+  request<FilesystemContents>(`/api/v1/filesystem?${new URLSearchParams({path, allow_folders_without_trailing_slashes:'true'})}`, undefined, undefined, true);
 export const libraryDirectoryType = (path:string) =>
   request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();

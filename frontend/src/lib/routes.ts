@@ -1,6 +1,7 @@
 // Pure hash-route table. No DOM access: callers pass in `location.hash`.
 import type { MediaDomain } from './api.generated';
 export type ViewId =
+  | 'setup'
   | 'events' | 'logs' | 'update-logs' | 'updates' | 'tasks'
   | 'discover' | 'metadatasource' | 'statistics' | 'ui' | 'status'
   | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
@@ -24,6 +25,7 @@ export const SETTINGS_INDEX_PATH = '/settings';
 /** One unique path per view; the single source of truth for URLs. */
 export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   library: '/',
+  setup: '/setup',
   statistics: '/statistics',
   ui: '/settings/ui',
   status: '/system/status',
