@@ -631,7 +631,22 @@ async fn check(tv: bool) -> Result<(), Error> {
     let twin = json!({"name":"Foreign only","implementation":"Newznab","enableRss":false,
         "enableAutomaticSearch":false,"enableInteractiveSearch":false,"fields":[
         {"name":"baseUrl","value":endpoint},{"name":"categories","value":[if tv{5000}else{2000}]}]});
+    let mut second = twin.clone();
     let twin = write(client.post(&family), twin, 201).await;
+    second["name"] = json!("Legacy fixture");
+    let second = write(client.post(&family), second, 201).await;
+    let detail = format!("{family}/{}", second["id"]);
+    let mut edit = second.clone();
+    edit["name"] = json!(" Foreign only ");
+    let refused = write(client.put(&detail), edit, 400).await;
+    assert_eq!(refused[0]["propertyName"], "Name");
+    // Reproduce a pre-existing duplicate. Editing priority must not require a rename.
+    conn.execute("UPDATE providers SET name=' Foreign only ',revision=revision+1 WHERE name='Legacy fixture'", ()).await?;
+    let mut legacy = response(&client, &detail, 200).await;
+    legacy["priority"] = json!(17);
+    let edited = write(client.put(&detail), legacy, 202).await;
+    assert_eq!(edited["priority"], 17);
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
     let removed = client
         .delete(format!("{family}/{}", twin["id"]))
         .send()

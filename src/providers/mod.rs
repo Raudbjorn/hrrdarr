@@ -2905,7 +2905,7 @@ fn name_conflict() -> Error {
 
 /// Indexers and download clients are picked and reported by name, so each kind keeps its own
 /// unique names. Older databases may hold duplicates, which is why storage does not enforce it.
-/// V3 writes follow the check in `save_mounted` instead: one manager may sync the same name to both
+/// V3 checks only the mounted domain: one manager may sync the same name to both
 /// applications, and neither application can see the other's entry.
 async fn name_available(
     context: &Context,
@@ -2914,13 +2914,22 @@ async fn name_available(
     implementation: &str,
     name: &str,
 ) -> Result<()> {
-    if context.mounted_domain.is_some() {
-        return Ok(());
-    }
     let taken: i64 = conn
         .query(
-            "SELECT EXISTS(SELECT 1 FROM providers p JOIN provider_implementations i USING(implementation) WHERE p.id<>?1 AND lower(trim(p.name))=lower(trim(?3)) AND i.kind=(SELECT kind FROM provider_implementations WHERE implementation=?2))",
-            params![id, implementation, name],
+            "SELECT EXISTS(
+                SELECT 1 FROM providers p JOIN provider_implementations i USING(implementation)
+                WHERE p.id<>?1 AND trim(p.name)=trim(?3) COLLATE NOCASE
+                AND i.kind=(SELECT kind FROM provider_implementations WHERE implementation=?2)
+                AND (?4 IS NULL OR EXISTS(
+                    SELECT 1 FROM provider_scopes WHERE provider_id=p.id AND media_type=?4
+                ))
+            )",
+            params![
+                id,
+                implementation,
+                name,
+                context.mounted_scopes().map(|(media, _)| media)
+            ],
         )
         .await?
         .next()
@@ -3004,7 +3013,7 @@ pub(crate) async fn update_with_options(
         return Err(conflict());
     }
     // Entries that already share a name stay editable; only a new name has to be free.
-    if !old.name.trim().eq_ignore_ascii_case(input.config.name.trim()) {
+    if !old.name.trim_matches(' ').eq_ignore_ascii_case(input.config.name.trim_matches(' ')) {
         name_available(&context, &tx, &id, old.settings.implementation(), &input.config.name).await?;
     }
     let secret = credentials(
