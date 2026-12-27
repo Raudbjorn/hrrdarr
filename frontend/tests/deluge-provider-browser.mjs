@@ -120,7 +120,7 @@ async function expectEditor(values){
  assert.equal(await field('Endpoint').inputValue(),endpoint);
  assert.equal(await field('TV scope').isChecked(),true);assert.equal(await field('Movie scope').isChecked(),true);
  for(const [label,value] of Object.entries(values))assert.equal(typeof value==='boolean'?await field(label).isChecked():await field(label).inputValue(),value,label);
- assert.equal(await field('Credential action').inputValue(),'preserve');assert.equal(await editor.getByLabel('API key',{exact:true}).count(),0,'Password input must not be prefilled after reload');
+ assert.equal(await field('Credential action').inputValue(),'preserve');assert.equal(await editor.getByLabel('Web UI password',{exact:true}).count(),0,'Password input must not be prefilled after reload');
  await editor.getByText(/Credentials: stored \(write-only\)\./).waitFor();
  const html=await page.content();assert.ok(!secrets.some(s=>html.includes(s)),'Secret rendered into the DOM');
 }
@@ -141,7 +141,8 @@ try{
  await field('TV recent priority').selectOption('first');await field('TV older priority').selectOption('last');
  await field('Movie recent priority').selectOption('last');await field('Movie older priority').selectOption('first');
  await field('Movie add paused').check();
- await field('Credential action').selectOption('replace');await field('API key').fill(PASSWORD_ORIGINAL);
+ assert.equal(await field('Credential action').inputValue(),'replace','Deluge always signs in, so its password field starts open');
+ await field('Web UI password').fill(PASSWORD_ORIGINAL);
  // The UI rejects an invalid or shared label before sending anything.
  await field('Movie download category').fill('Movies');
  await ready(editor.getByRole('button',{name:'Save and enable',exact:true}));await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
@@ -209,14 +210,15 @@ try{
  // 2c. The Web UI password rotates: the saved Test logs in with the stale credential.
  mock.password=PASSWORD_ROTATED;
  tested=await testSaved(created,502);assert.equal(tested.body.error.code,'authentication');assertAuth(tested.calls,'stale');
- assert.deepEqual(tested.calls.map(c=>c.rpc),['auth.login'],'Authentication failure ends the probe');
+ // Health checks can also log in during this window. Every stale probe must stop at login.
+ for(const call of tested.calls) assert.equal(call.rpc,'auth.login','Authentication failure ends the probe');
  await page.getByRole('alert').filter({hasText:'Provider rejected authentication'}).waitFor();
  stored=await api('get',`/api/v1/providers/${created.id}`);assert.equal(stored.test_status,'failure');assert.equal(stored.last_test.error_code,'authentication');
  await screenshot('test-authentication-failure');
  const beforeReplace=scopes(stored);
- await field('Credential action').selectOption('replace');await field('API key').fill(PASSWORD_ROTATED);
+ await field('Credential action').selectOption('replace');await field('Web UI password').fill(PASSWORD_ROTATED);
  const replaced=await save('PUT');assert.equal(replaced.revision,created.revision+1);assert.equal(replaced.has_credentials,true);assert.deepEqual(scopes(replaced),beforeReplace);assert.equal(replaced.settings.endpoint,endpoint);
- assert.equal(await editor.getByLabel('API key',{exact:true}).count(),0,'Secret field must clear after save');
+ assert.equal(await editor.getByLabel('Web UI password',{exact:true}).count(),0,'Secret field must clear after save');
  tested=await testSaved(replaced,200);assertAuth(tested.calls,'current');
  // 3. Edit only the movie scope; TV scope, endpoint and credentials are preserved.
  const beforeEdit=await api('get',`/api/v1/providers/${created.id}`);

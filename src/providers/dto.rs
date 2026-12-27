@@ -1,4 +1,7 @@
 //! Provider API DTOs and settings validation.
+use super::error::{
+    bad_category, bad_endpoint, bad_label, bad_tags, invalid, no_scope, same_category,
+};
 use super::{
     Credentials, MAX_MINIMUM_SEEDERS, ProviderSettings, Result, TorrentPlacement,
     TorrentQueuePriority, TrackerKind, UsenetPriority, bad, blackhole, freebox, indexer,
@@ -13,7 +16,11 @@ use uuid::Uuid;
 impl ProviderSettings {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.is_blackhole() {
-            blackhole::validate(self).map_err(|_| bad())?;
+            blackhole::validate(self).map_err(|_| {
+                invalid(
+                    "Folders: enter two separate absolute paths for the handoff and watch folders; neither may contain the other",
+                )
+            })?;
         } else {
             validate_endpoint(self.endpoint())?;
         }
@@ -40,7 +47,7 @@ impl ProviderSettings {
                     return Err(bad());
                 }
                 if tv.is_none() && movies.is_none() {
-                    return Err(bad());
+                    return Err(no_scope());
                 }
                 if tv.as_ref().is_some_and(|s| {
                     !categories(&s.categories)
@@ -55,7 +62,7 @@ impl ProviderSettings {
             }
             Self::Torrentrss { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
-                    return Err(bad());
+                    return Err(no_scope());
                 }
                 if tv.as_ref().is_some_and(|s| !s.required_flags.is_empty())
                     || movies
@@ -120,7 +127,7 @@ impl ProviderSettings {
             }
             Self::Qbittorrent { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
-                    return Err(bad());
+                    return Err(no_scope());
                 }
                 if movies
                     .as_ref()
@@ -148,7 +155,7 @@ impl ProviderSettings {
                             mode: crate::tags::Mode::Replace,
                             ids: ids.clone(),
                         })
-                        .map_err(|_| bad())?;
+                        .map_err(|_| bad_tags())?;
                     }
                     if !category(&s.category)
                         || s.imported_category
@@ -180,15 +187,15 @@ impl ProviderSettings {
             | Self::UsenetDownloadStation { tv, movies, .. }
             | Self::NzbVortex { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
-                    return Err(bad());
+                    return Err(no_scope());
                 }
                 if !matches!(self, Self::Sabnzbd { .. })
                     && tv.iter().chain(movies).any(|s| s.upload_nzb)
                 {
-                    return Err(bad());
+                    return Err(invalid("NZB upload: this client does not offer it"));
                 }
                 if let Self::NzbVortex { endpoint, .. } = self {
-                    nzbvortex::validate_config(endpoint, tv, movies).map_err(|_| bad())?;
+                    nzbvortex::validate_config(endpoint, tv, movies)?;
                 }
                 // A comma separates SABnzbd category filters and `*` selects the Default
                 // category; neither can identify one isolated domain.
@@ -207,32 +214,43 @@ impl ProviderSettings {
                             mode: crate::tags::Mode::Replace,
                             ids: ids.clone(),
                         })
-                        .map_err(|_| bad())?;
+                        .map_err(|_| bad_tags())?;
                     }
-                    if !category(&s.category)
-                        || (matches!(
-                            self,
-                            Self::UsenetDownloadStation { .. }
-                                | Self::TorrentBlackhole { .. }
-                                | Self::UsenetBlackhole { .. }
-                                | Self::Pneumatic { .. }
-                        ) && (!valid_torrent_label(&s.category)
-                            || matches!(s.category.as_str(), "." | "..")
-                            || s.recent_priority != UsenetPriority::Default
-                            || s.older_priority != UsenetPriority::Default))
+                    let is_tv = tv.as_ref().is_some_and(|tv| std::ptr::eq(tv, s));
+                    let folder_client = matches!(
+                        self,
+                        Self::UsenetDownloadStation { .. }
+                            | Self::TorrentBlackhole { .. }
+                            | Self::UsenetBlackhole { .. }
+                            | Self::Pneumatic { .. }
+                    );
+                    if folder_client
+                        && (!valid_torrent_label(&s.category)
+                            || matches!(s.category.as_str(), "." | ".."))
                     {
-                        return Err(bad());
+                        return Err(bad_label(is_tv));
+                    }
+                    if !category(&s.category) {
+                        return Err(bad_category(is_tv));
+                    }
+                    if folder_client
+                        && (s.recent_priority != UsenetPriority::Default
+                            || s.older_priority != UsenetPriority::Default)
+                    {
+                        return Err(invalid(
+                            "Priority: this client cannot set one; keep the default",
+                        ));
                     }
                 }
                 if let (Some(tv), Some(movies)) = (tv, movies)
                     && tv.category.to_lowercase() == movies.category.to_lowercase()
                 {
-                    return Err(bad());
+                    return Err(same_category());
                 }
             }
             Self::Nzbget { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
-                    return Err(bad());
+                    return Err(no_scope());
                 }
                 // Category names are free text in NZBGet, but a comma or path separator cannot
                 // identify one isolated domain and braces/stars are option syntax.
@@ -250,15 +268,17 @@ impl ProviderSettings {
                             mode: crate::tags::Mode::Replace,
                             ids: ids.clone(),
                         })
-                        .map_err(|_| bad())?;
+                        .map_err(|_| bad_tags())?;
                     }
                     if !category(&s.category) {
-                        return Err(bad());
+                        return Err(bad_category(
+                            tv.as_ref().is_some_and(|tv| std::ptr::eq(tv, s)),
+                        ));
                     }
                 }
                 if let (Some(tv), Some(movies)) = (tv, movies) {
                     if tv.category.to_lowercase() == movies.category.to_lowercase() {
-                        return Err(bad());
+                        return Err(same_category());
                     }
                 }
             }
@@ -273,7 +293,7 @@ impl ProviderSettings {
             | Self::Aria2 { tv, movies, .. }
             | Self::Utorrent { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
-                    return Err(bad());
+                    return Err(no_scope());
                 }
                 super::client_options::validate_labels(self, tv.as_ref(), movies.as_ref())?;
                 for s in tv.iter().chain(movies.iter()) {
@@ -282,7 +302,7 @@ impl ProviderSettings {
                             mode: crate::tags::Mode::Replace,
                             ids: ids.clone(),
                         })
-                        .map_err(|_| bad())?;
+                        .map_err(|_| bad_tags())?;
                     }
                     if let Self::Freebox {
                         endpoint,
@@ -330,18 +350,18 @@ impl ProviderSettings {
                             Self::Aria2 { .. } | Self::Downloadstation { .. } | Self::Rqbit { .. }
                         ) && matches!(s.category.as_str(), "." | ".."))
                     {
-                        return Err(bad());
+                        return Err(bad_label(tv.as_ref().is_some_and(|tv| std::ptr::eq(tv, s))));
                     }
                 }
                 if let (Some(tv), Some(movies)) = (tv, movies) {
                     if tv.category == movies.category {
-                        return Err(bad());
+                        return Err(same_category());
                     }
                 }
             }
             Self::Transmission { tv, movies, .. } | Self::Vuze { tv, movies, .. } => {
                 if tv.is_none() && movies.is_none() {
-                    return Err(bad());
+                    return Err(no_scope());
                 }
                 super::client_options::validate_transmission(self, tv.as_ref(), movies.as_ref())?;
                 for s in tv.iter().chain(movies.iter()) {
@@ -350,7 +370,7 @@ impl ProviderSettings {
                             mode: crate::tags::Mode::Replace,
                             ids: ids.clone(),
                         })
-                        .map_err(|_| bad())?;
+                        .map_err(|_| bad_tags())?;
                     }
                     let valid = match &s.placement {
                         TorrentPlacement::Category { category } => valid_torrent_category(category),
@@ -392,7 +412,7 @@ impl ProviderSettings {
 }
 
 pub(super) fn validate_endpoint(endpoint: &str) -> Result<()> {
-    let url = url::Url::parse(endpoint).map_err(|_| bad())?;
+    let url = url::Url::parse(endpoint).map_err(|_| bad_endpoint())?;
     if endpoint.trim() != endpoint
         || endpoint.contains('\\')
         || endpoint.len() > 2048
@@ -404,7 +424,7 @@ pub(super) fn validate_endpoint(endpoint: &str) -> Result<()> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(bad());
+        return Err(bad_endpoint());
     }
     Ok(())
 }

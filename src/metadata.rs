@@ -580,16 +580,17 @@ impl MetadataClient {
                     if !valid_imdb(id) {
                         return Err(MetadataError::InvalidInput);
                     }
-                    let result: Result<Movie> =
+                    // This route answers with a list, unlike `movie/{id}`.
+                    let result: Result<Vec<Movie>> =
                         self.fetch(false, &format!("movie/imdb/{id}"), &[]).await;
                     return match result {
-                        Ok(movie) => {
-                            let movie = movie.details()?;
-                            if movie.imdb_id.as_deref() != Some(id) {
-                                return Err(MetadataError::InvalidResponse);
-                            }
-                            Ok(vec![movie.summary()])
-                        }
+                        Ok(movies) => validate_results(
+                            movies
+                                .into_iter()
+                                .filter(|movie| movie.imdb_id.as_deref() == Some(id))
+                                .map(|movie| movie.details().map(|movie| movie.summary()))
+                                .collect::<Result<Vec<_>>>()?,
+                        ),
                         Err(MetadataError::NotFound) => Ok(vec![]),
                         Err(error) => Err(error),
                     };
@@ -1873,7 +1874,20 @@ mod tests {
             .route(
                 "/movie/imdb/{id}",
                 get(|Path(id): Path<String>| async move {
-                    Json(json!({"tmdbId":1,"title":"Movie","imdbId":id}))
+                    Json(match id.as_str() {
+                        "tt0000001" => json!([]),
+                        "tt0000002" => json!([{"tmdbId":2,"title":"Other","imdbId":"tt9999999"}]),
+                        "tt0000003" => json!([
+                            {"tmdbId":3,"title":"Twin","imdbId":id},
+                            {"tmdbId":4,"title":"Other","imdbId":"tt9999999"},
+                            {"tmdbId":5,"title":"Twin","imdbId":id},
+                        ]),
+                        "tt0000004" => json!([
+                            {"tmdbId":6,"title":"Repeat","imdbId":id},
+                            {"tmdbId":6,"title":"Repeat","imdbId":id},
+                        ]),
+                        _ => json!([{"tmdbId":1,"title":"Movie","imdbId":id}]),
+                    })
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1916,6 +1930,20 @@ mod tests {
             client.lookup_movie("imdb:tt1234567").await.unwrap()[0].external_id,
             1
         );
+        // The route lists every match: none, one or several, each checked against the ID (#286).
+        for (term, expected) in [
+            ("imdb:tt0000001", vec![]),
+            ("imdb:tt0000002", vec![]),
+            ("imdb:tt0000003", vec![3, 5]),
+        ] {
+            let found = client.lookup_movie(term).await.unwrap();
+            let ids: Vec<i64> = found.iter().map(|movie| movie.external_id).collect();
+            assert_eq!(ids, expected, "{term}");
+        }
+        assert!(matches!(
+            client.lookup_movie("imdb:tt0000004").await,
+            Err(MetadataError::InvalidResponse)
+        ));
         for term in [
             "tvdb:0",
             "tvdb:../1",
@@ -2017,7 +2045,7 @@ mod tests {
             .route("/search", get(move || async move { Json(search) }))
             .route(
                 "/movie/imdb/tt0133093",
-                get(move || async move { Json(by_imdb) }),
+                get(move || async move { Json(vec![by_imdb]) }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());

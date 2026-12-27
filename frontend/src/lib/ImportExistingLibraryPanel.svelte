@@ -68,11 +68,6 @@
     rows = rows.map(row => row.key === key ? { ...row, ...patch } : row);
   }
 
-  function rootErrorText(code: string | undefined, message: string): string {
-    if (code === 'root_exists') return 'This path is already registered as a root folder.';
-    if (code === 'root_unavailable_or_not_writable') return 'That path could not be confirmed as an accessible, writable directory.';
-    return message;
-  }
   function observationText(root: RootFolder): string {
     switch (root.observation) {
       case 'available': return root.unmapped_folders === null ? 'Observed, but folder contents are unknown.' : `${root.unmapped_folders!.length} unmapped folder(s) found.`;
@@ -206,10 +201,11 @@
       if (rootUncertain) {
         // Discard reads started before the save. Only checkNewRoot may settle it.
         ++rootsVersion; rootsLoading = false; addedRoot = null;
-      } else if (!result.ok) addRootError = rootErrorText(result.code, result.error);
+      } else if (!result.ok) addRootError = result.error;
       return;
     }
     newRootPath = ''; addedRoot = result.data;
+    rootNotice = `Added root folder ${result.data.path}.`;
     // Roots are listed by ascending id, so the new root normally lands on the last page.
     await loadRoots(lastPageOffset(previousTotal + 1));
   }
@@ -526,13 +522,10 @@
           </nav>
         {/if}
       {/if}
-      {#if addedRoot}
-        {#if !rootNotice}<p role="status">Added root folder {addedRoot.path}.</p>{/if}
-        {#if !roots.some(root => root.id === addedRoot!.id && root.unmapped_folders !== null)}
-          <button disabled={batchRunning || rootLocked || addedRoot.unmapped_folders === null} onclick={() => chooseRoot(addedRoot!)}>Select {addedRoot.path}</button>
-        {/if}
-      {/if}
       {#if rootNotice}<p role="status">{rootNotice}</p>{/if}
+      {#if addedRoot && !roots.some(root => root.id === addedRoot!.id && root.unmapped_folders !== null)}
+        <button disabled={batchRunning || rootLocked || addedRoot.unmapped_folders === null} onclick={() => chooseRoot(addedRoot!)}>Select {addedRoot.path}</button>
+      {/if}
       {#if rootUncertain}
         <p role="alert">Root folder save unconfirmed. Check the saved roots before continuing.</p>
         <button type="button" disabled={rootsLoading} onclick={checkNewRoot}>Check saved roots</button>
