@@ -21,7 +21,7 @@
   let folders = $state<Record<MediaDomain, string>>({ tv: '', movies: '' });
   let folderErrors = $state<Record<MediaDomain, string>>({ tv: '', movies: '' });
   let roots = $state<Record<MediaDomain, number | null>>({ tv: null, movies: null });
-  let browseRequest = 0;
+  let browseRequest = 0, opening = $state(false);
   let browsing = $state<MediaDomain | null>(null), listing = $state<FilesystemContents | null>(null);
 
   let profiles = $state<Record<MediaDomain, ProfileChoice[]>>({ tv: [], movies: [] });
@@ -103,9 +103,11 @@
     const request = ++browseRequest;
     // Another library's listing must not be selectable while this one loads.
     if (browsing !== domain) listing = null;
-    browsing = domain; error = '';
+    browsing = domain; opening = true; error = '';
     const result = await listDirectories(path.trim() || '/');
-    if (!alive || request !== browseRequest || browsing !== domain) return;
+    if (!alive || request !== browseRequest) return;
+    opening = false;
+    if (browsing !== domain) return;
     if (result.ok) listing = result.data;
     else { listing = null; error = `Could not open that folder. ${result.error}`; }
   }
@@ -255,7 +257,7 @@
                 {#if listing.parent}<li><button type="button" onclick={() => browse(domain, listing!.parent!)}>↑ Up</button></li>{/if}
                 {#each listing.directories as entry (entry.path)}<li><button type="button" onclick={() => browse(domain, entry.path)}>{entry.name}</button></li>{/each}
               </ul>
-              <button type="button" class="primary" onclick={() => useFolder(domain)}>Use this folder</button>
+              <button type="button" class="primary" disabled={opening} onclick={() => useFolder(domain)}>Use this folder</button>
             </div>
           {/if}
         </div>

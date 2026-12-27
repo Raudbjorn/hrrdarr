@@ -115,7 +115,7 @@ try {
     await page.getByRole('button', { name: /^Search series 203 / }).click();
     const target = join(root, 'tv', 'Search series 203');
     await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value === path), target);
-    assert.match(await choice('Quality profile for new title').textContent(), /HD - 720p\/1080p/);
+    await choice('Quality profile for new title').filter({ hasText: 'HD - 720p/1080p' }).waitFor({ state: 'attached' });
     assert.ok(await field('Create folder if missing').isChecked());
     await shot('6-add');
     await button('Add to library').click();
@@ -123,6 +123,44 @@ try {
     assert.ok((await stat(target)).isDirectory());
     const added = (await read('/api/v1/tv/series')).items[0];
     assert.equal(added.settings.profile_name, 'HD - 720p/1080p');
+
+    step('a folder cannot be used while another one is still opening');
+    await page.goto(origin + '/#/setup');
+    await heading('Where is your media?');
+    await button('Browse for the TV folder').click();
+    await page.locator('.browser code').filter({ hasText: join(root, 'tv') }).waitFor();
+    const hold = async (pattern) => {
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      await page.route(pattern, async route => { await gate; await route.continue(); });
+      return release;
+    };
+    const openUp = await hold('**/api/v1/filesystem?*');
+    await page.getByRole('button', { name: '↑ Up' }).click();
+    assert.ok(await button('Use this folder').isDisabled());
+    openUp();
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent === 'Use this folder' && !b.disabled));
+
+    step('a late default for a series never fills in the movie form');
+    page.on('dialog', dialog => dialog.accept());
+    const { library: defaults } = await read('/api/v1/config/ui');
+    const releaseTv = await hold(`**/api/v1/tv/root-folders/${defaults.tv.root_folder_id}`);
+    const releaseMovies = await hold(`**/api/v1/movies/root-folders/${defaults.movies.root_folder_id}`);
+    const catalogue = page.getByRole('textbox', { name: 'Search catalogue' });
+    await page.goto(origin + '/#/add/tv');
+    await catalogue.fill('tvdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search series 203/ }).click();
+    await page.goto(origin + '/#/add/movies');
+    await catalogue.fill('tmdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
+    const tvAnswer = page.waitForResponse(`**/api/v1/tv/root-folders/${defaults.tv.root_folder_id}`);
+    releaseTv();
+    await tvAnswer;
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+    releaseMovies();
+    await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value.startsWith(path)), join(root, 'movies') + '/');
 
     step('never open by itself again, but stay available');
     await page.goto(origin + '/#/');
