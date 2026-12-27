@@ -102,6 +102,7 @@ try {
     await shot('4-indexer');
     await button('Continue').click();
     await heading('You’re set up');
+    await page.getByText('will download new releases as they appear').waitFor();
     await shot('5-finish');
     const schedules = await read('/api/v1/rss/schedules');
     assert.deepEqual(schedules.map(s => [s.target.media_type, s.enabled, s.interval_seconds]).sort(), [['movies', true, 900], ['tv', true, 900]]);
@@ -223,6 +224,22 @@ try {
     await page.unroute(profileUrl);
     await page.unroute(uiConfig);
 
+    step('suggest the folder the saved format gives the title');
+    const status = await page.evaluate(async () => {
+      const headers = { 'X-CSRF-Token': sessionStorage.getItem('hrrdarr.session-proof'), 'Content-Type': 'application/json' };
+      const naming = await (await fetch('/api/v1/movies/config/naming', { headers })).json();
+      const body = JSON.stringify({ ...naming, movie_folder_format: '{Release Year} {Movie Title}' });
+      return (await fetch('/api/v1/movies/config/naming', { method: 'PUT', headers, body })).status;
+    });
+    assert.equal(status, 200);
+    await page.goto(origin + '/#/add/tv');
+    await page.goto(origin + '/#/add/movies');
+    await catalogue.fill('tmdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
+    const formatted = join(root, 'movies', '2030 Search movie 203');
+    await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value === path), formatted);
+
     step('never open by itself again, but stay available');
     await page.goto(origin + '/#/');
     await page.reload();
@@ -251,6 +268,17 @@ try {
     assert.ok(library.movies.root_folder_id && library.movies.quality_profile_id);
     await page.reload();
     await heading('Where is your media?');
+
+    step('the finish page does not promise release checks that are switched off');
+    await page.route('**/api/v1/rss/schedules', route => route.fulfill({ json: [] }));
+    await button('Continue').click();
+    await heading('What quality do you want?');
+    await button('Continue').click();
+    await heading('Connect a download client');
+    await button('Continue').click();
+    await heading('Add an indexer');
+    await button('Continue').click();
+    await page.getByText('nothing checks for new TV and Movies releases yet').waitFor();
 
     step('fit a phone');
     await page.setViewportSize({ width: 390, height: 844 });

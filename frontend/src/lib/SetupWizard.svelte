@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { createProvider, createRootFolder, getProviderSchema, getQualityProfile, getRootFolder, getUiSettings, listDirectories, listProviders, listQualityProfiles, listRootFolders, saveRssSchedule, saveUiSettings, testProviderDraft, type Result } from './api';
-  import type { FilesystemContents, MediaDomain, Provider, ProviderInput, ProviderPreset, UiSettings } from './api.generated';
+  import { createProvider, createRootFolder, getProviderSchema, getQualityProfile, getRootFolder, getUiSettings, listDirectories, listProviders, listQualityProfiles, listRootFolders, listRssSchedules, saveRssSchedule, saveUiSettings, testProviderDraft, type Result } from './api';
+  import type { FilesystemContents, MediaDomain, Provider, ProviderInput, ProviderPreset, RssSchedule, UiSettings } from './api.generated';
   import { hashFor, libraryHash } from './routes';
-  import { isDownloadClient, isIndexer } from './provider-draft';
+  import { checksReleases, isDownloadClient, isIndexer, missingForDownloads } from './provider-draft';
   import { CLIENTS, DOMAINS, RSS_INTERVAL_SECONDS, chooseProfile, clientDraft, clientSpec, connectionProblem, domainLabel, folderProblem, freeName, indexerDraft, isRecommended, testSummary, withDefaults, type ClientKind, type ProfileChoice, type Draft, type IndexerKind } from './setup-draft';
 
   interface Props {
@@ -36,6 +36,24 @@
   const spec = $derived(clientSpec(clientKind));
   const clients = $derived(providers.filter(isDownloadClient));
   const indexers = $derived(providers.filter(isIndexer));
+
+  // Null until read, so the finish page never promises checks it has not seen.
+  let schedules = $state<RssSchedule[] | null>(null);
+  const unchecked = $derived(active.filter(domain => !checksReleases(providers, schedules ?? [], domain)));
+  // One need for every library reads as one sentence; otherwise each names its own.
+  const missing = $derived.by(() => {
+    const needs = unchecked.map(domain => ({ domain, need: missingForDownloads(providers, domain) }));
+    if (needs.length === active.length && needs.every(({ need }) => need === needs[0]?.need)) return needs[0]?.need ?? '';
+    return needs.filter(({ need }) => need).map(({ domain, need }) => `${need} for ${domainLabel(domain)}`).join(' and ');
+  });
+  async function finish() {
+    schedules = null;
+    await go(4);
+    // Either may have changed in another tab since the wizard opened.
+    const [found, current] = await Promise.all([listRssSchedules(), loadProviders()]);
+    if (!alive || !current) return;
+    if (found.ok) schedules = found.data; else error = `Could not read the release checks. ${found.error}`;
+  }
 
   async function go(next: number) {
     step = next; error = notice = ''; browsing = null;
@@ -322,17 +340,21 @@
       </form>
     </details>
     <p class="hint">hrrdarr checks each indexer for new releases every 15 minutes.</p>
-    <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(2)}>Back</button><button type="button" class:primary={!!indexers.length} disabled={!!busy} onclick={() => go(4)}>{indexers.length ? 'Continue' : 'Do this later'}</button></div>
+    <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(2)}>Back</button><button type="button" class:primary={!!indexers.length} disabled={!!busy} onclick={finish}>{indexers.length ? 'Continue' : 'Do this later'}</button></div>
   {:else}
     <dl>
       {#each active as domain (domain)}<dt>{domainLabel(domain)}</dt><dd>{folders[domain]} · {profiles[domain].find(item => item.id === profile[domain])?.name ?? 'No quality profile'}</dd>{/each}
       <dt>Download client</dt><dd>{clients.map(item => item.name).join(', ') || 'None yet'}</dd>
       <dt>Indexer</dt><dd>{indexers.map(item => item.name).join(', ') || 'None yet'}</dd>
     </dl>
-    {#if clients.length && indexers.length}
-      <p>Add a title and hrrdarr will download new releases as they appear.</p>
+    {#if !schedules}
+      <p>You can add titles now.</p>
+    {:else if missing}
+      <p>You can add titles now. Downloads start once you have {missing}.</p>
+    {:else if unchecked.length}
+      <p>You can add titles now, but nothing checks for new {unchecked.map(domainLabel).join(' and ')} releases yet. Turn on a schedule under <a href={hashFor('rss')}>RSS</a>.</p>
     {:else}
-      <p>You can add titles now. Downloads start once you have {!clients.length && !indexers.length ? 'a download client and an indexer' : !clients.length ? 'a download client' : 'an indexer'}.</p>
+      <p>Add a title and hrrdarr will download new releases as they appear.</p>
     {/if}
     <div class="actions">
       {#each active as domain, index (domain)}<button type="button" class:primary={index === 0} onclick={() => onclose(`#/add/${domain}`)}>{domain === 'tv' ? 'Add a series' : 'Add a movie'}</button>{/each}

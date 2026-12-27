@@ -31,7 +31,6 @@
   import LibraryDestination from './lib/LibraryDestination.svelte';
   import { editLibrary, findLibraryByExternalId, saveSelectedSeasons } from './lib/api';
   import { unknownTagWrite } from './lib/tag-draft';
-  import { folderName } from './lib/setup-draft';
   import { onMount, tick, untrack } from 'svelte';
   import WorkspaceNav from './lib/WorkspaceNav.svelte';
   import ReceiptPanel from './lib/ReceiptPanel.svelte';
@@ -515,7 +514,7 @@
     if(libraryLocked)return;const version = ++searchVersion, scope = domain; searching = true; searched = false; results = []; choice = null; error = '';
     const result = await lookupLibrary(scope, term);
     if (!alive || version !== searchVersion) return;
-    searching = false; searched = true;
+    searching = false; searched = result.ok;
     if (result.ok) results = result.data.filter(item => item.media_type === scope); else error = result.error;
   }
   async function add() {
@@ -745,7 +744,7 @@
           <h2>{choice.title}</h2>
           {#key `${domain}:${choice.external_id}`}
             <LibraryDestination {domain} disabled={saving||creationUncertain}
-              folder={folderName(choice.title,choice.year)} preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={preferences?.[domain].quality_profile_id}
+              title={choice.title} year={choice.year} preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={preferences?.[domain].quality_profile_id}
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
             {#if domain==='tv'}
