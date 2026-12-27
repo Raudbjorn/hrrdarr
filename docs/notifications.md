@@ -346,6 +346,12 @@ result (`pong` for a ping, `OK` otherwise). An HTTP success with an invalid RPC 
 as `invalid_receipt`. GUI and admin messages can also report non-library events. Renames suppress
 those messages while still permitting library updates.
 
+Join and Pushsafer report refusals in the body of an HTTP success. A refused key fails as
+`authentication`, any other refusal as `rejected` and an unreadable body as `invalid_receipt`; none
+is retried. Telegram, Pushover, Pushbullet, Prowl and Pushcut were seen to refuse an invalid key with
+a 4xx status, which already fails. Simplepush answers `OK` to any key, so a wrong key cannot be
+detected.
+
 ## Not claimed
 
 * A Trakt collection write that was acknowledged just before a crash, and whose delivery is
@@ -522,7 +528,9 @@ Configure `email` with an SMTP server, port and required STARTTLS (default port 
 or implicit TLS (typically port 465). Both modes verify certificates using platform trust.
 Plaintext and invalid-certificate overrides are unavailable. Set username and sealed password
 together, or leave both unset for a trusted relay. Re-enter the password to change SMTP
-connection settings, including draft tests. From, To, Cc and Bcc take bare addresses.
+connection settings, including draft tests. From, To, Cc and Bcc take bare
+addresses or `Name <user@example.com>`; quote a name that contains a comma. An invalid address
+is refused with the name of its field.
 Use commas for multiple recipients, up to 32 unique recipients per notification.
 Test sends mail to the configured recipients for each selected domain.
 

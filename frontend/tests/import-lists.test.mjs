@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount,minimumInterval} from '../src/lib/import-list-draft.ts';
+import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount,minimumInterval,fieldApplies,fieldOptions} from '../src/lib/import-list-draft.ts';
 import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS} from '../src/lib/routes.ts';
 
@@ -345,6 +345,71 @@ test('Smart List modes enforce the polling minimum advertised by the generated s
   assert.match(buildInput(draft,impl).error,/Smart List ID/);
   draft.settings.smart_list_id='weekly-3';
   assert.equal(buildInput(draft,impl).ok,true);
+});
+
+// The mode fields and their options as the server's schema declares them (src/import_lists/providers).
+const select=(name,options,value=null)=>field({name,label:name,kind:'select',options,default:value});
+const texts=(...names)=>names.map(name=>field({name,label:name}));
+const provider=(implementation,domains,fields)=>({...custom,implementation,label:implementation,domains,fields});
+const rssList=provider('rss',['tv','movies'],[select('preset',['custom','imdb_list','imdb_watchlist'],'custom'),field({name:'url',label:'Feed URL',kind:'url'}),...texts('imdb_id')]);
+const traktList=provider('trakt',['tv','movies'],[
+  select('list_type',['popular','trending','anticipated','watched','recommended','boxoffice','user_watchlist','user_watched','user_collection','user_list','smart_list'],'popular'),
+  select('period',['weekly','monthly','all']),select('watchlist_sort',['rank','added']),select('watched_progress',['all','completed']),
+  ...texts('years','rating','genres','certifications','username','list_slug','smart_list_id'),field({name:'limit',label:'limit',kind:'number',default:100})]);
+const tmdbList=provider('tmdb',['movies'],[
+  select('list_type',['popular','top_rated','upcoming','now_playing','list','person','company','keyword'],'popular'),field({name:'target_id',label:'target_id',kind:'number'}),
+  ...texts('vote_average_min'),field({name:'vote_count_min',label:'vote_count_min',kind:'number'}),select('certification',['G','PG']),...texts('with_genres','without_genres','original_language')]);
+const anilistList=provider('anilist',['tv'],[select('status',['all','current','multiple'],'current'),...['import_current','import_completed','airing_finished'].map(name=>field({name,label:name,kind:'boolean',default:true}))]);
+const shown=(impl,media,settings)=>impl.fields.map(f=>f.name).filter(name=>fieldApplies(impl,settings,media,name));
+
+test('only the fields the chosen preset or list type uses are shown',()=>{
+  assert.deepEqual(shown(rssList,'movies',{preset:'custom'}),['preset','url']);
+  assert.deepEqual(shown(rssList,'movies',{}),['preset','url'],'an unset preset is the server default, custom');
+  for(const preset of ['imdb_list','imdb_watchlist'])assert.deepEqual(shown(rssList,'movies',{preset}),['preset','imdb_id']);
+  const filters=['years','rating','genres'];
+  const trakt={
+    popular:[filters,[...filters,'certifications']],boxoffice:[filters,[...filters,'certifications']],
+    watched:[['period',...filters],['period',...filters,'certifications']],recommended:[['period',...filters],['period',...filters,'certifications']],
+    user_watchlist:[['watchlist_sort',...filters,'username'],['watchlist_sort','username']],
+    user_watched:[['watched_progress',...filters,'username'],['username']],
+    user_collection:[['username'],['username']],user_list:[[...filters,'username','list_slug'],['username','list_slug']],
+    smart_list:[['smart_list_id'],['smart_list_id']],
+  };
+  for(const [list_type,[tv,movies]] of Object.entries(trakt)){
+    assert.deepEqual(shown(traktList,'tv',{list_type}),['list_type',...tv,'limit'],`tv ${list_type}`);
+    assert.deepEqual(shown(traktList,'movies',{list_type}),['list_type',...movies,'limit'],`movies ${list_type}`);
+  }
+  const all=tmdbList.fields.map(f=>f.name);
+  assert.deepEqual(shown(tmdbList,'movies',{list_type:'upcoming'}),all.filter(n=>n!=='target_id'));
+  assert.deepEqual(shown(tmdbList,'movies',{list_type:'person'}),['list_type','target_id']);
+  assert.deepEqual(shown(anilistList,'tv',{status:'current'}),['status','airing_finished']);
+  assert.deepEqual(shown(anilistList,'tv',{status:'multiple'}),anilistList.fields.map(f=>f.name));
+});
+
+test('values of fields that no longer apply stay in the draft but are not submitted',()=>{
+  const settings=(impl,media,values)=>{
+    const d=blankDraft(impl,media);d.enableAutomaticAdd=false;Object.assign(d.settings,values);
+    const r=buildInput(d,impl);assert.equal(r.ok,true,r.error);return r.data.settings;
+  };
+  assert.deepEqual(settings(rssList,'movies',{url:'https://feeds.example/rss',imdb_id:'ls1'}),{preset:'custom',url:'https://feeds.example/rss'});
+  assert.deepEqual(settings(rssList,'movies',{preset:'imdb_list',url:'not a url',imdb_id:'ls1'}),{preset:'imdb_list',imdb_id:'ls1'},'a hidden invalid value cannot block saving');
+  assert.deepEqual(settings(traktList,'movies',{list_type:'user_list',username:'u',list_slug:'s',certifications:'pg',years:'2020',period:'weekly'}),{list_type:'user_list',username:'u',list_slug:'s',limit:100});
+  assert.deepEqual(settings(tmdbList,'movies',{list_type:'person',target_id:5,vote_count_min:3,certification:'PG'}),{list_type:'person',target_id:5});
+  assert.deepEqual(settings(anilistList,'tv',{import_current:false}),{status:'current',airing_finished:true});
+});
+
+test('presets and list types that only movie lists accept are not offered for TV',()=>{
+  const [preset]=rssList.fields,[type]=traktList.fields;
+  assert.deepEqual(fieldOptions(rssList,preset,'tv'),['custom']);
+  assert.deepEqual(fieldOptions(rssList,preset,'movies'),preset.options);
+  assert.equal(fieldOptions(traktList,type,'tv').includes('boxoffice'),false);
+  assert.equal(fieldOptions(traktList,type,'movies').includes('boxoffice'),true);
+  const d=blankDraft(rssList,'movies');d.settings.preset='imdb_list';d.settings.imdb_id='ls1';
+  const tv=withDomain(d,'tv',rssList);
+  assert.equal(tv.settings.preset,'custom');
+  assert.equal(d.settings.preset,'imdb_list','the original draft is not mutated');
+  d.media='tv';d.enableAutomaticAdd=false;
+  assert.match(buildInput(d,rssList).error,/preset must be one of custom\./);
 });
 
 test('TMDb approval uses POST bodies and keeps credentials out of API URLs',async()=>{

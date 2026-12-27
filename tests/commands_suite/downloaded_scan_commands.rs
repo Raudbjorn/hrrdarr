@@ -1764,6 +1764,9 @@ async fn a_settled_scan_reaches_every_destination_that_delivers_import_complete(
                 .to_string()
                 .into_response();
         }
+        if uri.path().ends_with("/sendPush") {
+            return json!({"success":true}).to_string().into_response();
+        }
         if uri.path().ends_with("/jsonrpc") {
             let rpc: Value = serde_json::from_slice(&body).unwrap();
             return json!({"jsonrpc":"2.0","id":rpc["id"],"result":"OK"})

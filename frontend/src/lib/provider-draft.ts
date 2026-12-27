@@ -16,6 +16,9 @@ export function matchesPendingProvider(provider:Provider,pending:PendingProvider
 export type TransferProtocol='torrent'|'usenet';
 const protocols:Record<ProviderImplementation,TransferProtocol>={torrentblackhole:'torrent',usenetblackhole:'usenet',pneumatic:'usenet',torznab:'torrent',torrentrss:'torrent',qbittorrent:'torrent',transmission:'torrent',vuze:'torrent',deluge:'torrent',rtorrent:'torrent',utorrent:'torrent',aria2:'torrent',flood:'torrent',downloadstation:'torrent',rqbit:'torrent',freebox:'torrent',hadouken:'torrent',tribler:'torrent',newznab:'usenet',sabnzbd:'usenet',nzbvortex:'usenet',usenetdownloadstation:'usenet',nzbget:'usenet',fanzub:'usenet',nyaa:'torrent',iptorrents:'torrent',torrentleech:'torrent',broadcasthenet:'torrent',filelist:'torrent',hdbits:'torrent',passthepopcorn:'torrent',torrentpotato:'torrent'};
 export const protocolOf=(implementation:ProviderImplementation):TransferProtocol=>protocols[implementation];
+// Clients whose API always signs in; mirrors the server's `requires_credentials`.
+const SIGN_IN:ReadonlySet<ProviderImplementation>=new Set(['deluge','utorrent','downloadstation','usenetdownloadstation','freebox','hadouken','tribler','nzbvortex']);
+export const requiresCredentials=(implementation:ProviderImplementation)=>SIGN_IN.has(implementation);
 export type TrackerImplementation='nyaa'|'fanzub'|'iptorrents'|'torrentleech'|'broadcasthenet'|'filelist'|'hdbits'|'passthepopcorn'|'torrentpotato';
 export type IndexerImplementation='torznab'|'newznab'|'torrentrss'|TrackerImplementation;
 // Credential shape per tracker: nothing, a write-only feed bundle (cookie and query parameters), one API key,
@@ -72,12 +75,16 @@ export function eligibleDownloadClient(provider:Provider|null,domain:MediaDomain
   const indexerImplementation=typeof indexer==='string'?indexer:indexer?.settings.implementation;
   return !indexerImplementation || protocolOf(indexerImplementation)===protocolOf(provider.settings.implementation);
 }
+// Without an explicit client, the server uses only the one the indexer is bound to, if any.
+const defaultClient=(client:Provider,domain:MediaDomain,indexer:Provider)=>
+  eligibleDownloadClient(client,domain,indexer)&&[null,undefined,client.id].includes(indexerScope(indexer,domain)?.download_client_id);
 /** What a library still lacks before new releases can download by themselves; null when nothing. */
 export function missingForDownloads(providers:readonly Provider[],domain:MediaDomain):string|null {
   const indexers=providers.filter(item=>item.enabled&&isIndexer(item)&&indexerScope(item,domain)?.enable_rss!==false&&!!indexerScope(item,domain));
   const clients=providers.filter(item=>eligibleDownloadClient(item,domain));
   if(!indexers.length)return clients.length?'an indexer':'a download client and an indexer';
-  if(indexers.some(indexer=>clients.some(client=>eligibleDownloadClient(client,domain,indexer))))return null;
+  if(indexers.some(indexer=>clients.some(client=>defaultClient(client,domain,indexer))))return null;
+  if(indexers.some(indexer=>clients.some(client=>eligibleDownloadClient(client,domain,indexer))))return 'the download client chosen for your indexer enabled';
   const needed=new Set(indexers.map(indexer=>protocolOf(indexer.settings.implementation)==='usenet'?'Usenet':'torrent'));
   return `a ${[...needed].join(' or ')} download client`;
 }
@@ -86,7 +93,7 @@ export function checksReleases(providers:readonly Provider[],schedules:readonly 
   return schedules.some(({enabled,target})=>{
     const indexer=providers.find(item=>item.id===target.indexer_id);
     if(!enabled||target.media_type!==domain||!indexer?.enabled||indexer.revision!==target.indexer_revision||!indexerScope(indexer,domain)||indexerScope(indexer,domain)?.enable_rss===false)return false;
-    return providers.some(client=>(target.client_id===null||client.id===target.client_id&&client.revision===target.client_revision)&&eligibleDownloadClient(client,domain,indexer));
+    return providers.some(client=>target.client_id===null?defaultClient(client,domain,indexer):client.id===target.client_id&&client.revision===target.client_revision&&eligibleDownloadClient(client,domain,indexer));
   });
 }
 // A saved preference is a configuration fact, even if the client is no longer eligible.
