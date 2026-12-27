@@ -184,6 +184,45 @@ try {
     releaseMovies();
     await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value.startsWith(path)), join(root, 'movies') + '/');
 
+    step('a series profile found deleted too late leaves the movie form its own');
+    // Profile ids are separate per library, so both defaults can carry the same number.
+    const sharedId = defaults.movies.quality_profile_id;
+    const profileUrl = `**/api/v1/tv/quality-profiles/${sharedId}`, uiConfig = '**/api/v1/config/ui';
+    await page.route(uiConfig, async route => {
+      const response = await route.fetch(), settings = await response.json();
+      settings.library.tv.quality_profile_id = sharedId;
+      await route.fulfill({ response, json: settings });
+    });
+    const profileList = '**/api/v1/tv/quality-profiles?*';
+    await page.route(profileList, async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), items: [], total: 0 } });
+    });
+    let releaseProfile;
+    const profileGate = new Promise(resolve => { releaseProfile = resolve; });
+    await page.route(profileUrl, async route => { await profileGate; await route.fulfill({ status: 404, json: { error: 'not_found' } }); });
+    const asked = page.waitForRequest(profileUrl);
+    await page.goto(origin + '/#/add/tv');
+    await page.reload();
+    await catalogue.fill('tvdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search series 203/ }).click();
+    await asked;
+    await page.goto(origin + '/#/add/movies');
+    await catalogue.fill('tmdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
+    const movieProfile = choice('Quality profile for new title').filter({ hasText: 'HD - 720p/1080p' });
+    await movieProfile.waitFor({ state: 'attached' });
+    const profileAnswer = page.waitForResponse(profileUrl);
+    releaseProfile();
+    await profileAnswer;
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+    assert.equal(await movieProfile.count(), 1);
+    await page.unroute(profileList);
+    await page.unroute(profileUrl);
+    await page.unroute(uiConfig);
+
     step('never open by itself again, but stay available');
     await page.goto(origin + '/#/');
     await page.reload();
