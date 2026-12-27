@@ -2083,10 +2083,26 @@ pub async fn control(
             _ => Err(QbitError::MutationUnknown),
         };
     }
-    let after = session
-        .find_in_category(domain, &expected, destination)
-        .await
-        .map_err(|_| QbitError::MutationUnknown)?;
+    let mut polls = 0;
+    let after = loop {
+        let after = session
+            .find_in_category(domain, &expected, destination)
+            .await
+            .map_err(|_| QbitError::MutationUnknown)?;
+        // The client publishes state on its own refresh timer (1.5 s by default), so an accepted
+        // stop or start reads back as the old state at first.
+        let state = after.get("state").and_then(Value::as_str).unwrap_or("");
+        let stale = match action {
+            Control::Pause => observed_running(state),
+            Control::Resume => observed_paused(state),
+            _ => false,
+        };
+        if !stale || polls == SETTLE_POLLS {
+            break after;
+        }
+        polls += 1;
+        tokio::time::sleep(SETTLE_DELAY).await;
+    };
     if let Control::FilePriority { priority, .. } = action {
         let files = session
             .raw_files(&expected)

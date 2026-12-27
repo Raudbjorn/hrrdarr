@@ -58,6 +58,9 @@ struct FixtureState {
     states_after_add: Vec<&'static str>,
     /// Replaces the add reply; the torrent is stored only for a 2xx.
     add_reply: Option<(u16, Value)>,
+    /// Listings after a stop or start that still show the old state.
+    state_lag: u8,
+    lagging: Option<(u8, Value)>,
 }
 fn item(hash: &str, category: &str, state: &str) -> Value {
     // Uploading is a complete transfer too, even though its wire name lacks the UP suffix.
@@ -178,6 +181,12 @@ async fn handler(
             }
         }
         let mut items = f.items.clone();
+        if let Some((left, old)) = f.lagging.take()
+            && left > 0
+        {
+            items.last_mut().unwrap()["state"] = old.clone();
+            f.lagging = Some((left - 1, old));
+        }
         for item in &mut items {
             match f.tag_fault {
                 1 => {
@@ -482,6 +491,8 @@ async fn handler(
         let pause_state = f.pause_state.unwrap_or("stoppedDL");
         let moving = path.ends_with("setCategory") || path.ends_with("setLabel");
         let incomplete = f.incomplete_after_move;
+        let lag = f.state_lag;
+        let mut lagging = None;
         for item in f.items.iter_mut().filter(|i| i["hash"] == h) {
             if path.ends_with("addTags") {
                 let tags = pairs.iter().find(|(k, _)| k == "tags").unwrap().1.as_ref();
@@ -512,6 +523,9 @@ async fn handler(
                     }
                 }
             }
+            if lag > 0 && (path.ends_with("/stop") || path.ends_with("/start")) {
+                lagging = Some((lag, item["state"].clone()));
+            }
             if path.ends_with("/stop") || path.ends_with("/pause") {
                 item["state"] = json!(pause_state)
             }
@@ -533,6 +547,7 @@ async fn handler(
                 )
             }
         }
+        f.lagging = lagging;
         if moving && f.lose_move_reply {
             return StatusCode::BAD_GATEWAY.into_response();
         }
@@ -571,6 +586,8 @@ async fn fixture(legacy: bool) -> (Fixture, String, tokio::task::JoinHandle<()>)
         pause_state: None,
         states_after_add: vec![],
         add_reply: None,
+        state_lag: 0,
+        lagging: None,
     })));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -4206,6 +4223,49 @@ async fn current_refusals_and_contradictory_states_keep_their_meaning() {
 }
 
 #[tokio::test]
+async fn pause_and_resume_wait_for_the_client_to_publish_the_new_state() {
+    let (f, url, task) = fixture(false).await;
+    {
+        let mut state = f.0.lock().unwrap();
+        state.version = "2.16.2".into();
+        state.pause_state = Some("stoppedDL");
+        state.items = vec![item(TV_HASH, "tv", "downloading")];
+    }
+    let client = HttpClient::new().unwrap();
+    for (action, lag, expected) in [
+        (Control::Pause, 5, Ok(())),
+        (Control::Resume, 5, Ok(())),
+        (Control::Pause, u8::MAX, Err(QbitError::MutationUnknown)),
+    ] {
+        f.0.lock().unwrap().state_lag = lag;
+        let result = qbittorrent::control(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &settings(url.clone()),
+            Some(&credentials()),
+            &MediaTarget::Episode(1),
+            TV_HASH,
+            action,
+        )
+        .await;
+        assert_eq!(result, expected, "lag {lag}");
+    }
+    let state = f.0.lock().unwrap();
+    let sent = |end: &str| {
+        state
+            .calls
+            .iter()
+            .filter(|(p, _, _)| p.ends_with(end))
+            .count()
+    };
+    assert_eq!(
+        (sent("/stop"), sent("/start")),
+        (2, 1),
+        "waiting never resends"
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn share_limits_send_back_the_settings_newer_versions_require() {
     for (version, action, mode) in [
         ("2.11.4", false, false),
@@ -4216,6 +4276,7 @@ async fn share_limits_send_back_the_settings_newer_versions_require() {
         {
             let mut state = f.0.lock().unwrap();
             state.version = version.into();
+            state.items = vec![item(TV_HASH, "tv", "downloading")];
             for item in &mut state.items {
                 item["share_limit_action"] = json!("Stop");
                 item["share_limits_mode"] = json!("MatchAll");
@@ -4300,14 +4361,14 @@ async fn live_client_confirms_every_add_and_control() {
             seeding_minutes: 30,
             inactive_seeding_minutes: None,
         };
-        for action in [
-            limits,
-            Control::ForceStart { enabled: true },
-            Control::Pause,
-            Control::Remove { delete_files: true },
+        for (label, action) in [
+            ("limits", limits),
+            ("force start", Control::ForceStart { enabled: true }),
+            ("pause", Control::Pause),
+            ("resume", Control::Resume),
+            ("remove", Control::Remove { delete_files: true }),
         ] {
             let operation = client.operation(Uuid::new_v4()).unwrap();
-            let label = format!("round {round}: {}", std::any::type_name_of_val(&action));
             qbittorrent::control(
                 &operation,
                 &settings,
@@ -4317,7 +4378,7 @@ async fn live_client_confirms_every_add_and_control() {
                 action,
             )
             .await
-            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+            .unwrap_or_else(|error| panic!("round {round}: {label}: {error:?}"));
         }
     }
 }

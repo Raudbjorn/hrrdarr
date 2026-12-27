@@ -34,6 +34,7 @@ Protocol gates are checked before category creation or submission. The current a
 | Share-limit command / inline add limits | API 2.0.1 / 2.8.1 | Earlier supported clients use a scoped follow-up command; inline-capable clients send limits with add. |
 | Inactive seeding limit | API 2.9.2+ | TV `use_inactive_seeding_time` sends release minutes as `inactiveSeedingTimeLimit` inline instead of `seedingTimeLimit`. Movie releases use elapsed time. A separate share-limit control omitting inactivity preserves and verifies its observed raw value, including sentinels. |
 | Multiple file-priority indexes | API 2.2+ | Earlier clients permit only one index per invocation. |
+| Pause and resume readback | All | The client publishes torrent state on its refresh timer (1.5 s by default), so an accepted stop or start first reads back as the old state. The readback repeats every 250 ms for up to 3 s and never resends the command; a state still unchanged then is `MutationUnknown`. |
 | Add report | API 2.14+ | `torrents/add` answers with `success_count`, `pending_count` and `failure_count` instead of `Ok.`. Added and pending torrents continue to the same identity readback; only failures, or 409 for a duplicate, mean rejected. Any other body is `MutationUnknown`. |
 | Share-limit action and mode | API 2.12+ / 2.15.3+ | `setShareLimits` also requires `shareLimitAction` and `shareLimitsMode`. The torrent's own values are sent back unchanged. |
 | Stopped/start endpoints | API 2.11+ | Use `stopped`, `stop`, `start`; earlier versions use `paused`, `pause`, `resume`. |
