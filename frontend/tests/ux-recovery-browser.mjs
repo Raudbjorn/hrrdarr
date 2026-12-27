@@ -961,11 +961,10 @@ try {
   assert.equal(writes.length, beforeNavigation, 'A quick keyboard transition must not submit a form');
 
   step('#287 only an answered catalogue search says that nothing matched');
-  await page.goto(`${origin}/#/movies`);
-  await page.getByRole('button', { name: 'Add movie', exact: true }).first().click();
+  await page.goto(`${origin}/#/add/movies`);
   const noMatches = page.getByText('No matches.', { exact: false });
   const search = page.getByRole('button', { name: 'Search', exact: true });
-  await page.getByLabel('Search catalogue').fill('imdb:tt0');
+  await page.getByRole('textbox', { name: 'Search catalogue' }).fill('imdb:tt0');
   fault('GET lookup', { status: 400, code: 'invalid_metadata_input', message: 'Use a title or a valid scoped catalog identifier' });
   await search.click();
   await page.getByText('Use a title or a valid scoped catalog identifier').waitFor();
