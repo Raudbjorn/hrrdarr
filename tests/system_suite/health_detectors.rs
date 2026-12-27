@@ -448,7 +448,7 @@ fn usenet_input(implementation: &str, endpoint: &str, tv: bool) -> Value {
     } else {
         json!({"kind":"username_password","username":"ctl","password":"s3cretpw"})
     };
-    json!({"name":format!("Health {implementation}"),"enabled":true,"priority":1,
+    json!({"name":format!("Health {implementation} {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,
         "settings":{"implementation":implementation,"endpoint":format!("{endpoint}/{implementation}"),
             "tv":if tv {scope.clone()} else {Value::Null},"movies":if tv {Value::Null} else {scope}},
         "credentials":credentials})

@@ -9,7 +9,7 @@
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
@@ -175,7 +175,7 @@
     animeCategories=indexer?.tv.anime_categories.join(', ')??'';
     movieCategories=indexer?.movies.categories.join(', ')??'';
   }
-  function changeImplementation() {clearSecrets(); credentialKind = implementation === 'qbittorrent' || (implementation === 'transmission' || implementation === 'vuze') || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || (implementation === 'downloadstation' || implementation === 'usenetdownloadstation' || implementation === 'freebox' || implementation === 'hadouken' || implementation === 'rqbit') ? 'username_password' : 'api_key'; credentialAction = 'preserve'; defaults(); dirty = true;}
+  function changeImplementation() {clearSecrets(); credentialKind = implementation === 'qbittorrent' || (implementation === 'transmission' || implementation === 'vuze') || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || (implementation === 'downloadstation' || implementation === 'usenetdownloadstation' || implementation === 'freebox' || implementation === 'hadouken' || implementation === 'rqbit') ? 'username_password' : 'api_key'; credentialAction = requiresCredentials(implementation) ? 'replace' : 'preserve'; defaults(); dirty = true;}
   async function loadSchema(){
     schemaLoading=true;schemaError='';
     const results=await Promise.all([getProviderSchema('tv','indexer'),getProviderSchema('tv','download_client')]);
@@ -737,12 +737,13 @@
           </fieldset>
           {#if !isBlackhole}<fieldset disabled={locked || loading || conflict}><legend>Credentials</legend>
             <label>Credential action<select bind:value={credentialAction} onchange={clearSecrets}><option value="preserve">{selected ? 'Preserve stored credentials' : 'No credentials'}</option><option value="replace">Replace entire credential bundle</option><option value="clear">Clear entire credential bundle</option></select></label>
-            {#if credentialAction !== 'preserve'}<p class="credential-warning">{credentialAction === 'clear' ? 'Clearing removes' : 'Replacing discards'} the entire saved credential bundle, including any private TV/movie parameters not shown here.</p>{/if}
+            {#if credentialAction !== 'replace' && !selected?.has_credentials && requiresCredentials(implementation)}<p role="note">This client cannot be used without credentials.</p>{/if}
+            {#if credentialAction !== 'preserve' && selected}<p class="credential-warning">{credentialAction === 'clear' ? 'Clearing removes' : 'Replacing discards'} the entire saved credential bundle, including any private TV/movie parameters not shown here.</p>{/if}
             {#if credentialAction==='replace'&&tracker}
               <TrackerSecretFields info={tracker} bind:secrets={trkSecrets} {tv} {movies}/>
             {:else if credentialAction==='replace'}
               {#if implementation==='transmission'||implementation==='vuze'}<p>{labels[implementation]} uses its RPC username and password (HTTP basic authentication).</p>{/if}
-              {#if implementation==='deluge'}<p>Deluge uses the Web UI password; there is no username.</p>{/if}
+              {#if implementation==='deluge'}<p>Deluge asks only for its Web UI password; there is no username.</p>{/if}
               {#if implementation==='rtorrent'}<p>rTorrent itself has no authentication; use the HTTP basic username and password of the web server in front of it, or no credentials if it requires none.</p>{/if}
               {#if implementation==='downloadstation'||implementation==='usenetdownloadstation'}<p>Download Station uses a DSM account with permission for the Download Station application; accounts that require a second factor cannot be used. Both values are required.</p>{/if}
               {#if implementation==='flood'}<p>Flood uses its user name and password; leave credentials unset only if Flood runs with authentication disabled.</p>{/if}
@@ -755,7 +756,7 @@
               {#if credentialKind==='username_password'}
                 <label>{implementation==='freebox'?'App ID':'Username'}<input bind:value={username} autocomplete="off" required maxlength="4096" /></label>
                 <label>{implementation==='freebox'?'App token':'Password'}<input type="password" bind:value={password} autocomplete="new-password" required maxlength="4096" /></label>
-              {:else}<label>API key<input type="password" bind:value={apiKey} autocomplete="new-password" required maxlength="4096" /></label>{/if}
+              {:else}<label>{implementation==='deluge'?'Web UI password':'API key'}<input type="password" bind:value={apiKey} autocomplete="new-password" required maxlength="4096" /></label>{/if}
             {/if}
           </fieldset>{/if}
           <p>Test draft checks the connection for each selected scope. It does not save settings or change the saved test result.</p>
