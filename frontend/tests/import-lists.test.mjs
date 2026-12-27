@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount,minimumInterval,fieldApplies,fieldOptions} from '../src/lib/import-list-draft.ts';
+import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeTaskFailure,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount,minimumInterval,fieldApplies,fieldOptions} from '../src/lib/import-list-draft.ts';
 import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS} from '../src/lib/routes.ts';
 
@@ -470,4 +470,12 @@ test('a new or re-domained draft starts at the domain minimum, so the default in
   assert.equal(withDomain(tv,'movies',rss).intervalMinutes,720,'switching to movies raises it');
   assert.equal(withDomain({...tv,intervalMinutes:1440},'movies',rss).intervalMinutes,1440,'a longer interval is kept');
   assert.equal(withDomain(withDomain(tv,'movies',rss),'tv',rss).intervalMinutes,720,'switching back never lowers it');
+});
+
+test('only individual import list failures use list wording in Tasks', () => {
+  for (const code of ['invalid_settings', 'transport', 'authentication', 'rejected'])
+    assert.equal(describeTaskFailure('list-123', code), describeError(code));
+  for (const detail of [null, '15 fetched, 0 added', 'constructor'])
+    assert.equal(describeTaskFailure('list-123', detail), '');
+  assert.equal(describeTaskFailure('backup', 'transport'), '');
 });
