@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, sync::Arc};
 use uuid::Uuid;
 
+const MAX_TITLE_BYTES: usize = 1024;
+
 #[derive(Debug)]
 struct Error {
     status: StatusCode,
@@ -674,6 +676,7 @@ pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
         .route("/api/v1/tv/config/naming", get(get_tv).put(put_tv))
         .route("/api/v1/tv/config/naming/examples", get(examples_tv))
+        .route("/api/v1/tv/config/naming/title-folder", get(folder_tv))
         .with_state(Context { db: db.clone() });
     let movies = Router::new()
         .route(
@@ -683,6 +686,10 @@ pub fn router(db: Arc<Database>) -> Router {
         .route(
             "/api/v1/movies/config/naming/examples",
             get(examples_movies),
+        )
+        .route(
+            "/api/v1/movies/config/naming/title-folder",
+            get(folder_movies),
         )
         .with_state(Context { db });
     tv.merge(movies)
@@ -961,6 +968,71 @@ fn multi_examples(
         }
     }
     result
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TitleFolderQuery {
+    title: String,
+    year: Option<i64>,
+}
+/// The folder the saved format gives a title that is about to be added. `None` when no format is
+/// saved, or when it nests folders: adding a title creates one directory, never its parents.
+#[derive(Debug, Serialize, ts_rs::TS)]
+pub struct TitleFolder {
+    pub folder: Option<String>,
+}
+async fn folder_tv(
+    State(ctx): State<Context>,
+    query: std::result::Result<Query<TitleFolderQuery>, QueryRejection>,
+) -> Result<Json<TitleFolder>> {
+    title_folder(&ctx, true, query).await
+}
+async fn folder_movies(
+    State(ctx): State<Context>,
+    query: std::result::Result<Query<TitleFolderQuery>, QueryRejection>,
+) -> Result<Json<TitleFolder>> {
+    title_folder(&ctx, false, query).await
+}
+async fn title_folder(
+    ctx: &Context,
+    tv: bool,
+    query: std::result::Result<Query<TitleFolderQuery>, QueryRejection>,
+) -> Result<Json<TitleFolder>> {
+    let query = query.map_err(|_| bad("Invalid title folder query"))?.0;
+    if query.title.trim().is_empty() || query.title.len() > MAX_TITLE_BYTES {
+        return Err(bad("title must be 1 to 1024 bytes"));
+    }
+    let row = fetch(&ctx.db.connect().await?, if tv { "tv" } else { "movies" }).await?;
+    let colon = colon_from_db(&row.colon_replacement)?;
+    validate_common(colon, row.custom_colon_replacement.as_deref())?;
+    let config = RenderConfig {
+        replace_illegal_characters: row.replace_illegal_characters,
+        colon: colon_policy(colon, row.custom_colon_replacement.as_deref()),
+    };
+    let folder = if tv {
+        // Series folders take only title tokens, so the example's episode numbers never show.
+        let facts = render::EpisodeNamingFacts {
+            series_title: query.title,
+            ..example_episode_facts()
+        };
+        let format = row.series_folder_format.as_deref();
+        let facts = RenderFacts::Episode(&facts);
+        render_field(TemplateField::SeriesFolder, format, facts, &config)?
+    } else {
+        let facts = render::MovieNamingFacts {
+            movie_title: query.title,
+            release_year: query.year,
+            edition: None,
+            ..example_movie_facts()
+        };
+        let format = row.movie_folder_format.as_deref();
+        let facts = RenderFacts::Movie(&facts);
+        render_field(TemplateField::MovieFolder, format, facts, &config)?
+    };
+    Ok(Json(TitleFolder {
+        folder: folder.filter(|name| !name.contains('/')),
+    }))
 }
 
 async fn get_movies(State(ctx): State<Context>) -> Result<Json<MovieNamingConfig>> {

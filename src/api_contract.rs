@@ -394,6 +394,7 @@ pub fn render() -> String {
         crate::naming::MovieNamingUpdate,
         crate::naming::MovieNamingExamplesQuery,
         crate::naming::MovieNamingExamples,
+        crate::naming::TitleFolder,
         crate::parse::ParseQuery,
         crate::parse::TvParseResult,
         crate::parse::MovieParseResult,

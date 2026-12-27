@@ -593,3 +593,44 @@ async fn formats_that_cannot_identify_an_item_are_refused_and_older_ones_reporte
     server.abort();
     let _ = server.await;
 }
+
+/// #288: the Add form suggests the folder the saved format would give the title.
+#[tokio::test]
+async fn title_folder_applies_the_saved_folder_format() {
+    let (_scratch, db) = open_db().await;
+    let (address, server) = serve(db).await;
+    let folder = async |route: &str, query: &str| {
+        request(address, "GET", &format!("{route}/title-folder?{query}"), "").await
+    };
+    for route in [TV_ROUTE, MOVIES_ROUTE] {
+        let (status, unset) = folder(route, "title=Arrival").await;
+        assert_eq!((status, unset), (200, json!({"folder":null})));
+    }
+    let mut body = fresh_tv_body(1);
+    body["series_folder_format"] = json!("{Series Title} [tv]");
+    let (status, saved) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, tv) = folder(TV_ROUTE, "title=The%20Expanse%20(2015)&year=2015").await;
+    assert_eq!(tv, json!({"folder":"The Expanse (2015) [tv]"}));
+
+    let mut body = fresh_movie_body(1);
+    body["movie_folder_format"] = json!("{Release Year} {Movie Title}");
+    let (status, saved) = request(address, "PUT", MOVIES_ROUTE, &body.to_string()).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, movie) = folder(MOVIES_ROUTE, "title=Arrival&year=2016").await;
+    assert_eq!(movie, json!({"folder":"2016 Arrival"}));
+
+    // Adding a title creates one directory, so a nested format has no usable suggestion.
+    body["revision"] = json!(2);
+    body["movie_folder_format"] = json!("{Release Year}/{Movie Title}");
+    let (status, saved) = request(address, "PUT", MOVIES_ROUTE, &body.to_string()).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, movie) = folder(MOVIES_ROUTE, "title=Arrival&year=2016").await;
+    assert_eq!(movie, json!({"folder":null}));
+
+    for query in ["", "title=", "title=A&edition=x"] {
+        assert_eq!(folder(TV_ROUTE, query).await.0, 400, "{query}");
+    }
+    server.abort();
+    let _ = server.await;
+}

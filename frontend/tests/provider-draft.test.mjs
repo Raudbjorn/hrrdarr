@@ -450,4 +450,10 @@ test('release checks count only when their schedule still matches the indexer an
   for(const stale of [[],[schedule({},false)],[schedule({media_type:'movies'})],[schedule({indexer_revision:1})],[schedule({indexer_id:'gone'})],[schedule({client_id:'c',client_revision:9})]])
     assert.equal(checks(...stale),false);
   assert.equal(checksReleases([indexer],[schedule()],'tv'),false);
+  // The server's default selection uses only a bound client; an explicit one overrides the binding.
+  const bound={...indexer,settings:{implementation:'torznab',tv:{download_client_id:'other'},movies:{}}};
+  assert.equal(checksReleases([bound,client],[schedule()],'tv'),false);
+  assert.equal(checksReleases([bound,client],[schedule({client_id:'c',client_revision:1})],'tv'),true);
+  assert.match(missingForDownloads([bound,client],'tv'),/chosen for your indexer/);
+  assert.equal(missingForDownloads([bound,{...client,id:'other'}],'tv'),null);
 });
