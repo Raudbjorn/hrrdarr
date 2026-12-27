@@ -306,6 +306,34 @@ fn xml_namespaces_metadata_paging_and_invalid_inputs() {
     );
 }
 
+/// #432: many servers, among them indexers behind Prowlarr, treat `limit` as a hint.
+#[test]
+fn pages_longer_than_the_requested_limit_are_used() {
+    let feed = |offset: u32, count: u32, total: Option<u32>| {
+        let items = (offset..offset + count)
+            .map(|n| format!(r#"<item><title>Harbor {n} 2020</title><guid>item-{n}</guid><pubDate>Tue, 22 Jun 2010 06:54:22 +0100</pubDate><link>https://indexer.invalid/{n}</link><x:attr name="category" value="2000"/><x:attr name="size" value="5"/></item>"#))
+            .collect::<String>();
+        let response = total.map_or(String::new(), |total| {
+            format!(r#"<x:response offset="{offset}" total="{total}"/>"#)
+        });
+        format!(
+            r#"<rss xmlns:x="http://torznab.com/schemas/2015/feed"><channel>{response}{items}</channel></rss>"#
+        )
+    };
+    let parse = |body: &str, offset, limit| {
+        let page = indexer::parse_page(body, offset, limit, true, MediaDomain::Movies).unwrap();
+        (page.items.len(), page.next_offset)
+    };
+    // The connection test asks for one item and gets a full page.
+    assert_eq!(parse(&feed(0, 50, None), 0, 1), (50, None));
+    // The next page starts after what was received, not after `limit`.
+    assert_eq!(parse(&feed(0, 150, Some(230)), 0, 100), (150, Some(150)));
+    assert_eq!(parse(&feed(150, 80, Some(230)), 150, 100), (80, None));
+    assert_eq!(parse(&feed(0, 100, None), 0, 100), (100, Some(100)));
+    // Beyond the fixed cap the rest is left for the next page.
+    assert_eq!(parse(&feed(0, 510, Some(510)), 0, 100), (500, Some(500)));
+}
+
 #[tokio::test]
 async fn owned_http_requests_authentication_and_redaction() {
     use axum::{
