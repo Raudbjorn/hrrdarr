@@ -202,6 +202,22 @@ try {
     await page.unroute(profileUrl);
     await page.unroute(uiConfig);
 
+    step('suggest the folder the saved format gives the title');
+    const status = await page.evaluate(async () => {
+      const headers = { 'X-CSRF-Token': sessionStorage.getItem('hrrdarr.session-proof'), 'Content-Type': 'application/json' };
+      const naming = await (await fetch('/api/v1/movies/config/naming', { headers })).json();
+      const body = JSON.stringify({ ...naming, movie_folder_format: '{Release Year} {Movie Title}' });
+      return (await fetch('/api/v1/movies/config/naming', { method: 'PUT', headers, body })).status;
+    });
+    assert.equal(status, 200);
+    await page.goto(origin + '/#/add/tv');
+    await page.goto(origin + '/#/add/movies');
+    await catalogue.fill('tmdb:203');
+    await button('Search').click();
+    await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
+    const formatted = join(root, 'movies', '2030 Search movie 203');
+    await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value === path), formatted);
+
     step('never open by itself again, but stay available');
     await page.goto(origin + '/#/');
     await page.reload();

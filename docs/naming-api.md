@@ -134,9 +134,15 @@ create or delete.
 | GET `/api/v1/tv/config/naming` | Current TV naming config |
 | PUT `/api/v1/tv/config/naming` | Full replacement; requires `revision` |
 | GET `/api/v1/tv/config/naming/examples` | Live preview against a fixed example episode |
+| GET `/api/v1/tv/config/naming/title-folder` | `?title=…`: the saved series folder format applied to a title about to be added |
 | GET `/api/v1/movies/config/naming` | Current movie naming config |
 | PUT `/api/v1/movies/config/naming` | Full replacement; requires `revision` |
 | GET `/api/v1/movies/config/naming/examples` | Live preview against a fixed example movie |
+| GET `/api/v1/movies/config/naming/title-folder` | `?title=…&year=…`: the same for the movie folder format |
+
+`title-folder` answers `{"folder": "…"}`. It is `null` when no folder format is saved, or when the
+format nests folders, because adding a title creates one directory and never its parents. The Add
+form then suggests `Title (Year)`.
 
 `PUT` is a full replacement, not a patch: every field must be present (formats
 may be explicit `null`). It follows the same optimistic-concurrency shape as

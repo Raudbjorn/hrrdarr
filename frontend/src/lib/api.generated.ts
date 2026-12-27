@@ -1849,6 +1849,8 @@ export type Theme = "light" | "dark" | "system";
 
 export type TimeStyle = "locale" | "twelve" | "twenty_four";
 
+export type TitleFolder = { folder: string | null, };
+
 export type TitleTranslation = {
 /**
  * Lower-case ISO 639 code with an optional region, e.g. `is` or `pt-br`.
