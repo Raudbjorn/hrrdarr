@@ -1090,10 +1090,12 @@ async fn provider_names_are_unique_within_a_kind_and_old_duplicates_stay_editabl
     // Duplicates from before this rule: editing one must not require renaming it first.
     let c = db.connect().await?;
     c.execute(
-        "UPDATE providers SET name='ALPHA' WHERE id=?",
+        "UPDATE providers SET name='ALPHA',revision=revision+1 WHERE id=?",
         [beta["id"].as_str().unwrap()],
     )
     .await?;
+    let mut beta = beta;
+    beta["revision"] = json!(beta["revision"].as_i64().unwrap() + 1);
     let (status, beta) = put(&beta, "ALPHA").await;
     assert_eq!(status, 200, "{beta}");
     assert_eq!(put(&beta, "Beta").await.0, 200);
