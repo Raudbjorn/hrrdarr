@@ -197,12 +197,7 @@ def write_config(layout: Layout, port: int | None) -> int:
     if known:
         if known.get("HRRDARR_DATABASE_PATH") != str(layout.database):
             raise InstallError(f"{layout.env} belongs to an installation elsewhere. Pass the same --prefix.")
-        current = configured_port(known)
-        if port is not None and port != current:
-            text = re.sub(r"(?m)^HRRDARR_BIND=.*$", f"HRRDARR_BIND=127.0.0.1:{port}", layout.env.read_text())
-            write_private(layout.env, text)
-            return port
-        return current
+        return port or configured_port(known)
     if layout.database.exists():
         raise InstallError(
             f"{layout.database} exists but {layout.env} does not. Restore that file first: "
@@ -218,6 +213,13 @@ def write_config(layout: Layout, port: int | None) -> int:
         f"HRRDARR_BIND=127.0.0.1:{port}\n",
     )
     return port
+
+
+def save_port(layout: Layout, port: int) -> None:
+    """Record a changed port. Only once the new files are in place: until then the old one is in use."""
+    if port != configured_port(read_env(layout.env)):
+        text = re.sub(r"(?m)^HRRDARR_BIND=.*$", f"HRRDARR_BIND=127.0.0.1:{port}", layout.env.read_text())
+        write_private(layout.env, text)
 
 
 def unit_text(layout: Layout) -> str:
@@ -313,12 +315,24 @@ class Api:
         raise InstallError(f"hrrdarr did not start. See what it reported: journalctl --user -u {UNIT} -n 50")
 
 
+def setup_token(layout: Layout) -> Path:
+    return layout.database.with_name(layout.database.name + ".setup")
+
+
+def finish_in_browser(api: Api, layout: Layout) -> str:
+    return f"Finish in the browser: {api.origin} asks for the setup token in {setup_token(layout)}"
+
+
 def create_owner(api: Api, layout: Layout, answers: Answers) -> None:
-    token = layout.database.with_name(layout.database.name + ".setup").read_text().strip()
+    token = setup_token(layout).read_text().strip()
     body = {"setup_token": token, "username": answers.username, "password": answers.password}
-    status, data = api.call("POST", "/api/v1/auth/setup", body)
+    try:
+        status, data = api.call("POST", "/api/v1/auth/setup", body)
+    except (OSError, http.client.HTTPException):
+        status, data = 0, None
     if status != 200 or not isinstance(data, dict) or not data.get("authenticated"):
-        raise InstallError(f"The administrator was not created (HTTP {status}). Finish in the browser: {api.origin}")
+        reason = f"HTTP {status}" if status else "no answer"
+        raise InstallError(f"The administrator was not created ({reason}). {finish_in_browser(api, layout)}")
 
 
 def media_folders(base: Path) -> dict[str, Path]:
@@ -337,7 +351,11 @@ def register_media(api: Api, base: Path) -> None:
             say(f"  Could not create {folder}: {error.strerror}. Choose a folder in the setup wizard.")
             continue
         # The server refuses symlinked paths, so hand it the real one.
-        status, data = api.call("POST", f"/api/v1/{domain}/root-folders", {"path": str(folder.resolve())})
+        try:
+            status, data = api.call("POST", f"/api/v1/{domain}/root-folders", {"path": str(folder.resolve())})
+        except (OSError, http.client.HTTPException):
+            say(f"  {folder} may not have been added: hrrdarr did not answer. Check it in the setup wizard.")
+            continue
         if status == 201:
             say(f"  {'TV' if domain == 'tv' else 'Movies'}: {folder}")
         else:
@@ -425,12 +443,15 @@ def install(args: argparse.Namespace, layout: Layout) -> None:
     port = write_config(layout, args.port)
     say("Upgrading…" if upgrade else "Installing…")
     install_files(layout, artifacts)
+    save_port(layout, port)
     start_service(layout)
     if args.linger and not quiet("loginctl", "enable-linger"):
         say("  hrrdarr will start when you log in. For boot: sudo loginctl enable-linger $USER")
     api = Api(port)
     status = api.wait()
-    if status["configured"] or answers is None:
+    if not status["configured"] and answers is None:
+        raise InstallError(f"hrrdarr is running but has no administrator yet. {finish_in_browser(api, layout)}")
+    if answers is None or status["configured"]:
         say(f"\nhrrdarr is running at {api.origin}")
         return
     create_owner(api, layout, answers)
