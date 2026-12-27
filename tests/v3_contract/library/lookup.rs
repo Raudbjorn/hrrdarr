@@ -32,7 +32,7 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
             .route("/shows/en/102", get(async || Json(show())))
             .route("/search", get(async || Json(json!([film()]))))
             .route("/movie/101", get(async || Json(film())))
-            .route("/movie/imdb/tt7654321", get(async || Json(film()))),
+            .route("/movie/imdb/tt7654321", get(async || Json(json!([film()])))),
     )
     .await;
     let origin = format!("{origin}/");
