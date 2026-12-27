@@ -129,7 +129,19 @@ try {
     const scan = button('Scan folder for files');
     await page.getByText('Scan finished. Nothing new was found.').waitFor();
     await writeFile(join(target, 'Search.series.203.S01E01.1080p.WEB-DL.mkv'), 'fixture media');
+    // A same-title detail reload must keep the in-flight scan and its eventual file count.
+    const holdScan = Promise.withResolvers();
+    await page.route('**/api/v1/tv/rescan-commands', async route => {
+      await holdScan.promise;
+      await route.continue();
+    }, { times: 1 });
     await scan.click();
+    try {
+      await page.getByText('Requesting a scan…').waitFor();
+      await button(added.monitored ? 'Unmonitor series' : 'Monitor series').click();
+      await button(added.monitored ? 'Monitor series' : 'Unmonitor series').waitFor();
+      assert.equal(await page.getByText('Requesting a scan…').count(), 1);
+    } finally { holdScan.resolve(); }
     await page.getByText('Scan finished. 1 file added to the library.').waitFor();
     await page.getByText('1 associated files').waitFor();
     assert.equal((await read('/api/v1/tv/series')).items[0].statistics.file_count, 1);
