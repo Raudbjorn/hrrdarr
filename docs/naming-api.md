@@ -158,6 +158,14 @@ is `custom`, 1–16 bytes, and free of control characters, `/`, `\`, and `:`.
 `2` Repeat, `3` Scene, `4` Range, `5` Prefixed range. Historical NULL remains
 unknown; no migration supplies a default. See multi-episode previews below.
 
+A saved format must tell apart what it names, or the write fails with `400
+naming_format_not_identifying`: the standard format needs `{season:…}` and `{episode:…}`; the daily
+format those two or `{Air-Date}`; the anime format those two or `{absolute:…}`; the series folder
+`{Series Title}`; the season folder `{season:…}`; both movie formats `{Movie Title}`. The specials
+folder may be fixed text. Older versions accepted more. Such stored formats stay in effect
+unchanged, and `GET` lists them in `format_problems` (`field`, `message`), which is absent when
+there is nothing to report. The next `PUT` has to correct them. Previews still render any draft.
+
 On a fresh install `GET` returns `rename_enabled: false`,
 `replace_illegal_characters: true`, `colon_replacement: "smart"`,
 `revision: 1`, and every format field `null`, matching migration 0029's seed

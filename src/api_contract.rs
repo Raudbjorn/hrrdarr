@@ -383,6 +383,7 @@ pub fn render() -> String {
         crate::api::ApiPage<crate::media_files::FileResource>,
         crate::naming::NamingErrorEnvelope,
         crate::naming::ColonReplacement,
+        crate::naming::NamingFormatProblem,
         crate::naming::TvNamingConfig,
         crate::naming::TvNamingUpdate,
         crate::naming::TvNamingExamplesQuery,
