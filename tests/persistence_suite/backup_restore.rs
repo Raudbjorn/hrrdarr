@@ -1981,6 +1981,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_episode_file_delete;
         let previous_download_events;
         let undo = match name.as_str() {
+            // 0178 only adds the count outside the admitted Wanted batch.
+            "wanted_deferred" => "ALTER TABLE wanted_search_receipts DROP COLUMN deferred;",
             // 0177 replaces only the download trigger. Restore the original for the upgrade.
             "download_refresh_events" => {
                 let source = include_str!("../../migrations/0128_system_events.sql");

@@ -101,11 +101,12 @@ export function selectedIds(selection: ReadonlySet<number>): number[] {
 export function receiptSummary(receipt: WantedSearchReceipt): string {
   const noun = receipt.media_type === 'tv' ? 'episode' : 'movie';
   const plural = (count: number) => `${count} ${noun}${count === 1 ? '' : 's'}`;
-  if (receipt.replayed) return `Earlier identical request read back: ${plural(receipt.admitted)} already queued for search.`;
+  const deferred = receipt.deferred ? ` ${receipt.deferred} deferred. Run Search all again after this batch finishes.` : '';
+  if (receipt.replayed) return `Earlier identical request read back: ${plural(receipt.admitted)} already queued for search.${deferred}`;
   const parts = [`Queued ${plural(receipt.admitted)} for automatic search`];
   if (receipt.matched !== null) parts.push(`${receipt.matched} matched`);
   if (receipt.skipped_active) parts.push(`${receipt.skipped_active} skipped because a search is already active`);
-  return `${parts.join('; ')}.`;
+  return `${parts.join('; ')}.${deferred}`;
 }
 
 /** Keeps only selections still visible on the current page; scope changes clear selection. */
