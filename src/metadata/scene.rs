@@ -40,6 +40,7 @@ impl MetadataClient {
                     ("origin".into(), "tvdb".into()),
                     ("id".into(), tvdb.to_string()),
                 ],
+                crate::providers::http::MAX_BODY_BYTES,
             )
             .await?;
         match response.result.as_str() {
