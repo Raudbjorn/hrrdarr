@@ -7,6 +7,8 @@ pub(super) struct Plan {
     minimum: i64,
     folders: String,
     hardlinks: bool,
+    extras: bool,
+    extensions: String,
 }
 
 pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Option<Plan>> {
@@ -25,8 +27,10 @@ pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Opt
         minimum: native::MINIMUM_FREE_SPACE_MIB,
         folders: native::DEFAULT_WORKING_FOLDERS.into(),
         hardlinks: true,
+        extras: false,
+        extensions: native::DEFAULT_EXTRA_EXTENSIONS.into(),
     };
-    let mut seen = [false; 4];
+    let mut seen = [false; 6];
     let mut unsupported = table
         .columns
         .iter()
@@ -38,6 +42,8 @@ pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Opt
             "minimumfreespacewhenimporting" => 1,
             "downloadclientworkingfolders" => 2,
             "copyusinghardlinks" => 3,
+            "importextrafiles" => 4,
+            "extrafileextensions" => 5,
             _ => continue,
         };
         if seen[index] {
@@ -59,6 +65,12 @@ pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Opt
             0 if value.trim().eq_ignore_ascii_case("false") => plan.skip = false,
             3 if value.trim().eq_ignore_ascii_case("true") => plan.hardlinks = true,
             3 if value.trim().eq_ignore_ascii_case("false") => plan.hardlinks = false,
+            4 if value.trim().eq_ignore_ascii_case("true") => plan.extras = true,
+            4 if value.trim().eq_ignore_ascii_case("false") => plan.extras = false,
+            5 => match native::canonical_extra_extensions(value) {
+                Ok(extensions) => plan.extensions = extensions,
+                Err(_) => unsupported = true,
+            },
             1 => match value.trim().parse::<i32>() {
                 Ok(n) if i64::from(n) >= native::MINIMUM_FREE_SPACE_MIB => {
                     plan.minimum = i64::from(n)
@@ -97,7 +109,9 @@ pub(super) async fn write(c: &Connection, plan: Option<&Plan>, report: &mut Repo
     let equal = current.skip_free_space_check_when_importing == plan.skip
         && current.minimum_free_space_mib == plan.minimum
         && current.download_client_working_folders == plan.folders
-        && current.use_hardlinks == plan.hardlinks;
+        && current.use_hardlinks == plan.hardlinks
+        && current.import_extra_files == plan.extras
+        && current.extra_file_extensions == plan.extensions;
     let exact = c.query("SELECT import_policy_version FROM snapshot_imports WHERE application=? AND fingerprint=?", params![app,report.fingerprint.clone()]).await?.next().await?.ok_or(ImportError("snapshot provenance missing"))?.get::<i64>(0)? == 1;
     let prior = c.query("SELECT 1 FROM snapshot_imports WHERE application=? AND import_policy_version=1 LIMIT 1",[app]).await?.next().await?.is_some();
     let local = c
@@ -129,6 +143,8 @@ pub(super) async fn write(c: &Connection, plan: Option<&Plan>, report: &mut Repo
             minimum_free_space_mib: plan.minimum,
             download_client_working_folders: plan.folders.clone(),
             use_hardlinks: plan.hardlinks,
+            import_extra_files: plan.extras,
+            extra_file_extensions: plan.extensions.clone(),
         };
         native::set(c, domain, &update, false)
             .await

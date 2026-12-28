@@ -17,6 +17,9 @@ use std::{
 };
 
 pub(crate) const DEFAULT_WORKING_FOLDERS: &str = "_UNPACK_|_FAILED_";
+pub(crate) const DEFAULT_EXTRA_EXTENSIONS: &str = "srt";
+const MAX_EXTRA_EXTENSIONS: usize = 32;
+const MAX_EXTENSION_BYTES: usize = 16;
 pub(crate) const MINIMUM_FREE_SPACE_MIB: i64 = 100;
 pub(crate) const MAXIMUM_FREE_SPACE_MIB: i64 = i32::MAX as i64;
 const MAX_REVISION: i64 = 9_007_199_254_740_991;
@@ -37,6 +40,10 @@ pub struct Policy {
     pub download_client_working_folders: String,
     /// Torrents are hardlinked into the library when the filesystem allows it, not copied.
     pub use_hardlinks: bool,
+    /// Subtitles and other files beside a video are imported with it.
+    pub import_extra_files: bool,
+    /// Lower-case extensions without dots, separated by commas.
+    pub extra_file_extensions: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +54,8 @@ pub struct Update {
     pub minimum_free_space_mib: i64,
     pub download_client_working_folders: String,
     pub use_hardlinks: bool,
+    pub import_extra_files: bool,
+    pub extra_file_extensions: String,
 }
 #[derive(Debug)]
 pub struct Error(StatusCode, &'static str);
@@ -92,6 +101,37 @@ pub(crate) fn canonical_working_folders(raw: &str) -> Result<&str> {
         raw
     })
 }
+/// Normalizes a list such as `srt, .SUB`. An empty list restores the default. A video extension is
+/// refused, because it would import a second video beside the first.
+pub(crate) fn canonical_extra_extensions(raw: &str) -> Result<String> {
+    if raw.len() > MAX_PREFIX_BYTES {
+        return Err(invalid());
+    }
+    let mut extensions: Vec<String> = Vec::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        let extension = entry
+            .strip_prefix('.')
+            .unwrap_or(entry)
+            .to_ascii_lowercase();
+        if extension.is_empty() || extensions.contains(&extension) {
+            continue;
+        }
+        if extension.len() > MAX_EXTENSION_BYTES
+            || !extension.bytes().all(|b| b.is_ascii_alphanumeric())
+            || crate::search::downloaded::scan_extension_supported(&extension, false)
+            || extensions.len() == MAX_EXTRA_EXTENSIONS
+        {
+            return Err(invalid());
+        }
+        extensions.push(extension);
+    }
+    Ok(if extensions.is_empty() {
+        DEFAULT_EXTRA_EXTENSIONS.into()
+    } else {
+        extensions.join(",")
+    })
+}
 pub(crate) fn validate(input: &Update) -> Result<()> {
     if !(1..=MAX_REVISION).contains(&input.revision)
         || !(MINIMUM_FREE_SPACE_MIB..=MAXIMUM_FREE_SPACE_MIB)
@@ -100,9 +140,13 @@ pub(crate) fn validate(input: &Update) -> Result<()> {
         return Err(invalid());
     }
     canonical_working_folders(&input.download_client_working_folders)?;
+    canonical_extra_extensions(&input.extra_file_extensions)?;
     Ok(())
 }
 impl Policy {
+    pub(crate) fn extra_extensions(&self) -> impl Iterator<Item = &str> {
+        self.extra_file_extensions.split(',')
+    }
     pub(crate) fn minimum_bytes(&self) -> Result<i64> {
         if !(MINIMUM_FREE_SPACE_MIB..=MAXIMUM_FREE_SPACE_MIB).contains(&self.minimum_free_space_mib)
         {
@@ -141,13 +185,14 @@ impl Policy {
     }
 }
 pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
-    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
+    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks,import_extra_files,extra_file_extensions FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
     let revision: i64 = row.get(0)?;
     let skip: i64 = row.get(1)?;
     let minimum: i64 = row.get(2)?;
     let bytes: Vec<u8> = row.get(3)?;
     let locally_edited: i64 = row.get(4)?;
     let use_hardlinks: i64 = row.get(5)?;
+    let import_extra_files: i64 = row.get(6)?;
     let working = String::from_utf8(bytes)
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid"))?;
     let input = Update {
@@ -156,8 +201,10 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         minimum_free_space_mib: minimum,
         download_client_working_folders: working,
         use_hardlinks: use_hardlinks == 1,
+        import_extra_files: import_extra_files == 1,
+        extra_file_extensions: row.get(7)?,
     };
-    if [skip, locally_edited, use_hardlinks]
+    if [skip, locally_edited, use_hardlinks, import_extra_files]
         .iter()
         .any(|v| !matches!(v, 0 | 1))
         || validate(&input).is_err()
@@ -178,6 +225,8 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid"))?
         .into(),
         use_hardlinks: input.use_hardlinks,
+        import_extra_files: input.import_extra_files,
+        extra_file_extensions: input.extra_file_extensions,
     })
 }
 /// Caller owns an IMMEDIATE transaction. The transaction presence guard and exact
@@ -199,7 +248,7 @@ pub(crate) async fn set(
     if input.revision != old.revision || input.revision == MAX_REVISION {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }
-    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,local,domain(media),input.revision]).await?;
+    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,import_extra_files=?,extra_file_extensions=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,input.import_extra_files,canonical_extra_extensions(&input.extra_file_extensions)?,local,domain(media),input.revision]).await?;
     if changed != 1 {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }

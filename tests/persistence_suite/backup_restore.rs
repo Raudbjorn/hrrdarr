@@ -1987,6 +1987,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_push;
         let previous_transfer;
         let undo = match name.as_str() {
+            "import_extra_files" => {
+                "ALTER TABLE import_policies DROP COLUMN import_extra_files;
+                 ALTER TABLE import_policies DROP COLUMN extra_file_extensions;"
+            }
             // Restore 0054's trigger, then drop the three columns.
             "import_transfer_default" => {
                 let source = include_str!("../../migrations/0054_downloaded_scan.sql");

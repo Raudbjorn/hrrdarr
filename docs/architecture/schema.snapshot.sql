@@ -1033,7 +1033,10 @@ CREATE TABLE import_policies (
  locally_edited INTEGER NOT NULL DEFAULT 0
   CHECK(typeof(locally_edited)='integer' AND locally_edited IN (0,1))
 , use_hardlinks INTEGER NOT NULL DEFAULT 1
- CHECK(typeof(use_hardlinks)='integer' AND use_hardlinks IN (0,1)));
+ CHECK(typeof(use_hardlinks)='integer' AND use_hardlinks IN (0,1)), import_extra_files INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(import_extra_files)='integer' AND import_extra_files IN (0,1)), extra_file_extensions TEXT NOT NULL DEFAULT 'srt'
+ CHECK(typeof(extra_file_extensions)='text' AND length(CAST(extra_file_extensions AS BLOB)) BETWEEN 1 AND 1024
+  AND extra_file_extensions NOT GLOB '*[^a-z0-9,]*'));
 CREATE TABLE indexer_options (
     media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
     revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),

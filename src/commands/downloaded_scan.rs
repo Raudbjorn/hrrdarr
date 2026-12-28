@@ -1956,6 +1956,9 @@ async fn discover(
         .map_err(|e| path_failure(&e))?;
     let tv = claim.media == MediaDomain::Tv;
     let client_files = client_files(&c, claim.id).await?;
+    let policy = crate::import_policy::read(&c, claim.media)
+        .await
+        .map_err(|_| Failure::Retry("scan_storage_error"))?;
     let mut history = imported_sources(&c, &claim.path).await?;
     let folder_root = std::path::Path::new(&claim.path)
         .file_name()
@@ -2096,7 +2099,18 @@ async fn discover(
             continue;
         };
         if !scan_extension_supported(extension, tv) {
-            item.state = Verdict::Rejected(vec!["unsupported_file_type".into()]);
+            // An extra file is no import of its own: it follows the video that it belongs to.
+            let extra = policy
+                .extra_extensions()
+                .any(|e| e.eq_ignore_ascii_case(extension));
+            item.state = Verdict::Rejected(vec![
+                match (extra, policy.import_extra_files) {
+                    (false, _) => "unsupported_file_type",
+                    (true, false) => "extra_files_off",
+                    (true, true) => "extra_file",
+                }
+                .into(),
+            ]);
             items.push(item);
             continue;
         }

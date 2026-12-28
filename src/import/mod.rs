@@ -1,4 +1,5 @@
 //! Initial manual imports and receipt-bound singleton replacements with durable recovery.
+mod extras;
 mod fs;
 mod owned;
 pub(crate) mod probe;
@@ -801,6 +802,51 @@ pub(crate) fn checked_path_failure(row: &libsql::Row, index: i32) -> Result<Opti
     }
     Ok(code)
 }
+/// Runs before the video's source is retired, because what is beside it decides which extra files are
+/// its own.
+async fn import_extras(
+    c: &Connection,
+    opid: &str,
+    target: &MediaTarget,
+    plan: &Plan,
+    lease: &Arc<Permit>,
+) -> Result<()> {
+    let media = media(target);
+    let policy = crate::import_policy::read(c, media)
+        .await
+        .map_err(|_| Error::internal())?;
+    if !policy.import_extra_files {
+        return Ok(());
+    }
+    let folder = std::path::Path::new(&plan.source).parent();
+    let mut rows = c
+        .query(
+            "SELECT o.source_path FROM downloaded_scan_children c JOIN downloaded_scan_children o ON o.command_id=c.command_id AND o.id!=c.id WHERE c.operation_id=? AND o.kind='file'",
+            [opid],
+        )
+        .await?;
+    let mut shared_folder = false;
+    while let Some(row) = rows.next().await? {
+        let other = row.get::<String>(0)?;
+        shared_folder |=
+            extras::is_video(&other) && std::path::Path::new(&other).parent() == folder;
+    }
+    drop(rows);
+    let request = extras::Request {
+        media,
+        source: plan.source.clone(),
+        destination: plan.destination.clone(),
+        mode: plan.mode,
+        extensions: policy.extra_extensions().map(str::to_owned).collect(),
+        shared_folder,
+        operation: opid.to_owned(),
+    };
+    leased(lease, move || {
+        extras::follow(&request);
+        Ok(())
+    })
+    .await
+}
 fn media(target: &MediaTarget) -> crate::api::MediaDomain {
     match target {
         MediaTarget::Episode(_) => crate::api::MediaDomain::Tv,
@@ -1394,6 +1440,7 @@ async fn run_inner(
     }
     if rec.phase == "committed" {
         committed_owner(&c, opid, &rec.target, &plan).await?;
+        import_extras(&c, opid, &rec.target, &plan, lease).await?;
         let p = plan.clone();
         stage = leased(lease, move || p.prepare_cleanup(stage))
             .await

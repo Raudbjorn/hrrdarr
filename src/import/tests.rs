@@ -1377,3 +1377,44 @@ async fn manual_import_follows_the_import_policy() {
         assert!(std::path::Path::new(&destination).exists());
     }
 }
+
+/// #372: extra files follow the video, also when the import was cut off right after its commit.
+#[tokio::test]
+async fn extra_files_follow_a_committed_import_when_the_setting_is_on() {
+    for (movie, enabled) in [(false, true), (true, true), (true, false)] {
+        let dir = Scratch::new();
+        let db = dir.database().await;
+        dir.setup(&db).await;
+        let c = db.connect().await.unwrap();
+        c.execute(
+            "UPDATE import_policies SET import_extra_files=?,revision=revision+1",
+            [enabled],
+        )
+        .await
+        .unwrap();
+        let id = dir.preview(db.clone(), movie, Mode::Move).await;
+        std::fs::write(dir.path("downloads/media.en.srt"), b"subtitle").unwrap();
+        let (_, stage) = stage_and_publish(&db, &id, true).await;
+        let target = if movie {
+            MediaTarget::Movie(1)
+        } else {
+            MediaTarget::Episode(1)
+        };
+        let plan = load(&c, &id).await.unwrap().plan.unwrap();
+        commit(&c, &id, &target, &plan, &stage, None).await.unwrap();
+        drop(c);
+        drop(db);
+        let db = dir.database().await;
+        assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
+        let library = dir.path(if movie {
+            "movies/media.en.srt"
+        } else {
+            "tv/media.en.srt"
+        });
+        assert_eq!(std::path::Path::new(&library).exists(), enabled);
+        assert_eq!(
+            std::path::Path::new(&dir.path("downloads/media.en.srt")).exists(),
+            !enabled
+        );
+    }
+}

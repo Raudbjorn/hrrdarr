@@ -721,4 +721,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "import_transfer_default",
         include_str!("../../migrations/0196_import_transfer_default.sql"),
     ),
+    (
+        "import_extra_files",
+        include_str!("../../migrations/0207_import_extra_files.sql"),
+    ),
 ];
