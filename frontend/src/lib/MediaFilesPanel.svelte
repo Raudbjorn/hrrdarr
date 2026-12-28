@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   import { onDestroy, untrack } from 'svelte';
   import ExtraFilesPanel from './ExtraFilesPanel.svelte';
   import type { ApiPage, FilePatch, FileResource, MediaDomain } from './api.generated';
@@ -28,7 +29,6 @@
   let seenRefresh = $state(0);
   // Deletion: confirmation is bound to the owner whose files were prepared.
   let confirming = $state<{ owner: Owner; ids: number[]; paths: string[]; plan: DeletionPlan } | null>(null), deleting = $state(false), preparing = $state(false);
-  let confirmButton = $state<HTMLButtonElement | null>(null);
   const stale = $derived(refreshVersion !== seenRefresh);
   let alive = true, epoch = 0, seenDiscard = -1, wasActive = false;
   const dirty = $derived(Object.values(actions).some(action => action !== 'keep'));
@@ -39,7 +39,6 @@
     ...(owner?.domain === 'tv' ? [{ key: 'release_type' as const, label: 'Release type' }] : [{ key: 'edition' as const, label: 'Edition' }]),
   ]);
   $effect(() => onwrite(busy || deleting || preparing || confirming ? 'busy' : uncertain ? 'uncertain' : 'idle'));
-  $effect(() => { if (confirming && confirmButton) confirmButton.focus(); });
   $effect(() => ondirty(dirty));
   $effect(() => {
     if (stale && owner && same(owner, target) && active && !editing.length && !dirty && !loading && !busy && !uncertain && relatedWrite === 'idle' && !error)
@@ -298,11 +297,11 @@
     {#if deleting}<p role="status">Deleting files… Cross-device recycling copies and verifies each file and can take a while.</p>{/if}
     {#if confirming}
       <div class="confirm" role="alertdialog" aria-modal="false" aria-labelledby="file-delete-title" aria-describedby="file-delete-detail" tabindex="-1"
-        onkeydown={event => { if (event.key === 'Escape') { event.preventDefault(); cancelDelete(); } }}>
+        {@attach confirmation(cancelDelete)}>
         <h3 id="file-delete-title">{confirming.plan.title}</h3>
         <p id="file-delete-detail">{confirming.plan.detail}</p>
         <ul aria-label="Files to delete">{#each confirming.paths as path, index (confirming.ids[index])}<li>File {confirming.ids[index]}: <span class="path">{path}</span></li>{/each}</ul>
-        <div class="actions"><button type="button" class="danger" bind:this={confirmButton} disabled={deleting} onclick={confirmDelete}>{confirming.plan.confirm}</button><button type="button" disabled={deleting} onclick={cancelDelete}>Cancel deletion</button></div>
+        <div class="actions"><button type="button" class="danger" disabled={deleting} onclick={confirmDelete}>{confirming.plan.confirm}</button><button type="button" disabled={deleting} onclick={cancelDelete}>Cancel deletion</button></div>
       </div>
     {/if}
     {#if inspected}
