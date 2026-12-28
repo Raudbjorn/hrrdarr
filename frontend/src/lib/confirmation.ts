@@ -28,8 +28,8 @@ export const confirmation = (cancel: () => void): Attachment<HTMLElement> => nod
   (first ?? node).focus();
 
   const focusLost = () => !document.activeElement || document.activeElement === document.body;
-  const focusHeading = () => {
-    const heading = section?.querySelector<HTMLElement>('h1,h2,h3');
+  const focusSection = () => {
+    const heading = section?.querySelector<HTMLElement>(':scope > :is(h1,h2,h3)') ?? section;
     if (!heading) return;
     heading.tabIndex = -1;
     heading.focus();
@@ -42,14 +42,14 @@ export const confirmation = (cancel: () => void): Attachment<HTMLElement> => nod
       if (!focusLost()) return;
       trigger?.focus();
       // Disabled or gone, for example after the action it opened succeeded.
-      if (document.activeElement !== trigger || trigger === document.body) return focusHeading();
+      if (!trigger || document.activeElement !== trigger || trigger === document.body) return focusSection();
       // A deleted row disappears only once the list is read again, taking its button with it.
       const observer = new MutationObserver(() => {
-        if (trigger!.isConnected) return;
+        if (trigger.isConnected) return;
         observer.disconnect();
-        if (focusLost()) focusHeading();
+        if (focusLost()) focusSection();
       });
-      observer.observe(document.body, { childList: true, subtree: true });
+      if (section) observer.observe(section, { childList: true, subtree: true });
       setTimeout(() => observer.disconnect(), REMOVAL_WAIT_MS);
     });
   };
