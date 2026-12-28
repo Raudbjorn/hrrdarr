@@ -28,7 +28,7 @@ impl Scratch {
         db.connect().await.unwrap().execute_batch(&format!("INSERT INTO series(id,title,path)VALUES(1,'TV','{}');INSERT INTO seasons(series_id,number)VALUES(1,1);INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Episode');INSERT INTO movie_metadata(id,title)VALUES(1,'Movie');INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'{}');",self.path("tv"),self.path("movies"))).await.unwrap();
     }
     async fn preview(&self, db: Arc<Database>, movie: bool, mode: Mode) -> String {
-        std::fs::write(self.path("downloads/media"), b"verified-media-content").unwrap();
+        std::fs::write(self.path("downloads/media.mkv"), b"verified-media-content").unwrap();
         super::preview(
             db,
             ImportInput::Typed(ManualImportRequest {
@@ -37,7 +37,7 @@ impl Scratch {
                 } else {
                     MediaTarget::Episode(1)
                 },
-                source: self.path("downloads/media"),
+                source: self.path("downloads/media.mkv"),
                 mode,
                 destination: self.path(if movie {
                     "movies/media.mkv"
@@ -446,7 +446,7 @@ async fn restart_recovery() {
         assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
         assert_eq!(count(&db, "import_history").await, 1);
         assert_eq!(std::fs::read(&dest).unwrap(), b"verified-media-content");
-        assert!(std::path::Path::new(&dir.path("downloads/media")).exists());
+        assert!(std::path::Path::new(&dir.path("downloads/media.mkv")).exists());
         assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
         assert_eq!(count(&db, "import_history").await, 1);
         assert_eq!(stage.size(), 22);
@@ -490,7 +490,7 @@ async fn restart_recovery() {
     assert_eq!(status(db.clone(), &id).await.unwrap().status, "published");
     assert_eq!(count(&db, "episode_files").await, 0);
     assert_eq!(count(&db, "file_metadata").await, 0);
-    assert!(std::path::Path::new(&dir.path("downloads/media")).exists());
+    assert!(std::path::Path::new(&dir.path("downloads/media.mkv")).exists());
     db.connect()
         .await
         .unwrap()
@@ -503,7 +503,7 @@ async fn restart_recovery() {
     drop(db);
     let db = dir.database().await;
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
-    assert!(!std::path::Path::new(&dir.path("downloads/media")).exists());
+    assert!(!std::path::Path::new(&dir.path("downloads/media.mkv")).exists());
     assert_eq!(count(&db, "import_history").await, 1);
     assert_released(&db, &id).await;
     drop(db);
@@ -523,18 +523,26 @@ async fn restart_recovery() {
     )
     .await
     .unwrap();
-    std::fs::rename(dir.path("downloads/media"), dir.path("downloads/original")).unwrap();
-    std::fs::write(dir.path("downloads/media"), b"unrelated replacement").unwrap();
+    std::fs::rename(
+        dir.path("downloads/media.mkv"),
+        dir.path("downloads/original"),
+    )
+    .unwrap();
+    std::fs::write(dir.path("downloads/media.mkv"), b"unrelated replacement").unwrap();
     drop(db);
     let db = dir.database().await;
     assert!(execute(db.clone(), &id).await.is_err());
     assert_eq!(
-        std::fs::read(dir.path("downloads/media")).unwrap(),
+        std::fs::read(dir.path("downloads/media.mkv")).unwrap(),
         b"unrelated replacement"
     );
     assert_eq!(status(db.clone(), &id).await.unwrap().status, "committed");
-    std::fs::remove_file(dir.path("downloads/media")).unwrap();
-    std::fs::rename(dir.path("downloads/original"), dir.path("downloads/media")).unwrap();
+    std::fs::remove_file(dir.path("downloads/media.mkv")).unwrap();
+    std::fs::rename(
+        dir.path("downloads/original"),
+        dir.path("downloads/media.mkv"),
+    )
+    .unwrap();
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
     assert_released(&db, &id).await;
     drop(db);
@@ -555,13 +563,17 @@ async fn restart_recovery() {
         .await
         .unwrap();
     let _uncheckpointed = plan.retire_source(stage).unwrap();
-    std::fs::write(dir.path("downloads/media"), b"unrelated recreated source").unwrap();
+    std::fs::write(
+        dir.path("downloads/media.mkv"),
+        b"unrelated recreated source",
+    )
+    .unwrap();
     drop(c);
     drop(db);
     let db = dir.database().await;
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
     assert_eq!(
-        std::fs::read(dir.path("downloads/media")).unwrap(),
+        std::fs::read(dir.path("downloads/media.mkv")).unwrap(),
         b"unrelated recreated source"
     );
     assert_eq!(count(&db, "import_history").await, 1);
@@ -590,13 +602,13 @@ async fn restart_recovery() {
     assert!(std::path::Path::new(&staged).is_dir());
     plan.cleanup(&stage).unwrap();
     assert!(!std::path::Path::new(&staged).exists());
-    std::fs::write(dir.path("downloads/media"), b"new download at old path").unwrap();
+    std::fs::write(dir.path("downloads/media.mkv"), b"new download at old path").unwrap();
     drop(c);
     drop(db);
     let db = dir.database().await;
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
     assert_eq!(
-        std::fs::read(dir.path("downloads/media")).unwrap(),
+        std::fs::read(dir.path("downloads/media.mkv")).unwrap(),
         b"new download at old path"
     );
     assert_eq!(count(&db, "import_history").await, 1);
@@ -714,7 +726,7 @@ async fn filesystem_identity_checks_reject_swaps_and_retain_unrecorded_staging()
     assert!(reused.create_stage().is_err());
     assert!(plan.create_stage().is_err());
     assert_eq!(
-        std::fs::read(dir.path("downloads/media")).unwrap(),
+        std::fs::read(dir.path("downloads/media.mkv")).unwrap(),
         b"verified-media-content"
     );
     std::fs::remove_dir(dir.path("tv")).unwrap();
@@ -752,12 +764,12 @@ async fn filesystem_identity_checks_reject_swaps_and_retain_unrecorded_staging()
     let stage = plan.transfer(stage).unwrap();
     plan.publish(&stage).unwrap();
     assert_eq!(
-        std::fs::metadata(dir.path("downloads/media"))
+        std::fs::metadata(dir.path("downloads/media.mkv"))
             .unwrap()
             .ino(),
         std::fs::metadata(dir.path("tv/media.mkv")).unwrap().ino()
     );
-    std::fs::write(dir.path("downloads/media"), b"concurrent writer").unwrap();
+    std::fs::write(dir.path("downloads/media.mkv"), b"concurrent writer").unwrap();
     assert!(plan.verify_destination(&stage).is_err());
     drop(c);
     drop(db);
@@ -817,14 +829,17 @@ async fn durable_path_diagnostics() {
             dir.setup(&db).await;
             let op = dir.preview(db.clone(), movie, Mode::Copy).await;
             match failure {
-                "missing" => std::fs::remove_file(dir.path("downloads/media")).unwrap(),
+                "missing" => std::fs::remove_file(dir.path("downloads/media.mkv")).unwrap(),
                 "changed" => {
-                    std::fs::rename(dir.path("downloads/media"), dir.path("downloads/original"))
-                        .unwrap();
-                    std::fs::write(dir.path("downloads/media"), b"unrelated-source").unwrap();
+                    std::fs::rename(
+                        dir.path("downloads/media.mkv"),
+                        dir.path("downloads/original"),
+                    )
+                    .unwrap();
+                    std::fs::write(dir.path("downloads/media.mkv"), b"unrelated-source").unwrap();
                 }
                 "denied" => std::fs::set_permissions(
-                    dir.path("downloads/media"),
+                    dir.path("downloads/media.mkv"),
                     std::fs::Permissions::from_mode(0o000),
                 )
                 .unwrap(),
@@ -838,7 +853,7 @@ async fn durable_path_diagnostics() {
             let outcome = execute(db.clone(), &op).await;
             if failure == "denied" {
                 std::fs::set_permissions(
-                    dir.path("downloads/media"),
+                    dir.path("downloads/media.mkv"),
                     std::fs::Permissions::from_mode(0o600),
                 )
                 .unwrap();
@@ -900,7 +915,7 @@ async fn durable_path_diagnostics() {
             };
             let root = if movie { "movies" } else { "tv" };
             std::fs::create_dir(dir.path(&format!("{root}/nested"))).unwrap();
-            std::fs::write(dir.path("downloads/media"), b"verified-media-content").unwrap();
+            std::fs::write(dir.path("downloads/media.mkv"), b"verified-media-content").unwrap();
             let op = preview(
                 db.clone(),
                 ImportInput::Typed(ManualImportRequest {
@@ -909,7 +924,7 @@ async fn durable_path_diagnostics() {
                     } else {
                         MediaTarget::Episode(1)
                     },
-                    source: dir.path("downloads/media"),
+                    source: dir.path("downloads/media.mkv"),
                     destination: dir.path(&format!("{root}/nested/media.mkv")),
                     mode: if failure == "source_cleanup" {
                         Mode::Move
@@ -947,7 +962,7 @@ async fn durable_path_diagnostics() {
                 "source_cleanup" => {
                     let (plan, stage) = stage_and_publish(&db, &op, true).await;
                     commit(&c, &op, &target, &plan, &stage).await.unwrap();
-                    std::fs::remove_file(dir.path("downloads/media")).unwrap();
+                    std::fs::remove_file(dir.path("downloads/media.mkv")).unwrap();
                     "source_missing_cleanup"
                 }
                 _ => unreachable!(),
@@ -976,7 +991,7 @@ async fn durable_path_diagnostics() {
         let op = dir.preview(db.clone(), movie, Mode::Copy).await;
         let c = db.connect().await.unwrap();
         c.execute_batch("CREATE TRIGGER path_precise_failure BEFORE UPDATE OF error_code ON import_journal WHEN NEW.error_code IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture precise diagnostic denied');END;").await.unwrap();
-        std::fs::remove_file(dir.path("downloads/media")).unwrap();
+        std::fs::remove_file(dir.path("downloads/media.mkv")).unwrap();
         assert_eq!(
             execute(db.clone(), &op)
                 .await
@@ -1020,7 +1035,7 @@ async fn durable_path_diagnostics() {
         assert_eq!(after.path_failure, before.path_failure);
         assert_eq!(json(&after.stage).unwrap(), json(&before.stage).unwrap());
         assert_eq!(
-            std::fs::read(dir.path("downloads/media")).unwrap(),
+            std::fs::read(dir.path("downloads/media.mkv")).unwrap(),
             b"verified-media-content"
         );
         c.execute_batch("DROP TRIGGER path_admission_failure")
@@ -1043,7 +1058,7 @@ async fn durable_path_diagnostics() {
         Some("unresolved_attempt")
     );
     assert!(state.recovery_required);
-    assert!(!std::path::Path::new(&dir.path("downloads/media")).exists());
+    assert!(!std::path::Path::new(&dir.path("downloads/media.mkv")).exists());
     c.execute_batch("DROP TRIGGER path_complete_failure")
         .await
         .unwrap();

@@ -240,7 +240,12 @@
     const response=await previewManualImport(request);
     if (!mounted) return;
     busy=false;
-    if (!response.ok) {error=`${response.error} No transfer was authorized. A lost preview response may leave an unexecuted preview on the server.`;schedule();return;}
+    if (!response.ok) {
+      // Only an answer that never arrived can hide a stored preview; a refusal is final.
+      const refused=response.status!==undefined && response.status<500;
+      error=refused?`${response.error} Nothing was imported.`:`${response.error} No transfer was authorized. A lost preview response may leave an unexecuted preview on the server.`;
+      schedule();return;
+    }
     const created=createManualImportEntry(response.data.id,request,capturedLabel,capturedOwner);
     if (!created.ok) {error=created.error;schedule();return;}
     const valid=validateManualImportOperation(created.data,response.data);
