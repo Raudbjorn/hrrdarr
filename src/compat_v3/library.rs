@@ -885,6 +885,33 @@ async fn add(
     Ok((StatusCode::CREATED, row))
 }
 
+async fn change_folder(
+    app: &Application,
+    ids: Vec<i64>,
+    target: Value,
+    single: bool,
+    move_files: bool,
+    fields: Fields,
+) -> Result<()> {
+    let target = target.as_str().ok_or_else(invalid)?;
+    let (root, name) = if single {
+        let (root, name) = target.rsplit_once('/').ok_or_else(invalid)?;
+        (root, Some(name.to_owned()))
+    } else {
+        (target, None)
+    };
+    if !fields.is_empty() {
+        return Err(Detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "SeparateFolderEdit",
+            "Submit folder changes separately from settings edits".into(),
+        ));
+    }
+    native::moves::change_folder(app.db.clone(), app.domain, ids, root, name, move_files)
+        .await
+        .map_err(|e| Detail(e.0, e.1, e.2.into()))
+}
+
 async fn edit(
     State(app): State<Application>,
     Path(key): Path<String>,
@@ -893,9 +920,7 @@ async fn edit(
 ) -> Result<(StatusCode, Json<Value>)> {
     let id = positive(&key)?;
     let mut q = Selectors::new(raw)?;
-    if q.boolean("moveFiles")? {
-        return Err(invalid());
-    }
+    let move_files = q.boolean("moveFiles")?;
     q.finish()?;
     let mut fields = body(input)?;
     if fields.is_empty() {
@@ -905,13 +930,17 @@ async fn edit(
         .await?
         .0;
     // Permit a client to PUT a retrieved resource, without treating changes to
-    // read-only metadata, identities, paths or unknown fields as successful.
+    // read-only metadata, identities or unknown fields as successful.
     // An unset season-folder choice reads as false. A whole resource written back leaves it unset;
     // a partial body names only what it changes, so false there is a choice.
     let partial = !fields.contains_key("title");
     fields
         .retain(|key, value| current.get(key) != Some(value) || (partial && key == "seasonFolder"));
-    if !fields.is_empty() {
+    if let Some(path) = fields.remove("path") {
+        change_folder(&app, vec![id.into()], path, true, move_files, fields).await?;
+    } else if move_files {
+        return Err(invalid());
+    } else if !fields.is_empty() {
         let patch = settings(fields, false)?;
         native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
             .await
@@ -929,16 +958,24 @@ async fn edit_many(
 ) -> Result<(StatusCode, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
     let mut fields = body(input)?;
-    if fields.remove("moveFiles").is_some_and(|v| v != false) {
-        return Err(invalid());
-    }
+    let move_files = match fields.remove("moveFiles") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(invalid)?,
+    };
     let key = if app.is_tv() { "seriesIds" } else { "movieIds" };
     let ids = id_list(fields.remove(key).ok_or_else(invalid)?)?;
-    let patch = settings(fields, true)?;
-    native::edit_memberships(app.db.clone(), app.domain, ids.clone(), patch)
-        .await
-        .map_err(|e| Failure(e.0))?;
-    let status = if app.is_tv() {
+    if let Some(root) = fields.remove("rootFolderPath") {
+        change_folder(&app, ids.clone(), root, false, move_files, fields).await?;
+    } else {
+        if move_files {
+            return Err(invalid());
+        }
+        let patch = settings(fields, true)?;
+        native::edit_memberships(app.db.clone(), app.domain, ids.clone(), patch)
+            .await
+            .map_err(|e| Failure(e.0))?;
+    }
+    let status = if app.is_tv() || move_files {
         StatusCode::ACCEPTED
     } else {
         StatusCode::OK

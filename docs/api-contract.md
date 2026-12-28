@@ -106,6 +106,12 @@ All paths below start with `/api/v1`. `{media}` is `tv` or `movies`; library `{b
 | GET `/movies/calendar` | `CalendarQuery` | `CalendarPage<MovieCalendarEntry>` |
 | GET `/feed/v1/calendar/{tv,movies}.ics` (outside `/api/v1`) | `CalendarFeedQuery` | `text/calendar` (RFC 5545); errors use `ApiErrorEnvelope` |
 
+Native full replacements of custom formats (`CustomFormatUpdate`), auto-tagging rules
+(`AutoTagUpdate`) and quality definitions (`QualityDefinitionUpdate`, including bulk)
+require the opaque `revision` from the row being edited. Omission returns 400.
+A stale revision returns 409 `settings_changed` and leaves all edits unapplied.
+Exclude revisions from creates and portable exports.
+
 Other listed successes return 200. Native errors use `ApiErrorEnvelope` (`error.code`, `error.message`); main import/snapshot errors use `LegacyError` (`error` string). Framework extractor failures, unknown routes and unsupported methods can have non-JSON bodies. Status/range/selector/size constraints remain in handlers and the feature API documents: [library](library-api.md), [episodes](episode-api.md), [files](file-api.md), [qualities](quality-api.md), [snapshots](snapshot-import.md). The table documents routing; the generator exports DTOs, not a generated route client.
 
 ## Nulls, omission and numeric safety

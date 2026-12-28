@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import { canManageProcess, installRelease, releaseChecks, updateStatus } from './api';
   import type { ReleaseChecks, ReleaseCheckResult, ReleaseInstallation, UpdateStatus } from './api.generated';
@@ -29,7 +30,7 @@
     report.install_unavailable === null && !report.checking && !waiting && !needsCheck && !error &&
     status && candidate && candidate !== status.version && Array.isArray(report.installations) &&
     !(last?.version === candidate && last.state === 'installed'));
-  const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
+  const stamp = (seconds: number) => formatSeconds(seconds);
 
   function describe(result: ReleaseCheckResult) {
     switch (result.state) {

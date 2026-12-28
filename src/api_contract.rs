@@ -112,6 +112,7 @@ pub fn render() -> String {
     registry.visit::<crate::tags::Owners>();
     registry.visit::<crate::tags::Page>();
     registry.visit::<crate::autotagging::Input>();
+    registry.visit::<crate::autotagging::Update>();
     registry.visit::<crate::autotagging::Rule>();
     registry.visit::<crate::autotagging::SchemaEntry>();
     registry.visit::<crate::autotagging::AutoTagPreview>();
@@ -144,6 +145,7 @@ pub fn render() -> String {
         crate::commands::backup::BackupCommand,
         crate::api::ApiPage<crate::commands::backup::BackupCommand>,
         crate::custom_formats::Input,
+        crate::custom_formats::Update,
         crate::custom_formats::Format,
         crate::custom_formats::Bulk,
         crate::custom_formats::Schema,

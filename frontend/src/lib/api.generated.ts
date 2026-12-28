@@ -24,7 +24,7 @@ export type AuthSetup = { setup_token: string, username: string, password: strin
 
 export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, authenticated: boolean, username: string | null, csrf_token: string | null, };
 
-export type AutoTag = { id: number, media_type: MediaDomain, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecification>, };
+export type AutoTag = { revision: string, id: number, media_type: MediaDomain, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecification>, };
 
 export type AutoTagCondition = { "implementation": "genre" } & AutoTagTextValues | { "implementation": "keyword" } & AutoTagTextValues | { "implementation": "network" } & AutoTagTextValues | { "implementation": "studio" } & AutoTagTextValues | { "implementation": "certification" } & AutoTagTextValues | { "implementation": "original_country" } & AutoTagTextValues | { "implementation": "year" } & AutoTagRange | { "implementation": "runtime" } & AutoTagRange | { "implementation": "root_folder" } & AutoTagRootFolder | { "implementation": "original_language" } & AutoTagIntegerValues | { "implementation": "quality_profile" } & AutoTagIntegerValues | { "implementation": "series_type" } & AutoTagTextValues | { "implementation": "status" } & AutoTagTextValues | { "implementation": "minimum_availability" } & AutoTagTextValues | { "implementation": "monitored" } & AutoTagFlag | { "implementation": "collection" } & AutoTagIntegerValues;
 
@@ -55,6 +55,8 @@ export type AutoTagSpecification = { id: number, name: string, negate: boolean, 
 export type AutoTagSpecificationInput = { name: string, negate: boolean, required: boolean, condition: AutoTagCondition, };
 
 export type AutoTagTextValues = { values: Array<string>, };
+
+export type AutoTagUpdate = { revision: string, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecificationInput>, };
 
 export type BackupCommand = { id: string, name: BackupCommandName, backup_type: BackupCommandType, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, backup_id: string | null, backup_name: string | null, size_bytes: number | null, pruned: number, };
 
@@ -396,7 +398,7 @@ export type CreditImage = { cover_type: string, url: string, };
 
 export type CreditKind = "cast" | "crew";
 
-export type CustomFormat = { id: number, media_type: MediaDomain, name: string, include_when_renaming: boolean, specifications: Array<CustomFormatSpecification>, };
+export type CustomFormat = { revision: string, id: number, media_type: MediaDomain, name: string, include_when_renaming: boolean, specifications: Array<CustomFormatSpecification>, };
 
 export type CustomFormatBulkInput = { ids: Array<number>, include_when_renaming?: boolean | null, };
 
@@ -411,6 +413,8 @@ export type CustomFormatPreset = { label: string, specification: CustomFormatSpe
 export type CustomFormatSchema = { version: number, media_type: MediaDomain, conditions: Array<CustomFormatCondition>, presets: { [key in string]: Array<CustomFormatPreset> }, choices: { [key in string]: Array<CustomFormatChoice> }, max_formats: number, max_specifications: number, regex: string, };
 
 export type CustomFormatSpecification = { name: string, negate: boolean, required: boolean, condition: CustomFormatCondition, };
+
+export type CustomFormatUpdate = { revision: string, name: string, include_when_renaming: boolean, specifications: Array<CustomFormatSpecification>, };
 
 export type DateStyle = "short" | "medium" | "long" | "full";
 
@@ -1578,13 +1582,13 @@ size_bytes?: number, category: number, download_url: string, seeders?: number, l
 
 export type Quality = { id: number, name: string, source: string, resolution: number, modifier?: string, };
 
-export type QualityDefinition = { id: number, media_type: MediaDomain, quality: Quality, title: string, weight: number, group_name: string | null, min_size: number | null, max_size: number | null, preferred_size: number | null, };
+export type QualityDefinition = { revision: string, id: number, media_type: MediaDomain, quality: Quality, title: string, weight: number, group_name: string | null, min_size: number | null, max_size: number | null, preferred_size: number | null, };
 
 export type QualityDefinitionLimits = { min: number, max: number, unit: string, };
 
 export type QualityDefinitionReset = { reset_titles?: boolean, };
 
-export type QualityDefinitionUpdate = { id: number, title: string, min_size?: number | null, max_size?: number | null, preferred_size?: number | null, };
+export type QualityDefinitionUpdate = { revision: string, id: number, title: string, min_size?: number | null, max_size?: number | null, preferred_size?: number | null, };
 
 export type QualityProfile = { revision: string, id: number, media_type: MediaDomain, name: string, items: Array<QualityProfileItem>, policy: QualityProfilePolicy | null, };
 

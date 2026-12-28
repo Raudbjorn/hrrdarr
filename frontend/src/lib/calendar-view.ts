@@ -2,6 +2,7 @@
 // normalization, status labels and keyboard movement. No DOM or network access; callers render
 // every string as text. Local dates are `YYYY-MM-DD` strings computed with UTC arithmetic so
 // DST transitions never skip or repeat a day; only TV instants are converted to local time.
+import { formatInstant } from './instant.ts';
 import type {
 	LibraryDisplay,
 	MediaDomain,
@@ -260,7 +261,7 @@ export function episodeAirDate(utc: string | null, date: string | null, clock?: 
 		? new Date(utc.replace(" ", "T") + (/(Z|[+-]\d{2}:?\d{2})$/i.test(utc) ? "" : "Z"))
 		: null;
 	if (instant && Number.isFinite(instant.getTime())) {
-		const label = clock ? clock.label(clock.civil(instant)) + " " + clock.time(instant) : instant.toLocaleString();
+		const label = clock ? clock.label(clock.civil(instant)) + " " + clock.time(instant) : formatInstant(instant);
 		return { label, future: instant.getTime() > now };
 	}
 	const day = date || utc;

@@ -12,6 +12,7 @@
   let domain = $state<MediaDomain>('tv'), rules = $state<AutoTag[]>([]), tags = $state<Tag[]>([]), schema = $state<AutoTagSchemaEntry[]>([]);
   let loading = $state(false), loaded = $state(false), busy = $state(false), uncertain = $state(false);
   let error = $state(''), notice = $state('');
+  let savedRevision = $state("");
   let draft = $state<RuleDraft | null>(null), editingId = $state<number | null>(null), deleting = $state<AutoTag | null>(null);
   let epoch = 0, alive = true;
   let preview = $state<AutoTagPreview | null>(null);
@@ -160,7 +161,7 @@
   }
   function startEdit(rule: AutoTag) {
     if (blocked || !loaded) return;
-    notice = ''; error = ''; deleting = null; editingId = rule.id; draft = draftFromRule(rule, schema);
+    notice = ''; error = ''; deleting = null; editingId = rule.id; savedRevision=rule.revision; draft = draftFromRule(rule, schema);
     baseline = JSON.stringify(draft);
   }
   function cancel() { if (busy) return; draft = null; editingId = null; error = ''; }
@@ -185,7 +186,7 @@
     if (!converted.ok) { error = converted.error; return; }
     const scope = domain, id = editingId;
     busy = true; error = ''; notice = '';
-    const result = id === null ? await createAutoTag(scope, converted.input) : await updateAutoTag(scope, id, converted.input);
+    const result = id === null ? await createAutoTag(scope, converted.input) : await updateAutoTag(scope, id, {...converted.input,revision:savedRevision});
     if (!alive) return;
     busy = false;
     if (scope !== domain) return;
@@ -233,7 +234,7 @@
     <p role="status">Reapplying to {scopeName}. Examined {examined} of {preview.total} previewed, changed {changed}.</p>
     <button disabled={stopping} onclick={()=>stopping=true}>{stopping ? 'Stopping after this batch…' : 'Stop after this batch'}</button>
   {:else if busy}<p role="status">Saving auto tagging change…</p>{/if}
-  <p><button disabled={busy || loading} onclick={load}>Reload rules</button>
+  <p><button disabled={busy || loading} onclick={()=>{if(!dirty||window.confirm("Discard this draft and reload saved rules?")){cancel();void load();}}}>Reload rules</button>
     <button disabled={blocked || !loaded || !!draft || tags.length === 0} onclick={startCreate}>New rule</button>
     <button disabled={blocked || !loaded || !!draft || !!deleting || !tags.length} onclick={review}>Preview reapply</button></p>
   {#if loaded && !tags.length}
