@@ -1809,7 +1809,7 @@ export type SearchResult = { id: string, command_id: string, metadata: ReleaseMe
 
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
-export type SeriesDetails = { runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
+export type SeriesDetails = { overview: string | null, first_aired: string | null, certification: string | null, rating: number | null, tmdb_id: number | null, runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
 
 export type SeriesLookupAdd = { tvdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, };
 

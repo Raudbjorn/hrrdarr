@@ -9,7 +9,12 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    time::Duration,
 };
+
+/// A new torrent usually leaves its checking state within a second or two.
+const SETTLE_DELAY: Duration = Duration::from_millis(250);
+const SETTLE_POLLS: u8 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QbitError {
@@ -534,6 +539,35 @@ fn observed_running(state: &str) -> bool {
             | "stalledUP"
     )
 }
+/// States a torrent passes through on its own right after an add, before it runs or stops.
+fn settling(state: &str) -> bool {
+    matches!(
+        state,
+        "checkingResumeData" | "checkingDL" | "checkingUP" | "allocating" | "moving"
+    )
+}
+/// `SID` until 5.1, `QBT_SID_<port>` from 5.2. The value is standard base64 there, so any octet a
+/// cookie value may hold is accepted.
+fn session_cookie(pair: &str) -> Option<(&str, &str)> {
+    let (name, value) = pair.trim().split_once('=')?;
+    let port = name.strip_prefix("QBT_SID_");
+    let known = name == "SID"
+        || port.is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    known.then_some((name, value))
+}
+fn cookie_octets(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && !b"\",;\\".contains(&b))
+}
+/// From 5.2 a successful add reports counts instead of `Ok.`.
+#[derive(Deserialize)]
+struct AddReport {
+    success_count: u64,
+    #[serde(default)]
+    pending_count: u64,
+    failure_count: u64,
+}
 fn state(value: &str) -> DownloadStatus {
     match value {
         "pausedDL" | "stoppedDL" => DownloadStatus::Paused,
@@ -806,12 +840,14 @@ impl<'a, 'b> Session<'a, 'b> {
             )
             .await?;
         check_status(response.status)?;
-        if response.body.is_empty() {
+        // 5.2 and later confirm a login with 204; the session cookie below is still required.
+        let confirmed = response.status == 204 && response.body.is_empty();
+        if response.body.is_empty() && !confirmed {
             // A successful but empty login response supplies no authentication rejection.
             self.record_retry(ClientRetryKind::Other);
             return Err(QbitError::InvalidResponse);
         }
-        if response.body != b"Ok." {
+        if !confirmed && response.body != b"Ok." {
             self.record_retry(if initial {
                 ClientRetryKind::Authentication
             } else {
@@ -823,17 +859,11 @@ impl<'a, 'b> Session<'a, 'b> {
             .set_cookies
             .iter()
             .filter_map(|c| c.split(';').next())
-            .filter_map(|c| c.strip_prefix("SID="));
-        let sid = cookies
+            .filter_map(session_cookie);
+        let (name, sid) = cookies
             .next()
             .ok_or(QbitError::Http(HttpError::Authentication))?;
-        if cookies.next().is_some()
-            || sid.is_empty()
-            || sid.len() > 1024
-            || !sid
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        {
+        if cookies.next().is_some() || sid.is_empty() || sid.len() > 1024 || !cookie_octets(sid) {
             return Err(QbitError::InvalidResponse);
         }
         if !self.observed_sids.iter().any(|known| known == sid) {
@@ -843,7 +873,8 @@ impl<'a, 'b> Session<'a, 'b> {
             }
             self.observed_sids.push(sid.to_owned());
         }
-        self.headers.push(("Cookie".into(), format!("SID={sid}")));
+        self.headers
+            .push(("Cookie".into(), format!("{name}={sid}")));
         self.authenticated = true;
         Ok(())
     }
@@ -890,6 +921,14 @@ impl<'a, 'b> Session<'a, 'b> {
         match response.body.as_slice() {
             b"" | b"Ok." => Ok(()),
             b"Fails." | b"Fail." => Err(QbitError::Rejected),
+            report if modern == "api/v2/torrents/add" => {
+                match serde_json::from_slice::<AddReport>(report) {
+                    // A pending torrent is looked up by the same readback as an added one.
+                    Ok(report) if report.success_count > 0 || report.pending_count > 0 => Ok(()),
+                    Ok(report) if report.failure_count > 0 => Err(QbitError::Rejected),
+                    _ => Err(QbitError::MutationUnknown),
+                }
+            }
             _ => Err(QbitError::MutationUnknown),
         }
     }
@@ -1962,6 +2001,15 @@ pub async fn control(
                 }
                 args.push(("inactiveSeedingTimeLimit".into(), minutes.to_string()));
             }
+            // Newer versions require these too. Send back what the torrent has.
+            for (since, parameter, field) in [
+                (Version(2, 12, 0), "shareLimitAction", "share_limit_action"),
+                (Version(2, 15, 3), "shareLimitsMode", "share_limits_mode"),
+            ] {
+                if session.version >= since {
+                    args.push((parameter.into(), text(&item, field, 64)?));
+                }
+            }
             ("api/v2/torrents/setShareLimits", "")
         }
         Control::FilePriority { indexes, priority } => {
@@ -2035,10 +2083,26 @@ pub async fn control(
             _ => Err(QbitError::MutationUnknown),
         };
     }
-    let after = session
-        .find_in_category(domain, &expected, destination)
-        .await
-        .map_err(|_| QbitError::MutationUnknown)?;
+    let mut polls = 0;
+    let after = loop {
+        let after = session
+            .find_in_category(domain, &expected, destination)
+            .await
+            .map_err(|_| QbitError::MutationUnknown)?;
+        // The client publishes state on its own refresh timer (1.5 s by default), so an accepted
+        // stop or start reads back as the old state at first.
+        let state = after.get("state").and_then(Value::as_str).unwrap_or("");
+        let stale = match action {
+            Control::Pause => observed_running(state),
+            Control::Resume => observed_paused(state),
+            _ => false,
+        };
+        if !stale || polls == SETTLE_POLLS {
+            break after;
+        }
+        polls += 1;
+        tokio::time::sleep(SETTLE_DELAY).await;
+    };
     if let Control::FilePriority { priority, .. } = action {
         let files = session
             .raw_files(&expected)
@@ -2078,7 +2142,10 @@ impl Session<'_, '_> {
     ) -> Result<()> {
         let observed = match action {
             Control::Pause => observed_paused(&text(after, "state", 64)?),
-            Control::Resume => observed_running(&text(after, "state", 64)?),
+            Control::Resume => {
+                let state = text(after, "state", 64)?;
+                observed_running(&state) || settling(&state)
+            }
             Control::MarkImported => self.item(after, domain)?.completed,
             Control::ForceStart { enabled } => {
                 after.get("force_start").and_then(Value::as_bool) == Some(*enabled)
@@ -3003,18 +3070,30 @@ async fn submit_inner(
             .await
             .map_err(|_| QbitError::MutationUnknown)?;
     }
-    let after = session
-        .find_in_category(domain, &remote, &configured.category)
-        .await
-        .map_err(|_| QbitError::MutationUnknown)?;
+    let mut polls = 0;
+    let (after, reached) = loop {
+        let after = session
+            .find_in_category(domain, &remote, &configured.category)
+            .await
+            .map_err(|_| QbitError::MutationUnknown)?;
+        let reached = after
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if !settling(&reached) || polls == SETTLE_POLLS {
+            break (after, reached);
+        }
+        polls += 1;
+        tokio::time::sleep(SETTLE_DELAY).await;
+    };
     if configured.add_tags && !options.tags.is_empty() {
         verify_tags(&after, &options.tags).map_err(|_| QbitError::MutationUnknown)?;
     }
+    // Checking a large download can outlast the wait; only a contradictory state is a failure.
     if matches!(configured.initial_state, InitialState::Started)
-        && !after
-            .get("state")
-            .and_then(Value::as_str)
-            .is_some_and(observed_running)
+        && !observed_running(&reached)
+        && !settling(&reached)
     {
         return Err(QbitError::MutationUnknown);
     }
@@ -3033,10 +3112,8 @@ async fn submit_inner(
                 != Some(n)
         })
         || (matches!(configured.initial_state, InitialState::Stopped)
-            && !after
-                .get("state")
-                .and_then(Value::as_str)
-                .is_some_and(observed_paused))
+            && !observed_paused(&reached)
+            && !settling(&reached))
     {
         return Err(QbitError::MutationUnknown);
     }
