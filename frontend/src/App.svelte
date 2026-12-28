@@ -768,7 +768,7 @@
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
             {#if domain==='tv'}
-              <EpisodePreset bind:value={newPreset} disabled={libraryLocked} />
+              <EpisodePreset bind:value={newPreset} adding disabled={libraryLocked} />
             {:else}
               <label>Minimum availability<select bind:value={newAvailability} disabled={libraryLocked}>
                 {#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}

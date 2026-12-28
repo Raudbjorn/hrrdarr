@@ -80,6 +80,11 @@ async function add(domain, title, path, setup, query = 'Fixture', create = false
   if (await roots.inputValue() !== String(root.id)) await roots.selectOption(String(root.id));
   await page.getByRole('combobox',{name:'Quality profile for new title',exact:true}).selectOption(String(profile.id));
   await page.getByLabel('Monitor new title',{exact:true}).check();
+  if (tv) {
+    const preset = page.getByRole('combobox', {name:'Episode monitoring',exact:true});
+    assert.equal(await preset.locator('option:checked').innerText(), 'All regular episodes, no specials (default)');
+    assert.equal(await preset.locator('option[value=monitor_specials]').count(), 1);
+  }
   const createFolder = page.getByLabel('Create folder if missing',{exact:true});
   await createFolder.setChecked(create);
   if (create) await assert.rejects(stat(path), {code:'ENOENT'});
