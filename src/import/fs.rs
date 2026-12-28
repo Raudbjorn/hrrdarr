@@ -200,8 +200,8 @@ pub(super) fn directory(path: &Path) -> Result<File> {
 pub(super) fn create_title_folder(library: &LibraryRoot, title: &str) -> Result<()> {
     match directory(Path::new(title)) {
         Err(e) if matches!(e.path_kind, Some(PathKind::Missing)) => {}
-        // Anything else is reported by the plan that opens the same folder next.
-        _ => return Ok(()),
+        Err(e) => return Err(e.at(PathRole::Root)),
+        Ok(_) => return Ok(()),
     }
     (|| {
         let mut dir = directory(Path::new(&library.path))?;
