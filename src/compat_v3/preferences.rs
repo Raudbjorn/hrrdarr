@@ -181,7 +181,7 @@ pub(super) async fn save_tags(
     let domain = Extension(app.media().to_owned());
     let status = saved_status(&app, id.is_none());
     let Json(saved) = if let Some(id) = id {
-        native::replace(State(app.db), domain, Path(id.to_string()), Ok(Json(input)))
+        native::replace_rule(&app.db, app.domain, i64::from(id), input, None)
             .await
             .map_err(error)?
     } else {

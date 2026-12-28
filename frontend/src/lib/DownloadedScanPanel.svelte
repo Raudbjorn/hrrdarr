@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount, untrack } from 'svelte';
   import type { ApiPage, CommandPriority, DownloadedScanCommand, MediaDomain, Provider, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanDisposition, ScanMode } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -319,7 +320,7 @@
   function changeParentPage(offset: number) { parentOffset = Math.max(0, offset); invalidate(); void refresh(); }
   function changeChildPage(offset: number) { childOffset = Math.max(0, offset); invalidate(); void refresh(); }
   function changeFilter(value: ScanDisposition | '') { childFilter = value; childOffset = 0; invalidate(); void refresh(); }
-  const when = (seconds: number | null) => seconds === null ? '—' : new Date(seconds * 1000).toLocaleString();
+  const when = (seconds: number | null) => seconds === null ? '—' : formatSeconds(seconds);
 
   onMount(() => {
     mounted = true;

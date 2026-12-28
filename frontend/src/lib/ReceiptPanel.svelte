@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatInstant, formatSeconds } from './instant';
   import { getDownloadProcessing, getHistory, getRssCandidate, processDownloads } from './api';
   import type { DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate } from './api.generated';
   import { formatBytes } from './backup-view';
@@ -27,7 +28,7 @@
   const target = $derived(receipt?.target);
   const diagnostic = $derived(processing && processingDiagnostic(processing));
   const reasons = $derived([...new Set([processing?.error_code, receipt?.error_code, ...(processing?.reasons ?? []), ...(receipt?.reasons ?? [])].filter(Boolean))]);
-  const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
+  const date = (seconds: number) => formatSeconds(seconds);
 
   function matches(candidate: RssCandidate, row: DownloadProcessing) {
     const a = candidate.target, b = row.target;
@@ -141,7 +142,7 @@
     {#if target}
       <p>{targetLabel(target, receipt.target_name)}</p>
       {#if imported}
-        <p>Import history: {imported.file.media_type === 'tv' ? 'Episode' : 'Movie'} file {imported.file.id} · {imported.destination.split('/').pop()} · {formatBytes(imported.size_bytes)} · {new Date(imported.imported_at).toLocaleString()}</p>
+        <p>Import history: {imported.file.media_type === 'tv' ? 'Episode' : 'Movie'} file {imported.file.id} · {imported.destination.split('/').pop()} · {formatBytes(imported.size_bytes)} · {formatInstant(imported.imported_at)}</p>
       {:else if processing?.status === 'imported' && processing.operation_id && !loading && !error}
         <p>No matching event in the latest {HISTORY_DEFAULT_LIMIT} entries for this target. Check History for the operation below.</p>
       {/if}

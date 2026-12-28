@@ -131,9 +131,17 @@ pub struct Input {
     pub tag_ids: Vec<i64>,
     pub specifications: Vec<SpecificationInput>,
 }
+#[derive(Deserialize, ts_rs::TS)]
+#[ts(rename = "AutoTagUpdate")]
+pub(crate) struct Update {
+    revision: String,
+    #[serde(flatten)]
+    input: Input,
+}
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "AutoTag")]
 pub struct Rule {
+    pub revision: String,
     pub id: i64,
     pub media_type: MediaDomain,
     pub name: String,
@@ -684,6 +692,7 @@ pub(crate) async fn load_rules(
             return Err(storage_invariant());
         }
         rules.push(Rule {
+            revision: String::new(),
             id: r.get(0)?,
             media_type: d,
             name: r.get(1)?,
@@ -723,6 +732,7 @@ pub(crate) async fn load_rules(
         if rule.tag_ids.len() > MAX_RULE_TAGS || rule.specifications.len() > MAX_SPECIFICATIONS {
             return Err(storage_invariant());
         }
+        rule.revision = crate::qualities::settings_revision(rule)?;
     }
     Ok(rules)
 }
@@ -1067,22 +1077,43 @@ pub(crate) async fn create(
         }
     }
 }
-pub(crate) async fn replace(
+async fn replace(
     State(db): State<Arc<Database>>,
     Extension(m): Extension<String>,
     Path(raw): Path<String>,
-    v: std::result::Result<Json<Input>, JsonRejection>,
+    v: std::result::Result<Json<Update>, JsonRejection>,
 ) -> Result<Json<Rule>> {
-    let d = domain(&m)?;
-    let id = rule_id(&raw)?;
-    let input = normalize(d, &body(v)?)?;
+    let Json(update) = v.map_err(|_| invalid("Expected an AutoTagging rule and saved revision"))?;
+    replace_rule(
+        &db,
+        domain(&m)?,
+        rule_id(&raw)?,
+        update.input,
+        Some(&update.revision),
+    )
+    .await
+}
+
+pub(crate) async fn replace_rule(
+    db: &Database,
+    d: MediaDomain,
+    id: i64,
+    input: Input,
+    expected: Option<&str>,
+) -> Result<Json<Rule>> {
+    let input = normalize(d, &input)?;
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
-        if load_rules(&tx, d, Some(id)).await?.is_empty() {
-            return Err(missing());
+        let current = load_rules(&tx, d, Some(id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(missing)?;
+        if let Some(expected) = expected {
+            crate::qualities::check_settings_revision(&current.revision, expected)?;
         }
         if name_taken(&tx, d, &input.name, id).await? {
             return Err(conflict());
@@ -1148,6 +1179,7 @@ mod tests {
 
     fn rule(remove: bool, tags: &[i64], specs: Vec<(bool, bool, Condition)>) -> Rule {
         Rule {
+            revision: String::new(),
             id: 1,
             media_type: MediaDomain::Movies,
             name: "r".into(),
