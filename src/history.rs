@@ -499,7 +499,8 @@ const RECEIPT_ROWS: &str = "
 const ET_GRABBED: i64 = 1;
 const ET_IMPORTED: i64 = 3;
 const ET_FAILED: i64 = 4;
-const ET_DELETED: i64 = 5;
+const ET_EPISODE_DELETED: i64 = 5;
+const ET_MOVIE_DELETED: i64 = 6;
 // A fixed-type origin is dropped entirely when the requested event types exclude
 // it; `AND 0` (or `WHERE 0` for an otherwise unfiltered branch) keeps the LIMIT
 // parameter position stable. The integers are validated before reaching here.
@@ -548,7 +549,11 @@ fn branch_predicates(
             .replace("h.imported_at", "h.deleted_at")
             .replace("h.download_id", "NULL"),
         event_types,
-        ET_DELETED,
+        if q.media_type == Some(MediaDomain::Movies) {
+            ET_MOVIE_DELETED
+        } else {
+            ET_EPISODE_DELETED
+        },
     );
     // Only an immutable operation link can associate a download with an import.
     // Deletions above have no such link. Keep one bound parameter in every branch.

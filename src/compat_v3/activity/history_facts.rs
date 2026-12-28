@@ -104,7 +104,6 @@ impl Facts {
         let mut quality = facts["quality"].as_i64();
         let mut revision = facts["revision"].clone();
         let mut languages = evidence["languages"].clone();
-        let basename = |path: &str| json!(path.rsplit(['/', '\\']).next().unwrap_or_default());
         match event {
             HistoryEvent::NativeImport(e) => {
                 row["sourceTitle"] = facts["title"]
@@ -200,4 +199,19 @@ impl Facts {
             row["data"]["releaseGroup"] = json!(group);
         }
     }
+}
+
+fn basename(path: &str) -> Value {
+    json!(
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+    )
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn unix_history_keeps_literal_backslashes() {
+    assert_eq!(basename(r"/library/weird\name.mkv"), r"weird\name.mkv");
 }

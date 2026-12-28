@@ -329,9 +329,17 @@ async fn recycle_both_domains_with_colliding_ids_keeps_bytes_layout_and_history(
         assert_eq!(event["recycle_path"], s(&recycled));
     }
     // V3 must keep the deleted basename even when a file ID is used again.
-    for (mount, name) in [("sonarr", "Show.S01E01E02.mkv"), ("radarr", "Film.mkv")] {
+    // The two native deletion codes follow their respective snapshot enums.
+    for (mount, name, deleted, other) in [
+        ("sonarr", "Show.S01E01E02.mkv", 5, 6),
+        ("radarr", "Film.mkv", 6, 5),
+    ] {
+        let absent = app
+            .get(&format!("/{mount}/api/v3/history?eventType={other}"))
+            .await;
+        assert_eq!(absent["totalRecords"], 0);
         let feed = app
-            .get(&format!("/{mount}/api/v3/history?eventType=5"))
+            .get(&format!("/{mount}/api/v3/history?eventType={deleted}"))
             .await;
         assert_eq!(feed["totalRecords"], 2, "{feed}");
         for row in feed["records"].as_array().unwrap() {
