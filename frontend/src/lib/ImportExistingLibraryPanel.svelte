@@ -3,11 +3,12 @@
   import { hashFor, importRootHash, type Route } from './routes';
   import { checkRootPage, matchesRoot, validRoot } from './root-readback';
   import type { MediaDomain, RootFolder, UnmappedFolder, LookupResult, RescanCommand, RescanStatus } from './api.generated';
+  import ImportProfile from './ImportProfile.svelte';
   import { certainMatch, folderIdentity } from './folder-match';
   import { listRootFolders, getRootFolder, createRootFolder, lookupLibrary, addLibrary, findLibraryByExternalId, createRescanCommand, getRescanCommand, ROOT_FOLDER_PAGE_SIZE } from './api';
 
   type ImportRoot = Extract<Route, { kind: 'import-root' }>;
-  let { initial, onroute }: { initial: ImportRoot | null; onroute: (hash: string) => boolean } = $props();
+  let { initial, onroute, preferredProfiles = {} }: { initial: ImportRoot | null; onroute: (hash: string) => boolean; preferredProfiles?: Partial<Record<MediaDomain, number>> } = $props();
 
   type Phase = 'idle' | 'creating' | 'create_failed' | 'create_uncertain' | 'created' | 'rescanning' | 'rescan_failed' | 'succeeded';
   type Row = {
@@ -54,6 +55,8 @@
   let rows: Row[] = $state([]);
   let foldersLoading = $state(false), foldersError = $state('');
   let batchRunning = $state(false);
+  // Undefined until the review step has read the profiles; an import then waits for the choice.
+  let profiles = $state<Partial<Record<MediaDomain, number | null>>>({});
 
   let alive = true, rootsVersion = 0, foldersVersion = 0;
   const lastPageOffset = (total: number) => Math.max(0, Math.floor((total - 1) / ROOT_FOLDER_PAGE_SIZE) * ROOT_FOLDER_PAGE_SIZE);
@@ -394,7 +397,7 @@
     const row = rows.find(r => r.key === key);
     if (!row || !row.choice) return;
     updateRow(key, { phase: 'creating', createError: '' });
-    const result = await addLibrary(scope, row.choice.external_id, row.folder.path);
+    const result = await addLibrary(scope, row.choice.external_id, row.folder.path, profiles[scope] ? { quality_profile_id: profiles[scope] } : {});
     if (!alive || scope !== domain) return;
     if (result.ok) {
       updateRow(key, { phase: 'created', libraryItemId: result.data.id });
@@ -622,10 +625,11 @@
             {/each}
           </tbody>
         </table>
+        {#key domain}<ImportProfile {domain} preferred={preferredProfiles[domain]} bind:value={profiles[domain]} />{/key}
       {/if}
       <div class="actions">
         <button onclick={() => step = 'folders'}>Back to folder matching</button>
-        <button class="primary" disabled={importable.length === 0} onclick={runImport}>Start import</button>
+        <button class="primary" disabled={importable.length === 0 || profiles[domain] === undefined} onclick={runImport}>Start import</button>
       </div>
     </div>
   {/if}

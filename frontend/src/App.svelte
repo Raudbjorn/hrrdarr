@@ -739,7 +739,7 @@
   {#if visited.history}<div hidden={view!=='history'}><HistoryPanel /></div>{/if}
   {#if visited.general}<div hidden={view!=='general'}><GeneralSettingsPanel showKeys={view === 'general' && !!account} /></div>{/if}
   {#if view === 'naming'}<NamingPanel />{/if}
-  {#if visited['import-existing']}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel bind:this={importPanel} initial={route.kind==='import-root' ? route : null} onroute={transition} /></div>{/if}
+  {#if visited['import-existing']}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel bind:this={importPanel} initial={route.kind==='import-root' ? route : null} onroute={transition} preferredProfiles={{tv:preferences?.tv.quality_profile_id,movies:preferences?.movies.quality_profile_id}} /></div>{/if}
   {#if visited['import-lists']}<div hidden={view!=='import-lists'}><h1>Import lists</h1><ImportListsPanel /></div>{/if}
   {#if visited.metadata}<div hidden={view!=='metadata'}><MetadataConsumers /></div>{/if}
   {#if visited.notifications}<div hidden={view!=='notifications'}><h1>Connect</h1><NotificationsPanel {tagVersions} /></div>{/if}
@@ -800,6 +800,7 @@
       {/if}
       {#if selected && !detailLoading}
         <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated files · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
+        {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">No quality profile is assigned, so every release for this title is rejected. Choose one under <strong>Library settings</strong>.</p>{/if}
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
         {#if view === 'library'}
