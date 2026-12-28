@@ -109,11 +109,11 @@ impl FolderProblem {
             ),
             (Role::Handoff, Cause::CategoryMissing) => (
                 "handoff_category_missing",
-                "The handoff folder has no subfolder named after the category; create it there",
+                "The handoff folder has no subfolder named after the category; create it, or save the client to have it created",
             ),
             (Role::Watch, Cause::CategoryMissing) => (
                 "watch_category_missing",
-                "The watch folder has no subfolder named after the category; create it there",
+                "The watch folder has no subfolder named after the category; create it, or save the client to have it created",
             ),
             (Role::Handoff, Cause::NotFolder) => (
                 "handoff_folder_invalid",
@@ -151,6 +151,37 @@ fn open_folder(base: &str, category: &str, role: Role) -> Result<File> {
             _ => io(error),
         }
     })
+}
+
+/// Creates each configured category's folder below both roots when a client is saved. The roots
+/// themselves are never created: a missing root is more likely a typing error or an absent mount.
+/// A folder that cannot be created does not undo the save; the client's test names it.
+pub(super) async fn create_category_folders(settings: &ProviderSettings) {
+    if !settings.is_blackhole() {
+        return;
+    }
+    for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+        if !settings.client_scoped(domain) {
+            continue;
+        }
+        let Ok(folders) = folder(settings, domain) else {
+            continue;
+        };
+        let created = blocking(move || {
+            for base in [&folders.handoff_base, &folders.watch_base] {
+                let root = crate::import::directory_io(Path::new(base)).map_err(io)?;
+                match fs::mkdirat(&root, folders.category.as_str(), Mode::from_raw_mode(0o755)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(error) => return Err(io(error)),
+                }
+            }
+            Ok(())
+        })
+        .await;
+        if created.is_err() {
+            eprintln!("event=category_folder_not_created media={domain:?}");
+        }
+    }
 }
 
 struct Folders {
@@ -1155,6 +1186,35 @@ mod folder_problem_tests {
                 };
                 assert_eq!(code, *expected, "{kind} {handoff} {watch}");
             }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saving_creates_category_folders_but_never_the_roots() {
+        let root = std::env::temp_dir().join(format!("blackhole-create-{}", Uuid::new_v4()));
+        for folder in ["in", "out"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let settings = |watch: &str| {
+            serde_json::from_value(serde_json::json!({
+                "implementation": "usenetblackhole",
+                "handoff_folder": root.join("in"),
+                "watch_folder": root.join(watch),
+                "tv": {"category": "tv"},
+                "movies": {"category": "films"},
+            }))
+            .unwrap()
+        };
+        create_category_folders(&settings("gone")).await;
+        assert!(!root.join("gone").exists());
+        // Saving again keeps folders that already exist and leaves a client that passes its test.
+        for _ in 0..2 {
+            create_category_folders(&settings("out")).await;
+            assert!(test(&settings("out")).await.is_ok());
+        }
+        for folder in ["in/tv", "in/films", "out/tv", "out/films"] {
+            assert!(root.join(folder).is_dir(), "{folder}");
         }
         std::fs::remove_dir_all(root).unwrap();
     }

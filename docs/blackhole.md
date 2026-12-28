@@ -20,10 +20,10 @@ For example, a TV request with receipt token `abc...` uses the following layout.
 
 ## Configuration
 
-1. Create both roots and each enabled category subdirectory on the host running hrrdarr. Use absolute normalized paths without links. Keep the roots separate from one another and from library folders. Use different lowercase category names for TV and movies.
+1. Create both roots on the host running hrrdarr. Saving the client creates each configured category subdirectory that is missing. Use absolute normalized paths without links. Keep the roots separate from one another and from library folders. Use different lowercase category names for TV and movies.
 2. Run both services under the same account. Only that account should have write permission on the category directories, job directories and files. Configure the downloader to ignore hidden files and pick up only the selected public request extensions. Use a local filesystem supporting atomic no-replace rename and directory sync.
 3. Configure completed files directly inside the token directory. Only regular, singly linked files are accepted. Nested directories, links and special files block observation. Incomplete artifacts and recent changes keep the job pending. File and directory timestamps must have settled for 30 seconds.
-4. Use **Test draft** to check access. A missing root, a missing category subdirectory, a file or link in the path and a permission problem each have their own message, which names the handoff or watch folder. hrrdarr does not create these folders. Save disabled until the downloader uses this layout. When enabling [owned download processing](download-processing.md), use copy mode and an explicit [path mapping](remote-path-mappings.md) for each domain on `localhost`. Both sides of the mapping must refer to the same local watch path. Redirecting to another directory is refused.
+4. Use **Test draft** to check access. A missing root, a missing category subdirectory, a file or link in the path and a permission problem each have their own message, which names the handoff or watch folder. hrrdarr never creates the roots. Save disabled until the downloader uses this layout. When enabling [owned download processing](download-processing.md), use copy mode and an explicit [path mapping](remote-path-mappings.md) for each domain on `localhost`. Both sides of the mapping must refer to the same local watch path. Redirecting to another directory is refused.
 
 A native torrent settings object can look like this.
 

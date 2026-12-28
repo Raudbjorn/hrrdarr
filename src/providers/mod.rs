@@ -2974,7 +2974,9 @@ pub(crate) async fn create_with_options(
     changes.mark(&tx).await?;
     Ok((StatusCode::CREATED, bounded(read(&tx, &id).await?.0)?))
     }.await;
-    finish(tx, outcome).await
+    let saved = finish(tx, outcome).await?;
+    blackhole::create_category_folders(&input.settings).await;
+    Ok(saved)
 }
 pub(crate) async fn update(
     State(context): State<Context>,
@@ -3042,7 +3044,9 @@ pub(crate) async fn update_with_options(
     changes.mark(&tx).await?;
     bounded(read(&tx, &id).await?.0)
     }.await;
-    finish(tx, outcome).await
+    let saved = finish(tx, outcome).await?;
+    blackhole::create_category_folders(&input.config.settings).await;
+    Ok(saved)
 }
 /// Every edit starts a new revision, and saved tests are bound to one. When the edit left the
 /// settings and credentials as they were tested (a rename, a priority, enabling), the last test
