@@ -1439,11 +1439,13 @@ pub(crate) async fn fetch(
         stats.size_on_disk = r.get(3)?;
     }
     if include_seasons && d == Domain::Tv {
-        let mut rows=c.query(&format!("SELECT s.series_id,s.number,s.monitored,count(e.id),count(e.episode_file_id),coalesce(sum(e.episode_file_id IS NOT NULL OR (e.monitored=1 AND julianday(e.air_date_utc)<=julianday('now'))),0) FROM seasons s LEFT JOIN episodes e ON e.series_id=s.series_id AND e.season=s.number WHERE s.series_id IN ({placeholders}) GROUP BY s.series_id,s.number ORDER BY s.series_id,s.number LIMIT 1001"),selected.clone()).await?;
-        let mut count = 0;
+        let mut rows=c.query(&format!("SELECT s.series_id,s.number,s.monitored,count(e.id),count(e.episode_file_id),coalesce(sum(e.episode_file_id IS NOT NULL OR (e.monitored=1 AND julianday(e.air_date_utc)<=julianday('now'))),0) FROM seasons s LEFT JOIN episodes e ON e.series_id=s.series_id AND e.season=s.number WHERE s.series_id IN ({placeholders}) GROUP BY s.series_id,s.number ORDER BY s.series_id,s.number"),selected.clone()).await?;
         while let Some(r) = rows.next().await? {
-            count += 1;
-            if count > MAX_SEASONS {
+            let seasons = items[positions[&r.get::<i64>(0)?]]
+                .seasons
+                .as_mut()
+                .unwrap();
+            if seasons.len() >= MAX_SEASONS {
                 return Err(Error(
                     StatusCode::CONFLICT,
                     "pagination_required",
@@ -1455,15 +1457,11 @@ pub(crate) async fn fetch(
             statistics.episode_file_count = Some(r.get(4)?);
             statistics.episode_count = Some(r.get(5)?);
             statistics.season_count = None;
-            items[positions[&r.get::<i64>(0)?]]
-                .seasons
-                .as_mut()
-                .unwrap()
-                .push(Season {
-                    number: r.get(1)?,
-                    monitored: r.get::<i64>(2)? != 0,
-                    statistics,
-                });
+            seasons.push(Season {
+                number: r.get(1)?,
+                monitored: r.get::<i64>(2)? != 0,
+                statistics,
+            });
         }
         let mut rows=c.query(&format!("SELECT series_id,season,count(*),count(size),CASE WHEN count(*)=count(size) THEN sum(size) ELSE NULL END FROM (SELECT DISTINCT e.series_id,e.season,f.id,m.size FROM episodes e JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=e.series_id LEFT JOIN file_metadata m ON m.episode_file_id=f.id AND m.media_type='tv' WHERE e.series_id IN ({placeholders})) GROUP BY series_id,season"),selected).await?;
         while let Some(r) = rows.next().await? {

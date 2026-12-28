@@ -102,8 +102,10 @@ async fn client_entry_points_keep_rotated_keys_scoped_and_out_of_logs_after_rest
             ("ping", json!({"status":"OK"})),
         ] {
             let url = format!("{base}/{app}/{route}");
-            assert_eq!(client.get(&url).send().await?.status(), 401);
-            assert_eq!(get(&url, other).await?.status(), 401);
+            // Uptime checks reach ping without a key (#304); everything else needs its own.
+            let refused = if route == "ping" { 200 } else { 401 };
+            assert_eq!(client.get(&url).send().await?.status(), refused);
+            assert_eq!(get(&url, other).await?.status(), refused);
             let reply = get(&url, own).await?.error_for_status()?;
             assert_eq!(reply.headers()["cache-control"], "no-store");
             let body = reply.text().await?;

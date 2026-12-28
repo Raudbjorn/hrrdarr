@@ -68,6 +68,9 @@ impl IntoResponse for Failure {
         let message = match self.0 {
             StatusCode::BAD_REQUEST => "Invalid request",
             StatusCode::NOT_FOUND => "Resource not found",
+            StatusCode::PAYLOAD_TOO_LARGE => {
+                "The request or its result exceeds the size limit; narrow the selection"
+            }
             _ => "Unable to read this resource",
         };
         (self.0, Json(json!({"message":message}))).into_response()
