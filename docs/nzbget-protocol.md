@@ -61,7 +61,7 @@ Remote identity is the SHA-1 of `nzbget-nzb:<NZBID>`; the NZBID is the same in q
 3. From version 13, `append` receives a filename, either the original URL or base64-encoded NZB bytes, the category, priority, add-to-top disabled, add-paused setting and duplicate options. Version 12 uses `appendurl` for URLs and `append` for bytes, with the payload after category, priority and add-to-top. `FORCE` disables NZBGet's own duplicate handling; hrrdarr checks the token.
 4. A nonpositive result or false is a refusal. Success requires the exact marker and category in queue or history, plus the returned NZBID from version 13 onward. A version 12 boolean alone is not an identity. Missing or contradictory confirmation leaves the mutation uncertain and never triggers a second append.
 
-Reconciliation searches by token and never resubmits; as for the other clients a lost response whose job is found becomes `needs_attention` / `presence_unconfirmed`, and repeated RSS for the release does not add it again.
+Reconciliation searches by token and never resubmits; as for the other clients a lost response whose job is found becomes `observed` and is imported (see [receipt recovery](rss.md)), and repeated RSS for the release does not add it again.
 
 ## Controls
 
