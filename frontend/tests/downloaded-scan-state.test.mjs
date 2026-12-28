@@ -6,7 +6,7 @@ import {
   removePendingScan, commandMatches, classifyAdmission, classifyReadback, validScanCommand, pollDelay, shouldPoll,
   canCancelScan, resumeRequest, resumeFailureMessage, completionOwners, describeScan,
   describeCleanup, scanReasonText, describeCoverage, cleanupResumeRequest, cleanupResumeFailureMessage,
-  trackedProblem, successorRequest, successorConfirmation, admissionFailureMessage, trackingProviders,
+  episodeOutcomes, trackedProblem, successorRequest, successorConfirmation, admissionFailureMessage, trackingProviders,
 } from '../src/lib/downloaded-scan-state.ts';
 
 const id = (n = 1) => `c0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -254,6 +254,8 @@ test('"Scan remaining files" is a new reviewed request naming the settled incomp
   assert.deepEqual(request.data, {domain: 'tv', input: {id: id(11), path: form.path, mode: 'move', priority: 'high',
     tracked: {provider_id: provider, remote_id: hash}, supersedes_command_id: id(10)}});
   assert.ok(Object.isFrozen(request.data.input));
+  // Auto copies, or links as the scan before it did; an explicit copy would lose that.
+  assert.equal(successorRequest({...settled, mode: 'copy'}, id(11)).data.input.mode, 'auto');
   // Never reopens the original: the identity must be new.
   assert.equal(successorRequest(settled, id(10)).ok, false);
   for (const blocked of [{successor_allowed: false}, {status: 'running', phase: 'awaiting_import'}, {coverage: {state: 'complete', expected: 1, covered: 1, missing: 0}}, {tracked: null}])
@@ -280,4 +282,55 @@ test('tracking choices are download clients configured for the library type only
     const client = {id: id(50), name: kind, settings: settings(kind, {}, {})};
     for (const domain of ['tv', 'movies']) assert.deepEqual(trackingProviders([client], domain), [client]);
   }
+});
+
+test('each episode of a pack shows its own outcome and reason', () => {
+  const file = (n, name, disposition, extra = {}) => ({id: id(n), relative_path: name, source_path: `/d/${name}`, disposition,
+    selected: disposition !== 'rejected', reasons: [], error_code: null, ...extra});
+  const episode = (number, season = 1) => ({season, number, title: null});
+  const covers = (...numbers) => numbers.map(number => ({season_number: 1, episode_number: number}));
+  const files = [
+    file(1, 'Harbor.S01E01.mkv', 'imported'),
+    file(2, 'Harbor.S01E02E03.mkv', 'failed', {error_code: 'import_failed'}),
+    file(3, 'Harbor.S01E02.PROPER.mkv', 'rejected', {reasons: ['unsupported_file_type']}),
+    file(4, 'Harbor.S01E04.1080p.mkv', 'rejected', {reasons: ['unsupported_file_type']}),
+    file(5, 'Subs/Harbor.S01E05-E07.srt', 'rejected', {reasons: ['unsupported_file_type']}),
+  ];
+  const members = new Map([[id(1), covers(1)], [id(2), covers(2, 3)]]);
+  const done = {inventory_revision: 1, completed_at: 9, coverage: {...scanCoverage, state: 'incomplete'}, supersedes_command_id: null};
+  const outcomes = (numbers, scan = done) => episodeOutcomes(numbers.map(n => episode(n)), files, members, scan)
+    .map(({state, reason}) => [state, reason]);
+  const refused = 'Not a supported media file';
+  assert.deepEqual(outcomes([1, 2, 3, 4, 6]), [['Imported', ''], ['Failed', 'import_failed'], ['Failed', 'import_failed'],
+    ['Not imported', refused], ['Not imported', refused]]);
+  const [[state, reason]] = outcomes([8]);
+  assert.equal(state, 'Missing');
+  assert.match(reason, /No file/);
+  assert.equal(episodeOutcomes([episode(8)], files, members, done, false)[0].state, 'Unknown');
+  // A file that was not read may be the good one, so only an import or work in progress is certain.
+  const partly = number => episodeOutcomes([episode(number)], files, members, done, false)[0].state;
+  assert.deepEqual([1, 2, 4].map(partly), ['Imported', 'Unknown', 'Unknown']);
+  // An imported daily file cannot be tied to an episode, so none may be called missing.
+  const before = name => [...files, file(9, name, 'already_imported', {selected: false, reasons: ['already_imported']})];
+  const placed = (name, n) => episodeOutcomes([episode(n)], before(name), members, done)[0].state;
+  assert.deepEqual([8, 4].map(n => placed('Harbor.2026.09.24.mkv', n)), ['Unknown', 'Not imported']);
+  assert.deepEqual([8, 9].map(n => placed('Harbor.S01E08.mkv', n)), ['Already imported', 'Missing']);
+  // Another season with the same number is not this episode, and a resolution is not a number.
+  assert.equal(episodeOutcomes([episode(4, 2)], files, members, done)[0].state, 'Missing');
+  assert.equal(outcomes([1080])[0][0], 'Missing');
+  assert.equal(episodeOutcomes([episode(8)], [], new Map(), {...done, inventory_revision: 0, completed_at: null})[0].state, 'Waiting');
+  // The server also reads 1x02, but not a picture size.
+  const crossed = name => [file(6, name, 'rejected', {reasons: ['quality_profile_unconfigured']})];
+  const crossState = (name, n) => episodeOutcomes([episode(n)], crossed(name), new Map(), done)[0].state;
+  assert.deepEqual([2, 3, 4].map(n => crossState('Harbor.1x02-03.720p.mkv', n)), ['Not imported', 'Not imported', 'Missing']);
+  assert.equal(crossState('Harbor.1920x1080.mkv', 1080), 'Missing');
+  assert.equal(crossState('Harbor.2x02.mkv', 2), 'Missing');
+  // What an earlier scan imported is not a failure of this one.
+  const credited = [file(7, 'Harbor.S01E09.mkv', 'rejected', {reasons: ['coverage_already_credited']})];
+  const [nine] = episodeOutcomes([episode(9)], credited, new Map(), {...done, supersedes_command_id: id(50)});
+  assert.deepEqual([nine.state, nine.reason], ['Already imported', 'An earlier scan already imported this']);
+  // A later scan lists only the files that were left.
+  const later = {...done, supersedes_command_id: id(50)};
+  assert.deepEqual(outcomes([1, 2, 8], later).map(([state]) => state), ['Imported', 'Failed', 'Unknown']);
+  assert.deepEqual(outcomes([1, 2, 8], {...later, coverage: {...scanCoverage, state: 'complete'}}).map(([state]) => state), ['Imported', 'Imported', 'Imported']);
 });

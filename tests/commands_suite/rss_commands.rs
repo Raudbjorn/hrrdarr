@@ -663,7 +663,7 @@ impl CapacityCase {
         tx.execute_batch(
             "UPDATE rss_candidates SET status='prepared',not_before=NULL,
                submission_identity_json=json_object('version',1,'target',json_object('media_type','movie','id',movie_id),
-                 'hashes',json_array(printf('%040x',movie_id)),'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
+                 'hashes',json_array(substr(fingerprint,-40)),'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
              WHERE status='pending';
              INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
                SELECT client_id,json_extract(submission_identity_json,'$.hashes[0]'),id FROM rss_candidates WHERE status='prepared';
@@ -714,6 +714,97 @@ impl CapacityCase {
         assert_eq!(code, 200, "{updated}");
         assert_eq!(updated["pending"], 0, "{updated}");
     }
+}
+
+/// #450: a failure frees its movie for RSS, but not without end.
+#[tokio::test]
+async fn rss_stops_after_too_many_failed_downloads_of_a_title() {
+    for (failures, status) in [(5, "observed"), (6, "rejected")] {
+        let case = CapacityCase::new().await;
+        for _ in 0..failures {
+            case.park(1, 64).await;
+            case.c
+                .execute(
+                    "UPDATE rss_candidates SET movie_id=1 WHERE status='pending'",
+                    (),
+                )
+                .await
+                .unwrap();
+            case.observe_parked().await;
+            case.c
+                .execute(
+                    "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+                     SELECT id,unixepoch(),0,1,'skipped' FROM rss_candidates
+                     WHERE status='observed' AND id NOT IN (SELECT candidate_id FROM download_failures)",
+                    (),
+                )
+                .await
+                .unwrap();
+        }
+        let done = case.run("movies").await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let (_, page) = request(
+            &case.base,
+            "GET",
+            &format!(
+                "/api/v1/rss/candidates?command_id={}",
+                done["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        let receipt = &page["items"][0];
+        assert_eq!(receipt["status"], status, "{failures}: {page}");
+        let refused = receipt["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("failed_download_limit")));
+        assert_eq!(refused, failures == 6, "{page}");
+        assert_eq!(
+            case.remote.adds.lock().unwrap().len(),
+            usize::from(failures == 5)
+        );
+    }
+}
+
+/// #450: a failed pack is searched for by episode, without those nobody monitors.
+#[tokio::test]
+async fn a_failed_pack_gets_a_replacement_search_for_each_monitored_episode() {
+    let case = CapacityCase::new().await;
+    let done = case.run("tv").await;
+    assert_eq!(done["observed"], 1, "{done}");
+    // The feed has single episodes only, so widen the receipt it left.
+    case.c
+        .execute_batch(
+            "DROP TRIGGER rss_episode_insert; DROP TRIGGER rss_selected_episode_insert;
+             UPDATE series SET monitored=1;
+             UPDATE episodes SET monitored=0;
+             INSERT INTO episodes(id,series_id,season,number,title,monitored)
+               SELECT e.id+900+n.value,e.series_id,e.season,e.number+900+n.value,'More',1
+               FROM rss_candidate_episodes x JOIN episodes e ON e.id=x.episode_id, json_each('[1,2]') n;
+             INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)
+               SELECT x.candidate_id,x.series_id,e.id FROM rss_candidate_episodes x JOIN episodes e ON e.title='More';
+             INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+               SELECT id,unixepoch(),0,1,'pending' FROM rss_candidates WHERE media_type='tv' AND status='observed';",
+        )
+        .await
+        .unwrap();
+    for _ in 0..16 {
+        if scalar(&case.c, "SELECT count(*) FROM search_commands").await > 0 {
+            break;
+        }
+        case.driver.step().await.unwrap();
+    }
+    // Each one once, and each tied to the failure, so that its policy can still stop it.
+    let searched = "SELECT count(DISTINCT s.requested_episode_id) FROM search_commands s JOIN episodes e ON e.id=s.requested_episode_id JOIN download_failure_searches x ON x.command_id=s.id WHERE e.title='More' AND s.mode='automatic'";
+    assert_eq!(scalar(&case.c, searched).await, 2);
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM search_commands").await,
+        2
+    );
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM download_failures f JOIN search_commands s ON s.id=f.command_id WHERE f.replacement='admitted'").await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -4703,3 +4794,153 @@ async fn release_push_bounds_rejected_receipts_across_domains_without_losing_rep
 mod interruptions;
 #[path = "../support/worker_interrupt.rs"]
 mod worker_interrupt;
+
+/// Two aired episodes of season 1, and feed items for them ranked by their seeders.
+async fn pack_case(items: &[(&str, char, u32)]) -> CapacityCase {
+    let case = CapacityCase::new().await;
+    case.c.execute_batch("INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)VALUES(2,1,1,2,'Next',45,'2020-01-08 00:00:00')").await.unwrap();
+    let ((title, tag, _), rest) = items.split_first().unwrap();
+    *case.remote.feed_override.lock().unwrap() =
+        Some(((*title).to_owned(), tag.to_string().repeat(40)));
+    *case.remote.extra_feed.lock().unwrap() = rest
+        .iter()
+        .map(|(title, tag, seeders)| {
+            let hash = tag.to_string().repeat(40);
+            format!(r#"<item><title>{title}</title><guid>PRIVATE_RSS_GUID-{hash}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{}/torrent?passkey=PRIVATE_RSS_LOCATOR</link><torznab:attr name="magneturl" value="magnet:?xt=urn:btih:{hash}"/><torznab:attr name="category" value="5030"/><torznab:attr name="size" value="1073741824"/><torznab:attr name="seeders" value="{seeders}"/></item>"#, case.remote.endpoint.lock().unwrap())
+        })
+        .collect();
+    case
+}
+async fn outcomes(case: &CapacityCase) -> std::collections::BTreeMap<String, Value> {
+    let (status, page) = request(
+        &case.base,
+        "GET",
+        "/api/v1/rss/candidates?limit=100",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{page}");
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| (item["title"].as_str().unwrap().to_owned(), item.clone()))
+        .collect()
+}
+const PACK: &str = "Harbor.S01.1080p.WEB-DL";
+const FIRST: &str = "Harbor.S01E01.1080p.WEB-DL";
+const SECOND: &str = "Harbor.S01E02.1080p.WEB-DL";
+
+/// #441: one release per episode, whether the pack or the single episodes rank higher.
+#[tokio::test]
+async fn a_pack_and_single_episodes_in_one_feed_download_each_episode_once() {
+    // The feed's first item has no seeders, so it always ranks last.
+    let filler = ("Unrelated.S09E09.1080p.WEB-DL", 'e', 0);
+    for (pack, winners) in [(99, vec![PACK]), (5, vec![FIRST, SECOND])] {
+        // The pack beats the second episode but loses to the first: it must not block either.
+        let case = pack_case(&[filler, (PACK, 'a', pack), (FIRST, 'b', 9), (SECOND, 'c', 1)]).await;
+        let feed = case.run("tv").await;
+        assert_eq!(feed["status"], "succeeded", "{feed}");
+        for _ in 0..12 {
+            if scalar(
+                &case.c,
+                "SELECT count(*) FROM rss_candidates WHERE status IN ('pending','prepared')",
+            )
+            .await
+                == 0
+            {
+                break;
+            }
+            case.driver.step().await.unwrap();
+        }
+        let results = outcomes(&case).await;
+        for title in [PACK, FIRST, SECOND] {
+            let receipt = &results[title];
+            if winners.contains(&title) {
+                assert_eq!(receipt["status"], "observed", "{receipt}");
+            } else {
+                assert_eq!(receipt["status"], "rejected", "{receipt}");
+                assert_eq!(receipt["error_code"], "target_conflict", "{receipt}");
+            }
+        }
+        assert_eq!(results[PACK]["target"]["episode_ids"], json!([1, 2]));
+        assert_eq!(case.remote.adds.lock().unwrap().len(), winners.len());
+        assert_eq!(scalar(&case.c, "SELECT count(DISTINCT e.episode_id) FROM rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE c.status='observed'").await, 2);
+    }
+}
+
+/// #441: a double episode is accepted, and an unwanted member is the reason that is given.
+#[tokio::test]
+async fn a_double_episode_is_grabbed_and_an_unmonitored_member_refuses_it() {
+    const DOUBLE: &str = "Harbor.S01E01E02.1080p.WEB-DL";
+    for monitored in [true, false] {
+        let case = pack_case(&[(DOUBLE, 'd', 0), (PACK, 'a', 0)]).await;
+        if !monitored {
+            case.c
+                .execute("UPDATE episodes SET monitored=0 WHERE id=2", ())
+                .await
+                .unwrap();
+        } else {
+            case.remote.extra_feed.lock().unwrap().clear();
+        }
+        case.run("tv").await;
+        for _ in 0..4 {
+            case.driver.step().await.unwrap();
+        }
+        let results = outcomes(&case).await;
+        if monitored {
+            assert_eq!(results[DOUBLE]["status"], "observed", "{results:?}");
+            assert_eq!(results[DOUBLE]["target"]["episode_ids"], json!([1, 2]));
+        } else {
+            for title in [DOUBLE, PACK] {
+                assert_eq!(results[title]["status"], "rejected", "{results:?}");
+                assert_eq!(results[title]["reasons"], json!(["not_monitored"]));
+            }
+            assert!(case.remote.adds.lock().unwrap().is_empty());
+        }
+    }
+}
+
+/// #441: a pushed pack owns every episode, and a later push for one of them is refused.
+#[tokio::test]
+async fn a_pushed_pack_owns_every_episode_it_covers() {
+    let case = pack_case(&[(PACK, 'a', 0)]).await;
+    let path = "/api/v1/release-push";
+    let push = |title: &str, tag: &str, episodes: Value| {
+        json!({"request_id":uuid::Uuid::new_v4(),"source":case.target("tv"),
+        "target":{"media_type":"tv","series_id":1,"episode_ids":episodes},
+        "release":{"title":title,"guid":format!("PRIVATE_RSS_GUID-{tag}"),"download_url":format!("magnet:?xt=urn:btih:{}",tag.repeat(40)),
+        "category":5030,"size_bytes":1073741824,"published_at":"2024-01-01T12:00:00Z","seeders":10}})
+    };
+    for (episodes, expected) in [
+        (json!([]), 400),
+        (json!([1, 1]), 400),
+        (json!([1]), 409),
+        (json!([1, 999]), 409),
+    ] {
+        let (status, body) = request(&case.base, "POST", path, push(PACK, "a", episodes)).await;
+        assert_eq!(status, expected, "{body}");
+    }
+    let body = push(PACK, "a", json!([2, 1]));
+    let (status, pack) = request(&case.base, "POST", path, body.clone()).await;
+    assert_eq!(status, 202, "{pack}");
+    assert_eq!(pack["target"]["episode_ids"], json!([1, 2]), "{pack}");
+    for _ in 0..4 {
+        if scalar(
+            &case.c,
+            "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        )
+        .await
+            == 1
+        {
+            break;
+        }
+        case.driver.step().await.unwrap();
+    }
+    let (status, replay) = request(&case.base, "POST", path, body).await;
+    assert_eq!(status, 200, "{replay}");
+    assert_eq!(replay["status"], "observed", "{replay}");
+    let (status, refused) = request(&case.base, "POST", path, push(SECOND, "c", json!([2]))).await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["error"]["code"], "target_conflict", "{refused}");
+}

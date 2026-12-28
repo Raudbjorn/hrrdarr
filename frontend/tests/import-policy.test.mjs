@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {importPolicyUpdate} from '../src/lib/import-policy-draft.ts';
 import {getImportPolicy,updateImportPolicy} from '../src/lib/api.ts';
 
-const draft={skip_free_space_check_when_importing:false,minimum_free_space_mib:100,download_client_working_folders:'_UNPACK_|_FAILED_'};
+const draft={skip_free_space_check_when_importing:false,minimum_free_space_mib:100,download_client_working_folders:'_UNPACK_|_FAILED_',use_hardlinks:true,import_extra_files:false,extra_file_extensions:'srt'};
 test('import policy validates integral MiB bounds and UTF-8 bytes without rewriting literal folder prefixes',()=>{
   for(const minimum of [undefined,NaN,Infinity,99,100.5,2147483648]) assert.equal(importPolicyUpdate(7,{...draft,minimum_free_space_mib:minimum}).ok,false,String(minimum));
   for(const minimum of [100,2147483647]) assert.equal(importPolicyUpdate(7,{...draft,minimum_free_space_mib:minimum}).data.minimum_free_space_mib,minimum);

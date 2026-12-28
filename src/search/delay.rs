@@ -149,6 +149,7 @@ mod tests {
                 score,
                 format_ids: vec![],
             }),
+            held_by: None,
         }
     }
     #[test]

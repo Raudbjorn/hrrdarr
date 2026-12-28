@@ -53,6 +53,8 @@ struct Remote {
     fail_original: AtomicBool,
     mixed_history: AtomicBool,
     recent_release: AtomicBool,
+    /// Offer the whole season instead of its first episode.
+    season_pack: AtomicBool,
 }
 fn caps() -> &'static str {
     r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#
@@ -62,6 +64,14 @@ fn title(tv: bool) -> &'static str {
         "Harbor.S01E01.1080p.WEB-DL"
     } else {
         "Harbor.2020.1080p.WEB-DL"
+    }
+}
+/// The release that the feed offers, whose name the client's job then carries.
+fn offered(s: &Remote, tv: bool) -> &'static str {
+    if tv && s.season_pack.load(Ordering::SeqCst) {
+        "Harbor.S01.1080p.WEB-DL"
+    } else {
+        title(tv)
     }
 }
 fn matches(slot: &Value, q: &HashMap<String, String>, category_key: &str, name_key: &str) -> bool {
@@ -132,7 +142,7 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
             let name = q["nzbname"].clone();
             let (stem, _) = name.rsplit_once(".hrrdarr-").expect("job name carries the marker");
             // Replacement fixtures receive a distinct release group and GUID.
-            let expected=title(category == "tv");
+            let expected=offered(s, category == "tv");
             if s.fail_original.load(Ordering::SeqCst) && stem.ends_with(".ALT"){
                 let expected = if s.mixed_history.load(Ordering::SeqCst) { expected.replace("Harbor","Beacon") } else { expected.into() };
                 assert_eq!(stem,format!("{expected}.ALT"));
@@ -140,7 +150,10 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
             // The client "downloads" into its category folder, which the remote path mapping exposes locally.
             let folder = s.local_roots.lock().unwrap()[&category].join(&category).join(&name);
             std::fs::create_dir_all(&folder).unwrap();
+            // The test that offers a pack writes its episodes.
+            if stem != "Harbor.S01.1080p.WEB-DL" {
             std::fs::write(folder.join(format!("{stem}.mkv")), vec![if category == "tv" { 1 } else { 2 }; FILE_BYTES]).unwrap();
+            }
             let nzo = format!("SABnzbd_nzo_{:06}", s.next_id.fetch_add(1, Ordering::SeqCst) + 1);
             s.queue.lock().unwrap().push(json!({"status":"Downloading","index":0,"password":"","avg_age":"1d","script":"None","mb":"1.00","mbleft":"0.50","mbmissing":"0.0","size":"1 MB","sizeleft":"0.5 MB","filename":name,"labels":[],"priority":"Normal","cat":category,"timeleft":"0:00:05","percentage":"50","nzo_id":nzo,"unpackopts":"3"}));
             s.adds.lock().unwrap().push(q.clone());
@@ -195,7 +208,7 @@ async fn remote(
                 return caps().into_response();
             }
             let tv = q.get("cat").is_some_and(|v| v.contains("5030"));
-            let (title, category, id) = if tv { (title(true), 5030, 1) } else { (title(false), 2030, 2) };
+            let (title, category, id) = (offered(&s, tv), if tv { 5030 } else { 2030 }, if tv { 1 } else { 2 });
             let link = format!("{}/getnzb/{id}.nzb?apikey=PRIVATE_RSS_LOCATOR", s.origin.lock().unwrap());
             let link = link.replace('&', "&amp;");
             let published = if s.recent_release.load(Ordering::SeqCst) {

@@ -100,6 +100,9 @@ pub(crate) async fn scan(
     root: &str,
     media: &str,
 ) -> Result<Vec<ExtraFile>> {
+    let policy = crate::import_policy::read(&db.connect().await?, domain)
+        .await
+        .map_err(|_| unavailable())?;
     let path = DiskPath::new(media);
     if !db.permits_local_imports()
         || !DiskPath::new(root).is_absolute()
@@ -165,8 +168,12 @@ pub(crate) async fn scan(
             continue;
         }
         let (suffix, extension) = rest.rsplit_once('.').unwrap_or(("", rest));
-        let Some(kind) = kind(&extension.to_ascii_lowercase()) else {
-            continue;
+        let lower = extension.to_ascii_lowercase();
+        // Whatever the import policy brings in is listed too.
+        let kind = match kind(&lower) {
+            Some(kind) => kind,
+            None if policy.extra_extensions().any(|e| e == lower) => ExtraFileKind::Other,
+            None => continue,
         };
         let relative_path = DiskPath::new(&entry.path)
             .strip_prefix(root)

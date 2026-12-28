@@ -171,7 +171,14 @@ async fn jobs_inner(
             seeding_seconds: None,
             completed,
         };
-        results.push((UsenetJob { item, storage }, id.to_owned()));
+        // The path contains this submission's own token.
+        let job = UsenetJob {
+            item,
+            storage,
+            own_folder: true,
+            single_file: false,
+        };
+        results.push((job, id.to_owned()));
         if results.len() > MAX_ITEMS {
             return Err(HttpError::ResponseTooLarge.into());
         }

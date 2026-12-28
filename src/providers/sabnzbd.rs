@@ -81,8 +81,8 @@ const PAGE_SLOTS: usize = 500;
 const LOOKUP_SLOTS: usize = 50;
 const MAX_REFRESH_BYTES: usize = 1024 * 1024;
 const MIN_MAJOR_VERSION: u32 = 3;
-const TOKEN_MARKER: &str = ".hrrdarr-";
-const TOKEN_HEX: usize = 40;
+pub(super) const TOKEN_MARKER: &str = ".hrrdarr-";
+pub(super) const TOKEN_HEX: usize = 40;
 const MAX_JOB_TITLE_BYTES: usize = 180;
 const BYTES_PER_MIB: f64 = 1_048_576.0;
 const MAX_REPORTED_BYTES: f64 = 1.0e15;
@@ -153,6 +153,10 @@ impl PreparedNzb {
 pub struct UsenetJob {
     pub item: DownloadItem,
     pub storage: Option<String>,
+    /// `storage` is a folder named after the job, so nothing else is in it.
+    pub own_folder: bool,
+    /// The client says that `storage` is one file. A folder there belongs to something else.
+    pub single_file: bool,
 }
 
 pub(super) fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<&UsenetScope> {
@@ -1359,6 +1363,8 @@ pub async fn job(
             matches.push(UsenetJob {
                 item,
                 storage: None,
+                own_folder: false,
+                single_file: false,
             });
         }
     }
@@ -1373,7 +1379,11 @@ pub async fn job(
         };
         matches.push(UsenetJob {
             item: entry.item,
+            own_folder: storage
+                .as_deref()
+                .is_some_and(|s| is_job_folder(s, &entry.name)),
             storage,
+            single_file: false,
         });
     }
     match matches.len() {
@@ -1381,6 +1391,18 @@ pub async fn job(
         1 => Ok(matches.remove(0)),
         _ => Err(QbitError::InvalidResponse),
     }
+}
+/// Whether the output is the job's own folder. A client adds `.1` and so on when the name is taken.
+pub(super) fn is_job_folder(storage: &str, name: &str) -> bool {
+    let folder = storage.trim_end_matches(['/', '\\']);
+    let folder = folder.rsplit(['/', '\\']).next().unwrap_or_default();
+    !name.is_empty()
+        && folder.strip_prefix(name).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('.')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 /// Completed output: the final destination, widened to an enclosing folder named after the job
 /// (sorting or nested unpacking can report a file or subfolder beneath the job folder).
@@ -1557,6 +1579,27 @@ mod tests {
         assert_eq!(r(serde_json::json!({"history_retention":"30d"})), Ok(false));
         assert_eq!(r(serde_json::json!({"history_retention":"7d"})), Ok(true));
         assert_eq!(r(serde_json::json!({"history_retention":""})), Ok(false));
+    }
+    #[test]
+    fn only_a_folder_named_after_the_job_is_its_own() {
+        for own in [
+            "/c/tv/Job.S01",
+            "/c/tv/Job.S01/",
+            "C:\\c\\Job.S01",
+            "/c/tv/Job.S01.2",
+        ] {
+            assert!(is_job_folder(own, "Job.S01"), "{own}");
+        }
+        for shared in [
+            "/c/tv",
+            "/c/tv/Job.S01.Other",
+            "/c/tv/Job.S01E02",
+            "/c/Job.S01/tv",
+            "/",
+        ] {
+            assert!(!is_job_folder(shared, "Job.S01"), "{shared}");
+        }
+        assert!(!is_job_folder("/c/tv/.1", ""));
     }
     #[test]
     fn output_paths_widen_to_job_folder_and_reject_relative() {

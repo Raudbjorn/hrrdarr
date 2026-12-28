@@ -192,15 +192,18 @@ async fn target(app: &Application, body: &Input) -> Result<ReleaseTarget> {
     if body.movie_id.is_some() {
         return Err(bad());
     }
-    let id = match (body.episode_id, body.episode_ids.as_deref()) {
-        (Some(id), None) => id,
-        (None, Some([id])) => *id,
-        (Some(id), Some([only])) if id == *only => id,
+    let ids: Vec<i64> = match (body.episode_id, body.episode_ids.as_deref()) {
+        (Some(id), None) => vec![id.into()],
+        (one, Some(ids @ [_, ..]))
+            if ids.len() <= push::MAX_PUSH_EPISODES && one.is_none_or(|id| ids.contains(&id)) =>
+        {
+            ids.iter().copied().map(i64::from).collect()
+        }
         _ => return Err(bad()),
     };
     let c = app.db.connect().await?;
     let series_id = c
-        .query("SELECT series_id FROM episodes WHERE id=?", [id])
+        .query("SELECT series_id FROM episodes WHERE id=?", [ids[0]])
         .await?
         .next()
         .await?
@@ -211,7 +214,7 @@ async fn target(app: &Application, body: &Input) -> Result<ReleaseTarget> {
     }
     Ok(ReleaseTarget::Tv {
         series_id,
-        episode_ids: vec![i64::from(id)],
+        episode_ids: ids,
     })
 }
 

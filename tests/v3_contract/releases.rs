@@ -767,15 +767,17 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         assert_eq!(replay["receiptId"], selected.1["receiptId"]);
         assert_eq!(replay["submissionStatus"], "observed");
         assert!(replay["submissionError"].is_null(), "{replay}");
-        // A fresh search for the same target may still list eligible offers. Its grab must
-        // report the existing owner, even when the caller repeats the refused request.
+        // A fresh search for the same target says that another download holds it. A grab must
+        // report that owner, even when the caller repeats the refused request.
         db.connect().await.unwrap().execute_batch(if edit_tv {
             "INSERT INTO tags VALUES(91,'movies','again'); INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,91);"
         } else {
             "INSERT INTO tags VALUES(91,'tv','again'); INSERT INTO series_tags(series_id,tag_id) VALUES(1,91);"
         }).await.unwrap();
         let fresh = listed(&wire, other, other_query).await;
-        let offer = fresh.iter().find(|r| r["downloadAllowed"] == true).unwrap();
+        let held = |r: &&Value| r["rejectionCodes"] == json!(["target_conflict"]);
+        let offer = fresh.iter().find(held).unwrap();
+        assert_eq!(offer["downloadAllowed"], false);
         for _ in 0..2 {
             let (status, denied) = request(&wire, "POST", other, offer.clone()).await;
             assert_eq!(status, 409, "{denied}");

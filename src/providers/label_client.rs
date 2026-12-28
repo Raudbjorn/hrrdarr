@@ -226,6 +226,7 @@ impl From<LabelDetails> for DownloadDetails {
             item: value.item,
             save_path: value.save_path,
             files: value.files,
+            own_folder: false,
         }
     }
 }

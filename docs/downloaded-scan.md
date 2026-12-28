@@ -60,7 +60,8 @@ returning a truncated page. The generated TypeScript contract is
   that does not exist is **not** a request error (see [Outcomes](#outcomes)).
 - `mode` is `auto|move|copy`. `auto` resolves before any effect: an untracked scan moves; a
   tracked scan copies, because the client's move capability is unknown and unknown capability
-  never implies a move. Explicit `move`/`copy` stay explicit.
+  never implies a move. Explicit `move`/`copy` stay explicit. An `auto` successor hardlinks where
+  possible if the scan it continues did.
 - `priority` is `normal|high`.
 - `tracked` is optional. The provider must exist, be a download client and be scoped to the
   route's domain (`409 downloaded_scan_provider_unknown` for an unknown or unscoped provider,

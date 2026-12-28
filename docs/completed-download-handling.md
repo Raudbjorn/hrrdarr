@@ -14,7 +14,7 @@ Migration 0041 conservatively preserves all stored false states as explicit fals
 
 Sonarr 233 and Radarr 206/242 Config settings retain effective value and definedness. Missing key means true/undefined; present NULL/empty means true/defined. Canonical textual true/false is validated. Missing Config or unsupported shapes stay archived and inactive; malformed values fail atomically. Local equal saves prevent new source provenance. Dry-run and late failure roll back activation, effective policies, schedules and wake together. Source provider reconstruction never enables external clients.
 
-Existing explicit host/domain mappings, typed library roots, current policy preflight, owned receipt identity, immutable journals and restart/retirement guards remain required. New default copy mode preserves source bytes; it does not claim upstream Auto/prefer-hardlink/move behavior. This introduces no client removal, category mutation, guessed mapping or destructive filesystem policy.
+Existing explicit host/domain mappings, typed library roots, current policy preflight, owned receipt identity, immutable journals and restart/retirement guards remain required. By default torrents are hardlinked, or copied where a link is impossible, and Usenet downloads are moved. See [transfer modes](download-processing.md). This introduces no client removal, category mutation or guessed mapping.
 
 Focused evidence is in `tests/completed_download_handling.rs`, `src/db/cdh_tests.rs` and `tests/cdh_default_flow.rs`. The latter exercises both RSS and Search in both domains without policy/schedule writes, manual refresh, manual processing or injected scheduler deadlines. Execution results must accompany delivery; source presence alone is not verification.
 

@@ -1918,6 +1918,159 @@ async fn completed_download_imports_from_the_clients_own_path_without_a_mapping(
     }
 }
 
+/// Clears the fixture's explicit mode, so that the client follows the default.
+async fn default_transfer(ctx: &Ctx, media: &str) -> Value {
+    let path = format!(
+        "/api/v1/download-processing/policies/{}/{media}",
+        ctx.download["id"].as_str().unwrap()
+    );
+    let (_, policy) = request(&ctx.base, "GET", &path, Value::Null).await;
+    let input = |mode: Value| json!({"provider_revision":ctx.download["revision"],"revision":policy["revision"],"enabled":true,"mode":mode});
+    if policy["move_supported"] == false {
+        let (code, refused) = request(&ctx.base, "PUT", &path, input(json!("move"))).await;
+        assert_eq!(code, 400, "{refused}");
+        assert_eq!(refused["error"]["code"], "move_requires_usenet");
+    }
+    let (code, saved) = request(&ctx.base, "PUT", &path, input(Value::Null)).await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["mode_override"], Value::Null);
+    saved
+}
+
+/// #454: torrents are linked and keep seeding, Usenet downloads are moved, and what cannot be
+/// linked or removed is copied. The client reports its path, so only a job folder hrrdarr named is
+/// moved.
+#[tokio::test]
+async fn completed_downloads_link_torrents_and_move_usenet_by_default() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let shm = std::path::Path::new("/dev/shm");
+    for movie in [false, true] {
+        let media = if movie { "movies" } else { "tv" };
+        for (usenet, hardlinks, obstacle, job_folder, mode) in [
+            (false, true, false, false, "hardlink"),
+            (false, true, true, false, "copy"),
+            (false, false, false, false, "copy"),
+            (true, true, false, true, "move"),
+            (true, true, true, true, "copy"),
+            (true, true, false, false, "copy"),
+        ] {
+            let ctx = naming_ctx(movie, "standard", None).await;
+            let c = ctx.db.connect().await.unwrap();
+            let mut source = ctx.source.clone();
+            let mut elsewhere = None;
+            if usenet {
+                // The fixture has torrent providers; what matters here is only their protocol.
+                c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation IN ('qbittorrent','torznab');").await.unwrap();
+                if job_folder {
+                    let job = format!("Harbor.hrrdarr-{}", if movie { MOVIE } else { TV });
+                    let job = ctx.scratch.0.join(job);
+                    std::fs::rename(
+                        if movie {
+                            &source
+                        } else {
+                            source.parent().unwrap()
+                        },
+                        &job,
+                    )
+                    .unwrap();
+                    c.execute(
+                        "UPDATE remote_path_mappings SET local_path=?,revision=revision+1",
+                        [job.to_str().unwrap()],
+                    )
+                    .await
+                    .unwrap();
+                    source = if movie { job } else { job.join("batch") };
+                }
+            } else if obstacle {
+                let device = |p: &std::path::Path| std::fs::metadata(p).unwrap().dev();
+                if !shm.is_dir() || device(shm) == device(&ctx.scratch.0) {
+                    eprintln!("No distinct /dev/shm device, cross-device case skipped");
+                    ctx.shutdown().await;
+                    continue;
+                }
+                let other = Scratch(shm.join(format!("hrrdarr-transfer-{}", uuid::Uuid::new_v4())));
+                source = if movie {
+                    other.0.clone()
+                } else {
+                    other.0.join("batch")
+                };
+                std::fs::create_dir_all(&source).unwrap();
+                for entry in std::fs::read_dir(&ctx.source).unwrap() {
+                    let entry = entry.unwrap();
+                    std::fs::copy(entry.path(), source.join(entry.file_name())).unwrap();
+                }
+                c.execute(
+                    "UPDATE remote_path_mappings SET local_path=?,revision=revision+1",
+                    [other.0.to_str().unwrap()],
+                )
+                .await
+                .unwrap();
+                elsewhere = Some(other);
+            }
+            c.execute(
+                "UPDATE import_policies SET use_hardlinks=?,revision=revision+1 WHERE media_type=?",
+                libsql::params![hardlinks, media],
+            )
+            .await
+            .unwrap();
+            let policy = default_transfer(&ctx, media).await;
+            let expected = if usenet {
+                "move"
+            } else if hardlinks {
+                "hardlink"
+            } else {
+                "copy"
+            };
+            assert_eq!(policy["mode"], expected, "{policy}");
+            let name = std::fs::read_dir(&source)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name();
+            let original = source.join(name);
+            let inode = std::fs::metadata(&original).unwrap().ino();
+            if usenet && obstacle {
+                std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            let receipt = naming_grab_and_complete(&ctx).await;
+            let (code, admitted) = naming_process(&ctx, &receipt).await;
+            assert_eq!(code, 202, "{admitted}");
+            let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+            let done = wait_status(&ctx.base, &path, "imported").await;
+            std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(done["import_mode"], mode, "{done}");
+            assert_import_count(&c, movie, 1).await;
+            assert_eq!(original.exists(), mode != "move", "{media} {mode}");
+            let sql = if movie {
+                "SELECT path FROM movie_files"
+            } else {
+                "SELECT path FROM episode_files"
+            };
+            let row = c
+                .query(sql, ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            let library = ctx.root.join(row.get::<String>(0).unwrap());
+            let linked = std::fs::metadata(&library).unwrap().ino() == inode;
+            assert_eq!(linked, mode == "hardlink", "{media} {mode}");
+            // The probe leaves nothing behind.
+            assert!(!std::fs::read_dir(&ctx.root).unwrap().any(|e| {
+                e.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".hrrdarr-link-")
+            }));
+            drop(elsewhere);
+            ctx.shutdown().await;
+        }
+    }
+}
+
 // #412: the import policy stops a completed download before anything is written, and says why.
 #[tokio::test]
 async fn completed_download_waits_for_the_import_policy() {
