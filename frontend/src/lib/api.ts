@@ -7,7 +7,7 @@ import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome, ConsumerRetry, ConsumerRetried } from './api.generated';
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
-import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
+import type { AccountChange, AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
 import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
@@ -95,6 +95,8 @@ export function signInBasic(input: AuthLogin) {
   return send<AuthStatus>('/api/v1/auth/basic', { method: 'POST', headers: { authorization } }, 'POST', true, REQUEST_TIMEOUT_MS);
 }
 export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
+
+export const changeAccount = (input: AccountChange) => request<AuthStatus>('/api/v1/auth/account', input, 'POST', true);
 
 export const listApplicationKeys = () => request<ApplicationKeyList>('/api/v1/auth/keys', undefined, undefined, true);
 export const rotateApplicationKey = (app: KeyApplication, input: ApplicationKeyChange) =>

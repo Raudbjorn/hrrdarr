@@ -4,6 +4,16 @@
 // at the API boundary before using IDs, sizes or duration ticks; these types are not validators.
 // URL-query properties are omittable scalars; nullability below describes JSON bodies/resources.
 
+export type AccountChange = { current_password: string,
+/**
+ * Left out to keep the current username, which another tab may have changed.
+ */
+username?: string,
+/**
+ * Left out to keep the current password.
+ */
+new_password?: string, };
+
 export type ApiErrorDetail = { code: string, message: string, };
 
 export type ApiErrorEnvelope = { error: ApiErrorDetail, };

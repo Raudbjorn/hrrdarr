@@ -193,7 +193,7 @@
 </div>
 
 {#if stage === 'ready' && initialSettings}
-  <App {initialSettings} account={installed ? { username, logout } : undefined} />
+  <App {initialSettings} account={installed ? { username, renamed: name => { username = name; }, logout } : undefined} />
 {:else if stage === 'loading'}
   <p role="status">Loading library preferences…</p>
   <button type="button" onclick={skipPreferences}>Continue with defaults</button>

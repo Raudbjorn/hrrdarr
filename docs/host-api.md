@@ -44,6 +44,21 @@ the right password. At most two passwords are checked at once, which bounds the 
 client spending its budget does not affect other clients; if the operator is still locked out,
 use the local reset described in the README.
 
+### Changing the administrator account
+
+**Settings > General > Authentication** changes the username, the password or both while signed
+in. It asks for the current password and signs out every other session; the current one stays.
+An administrator who signs in with OpenID Connect also needs the local password for this.
+Application keys keep working.
+
+The form sends `POST /api/v1/auth/account` with `current_password` and a new `username`, a
+`new_password` or both; what is left out stays. The request needs the session cookie, the `X-CSRF-Token` proof and a
+matching `Origin`; an application key is refused. A wrong current password is 403
+`wrong_password` and spends one of the client's sign-in attempts. While a restore is being uploaded the change
+is refused with 503 `account_busy` and nothing changes. A backup from before the change
+brings back the previous account when it is restored. For a lost password, use the local reset
+described in the README.
+
 ## OpenID Connect sign-in
 
 First complete administrator setup locally. To add a second way to sign in to that account,
