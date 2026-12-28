@@ -21,3 +21,24 @@ const reasonText:Record<string,string>={
 export function releaseReason(code: string): string {
   return Object.hasOwn(reasonText, code) ? reasonText[code] : code.replaceAll('_', ' ');
 }
+
+/** Why a command ended or waits, for codes that name a fault of the work and not of a release. */
+const commandText: Record<string, string> = {
+  interrupted: 'hrrdarr stopped while this was running',
+  storage_error: 'The database could not be read or written',
+  provider_changed: 'The connection was changed or turned off',
+  provider_unavailable: 'The service could not be reached',
+  refresh_timeout: 'The service took too long to answer',
+  refresh_failed: 'The service answered with an error',
+  refresh_limit: 'The answer was larger than allowed',
+  no_eligible_release: 'This search found no release that the profile accepts yet',
+  target_changed: 'The title was changed or removed',
+  search_limit: 'The indexer sent more results than one search can read',
+  candidate_limit: 'Too many releases are already waiting',
+  metadata_not_found: 'The catalogue does not have this title',
+  metadata_unavailable: 'The catalogue could not be reached',
+  metadata_rate_limited: 'The catalogue asked to wait',
+};
+
+export const eventReason = (code: string): string =>
+  Object.hasOwn(commandText, code) ? commandText[code]! : releaseReason(code);

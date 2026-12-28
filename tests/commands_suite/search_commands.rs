@@ -1823,6 +1823,32 @@ async fn release_profiles_revalidate_search_offers_and_automatic_admission() {
         let done = settled(&base, &automatic["id"]).await;
         assert_eq!(done["status"], "failed");
         assert_eq!(done["error_code"], "no_eligible_release");
+        // Nothing failed, so the event is no error, and it names what was searched (#352).
+        let c = db.connect().await.unwrap();
+        let event = c
+            .query(
+                "SELECT level,subject,library_id,error_code FROM system_events WHERE command_id=? AND state='failed'",
+                [automatic["id"].as_str().unwrap()],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .expect("the search has an event");
+        assert_eq!(event.get::<String>(0).unwrap(), "info");
+        let subject = event.get::<String>(1).unwrap();
+        assert!(
+            if tv {
+                subject == "Harbor S01E01"
+            } else {
+                subject.starts_with("Harbor") && subject.ends_with(')')
+            },
+            "{subject}"
+        );
+        assert_eq!(event.get::<i64>(2).unwrap(), 1);
+        assert_eq!(event.get::<String>(3).unwrap(), "no_eligible_release");
+        drop(event);
         let rejected = offers(&base, &automatic["id"]).await;
         assert_eq!(rejected.len(), 2);
         for offer in rejected {

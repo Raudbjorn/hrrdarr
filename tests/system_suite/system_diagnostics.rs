@@ -101,7 +101,12 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
     }
     let first = get(&client, &events).await;
     assert_eq!(first["total"], 3);
-    assert!(!first.to_string().contains("private_"));
+    // Reasoning: names and codes were withheld here too, which left an operator with "failed"
+    // and nothing else (#352). The exports above and the V3 logs below still withhold them.
+    let failed = &first["items"][1];
+    assert_eq!(failed["subject"], "private_name");
+    assert_eq!(failed["error_code"], "private_code");
+    assert_eq!(failed["command_id"], "00000000-0000-0000-0000-000000000002");
     assert_eq!(
         get(&client, &format!("{events}?scope=movies&level=error")).await["total"],
         1
@@ -123,10 +128,12 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
         ("scope=movies&search=Release", 0),
         ("scope=tv&level=warn&search=release", 1),
         ("search=private_code", 0),
-        ("search=private_name", 0),
+        ("search=private_name", 1),
         ("search=retry_wait", 0),
         ("search=%25", 0),
-        ("search=_", 0),
+        // Reasoning: this was 0 while names were withheld. It matches `private_name` literally; a
+        // wildcard would match all three events.
+        ("search=_", 1),
         ("search=%2A", 0),
         ("search=ERROR", 1),
     ] {
@@ -136,7 +143,6 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
             page["through"], 0,
             "filtered views cannot confirm clearing all events"
         );
-        assert!(!page.to_string().contains("private_"));
     }
     assert_eq!(
         get(&client, &format!("{events}?search={}", "x".repeat(128))).await["total"],

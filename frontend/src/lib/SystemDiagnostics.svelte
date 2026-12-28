@@ -2,12 +2,13 @@
   import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
   import { onReconnect } from './connection';
-  import type {EventPage,LogCatalog} from './api.generated';
+  import type {EventPage,LogCatalog,MediaDomain} from './api.generated';
   import {downloadFile,systemEvents,diagnosticLog,readLog,logPath,clearDiagnostics} from './api';
-  import {hashFor} from './routes';
+  import {hashFor,libraryHash} from './routes';
+  import {eventReason} from './release-reasons';
   import UpdateChecks from './UpdateChecks.svelte';
 
-  let {view}:{view:'events'|'logs'|'update-logs'|'updates'}=$props();
+  let {view,onrss}:{view:'events'|'logs'|'update-logs'|'updates';onrss:(domain:MediaDomain)=>void}=$props();
   const stream=$derived(view==='update-logs'?'update':'application');
   const heading=$derived(view==='events'?'System events':view==='updates'?'Updates':view==='logs'?'Application logs':'Update logs');
   let page=$state<EventPage|null>(null), log=$state<LogCatalog|null>(null);
@@ -80,7 +81,7 @@
     {#if view==='events'}
       <form role="search" onsubmit={(event)=>{event.preventDefault();applySearch(draft);}}>
         <label>Search events<input type="search" bind:value={draft} maxlength="128" disabled={busy}
-          placeholder="Message, source, scope or level" aria-describedby="event-search-help" /></label>
+          placeholder="Title, message, source or level" aria-describedby="event-search-help" /></label>
         <button type="submit" disabled={busy}>Find events</button>
         {#if search||draft}
           <button type="button" disabled={busy} onclick={()=>applySearch('')}>Reset search</button>
@@ -108,14 +109,20 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if view==='events'}
-    <p id="event-search-help">Search up to 4,096 recent events by message, source, scope or level. Open an event for details.</p>
+    <p id="event-search-help">Search up to 4,096 recent events by title, message, source, scope or level. Open an event for details.</p>
     {#if filtered}<p>Reset the search and filters to clear all events.</p>{/if}
     {#if page}
       {#if !page.total}<p>No matching events.</p>{:else}
         <p role="status">{page.total} {page.total===1?'event':'events'}{search?' matching your search':''}</p>
         {#each page.items as event (event.id)}
           <details>
-            <summary><time datetime={new Date(event.recorded_at*1000).toISOString()}>{stamp(event.recorded_at)}</time> · {event.level} · {event.scope} · {event.message}</summary>
+            <summary><time datetime={new Date(event.recorded_at*1000).toISOString()}>{stamp(event.recorded_at)}</time> · {event.level} · {event.scope} · {event.message}{event.subject?` · ${event.subject}`:''}</summary>
+            {#if event.error_code}<p>Reason: {eventReason(event.error_code)}. <code>{event.error_code}</code></p>{/if}
+            {#if event.library_id&&event.scope!=='system'}<p><a href={libraryHash(event.scope==='tv'?'tv':'movies',event.library_id)}>Open {event.subject??'the title'}</a></p>
+            {:else if event.source==='rss'}<p><a href={hashFor('rss')} onclick={()=>onrss(event.scope==='movies'?'movies':'tv')}>Open RSS</a></p>
+            {:else if event.source==='download'}<p><a href={hashFor('activity')}>Open Activity</a></p>
+            {:else if event.source==='list'}<p><a href={hashFor('import-lists')}>Open Import lists</a></p>{/if}
+            {#if event.command_id}<p>Command <code>{event.command_id}</code></p>{/if}
             <p>Event #{event.id} · Source {event.source} · {new Date(event.recorded_at*1000).toISOString()}</p>
           </details>
         {/each}

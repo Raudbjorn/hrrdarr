@@ -95,7 +95,7 @@ Event queries accept `level` (`info`, `warn`, `error`), `scope` (`tv`, `movies`,
 `system`), `ascending`, `limit` (1 to 200, default 50) and `offset` (default 0).
 The optional `search` text accepts up to 128 characters without control
 characters. It matches literal substrings of the displayed scope, source,
-level or redacted message, ignoring ASCII case, before paging. The server
+level, subject or message, ignoring ASCII case, before paging. The server
 reads count and records together, ordered by event ID. Expand
 individual rows for source, ID and UTC timestamp.
 
@@ -120,9 +120,15 @@ other projections or external logs.
 
 ## Storage and update boundaries
 
+Each event of a command also keeps its `command_id`, its `error_code`, a `subject` (the
+title, indexer, download client or list) and, for a title, its `library_id`. System →
+Events shows them. The log files and the V3 log routes leave them out. A search that ends
+with `no_eligible_release` is recorded as `info`: nothing failed, there was only nothing to
+download yet. Events from before migration 0242 have none of these fields.
+
 Migration `0128_system_events.sql` retains at most 4096 events and 64 startup
 version observations. Transition triggers participate in the originating write
-transaction. They store only fixed categories, states, levels, scopes and
+transaction. They store fixed categories, states, levels, scopes and
 timestamps. The application renders messages from those codes. Startup capture
 records the running package's numeric version without environment values or
 raw host output. No previous history is reconstructed.
