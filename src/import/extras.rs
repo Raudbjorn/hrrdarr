@@ -228,6 +228,10 @@ fn same_file(a: &File, b: &File) -> Result<bool> {
     let (a, b) = (a.metadata()?, b.metadata()?);
     Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
+fn unchanged(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    let facts = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec());
+    facts(a) == facts(b)
+}
 fn same_contents(a: &mut File, b: &mut File) -> Result<bool> {
     if a.metadata()?.len() != b.metadata()?.len() {
         return Ok(false);
@@ -300,8 +304,10 @@ fn place(request: &Request, extra: &Extra, library: &File, stem: &str) -> Result
         return Err(Error::from(ErrorKind::FileTooLarge));
     }
     let moving = request.mode == super::Mode::Move;
+    let opened = source.metadata()?;
+    // Another program may have put a new file here since. That one was not imported, so it stays.
     let retire = || -> Result<()> {
-        if moving {
+        if moving && unchanged(&opened, &open(&from, &extra.name)?.metadata()?) {
             fs::unlinkat(&from, extra.name.as_str(), AtFlags::empty())?;
             from.sync_all()?;
         }

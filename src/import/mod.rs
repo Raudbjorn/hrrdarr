@@ -854,8 +854,9 @@ async fn import_extras(
     };
     let (p, s) = (plan.clone(), stage.clone());
     leased(lease, move || {
-        // After a restart the video may be gone, and another download may have its place.
-        if p.source_in_place(&s) {
+        // After a restart the video may be gone, and another download may have its place. The library
+        // folder may have been replaced too. Then the files stay where they are.
+        if p.source_in_place(&s) && p.verify_destination(&s).is_ok() {
             extras::follow(&request);
         }
         Ok(())

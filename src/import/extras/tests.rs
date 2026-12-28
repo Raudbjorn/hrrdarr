@@ -186,3 +186,15 @@ fn a_copy_leaves_the_reserved_space_free() {
     follow(&request);
     assert_eq!(f.names("library"), ["Film (2008).mkv", "Film (2008).srt"]);
 }
+
+#[test]
+fn a_file_that_replaced_the_imported_one_is_told_apart() {
+    let f = Folder::new();
+    f.write("Film.srt", "text");
+    let facts = || std::fs::metadata(f.0.join("Film.srt")).unwrap();
+    let opened = facts();
+    assert!(unchanged(&opened, &facts()));
+    f.write("other", "text");
+    std::fs::rename(f.0.join("other"), f.0.join("Film.srt")).unwrap();
+    assert!(!unchanged(&opened, &facts()));
+}
