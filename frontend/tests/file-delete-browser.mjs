@@ -76,6 +76,7 @@ async function saveBin(domain, path, days) {
   await idle(bin);
   const tab = bin.getByRole('navigation', {name: 'Recycle bin media'}).getByRole('button', {name: domain === 'tv' ? 'TV' : 'Movies', exact: true});
   if (await tab.getAttribute('aria-pressed') !== 'true') {await tab.click(); await idle(bin);}
+  await bin.getByText(domain==='tv'?/^When set, deleting an episode file/:/^When set, deleting a movie file/).waitFor();
   await bin.getByLabel('Recycle bin folder', {exact: true}).fill(path);
   await bin.getByLabel('Cleanup after (days)', {exact: true}).fill(String(days));
   await bin.getByRole('button', {name: 'Save recycle bin settings', exact: true}).click();
