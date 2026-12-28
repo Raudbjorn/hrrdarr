@@ -669,4 +669,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "reconciled_downloads",
         include_str!("../../migrations/0178_reconciled_downloads.sql"),
     ),
+    (
+        "v3_command_batches",
+        include_str!("../../migrations/0179_v3_command_batches.sql"),
+    ),
 ];

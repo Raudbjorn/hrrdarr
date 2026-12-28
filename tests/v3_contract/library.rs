@@ -571,7 +571,6 @@ async fn check(tv: bool) -> Result<(), Error> {
     };
     let commands = url("command");
     write(client.post(&commands), foreign_refresh, 400).await;
-    write(client.post(&commands), json!({"name":refresh["name"]}), 400).await;
     assert_eq!(response(&client, &commands, 200).await, json!([]));
     let started = write(client.post(&commands), refresh.clone(), 201).await;
     let id = started["id"].as_i64().unwrap();
@@ -722,8 +721,10 @@ async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Valu
         .send()
         .await
         .unwrap();
-    assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
-    serde_json::from_str(&reply.text().await.unwrap()).unwrap()
+    let (status, url) = (reply.status().as_u16(), reply.url().clone());
+    let text = reply.text().await.unwrap();
+    assert_eq!(status, code, "{url}: {text}");
+    serde_json::from_str(&text).unwrap()
 }
 
 mod collections;

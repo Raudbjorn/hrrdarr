@@ -1982,6 +1982,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_download_events;
         let previous_reconciliation;
         let undo = match name.as_str() {
+            // 0179 owns only these two tables, an index and an admission trigger.
+            "v3_command_batches" => "DROP TABLE v3_command_batch_members; DROP TABLE v3_command_batches;",
             // 0178 adds the dispatch journal and widens two transition guards; drop the journal
             // and restore the guards from 0146 and 0052.
             "reconciled_downloads" => {

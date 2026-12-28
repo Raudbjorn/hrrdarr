@@ -868,33 +868,42 @@ async fn create(
     input: J<DownloadedScanInput>,
 ) -> Result<(StatusCode, Json<DownloadedScanCommand>)> {
     q.map_err(|_| bad())?;
-    let request = Request::new(media, input.map_err(|_| bad())?.0)?;
-    let id = Uuid::parse_str(&request.id).map_err(|_| bad())?;
+    let input = input.map_err(|_| bad())?.0;
     let c = connection(&db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome = async {
-        // The client UUID is the idempotency key: it is checked before capacity or authority.
-        if let Some(existing) = read_parent(&tx, id).await? {
-            let same = existing.media == request.media
-                && existing.path == request.path
-                && existing.mode == request.mode
-                && existing.priority == request.priority
-                && existing.provider == request.provider
-                && existing.remote == request.remote
-                && existing.supersedes == request.supersedes;
-            if !same {
-                return Err(scan_conflict());
-            }
-            return Ok((StatusCode::OK, bounded(render(&tx, existing).await?)?));
+    let outcome = admit(&tx, media, input).await;
+    finish(tx, outcome).await
+}
+/// Admit one scan under the caller's immediate transaction.
+pub(super) async fn admit(
+    tx: &Connection,
+    media: MediaDomain,
+    input: DownloadedScanInput,
+) -> Result<(StatusCode, Json<DownloadedScanCommand>)> {
+    let request = Request::new(media, input)?;
+    let id = Uuid::parse_str(&request.id).map_err(|_| bad())?;
+    // The client UUID is the idempotency key: it is checked before capacity or authority.
+    if let Some(existing) = read_parent(tx, id).await? {
+        let same = existing.media == request.media
+            && existing.path == request.path
+            && existing.mode == request.mode
+            && existing.priority == request.priority
+            && existing.provider == request.provider
+            && existing.remote == request.remote
+            && existing.supersedes == request.supersedes;
+        if !same {
+            return Err(scan_conflict());
         }
-        if let Some(provider) = &request.provider {
-            // A tracked request needs a known download client scoped to this domain, even when
-            // the remote item turns out to be unknown; the receipt itself is resolved at
-            // discovery. An indexer owns no receipt, so admitting one would silently degrade the
-            // request to an untracked move.
-            let row = tx
+        return Ok((StatusCode::OK, bounded(render(tx, existing).await?)?));
+    }
+    if let Some(provider) = &request.provider {
+        // A tracked request needs a known download client scoped to this domain, even when
+        // the remote item turns out to be unknown; the receipt itself is resolved at
+        // discovery. An indexer owns no receipt, so admitting one would silently degrade the
+        // request to an untracked move.
+        let row = tx
                 .query(
                     "SELECT EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?), EXISTS(SELECT 1 FROM provider_implementations i WHERE i.implementation=p.implementation AND i.kind='download_client') FROM providers p WHERE p.id=?",
                     params![domain(media), provider.clone()],
@@ -902,36 +911,36 @@ async fn create(
                 .await?
                 .next()
                 .await?;
-            let Some(row) = row else {
-                return Err(Error(
-                    StatusCode::CONFLICT,
-                    "downloaded_scan_provider_unknown",
-                ));
-            };
-            let scoped: i64 = row.get(0)?;
-            let client: i64 = row.get(1)?;
-            if scoped != 1 {
-                return Err(Error(
-                    StatusCode::CONFLICT,
-                    "downloaded_scan_provider_unknown",
-                ));
-            }
-            if client != 1 {
-                return Err(Error(
-                    StatusCode::CONFLICT,
-                    "downloaded_scan_provider_not_client",
-                ));
-            }
+        let Some(row) = row else {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "downloaded_scan_provider_unknown",
+            ));
+        };
+        let scoped: i64 = row.get(0)?;
+        let client: i64 = row.get(1)?;
+        if scoped != 1 {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "downloaded_scan_provider_unknown",
+            ));
         }
-        if let Some(previous) = &request.supersedes {
-            // Explicit lineage is validated and reserved under this same writer lock.
-            successor_admission(&tx, &request, previous).await?;
+        if client != 1 {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "downloaded_scan_provider_not_client",
+            ));
         }
-        if command_capacity(&tx).await? >= MAX_COMMANDS {
-            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
-        }
-        let timestamp = now()?;
-        tx.execute(
+    }
+    if let Some(previous) = &request.supersedes {
+        // Explicit lineage is validated and reserved under this same writer lock.
+        successor_admission(tx, &request, previous).await?;
+    }
+    if command_capacity(tx).await? >= MAX_COMMANDS {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+    }
+    let timestamp = now()?;
+    tx.execute(
             "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 request.id.clone(),
@@ -948,18 +957,15 @@ async fn create(
             ],
         )
         .await?;
-        if let Some(previous) = &request.supersedes {
-            eprintln!(
-                "event=downloaded_scan_successor_admitted command_id={} media_type={} supersedes={previous}",
-                request.id,
-                domain(media)
-            );
-        }
-        let row = read_parent(&tx, id).await?.ok_or_else(not_found)?;
-        Ok((StatusCode::ACCEPTED, bounded(render(&tx, row).await?)?))
+    if let Some(previous) = &request.supersedes {
+        eprintln!(
+            "event=downloaded_scan_successor_admitted command_id={} media_type={} supersedes={previous}",
+            request.id,
+            domain(media)
+        );
     }
-    .await;
-    finish(tx, outcome).await
+    let row = read_parent(tx, id).await?.ok_or_else(not_found)?;
+    Ok((StatusCode::ACCEPTED, bounded(render(tx, row).await?)?))
 }
 fn successor_error(code: &'static str) -> Error {
     Error(StatusCode::CONFLICT, code)

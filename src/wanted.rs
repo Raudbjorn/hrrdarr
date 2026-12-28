@@ -1224,6 +1224,29 @@ pub(crate) async fn group_targets(
         .map_err(|e| commands::Error(e.0, e.1))
 }
 
+/// Every monitored title a bulk search would start, longest unsearched first. Movies must be
+/// available, as in the reference applications' own bulk searches.
+pub(crate) async fn monitored_targets(
+    c: &Connection,
+    media: MediaDomain,
+    kind: WantedKind,
+    now: i64,
+) -> std::result::Result<Vec<i64>, commands::Error> {
+    let availability = match media {
+        MediaDomain::Movies => WantedAvailability::Available,
+        MediaDomain::Tv => WantedAvailability::All,
+    };
+    let filter = Filter {
+        media,
+        kind,
+        monitored: WantedMonitored::Monitored,
+        availability,
+    };
+    capture(c, filter, now)
+        .await
+        .map_err(|e| commands::Error(e.0, e.1))
+}
+
 pub(crate) async fn scope_still_eligible(
     c: &Connection,
     command: Uuid,

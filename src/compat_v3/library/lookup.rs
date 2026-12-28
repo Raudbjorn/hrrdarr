@@ -196,7 +196,7 @@ pub(super) async fn search_added(
         if app.is_tv() {
             groups::admit(&tx, client, None, id, None).await?;
         } else {
-            groups::admit_movie(&tx, client, id, true).await?;
+            groups::admit_title(&tx, client, &crate::db::MediaTarget::Movie(id), true).await?;
         }
         tx.commit().await?;
         Ok::<_, commands::Error>(())
