@@ -31,7 +31,7 @@ async fn liveness(db: &Database) -> (StatusCode, Json<Value>) {
     match database_status(db).await {
         Ok(_) => (StatusCode::OK, Json(json!({"status":"OK"}))),
         Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"status":"Error"})),
         ),
     }

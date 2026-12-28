@@ -460,7 +460,7 @@ General, or when you select **Hide key**. Keep it out of URLs, shell history and
 | Radarr | `/radarr/api`, `/radarr/api/v3` and its descendants |
 
 `GET` and `HEAD` on `/ping`, `/sonarr/ping` and `/radarr/ping` need no key. They answer
-`{"status":"OK"}`, or 500 when the database cannot be read, and nothing else. Use them for
+`{"status":"OK"}`, or 503 when the database cannot be read, and nothing else. Use them for
 container health checks and uptime monitors.
 
 Browser dashboards on another origin can call both V3 APIs with a key. Preflight requests need no

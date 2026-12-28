@@ -44,6 +44,7 @@ impl Installation {
         let mut cmd = Command::new(self.0.join("hrrdarr"));
         let log = fs::File::create(self.0.join("startup.log")).unwrap();
         cmd.env_clear()
+            .env("SQLITE_TMPDIR", self.0.join("data"))
             .env("HRRDARR_BIND", "127.0.0.1:0")
             .env("HRRDARR_DATABASE_PATH", self.0.join("data/library.db"))
             .current_dir(self.0.join("data"))
