@@ -543,6 +543,60 @@ async fn job(f: &Fixture, domain: &str) -> Option<(String, Option<String>, Optio
 }
 
 #[tokio::test]
+async fn only_an_absent_title_without_files_under_a_reachable_root_is_skipped() -> Result<(), Error>
+{
+    for (domain, writer, title, document) in [
+        ("tv", "kodi", "Show", "tvshow.nfo"),
+        ("movies", "mediabrowser", "Film", "movie.xml"),
+    ] {
+        let f = Fixture::new().await?;
+        library(&f).await?;
+        let c = f.db.connect().await?;
+        f.call(
+            "PUT",
+            domain,
+            &format!("/{writer}"),
+            json!({"enabled":true,"episode_mappings":false,"revision":1}),
+            200,
+        )
+        .await;
+        let root = f.dir.join(domain);
+        let folder = root.join(title);
+        fs::remove_dir_all(&folder)?;
+        if domain == "tv" {
+            // The existing episode file record makes a missing folder a storage failure.
+            refreshed(&f, domain, 7).await?;
+            assert!(run(&f).await);
+            assert_eq!(
+                job(&f, domain).await.unwrap().1.as_deref(),
+                Some("metadata_consumer_filesystem_unavailable")
+            );
+            c.execute_batch("UPDATE episodes SET episode_file_id=NULL; DELETE FROM episode_files;")
+                .await?;
+        }
+        refreshed(&f, domain, 7).await?;
+        assert!(run(&f).await);
+        assert_eq!(job(&f, domain).await, None);
+        assert!(!folder.exists());
+
+        // A later event can write even when the new directory is still empty.
+        fs::create_dir(&folder)?;
+        refreshed(&f, domain, 7).await?;
+        assert!(run(&f).await);
+        assert!(folder.join(document).is_file());
+
+        fs::remove_dir_all(&root)?;
+        refreshed(&f, domain, 7).await?;
+        assert!(run(&f).await);
+        assert_eq!(
+            job(&f, domain).await.unwrap().1.as_deref(),
+            Some("metadata_consumer_filesystem_unavailable")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn refreshes_write_enabled_sidecars_and_keep_only_their_own_files_current()
 -> Result<(), Error> {
     use std::os::unix::fs::MetadataExt;
