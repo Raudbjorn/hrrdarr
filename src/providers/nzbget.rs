@@ -1341,6 +1341,7 @@ pub async fn job(
                 item: entry.item,
                 storage: None,
                 own_folder: false,
+                single_file: false,
             });
         }
     }
@@ -1359,6 +1360,7 @@ pub async fn job(
                 .as_deref()
                 .is_some_and(|s| is_job_folder(s, &entry.raw_name)),
             storage,
+            single_file: false,
         });
     }
     match matches.len() {

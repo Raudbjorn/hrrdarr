@@ -315,7 +315,8 @@ impl<'o, 'a> Api<'o, 'a> {
             eta_seconds: None,
         })
     }
-    async fn output(&self, row: &Value) -> Result<String> {
+    /// Where the output is, and whether that is the job's own folder and not its one file.
+    async fn output(&self, row: &Value) -> Result<(String, bool)> {
         let folder = text(row, "destinationPath", 4096)?.trim_end_matches('/');
         validate_remote_path(folder)?;
         if !folder.starts_with('/')
@@ -326,7 +327,7 @@ impl<'o, 'a> Api<'o, 'a> {
             return Err(QbitError::InvalidResponse);
         }
         if folder.rsplit('/').next() == Some(text(row, "uiTitle", 1024)?) {
-            return Ok(folder.to_owned());
+            return Ok((folder.to_owned(), true));
         }
         // A shared destination is not a job folder. Accept exactly one safe leaf.
         let response = self.get(&format!("file/{}", number(row, "id")?)).await?;
@@ -338,7 +339,7 @@ impl<'o, 'a> Api<'o, 'a> {
         if matches!(file, "." | "..") || file.contains(['/', '\\', ':']) {
             return Err(QbitError::InvalidResponse);
         }
-        Ok(format!("{folder}/{file}"))
+        Ok((format!("{folder}/{file}"), false))
     }
 }
 
@@ -457,16 +458,17 @@ pub async fn job(
     let rows = api.queue().await?;
     let row = find(&api, &rows, group, remote)?;
     let item = api.item(row, domain, group)?;
-    let storage = if item.completed {
-        Some(api.output(row).await?)
+    let (storage, own_folder) = if item.completed {
+        let (path, folder) = api.output(row).await?;
+        (Some(path), folder)
     } else {
-        None
+        (None, false)
     };
-    // `output` accepts only a folder named after the job, or the job's one file.
     Ok(UsenetJob {
         item,
+        single_file: storage.is_some() && !own_folder,
         storage,
-        own_folder: true,
+        own_folder,
     })
 }
 
