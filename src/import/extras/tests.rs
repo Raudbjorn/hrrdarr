@@ -49,6 +49,7 @@ impl Folder {
             mode,
             extensions: vec!["srt".into(), "sub".into()],
             shared_folder: false,
+            reserve: None,
             operation: "test".into(),
         }
     }
@@ -170,4 +171,19 @@ fn a_file_that_is_already_in_place_is_not_removed() {
         f.names("library"),
         ["Film (2008).en.srt", "Film (2008).mkv"]
     );
+}
+
+#[test]
+fn a_copy_leaves_the_reserved_space_free() {
+    let f = Folder::new();
+    f.write("Film.mkv", "video");
+    f.write("Film.srt", "text");
+    f.write("library/Film (2008).mkv", "video");
+    let mut request = f.request("Film.mkv", Mode::Copy);
+    request.reserve = Some(u64::MAX);
+    follow(&request);
+    assert_eq!(f.names("library"), ["Film (2008).mkv"]);
+    request.reserve = Some(0);
+    follow(&request);
+    assert_eq!(f.names("library"), ["Film (2008).mkv", "Film (2008).srt"]);
 }

@@ -821,7 +821,7 @@ async fn import_extras(
     let folder = std::path::Path::new(&plan.source).parent();
     let mut rows = c
         .query(
-            "SELECT o.source_path FROM downloaded_scan_children c JOIN downloaded_scan_children o ON o.command_id=c.command_id AND o.id!=c.id WHERE c.operation_id=? AND o.kind='file'",
+            "SELECT o.source_path FROM downloaded_scan_children c JOIN downloaded_scan_children o ON o.command_id=c.command_id AND o.id!=c.id WHERE c.operation_id=? AND json_extract(o.decision_json,'$.entry_kind')='file'",
             [opid],
         )
         .await?;
@@ -839,6 +839,11 @@ async fn import_extras(
         mode: plan.mode,
         extensions: policy.extra_extensions().map(str::to_owned).collect(),
         shared_folder,
+        reserve: (!policy.skip_free_space_check_when_importing)
+            .then(|| policy.minimum_bytes())
+            .transpose()
+            .map_err(|_| Error::internal())?
+            .and_then(|bytes| bytes.try_into().ok()),
         operation: opid.to_owned(),
     };
     leased(lease, move || {

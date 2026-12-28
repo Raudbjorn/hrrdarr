@@ -36,6 +36,8 @@ pub(super) struct Request {
     pub extensions: Vec<String>,
     /// Whether the scan listed other videos in the same folder. They may be gone by now.
     pub shared_folder: bool,
+    /// The space that a copy must leave free in the library, unless the policy skips the check.
+    pub reserve: Option<u64>,
     pub operation: String,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -243,7 +245,15 @@ fn same_contents(a: &mut File, b: &mut File) -> Result<bool> {
         }
     }
 }
-fn copy(from: &File, dir: &File, leaf: &str, temporary: &str) -> Result<()> {
+fn copy(from: &File, dir: &File, leaf: &str, temporary: &str, reserve: Option<u64>) -> Result<()> {
+    // The import policy checked the space for the video only.
+    let size = from.metadata()?.len();
+    if let Some(reserve) = reserve {
+        let stat = fs::fstatvfs(dir)?;
+        if stat.f_bavail.saturating_mul(stat.f_frsize) < size.saturating_add(reserve) {
+            return Err(Error::from(ErrorKind::StorageFull));
+        }
+    }
     match fs::unlinkat(dir, temporary, AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => {}
         Err(error) => return Err(error.into()),
@@ -256,8 +266,8 @@ fn copy(from: &File, dir: &File, leaf: &str, temporary: &str) -> Result<()> {
     )?
     .into();
     let published = (|| {
-        let copied = std::io::copy(&mut from.take(MAX_EXTRA_BYTES + 1), &mut file)?;
-        if copied > MAX_EXTRA_BYTES {
+        let copied = std::io::copy(&mut from.take(size + 1), &mut file)?;
+        if copied > size {
             return Err(Error::from(ErrorKind::FileTooLarge));
         }
         file.sync_all()?;
@@ -345,7 +355,7 @@ fn place(request: &Request, extra: &Extra, library: &File, stem: &str) -> Result
             }
             Err(Errno::EXIST) => continue,
             // The transfer is not possible between these folders, so copy as the video does.
-            Err(_) => match copy(&source, library, &leaf, &temporary) {
+            Err(_) => match copy(&source, library, &leaf, &temporary, request.reserve) {
                 Ok(()) => {
                     library.sync_all()?;
                     retire()?;

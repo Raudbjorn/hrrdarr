@@ -51,7 +51,8 @@ A file belongs to a video in these cases:
 
 It takes the video's name in the library and keeps its language and flag tags. In a subtitle folder,
 `2_English (SDH).srt` becomes `.en.sdh.srt`. If that name is taken by different contents, the file gets
-a number, such as `Film.2.en.srt`. A library file is never replaced.
+a number, such as `Film.2.en.srt`. A library file is never replaced. A copy is
+skipped when it would leave less than the minimum free space.
 
 The files follow after the video is committed. A failure is logged as `import_extra_file_failed` and
 does not fail the import. A folder scan lists extra files as `extra_file`, or as `extra_files_off`
