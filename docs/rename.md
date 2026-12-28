@@ -47,6 +47,11 @@ transaction. Sidecars (same stem followed by `.`, extensions srt ass ssa sub idx
 jpg jpeg png tbn, not tracked as media) move with the media file. A failure attempts to roll the
 whole group back. If rollback cannot restore the layout, the item stays `planned` with
 `rollback_incomplete`, remains protected from history pruning, and stops that command attempt.
+If a database constraint refuses the new paths, the group is rolled back the same way with
+`library_state_conflict`, and the log names the constraint (`event=rename_commit_refused`). Other
+storage errors are retried from the journal. A replaced episode file's retired record follows its
+series folder. The series preview reports a correctly named file that is missing on disk as
+`source_missing`, not as unchanged.
 After a crash the journal row's true state is read back from disk: all pairs at source or already
 moved roll forward; anomalies attempt rollback and become `rolled_back` only once restoration
 succeeds. Recovery runs at worker start and before each command, including terminal predecessors

@@ -64,6 +64,8 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
             number: r.get(2)?,
             title: r.get(3)?,
             air_date: r.get(4)?,
+            air_date_utc: None,
+            overview: None,
         });
         let file: i64 = r.get(5)?;
         if ids.insert(file) {

@@ -26,6 +26,17 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     let (indexer, download) = providers(&base, &peer).await;
     let (wire, wire_server) = mount(db.clone(), client.clone()).await;
     let c = db.connect().await.unwrap();
+    state.mode.store(13, Ordering::SeqCst);
+    let specs = json!([{"name":"Repack","required":false,"negate":false,"condition":{"kind":"release_title","pattern":"REPACK"}}]);
+    for (id, domain) in [(1, "tv"), (2, "movies")] {
+        c.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specification_version,specifications_json) VALUES(?,?,'Repack',0,1,?)",libsql::params![id,domain,specs.to_string()]).await.unwrap();
+        c.execute(
+            "INSERT INTO quality_profile_format_scores VALUES(?,?,?,100)",
+            libsql::params![id, id, domain],
+        )
+        .await
+        .unwrap();
+    }
     // A restricted tracker must see no query before a title gains a matching domain tag.
     c.execute_batch("INSERT INTO tags(id,media_type,label) VALUES(11,'tv','series'),(12,'movies','film'),(13,'tv','other');
         INSERT INTO provider_scope_tags SELECT p.id,t.media_type,t.id FROM providers p CROSS JOIN tags t WHERE p.implementation='torznab';").await.unwrap();
@@ -87,6 +98,42 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
             .find(|r| r["title"].as_str().unwrap().contains("720p"))
             .unwrap();
         assert_eq!(chosen["downloadAllowed"], true);
+        assert!(chosen["age"].as_i64().unwrap() > 0);
+        assert_eq!(
+            chosen["age"],
+            json!((chosen["ageHours"].as_f64().unwrap() / 24.) as i64)
+        );
+        assert!(
+            (chosen["ageMinutes"].as_f64().unwrap() - chosen["ageHours"].as_f64().unwrap() * 60.)
+                .abs()
+                < 0.001
+        );
+        assert_eq!(chosen["releaseGroup"], "FAKE");
+        assert_eq!(
+            chosen["quality"]["revision"],
+            json!({"version":2,"real":0,"isRepack":true})
+        );
+        assert_eq!(chosen["customFormatScore"], 100);
+        assert_eq!(
+            chosen["customFormats"],
+            json!([{"id":if app=="sonarr"{1}else{2},"name":"Repack"}])
+        );
+        // The pinned TV resource declares an integer, the movie resource returns flag names.
+        assert_eq!(
+            chosen["indexerFlags"],
+            if app == "sonarr" {
+                json!(1)
+            } else {
+                json!(["G_Freeleech"])
+            }
+        );
+        if app == "sonarr" {
+            assert_eq!(chosen["seriesId"], 1);
+            assert_eq!(chosen["episodeIds"], json!([1]));
+            assert_eq!(chosen["seriesTitle"], "Harbor");
+        } else {
+            assert!(chosen.get("seriesId").is_none());
+        }
         assert!(chosen.get("downloadUrl").is_none() && !chosen.to_string().contains("magnet:"));
         assert_eq!(
             request(
@@ -127,9 +174,21 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
             request(&wire, "POST", &path, relabeled),
             request(&wire, "POST", &path, explicit.clone())
         );
-        assert_eq!(first.0, 200, "{first:?}");
-        assert_eq!(replay.0, 200, "{replay:?}");
-        // The worker may advance the same receipt between responses.
+        // Either concurrent request can hit the wait limit before the peer responds.
+        // Only an observed client submission may report success. Replay below must confirm it.
+        for (code, body) in [&first, &replay] {
+            match *code {
+                200 => assert_eq!(body["submissionStatus"], "observed"),
+                202 => {
+                    assert!(body.get("rejected").is_none());
+                    assert!(matches!(
+                        body["submissionStatus"].as_str(),
+                        Some("pending" | "prepared" | "submitting" | "reconciling")
+                    ));
+                }
+                _ => panic!("unexpected grab response {code}: {body}"),
+            }
+        }
         assert!(first.1["receiptId"].is_string());
         assert_eq!(first.1["receiptId"], replay.1["receiptId"]);
         assert_eq!(first.1["downloadClientId"], client);
@@ -298,7 +357,9 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         let mut invalid = body.clone();
         invalid.as_object_mut().unwrap().remove("magnetUrl");
         invalid["downloadUrl"] = json!("http://other.invalid/PRIVATE_RSS_LOCATOR");
-        assert_eq!(request(&wire, "POST", &path, invalid).await.0, 400);
+        // A refused push is answered as a rejected release, which is all that pushers read (#389).
+        let (code, refused) = request(&wire, "POST", &path, invalid).await;
+        assert_eq!((code, &refused[0]["rejected"]), (200, &json!(true)));
         let (first, replay) = tokio::join!(
             request(&wire, "POST", &path, body.clone()),
             request(&wire, "POST", &path, body.clone())
@@ -377,6 +438,131 @@ async fn release_push_replays_one_background_receipt_per_domain() {
     );
     // No scheduler is running. The committed receipt owns the pending effect.
     assert_eq!(c.query("SELECT count(*) FROM release_push_receipts p JOIN rss_candidates c ON c.id=p.candidate_id WHERE c.status='pending' AND c.selection_kind='explicit'",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap(),2);
+    wire_server.stop().await;
+    server.stop().await;
+}
+
+/// The body autobrr sends: no GUID or library ID, several fields of its own and a tracker magnet.
+#[tokio::test]
+async fn pushers_without_ids_are_matched_by_title() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-wire-autobrr-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let c = db.connect().await.unwrap();
+    // Without a runtime the size check has nothing to compare with and refuses every release.
+    c.execute_batch("UPDATE episodes SET air_date_utc='2020-01-01 00:00:00',runtime=60; UPDATE movie_metadata SET digital_release='2020-01-01 00:00:00',runtime=100").await.unwrap();
+    let (base, server, client) = app(db.clone()).await;
+    let (provider, _) = providers(&base, &base).await;
+    // Both applications come with several categories per indexer.
+    c.execute_batch("
+        UPDATE provider_scopes SET categories='[5030,5040]' WHERE media_type='tv' AND categories<>'[]';
+        UPDATE provider_scopes SET categories='[2030,2040]' WHERE media_type='movies' AND categories<>'[]';
+    ").await.unwrap();
+    let (wire, wire_server) = mount(db.clone(), client).await;
+    for (app, tv) in [("sonarr", true), ("radarr", false)] {
+        let path = format!("/{app}/api/v3/release/push");
+        let title = if tv {
+            "Harbor.S01E01.720p.WEB-DL"
+        } else {
+            "Harbor.2020.720p.WEB-DL"
+        };
+        let magnet = format!(
+            "magnet:?xt=urn:btih:{}&dn={title}&tr=http%3A%2F%2Ftracker.invalid%2Fannounce",
+            hash(tv, false)
+        );
+        let at = |seconds| (chrono::Utc::now() + chrono::Duration::seconds(seconds)).to_rfc3339();
+        let body = json!({"title":title,"infoUrl":"http://tracker.invalid/1","downloadUrl":"",
+            "magnetUrl":magnet,"size":1073741824,"indexer":provider["name"],"downloadProtocol":"torrent",
+            "protocol":"torrent","publishDate":at(-60),"downloadClientId":0,"downloadClient":"",
+            "indexerFlags":0,"imdbId":"","tvdbId":0,"tmdbId":0});
+        let (code, first) = request(&wire, "POST", &path, body.clone()).await;
+        assert_eq!(code, 200, "{first}");
+        assert_eq!(first[0]["approved"], true, "{first}");
+        assert_eq!(first[0]["rejected"], false);
+        // The same announcement a moment later is the same push, even from a clock that is ahead.
+        let mut again = body.clone();
+        again["publishDate"] = json!(at(30));
+        assert_eq!(request(&wire, "POST", &path, again).await, (200, first));
+        for (field, value, reason) in [
+            (
+                "title",
+                json!(title.replace("Harbor", "Lagoon")),
+                if tv {
+                    "Unknown series"
+                } else {
+                    "Unknown movie"
+                },
+            ),
+            (
+                "indexer",
+                json!("Elsewhere"),
+                "No indexer with this name or download address is configured",
+            ),
+        ] {
+            let mut other = body.clone();
+            other[field] = value;
+            let (code, row) = request(&wire, "POST", &path, other).await;
+            assert_eq!(code, 200, "{row}");
+            assert_eq!(row[0]["rejected"], true);
+            assert_eq!(row[0]["rejections"], json!([reason]));
+        }
+        let mut foreign = body.clone();
+        if !tv {
+            // An alternative title and the secondary year select the same movie.
+            c.execute_batch("INSERT INTO movie_alternative_titles(metadata_id,title) SELECT metadata_id,'Der Hafen' FROM movies WHERE id=1; UPDATE movie_metadata SET secondary_year=2021 WHERE id=(SELECT metadata_id FROM movies WHERE id=1)").await.unwrap();
+            let mut alias = body.clone();
+            alias["title"] = json!("Der.Hafen.2021.720p.WEB-DL");
+            alias["magnetUrl"] = json!(format!("magnet:?xt=urn:btih:{}", "d".repeat(40)));
+            let (code, row) = request(&wire, "POST", &path, alias).await;
+            assert_eq!(code, 200, "{row}");
+            assert_eq!(row[0]["approved"], true, "{row}");
+        }
+        foreign["magnetUrl"] = json!("");
+        foreign["downloadUrl"] = json!("http://tracker.invalid/PRIVATE_RSS_LOCATOR");
+        let (code, row) = request(&wire, "POST", &path, foreign.clone()).await;
+        assert_eq!(code, 200, "{row}");
+        assert!(
+            row[0]["rejections"][0]
+                .as_str()
+                .unwrap()
+                .contains("not on the server")
+        );
+        // An unknown name still finds the indexer that serves the address. Nothing was sent to a
+        // client yet, so this offer waits next to the first one.
+        foreign["indexer"] = json!("Elsewhere");
+        foreign["downloadUrl"] = json!(format!("{base}/file.torrent"));
+        let (code, row) = request(&wire, "POST", &path, foreign).await;
+        assert_eq!(code, 200, "{row}");
+        assert_eq!(row[0]["approved"], true, "{row}");
+        if !tv {
+            // Only the title can satisfy this French profile. Explicit metadata takes precedence.
+            c.execute_batch(
+                "UPDATE movie_metadata SET original_language=1;
+                UPDATE quality_profile_policies SET language_id=2 WHERE media_type='movies';",
+            )
+            .await
+            .unwrap();
+            let mut tagged = body.clone();
+            tagged["title"] = json!("Harbor.2020.French.720p.WEB-DL");
+            tagged["magnetUrl"] = json!(format!("magnet:?xt=urn:btih:{}", "e".repeat(40)));
+            let (code, inferred) = request(&wire, "POST", &path, tagged.clone()).await;
+            assert_eq!(code, 200, "{inferred}");
+            assert_eq!(inferred[0]["approved"], true, "{inferred}");
+
+            tagged["languages"] = json!([{"id":1,"name":"English"}]);
+            tagged["magnetUrl"] = json!(format!("magnet:?xt=urn:btih:{}", "f".repeat(40)));
+            let (code, explicit) = request(&wire, "POST", &path, tagged).await;
+            assert_eq!(code, 200, "{explicit}");
+            assert_eq!(
+                explicit[0]["rejections"],
+                json!(["language_not_wanted"]),
+                "{explicit}"
+            );
+        }
+    }
     wire_server.stop().await;
     server.stop().await;
 }
@@ -487,9 +673,29 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         assert_eq!(changed.len(), 2);
         for row in changed {
             assert_eq!(row["rejected"], true);
-            assert_eq!(row["rejections"], json!(["release_required_term_missing"]));
+            // Clients display rejections verbatim. Keep machine codes separately.
+            assert_eq!(
+                row["rejections"],
+                json!(["A required release term is missing."])
+            );
+            assert_eq!(
+                row["rejectionCodes"],
+                json!(["release_required_term_missing"])
+            );
         }
-        assert_eq!(listed(&wire, other, other_query).await, unaffected);
+        // The same offer ages while the other domain's profile is edited.
+        let strip_age = |mut offers: Vec<Value>| {
+            for offer in &mut offers {
+                for field in ["age", "ageHours", "ageMinutes"] {
+                    offer.as_object_mut().unwrap().remove(field);
+                }
+            }
+            offers
+        };
+        assert_eq!(
+            strip_age(listed(&wire, other, other_query).await),
+            strip_age(unaffected.clone())
+        );
         age_offer(&db, unaffected[0]["guid"].as_str().unwrap()).await;
         // The expiry sweeper may already have removed this deliberately aged row.
         assert!(matches!(
@@ -501,7 +707,10 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         state.mode.store(4, Ordering::SeqCst);
         let chosen = unaffected[1].clone();
         let selected = request(&wire, "POST", other, chosen.clone()).await;
-        assert_eq!(selected.0, 200);
+        // The peer is deliberately stalled. No success or rejection can be inferred yet.
+        assert_eq!(selected.0, 202);
+        assert!(selected.1.get("rejected").is_none());
+        assert!(selected.1["receiptId"].is_string());
         tokio::time::timeout(Duration::from_secs(15), state.started.notified())
             .await
             .expect("client received the grab");
@@ -518,7 +727,7 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         let db = Arc::new(Database::open_local(&file).await.unwrap());
         let (base, server, client) = app(db.clone()).await;
         let (wire, wire_server) = mount(db.clone(), client.clone()).await;
-        let runtime = commands::start(db, client).await.unwrap();
+        let runtime = commands::start(db.clone(), client).await.unwrap();
         let recovered = candidate_status(&base, receipt["id"].as_str().unwrap(), "observed").await;
         assert!(recovered["error_code"].is_null(), "{recovered}");
         assert_eq!(
@@ -536,6 +745,26 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         assert_eq!(replay["receiptId"], selected.1["receiptId"]);
         assert_eq!(replay["submissionStatus"], "observed");
         assert!(replay["submissionError"].is_null(), "{replay}");
+        // A fresh search for the same target may still list eligible offers. Its grab must
+        // report the existing owner, even when the caller repeats the refused request.
+        db.connect().await.unwrap().execute_batch(if edit_tv {
+            "INSERT INTO tags VALUES(91,'movies','again'); INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,91);"
+        } else {
+            "INSERT INTO tags VALUES(91,'tv','again'); INSERT INTO series_tags(series_id,tag_id) VALUES(1,91);"
+        }).await.unwrap();
+        let fresh = listed(&wire, other, other_query).await;
+        let offer = fresh.iter().find(|r| r["downloadAllowed"] == true).unwrap();
+        for _ in 0..2 {
+            let (status, denied) = request(&wire, "POST", other, offer.clone()).await;
+            assert_eq!(status, 409, "{denied}");
+            assert_eq!(denied["errorCode"], "target_conflict", "{denied}");
+            assert!(
+                denied["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Another download")
+            );
+        }
         assert_eq!(state.adds.lock().unwrap().len(), 1);
         runtime.shutdown().await;
         wire_server.stop().await;

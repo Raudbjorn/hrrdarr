@@ -153,9 +153,17 @@ async fn remote(
         } else {
             format!("magnet:?xt=urn:btih:{hash}")
         };
+        let (suffix, flags) = if s.mode.load(Ordering::SeqCst) == 13 {
+            (
+                ".REPACK-FAKE",
+                r#"<torznab:attr name="downloadvolumefactor" value="0"/>"#,
+            )
+        } else {
+            ("", "")
+        };
         let entry = if offset < 2 {
             format!(
-                r#"<item><title>{identity}.{quality}.WEB-DL</title><guid>PRIVATE_RSS_GUID-{hash}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{locator}</link><torznab:attr name="category" value="{cat}"/><torznab:attr name="size" value="1073741824"/></item>"#
+                r#"<item><title>{identity}.{quality}.WEB-DL{suffix}</title>{flags}<guid>PRIVATE_RSS_GUID-{hash}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{locator}</link><torznab:attr name="category" value="{cat}"/><torznab:attr name="size" value="1073741824"/></item>"#
             )
         } else {
             String::new()
@@ -708,6 +716,12 @@ async fn automatic_and_interactive_search_preserve_context_targets_and_replay() 
             );
             let results = offers(&base, &command["id"]).await;
             assert_eq!(results.len(), 2, "{results:?}");
+            // Both modes expose the same profile preference used for automatic selection.
+            assert!(
+                results
+                    .iter()
+                    .all(|r| r["decision"]["preference"].is_array())
+            );
             let before = if tv { 0 } else { 1 };
             let candidate_id = if interactive {
                 assert_eq!(
