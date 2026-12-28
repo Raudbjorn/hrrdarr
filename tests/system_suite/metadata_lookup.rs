@@ -1441,6 +1441,33 @@ async fn lookup_results_identify_titles_and_mark_the_ones_already_in_the_library
     let (_, again) = request(&client, &base, "GET", route, None).await;
     assert_eq!(again[0]["poster"], found[0]["poster"]);
     assert_eq!(count(&c, "artwork_sources").await, 2);
+    // A refresh that records the complete set while a search waits to write keeps all of it.
+    c.execute_batch(
+        "DELETE FROM artwork_sources WHERE owner_id=101;
+         BEGIN IMMEDIATE;
+         INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at)
+          VALUES('series',101,'fanart','https://artworks.thetvdb.com/g.jpg',0);",
+    )
+    .await
+    .unwrap();
+    let search = tokio::spawn({
+        let (client, base) = (client.clone(), base.clone());
+        async move { request(&client, &base, "GET", route, None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    c.execute_batch("COMMIT").await.unwrap();
+    let (status, raced) = search.await.unwrap();
+    assert_eq!(status, 200, "{raced}");
+    assert_eq!(raced[0]["poster"], Value::Null);
+    assert_eq!(
+        count(
+            &c,
+            "artwork_sources WHERE owner_id=101 AND cover_type='fanart'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&c, "artwork_sources").await, 2);
     api_task.abort();
     upstream_task.abort();
 }

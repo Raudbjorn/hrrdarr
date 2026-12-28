@@ -2232,6 +2232,22 @@ async fn metadata_search(
     }
     Ok(Json(results))
 }
+/// Whether the recorded artwork of an owner has a poster; `None` when nothing is recorded.
+async fn recorded_poster(
+    c: &libsql::Connection,
+    owner: crate::artwork::ArtworkOwner,
+) -> libsql::Result<Option<bool>> {
+    let mut rows = c
+        .query(
+            "SELECT max(cover_type='poster') FROM artwork_sources WHERE domain=? AND owner_id=?",
+            params![owner.domain().as_str(), owner.id()],
+        )
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(row.get::<Option<i64>>(0)?.map(|poster| poster == 1)),
+        None => Ok(None),
+    }
+}
 /// Marks results that are already in the library and makes posters loadable. Posters of titles
 /// nobody adds are retired by housekeeping like any other unreferenced artwork.
 async fn identify_results(
@@ -2266,24 +2282,14 @@ async fn identify_results(
             .unwrap_or_default()
             .into_iter()
             .find(|(cover, _)| *cover == CoverType::Poster);
-        let mut rows = c
-            .query(
-                "SELECT max(cover_type='poster') FROM artwork_sources WHERE domain=? AND owner_id=?",
-                params![owner.domain().as_str(), owner.id()],
-            )
-            .await?;
-        let known: Option<i64> = match rows.next().await? {
-            Some(row) => row.get(0)?,
-            None => None,
-        };
-        drop(rows);
+        let known = recorded_poster(&c, owner).await?;
         let route = format!(
             "/api/v1/artwork/{}/{}/poster",
             owner.domain().as_str(),
             owner.id()
         );
         match (known, poster) {
-            (Some(1), _) => result.poster = Some(route),
+            (Some(true), _) => result.poster = Some(route),
             // Recorded sources of a refreshed title are complete; a search never replaces them.
             (None, Some(poster)) => {
                 result.poster = Some(route);
@@ -2295,22 +2301,32 @@ async fn identify_results(
     if fresh.is_empty() {
         return Ok(());
     }
+    let mut without_poster = Vec::new();
     let saved = async {
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
         for (owner, poster) in &fresh {
-            record_sources(&tx, *owner, std::slice::from_ref(poster)).await?;
+            // A refresh may have recorded the complete set since the lookup above, and recording
+            // only a poster would delete the rest of it.
+            match recorded_poster(&tx, *owner).await? {
+                None => {
+                    record_sources(&tx, *owner, std::slice::from_ref(poster)).await?;
+                }
+                Some(true) => {}
+                Some(false) => without_poster.push(owner.id()),
+            }
         }
         tx.commit().await
     }
     .await;
     if saved.is_err() {
-        // Without its source the route could only answer 404.
-        for (owner, _) in &fresh {
-            for result in results.iter_mut().filter(|r| r.external_id == owner.id()) {
-                result.poster = None;
-            }
+        without_poster = fresh.iter().map(|(owner, _)| owner.id()).collect();
+    }
+    // Without its source the route could only answer 404.
+    for result in results.iter_mut() {
+        if without_poster.contains(&result.external_id) {
+            result.poster = None;
         }
     }
     Ok(saved?)
