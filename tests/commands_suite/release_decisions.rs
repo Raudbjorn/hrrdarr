@@ -536,6 +536,60 @@ async fn both_domain_decisions_and_real_search_consumer() {
             );
         }
     }
+    // Most English releases name no language. Like Radarr, take them to be in the movie's own.
+    // Before a refresh has recorded that language, "Original" still accepts them, and anything that
+    // needs the comparison says what is missing.
+    let untagged = release("Safe.Harbor.2026.1080p.WEB-DL", false);
+    let mut french = release("Safe.Harbor.2026.1080p.WEB-DL", false);
+    french.metadata.languages = vec!["French".into()];
+    for (original, policy, item, reason) in [
+        (Some(1), -2, &untagged, None),
+        (Some(1), 1, &untagged, None),
+        (Some(1), 2, &untagged, Some("language_not_wanted")),
+        (Some(1), -2, &french, Some("language_not_wanted")),
+        (Some(2), -2, &untagged, None),
+        (Some(2), -2, &french, None),
+        (Some(2), 1, &untagged, Some("language_not_wanted")),
+        (None, -2, &untagged, None),
+        (None, 1, &untagged, Some("original_language_unknown")),
+        (None, -2, &french, Some("original_language_unknown")),
+        (None, 2, &french, None),
+        (None, 1, &french, Some("language_not_wanted")),
+    ] {
+        c.execute("UPDATE movie_metadata SET original_language=?", [original])
+            .await
+            .unwrap();
+        c.execute(
+            "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
+            [policy],
+        )
+        .await
+        .unwrap();
+        for context in [SearchContext::UserSearch, SearchContext::Rss] {
+            let decision = search::evaluate(
+                &c,
+                MediaDomain::Movies,
+                fixture_indexer_id,
+                item,
+                context,
+                now + 172800,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                decision.reasons,
+                reason.into_iter().collect::<Vec<_>>(),
+                "original {original:?} policy {policy} languages {:?}",
+                item.metadata.languages
+            );
+        }
+    }
+    c.execute_batch(
+        "UPDATE movie_metadata SET original_language=1;
+         UPDATE quality_profile_policies SET language_id=-1 WHERE media_type='movies'",
+    )
+    .await
+    .unwrap();
     // Pilot opts in one episode without subscribing to the season or later discoveries.
     c.execute_batch("UPDATE seasons SET monitored=0; UPDATE episodes SET monitored=0 WHERE id=2")
         .await
@@ -867,8 +921,11 @@ async fn both_domain_decisions_and_real_search_consumer() {
         );
     }
 
-    // Missing audio evidence now rejects with the actual language mismatch reason.
-    for language in [-2, 1, -1] {
+    // The release names no language, so it is taken to be in the movie's own (1, English).
+    c.execute("UPDATE movie_metadata SET original_language=1", ())
+        .await
+        .unwrap();
+    for language in [-2, 1, 57, -1] {
         c.execute(
             "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
             [language],
@@ -881,14 +938,14 @@ async fn both_domain_decisions_and_real_search_consumer() {
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(
             value["items"][0]["decision"]["disposition"],
-            if language == -1 { "accept" } else { "reject" }
+            if language != 57 { "accept" } else { "reject" }
         );
         assert_eq!(
             value["items"][0]["decision"]["reasons"]
                 .as_array()
                 .unwrap()
                 .contains(&serde_json::json!("language_not_wanted")),
-            language != -1
+            language == 57
         );
     }
 

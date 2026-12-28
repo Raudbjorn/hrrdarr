@@ -602,7 +602,7 @@ mod tests {
             assert_eq!(accepted.quality_id, 3);
             assert!(!accepted.basename.contains('/'));
         }
-        // No filename/receipt audio evidence exists here, so restricted policies still reject.
+        // The name carries no language, so it is taken to be in the movie's own (1, English).
         c.execute("UPDATE movie_metadata SET original_language=1", ())
             .await
             .unwrap();
@@ -621,10 +621,11 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(result.accepted.is_some(), language == -1);
+            let wanted = [-1, -2, 1].contains(&language);
+            assert_eq!(result.accepted.is_some(), wanted, "{language}");
             assert_eq!(
                 result.reasons.contains(&"language_not_wanted".into()),
-                language != -1
+                !wanted
             );
             assert!(
                 evaluate_fresh_release(

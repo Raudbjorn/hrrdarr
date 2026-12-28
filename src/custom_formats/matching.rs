@@ -633,18 +633,38 @@ fn parsed_facts(
 ) -> Evidence {
     parsed(title, release, tv, size)
 }
+/// A movie release that names no language is in the movie's own, as Radarr assumes. Library files
+/// get the same treatment, so a release and the file it would replace are scored alike.
+pub(crate) fn assume_original(languages: &mut Option<Vec<i32>>, original: Option<i64>) {
+    const UNKNOWN: i32 = 0;
+    let unnamed = languages
+        .as_ref()
+        .is_none_or(|ids| ids.iter().all(|id| *id == UNKNOWN));
+    if unnamed
+        && let Some(id) = original
+            .filter(|id| *id > 0)
+            .and_then(|id| i32::try_from(id).ok())
+    {
+        *languages = Some(vec![id]);
+    }
+}
 pub(crate) async fn existing(
     c: &Connection,
     media: MediaDomain,
     file: i64,
 ) -> crate::search::Result<Evidence> {
     let tv = matches!(media, MediaDomain::Tv);
-    let (table, column, edition) = if tv {
-        ("episode_files", "episode_file_id", "NULL")
+    let (table, column, edition, original) = if tv {
+        ("episode_files", "episode_file_id", "NULL", "NULL")
     } else {
-        ("movie_files", "movie_file_id", "f.edition")
+        (
+            "movie_files",
+            "movie_file_id",
+            "f.edition",
+            "(SELECT d.original_language FROM movies v JOIN movie_metadata d ON d.id=v.metadata_id WHERE v.id=f.movie_id)",
+        )
     };
-    let row=c.query(&format!("SELECT f.path,m.original_release_title,m.original_file_path,m.languages_json,m.release_group,m.indexer_flags,m.release_type,m.size,q.source,{edition},q.resolution,q.modifier FROM {table} f LEFT JOIN file_metadata m ON m.{column}=f.id LEFT JOIN quality_definitions q ON q.media_type=m.media_type AND q.quality_id=m.quality_id WHERE f.id=?"),[file]).await?.next().await?.ok_or(crate::search::SearchError("existing_file_missing"))?;
+    let row=c.query(&format!("SELECT f.path,m.original_release_title,m.original_file_path,m.languages_json,m.release_group,m.indexer_flags,m.release_type,m.size,q.source,{edition},q.resolution,q.modifier,{original} FROM {table} f LEFT JOIN file_metadata m ON m.{column}=f.id LEFT JOIN quality_definitions q ON q.media_type=m.media_type AND q.quality_id=m.quality_id WHERE f.id=?"),[file]).await?.next().await?.ok_or(crate::search::SearchError("existing_file_missing"))?;
     let path: String = row.get(0)?;
     let basename = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).to_owned();
     let original_path: Option<String> = row.get(2)?;
@@ -666,18 +686,22 @@ pub(crate) async fn existing(
         row.get::<Option<String>>(11)?.as_deref(),
         tv,
     )?;
+    let mut languages = row
+        .get::<Option<String>>(3)?
+        .map(|s| {
+            serde_json::from_str(&s)
+                .map_err(|_| crate::search::SearchError("existing_languages_invalid"))
+        })
+        .transpose()?;
+    if !tv {
+        assume_original(&mut languages, row.get(12)?);
+    }
     Ok(Evidence {
         version: 1,
         revision: None,
         title,
         filename: Some(basename(&path)),
-        languages: row
-            .get::<Option<String>>(3)?
-            .map(|s| {
-                serde_json::from_str(&s)
-                    .map_err(|_| crate::search::SearchError("existing_languages_invalid"))
-            })
-            .transpose()?,
+        languages,
         release_group: row.get(4)?,
         indexer_flags: row.get(5)?,
         release_type: row.get(6)?,
