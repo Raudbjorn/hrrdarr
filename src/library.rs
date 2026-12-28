@@ -2260,6 +2260,11 @@ pub struct SeriesLookupAdd {
 #[serde(deny_unknown_fields)]
 #[ts(rename = "MovieLookupAdd")]
 pub struct MovieLookupAdd {
+    #[ts(optional)]
+    pub member_of: Option<i64>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub search_on_add: bool,
     pub tmdb_id: i64,
     pub path: String,
     #[serde(
@@ -2475,6 +2480,7 @@ async fn selected_tv(
         input.path,
         input.settings,
         None,
+        None,
         input.root_folder_id,
         input.create_folder,
     )
@@ -2517,12 +2523,20 @@ async fn selected_movie(
     {
         return Err(bad("Invalid collection revision").into_response());
     }
+    if input
+        .member_of
+        .is_some_and(|id| !(1..=9007199254740991).contains(&id) || enable.is_some())
+        || input.search_on_add && input.member_of.is_none()
+    {
+        return Err(bad("Choose a single collection member for search on add").into_response());
+    }
     selected(
         ctx,
         input.tmdb_id,
         input.path,
         settings,
         enable,
+        input.member_of.map(|id| (id, input.search_on_add)),
         input.root_folder_id,
         input.create_folder,
     )
@@ -2534,6 +2548,7 @@ async fn selected(
     rawpath: String,
     settings: Patch,
     collection_enable: Option<Option<i64>>,
+    member: Option<(i64, bool)>,
     root_folder_id: Change<i64>,
     create_folder: Change<bool>,
 ) -> LookupHttp<(StatusCode, Json<LibraryItem>)> {
@@ -2559,6 +2574,7 @@ async fn selected(
         settings,
         None,
         collection_enable,
+        member,
         destination,
         None,
     )
@@ -2617,6 +2633,7 @@ pub async fn add_from_catalog(
         None,
         None,
         None,
+        None,
     )
     .await
     .map_err(AddFailure::from)
@@ -2658,6 +2675,7 @@ pub(crate) async fn add_selected(
         None,
         None,
         None,
+        None,
         Some(selection),
     )
     .await
@@ -2672,6 +2690,7 @@ async fn add_inner(
     settings: Patch,
     list: Option<&ListAdd>,
     collection_enable: Option<Option<i64>>,
+    member: Option<(i64, bool)>,
     destination: Option<(i64, bool)>,
     selection: Option<CatalogSelection>,
 ) -> LookupHttp<LibraryItem> {
@@ -2823,6 +2842,17 @@ async fn add_inner(
                 ));
             }
         }
+        if let Some((id, _)) = member
+            && !crate::collections::available_member(tx, id, external_id)
+                .await
+                .map_err(|e| Error(e.0, e.1, e.2))?
+        {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "member_unavailable",
+                "Collection membership changed. Reload the collection.",
+            ));
+        }
         let item = create_record(&tx, domain, &mut req, &path).await?;
         if selection
             .as_ref()
@@ -2874,6 +2904,12 @@ async fn add_inner(
                 ),
                 _ => conflict(),
             })?;
+        }
+        if let Some((id, true)) = member {
+            if !item.monitored {
+                return Err(bad("Monitor the movie to search on add"));
+            }
+            tx.execute("INSERT INTO collection_search_requests(movie_id,collection_id,single_member,next_attempt_at,created_at) VALUES(?,?,1,0,unixepoch())",params![item.id,id]).await?;
         }
         // Catalog facts now exist, so rules that depend on them can be evaluated for the new item.
         crate::autotagging::apply_item(tx, domain, item.id)
