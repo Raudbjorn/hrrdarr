@@ -40,7 +40,7 @@ impl Diagnostics {
     pub(super) async fn load(app: &Application) -> Result<Self> {
         let titles = crate::parse::Titles::load(&app.db, app.is_tv())
             .await
-            .map_err(|e| Failure(e.status()))?;
+            .map_err(Failure::native)?;
         let c = app.db.connect().await?;
         let qualities = qualities::fetch(&c, app.media(), false)
             .await
@@ -54,7 +54,7 @@ impl Diagnostics {
                 .titles
                 .tv(title.clone())
                 .await
-                .map_err(|e| Failure(e.status()))?;
+                .map_err(Failure::native)?;
             if let Some(parsed) = matched.parsed {
                 let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
                 if let Some(group) = parser::release_group(&title, true) {

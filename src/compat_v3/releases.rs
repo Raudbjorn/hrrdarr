@@ -25,16 +25,13 @@ const MAX_COMMANDS: usize = 32;
 const MAX_RESULTS: usize = 500;
 const REUSE_SECONDS: i64 = 120;
 fn bad() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
-}
-fn conflict() -> Failure {
-    Failure(StatusCode::CONFLICT)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 fn command_error(error: commands::Error) -> Failure {
-    Failure(error.0)
+    Failure::native(error)
 }
 fn context(
     app: &Application,
@@ -356,10 +353,10 @@ pub(super) async fn list(
     client: Option<Extension<RefreshClient>>,
     query: std::result::Result<Query<Filter>, QueryRejection>,
 ) -> Result<Response> {
-    let targets = targets(&app, query.map_err(|_| bad())?.0).await?;
+    let targets = targets(&app, query.map_err(Failure::query)?.0).await?;
     let sources = sources(&app, targets[0]).await?;
     if targets.len() * sources.len() > MAX_COMMANDS {
-        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
     }
     if sources.is_empty() {
         return Ok(Json(json!([])).into_response());
@@ -415,12 +412,12 @@ pub(super) async fn list(
             let count = page.items.len();
             for offer in page.items {
                 if rows.len() >= MAX_RESULTS {
-                    return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+                    return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
                 }
                 let row = wire(&app, source, indexer, target, offer, &listing)?;
                 bytes += serde_json::to_vec(&row).map_err(|_| unavailable())?.len() + 1;
                 if bytes > 4 * 1024 * 1024 {
-                    return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+                    return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
                 }
                 rows.push(row);
             }
@@ -452,7 +449,7 @@ pub(super) async fn grab(
     input: std::result::Result<Json<Selection>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>)> {
     catalog::no_parameters(query)?;
-    let Json(body) = input.map_err(|_| bad())?;
+    let Json(body) = input.map_err(Failure::json)?;
     if body.should_override == Some(true)
         || body.other.keys().any(|name| {
             !matches!(
@@ -509,7 +506,9 @@ pub(super) async fn grab(
     if body.episode_id.is_some() && body.episode_id != row.get::<Option<i64>>(1)?
         || body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
     {
-        return Err(conflict());
+        return Err(Failure::conflict(
+            "The episode or movie differs from the one this release was searched for",
+        ));
     }
     issued(&c, &app, body.indexer_id, source).await?;
     // A selected client can be retired before a lost response is retried.
@@ -518,7 +517,7 @@ pub(super) async fn grab(
         issued(
             &c,
             &app,
-            body.download_client_id.ok_or_else(conflict)?,
+            body.download_client_id.ok_or_else(|| Failure::conflict("A download client was already chosen for this release; repeat the request with its ID"))?,
             provider_id,
         )
         .await?;
@@ -603,7 +602,7 @@ fn grab_refusal(reason: &str) -> Failure {
             "The release could not be submitted. Check the release and download client in Activity.",
         ),
     };
-    Detail(StatusCode::CONFLICT, code, message.into())
+    Failure::because(StatusCode::CONFLICT, code, message, None)
 }
 
 // Poll the durable selection only. A slow client may already have accepted the download.

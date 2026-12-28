@@ -620,55 +620,55 @@ struct Context {
 // routes without exposing private naming errors or accepting raw paths.
 pub(crate) async fn tv_config(
     db: Arc<Database>,
-) -> std::result::Result<TvNamingConfig, StatusCode> {
+) -> std::result::Result<TvNamingConfig, axum::response::Response> {
     get_tv(State(Context { db }))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn movie_config(
     db: Arc<Database>,
-) -> std::result::Result<MovieNamingConfig, StatusCode> {
+) -> std::result::Result<MovieNamingConfig, axum::response::Response> {
     get_movies(State(Context { db }))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn save_tv_config(
     db: Arc<Database>,
     input: TvNamingUpdate,
-) -> std::result::Result<(), StatusCode> {
+) -> std::result::Result<(), axum::response::Response> {
     put_tv(State(Context { db }), Ok(Json(input)))
         .await
         .map(|_| ())
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn save_movie_config(
     db: Arc<Database>,
     input: MovieNamingUpdate,
-) -> std::result::Result<(), StatusCode> {
+) -> std::result::Result<(), axum::response::Response> {
     put_movies(State(Context { db }), Ok(Json(input)))
         .await
         .map(|_| ())
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn tv_samples(
     db: Arc<Database>,
     query: TvNamingExamplesQuery,
-) -> std::result::Result<TvNamingExamples, StatusCode> {
+) -> std::result::Result<TvNamingExamples, axum::response::Response> {
     examples_tv(State(Context { db }), Ok(Query(query)))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn movie_samples(
     db: Arc<Database>,
     query: MovieNamingExamplesQuery,
-) -> std::result::Result<MovieNamingExamples, StatusCode> {
+) -> std::result::Result<MovieNamingExamples, axum::response::Response> {
     examples_movies(State(Context { db }), Ok(Query(query)))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 
 pub fn router(db: Arc<Database>) -> Router {

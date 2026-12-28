@@ -34,6 +34,12 @@ async fn response(client: &reqwest::Client, url: &str, code: u16) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|_| panic!("non-JSON response on {url}"))
 }
 
+/// Every V3 conflict says why it was refused; `errorCode` is absent from the generic text (#398).
+pub(super) fn states_reason(path: &str, code: u16, answer: &Value) {
+    if code == 409 && path.contains("/api/v3/") {
+        assert!(answer["errorCode"].is_string(), "{path}: {answer}");
+    }
+}
 pub(super) async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Value {
     let reply = request
         .header("content-type", "application/json")
@@ -42,7 +48,10 @@ pub(super) async fn write(request: reqwest::RequestBuilder, body: Value, code: u
         .await
         .unwrap();
     assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
-    serde_json::from_str(&reply.text().await.unwrap()).unwrap()
+    let url = reply.url().clone();
+    let answer: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+    states_reason(url.path(), code, &answer);
+    answer
 }
 
 #[tokio::test]

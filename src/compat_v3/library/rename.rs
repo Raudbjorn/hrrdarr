@@ -11,14 +11,14 @@ pub(super) async fn folder(
     let id = i64::from(positive(&raw)?);
     let plan = plan::compute_folders(&app.db, app.domain, vec![id], false)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let item = plan.folders.first().ok_or_else(missing)?;
     let path = if item.unchanged {
         &item.old_abs
     } else {
         item.new_abs
             .as_ref()
-            .ok_or(Failure(StatusCode::UNPROCESSABLE_ENTITY))?
+            .ok_or(Failure::new(StatusCode::UNPROCESSABLE_ENTITY))?
     };
     let folder = std::path::Path::new(path)
         .file_name()
@@ -55,7 +55,7 @@ pub(super) async fn one(State(app): State<Application>, query: RawQuery) -> Resu
     q.finish()?;
     let plan = movie_preview::compute(&app.db, vec![id])
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let mut output = Output::default();
     for item in plan.items {
         // A file without a name to rename it to is not a rename; the others still are.
@@ -72,7 +72,7 @@ pub(super) async fn one(State(app): State<Application>, query: RawQuery) -> Resu
 async fn tv(app: &Application, series: Vec<i64>, season: Option<i64>) -> Result {
     let mut plan = plan::compute_tv(&app.db, series, season, None, false)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     plan.files.sort_by(|a, b| {
         (
             a.series_id,

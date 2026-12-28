@@ -23,7 +23,7 @@ pub(super) async fn settings(
         parse_id(&raw)?;
     }
     let item = if app.is_tv() {
-        let s = native::tv_config(app.db).await.map_err(Failure)?;
+        let s = native::tv_config(app.db).await.map_err(Failure::native)?;
         let colon = COLON
             .iter()
             .position(|(c, _)| *c == s.colon_replacement)
@@ -35,7 +35,9 @@ pub(super) async fn settings(
              "seasonFolderFormat":s.season_folder_format,"specialsFolderFormat":s.specials_folder_format,
              "multiEpisodeStyle":s.multi_episode_style})
     } else {
-        let s = native::movie_config(app.db).await.map_err(Failure)?;
+        let s = native::movie_config(app.db)
+            .await
+            .map_err(Failure::native)?;
         let colon = COLON
             .iter()
             .find(|(c, _)| *c == s.colon_replacement && *c != Colon::Custom)
@@ -71,7 +73,7 @@ pub(super) async fn examples(
     State(app): State<Application>,
     query: std::result::Result<Query<ExampleQuery>, QueryRejection>,
 ) -> Result {
-    let Query(q) = query.map_err(|_| invalid())?;
+    let Query(q) = query.map_err(Failure::query)?;
     if q.id.is_some_and(|id| !(0..=1).contains(&id))
         || q.resource_name.as_ref().is_some_and(|s| s.len() > 256)
     {
@@ -112,7 +114,7 @@ pub(super) async fn examples(
             },
         )
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
         let multi = |field: &str| {
             rendered
                 .multi_episode_examples
@@ -159,7 +161,7 @@ pub(super) async fn examples(
             },
         )
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
         json!({"movieExample":rendered.standard_movie_format,"movieFolderExample":rendered.movie_folder_format})
     };
     Ok(Json(output))

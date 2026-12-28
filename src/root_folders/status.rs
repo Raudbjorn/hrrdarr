@@ -59,12 +59,14 @@ pub(crate) struct DomainDisk {
 pub(crate) async fn domain_disks(
     db: Arc<Database>,
     domain: MediaDomain,
-) -> std::result::Result<Vec<DomainDisk>, StatusCode> {
+) -> std::result::Result<Vec<DomainDisk>, axum::response::Response> {
     let Json(status) = inventory(db, Instant::now(), Some(domain))
         .await
-        .map_err(|e| e.0)?;
+        .map_err(axum::response::IntoResponse::into_response)?;
     if status.truncated {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+        return Err(axum::response::IntoResponse::into_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+        ));
     }
     Ok(status
         .disks

@@ -352,11 +352,11 @@ pub(crate) fn page_sql(
 pub(crate) async fn read_page(
     db: Arc<Database>,
     query: BlocklistQuery,
-) -> std::result::Result<ApiPage<BlocklistEntry>, StatusCode> {
+) -> std::result::Result<ApiPage<BlocklistEntry>, axum::response::Response> {
     list(State(db), Ok(Query(query)))
         .await
         .map(|page| page.0)
-        .map_err(|error| error.0)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 
 async fn list(
@@ -456,8 +456,11 @@ async fn remove_bulk(
 pub(crate) async fn remove_scoped(
     db: &Database,
     ids: Vec<BlocklistIdentity>,
-) -> std::result::Result<(), StatusCode> {
-    remove(db, ids).await.map(|_| ()).map_err(|error| error.0)
+) -> std::result::Result<(), axum::response::Response> {
+    remove(db, ids)
+        .await
+        .map(|_| ())
+        .map_err(axum::response::IntoResponse::into_response)
 }
 
 async fn remove(db: &Database, ids: Vec<BlocklistIdentity>) -> Result<StatusCode> {

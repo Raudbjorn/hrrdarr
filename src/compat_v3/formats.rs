@@ -13,7 +13,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
@@ -58,7 +58,7 @@ fn take<T: serde::de::DeserializeOwned>(
     fields: &mut BTreeMap<String, Value>,
     key: &str,
 ) -> Result<T> {
-    serde_json::from_value(fields.remove(key).ok_or_else(invalid)?).map_err(|_| invalid())
+    serde_json::from_value(fields.remove(key).ok_or_else(invalid)?).map_err(Failure::value)
 }
 impl Spec {
     fn convert(self) -> Result<Specification> {
@@ -108,7 +108,7 @@ impl Spec {
             _ => return Err(invalid()),
         };
         if !fields.is_empty() {
-            return Err(invalid());
+            return Err(Failure::unknown("field", fields.keys()));
         }
         Ok(Specification {
             name: self.name,
@@ -193,7 +193,7 @@ pub(super) async fn schema(State(app): State<Application>) -> Result {
     let media = app.media().to_owned();
     let Json(schema) = native::schema(State(app.db), Extension(media))
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let mut result = Vec::new();
     for condition in schema.conditions {
         let key = native::condition_kind(&condition);
@@ -233,7 +233,7 @@ pub(super) async fn read(State(app): State<Application>, path: Option<Path<Strin
     let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
     let all = native::catalog(&app.db.connect().await?, app.domain)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     if let Some(id) = selected {
         return Ok(Json(output(
             all.into_iter().find(|v| v.id == id).ok_or_else(missing)?,
@@ -248,7 +248,7 @@ pub(super) async fn save(
     path: Option<Path<String>>,
     body: Body<Format>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
     if input
         .id
@@ -274,7 +274,7 @@ pub(super) async fn save(
         None,
     )
     .await
-    .map_err(|e| Failure(e.status()))?;
+    .map_err(Failure::native)?;
     Ok((
         if selected.is_some() {
             StatusCode::ACCEPTED
@@ -291,13 +291,13 @@ async fn change(app: &Application, body: Batch, delete: bool) -> Result<Vec<nati
     };
     native::mutate(&app.db, app.domain, input, delete)
         .await
-        .map_err(|e| Failure(e.0))
+        .map_err(Failure::native)
 }
 pub(super) async fn update_many(
     State(app): State<Application>,
     body: Body<Batch>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     if input.include_custom_format_when_renaming.is_none() {
         return Err(invalid());
     }
@@ -317,7 +317,7 @@ pub(super) async fn update_many(
     ))
 }
 pub(super) async fn remove_many(State(app): State<Application>, body: Body<Batch>) -> Result {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     change(&app, input, true).await?;
     Ok(Json(json!({})))
 }
@@ -335,6 +335,6 @@ pub(super) async fn remove(
         true,
     )
     .await
-    .map_err(|e| Failure(e.0))?;
+    .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }

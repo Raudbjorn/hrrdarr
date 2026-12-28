@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod alttitle;
 mod browse;
+mod budget;
 mod collections;
 pub(super) mod command;
 mod covers;
@@ -152,6 +153,11 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
     routes
         .into_iter()
         .map(|(path, route)| {
+            let route = if budget::applies(path) {
+                route.layer(axum::middleware::from_fn(budget::limit))
+            } else {
+                route
+            };
             (
                 path,
                 route.layer(axum::extract::DefaultBodyLimit::max(match path {
@@ -164,14 +170,21 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
         .collect()
 }
 
-const MAX_ITEMS: i64 = 500;
+/// The pinned clients have no paging on these lists and expect every match. Read fixed-size
+/// pages inside one transaction; the totals bound memory for one response and [`budget`] bounds how
+/// many are in memory together.
+const PAGE: usize = 200;
+const MAX_ITEMS: usize = 50_000;
 const MAX_SELECTORS: usize = 200;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
+}
+fn too_large() -> Failure {
+    Failure::new(StatusCode::PAYLOAD_TOO_LARGE)
 }
 fn positive(raw: &str) -> Result<i32> {
     let id = parse_id(raw)?;
@@ -231,7 +244,7 @@ impl Selectors {
         if self.0.is_empty() {
             Ok(())
         } else {
-            Err(invalid())
+            Err(Failure::unknown("query parameter", self.0.keys()))
         }
     }
 }
@@ -250,7 +263,7 @@ struct Output {
 }
 impl Output {
     fn push(&mut self, v: Value) -> Result<()> {
-        self.push_bounded(v, MAX_ITEMS as usize)
+        self.push_bounded(v, MAX_ITEMS)
     }
     fn push_bounded(&mut self, mut v: Value, max_items: usize) -> Result<()> {
         if let Some(map) = v.as_object_mut() {
@@ -258,7 +271,7 @@ impl Output {
         }
         self.bytes += serde_json::to_vec(&v).map_err(|_| unavailable())?.len() + 1;
         if self.bytes + 2 > MAX_BYTES || self.items.len() >= max_items {
-            return Err(unavailable());
+            return Err(too_large());
         }
         self.items.push(v);
         Ok(())
@@ -270,6 +283,72 @@ impl Output {
             Value::Array(self.items)
         }))
     }
+}
+
+/// Offsets of the internal pages behind one complete list. The native readers bound a page by its
+/// size as well, so a page they refuse is read again in halves.
+struct Pages {
+    offset: i64,
+    limit: usize,
+}
+impl Pages {
+    fn new() -> Self {
+        Self {
+            offset: 0,
+            limit: PAGE,
+        }
+    }
+    /// Use a smaller page after a native refusal, or pass the refusal on.
+    fn narrow(&mut self, error: impl IntoResponse) -> Result<()> {
+        if !matches!(
+            error.into_response().status(),
+            StatusCode::CONFLICT | StatusCode::PAYLOAD_TOO_LARGE
+        ) {
+            return Err(unavailable());
+        }
+        if self.limit == 1 {
+            return Err(Failure::because(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "item_too_large",
+                "One item in this list is too large to return, whatever else is selected",
+                None,
+            ));
+        }
+        self.limit /= 2;
+        Ok(())
+    }
+    /// Move past a page of `count` rows. False when it was the last one.
+    fn advance(&mut self, count: usize) -> bool {
+        let more = count == self.limit;
+        self.offset += count as i64;
+        self.limit = (self.limit * 2).min(PAGE);
+        more
+    }
+}
+
+/// A stored UTC time as RFC 3339. JavaScript clients read the zoneless `YYYY-MM-DD HH:MM:SS`
+/// form as local time, and strict parsers refuse it. Anything unreadable is passed through.
+fn instant(stored: Option<String>) -> Option<String> {
+    use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
+    stored.map(|raw| {
+        DateTime::parse_from_rfc3339(&raw)
+            .map(|t| t.to_utc())
+            .ok()
+            .or_else(|| {
+                ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"]
+                    .iter()
+                    .find_map(|f| NaiveDateTime::parse_from_str(&raw, f).ok())
+                    .or_else(|| {
+                        NaiveDate::parse_from_str(&raw, "%Y-%m-%d")
+                            .ok()
+                            .map(|day| day.and_time(NaiveTime::MIN))
+                    })
+                    .map(|t| t.and_utc())
+            })
+            .map_or(raw, |t: DateTime<Utc>| {
+                t.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+            })
+    })
 }
 
 fn stats(s: &native::Statistics) -> Value {
@@ -321,18 +400,36 @@ pub(super) async fn membership_output(
 ) -> Result {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let items = native::fetch(
-        &tx,
+    let mut output = Output::default();
+    let mut pages = Pages::new();
+    while membership_page(&tx, app, &filter, &mut pages, &mut output).await? {}
+    tx.commit().await?;
+    output.finish(id)
+}
+/// Append one page of titles to `output` and return whether more may follow.
+async fn membership_page(
+    tx: &Connection,
+    app: &Application,
+    filter: &(String, Vec<Sql>),
+    pages: &mut Pages,
+    output: &mut Output,
+) -> Result<bool> {
+    let items = match native::fetch(
+        tx,
         app.domain,
         &filter.0,
-        filter.1,
+        filter.1.clone(),
         "r.id",
-        MAX_ITEMS + 1,
-        0,
+        pages.limit as i64,
+        pages.offset,
         app.is_tv(),
     )
     .await
-    .map_err(|_| unavailable())?;
+    {
+        Ok(items) => items,
+        Err(error) => return pages.narrow(error).map(|()| true),
+    };
+    let count = items.len();
     let mut movies = BTreeMap::new();
     let mut dates = BTreeMap::new();
     if !app.is_tv() && !items.is_empty() {
@@ -355,11 +452,10 @@ pub(super) async fn membership_output(
         }
         drop(rows);
         let selected = select("f.movie_id", ids);
-        for f in file_records(&tx, app, selected).await? {
+        for f in file_records(tx, app, selected).await? {
             movies.insert(f["movieId"].as_i64().ok_or_else(unavailable)?, f);
         }
     }
-    let mut output = Output::default();
     for item in items {
         let s = &item.settings;
         let tags = item
@@ -367,7 +463,7 @@ pub(super) async fn membership_output(
             .into_iter()
             .map(wire_id)
             .collect::<Result<Vec<_>>>()?;
-        let mut row = json!({"id":wire_id(item.id)?,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":s.added,"runtime":item.runtime});
+        let mut row = json!({"id":wire_id(item.id)?,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":instant(s.added.clone()),"runtime":item.runtime});
         let fields = if app.is_tv() {
             let seasons=item.seasons.unwrap_or_default().into_iter().map(|season|json!({"seasonNumber":season.number,"monitored":season.monitored,"statistics":stats(&season.statistics)})).collect::<Vec<_>>();
             // Sonarr always reports a boolean. An unset choice puts nothing in season folders.
@@ -388,7 +484,7 @@ pub(super) async fn membership_output(
                 .minimum_availability
                 .as_deref()
                 .map(|m| if m == "in_cinemas" { "inCinemas" } else { m });
-            let mut fields = json!({"inCinemas":cinema,"digitalRelease":digital,"physicalRelease":physical,"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk,"ratings":v3_ratings(&ratings.as_deref().and_then(crate::metadata::description::parse_ratings).unwrap_or_default())});
+            let mut fields = json!({"inCinemas":instant(cinema),"digitalRelease":instant(digital),"physicalRelease":instant(physical),"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk,"ratings":v3_ratings(&ratings.as_deref().and_then(crate::metadata::description::parse_ratings).unwrap_or_default())});
             // Radarr omits unknown descriptive facts rather than sending null.
             for (key, value) in [
                 ("originalTitle", original),
@@ -406,8 +502,7 @@ pub(super) async fn membership_output(
             .extend(fields.as_object().ok_or_else(unavailable)?.clone());
         output.push(row)?;
     }
-    tx.commit().await?;
-    output.finish(id)
+    Ok(pages.advance(count))
 }
 
 /// Radarr `Ratings`: one `{votes,value,type}` child per known source; unknown sources are not
@@ -476,36 +571,59 @@ async fn episode_records(
 ) -> Result {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let episodes = episodes::fetch(&tx, &filter, values, MAX_ITEMS + 1, 0, false, &includes)
+    let mut output = Output::default();
+    let mut pages = Pages::new();
+    loop {
+        let (limit, offset) = (pages.limit as i64, pages.offset);
+        let episodes = match episodes::fetch(
+            &tx,
+            &filter,
+            values.clone(),
+            limit,
+            offset,
+            false,
+            &includes,
+        )
         .await
-        .map_err(|_| unavailable())?;
-    let mut by_id = BTreeMap::new();
-    if includes.include_episode_file {
-        let ids = episodes
-            .iter()
-            .filter_map(|e| e.episode_file_id)
-            .collect::<BTreeSet<_>>();
-        if !ids.is_empty() {
-            for f in file_records(&tx, app, select("f.id", ids.into_iter().collect())).await? {
-                by_id.insert(f["id"].as_i64().ok_or_else(unavailable)?, f);
+        {
+            Ok(episodes) => episodes,
+            Err(error) => {
+                pages.narrow(error)?;
+                continue;
             }
+        };
+        let count = episodes.len();
+        let mut by_id = BTreeMap::new();
+        if includes.include_episode_file {
+            let ids = episodes
+                .iter()
+                .filter_map(|e| e.episode_file_id)
+                .collect::<BTreeSet<_>>();
+            if !ids.is_empty() {
+                for f in file_records(&tx, app, select("f.id", ids.into_iter().collect())).await? {
+                    by_id.insert(f["id"].as_i64().ok_or_else(unavailable)?, f);
+                }
+            }
+        }
+        episode_output(episodes, by_id, &mut output)?;
+        if !pages.advance(count) {
+            break;
         }
     }
     tx.commit().await?;
-    episode_output(episodes, by_id, id)
+    output.finish(id)
 }
 fn episode_output(
     episodes: Vec<episodes::Episode>,
     by_id: BTreeMap<i64, Value>,
-    id: Option<i32>,
-) -> Result {
-    let mut output = Output::default();
+    output: &mut Output,
+) -> Result<()> {
     for e in episodes {
         let series_id = wire_id(e.series_id)?;
         let file_id = wire_id(e.episode_file_id.unwrap_or(0))?;
         let mut row = json!({"id":wire_id(e.id)?,"seriesId":series_id,"seasonNumber":e.season,"episodeNumber":e.number,"title":e.title,
             "monitored":e.monitored,"hasFile":e.has_file,"episodeFileId":file_id,"episodeFile":by_id.get(&i64::from(file_id)),
-            "tvdbId":e.tvdb_id.map(wire_id).transpose()?,"airDate":e.air_date,"airDateUtc":e.air_date_utc,"lastSearchTime":e.last_search_time,
+            "tvdbId":e.tvdb_id.map(wire_id).transpose()?,"airDate":e.air_date,"airDateUtc":instant(e.air_date_utc),"lastSearchTime":instant(e.last_search_time),
             "runtime":e.runtime,"finaleType":e.finale_type,"overview":e.overview,"absoluteEpisodeNumber":e.absolute_episode_number,
             "sceneAbsoluteEpisodeNumber":e.scene_absolute_episode_number,"sceneEpisodeNumber":e.scene_episode_number,
             "sceneSeasonNumber":e.scene_season_number,"unverifiedSceneNumbering":e.unverified_scene_numbering,"images":e.images});
@@ -514,7 +632,7 @@ fn episode_output(
         }
         output.push(row)?;
     }
-    output.finish(id)
+    Ok(())
 }
 
 async fn file(State(app): State<Application>, path: Option<Path<String>>, raw: RawQuery) -> Result {
@@ -561,13 +679,34 @@ async fn file_records(
     (filter, values): (String, Vec<Sql>),
 ) -> Result<Vec<Value>> {
     let domain = files::domain(app.media()).map_err(|_| unavailable())?;
-    let records = files::fetch(tx, domain, &filter, values, MAX_ITEMS + 1, 0)
-        .await
-        .map_err(|_| unavailable())?;
     let catalog = qualities::fetch(tx, app.media(), false)
         .await
         .map_err(|_| unavailable())?;
     let mut out = Output::default();
+    let mut pages = Pages::new();
+    loop {
+        let (limit, offset) = (pages.limit as i64, pages.offset);
+        let records = match files::fetch(tx, domain, &filter, values.clone(), limit, offset).await {
+            Ok(records) => records,
+            Err(error) => {
+                pages.narrow(error)?;
+                continue;
+            }
+        };
+        let count = records.len();
+        file_output(app.domain, &catalog, records, &mut out)?;
+        if !pages.advance(count) {
+            break;
+        }
+    }
+    Ok(out.items)
+}
+fn file_output(
+    domain: MediaDomain,
+    catalog: &[qualities::Definition],
+    records: Vec<files::FileResource>,
+    out: &mut Output,
+) -> Result<()> {
     for record in records {
         let (f, mut row) = match record {
             files::FileResource::Tv(tv) => (
@@ -583,19 +722,19 @@ async fn file_records(
         row["path"] = json!(f.path);
         row["relativePath"] = json!(f.relative_path);
         row["size"] = json!(f.size);
-        row["dateAdded"] = json!(f.date_added);
+        row["dateAdded"] = json!(instant(f.date_added));
         row["releaseGroup"] = json!(f.release_group);
         row["qualityCutoffNotMet"] = json!(f.quality_cutoff_not_met);
         if let Some(languages) = f.languages {
             row["languages"] = Value::Array(
                 languages
                     .into_iter()
-                    .map(|id| language(app.domain, wire_id(id)?))
+                    .map(|id| language(domain, wire_id(id)?))
                     .collect::<Result<Vec<_>>>()?,
             );
         }
         if let Some(q) = f.quality {
-            let mut model = json!({"quality":quality(&catalog,q.quality_id)?});
+            let mut model = json!({"quality":quality(catalog,q.quality_id)?});
             if let Some(rev) = q.revision {
                 model["revision"] =
                     json!({"version":rev.version,"real":rev.real,"isRepack":rev.is_repack});
@@ -604,7 +743,7 @@ async fn file_records(
         }
         out.push(row)?;
     }
-    Ok(out.items)
+    Ok(())
 }
 
 pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
@@ -670,9 +809,10 @@ type Body = std::result::Result<
 >;
 type Fields = serde_json::Map<String, Value>;
 fn body(input: Body) -> Result<Fields> {
-    input
-        .map(|Json(map)| map)
-        .map_err(|error| Failure(error.status()))
+    input.map(|Json(map)| map).map_err(Failure::json)
+}
+fn unsupported(fields: &Fields) -> Failure {
+    Failure::unknown("field", fields.keys())
 }
 fn id_field(value: Value) -> Result<i64> {
     let id = value.as_i64().ok_or_else(invalid)?;
@@ -701,7 +841,7 @@ pub(super) async fn create_root(
         .map_err(|_| invalid())?;
     let root = crate::root_folders::add_for_client(&app.db, app.domain, input)
         .await
-        .map_err(Failure)?;
+        .map_err(|error| Failure::native(error).on("Path"))?;
     Ok((StatusCode::CREATED, Json(system::root_item(root)?)))
 }
 pub(super) async fn delete_root(
@@ -710,7 +850,7 @@ pub(super) async fn delete_root(
 ) -> Result<StatusCode> {
     crate::root_folders::remove_for_client(app.db, app.domain, positive(&raw)?)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }
 
@@ -759,10 +899,13 @@ fn settings(mut fields: Fields, editor: bool) -> Result<native::Patch> {
         }
         patch.insert("seasons".into(), Value::Array(mapped));
     }
-    if !fields.is_empty() || patch.is_empty() {
+    if !fields.is_empty() {
+        return Err(unsupported(&fields));
+    }
+    if patch.is_empty() {
         return Err(invalid());
     }
-    serde_json::from_value(Value::Object(patch)).map_err(|_| invalid())
+    serde_json::from_value(Value::Object(patch)).map_err(Failure::value)
 }
 
 fn create_input(
@@ -828,7 +971,7 @@ async fn import_memberships(
     input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
     Selectors::new(raw)?.finish()?;
-    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    let Json(rows) = input.map_err(Failure::json)?;
     if rows.is_empty() || rows.len() > MAX_SELECTORS {
         return Err(invalid());
     }
@@ -838,7 +981,7 @@ async fn import_memberships(
         .collect::<Result<Vec<_>>>()?;
     let items = native::import_memberships(&app.db, app.domain, requests, i64::from(i32::MAX))
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     membership_output(
         &app,
         select("r.id", items.into_iter().map(|item| item.id).collect()),
@@ -872,13 +1015,13 @@ async fn add(
             selection,
         )
         .await
-        .map_err(|e| Failure(e.status()))?
+        .map_err(Failure::native)?
     } else {
         // The isolated declaration-only router has no provider. A provider
         // failure on a mounted router never falls back to this path.
         native::add_membership(&app.db, app.domain, request, i64::from(i32::MAX))
             .await
-            .map_err(|e| Failure(e.0))?
+            .map_err(Failure::native)?
     };
     let row =
         membership_output(&app, select("r.id", vec![item.id]), Some(wire_id(item.id)?)).await?;
@@ -901,23 +1044,16 @@ async fn change_folder(
         (target, None)
     };
     if !fields.is_empty() {
-        return Err(Detail(
+        return Err(Failure::because(
             StatusCode::UNPROCESSABLE_ENTITY,
             "SeparateFolderEdit",
-            "Submit folder changes separately from settings edits".into(),
+            "Submit folder changes separately from settings edits",
+            None,
         ));
     }
     native::moves::change_folder(app.db.clone(), app.domain, ids, root, name, move_files)
         .await
-        .map_err(|e| Detail(e.0, e.1, e.2.into()))
-}
-
-fn write_failure(status: StatusCode, code: &str) -> Failure {
-    if code == "database_busy" {
-        Busy
-    } else {
-        Failure(status)
-    }
+        .map_err(|e| Failure::because(e.0, e.1, e.2, None))
 }
 
 async fn edit(
@@ -952,7 +1088,7 @@ async fn edit(
         let patch = settings(fields, false)?;
         native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
             .await
-            .map_err(|e| write_failure(e.0, e.1))?;
+            .map_err(Failure::native)?;
     }
     Ok((
         StatusCode::ACCEPTED,
@@ -981,7 +1117,7 @@ async fn edit_many(
         let patch = settings(fields, true)?;
         native::edit_memberships(app.db.clone(), app.domain, ids.clone(), patch)
             .await
-            .map_err(|e| write_failure(e.0, e.1))?;
+            .map_err(Failure::native)?;
     }
     let status = if app.is_tv() || move_files {
         StatusCode::ACCEPTED
@@ -1048,13 +1184,7 @@ async fn season_pass(
     input: std::result::Result<Json<SeasonPass>, axum::extract::rejection::JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
-    let Json(pass) = input.map_err(|error| {
-        Failure(if error.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            StatusCode::BAD_REQUEST
-        } else {
-            error.status()
-        })
-    })?;
+    let Json(pass) = input.map_err(Failure::json)?;
     use native::EpisodeMonitor as Mode;
     let preset = match pass.monitoring_options {
         None => None,
@@ -1092,7 +1222,7 @@ async fn season_pass(
     }
     native::edit_tv_monitoring(app.db, edits, preset)
         .await
-        .map_err(|e| write_failure(e.0, e.1))?;
+        .map_err(Failure::native)?;
     Ok((StatusCode::ACCEPTED, Json(json!({}))))
 }
 
@@ -1128,10 +1258,32 @@ async fn monitor(
     };
     q.finish()?;
     if !fields.is_empty() {
-        return Err(invalid());
+        return Err(unsupported(&fields));
     }
     let rows = episodes::set_monitoring(&app.db, ids, monitored, includes)
         .await
-        .map_err(|e| write_failure(e.0, e.1))?;
-    episode_output(rows, BTreeMap::new(), id)
+        .map_err(Failure::native)?;
+    let mut output = Output::default();
+    episode_output(rows, BTreeMap::new(), &mut output)?;
+    output.finish(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instant;
+
+    #[test]
+    fn stored_times_become_rfc3339_utc() {
+        for (stored, wire) in [
+            ("2009-02-18 02:00:00", "2009-02-18T02:00:00Z"),
+            ("2009-02-18T02:00:00", "2009-02-18T02:00:00Z"),
+            ("2009-02-18T02:00:00.500Z", "2009-02-18T02:00:00.500Z"),
+            ("2009-02-18T04:00:00+02:00", "2009-02-18T02:00:00Z"),
+            ("2026-12-15", "2026-12-15T00:00:00Z"),
+            ("soon", "soon"),
+        ] {
+            assert_eq!(instant(Some(stored.into())).as_deref(), Some(wire));
+        }
+        assert_eq!(instant(None), None);
+    }
 }
