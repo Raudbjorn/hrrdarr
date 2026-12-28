@@ -145,6 +145,10 @@ Each automation test sets `HRRDARR_TEST_METADATA_ORIGIN` for its own child only 
 
 In **Providers**, open **Remote path mappings**. Select TV or movies, enter the client host without a scheme or port, then enter the absolute remote and local directories. The local directory must be accessible to the service. Save and preview a test path to check the translation. Preview checks the path text only. A mapping applies to all clients on that host within the selected domain. If a response is lost, use **Check mapping outcome** before making another change.
 
+## Matching existing folders
+
+**Import existing** looks up every unmapped folder of the selected root, three at a time, and shows its progress. It selects a match only when the folder carries a catalogue ID tag (`{tvdb-…}` for TV, `{tmdb-…}` or `{imdb-…}` for movies) or when exactly one result has the folder's title and year. All other folders list their results and stay unselected. **Stop matching** ends the run, and three failed lookups in a row end it too. A folder you have searched, matched or skipped yourself is never changed. Nothing is added until you review the selection and start the import.
+
 ## Runnable isolated browser verification
 
 The opt-in fixture owns a synthetic metadata service, a real native API server,

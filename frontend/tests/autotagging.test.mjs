@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseTextList,parseIntList,newSpec,initFields,emptyRule,toInput,draftFromRule,summarizeCondition,summarizeSpecification} from '../src/lib/autotag-draft.ts';
+import {parseTextList,parseIntList,newSpec,initFields,emptyRule,toInput,draftFromRule,summarizeCondition,summarizeSpecification,valueLabel} from '../src/lib/autotag-draft.ts';
+import {choiceLabel,loadChoices,offeredChoices,pickerFor} from '../src/lib/autotag-choices.ts';
 const f=(name,kind,required=true,options=[])=>({name,label:name,kind,required,options});
 const schema=[
  {implementation:'genre',label:'Genre',fields:[f('values','text_list')]},
@@ -62,7 +63,56 @@ test('rules round-trip through drafts and summaries',()=>{
  assert.equal(summarizeCondition(rule.specifications[0].condition),'genre is Drama');
  assert.equal(summarizeCondition(rule.specifications[1].condition),'year 2000–2010');
  assert.equal(summarizeCondition({implementation:'year',min:null,max:5}),'year at most 5');
- assert.equal(summarizeCondition({implementation:'monitored',value:true}),'monitored is yes');
+ // Was 'monitored is yes': issue #298 reports that wording as a raw value leaking into the rule list.
+ assert.equal(summarizeCondition({implementation:'monitored',value:true}),'monitored');
+ assert.equal(summarizeCondition({implementation:'monitored',value:false}),'unmonitored');
  assert.equal(summarizeSpecification(rule.specifications[1]),'Y: not year 2000–2010');
  initFields(d.specs[0],entry('monitored'));assert.deepEqual(d.specs[0].flag,{value:true});
+});
+test('enum codes read as words in labels and summaries but are saved as codes',()=>{
+ assert.deepEqual(['tba','announced','in_cinemas','released','deleted','continuing','ended','upcoming','standard','daily','anime'].map(valueLabel),
+  ['To be announced','Announced','In cinemas','Released','Deleted','Continuing','Ended','Upcoming','Standard','Daily','Anime']);
+ assert.equal(valueLabel('new_code'),'new_code');
+ assert.equal(summarizeCondition({implementation:'status',values:['in_cinemas','deleted']}),'status is In cinemas, Deleted');
+ assert.equal(summarizeCondition({implementation:'minimum_availability',values:['tba']}),'minimum availability is To be announced');
+ // Free text that happens to equal a code is the user's own word.
+ assert.equal(summarizeCondition({implementation:'genre',values:['anime']}),'genre is anime');
+ const s=newSpec(entry('series_type'));s.pick.values=['anime'];
+ assert.deepEqual(toInput(draft(s),schema,catalog).input.specifications[0].condition.values,['anime']);
+});
+test('country codes are checked before saving and the message names the specification',()=>{
+ const withCountry=[...schema,{implementation:'original_country',label:'Original country',fields:[f('values','text_list')]}];
+ const country=text=>{const s=newSpec(withCountry.at(-1));s.text.values=text;return s;};
+ const g=newSpec(entry('genre'));g.text.values='Drama';
+ for(const bad of ['us','ISLA','ISL, u1a','Í12'])assert.match(toInput(draft(g,country(bad)),withCountry,catalog).error,/^Specification 2: original countries must be three-letter/,bad);
+ assert.deepEqual(toInput(draft(country('isl, USA')),withCountry,catalog).input.specifications[0].condition.values,['isl','USA']);
+});
+test('pickers name what is missing and keep saved values that no longer exist',()=>{
+ assert.match(toInput(draft(newSpec(entry('collection'))),schema,catalog).error,/^Specification 1: choose 1 to 64 collections\.$/);
+ assert.match(toInput(draft(newSpec(entry('root_folder'))),schema,catalog).error,/^Specification 1: choose a root folder\.$/);
+ assert.equal(pickerFor('genre'),undefined);
+ const known=[{value:'5',label:'Saga'}];
+ assert.deepEqual(offeredChoices('collection',known,['9','5'],['9']),[...known,{value:'9',label:'Unavailable: ID 9'}]);
+ assert.deepEqual(offeredChoices('collection',undefined,['9'],[]),[{value:'9',label:'ID 9'}],'an unread list does not call a value unavailable');
+ assert.deepEqual(offeredChoices('root_folder',[],['/gone',''],['']),[{value:'/gone',label:'Unavailable: /gone'}]);
+ assert.equal(choiceLabel('root_folder','/tv',undefined),'/tv');
+ const rule={id:3,media_type:'movies',name:'R',remove_tags_automatically:false,tag_ids:[1],specifications:[{id:1,name:'C',negate:false,required:false,condition:{implementation:'collection',values:[5,9]}}]};
+ const d=draftFromRule(rule,schema);
+ d.specs[0].text.values='5';
+ assert.equal(d.specs[0].saved.values,'5, 9','unticking a value does not forget that the rule had it');
+ assert.equal(summarizeSpecification(rule.specifications[0],known),'C: collection is Saga, Unavailable: ID 9');
+});
+test('picker lists are read completely from the existing endpoints',async()=>{
+ const original=globalThis.fetch,paths=[];
+ const answer=body=>new Response(JSON.stringify(body),{status:200});
+ const run=async(reply,...args)=>{globalThis.fetch=async url=>{paths.push(String(url));return reply(new URL(String(url),'http://x'));};try{return await loadChoices(...args);}finally{globalThis.fetch=original;}};
+ const profiles=[{id:1,name:'HD'},{id:2,name:'UHD'}];
+ const paged=url=>{const offset=Number(url.searchParams.get('offset'));return answer({items:profiles.slice(offset,offset+1),total:2,offset,limit:1});};
+ assert.deepEqual(await run(paged,'tv','quality_profile'),{ok:true,data:[{value:'1',label:'HD'},{value:'2',label:'UHD'}]});
+ assert.equal(paths.length,2);assert.ok(paths.every(p=>p.includes('/api/v1/tv/quality-profiles?')),paths.join());
+ assert.deepEqual((await run(()=>answer([{value:-2,label:'Original'},{value:0,label:'Unknown'},{value:1,label:'English'}]),'tv','original_language')).data.map(c=>c.value),['0','1']);
+ assert.deepEqual((await run(()=>answer({items:[{id:1,tmdb_id:7000,title:'Saga'},{id:2,tmdb_id:null,title:'Local'}],total:2}),'movies','collection')).data,[{value:'7000',label:'Saga'}]);
+ assert.deepEqual((await run(()=>answer({items:[{id:4,path:'/tv'}],total:1}),'tv','root_folder')).data,[{value:'/tv',label:'/tv'}]);
+ for(const body of [{items:[],total:3},{items:null,total:0},{items:[{id:1,name:'a'},{id:1,name:'b'}],total:2}])assert.equal((await run(()=>answer(body),'tv','quality_profile')).ok,false,JSON.stringify(body));
+ assert.equal((await run(()=>new Response('{}',{status:500}),'tv','quality_profile')).ok,false);
 });

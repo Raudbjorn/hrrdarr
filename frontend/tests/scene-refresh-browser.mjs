@@ -30,7 +30,8 @@ try {
   await mode(1);
   await page.goto(origin);
   const collection = page.getByRole('complementary',{name:'Library collection'});
-  await collection.getByRole('button',{name:/Fixture series/}).click();
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  await collection.getByRole('link',{name:/Fixture series/}).click();
   const panel = page.getByRole('region',{name:'Metadata refresh'});
   const button = name => panel.getByRole('button',{name,exact:true});
   await panel.getByText('Scene mapping refresh disabled', {exact:true}).press('Enter');
@@ -44,7 +45,7 @@ try {
   assert.equal(episodes.status(), 200);
   assert.deepEqual((await episodes.json()).items.map(e=>[e.scene_season_number,e.scene_episode_number]),[[2,1],[2,2]]);
   await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:'Movies',exact:true}).click();
-  await collection.getByRole('button',{name:/Fixture movie/}).click();
+  await collection.getByRole('link',{name:/Fixture movie/}).click();
   await panel.getByText('Movie library refresh every 24 hours').waitFor();
   assert.equal(await panel.getByText(/Scene mapping refresh/).count(),0);
   assert.deepEqual(updates,[true,false,true]);

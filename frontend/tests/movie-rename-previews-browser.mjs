@@ -13,7 +13,8 @@ const domain=page.getByRole('navigation',{name:'Library type',exact:true});
 const endpoint='/api/v1/movies/rename-preview',pattern='**/api/v1/movies/rename-preview?*';
 async function request(method,path,body,status=200){const response=await page.request.fetch(`${origin}${path}`,{method,...(body===undefined?{}:{data:body})});assert.equal(response.status(),status,`${method} ${path}: ${await response.text()}`);return response.json();}
 async function configure(enabled,format){const config=await request('GET','/api/v1/movies/config/naming');return request('PUT','/api/v1/movies/config/naming',{...config,rename_enabled:enabled,standard_movie_format:format});}
-async function choose(title){await collection.getByRole('button',{name:new RegExp(`^${title}`)}).click();await detail.getByRole('heading',{name:title,exact:true}).waitFor();}
+// Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+async function choose(title){await collection.getByRole('link',{name:new RegExp(`^${title}`)}).click();await detail.getByRole('heading',{name:title,exact:true}).waitFor();}
 async function reload(){const response=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint);await panel.getByRole('button',{name:'Reload filename preview',exact:true}).click();return response;}
 async function bounded(promise,label){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label)),10000);})]);}finally{clearTimeout(timer);}}
 let release;
@@ -56,7 +57,7 @@ try{
  const draftUrl=page.url();
  const discard=[];
  page.once('dialog',dialog=>{discard.push(dialog.message());return dialog.dismiss();});
- await collection.getByRole('button',{name:/^Unchanged Preview/}).click();
+ await collection.getByRole('link',{name:/^Unchanged Preview/}).click();
  assert.deepEqual(discard,['Discard unsaved library settings?']);
  assert.equal(page.url(),draftUrl);
  assert.equal(await detail.getByLabel('Minimum availability',{exact:true}).inputValue(),'announced');

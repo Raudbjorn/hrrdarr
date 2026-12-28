@@ -319,7 +319,7 @@ async fn app(label: &str) -> App {
             Value::Null,
         ),
     ] {
-        let mut body = json!({"name":"owned","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }
@@ -608,7 +608,7 @@ async fn provider_api_validates_and_tests_nzbget_configuration() {
     let base = &app.base;
     let origin = app.state.origin.lock().unwrap().clone();
     let create = |settings: Value, credentials: Value| {
-        let mut body = json!({"name":"nzbget","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("nzbget {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }

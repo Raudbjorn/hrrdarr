@@ -17,7 +17,8 @@ const tvPanel=page.getByRole('region',{name:'Series rename',exact:true});
 const moviePanel=page.getByRole('region',{name:'Movie filename preview',exact:true});
 async function request(method,path,body,status=200){const r=await page.request.fetch(`${origin}${path}`,{method,...(body===undefined?{}:{data:body})});assert.equal(r.status(),status,`${method} ${path}: ${await r.text()}`);return r.json();}
 async function exists(p){try{await stat(p);return true;}catch{return false;}}
-async function choose(title){await collection.getByRole('button',{name:new RegExp(`^${title}`)}).click();await detail.getByRole('heading',{name:title,exact:true}).waitFor();}
+// Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+async function choose(title){await collection.getByRole('link',{name:new RegExp(`^${title}`)}).click();await detail.getByRole('heading',{name:title,exact:true}).waitFor();}
 async function importFile(target,source,destination){const op=await request('POST','/api/v1/imports',{target,source,destination,mode:'copy'},202);assert.equal((await request('POST',`/api/v1/imports/${op.id}/execute`)).status,'complete');}
 try{
  // ---- TV ----

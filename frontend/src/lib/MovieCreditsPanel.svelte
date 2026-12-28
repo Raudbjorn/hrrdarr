@@ -97,5 +97,5 @@
   li div { min-width: 0; overflow-wrap: anywhere; }
   .headshot { display: block; width: 4rem; height: 6rem; flex: 0 0 4rem; border-radius: .25rem; overflow: hidden; }
   p { margin-block: .35rem; }
-  .department, .link-note { color: #526574; font-size: .85rem; }
+  .department, .link-note { color:var(--muted, #526574); font-size: .85rem; }
 </style>

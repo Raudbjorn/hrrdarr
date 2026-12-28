@@ -18,6 +18,8 @@
   import ArtworkImage from './ArtworkImage.svelte';
   import type { CollectionMovie } from './api.generated';
 
+  // A collection another workspace asked to open; taken once, so a later visit starts normally.
+  let { target = null, ontaken }: { target?: number | null; ontaken?: () => void } = $props();
   const LOOKUP_MAX_PAGES = 10;
 
   let items = $state<MovieCollection[]>([]), total = $state(0), page = $state(0);
@@ -217,6 +219,7 @@
 
   onMount(() => {
     void loadList(); void loadLookups(); void resumeRefresh();
+    if (target !== null) { openDetail(target); ontaken?.(); }
     return () => { alive = false; ++listVersion; ++detailVersion; stopPolling(); };
   });
 </script>
@@ -378,5 +381,5 @@
   .member-poster { display: block; width: 3rem; height: 4.5rem; flex: 0 0 3rem; border-radius: .2rem; overflow: hidden; }
   .member-body { min-width: 0; overflow-wrap: anywhere; }
   .member-body p { margin-block: .25rem; }
-  .secondary, .ratings { color: #526574; }
+  .secondary, .ratings { color:var(--muted, #526574); }
 </style>
