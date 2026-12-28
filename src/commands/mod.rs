@@ -837,13 +837,13 @@ async fn queue(
                 .query(
                     concat!("SELECT r.id,r.movie_id,e.episode_id,d.status,
                      EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id),
-                     EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.client_revision AND p.enabled=1 AND p.implementation IN ('sabnzbd','nzbget'))
+                     EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.tracking_revision AND p.enabled=1 AND p.implementation IN ('sabnzbd','nzbget'))
                      AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id),
                      ", names::target_name_sql!("r.movie_id", "=e.episode_id"), "
-                     FROM rss_candidates r
+                     FROM tracked_downloads r
                      LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
                      LEFT JOIN download_processing d ON d.candidate_id=r.id
-                     WHERE r.client_id=? AND r.observed_hash=? AND r.client_revision=?
+                     WHERE r.client_id=? AND r.observed_hash=? AND r.tracking_revision=?
                          AND r.media_type=? AND r.status='observed'
                          AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
                      ORDER BY e.episode_id LIMIT 1"),

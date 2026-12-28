@@ -1021,7 +1021,7 @@ async fn successor_admission(tx: &Connection, request: &Request, previous: &str)
     let current = tx
         .query(
             "WITH RECURSIVE ancestry(id,previous,depth) AS (SELECT id,supersedes_command_id,1 FROM downloaded_scan_commands WHERE id=?5 UNION ALL SELECT a.id,a.supersedes_command_id,x.depth+1 FROM downloaded_scan_commands a JOIN ancestry x ON a.id=x.previous WHERE x.depth<1024)
-             SELECT EXISTS(SELECT 1 FROM rss_candidates r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=?1 AND r.status='observed' AND r.media_type=?2 AND r.client_id=?3 AND r.observed_hash=?4 AND v.enabled=1 AND v.revision=r.client_revision),
+             SELECT EXISTS(SELECT 1 FROM tracked_downloads r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=?1 AND r.status='observed' AND r.media_type=?2 AND r.client_id=?3 AND r.observed_hash=?4 AND v.enabled=1 AND v.revision=r.tracking_revision),
              coalesce((SELECT d.status='checking' OR (d.scan_command_id IS NOT NULL AND d.scan_command_id NOT IN (SELECT id FROM ancestry)) FROM download_processing d WHERE d.candidate_id=?1),0),
              EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=?1 AND s.status IN ('queued','running','retry_wait'))",
             params![
