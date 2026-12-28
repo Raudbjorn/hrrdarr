@@ -703,10 +703,16 @@ async fn both_domain_decisions_and_real_search_consumer() {
     // below every allowed quality. Upgrades still have to be on.
     for (change, allowed) in [
         ("UPDATE file_metadata SET quality_id=NULL", true),
-        ("UPDATE file_metadata SET quality_id=30", true),
+        ("UPDATE file_metadata SET quality_id=1", true),
         ("DELETE FROM file_metadata", true),
-        ("UPDATE quality_profiles SET upgrade_allowed=0", false),
-        ("UPDATE quality_profiles SET upgrade_allowed=1", true),
+        (
+            "UPDATE quality_profile_policies SET upgrade_allowed=0",
+            false,
+        ),
+        (
+            "UPDATE quality_profile_policies SET upgrade_allowed=1",
+            true,
+        ),
     ] {
         c.execute(change, ()).await.unwrap();
         let decision = search::evaluate(
