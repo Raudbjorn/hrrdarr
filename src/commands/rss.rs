@@ -171,6 +171,8 @@ pub struct RssCandidate {
     pub created_at: i64,
     pub updated_at: i64,
     pub error_code: Option<String>,
+    /// The download that still holds the target of a release refused with `target_conflict`.
+    pub held_by: Option<crate::search::TargetHolder>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -886,6 +888,7 @@ async fn candidate(c: &Connection, id: Uuid) -> Result<CandidateWork> {
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
         error_code: row.get(15)?,
+        held_by: None,
     };
     let payload = row.get(16)?;
     let identity = row
@@ -936,6 +939,13 @@ pub(super) async fn public_candidate(c: &Connection, id: Uuid) -> Result<RssCand
                 },
             });
         }
+    }
+    if receipt.error_code.as_deref() == Some("target_conflict")
+        && let Some(target) = &receipt.target
+    {
+        receipt.held_by = crate::search::target_holder(c, Some(id), target)
+            .await
+            .map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.0))?;
     }
     Ok(receipt)
 }
@@ -1191,26 +1201,9 @@ fn automatic_selection(p: &RssCandidate) -> bool {
 // Match both target-ownership triggers in 0054. Coverage must belong to this exact
 // prior receipt. Neither a terminal scan status nor a matching path releases a target.
 async fn target_owned(c: &Connection, id: Uuid, target: &ReleaseTarget) -> Result<bool> {
-    let (source, key): (String, libsql::Value) = match target {
-        ReleaseTarget::Movies { movie_id } => {
-            ("rss_candidates c WHERE c.movie_id=?".into(), (*movie_id).into())
-        }
-        ReleaseTarget::Tv { episode_ids, .. } => (
-            "rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE e.episode_id IN (SELECT value FROM json_each(?))".into(),
-            serde_json::to_string(episode_ids).map_err(|_| bad())?.into(),
-        ),
-    };
-    let sql = format!(
-        "SELECT 1 FROM {source} AND c.id!=? AND c.status IN ('prepared','submitting','reconciling','observed','needs_attention')
-         AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=c.id AND f.replacement IN ('admitted','released'))
-         AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
-             JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete')
-         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id) LIMIT 1"
-    );
-    Ok(c.query(&sql, params![key, id.to_string()])
-        .await?
-        .next()
-        .await?
+    Ok(crate::search::target_holder(c, Some(id), target)
+        .await
+        .map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.0))?
         .is_some())
 }
 
@@ -1864,6 +1857,17 @@ async fn process_candidate(
         }
         if p.status=="pending" {
             if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
+            // A delayed replacement was offered before the failures that came since.
+            let exhausted=match &p.origin {
+                // Someone who asked for this release decides about the failures before it.
+                super::search::CandidateOrigin::Rss=>!current.public.queue_grab_requested&&!super::failures::within_limit(&tx,p.source.indexer_id,movie,&episodes,timestamp).await?,
+                super::search::CandidateOrigin::Search{command_id,..}=>super::failures::replacement_exhausted(&tx,*command_id,p.source.indexer_id,&target,timestamp).await?,
+            };
+            if exhausted {
+                // A decision about the title, like the policy reasons, not an error of this receipt.
+                tx.execute("UPDATE rss_candidates SET decision_reasons_json='[\"failed_download_limit\"]' WHERE id=?",[p.id.to_string()]).await?;
+                candidate_state(&tx,p.id,"rejected",None,None).await?;return Ok(false)
+            }
             if matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             tx.execute("DELETE FROM rss_candidate_episodes WHERE candidate_id=? AND episode_id NOT IN (SELECT value FROM json_each(?))",params![p.id.to_string(),serde_json::to_string(&episodes).map_err(|_|bad())?]).await?;
             tx.execute("UPDATE rss_candidates SET series_id=?,movie_id=?,updated_at=? WHERE id=?",params![series,movie,now()?,p.id.to_string()]).await?;

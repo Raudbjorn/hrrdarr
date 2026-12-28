@@ -159,7 +159,7 @@ async fn failed_history_requires_a_current_owned_receipt() {
         assert_eq!(code, 200, "{page}");
         assert_eq!(page["queued_ids"], expected);
     }
-    assert_eq!(count(&app.db,"SELECT count(*) FROM download_failures WHERE manual=1 AND replacement='disabled' AND blocklisted=0").await,2);
+    assert_eq!(count(&app.db,"SELECT count(*) FROM download_failures WHERE manual=1 AND replacement!='disabled' AND blocklisted=1").await,2);
 }
 
 #[tokio::test]

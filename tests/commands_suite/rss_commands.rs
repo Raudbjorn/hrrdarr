@@ -663,7 +663,7 @@ impl CapacityCase {
         tx.execute_batch(
             "UPDATE rss_candidates SET status='prepared',not_before=NULL,
                submission_identity_json=json_object('version',1,'target',json_object('media_type','movie','id',movie_id),
-                 'hashes',json_array(printf('%040x',movie_id)),'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
+                 'hashes',json_array(substr(fingerprint,-40)),'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
              WHERE status='pending';
              INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
                SELECT client_id,json_extract(submission_identity_json,'$.hashes[0]'),id FROM rss_candidates WHERE status='prepared';
@@ -714,6 +714,97 @@ impl CapacityCase {
         assert_eq!(code, 200, "{updated}");
         assert_eq!(updated["pending"], 0, "{updated}");
     }
+}
+
+/// #450: a failure frees its movie for RSS, but not without end.
+#[tokio::test]
+async fn rss_stops_after_too_many_failed_downloads_of_a_title() {
+    for (failures, status) in [(5, "observed"), (6, "rejected")] {
+        let case = CapacityCase::new().await;
+        for _ in 0..failures {
+            case.park(1, 64).await;
+            case.c
+                .execute(
+                    "UPDATE rss_candidates SET movie_id=1 WHERE status='pending'",
+                    (),
+                )
+                .await
+                .unwrap();
+            case.observe_parked().await;
+            case.c
+                .execute(
+                    "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+                     SELECT id,unixepoch(),0,1,'skipped' FROM rss_candidates
+                     WHERE status='observed' AND id NOT IN (SELECT candidate_id FROM download_failures)",
+                    (),
+                )
+                .await
+                .unwrap();
+        }
+        let done = case.run("movies").await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let (_, page) = request(
+            &case.base,
+            "GET",
+            &format!(
+                "/api/v1/rss/candidates?command_id={}",
+                done["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        let receipt = &page["items"][0];
+        assert_eq!(receipt["status"], status, "{failures}: {page}");
+        let refused = receipt["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("failed_download_limit")));
+        assert_eq!(refused, failures == 6, "{page}");
+        assert_eq!(
+            case.remote.adds.lock().unwrap().len(),
+            usize::from(failures == 5)
+        );
+    }
+}
+
+/// #450: a failed pack is searched for by episode, without those nobody monitors.
+#[tokio::test]
+async fn a_failed_pack_gets_a_replacement_search_for_each_monitored_episode() {
+    let case = CapacityCase::new().await;
+    let done = case.run("tv").await;
+    assert_eq!(done["observed"], 1, "{done}");
+    // The feed has single episodes only, so widen the receipt it left.
+    case.c
+        .execute_batch(
+            "DROP TRIGGER rss_episode_insert; DROP TRIGGER rss_selected_episode_insert;
+             UPDATE series SET monitored=1;
+             UPDATE episodes SET monitored=0;
+             INSERT INTO episodes(id,series_id,season,number,title,monitored)
+               SELECT e.id+900+n.value,e.series_id,e.season,e.number+900+n.value,'More',1
+               FROM rss_candidate_episodes x JOIN episodes e ON e.id=x.episode_id, json_each('[1,2]') n;
+             INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)
+               SELECT x.candidate_id,x.series_id,e.id FROM rss_candidate_episodes x JOIN episodes e ON e.title='More';
+             INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+               SELECT id,unixepoch(),0,1,'pending' FROM rss_candidates WHERE media_type='tv' AND status='observed';",
+        )
+        .await
+        .unwrap();
+    for _ in 0..16 {
+        if scalar(&case.c, "SELECT count(*) FROM search_commands").await > 0 {
+            break;
+        }
+        case.driver.step().await.unwrap();
+    }
+    // Each one once, and each tied to the failure, so that its policy can still stop it.
+    let searched = "SELECT count(DISTINCT s.requested_episode_id) FROM search_commands s JOIN episodes e ON e.id=s.requested_episode_id JOIN download_failure_searches x ON x.command_id=s.id WHERE e.title='More' AND s.mode='automatic'";
+    assert_eq!(scalar(&case.c, searched).await, 2);
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM search_commands").await,
+        2
+    );
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM download_failures f JOIN search_commands s ON s.id=f.command_id WHERE f.replacement='admitted'").await,
+        1
+    );
 }
 
 #[tokio::test]
