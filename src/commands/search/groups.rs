@@ -206,9 +206,7 @@ async fn source(
             skipped.push(skip("indexer_backoff"));
             continue;
         }
-        if c.query("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM provider_scope_tags WHERE provider_id=?1 AND media_type='tv')
-            OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
-                WHERE pt.provider_id=?1 AND pt.media_type='tv' AND st.series_id=?2)",params![indexer.to_string(),series]).await?.next().await?.is_none() {
+        if !crate::providers::indexer_matches_owner(c, indexer, MediaDomain::Tv, series).await? {
             skipped.push(skip("tag_mismatch"));
             continue;
         }

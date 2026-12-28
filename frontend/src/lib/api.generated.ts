@@ -1498,7 +1498,11 @@ export type ProviderPathPreview = { provider_id: string, provider_revision: numb
 
 export type ProviderPreset = { key: string, name: string, implementation: ProviderImplementation, enabled: boolean, endpoint: string | null, endpoint_hint: string | null, defaults: PresetScope, };
 
-export type ProviderQuery = { enabled_clients?: boolean, limit?: number, offset?: number, media_type?: MediaDomain, };
+export type ProviderQuery = {
+/**
+ * Episode (tv) or movie ID for indexer tag filtering.
+ */
+search_target_id?: number, enabled_clients?: boolean, limit?: number, offset?: number, media_type?: MediaDomain, };
 
 export type ProviderRevision = { revision: number, };
 
