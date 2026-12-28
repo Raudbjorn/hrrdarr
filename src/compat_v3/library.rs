@@ -326,6 +326,31 @@ impl Pages {
     }
 }
 
+/// A stored UTC time as RFC 3339. JavaScript clients read the zoneless `YYYY-MM-DD HH:MM:SS`
+/// form as local time, and strict parsers refuse it. Anything unreadable is passed through.
+fn instant(stored: Option<String>) -> Option<String> {
+    use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
+    stored.map(|raw| {
+        DateTime::parse_from_rfc3339(&raw)
+            .map(|t| t.to_utc())
+            .ok()
+            .or_else(|| {
+                ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"]
+                    .iter()
+                    .find_map(|f| NaiveDateTime::parse_from_str(&raw, f).ok())
+                    .or_else(|| {
+                        NaiveDate::parse_from_str(&raw, "%Y-%m-%d")
+                            .ok()
+                            .map(|day| day.and_time(NaiveTime::MIN))
+                    })
+                    .map(|t| t.and_utc())
+            })
+            .map_or(raw, |t: DateTime<Utc>| {
+                t.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+            })
+    })
+}
+
 fn stats(s: &native::Statistics) -> Value {
     let mut result = json!({"episodeFileCount":s.episode_file_count,"episodeCount":s.episode_count,"totalEpisodeCount":s.total_episode_count});
     if let Some(count) = s.season_count {
@@ -438,7 +463,7 @@ async fn membership_page(
             .into_iter()
             .map(wire_id)
             .collect::<Result<Vec<_>>>()?;
-        let mut row = json!({"id":wire_id(item.id)?,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":s.added,"runtime":item.runtime});
+        let mut row = json!({"id":wire_id(item.id)?,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":instant(s.added.clone()),"runtime":item.runtime});
         let fields = if app.is_tv() {
             let seasons=item.seasons.unwrap_or_default().into_iter().map(|season|json!({"seasonNumber":season.number,"monitored":season.monitored,"statistics":stats(&season.statistics)})).collect::<Vec<_>>();
             // Sonarr always reports a boolean. An unset choice puts nothing in season folders.
@@ -459,7 +484,7 @@ async fn membership_page(
                 .minimum_availability
                 .as_deref()
                 .map(|m| if m == "in_cinemas" { "inCinemas" } else { m });
-            let mut fields = json!({"inCinemas":cinema,"digitalRelease":digital,"physicalRelease":physical,"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk,"ratings":v3_ratings(&ratings.as_deref().and_then(crate::metadata::description::parse_ratings).unwrap_or_default())});
+            let mut fields = json!({"inCinemas":instant(cinema),"digitalRelease":instant(digital),"physicalRelease":instant(physical),"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk,"ratings":v3_ratings(&ratings.as_deref().and_then(crate::metadata::description::parse_ratings).unwrap_or_default())});
             // Radarr omits unknown descriptive facts rather than sending null.
             for (key, value) in [
                 ("originalTitle", original),
@@ -598,7 +623,7 @@ fn episode_output(
         let file_id = wire_id(e.episode_file_id.unwrap_or(0))?;
         let mut row = json!({"id":wire_id(e.id)?,"seriesId":series_id,"seasonNumber":e.season,"episodeNumber":e.number,"title":e.title,
             "monitored":e.monitored,"hasFile":e.has_file,"episodeFileId":file_id,"episodeFile":by_id.get(&i64::from(file_id)),
-            "tvdbId":e.tvdb_id.map(wire_id).transpose()?,"airDate":e.air_date,"airDateUtc":e.air_date_utc,"lastSearchTime":e.last_search_time,
+            "tvdbId":e.tvdb_id.map(wire_id).transpose()?,"airDate":e.air_date,"airDateUtc":instant(e.air_date_utc),"lastSearchTime":instant(e.last_search_time),
             "runtime":e.runtime,"finaleType":e.finale_type,"overview":e.overview,"absoluteEpisodeNumber":e.absolute_episode_number,
             "sceneAbsoluteEpisodeNumber":e.scene_absolute_episode_number,"sceneEpisodeNumber":e.scene_episode_number,
             "sceneSeasonNumber":e.scene_season_number,"unverifiedSceneNumbering":e.unverified_scene_numbering,"images":e.images});
@@ -697,7 +722,7 @@ fn file_output(
         row["path"] = json!(f.path);
         row["relativePath"] = json!(f.relative_path);
         row["size"] = json!(f.size);
-        row["dateAdded"] = json!(f.date_added);
+        row["dateAdded"] = json!(instant(f.date_added));
         row["releaseGroup"] = json!(f.release_group);
         row["qualityCutoffNotMet"] = json!(f.quality_cutoff_not_met);
         if let Some(languages) = f.languages {
@@ -1241,4 +1266,24 @@ async fn monitor(
     let mut output = Output::default();
     episode_output(rows, BTreeMap::new(), &mut output)?;
     output.finish(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instant;
+
+    #[test]
+    fn stored_times_become_rfc3339_utc() {
+        for (stored, wire) in [
+            ("2009-02-18 02:00:00", "2009-02-18T02:00:00Z"),
+            ("2009-02-18T02:00:00", "2009-02-18T02:00:00Z"),
+            ("2009-02-18T02:00:00.500Z", "2009-02-18T02:00:00.500Z"),
+            ("2009-02-18T04:00:00+02:00", "2009-02-18T02:00:00Z"),
+            ("2026-12-15", "2026-12-15T00:00:00Z"),
+            ("soon", "soon"),
+        ] {
+            assert_eq!(instant(Some(stored.into())).as_deref(), Some(wire));
+        }
+        assert_eq!(instant(None), None);
+    }
 }

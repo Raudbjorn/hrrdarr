@@ -786,6 +786,7 @@ mod credits;
 mod failures;
 mod file_deletion;
 mod imports;
+mod instants;
 mod long_lists;
 mod lookup;
 mod manual;
