@@ -230,6 +230,31 @@ impl Dispatcher {
                 == Err(script::ScriptError::NotAllowed)
     }
 
+    pub(super) async fn describe_script(&self, mut n: Notification) -> Notification {
+        if n.implementation == "custom_script" {
+            let path = match n.settings.get("path") {
+                Some(super::model::SettingValue::Text(path)) => path.as_str(),
+                _ => "",
+            };
+            // Never probe a caller-supplied filesystem path outside the operator's list.
+            if script::check_allowed(path, &self.script_allowlist).is_err() {
+                n.script_warning = Some("script_not_allowed".into());
+            } else {
+                let path = path.to_owned();
+                let executable = tokio::task::spawn_blocking(move || {
+                    use rustix::fs::{Access, AtFlags, CWD, accessat};
+                    std::path::Path::new(&path).is_file()
+                        && accessat(CWD, path.as_str(), Access::EXEC_OK, AtFlags::EACCESS).is_ok()
+                })
+                .await;
+                if !matches!(executable, Ok(true)) {
+                    n.script_warning = Some("script_unavailable".into());
+                }
+            }
+        }
+        n
+    }
+
     /// Performs the I/O for one message. `Ok(false)` means the implementation had nothing to send.
     pub async fn send(&self, rt: &Runtime, msg: &Message) -> Result<bool, DeliveryError> {
         self.send_tracked(rt, msg, None).await

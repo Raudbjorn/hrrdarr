@@ -27,7 +27,7 @@ are rejected rather than using implicit precedence. For example:
 
 List responses are `{items,total,offset,limit}`. Default limit is 100, permitted
 range 1–500; offset is a nonnegative 32-bit integer. Ordering is series ID, season,
-episode number, then ID. Count and page share one read transaction. An explicit
+episode number, then ID. Set `descending=true` to reverse this order before paging. Count and page share one read transaction. An explicit
 ID selector accepts 1–200 distinct positive IDs; it returns matching rows, so
 missing IDs can produce an empty/subset list. A missing detail ID returns 404.
 File selection returns every episode associated with the TV file, including
@@ -59,7 +59,7 @@ not a deferred command status.
 Each native episode contains:
 
 - Core: `id`, `series_id`, `season`, `number`, `title`, `monitored`.
-- File relation: nullable `episode_file_id`, `has_file`, nullable `file_path`.
+- File relation: nullable `episode_file_id`, `has_file`, nullable `file_path` and `quality_name` from the TV quality definition when recorded.
 - Catalog: nullable `tvdb_id`, `air_date`, `air_date_utc`, `last_search_time`,
   `runtime` (minutes), `finale_type`, `overview`.
 - Numbering: nullable `absolute_episode_number`, `scene_absolute_episode_number`,

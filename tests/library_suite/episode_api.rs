@@ -63,6 +63,7 @@ async fn episode_http_selectors_projections_atomic_monitoring_and_budgets() -> R
         UPDATE series SET runtime=0 WHERE id=1;
         INSERT INTO seasons VALUES(1,0,1),(1,1,1),(2,1,1);
         INSERT INTO episode_files VALUES(7,1,'/tv/pack.mkv');
+        INSERT INTO file_metadata(media_type,episode_file_id,quality_id) VALUES('tv',7,4);
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored) VALUES
         (1,1,0,1,'Special',7,1),(2,1,0,2,'Special two',7,1),(3,1,1,1,'Absent',NULL,1),(4,2,1,1,'Other',NULL,1);
         INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,99,'Movie');
@@ -89,10 +90,14 @@ async fn episode_http_selectors_projections_atomic_monitoring_and_budgets() -> R
     assert_eq!(status, 200);
     assert_eq!(page["total"], 3);
     assert_eq!(page["items"][0]["id"], 2);
+    assert_eq!(page["items"][0]["quality_name"], "HDTV-720p");
     assert!(page["items"][0].get("series").is_none());
     assert!(page["items"][0].get("images").is_none());
     assert!(page["items"][0].get("episode_file").is_none());
     for (selector, expected) in [
+        // Reverse the whole series before pagination, including the order within specials.
+        ("series_id=1&descending=true&limit=2", vec![3, 2]),
+        ("series_id=1&descending=true&limit=2&offset=2", vec![1]),
         ("series_id=1&season=0", vec![1, 2]),
         ("series_id=1&season=1", vec![3]),
         ("episode_file_id=7", vec![1, 2]),

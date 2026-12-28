@@ -117,6 +117,7 @@ pub struct Episode {
     pub episode_file_id: Option<i64>,
     pub has_file: bool,
     pub file_path: Option<String>,
+    pub quality_name: Option<String>,
     pub tvdb_id: Option<i64>,
     pub air_date: Option<String>,
     pub air_date_utc: Option<String>,
@@ -159,6 +160,9 @@ pub struct Includes {
 pub struct ListQuery {
     series_id: Option<i64>,
     season: Option<i64>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    descending: bool,
     episode_ids: Option<String>,
     episode_file_id: Option<i64>,
     #[serde(default)]
@@ -218,13 +222,14 @@ pub fn router(db: Arc<Database>) -> Router {
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(db)
 }
-const SELECT: &str = "SELECT e.id,e.series_id,e.season,e.number,e.title,e.monitored,e.episode_file_id,f.path,e.tvdb_id,e.air_date,e.air_date_utc,e.last_search_time,e.runtime,e.finale_type,e.overview,e.absolute_episode_number,e.scene_absolute_episode_number,e.scene_episode_number,e.scene_season_number,e.unverified_scene_numbering,e.images_json,s.tvdb_id,s.title,s.year,s.path,s.poster,s.monitored,s.runtime FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=e.series_id";
+const SELECT: &str = "SELECT e.id,e.series_id,e.season,e.number,e.title,e.monitored,e.episode_file_id,f.path,e.tvdb_id,e.air_date,e.air_date_utc,e.last_search_time,e.runtime,e.finale_type,e.overview,e.absolute_episode_number,e.scene_absolute_episode_number,e.scene_episode_number,e.scene_season_number,e.unverified_scene_numbering,e.images_json,s.tvdb_id,s.title,s.year,s.path,s.poster,s.monitored,s.runtime,q.title FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=e.series_id LEFT JOIN file_metadata fm ON fm.media_type='tv' AND fm.episode_file_id=f.id LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id";
 pub(crate) async fn fetch(
     conn: &Connection,
     filter: &str,
     mut values: Vec<Value>,
     limit: i64,
     offset: i64,
+    descending: bool,
     includes: &Includes,
 ) -> Result<Vec<Episode>> {
     values.push(Value::Integer(limit));
@@ -239,7 +244,17 @@ pub(crate) async fn fetch(
             "NULL,NULL,NULL,NULL,NULL,NULL,NULL",
         );
     }
-    let mut rows=conn.query(&format!("{select} WHERE {filter} ORDER BY e.series_id,e.season,e.number,e.id LIMIT ? OFFSET ?"),values).await?;
+    let order = if descending {
+        "e.series_id DESC,e.season DESC,e.number DESC,e.id DESC"
+    } else {
+        "e.series_id,e.season,e.number,e.id"
+    };
+    let mut rows = conn
+        .query(
+            &format!("{select} WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?"),
+            values,
+        )
+        .await?;
     let mut items = Vec::new();
     let mut response_bytes = 1024usize;
     while let Some(row) = rows.next().await? {
@@ -284,6 +299,7 @@ pub(crate) async fn fetch(
             episode_file_id: file_id,
             has_file: file_id.is_some(),
             file_path: path.clone(),
+            quality_name: row.get(28)?,
             tvdb_id: row.get(8)?,
             air_date: row.get(9)?,
             air_date_utc: row.get(10)?,
@@ -393,6 +409,7 @@ async fn list(
         values,
         i64::from(q.limit),
         i64::from(q.offset),
+        q.descending,
         &includes,
     )
     .await?;
@@ -414,6 +431,7 @@ async fn detail(State(db): State<Arc<Database>>, Path(raw): Path<String>) -> Res
             vec![Value::Integer(id)],
             1,
             0,
+            false,
             &Includes {
                 include_series: true,
                 include_episode_file: true,
@@ -486,6 +504,7 @@ pub(crate) async fn set_monitoring(
             values.clone(),
             MAX_IDS as i64,
             0,
+            false,
             &Includes::default(),
         )
         .await?;
@@ -499,7 +518,7 @@ pub(crate) async fn set_monitoring(
             )
             .await?;
         }
-        fetch(&tx, &filter, values, MAX_IDS as i64, 0, &includes).await
+        fetch(&tx, &filter, values, MAX_IDS as i64, 0, false, &includes).await
     }
     .await;
     match result {
