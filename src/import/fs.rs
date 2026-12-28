@@ -9,11 +9,24 @@ use std::{
     io::{Read, Seek, Write},
     os::unix::fs::MetadataExt,
     path::{Component, Path},
-    time::{Duration, Instant},
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 const TRANSFER_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Recorded instead of a SHA-256 for a hardlink. The link is the source file itself, so its contents
+/// are not read, and its device, inode, size and modification time show whether it changed.
+pub(crate) const UNREAD_DIGEST: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+/// More files than one import works on at a time.
+const KNOWN_DIGESTS: usize = 64;
+/// The coarsest file timestamps in use (one tick at 100 Hz), doubled.
+const TIMESTAMP_GRAIN: Duration = Duration::from_millis(20);
+/// Digests of files this process has read to the end. An entry holds only while the file's whole
+/// identity, including its change time, stays the same. It is never persisted: an import resumed
+/// after a restart reads its files again.
+static DIGESTS: Mutex<Vec<(Identity, String)>> = Mutex::new(Vec::new());
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Identity {
     dev: u64,
@@ -459,6 +472,12 @@ impl Plan {
                 check(self.source_identity.content(&Identity::read(&file)?))?;
             }
             sync(&dir)?;
+            // A new file can reuse the inode of one that an earlier test deleted.
+            #[cfg(test)]
+            if self.mode != Mode::Hardlink {
+                let new = Identity::read(&file)?;
+                BYTES_READ.lock().unwrap().remove(&(new.dev, new.ino));
+            }
             Ok(Stage {
                 directory: Identity::read(&dir)?,
                 file: Identity::read(&file)?,
@@ -489,13 +508,18 @@ impl Plan {
             )?;
             check(stage.file.same(&Identity::read(&file)?))?;
             let digest = if self.mode == Mode::Hardlink {
-                hash(&mut file)?
+                UNREAD_DIGEST.to_owned()
             } else {
                 file.set_len(0).map_err(io)?;
                 stream(&mut source, Some(&mut file))?
             };
             check(before.unchanged(&Identity::read(&source).map_err(|e| e.at(PathRole::Source))?))
                 .map_err(|e| e.at(PathRole::Source))?;
+            if self.mode != Mode::Hardlink {
+                #[cfg(test)]
+                count_read(&before);
+                remember(&source, &before, &digest);
+            }
             file.sync_all().map_err(io)?;
             sync(&dir)?;
             stage.file = Identity::read(&file)?;
@@ -509,18 +533,13 @@ impl Plan {
         (|| {
             let (_, d) = self.parents()?;
             let dir = self.stage_dir(stage, &d)?;
-            verify(
-                &mut child(&dir, "media", OFlags::RDONLY).map_err(|e| e.at(PathRole::Stage))?,
-                stage,
-            )
-            .map_err(|e| e.at(PathRole::Stage))?;
-            match fs::linkat(
-                &dir,
-                "media",
-                &d,
-                parts(&self.destination)?.1,
-                AtFlags::empty(),
-            ) {
+            let mut media =
+                child(&dir, "media", OFlags::RDONLY).map_err(|e| e.at(PathRole::Stage))?;
+            verify(&mut media, stage).map_err(|e| e.at(PathRole::Stage))?;
+            let name = parts(&self.destination)?.1;
+            match relink(&[&media], || {
+                fs::linkat(&dir, "media", &d, name, AtFlags::empty())
+            }) {
                 Ok(()) => {}
                 Err(rustix::io::Errno::EXIST) => {}
                 Err(e) => return Err(ambiguous(e)),
@@ -622,21 +641,21 @@ impl Plan {
             if optional(&dir, "source")?.is_none() {
                 let mut original = child(&s, parts(&self.source)?.1, OFlags::RDONLY)?;
                 check(self.source_identity.content(&Identity::read(&original)?))?;
-                check(hash(&mut original)? == *stage.sha256.as_ref().ok_or_else(Error::internal)?)?;
-                fs::renameat_with(
-                    &s,
-                    parts(&self.source)?.1,
-                    &dir,
-                    "source",
-                    RenameFlags::NOREPLACE,
-                )
+                check(
+                    digest_of(&mut original)?
+                        == *stage.sha256.as_ref().ok_or_else(Error::internal)?,
+                )?;
+                let name = parts(&self.source)?.1;
+                relink(&[&original], || {
+                    fs::renameat_with(&s, name, &dir, "source", RenameFlags::NOREPLACE)
+                })
                 .map_err(io)?;
                 sync(&s)?;
                 sync(&dir)?;
             }
             let mut retired = child(&dir, "source", OFlags::RDONLY)?;
             check(self.source_identity.content(&Identity::read(&retired)?))?;
-            check(hash(&mut retired)? == *stage.sha256.as_ref().ok_or_else(Error::internal)?)?;
+            check(digest_of(&mut retired)? == *stage.sha256.as_ref().ok_or_else(Error::internal)?)?;
             stage.source_retired = true;
             Ok(stage)
         })()
@@ -653,7 +672,10 @@ impl Plan {
                 let dir = self.quarantine_dir(stage, &s)?;
                 if let Some(mut file) = optional(&dir, "source")? {
                     check(self.source_identity.content(&Identity::read(&file)?))?;
-                    check(hash(&mut file)? == *stage.sha256.as_ref().ok_or_else(Error::internal)?)?;
+                    check(
+                        digest_of(&mut file)?
+                            == *stage.sha256.as_ref().ok_or_else(Error::internal)?,
+                    )?;
                     fs::unlinkat(&dir, "source", AtFlags::empty()).map_err(io)?;
                     sync(&dir)?;
                 }
@@ -687,7 +709,81 @@ impl Plan {
 fn verify(file: &mut File, stage: &Stage) -> Result<()> {
     let expected = stage.sha256.as_ref().ok_or_else(Error::internal)?;
     check(stage.file.content(&Identity::read(file)?))?;
-    check(&hash(file)? == expected)
+    if expected == UNREAD_DIGEST {
+        return Ok(());
+    }
+    check(&digest_of(file)? == expected)
+}
+fn known(identity: &Identity) -> Option<String> {
+    let digests = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = digests.iter().rev().find(|(id, _)| id.unchanged(identity));
+    known.map(|(_, digest)| digest.clone())
+}
+/// Remembers the digest of an open file that had `identity` when its last byte was read.
+fn remember(file: &File, identity: &Identity, digest: &str) {
+    // A later write in the same timestamp tick would leave the change time as it is. Let the tick
+    // pass first, so that every later write shows.
+    let changed = UNIX_EPOCH
+        + Duration::from_secs(identity.ctime.try_into().unwrap_or(0))
+        + Duration::from_nanos(identity.ctime_ns.try_into().unwrap_or(0));
+    let age = SystemTime::now().duration_since(changed);
+    std::thread::sleep(TIMESTAMP_GRAIN.saturating_sub(age.unwrap_or_default()));
+    if !Identity::read(file).is_ok_and(|now| identity.unchanged(&now)) {
+        return;
+    }
+    let mut digests = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
+    digests.retain(|(id, _)| !id.same(identity));
+    if digests.len() == KNOWN_DIGESTS {
+        digests.remove(0);
+    }
+    digests.push((identity.clone(), digest.to_owned()));
+}
+/// The SHA-256 of an open file. Reads it only if it changed since this process last read it.
+pub(crate) fn digest_of(file: &mut File) -> Result<String> {
+    match known(&Identity::read(file)?) {
+        Some(digest) => Ok(digest),
+        None => hash(file),
+    }
+}
+/// Links or renames open files. That changes their change time but not their contents, so what is
+/// known about them is kept.
+fn relink(
+    files: &[&File],
+    operation: impl FnOnce() -> rustix::io::Result<()>,
+) -> rustix::io::Result<()> {
+    let known = files.iter().map(|file| {
+        let before = Identity::read(file).ok()?;
+        let digest = known(&before)?;
+        Some((*file, before, digest))
+    });
+    let known: Vec<_> = known.collect();
+    operation()?;
+    for (file, before, digest) in known.into_iter().flatten() {
+        if let Ok(after) = Identity::read(file)
+            && before.content(&after)
+        {
+            remember(file, &after, &digest);
+        }
+    }
+    Ok(())
+}
+/// Forgets one file's digest, as a restart forgets all of them.
+#[cfg(test)]
+pub(super) fn forget_digest(dev: u64, ino: u64) {
+    let mut digests = DIGESTS.lock().unwrap();
+    digests.retain(|(id, _)| (id.dev, id.ino) != (dev, ino));
+}
+/// Bytes read from each file, by device and inode, so that tests notice an extra pass.
+#[cfg(test)]
+pub(super) static BYTES_READ: Mutex<std::collections::BTreeMap<(u64, u64), u64>> =
+    Mutex::new(std::collections::BTreeMap::new());
+#[cfg(test)]
+fn count_read(identity: &Identity) {
+    *BYTES_READ
+        .lock()
+        .unwrap()
+        .entry((identity.dev, identity.ino))
+        .or_default() += identity.size;
 }
 pub(crate) fn hash(file: &mut File) -> Result<String> {
     let before = Identity::read(file)?;
@@ -696,8 +792,11 @@ pub(crate) fn hash(file: &mut File) -> Result<String> {
     }
     file.rewind().map_err(io)?;
     let digest = stream(file, None)?;
+    #[cfg(test)]
+    count_read(&before);
     check(before.unchanged(&Identity::read(file)?))?;
     file.rewind().map_err(io)?;
+    remember(file, &before, &digest);
     Ok(digest)
 }
 fn stream(source: &mut impl Read, mut destination: Option<&mut File>) -> Result<String> {
@@ -927,7 +1026,7 @@ impl OldFile {
         (|| {
             let expected = self.digest()?;
             check(self.file.content(&Identity::read(file)?))?;
-            check(hash(file)? == expected)
+            check(digest_of(file)? == expected)
         })()
         .map_err(|e: Error| e.at(role))
     }
@@ -1045,8 +1144,10 @@ impl OldFile {
                     name,
                     OFlags::RDONLY,
                 )?)?))?;
-                fs::renameat_with(&parent, name, &dir, "original", RenameFlags::NOREPLACE)
-                    .map_err(io)?;
+                relink(&[&original], || {
+                    fs::renameat_with(&parent, name, &dir, "original", RenameFlags::NOREPLACE)
+                })
+                .map_err(io)?;
                 sync(&parent)?;
                 sync(&dir)?;
             }
@@ -1067,11 +1168,9 @@ impl Plan {
             check(old.path == self.destination)?;
             let (_, parent) = self.parents()?;
             let dir = self.stage_dir(stage, &parent)?;
-            verify(
-                &mut child(&dir, "media", OFlags::RDONLY).map_err(|e| e.at(PathRole::Stage))?,
-                stage,
-            )
-            .map_err(|e| e.at(PathRole::Stage))?;
+            let mut media =
+                child(&dir, "media", OFlags::RDONLY).map_err(|e| e.at(PathRole::Stage))?;
+            verify(&mut media, stage).map_err(|e| e.at(PathRole::Stage))?;
             let mut destination = child(&parent, parts(&self.destination)?.1, OFlags::RDONLY)?;
             let current = Identity::read(&destination)?;
             if stage.file.same(&current) {
@@ -1089,8 +1188,10 @@ impl Plan {
                 .map_err(|e| e.at(PathRole::Stage))?
                 .is_none()
             {
-                fs::linkat(&dir, "media", &dir, "original", AtFlags::empty())
-                    .map_err(|e| io(e).at(PathRole::Stage))?;
+                relink(&[&media], || {
+                    fs::linkat(&dir, "media", &dir, "original", AtFlags::empty())
+                })
+                .map_err(|e| io(e).at(PathRole::Stage))?;
                 sync(&dir).map_err(|e| e.at(PathRole::Stage))?;
             }
             verify(
@@ -1104,13 +1205,10 @@ impl Plan {
                 parts(&self.destination)?.1,
                 OFlags::RDONLY,
             )?)?))?;
-            fs::renameat_with(
-                &dir,
-                "original",
-                &parent,
-                parts(&self.destination)?.1,
-                RenameFlags::EXCHANGE,
-            )
+            let name = parts(&self.destination)?.1;
+            relink(&[&media, &destination], || {
+                fs::renameat_with(&dir, "original", &parent, name, RenameFlags::EXCHANGE)
+            })
             .map_err(ambiguous)?;
             sync(&dir).map_err(|e| e.at(PathRole::Stage))?;
             sync(&parent)?;
@@ -1159,13 +1257,10 @@ impl Plan {
                 parts(&self.destination)?.1,
                 OFlags::RDONLY,
             )?)?))?;
-            fs::renameat_with(
-                &dir,
-                "original",
-                &parent,
-                parts(&self.destination)?.1,
-                RenameFlags::EXCHANGE,
-            )
+            let name = parts(&self.destination)?.1;
+            relink(&[&original, &destination], || {
+                fs::renameat_with(&dir, "original", &parent, name, RenameFlags::EXCHANGE)
+            })
             .map_err(ambiguous)?;
             sync(&dir).map_err(|e| e.at(PathRole::Stage))?;
             sync(&parent)?;
@@ -1220,13 +1315,15 @@ impl OldFile {
                     OFlags::RDONLY,
                 )?)?))
                 .map_err(|e| e.at(PathRole::Stage))?;
-                fs::renameat_with(
-                    &source,
-                    "original",
-                    &destination,
-                    "original",
-                    RenameFlags::NOREPLACE,
-                )
+                relink(&[&original], || {
+                    fs::renameat_with(
+                        &source,
+                        "original",
+                        &destination,
+                        "original",
+                        RenameFlags::NOREPLACE,
+                    )
+                })
                 .map_err(ambiguous)?;
             }
             sync(&source).map_err(|e| e.at(PathRole::Stage))?;
