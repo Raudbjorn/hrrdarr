@@ -31,6 +31,7 @@
 /api/v1/download-processing/{id}/cancel
 /api/v1/download-refresh/schedules
 /api/v1/download-refresh/schedules/inherit
+/api/v1/downloaded-scan-tracking
 /api/v1/episodes
 /api/v1/episodes/monitor
 /api/v1/episodes/{id}

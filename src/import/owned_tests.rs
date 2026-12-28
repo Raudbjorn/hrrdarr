@@ -1304,3 +1304,79 @@ fn legacy_shared_original_survives_different_path_resume() {
         assert_eq!(count(&db, "import_history").await, 1);
     });
 }
+
+#[tokio::test]
+async fn import_notifications_freeze_file_and_client_facts() {
+    use crate::api::MediaDomain;
+    use crate::notifications::events::{self, EventKind, EventRow, Scope};
+    for (movie, shared) in [(false, false), (true, false), (false, true)] {
+        let dir = Scratch::new();
+        let db = dir.database().await;
+        let input = fixture(&dir, &db, movie, shared).await;
+        let c = db.connect().await.unwrap();
+        let domain = if movie {
+            MediaDomain::Movies
+        } else {
+            MediaDomain::Tv
+        };
+        let scope = Scope::Domain(domain);
+        c.execute("INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES(?,'test','webhook','{}',1,1)",[Uuid::new_v4().to_string()]).await.unwrap();
+        c.execute("INSERT INTO notification_scopes(notification_id,media_type,on_import,on_upgrade) SELECT id,?,1,1 FROM notifications",[scope.as_str()]).await.unwrap();
+        let target = if movie {
+            MediaTarget::Movie(1)
+        } else {
+            MediaTarget::Episode(1)
+        };
+        let op = prepare_owned(db.clone(), input)
+            .await
+            .unwrap()
+            .id
+            .to_string();
+        let (plan, stage) = stage_and_publish(&db, &op, true).await;
+        commit(&c, &op, &target, &plan, &stage, None).await.unwrap();
+        let payload = c
+            .query(
+                "SELECT payload_json FROM notification_events WHERE kind='import'",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        let event = EventRow {
+            sequence: 1,
+            kind: EventKind::Import,
+            scope,
+            subject_id: Some(1),
+            payload: serde_json::from_str(&payload).unwrap(),
+            tag_ids: None,
+        };
+        let message = events::build(&c, &event, domain).await.unwrap();
+        let file = if movie { "movieFile" } else { "episodeFile" };
+        let prefix = if movie { "radarr" } else { "sonarr" };
+        let body = &message.json;
+        assert_eq!(body[file]["quality"], "WEBDL-1080p");
+        assert_eq!(body[file]["releaseGroup"], "GROUP");
+        assert_eq!(body["downloadClient"], "Client");
+        assert_eq!(body["downloadClientType"], "qbittorrent");
+        assert!(body["downloadId"].is_string());
+        assert_eq!(
+            body["deletedFiles"].as_array().unwrap().len(),
+            usize::from(!shared)
+        );
+        if !shared {
+            assert_eq!(body["deletedFiles"][0]["quality"], "SDTV");
+        }
+        if !movie {
+            assert_eq!(body["series"]["type"], "standard");
+        }
+        assert!(message.env.contains(&(
+            format!("{prefix}_{}_releasegroup", file.to_lowercase()),
+            "GROUP".into()
+        )));
+    }
+}

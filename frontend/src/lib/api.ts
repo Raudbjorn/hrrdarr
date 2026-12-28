@@ -17,7 +17,7 @@ import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearc
 import type { ReleaseProfileTermProblem } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
 import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
-import type { DownloadedScanInput, DownloadedScanCommand, DownloadedScanQuery, DownloadedScanChildQuery, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanChildMember, ScanMemberQuery } from './api.generated';
+import type { ScanTracked, DownloadedScanInput, DownloadedScanCommand, DownloadedScanQuery, DownloadedScanChildQuery, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanChildMember, ScanMemberQuery } from './api.generated';
 import type { QualityProfile, QualityProfileInput, QualityDefinition } from './api.generated';
 import type { SearchCommandInput, SearchCommand, SearchResult, MediaTarget, ProcessingPolicy, ProcessingPolicyInput, ProcessingInput, DownloadProcessing, RssTargetInput, RssInput, RssCommand, RssCandidate, RssScheduleInput, RssSchedule, ReleasePolicy, ReleaseSearchInput, ReleaseSearchPage, QualityProfilePage, BlocklistClearCommand, BlocklistClearInput, BlocklistEntry, BlocklistIdentity, BlocklistQuery, BlocklistRemoval, MetadataCommand, MetadataCommandInput, MetadataCommandQuery, MetadataRefreshSchedule, SceneRefreshSchedule, SceneRefreshUpdate, MetadataRefreshTarget, Command, CommandInput, CommandQuery, CommandPriority, RefreshTarget, RefreshSchedule, RefreshScheduleInput, RefreshScheduleDelete, QueueSnapshot, Provider, ProviderInput, ProviderUpdate, ProviderSchema, ProviderKind, ProviderTestResult, ApiPage, MovieCredit, Episode, LibraryItem, LibraryPage, LibraryPatch, LookupResult, ManualImportRequest, MediaDomain, ApiErrorEnvelope, ImportRequest, LegacyEpisode, LegacyError, LegacySeries, Operation, TvNamingConfig, TvNamingUpdate, TvNamingExamples, TvNamingExamplesQuery, MovieNamingConfig, MovieNamingUpdate, MovieNamingExamples, TitleFolder, MovieNamingExamplesQuery, RootFolder, RootUsage, RescanBatch, RescanCommand } from './api.generated';
 
@@ -489,6 +489,21 @@ const scanPage = (query: { limit?: number; offset?: number } | undefined, extra:
 const validScanPage = (query: { limit?: number; offset?: number } | undefined) => !query
   || ((query.limit === undefined || (Number.isInteger(query.limit) && query.limit >= 1 && query.limit <= 100))
     && (query.offset === undefined || (Number.isInteger(query.offset) && query.offset >= 0 && query.offset <= 100_000)));
+export async function resolveScanTracking(provider_id:string, remote_id:string, implementation:string):Promise<Result<string>> {
+  if (scanRemote(remote_id)) return {ok:true,data:remote_id};
+  if (implementation==='sabnzbd') {
+    if (!/^[!-~]{1,128}$/.test(remote_id)) return {ok:false,error:'Enter the SABnzbd job ID without spaces, for example SABnzbd_nzo_hhh1.'};
+  } else if (implementation==='nzbget') {
+    if (!/^[0-9]{1,10}$/.test(remote_id)||Number(remote_id)<1||Number(remote_id)>2147483647)
+      return {ok:false,error:'Enter a positive NZBGet job number up to 2147483647.'};
+  } else return {ok:false,error:'The download ID must be a lowercase 40- or 64-character hexadecimal hash.'};
+  if (!scanId(provider_id)) return {ok:false,error:'Choose a listed download client.'};
+  const result=await request<ScanTracked>('/api/v1/downloaded-scan-tracking',{provider_id,remote_id},'POST',true);
+  if (!result.ok) return result;
+  if (result.data?.provider_id!==provider_id||!scanRemote(result.data.remote_id))
+    return {ok:false,error:'The server returned an invalid download identity. No scan was submitted.'};
+  return {ok:true,data:result.data.remote_id};
+}
 export const createDownloadedScanCommand = (domain: MediaDomain, input: DownloadedScanInput) => {
   if (!scanDomain(domain)) return scanError<DownloadedScanCommand>('Choose TV or movies.');
   if (!scanId(input.id)) return scanError<DownloadedScanCommand>('Invalid command ID.');

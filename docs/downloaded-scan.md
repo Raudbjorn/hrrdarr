@@ -417,6 +417,13 @@ also remains visible through the existing receipt reader until a successor compl
 
 ## Tracked requests
 
+For SABnzbd and NZBGet, the form accepts the native job ID. Before saving a pending
+request it posts `{provider_id, remote_id}` to `/api/v1/downloaded-scan-tracking`.
+The server uses the configured provider’s identity function and returns the same
+shape with the canonical digest. This conversion does not verify that a job exists.
+The form still accepts an existing lowercase 40- or 64-digit hex identifier directly.
+Scan admission, retries and successor scans always use that canonical form.
+
 `src/commands/downloaded_scan/receipt.rs`. `tracked` resolves strictly by provider + remote id
 (unique per client across domains) at discovery, read-only:
 
