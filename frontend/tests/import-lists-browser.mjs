@@ -217,7 +217,7 @@ try{
 
  // --- Second sync: finished items keep their state, so nothing is added again and no duplicates appear.
  await panel.getByRole('button',{name:'Sync now TV feed',exact:true}).click();
- await status('TV feed').getByText(/^Succeeded: fetched 2, added 0, already in library 0, excluded 0, unresolved 0, failed 0, pending 0/).waitFor();
+ await status('TV feed').getByText(/^Succeeded: fetched 2, added 0, already in library 0, excluded 0, unresolved 0, failed 0, pending 0, unchanged 2/).waitFor();
  assert.equal((await library('tv')).filter(s=>[202,203].includes(s.tvdb_id)).length,2);
  assert.deepEqual((await items(tvList.id)).map(i=>i.state),['added','added'],'finished items keep their state');
 
