@@ -693,7 +693,8 @@ pub(crate) async fn existing(
                 .map_err(|_| crate::search::SearchError("existing_languages_invalid"))
         })
         .transpose()?;
-    if !tv {
+    // A stored list, even an empty one, is a statement about this file and stays as it is.
+    if !tv && languages.is_none() {
         assume_original(&mut languages, row.get(12)?);
     }
     Ok(Evidence {
