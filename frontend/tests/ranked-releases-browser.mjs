@@ -1,7 +1,7 @@
 // Run from frontend with node tests/ranked-releases-browser.mjs.
 import assert from 'node:assert/strict';
 import {createServer} from 'vite';
-import {chromium} from 'playwright';
+import {launchChromium} from './playwright.mjs';
 import {randomUUID} from 'node:crypto';
 
 const server=await createServer({server:{port:0,hmr:false},plugins:[{
@@ -16,7 +16,7 @@ const server=await createServer({server:{port:0,hmr:false},plugins:[{
 let browser;
 try {
   await server.listen();
-  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+  browser=await launchChromium();
   for(const media of ['episode','movie']){
     const page=await browser.newPage();
     page.setDefaultTimeout(8000);
