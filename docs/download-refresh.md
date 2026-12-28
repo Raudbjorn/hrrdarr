@@ -29,6 +29,13 @@ Each refresh shares one HTTP operation and session across pages, with a 30-secon
 
 Success and replacement of the latest snapshot commit together. Failed or cancelled refreshes retain the prior dated success unless provider configuration invalidates it. Deleting a terminal originating command only nulls the snapshot's receipt pointer. If cancelled history is deleted before the running read observes cancellation, both cancellation checks and final publication treat its absence as terminal; they neither publish nor report a storage failure. Storage caps are 1024 active (queued, running or retry-waiting) commands shared across the whole command pool, 64 schedules and 64 latest snapshots (each at most 1 MiB). Completing, failing or cancelling a command frees its own slot in that cap immediately. [Command retention](housekeeping.md) prunes eligible history. A full pool rejects manual admission and records `command_history_full` with a one-minute admission retry. Missed intervals coalesce behind one active command. When a started manual or scheduled command settles, its matching enabled schedule records the start in `last_run_at` and moves its deadline to completion plus the interval. Pre-start cancellation and replaced provider or schedule revisions leave the deadline intact.
 
+Migration 0187 keeps at most one failure per retained snapshot. The queue returns
+`failed_at` (Unix seconds) and `refresh_error` (command error code), both nullable.
+A failed attempt records the warning in the command transaction, including retry waits.
+A successful observation clears it even within the same second. Filtering or deleting
+command history does not remove it. The upgrade carries over retained terminal failures
+strictly later than the observation because historical timestamps have only second precision.
+
 Migration 0016 enforces immutable command identity, allowed transitions, attempt counts, active scope uniqueness, current-provider admission, scoped snapshot identity and storage caps. Snapshot creation requires a succeeded matching command; all unknown client items remain without library associations.
 
 ## Evidence and limits

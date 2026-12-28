@@ -23,3 +23,7 @@ export function artworkPath(kind: ArtworkKind, id: number | null | undefined, co
 export function artworkAttemptKey(path: string | null, attempt: number): string | null {
   return path === null ? null : `${attempt} ${path}`;
 }
+
+/** The small copy of a poster or headshot, about twice its size on these pages. */
+export const thumbnailPath = (path: string | null): string | null =>
+  path?.replace(/^(\/api\/v1\/artwork\/[a-z]+\/\d+)\/(?:poster|headshot)$/, '$1/thumbnail') ?? null;
