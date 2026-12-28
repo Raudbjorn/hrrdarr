@@ -159,6 +159,17 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     .await;
     send(client.put(format!("{releases}/{id}")), created.clone(), 202).await;
     assert_eq!(read(&format!("releaseprofile/{id}")).await, created);
+    // The comma-separated form is accepted on write and always returned as an array.
+    let mut joined = created.clone();
+    joined["required"] = json!("x265, HEVC,");
+    joined["ignored"] = json!("");
+    let saved = send(client.put(format!("{releases}/{id}")), joined, 202).await;
+    assert_eq!(saved["required"], json!(["x265", "HEVC"]));
+    assert_eq!(saved["ignored"], json!([]));
+    let mut wrong = created.clone();
+    wrong["required"] = json!(5);
+    let wrong = send(client.put(format!("{releases}/{id}")), wrong, 400).await;
+    assert_eq!(wrong[0]["propertyName"], "required");
     let assignment = if tv {
         "restrictionIds"
     } else {

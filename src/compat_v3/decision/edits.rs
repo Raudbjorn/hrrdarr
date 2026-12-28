@@ -177,14 +177,37 @@ pub(in crate::v3) async fn reorder(
     delay_output(catalog, None)
 }
 
+/// Older clients still send these terms as one comma-separated string.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "expected an array of terms or a comma-separated string"
+)]
+enum Terms {
+    List(Vec<String>),
+    Joined(String),
+}
+impl From<Terms> for Vec<String> {
+    fn from(terms: Terms) -> Self {
+        match terms {
+            Terms::List(list) => list,
+            Terms::Joined(text) => text
+                .split(',')
+                .map(str::trim)
+                .filter(|term| !term.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::v3) struct Release {
     id: Option<i32>,
     name: Option<String>,
     enabled: bool,
-    required: Vec<String>,
-    ignored: Vec<String>,
+    required: Terms,
+    ignored: Terms,
     tags: Vec<i32>,
     indexer_id: Option<i32>,
     excluded_tags: Option<Vec<i32>>,
@@ -227,8 +250,8 @@ impl Release {
         Ok(release::Definition {
             name: self.name,
             enabled: self.enabled,
-            required: self.required,
-            ignored: self.ignored,
+            required: self.required.into(),
+            ignored: self.ignored.into(),
             tag_ids: tags(self.tags),
             indexers,
             tv: policy,
