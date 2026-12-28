@@ -379,6 +379,7 @@ pub(crate) async fn evaluate_with_pending(
         quality_id: None,
         parsed: Some(parsed.clone()),
         indexer_flags: None,
+        preference: None,
         custom_formats: None,
     };
     if candidate.status.as_deref() == Some("deleted") {
