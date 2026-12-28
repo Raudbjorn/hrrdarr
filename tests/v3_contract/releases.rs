@@ -537,6 +537,31 @@ async fn pushers_without_ids_are_matched_by_title() {
         let (code, row) = request(&wire, "POST", &path, foreign).await;
         assert_eq!(code, 200, "{row}");
         assert_eq!(row[0]["approved"], true, "{row}");
+        if !tv {
+            // Only the title can satisfy this French profile. Explicit metadata takes precedence.
+            c.execute_batch(
+                "UPDATE movie_metadata SET original_language=1;
+                UPDATE quality_profile_policies SET language_id=2 WHERE media_type='movies';",
+            )
+            .await
+            .unwrap();
+            let mut tagged = body.clone();
+            tagged["title"] = json!("Harbor.2020.French.720p.WEB-DL");
+            tagged["magnetUrl"] = json!(format!("magnet:?xt=urn:btih:{}", "e".repeat(40)));
+            let (code, inferred) = request(&wire, "POST", &path, tagged.clone()).await;
+            assert_eq!(code, 200, "{inferred}");
+            assert_eq!(inferred[0]["approved"], true, "{inferred}");
+
+            tagged["languages"] = json!([{"id":1,"name":"English"}]);
+            tagged["magnetUrl"] = json!(format!("magnet:?xt=urn:btih:{}", "f".repeat(40)));
+            let (code, explicit) = request(&wire, "POST", &path, tagged).await;
+            assert_eq!(code, 200, "{explicit}");
+            assert_eq!(
+                explicit[0]["rejections"],
+                json!(["language_not_wanted"]),
+                "{explicit}"
+            );
+        }
     }
     wire_server.stop().await;
     server.stop().await;
