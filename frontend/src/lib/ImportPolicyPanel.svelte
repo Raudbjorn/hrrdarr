@@ -57,7 +57,7 @@
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?'TV':'Movie'} import settings</legend>
       <label class="check"><input type="checkbox" bind:checked={draft.use_hardlinks} aria-describedby="import-hardlink-hint"/>Use hardlinks instead of copy</label>
-      <p id="import-hardlink-hint">A completed torrent is linked into the library, so it takes no extra space while it seeds. It is copied when a link is not possible, for example across filesystems. Usenet downloads are moved out of the folder hrrdarr named for them, and copied from anywhere else. A download client can have its own setting under Activity.</p>
+      <p id="import-hardlink-hint">A completed torrent is linked into the library, so it takes no extra space while it seeds. It is copied when a link is not possible, for example across filesystems. Usenet downloads are moved out of the folder hrrdarr named for them, and copied from anywhere else. A Usenet watch folder follows this setting as a torrent does. A download client can have its own setting under Activity.</p>
       <label class="check"><input type="checkbox" bind:checked={draft.import_extra_files} aria-describedby="import-extras-hint"/>Import extra files</label>
       <p id="import-extras-hint">Subtitles and other files with the video’s name are imported with it and renamed to match. So are the files in a Subs folder beside a single video. Language tags such as .en or .forced are kept.</p>
       <label>Extra file extensions<input type="text" bind:value={draft.extra_file_extensions} disabled={!draft.import_extra_files} aria-describedby="import-extensions-hint"/></label>

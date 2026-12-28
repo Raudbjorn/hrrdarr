@@ -56,6 +56,11 @@ async fn cleanup_after_import(app: &App) {
             "provider_revision":app.sab["revision"],"command_id":page["command_id"],
             "action":"remove_keep"
         });
+        // The import moved the video out of the job folder (#454). Whatever else is there must stay.
+        assert!(!source.exists(), "a Usenet import moves the file");
+        let kept = source.with_extension("nfo");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&kept, b"kept").unwrap();
         let mut foreign = input.clone();
         foreign["target"]["media_type"] = json!(if index == 0 { "movies" } else { "tv" });
         let (code, v) = request(&app.base, "POST", &route, foreign).await;
@@ -74,7 +79,7 @@ async fn cleanup_after_import(app: &App) {
         assert_eq!(app.state.removals.lock().unwrap()[index], id);
         assert_eq!(app.state.history.lock().unwrap().len(), 1 - index);
         let expected = vec![index as u8 + 1; FILE_BYTES];
-        assert_eq!(std::fs::read(source).unwrap(), expected, "keep preserves the original");
+        assert_eq!(std::fs::read(kept).unwrap(), b"kept", "keep preserves the original");
         assert_eq!(std::fs::read(app.roots[index].join(file)).unwrap(), expected);
     }
     drop(driver);

@@ -814,9 +814,14 @@ impl OpenFolders {
                     .filter(|v| *v <= MAX_FILE_BYTES)
                     .ok_or(Error::InvalidResponse)?;
                 // Importing with a hardlink adds a link to this file and changes its ctime, but not its
-                // contents or its mtime.
+                // contents or its mtime. Without a second link, a new ctime means that it was rewritten.
+                let changed = if meta.st_nlink > 1 {
+                    meta.st_mtime
+                } else {
+                    meta.st_ctime.max(meta.st_mtime)
+                };
                 if bytes == 0
-                    || i128::from(meta.st_mtime) > i128::from(cutoff)
+                    || i128::from(changed) > i128::from(cutoff)
                     || name.starts_with('.')
                     || [".part", ".partial", ".tmp", ".!qb"]
                         .iter()
@@ -1115,7 +1120,7 @@ mod tests {
         let ready = dirs.inspect(&id, &mut budget, settled).unwrap();
         assert!(ready.item.completed);
         assert_eq!(ready.files[0].name, "x.mkv");
-        // An import that links the file into the library, even just now, leaves it complete.
+        std::thread::sleep(Duration::from_millis(1100));
         let modified = std::time::UNIX_EPOCH + Duration::from_secs(now as u64);
         std::fs::File::options()
             .write(true)
@@ -1123,7 +1128,10 @@ mod tests {
             .unwrap()
             .set_modified(modified)
             .unwrap();
-        std::thread::sleep(Duration::from_millis(1100));
+        // A rewrite that restores the old modification time still starts the wait again.
+        let rewritten = dirs.inspect(&id, &mut budget, settled - 1).unwrap();
+        assert!(!rewritten.item.completed);
+        // An import that links the file into the library, even just now, leaves it complete.
         std::fs::hard_link(output.join("x.mkv"), root.0.join("library.mkv")).unwrap();
         assert!(output.join("x.mkv").metadata().unwrap().ctime() > now);
         let linked = dirs.inspect(&id, &mut budget, settled - 1).unwrap();

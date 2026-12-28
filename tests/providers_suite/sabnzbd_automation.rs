@@ -86,9 +86,12 @@ async fn fanzub_absolute_episode_delivers_the_nzb_enclosure_once_across_restart(
         axum::Router::new()
             .route("/rss", get(feed))
             .route("/api", get(anime_sab))
+            .fallback(remote)
             .with_state(app.state.clone()),
     )
     .await;
+    // An indexer may only name NZB files on its own origin (#440).
+    *app.state.origin.lock().unwrap() = origin.clone();
     let (code, indexer) = request(
         &app.base,
         "POST",
@@ -328,6 +331,10 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
         assert_eq!(code, 200, "{policy}");
         let (code,v)=request(&app.base,"PUT",&path,json!({"revision":policy["revision"],"provider_revision":app.sab["revision"],"enabled":false,"mode":"copy"})).await;
         assert_eq!(code, 200, "{v}");
+        let path = format!("/api/v1/download-processing/failure-policies/{client}/{media}");
+        let off = json!({"provider_revision":app.sab["revision"],"revision":null,"blocklist":false,"retry":false});
+        let (code, v) = request(&app.base, "PUT", &path, off).await;
+        assert_eq!(code, 200, "{v}");
         let (code, v) = enqueue(&app.base, target(&app.indexer, &app.sab, media)).await;
         assert_eq!(code, 202, "{v}");
     }
@@ -366,12 +373,12 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
         let item = &snapshot["items"][0];
         assert_eq!(item["can_mark_failed"], true, "{snapshot}");
         let input = json!({"receipt_id":item["receipt_id"],"media_type":media,"target":item["association"],"provider_id":client,
-            "provider_revision":app.sab["revision"],"policy_revision":null,"command_id":snapshot["command_id"],"confirm":true});
+            "provider_revision":app.sab["revision"],"policy_revision":1,"command_id":snapshot["command_id"],"confirm":true});
         let route = "/api/v1/queue/mark-failed";
         for (key, value, expected) in [
             ("confirm", json!(false), 400),
             ("provider_revision", json!(99), 409),
-            ("policy_revision", json!(1), 409),
+            ("policy_revision", Value::Null, 409),
             // qBittorrent downloads can fail too, but this client does not own the receipt.
             ("provider_id", app.qbit["id"].clone(), 409),
             ("provider_id", json!(uuid::Uuid::new_v4()), 404),
@@ -395,6 +402,7 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
         let (_, after) = request(&app.base, "GET", &path, Value::Null).await;
         assert_eq!(after["items"][0]["failed"], true);
         assert_eq!(after["items"][0]["can_mark_failed"], false);
+        assert_eq!(after["items"][0]["can_replace"], true);
     }
     assert_eq!(
         count(
@@ -426,7 +434,7 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
         );
         let body = json!({"action":action,"receipt":{"receipt_id":item["receipt_id"],"provider_id":client,
             "provider_revision":item["provider_revision"],"target":item["target"],"media_type":media,
-            "policy_revision":null,"command_id":item["snapshot_command_id"],"confirm":true}});
+            "policy_revision":1,"command_id":item["snapshot_command_id"],"confirm":true}});
         for (key, value, expected) in [
             ("confirm", json!(false), 400),
             ("provider_revision", json!(95), 409),
@@ -487,14 +495,22 @@ async fn failed_history_replays_once_and_only_authorized_domain_replaces() {
     for retry in ["tv", "movies"] {
         let app = app(&format!("failed-{retry}")).await;
         app.state.fail_original.store(true, Ordering::SeqCst);
-        let path = format!(
-            "/api/v1/download-processing/failure-policies/{}/{retry}",
-            app.sab["id"].as_str().unwrap()
-        );
-        let (status, v) = request(&app.base, "GET", &path, Value::Null).await;
+        // #450: replacement and blocking are on until turned off, here for the other domain only.
+        let other = if retry == "tv" { "movies" } else { "tv" };
+        let policy = |media: &str| {
+            format!(
+                "/api/v1/download-processing/failure-policies/{}/{media}",
+                app.sab["id"].as_str().unwrap()
+            )
+        };
+        let (status, v) = request(&app.base, "GET", &policy(retry), Value::Null).await;
         assert_eq!(status, 200, "{v}");
-        assert_eq!(v["retry"], false);
-        let input = json!({"provider_revision":app.sab["revision"],"revision":null,"blocklist":true,"retry":true});
+        assert_eq!(
+            (&v["retry"], &v["blocklist"], &v["revision"]),
+            (&json!(true), &json!(true), &Value::Null)
+        );
+        let path = policy(other);
+        let input = json!({"provider_revision":app.sab["revision"],"revision":null,"blocklist":false,"retry":false});
         let (status, v) = request(&app.base, "PUT", &path, input.clone()).await;
         assert_eq!(status, 200, "{v}");
         assert_eq!(request(&app.base, "PUT", &path, input).await.0, 409);
@@ -575,11 +591,75 @@ async fn failed_history_replays_once_and_only_authorized_domain_replaces() {
         );
         assert_eq!(history["items"][0]["replacement"], "admitted");
         assert_eq!(history["items"][0]["blocklisted"], true);
-        let adds = app.state.adds.lock().unwrap();
-        assert_eq!(adds.len(), 3);
-        assert_eq!(adds[2]["cat"], retry);
-        // A separate token keeps the original WEB-DL quality intact.
-        assert!(adds[2]["nzbname"].contains(".ALT"));
+        {
+            let adds = app.state.adds.lock().unwrap();
+            assert_eq!(adds.len(), 3);
+            assert_eq!(adds[2]["cat"], retry);
+            // A separate token keeps the original WEB-DL quality intact.
+            assert!(adds[2]["nzbname"].contains(".ALT"));
+        }
+        // With replacement off, a manual search still gets another release, never the failed one.
+        let kind = if other == "tv" { "episode" } else { "movie" };
+        let search = json!({"request_id":uuid::Uuid::new_v4(),"mode":"automatic","target":{"media_type":kind,"id":1},"indexer_id":app.indexer["id"],"indexer_revision":app.indexer["revision"],"client_id":app.sab["id"],"client_revision":app.sab["revision"],"priority":"high"});
+        let (status, v) =
+            request(&app.base, "POST", "/api/v1/search/commands", search.clone()).await;
+        assert_eq!(status, 202, "{v}");
+        for _ in 0..40 {
+            if !driver.step().await.unwrap() && app.state.adds.lock().unwrap().len() == 4 {
+                break;
+            }
+        }
+        {
+            let adds = app.state.adds.lock().unwrap();
+            assert_eq!(adds.len(), 4);
+            assert_eq!(adds[3]["cat"], other);
+            assert!(adds[3]["nzbname"].contains(".ALT"));
+        }
+        // Now that download holds the target: the next search names it instead of offering a grab.
+        let mut again = search;
+        again["request_id"] = json!(uuid::Uuid::new_v4());
+        again["mode"] = json!("interactive");
+        let (status, v) = request(&app.base, "POST", "/api/v1/search/commands", again).await;
+        assert_eq!(status, 202, "{v}");
+        let results = format!(
+            "/api/v1/search/commands/{}/results",
+            v["id"].as_str().unwrap()
+        );
+        let mut page = Value::Null;
+        for _ in 0..40 {
+            driver.step().await.unwrap();
+            page = request(&app.base, "GET", &results, Value::Null).await.1;
+            if page["total"].as_i64().unwrap_or(0) > 0 {
+                break;
+            }
+        }
+        for item in page["items"].as_array().unwrap() {
+            let decision = &item["decision"];
+            assert_eq!(decision["disposition"], "reject", "{page}");
+            assert!(
+                decision["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("target_conflict")),
+                "{page}"
+            );
+            let holder = decision["held_by"]["title"].as_str().unwrap();
+            assert!(holder.ends_with(".ALT"), "{page}");
+        }
+        // Editing the client keeps the choice.
+        let provider = format!("/api/v1/providers/{}", app.sab["id"].as_str().unwrap());
+        let (_, saved) = request(&app.base, "GET", &provider, Value::Null).await;
+        let edit = json!({"revision":saved["revision"],"name":"renamed","enabled":true,"priority":2,"settings":saved["settings"]});
+        let (status, v) = request(&app.base, "PUT", &provider, edit).await;
+        assert_eq!(status, 200, "{v}");
+        for (media, on) in [(retry, true), (other, false)] {
+            let (_, v) = request(&app.base, "GET", &policy(media), Value::Null).await;
+            assert_eq!(
+                (&v["retry"], &v["blocklist"]),
+                (&json!(on), &json!(on)),
+                "{v}"
+            );
+        }
     }
 }
 

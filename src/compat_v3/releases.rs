@@ -235,6 +235,7 @@ fn rejection(code: &str) -> String {
             "The release does not match the requested title or episode.".into()
         }
         "custom_format_minimum_score" => "The custom format score is too low.".into(),
+        "target_conflict" => "Another download of this title is not finished yet.".into(),
         "cutoff_met" => "The current file meets the cutoff.".into(),
         "size_outside_profile" => "The size is outside the profile limits.".into(),
         _ => format!("Release rejected because of {}.", code.replace('_', " ")),

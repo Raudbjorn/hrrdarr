@@ -268,7 +268,7 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
                    LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
                    WHERE f.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
                      THEN p.revision IS NOT f.recovery_policy_revision
-                     ELSE (p.provider_revision=r.tracking_revision AND p.revision=f.policy_revision AND p.retry=1) IS NOT TRUE END),
+                     ELSE (p.revision IS f.policy_revision AND coalesce(p.retry,1)=1) IS NOT TRUE END),
                  EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id),
                  EXISTS (SELECT 1 FROM wanted_tv_scopes WHERE command_id=search_commands.id)
                FROM search_commands WHERE id=?",
@@ -446,6 +446,22 @@ async fn evaluate(
             != Some(crate::providers::Protocol::Usenet)
     {
         decision.deny("unsupported_protocol")
+    }
+    crate::search::deny_held(c, &mut decision)
+        .await
+        .map_err(|e| decision_error(e, "invalid_release"))?;
+    // The command names one episode, but a pack also covers others that may have failed more often.
+    if let Some(target) = &decision.target
+        && super::failures::replacement_exhausted(
+            c,
+            command.id,
+            command.source.indexer_id,
+            target,
+            now()?,
+        )
+        .await?
+    {
+        decision.deny("failed_download_limit");
     }
     if context == SearchContext::UserSearch {
         decision.not_before = None;
@@ -1558,6 +1574,17 @@ pub(crate) async fn grab_with_client(
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
 
+/// Refuses a grab. A release that only another download stands in the way of says so.
+fn rejected(only_held: bool) -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        if only_held {
+            "target_conflict"
+        } else {
+            "release_rejected"
+        },
+    )
+}
 async fn select(
     c: &Connection,
     client: &RefreshClient,
@@ -1566,7 +1593,7 @@ async fn select(
     id: Uuid,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<Uuid> {
-    let row=c.query("SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title FROM search_results WHERE id=? AND command_id=?",params![id.to_string(),command.id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_result_not_found"))?;
+    let row=c.query("SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title,json_extract(decision_json,'$.reasons') IS '[\"target_conflict\"]' FROM search_results WHERE id=? AND command_id=?",params![id.to_string(),command.id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_result_not_found"))?;
     // Receipt readback survives expiry and mutable provider/library policy changes.
     if let Some(existing) = row.get::<Option<String>>(0)? {
         return uuid(existing);
@@ -1576,7 +1603,7 @@ async fn select(
     }
     let payload: Vec<u8> = row
         .get::<Option<Vec<u8>>>(2)?
-        .ok_or(Error(StatusCode::CONFLICT, "release_rejected"))?;
+        .ok_or(rejected(row.get(5)?))?;
     let fingerprint: String = row.get(3)?;
     let title: String = row.get(4)?;
     drop(row);
@@ -1607,7 +1634,7 @@ async fn select(
         && !(decision.disposition == Disposition::Delay
             && decision_context(c, command.id).await? == SearchContext::Rss)
     {
-        return Err(Error(StatusCode::CONFLICT, "release_rejected"));
+        return Err(rejected(decision.reasons == ["target_conflict"]));
     }
     let candidate_id = Uuid::new_v4();
     let stable_digest = rss::digest(

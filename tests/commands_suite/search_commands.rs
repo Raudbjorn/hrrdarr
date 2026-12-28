@@ -930,9 +930,10 @@ async fn pack_release_links_its_episodes_and_is_submitted_once() {
         json!({}),
     )
     .await;
-    assert!((200..300).contains(&code), "{duplicate}");
-    let rejected = candidate_status(&base, duplicate["id"].as_str().unwrap(), "rejected").await;
-    assert_eq!(rejected["error_code"], "target_conflict", "{rejected}");
+    assert_eq!(code, 409, "{duplicate}");
+    assert_eq!(duplicate["error"]["code"], "target_conflict", "{duplicate}");
+    assert_eq!(pack["decision"]["reasons"], json!(["target_conflict"]));
+    assert_eq!(pack["decision"]["held_by"]["receipt_id"], receipt["id"]);
     assert_eq!(remote_state.adds.lock().unwrap().len(), 1);
     runtime.shutdown().await;
     server.stop().await;
