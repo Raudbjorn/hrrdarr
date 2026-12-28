@@ -513,6 +513,35 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
             .await
             .unwrap();
         let cancelled_before = bytes(&c, cancelled).await;
+        // Removing a decided candidate while its command runs does not lower the command's count,
+        // neither before nor after the settlement that totals the remaining ones.
+        let counted = cohort_command(&c, media, &base).await.id;
+        for sql in [
+            "UPDATE rss_commands SET status='running',attempts=1,started_at=100 WHERE id=?",
+            "UPDATE rss_commands SET fetch_complete=1 WHERE id=?",
+        ] {
+            c.execute(sql, [counted.to_string()]).await.unwrap();
+        }
+        let running = read(&c, counted).await.unwrap();
+        let removed = put_capture(&c, &client, &running, timestamp - 9999).await;
+        let kept = put_capture(&c, &client, &running, timestamp - 9999).await;
+        for id in [removed, kept] {
+            candidate_state(&c, id, "cancelled", None, None)
+                .await
+                .unwrap();
+        }
+        delete_candidate(
+            State(db.clone()),
+            Path(removed.to_string()),
+            Ok(Query(Empty {})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read(&c, counted).await.unwrap().rejected, 2);
+        run(&db, &client, running).await.unwrap();
+        let settled = read(&c, counted).await.unwrap();
+        assert!(matches!(settled.status, CommandStatus::Succeeded));
+        assert_eq!(settled.rejected, 2);
         if media == MediaDomain::Tv {
             c.execute("INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)VALUES(2,1,1,2,'Second',45,'2020-01-01 00:00:00')",()).await.unwrap();
             let mut other = captured(media, timestamp - 9999);
