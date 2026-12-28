@@ -294,6 +294,17 @@ impl Image {
 }
 
 type Key = (ArtworkOwner, CoverType);
+/// The original's digest and the domain, whose size and format the copy has.
+type ThumbnailKey = (String, ArtworkDomain);
+
+/// The original of a domain's thumbnail and the box it fits in: twice its size on screen.
+fn thumbnail_of(domain: ArtworkDomain) -> (CoverType, u32, u32) {
+    match domain {
+        ArtworkDomain::Collection => (CoverType::Poster, 64, 96),
+        ArtworkDomain::Person => (CoverType::Headshot, 128, 192),
+        ArtworkDomain::Movie | ArtworkDomain::Series => (CoverType::Poster, 192, 288),
+    }
+}
 
 /// `work`, or `None` once `deadline` passes first.
 async fn by<T>(
@@ -386,7 +397,7 @@ pub struct Service {
     fetcher: fetch::Fetcher,
     fetches: Semaphore,
     reads: Arc<Semaphore>,
-    thumbnails: Mutex<std::collections::VecDeque<(String, Vec<u8>)>>,
+    thumbnails: Mutex<std::collections::VecDeque<(ThumbnailKey, Vec<u8>)>>,
     thumbnail_slots: Arc<Semaphore>,
     flights: Flights,
     failures: Failures,
@@ -470,6 +481,14 @@ impl Service {
 
     async fn thumbnail(&self, owner: ArtworkOwner) -> Result<Image, Failure> {
         const MAX_THUMBNAILS: usize = 256;
+        let domain = owner.domain();
+        let (cover, width, height) = thumbnail_of(domain);
+        // Photographs are far smaller as JPEG. Collection rows keep their published format.
+        let (mime, format) = if domain == ArtworkDomain::Collection {
+            (fetch::PNG, image::ImageFormat::Png)
+        } else {
+            (fetch::JPEG, image::ImageFormat::Jpeg)
+        };
         let cache = || {
             self.thumbnails
                 .lock()
@@ -478,38 +497,47 @@ impl Service {
         let cached = |digest: &str| {
             cache()
                 .iter()
-                .find(|(key, _)| key == digest)
+                .find(|(key, _)| key.0 == digest && key.1 == domain)
                 .map(|(_, bytes)| bytes.clone())
         };
-        let png = |bytes: Vec<u8>| Image {
-            mime: fetch::PNG,
-            origin: Origin::Remote {
-                sha256: crate::db::sha256_hex(&bytes),
+        // A title folder's own image can change at any time, so its copy is not kept by clients.
+        let answer = |bytes: Vec<u8>, local: bool| Image {
+            mime,
+            origin: if local {
+                Origin::Local
+            } else {
+                Origin::Remote {
+                    sha256: crate::db::sha256_hex(&bytes),
+                }
             },
             bytes,
         };
-        // Only a current, non-stale source may bypass the original read and provider wait.
-        {
+        // Only a current, non-stale source may bypass the original read and provider wait. A title
+        // may have a local image, which comes first and has no entry.
+        if domain.library_sql().is_none() {
             let c = self.db.connect().await?;
-            if let Some(entry) = registry::entry(&c, owner, CoverType::Poster).await?
+            if let Some(entry) = registry::entry(&c, owner, cover).await?
                 && !entry.revalidate
                 && let Some(bytes) = cached(&entry.sha256)
             {
-                return Ok(png(bytes));
+                return Ok(answer(bytes, false));
             }
         }
+        // Download first: a slow provider must not hold a decoder that cached images need.
+        drop(self.serve(owner, cover).await?);
         // Bound original buffers as well as decoders, even when a request is cancelled.
         let permit =
             tokio::time::timeout(READ_BUDGET, self.thumbnail_slots.clone().acquire_owned())
                 .await
                 .map_err(|_| Failure::Unavailable)?
                 .map_err(|_| Failure::Unavailable)?;
-        let original = self.serve(owner, CoverType::Poster).await?;
-        let Origin::Remote { sha256 } = original.origin else {
-            return Err(Failure::Missing);
+        let original = self.serve(owner, cover).await?;
+        let (sha256, local) = match original.origin {
+            Origin::Remote { sha256 } => (sha256, false),
+            Origin::Local => (crate::db::sha256_hex(&original.bytes), true),
         };
         if let Some(bytes) = cached(&sha256) {
-            return Ok(png(bytes));
+            return Ok(answer(bytes, local));
         }
         let task = tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -523,9 +551,19 @@ impl Service {
             reader.limits(limits);
             let decoded = reader.decode().map_err(|_| Failure::Upstream)?;
             let mut output = std::io::Cursor::new(Vec::new());
-            decoded
-                .thumbnail(64, 96)
-                .write_to(&mut output, image::ImageFormat::Png)
+            let small = if decoded.width() <= width && decoded.height() <= height {
+                decoded
+            } else {
+                decoded.thumbnail(width, height)
+            };
+            // JPEG has no transparency.
+            let small = if format == image::ImageFormat::Jpeg {
+                image::DynamicImage::ImageRgb8(small.to_rgb8())
+            } else {
+                small
+            };
+            small
+                .write_to(&mut output, format)
                 .map_err(|_| Failure::Unavailable)?;
             Ok::<_, Failure>(output.into_inner())
         });
@@ -537,8 +575,8 @@ impl Service {
         if cache.len() >= MAX_THUMBNAILS {
             cache.pop_front();
         }
-        cache.push_back((sha256, bytes.clone()));
-        Ok(png(bytes))
+        cache.push_back(((sha256, domain), bytes.clone()));
+        Ok(answer(bytes, local))
     }
 
     /// Local title-folder artwork first (library movies and series), then the remote cache.
@@ -968,7 +1006,6 @@ async fn read(
     });
     if cover == "thumbnail"
         && let Some(owner) = owner
-        && owner.domain == ArtworkDomain::Collection
     {
         return match service.thumbnail(owner).await {
             Ok(image) => image.respond(&headers),
