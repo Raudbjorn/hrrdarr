@@ -208,9 +208,10 @@ pub(super) async fn write(
                 f.id
             }
             None if mapped.is_none() && !activated => {
-                let f = native::persist_validated(conn, media, None, input.clone(), json.clone())
-                    .await
-                    .map_err(|_| ImportError("custom format destination write failed"))?;
+                let f =
+                    native::persist_validated(conn, media, None, input.clone(), json.clone(), None)
+                        .await
+                        .map_err(|_| ImportError("custom format destination write failed"))?;
                 let id = f.id;
                 existing.push(f);
                 report.mapped += 1;
