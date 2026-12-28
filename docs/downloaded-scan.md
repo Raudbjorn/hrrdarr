@@ -129,7 +129,9 @@ encoding), `scan_source_denied`, `scan_source_invalid`, `scan_source_changed` (r
 ## Discovery
 
 Everything below runs on the worker, never in an HTTP request, with a 30-second discovery budget
-(40 seconds hard) inside the worker's 45-second step timeout.
+excluding time spent hashing historical sources. Each hash retains the import transfer limits.
+Read progress renews the 40-second discovery and 45-second worker idle timers. Cancellation
+stops verification after the current blocking read returns.
 
 1. `Inventory::capture` on a blocking thread: anchored, no symlink following, depth 32, 20,000
    visited entries (unsupported entries included), 64 MiB serialized. Any limit, permission or
@@ -189,7 +191,8 @@ Every inventory entry is a child so the anchored inventory can be restored later
 directories, symlinks (not followed) and special files as `rejected` children (`kind` tells them
 apart). `counts.rejected` therefore includes non-file entries; filter by `kind` client-side or
 count `ScanChild` pages. Dispositions at publication: `ready` (selected), `rejected` and
-`already_imported` (the exact source path is in completed import history); the import phase moves
+`already_imported` (a completed import read this exact path, its title still has that file, and the
+source matches the recorded size and SHA-256 digest. Scans reuse the digest when device, inode, size, modification and change timestamps including nanoseconds are unchanged); the import phase moves
 selected children through `importing` to `imported`, `failed` or `cancelled`. Each child also
 projects its linked `operation_id`, `operation_phase`, `path_failure_code`, `resume_generation`,
 `resume_requested` and a derived `recovery_required` (failed, unresolved journal, not active).
