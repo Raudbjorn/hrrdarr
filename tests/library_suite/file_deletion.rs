@@ -90,11 +90,20 @@ impl App {
         self.call(reqwest::Method::DELETE, path, Some(body)).await
     }
     async fn settings(&self, media: &str, path: Option<&Path>, days: i64) -> (u16, Value) {
+        self.settings_with(media, path, days, false).await
+    }
+    async fn settings_with(
+        &self,
+        media: &str,
+        path: Option<&Path>,
+        days: i64,
+        accept_existing: bool,
+    ) -> (u16, Value) {
         let current = self.get(&format!("/api/v1/{media}/recycle-bin")).await;
         self.call(
             reqwest::Method::PUT,
             &format!("/api/v1/{media}/recycle-bin"),
-            Some(json!({"revision":current["revision"],"path":path.map(|p| p.to_str().unwrap()),"cleanup_days":days})),
+            Some(json!({"revision":current["revision"],"path":path.map(|p| p.to_str().unwrap()),"cleanup_days":days,"accept_existing_files":accept_existing})),
         )
         .await
     }
@@ -665,7 +674,7 @@ async fn cleanup_command_removes_only_expired_files_inside_the_bin() {
     assert_eq!(done["status"], "succeeded", "{done}");
     assert_eq!(done["outcome"], "not_configured");
     assert!(old.exists());
-    assert_eq!(app.settings("tv", Some(&bin), 0).await.0, 200);
+    assert_eq!(app.settings_with("tv", Some(&bin), 0, true).await.0, 200);
     let (_, queued) = app
         .call(
             reqwest::Method::POST,
@@ -817,8 +826,10 @@ async fn recycle_bin_health_reports_missing_bin_and_restores_per_domain() {
     let app = App::start(db).await;
     let (check, issues) = recycle_check(&app, "tv", 0).await;
     assert!(issues.is_empty(), "unset bin is healthy: {check}");
-    // Configured but missing: Error with the upstream compatibility type, TV only.
+    // Configured, then gone: Error with the upstream compatibility type, TV only.
+    std::fs::create_dir(&bin).unwrap();
     assert_eq!(app.settings("tv", Some(&bin), 7).await.0, 200);
+    std::fs::remove_dir(&bin).unwrap();
     let generation = app
         .scalar("SELECT generation FROM health_checks WHERE scope='tv' AND check_key='recycle_bin'")
         .await;
@@ -866,8 +877,13 @@ async fn movie_cleanup_runs_manually_and_on_schedule_without_touching_the_tv_bin
     age(&expired, 8);
     age(&tv_expired, 30);
     let app = App::start(db).await;
-    assert_eq!(app.settings("movies", Some(&movie_bin), 7).await.0, 200);
-    assert_eq!(app.settings("tv", Some(&tv_bin), 0).await.0, 200);
+    assert_eq!(
+        app.settings_with("movies", Some(&movie_bin), 7, true)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(app.settings_with("tv", Some(&tv_bin), 0, true).await.0, 200);
     // Manual movie cleanup removes only the expired movie file and its emptied folder.
     let (status, queued) = app
         .call(
