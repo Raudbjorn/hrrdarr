@@ -46,7 +46,10 @@ test('list query and paging',()=>{
   assert.equal(pageCount(0),1);assert.equal(pageCount(26),2);assert.equal(pageCount(25),1);
 });
 test('labels',()=>{
-  assert.equal(countsLabel(base),'1 of 3 in library, 2 missing');
+  // A known member is not proof that the list is complete.
+  assert.equal(countsLabel({...base,graph_complete:false}),'Members not loaded yet');
+  assert.match(countsLabel({...base,graph_complete:true,refresh_failed:true}),/^Member refresh failed/);
+  assert.equal(countsLabel({...base,graph_complete:true}),'1 of 3 in library, 2 missing');
   assert.equal(lastSyncLabel(null),'Never synced');
   assert.equal(lastSyncLabel('garbage'),'Never synced');
   assert.equal(lastSyncLabel('2026-10-18T12:34:56Z'),'Synced 2026-10-18 12:34 UTC');

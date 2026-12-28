@@ -469,16 +469,32 @@ async fn insert(
 /// searches after a metadata refresh, so no search starts before the addition commits.
 async fn record(c: &Connection, movies: &[i64], search: bool, revision: i64) -> Result<Vec<i64>> {
     let mut searches = Vec::new();
+    let timestamp = chrono::Utc::now().timestamp();
     for movie in movies {
         c.execute(
             "INSERT INTO movie_discovery_additions(movie_id,search_on_add,feed_revision,created_at) VALUES(?,?,?,unixepoch())",
             params![*movie, i64::from(search), revision],
         )
         .await?;
+        // Discovery summaries have no collection identity. Reuse this lookup for search-on-add.
+        let refresh = crate::commands::metadata::enqueue(
+            c,
+            crate::commands::metadata::MetadataRefreshTarget::Movies { movie_id: *movie },
+            crate::commands::CommandPriority::Normal,
+            timestamp,
+        )
+        .await
+        .map_err(|e| {
+            Error(
+                e.0,
+                e.1,
+                "Could not queue movie metadata. No movies were added.",
+            )
+        })?;
         if search {
             c.execute(
-                "INSERT INTO collection_search_requests(movie_id,collection_id,refresh_command_id,next_attempt_at,created_at) VALUES(?,NULL,NULL,0,unixepoch())",
-                [*movie],
+                "INSERT INTO collection_search_requests(movie_id,collection_id,refresh_command_id,next_attempt_at,created_at,metadata_command_id) VALUES(?,NULL,NULL,0,unixepoch(),?)",
+                params![*movie, refresh.id.to_string()],
             )
             .await?;
             searches.push(*movie);

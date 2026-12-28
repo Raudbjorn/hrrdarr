@@ -11,7 +11,7 @@
     listRootFolders, listTags, startCollectionRefresh, updateCollection,
   } from './api';
   import {
-    AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, draftDirty, draftOf, isActive, lastSyncLabel,
+    AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, membersLoaded, draftDirty, draftOf, isActive, lastSyncLabel,
     libraryMonitorPatch, listQuery, monitorPatch, pageCount, nextSearchPollDelay, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, SEARCH_POLL_MIN_MS, searchesOutstanding, searchRequestText, visibleSelection, statusText, toggleId,
     artworkSrc, downloadedPercent, exclusionAction, exclusionInput, memberStateText, progressLabel, ratingsLabel, titleLines,
     type MonitorFilter, type PolicyDraft,
@@ -173,13 +173,13 @@
     };
     pollTimer = setTimeout(tick, POLL_INTERVAL_MS);
   }
-  async function startRefresh() {
+  async function startRefresh(collectionId?: number) {
     if (refreshRunning) return;
     refreshStarting = true; refreshError = '';
-    const result = await startCollectionRefresh();
+    const result = await startCollectionRefresh(collectionId);
     if (!alive) return;
     refreshStarting = false;
-    if (!result.ok) { refreshError = `Refresh could not be started: ${result.error}`; return; }
+    if (!result.ok) { refreshError = result.code === 'command_conflict' ? 'Another collection refresh is active. Try again when it finishes.' : `Refresh could not be started: ${result.error}`; return; }
     watch(result.data);
   }
   async function resumeRefresh() {
@@ -232,7 +232,7 @@
   <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds missing movies marked in cinemas or released by a complete refresh from the past 15 days. Refresh again for newer release information. A refresh also updates collection artwork. Excluding a movie keeps collections and import lists from adding it. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
 
   <div role="group" aria-label="Refresh collections">
-    <button onclick={startRefresh} disabled={refreshRunning}>Refresh collections</button>
+    <button onclick={() => startRefresh()} disabled={refreshRunning}>Refresh collections</button>
     {#if refreshStarting}<p role="status">Starting refresh…</p>{/if}
     {#if refresh}<p role="status" aria-live="polite" data-refresh-status={refresh.status}>{refreshSummary(refresh)}{#if watching} Checking again every {POLL_INTERVAL_MS / 1000} s.{/if}</p>{/if}
     {#if refreshError}<p role="alert">{refreshError}</p>{/if}
@@ -275,7 +275,11 @@
             {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={thumbnailPath(artworkSrc(c.poster))} attempt={artworkAttempt} alt="" fallback="" /></span>{/if}
             <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
             <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
-            <span>{countsLabel(c)}</span> · <span>{progressLabel(c.progress)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
+            <span>{countsLabel(c)}</span>
+            {#if membersLoaded(c)} · <span>{progressLabel(c.progress)}</span>
+            {:else if c.tmdb_id !== null}
+              <button aria-label={`Refresh ${c.title}`} disabled={refreshRunning} onclick={() => startRefresh(c.id)}>Refresh</button>
+            {/if}{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
             <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? 'Hide' : 'Details for'} {c.title}</button>
           </li>
         {/each}
@@ -301,10 +305,12 @@
             {#if detail.translated_title}<p class="secondary">{detail.title}</p>{/if}
             {#if detail.overview}<p>{detail.overview}</p>{/if}
             <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
+            {#if membersLoaded(detail)}
             <div class="progress" role="group" aria-label="Collection progress">
               <progress max="100" value={percent} aria-label={`${percent}% of this collection downloaded`}>{percent}%</progress>
               <span data-collection-progress>{progressLabel(detail.progress)}</span>
             </div>
+            {/if}
           </div>
         </div>
 
@@ -360,6 +366,12 @@
             {/if}
           </div>
         {/snippet}
+        {#if !membersLoaded(detail)}
+          <h4>Known movies</h4>
+          <ul class="members" aria-label="Known movies">
+            {#each members as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>No movies loaded yet.</li>{/each}
+          </ul>
+        {:else}
         <h4>In library ({inLibrary.length})</h4>
         <ul class="members" aria-label="Movies in library">
           {#each inLibrary as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
@@ -368,6 +380,7 @@
         <ul class="members" aria-label="Missing movies">
           {#each missing as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>No missing movies.</li>{/each}
         </ul>
+        {/if}
       {/if}
     </section>
   {/if}
