@@ -249,24 +249,26 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
 
 /// Failures of one episode or movie within a day that are followed by another automatic download, from
 /// a replacement search or from RSS. An indexer that keeps offering broken releases must not use up
-/// the connection or the account. A pack counts once for each of its episodes, and is refused when one
+/// the connection or the account. It has a limit of its own, so that it cannot stop the others. A pack counts once for each of its episodes, and is refused when one
 /// of them has reached the limit. A user can still ask for another.
 const DAILY_FAILURES: i64 = 5;
 const DAY_SECONDS: i64 = 24 * 60 * 60;
 pub(super) async fn within_limit(
     c: &Connection,
+    indexer: Uuid,
     movie: Option<i64>,
     episodes: &[i64],
     timestamp: i64,
 ) -> Result<bool> {
     let failed: i64 = c
         .query(
-            "SELECT max((SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND r.movie_id=?2),
-               coalesce((SELECT max(failed) FROM (SELECT count(*) AS failed FROM download_failures f JOIN rss_candidate_episodes e ON e.candidate_id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND e.episode_id IN (SELECT value FROM json_each(?3)) GROUP BY e.episode_id)),0))",
+            "SELECT max((SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND r.indexer_id=?4 AND r.movie_id=?2),
+               coalesce((SELECT max(failed) FROM (SELECT count(*) AS failed FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id JOIN rss_candidate_episodes e ON e.candidate_id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND r.indexer_id=?4 AND e.episode_id IN (SELECT value FROM json_each(?3)) GROUP BY e.episode_id)),0))",
             params![
                 timestamp - DAY_SECONDS,
                 movie,
-                serde_json::to_string(episodes).map_err(|_| bad())?
+                serde_json::to_string(episodes).map_err(|_| bad())?,
+                indexer.to_string()
             ],
         )
         .await?
@@ -281,6 +283,7 @@ pub(super) async fn within_limit(
 pub(super) async fn replacement_exhausted(
     c: &Connection,
     command: Uuid,
+    indexer: Uuid,
     target: &crate::search::ReleaseTarget,
     timestamp: i64,
 ) -> Result<bool> {
@@ -300,7 +303,7 @@ pub(super) async fn replacement_exhausted(
         crate::search::ReleaseTarget::Movies { movie_id } => (Some(*movie_id), &[][..]),
         crate::search::ReleaseTarget::Tv { episode_ids, .. } => (None, episode_ids.as_slice()),
     };
-    Ok(!within_limit(c, movie, episodes, timestamp).await?)
+    Ok(!within_limit(c, indexer, movie, episodes, timestamp).await?)
 }
 
 // One local admission per claim transaction, leaving half the pool for ordinary work.
@@ -333,8 +336,12 @@ pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
     if !row.get::<bool>(7)?
         || !eligible(c, &target, timestamp).await?
         || !(match &target {
-            MediaTarget::Movie(id) => within_limit(c, Some(*id), &[], timestamp).await?,
-            MediaTarget::Episode(id) => within_limit(c, None, &[*id], timestamp).await?,
+            MediaTarget::Movie(id) => {
+                within_limit(c, source.indexer_id, Some(*id), &[], timestamp).await?
+            }
+            MediaTarget::Episode(id) => {
+                within_limit(c, source.indexer_id, None, &[*id], timestamp).await?
+            }
         })
         || !rss::valid_target(c, source, IndexerOperation::Automatic).await?
     {
@@ -501,24 +508,25 @@ mod tests {
             .unwrap();
         let c = db.connect().unwrap();
         c.execute_batch(
-            "CREATE TABLE tracked_downloads(id,movie_id);
+            "CREATE TABLE tracked_downloads(id,movie_id,indexer_id);
           CREATE TABLE rss_candidate_episodes(candidate_id,episode_id);
           CREATE TABLE download_failures(candidate_id,failed_at,replacement,recovery_action,command_id);",
         )
         .await
         .unwrap();
         let now = 1_800_000_000;
+        let (hostile, trusted) = (Uuid::from_u128(1), Uuid::from_u128(2));
         for movie in [true, false] {
             let limit = async |at: i64| {
                 let episodes: &[i64] = if movie { &[] } else { &[1, 7] };
-                within_limit(&c, movie.then_some(1), episodes, at)
+                within_limit(&c, hostile, movie.then_some(1), episodes, at)
                     .await
                     .unwrap()
             };
             let add = async |id: i64, owner: i64, at: i64, recovery: Option<&str>| {
                 c.execute(
-                    "INSERT INTO tracked_downloads VALUES(?,?)",
-                    params![id, movie.then_some(owner)],
+                    "INSERT INTO tracked_downloads VALUES(?,?,?)",
+                    params![id, movie.then_some(owner), hostile.to_string()],
                 )
                 .await
                 .unwrap();
@@ -547,12 +555,25 @@ mod tests {
             assert!(limit(now).await);
             add(23, 1, now, None).await;
             assert!(!limit(now).await);
+            let (owner, episodes) = (movie.then_some(1), if movie { &[][..] } else { &[1][..] });
+            assert!(
+                within_limit(&c, trusted, owner, episodes, now)
+                    .await
+                    .unwrap(),
+                "another indexer keeps its own limit"
+            );
             assert!(limit(now + DAY_SECONDS).await);
             c.execute_batch("DELETE FROM tracked_downloads; DELETE FROM rss_candidate_episodes; DELETE FROM download_failures;").await.unwrap();
         }
         // Failures of different episodes are not added up, and a failed pack counts once for each.
         let all: Vec<i64> = (1..=DAILY_FAILURES + 1).collect();
         for id in &all {
+            c.execute(
+                "INSERT INTO tracked_downloads VALUES(?,NULL,?)",
+                params![*id, hostile.to_string()],
+            )
+            .await
+            .unwrap();
             c.execute("INSERT INTO rss_candidate_episodes VALUES(?1,?1)", [*id])
                 .await
                 .unwrap();
@@ -563,8 +584,14 @@ mod tests {
             .await
             .unwrap();
         }
-        assert!(within_limit(&c, None, &all, now).await.unwrap());
+        assert!(within_limit(&c, hostile, None, &all, now).await.unwrap());
         for pack in 100..100 + DAILY_FAILURES {
+            c.execute(
+                "INSERT INTO tracked_downloads VALUES(?,NULL,?)",
+                params![pack, hostile.to_string()],
+            )
+            .await
+            .unwrap();
             for episode in [1, 2] {
                 c.execute(
                     "INSERT INTO rss_candidate_episodes VALUES(?,?)",
@@ -580,8 +607,8 @@ mod tests {
             .await
             .unwrap();
         }
-        assert!(!within_limit(&c, None, &all, now).await.unwrap());
-        assert!(within_limit(&c, None, &[3], now).await.unwrap());
+        assert!(!within_limit(&c, hostile, None, &all, now).await.unwrap());
+        assert!(within_limit(&c, hostile, None, &[3], now).await.unwrap());
         // A replacement search for episode 3 may not take a pack that also covers episode 1.
         let command = Uuid::new_v4();
         let pack = |episode_ids: &[i64]| crate::search::ReleaseTarget::Tv {
@@ -589,7 +616,7 @@ mod tests {
             episode_ids: episode_ids.to_vec(),
         };
         let exhausted = async |ids: &[i64]| {
-            replacement_exhausted(&c, command, &pack(ids), now)
+            replacement_exhausted(&c, command, hostile, &pack(ids), now)
                 .await
                 .unwrap()
         };

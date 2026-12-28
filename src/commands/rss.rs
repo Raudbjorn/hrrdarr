@@ -1859,8 +1859,8 @@ async fn process_candidate(
             if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
             // A delayed replacement was offered before the failures that came since.
             let exhausted=match &p.origin {
-                super::search::CandidateOrigin::Rss=>!super::failures::within_limit(&tx,movie,&episodes,timestamp).await?,
-                super::search::CandidateOrigin::Search{command_id,..}=>super::failures::replacement_exhausted(&tx,*command_id,&target,timestamp).await?,
+                super::search::CandidateOrigin::Rss=>!super::failures::within_limit(&tx,p.source.indexer_id,movie,&episodes,timestamp).await?,
+                super::search::CandidateOrigin::Search{command_id,..}=>super::failures::replacement_exhausted(&tx,*command_id,p.source.indexer_id,&target,timestamp).await?,
             };
             if exhausted {
                 // A decision about the title, like the policy reasons, not an error of this receipt.

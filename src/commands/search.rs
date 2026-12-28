@@ -452,7 +452,14 @@ async fn evaluate(
         .map_err(|e| decision_error(e, "invalid_release"))?;
     // The command names one episode, but a pack also covers others that may have failed more often.
     if let Some(target) = &decision.target
-        && super::failures::replacement_exhausted(c, command.id, target, now()?).await?
+        && super::failures::replacement_exhausted(
+            c,
+            command.id,
+            command.source.indexer_id,
+            target,
+            now()?,
+        )
+        .await?
     {
         decision.deny("failed_download_limit");
     }
