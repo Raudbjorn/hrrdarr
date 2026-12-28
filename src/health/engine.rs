@@ -271,20 +271,6 @@ async fn reset_grace(
 /// Take a cancelled run's requests back. Every check keeps its earlier result, time and error.
 async fn withdraw(c: &Connection, cmd: &HealthCommand) -> Result<()> {
     for m in &cmd.members {
-        // Each pending reason stands for at least one generation since the last valid observation.
-        // If they account for the whole distance and none is a changed input, it is still valid.
-        c.execute(
-            "INSERT INTO health_valid_generations(scope,check_key,generation)
-             SELECT h.scope,h.check_key,h.generation FROM health_checks h
-             LEFT JOIN health_valid_generations v ON v.scope=h.scope AND v.check_key=h.check_key
-             WHERE h.scope=?2 AND h.check_key=?3 AND h.generation=?4 AND h.observed_generation IS NOT NULL
-               AND (h.pending_reasons & ?1)=0
-               AND h.generation-max(h.observed_generation,coalesce(v.generation,0))
-                 <=(h.pending_reasons & 1)+((h.pending_reasons>>1) & 1)+((h.pending_reasons>>2) & 1)+((h.pending_reasons>>4) & 1)
-             ON CONFLICT(scope,check_key) DO UPDATE SET generation=excluded.generation",
-            params![CONFIG, m.identity.scope.text(), m.identity.check_key.clone(), m.admitted_generation],
-        )
-        .await?;
         c.execute(
             "UPDATE health_checks SET pending_reasons=CASE WHEN ?1 THEN pending_reasons & 15 ELSE 0 END,
              due_at=CASE WHEN ?1 AND (pending_reasons & 15)!=0 THEN due_at ELSE NULL END,

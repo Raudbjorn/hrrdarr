@@ -261,6 +261,11 @@ async fn health_cancel_returns_to_the_earlier_result() {
         .await,
         1
     );
+    // Requests combined into one batch each advance the generation.
+    admit(&c, HealthScope::All, 109).await;
+    admit(&c, HealthScope::All, 109).await;
+    stop(admit(&c, HealthScope::All, 109).await, 110).await;
+    assert_eq!(count(&c, VALID).await, 2);
     // A changed input makes the result stale, and cancelling later requests cannot revive it.
     dirty(&c, HealthScope::Tv, 110).await;
     for at in [111, 113] {

@@ -1,8 +1,8 @@
 -- Checks of the installation itself were registered once for each library, so one problem was listed
 -- twice and the System scope was empty (#466). Register each once, under System.
 --
--- A cancelled run leaves its checks at a newer generation than the last observation. A row here
--- records that this observation still describes the current inputs.
+-- A request to run a check advances its generation without changing its inputs. A row here records
+-- the generation up to which the last observation still describes them.
 CREATE TABLE health_valid_generations (
  scope TEXT NOT NULL,
  check_key TEXT NOT NULL,
