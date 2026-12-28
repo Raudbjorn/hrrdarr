@@ -745,7 +745,7 @@ export const listCustomFormats = (domain: MediaDomain) => request<import('./api.
 export const listLanguages = (domain: MediaDomain) => request<import('./api.generated').CustomFormatChoice[]>(`/api/v1/${domain}/languages`, undefined, undefined, true);
 export const getCustomFormatSchema = (domain: MediaDomain) => request<import('./api.generated').CustomFormatSchema>(`/api/v1/${domain}/custom-formats/schema`, undefined, undefined, true);
 export const createCustomFormat = (domain: MediaDomain, input: import('./api.generated').CustomFormatInput) => request<import('./api.generated').CustomFormat>(`/api/v1/${domain}/custom-formats`, input, 'POST', true);
-export const updateCustomFormat = (domain: MediaDomain, id: number, input: import('./api.generated').CustomFormatInput) => validId(id) ? request<import('./api.generated').CustomFormat>(`/api/v1/${domain}/custom-formats/${id}`, input, 'PUT', true) : invalid<import('./api.generated').CustomFormat>();
+export const updateCustomFormat = (domain: MediaDomain, id: number, input: import('./api.generated').CustomFormatUpdate) => validId(id) ? request<import('./api.generated').CustomFormat>(`/api/v1/${domain}/custom-formats/${id}`, input, 'PUT', true) : invalid<import('./api.generated').CustomFormat>();
 export const deleteCustomFormat = (domain: MediaDomain, id: number) => validId(id) ? request<void>(`/api/v1/${domain}/custom-formats/${id}`, undefined, 'DELETE', true) : invalid<void>();
 export const getQualityProfile = (domain: MediaDomain, id: number) => validId(id) ? request<QualityProfile>(`/api/v1/${domain}/quality-profiles/${id}`, undefined, undefined, true) : invalid<QualityProfile>();
 export const getQualityProfileSchema = (domain: MediaDomain) => request<QualityProfileInput>(`/api/v1/${domain}/quality-profiles/schema`, undefined, undefined, true);
@@ -1096,7 +1096,7 @@ export const reapplyAutoTags = (domain: MediaDomain, batch: import('./api.genera
 export const listAutoTags = (domain: MediaDomain) => request<import('./api.generated').AutoTag[]>(autoTagPath(domain), undefined, undefined, true);
 export const getAutoTagSchema = (domain: MediaDomain) => request<import('./api.generated').AutoTagSchemaEntry[]>(`${autoTagPath(domain)}/schema`, undefined, undefined, true);
 export const createAutoTag = (domain: MediaDomain, input: import('./api.generated').AutoTagInput) => request<import('./api.generated').AutoTag>(autoTagPath(domain), input, 'POST', true);
-export const updateAutoTag = (domain: MediaDomain, id: number, input: import('./api.generated').AutoTagInput) => validId(id) ? request<import('./api.generated').AutoTag>(`${autoTagPath(domain)}/${id}`, input, 'PUT', true) : invalid<import('./api.generated').AutoTag>();
+export const updateAutoTag = (domain: MediaDomain, id: number, input: import('./api.generated').AutoTagUpdate) => validId(id) ? request<import('./api.generated').AutoTag>(`${autoTagPath(domain)}/${id}`, input, 'PUT', true) : invalid<import('./api.generated').AutoTag>();
 export const deleteAutoTag = (domain: MediaDomain, id: number) => validId(id) ? request<void>(`${autoTagPath(domain)}/${id}`, undefined, 'DELETE', true) : invalid<void>();
 
 const COLLECTIONS = '/api/v1/movies/collections';

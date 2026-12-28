@@ -28,6 +28,7 @@ pub struct Quality {
 #[derive(Debug, Serialize, Deserialize, PartialEq, ts_rs::TS)]
 #[ts(rename = "QualityDefinition")]
 pub struct Definition {
+    pub revision: String,
     pub id: i64,
     pub media_type: crate::api::MediaDomain,
     pub quality: Quality,
@@ -42,6 +43,7 @@ pub struct Definition {
 #[serde(deny_unknown_fields)]
 #[ts(rename="QualityDefinitionUpdate",optional_fields=nullable)]
 pub struct Update {
+    pub revision: String,
     pub id: i64,
     pub title: String,
     pub min_size: Option<f64>,
@@ -84,6 +86,27 @@ impl From<libsql::Error> for Error {
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 pub(crate) fn invalid(message: &'static str) -> Error {
     Error(StatusCode::BAD_REQUEST, "invalid_request", message)
+}
+pub(crate) fn settings_revision(value: &impl Serialize) -> Result<String> {
+    let bytes = serde_json::to_vec(value).map_err(|_| {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "settings_integrity",
+            "Could not encode settings",
+        )
+    })?;
+    Ok(crate::api::sha256_hex(&bytes))
+}
+
+pub(crate) fn check_settings_revision(current: &str, expected: &str) -> Result<()> {
+    if current != expected {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "settings_changed",
+            "These settings changed elsewhere. Reload the saved settings before trying again.",
+        ));
+    }
+    Ok(())
 }
 fn absent() -> Error {
     Error(
@@ -168,7 +191,8 @@ pub(crate) async fn fetch(c: &Connection, media: &str, defaults: bool) -> Result
     let mut rows=c.query(&format!("SELECT quality_id,name,source,resolution,modifier,weight,group_name,{sizes} FROM quality_definitions WHERE media_type=?1 ORDER BY weight,quality_id"),params![media]).await?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().await? {
-        items.push(Definition {
+        let mut definition = Definition {
+            revision: String::new(),
             id: row.get(0)?,
             media_type: crate::api::MediaDomain::parse(media).map_err(invalid)?,
             quality: Quality {
@@ -184,7 +208,9 @@ pub(crate) async fn fetch(c: &Connection, media: &str, defaults: bool) -> Result
             min_size: row.get(8)?,
             max_size: row.get(9)?,
             preferred_size: row.get(10)?,
-        });
+        };
+        definition.revision = settings_revision(&definition)?;
+        items.push(definition);
     }
     Ok(items)
 }
@@ -293,6 +319,11 @@ pub(crate) async fn edit(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let result:Result<Vec<Definition>>=async {
+        let current=fetch(&tx,media,false).await?;
+        for item in &updates {
+            let saved=current.iter().find(|d|d.id==item.id).ok_or_else(absent)?;
+            check_settings_revision(&saved.revision,&item.revision)?;
+        }
         for item in updates {
             let changed=tx.execute("UPDATE quality_definitions SET title=?1,min_size=?2,max_size=?3,preferred_size=?4 WHERE media_type=?5 AND quality_id=?6",params![item.title,item.min_size,item.max_size,item.preferred_size,media,item.id]).await?;
             if changed!=1 {return Err(absent());}

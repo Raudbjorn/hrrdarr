@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {definitionDrafts,definitionUpdates} from '../src/lib/quality-definition-draft.ts';
 import {getQualityDefinitionLimits,getQualityDefinitionDefaults,updateQualityDefinitions,resetQualityDefinitions} from '../src/lib/api.ts';
-const rows=[{id:1,title:'One',min_size:1,preferred_size:2,max_size:3},{id:2,title:'Two',min_size:null,preferred_size:null,max_size:null}];
+const rows=[{id:1,revision:'saved',title:'One',min_size:1,preferred_size:2,max_size:3},{id:2,revision:'other',title:'Two',min_size:null,preferred_size:null,max_size:null}];
 const limits={min:0,max:1000,unit:'MiB/minute'};
 test('definition edits send only changed complete updates and preserve null versus zero',()=>{
  const drafts=definitionDrafts(rows);assert.deepEqual(definitionUpdates(drafts,rows,limits),{ok:true,data:[]});
  drafts[0].title='Renamed';drafts[0].min_size='0';drafts[0].preferred_size='';
- assert.deepEqual(definitionUpdates(drafts,rows,limits),{ok:true,data:[{id:1,title:'Renamed',min_size:0,preferred_size:null,max_size:3}]});
+ // A changed row must carry the revision from the same loaded baseline.
+ assert.deepEqual(definitionUpdates(drafts,rows,limits),{ok:true,data:[{id:1,revision:'saved',title:'Renamed',min_size:0,preferred_size:null,max_size:3}]});
  drafts[1].min_size='0';assert.equal(definitionUpdates(drafts,rows,limits).data.length,2);
 });
 test('definition validation covers finite bounds, nullable pair ordering and catalog identity',()=>{

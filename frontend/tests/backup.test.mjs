@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {backupSettingsUpdate,validBackupId,formatBytes,formatTime,typeLabel,describeBackupCommand,restoreErrorMessage,checkUploadFile,describePending,pageSummary,downloadPath,MAX_UPLOAD_BYTES,MAX_INTERVAL_DAYS,MAX_RETENTION_DAYS} from '../src/lib/backup-view.ts';
 import {listBackups,deleteBackup,restoreBackup,uploadRestore,getBackup,cancelPendingRestore,createBackupCommand,updateBackupSettings} from '../src/lib/api.ts';
+import { showTimesIn } from '../src/lib/instant.ts';
+// Fixed zone and preferences: these labels follow the saved display settings now.
+process.env.TZ = 'UTC';
+showTimesIn({locale:'en-GB',time_zone:'UTC',date_style:'medium',time_style:'twenty_four'});
 
 // Client stubs check request shape and validation only; tests/backup_restore.rs owns server truth.
 async function withFetch(stub,run){const original=globalThis.fetch;globalThis.fetch=stub;try{await run();}finally{globalThis.fetch=original;}}
@@ -21,7 +25,7 @@ test('ids, sizes, times and labels are bounded and explicit',()=>{
   assert.equal(validBackupId(ID),true);
   for(const bad of ['', '../x', ID.toUpperCase(), ID.slice(1), `${ID}0`, null, 7])assert.equal(validBackupId(bad),false,String(bad));
   assert.equal(formatBytes(512),'512 B');assert.equal(formatBytes(2879328),'2.7 MiB');assert.equal(formatBytes(-1),'unknown size');
-  assert.equal(formatTime(0),'1970-01-01 00:00:00 UTC');assert.equal(formatTime(null),'unknown time');
+  assert.equal(formatTime(0),'1 Jan 1970, 00:00:00');assert.equal(formatTime(null),'unknown time');
   assert.equal(typeLabel('update'),'Update (before migration)');
   assert.equal(downloadPath({id:ID,name:'n',backup_type:'manual',size_bytes:1,created_at:0}),`/api/v1/system/backups/${ID}/download`);
   assert.equal(downloadPath({id:'../../etc',name:'n',backup_type:'manual',size_bytes:1,created_at:0}),null);

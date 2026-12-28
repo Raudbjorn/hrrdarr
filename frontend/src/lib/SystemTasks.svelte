@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount, tick } from 'svelte';
   import {
     cancelSystemTask, canManageProcess, getSystemTask, getSystemTaskRun,
@@ -25,7 +26,7 @@
   let mounted = false, deadline = 0;
   let timer: number | undefined;
 
-  const stamp = (seconds: number | null) => seconds === null ? 'Unknown' : new Date(seconds * 1000).toLocaleString();
+  const stamp = (seconds: number | null) => seconds === null ? 'Unknown' : formatSeconds(seconds);
   const scope = (row: SystemTask) => row.media_type === 'tv' ? 'TV' : row.media_type === 'movies' ? 'Movies' : 'System';
   function interval(seconds: number) {
     if (!seconds) return 'Manual only';
@@ -219,7 +220,7 @@
 {#if page}
   <h2>Schedules ({page.total})</h2>
   {#if page.items.length}
-    <p class="muted">Select a task for details and available actions. Times are local.</p>
+    <p class="muted">Select a task for details and available actions.</p>
     <div class="schedules">
       <table aria-label="Scheduled tasks">
         <thead><tr><th>Task</th><th>Interval</th><th>Last run</th><th>Next run</th><th>Result</th></tr></thead>
