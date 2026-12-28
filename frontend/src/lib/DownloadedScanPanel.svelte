@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import type { ApiPage, CommandPriority, DownloadedScanCommand, MediaDomain, Provider, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanDisposition, ScanMode } from './api.generated';
   import type { SettingsWriteState } from './api';
-  import { cancelDownloadedScanCommand, createDownloadedScanCommand, getDownloadedScanCommand, listDownloadedScanChildren, listDownloadedScanCommands, listProviders, resumeDownloadedScanChild, resumeDownloadedScanCleanup } from './api';
+  import { resolveScanTracking, cancelDownloadedScanCommand, createDownloadedScanCommand, getDownloadedScanCommand, listDownloadedScanChildren, listDownloadedScanCommands, listProviders, resumeDownloadedScanChild, resumeDownloadedScanCleanup } from './api';
   import {
     SCAN_CHILD_PAGE, SCAN_OWNER_READ_LIMIT, SCAN_PARENT_PAGE, SCAN_PENDING_KEY, SCAN_PENDING_LIMIT,
     addPendingScan, admissionFailureMessage, canCancelScan, classifyAdmission, cleanupResumeFailureMessage, cleanupResumeRequest, describeCleanup, describeCoverage, classifyReadback, completionOwners, createPendingScan,
@@ -48,6 +48,8 @@
 
   const formDirty = $derived(path !== '' || mode !== 'copy' || priority !== 'normal' || providerId !== '' || remoteId !== '');
   const clients = $derived(trackingProviders(providers, scope));
+  const implementation = $derived(clients.find(p=>p.id===providerId)?.settings.implementation);
+  const idHint = $derived(implementation==='sabnzbd'?'SABnzbd job ID, e.g. SABnzbd_nzo_hhh1':implementation==='nzbget'?'NZBGet job number, e.g. 123':'40 or 64 lowercase hexadecimal characters');
   const providerName = (id: string) => providers.find(p => p.id === id)?.name ?? 'Unlisted download client';
   const domainChanged = $derived(domain !== scope && keptDomain !== domain);
   const blocked = $derived(busy || !ready || relatedWrite !== 'idle' || storageBlocked || !!storageError);
@@ -204,6 +206,16 @@
   async function submit() {
     if (blocked) return;
     const form = { path, mode, priority, providerId, remoteId };
+    if (implementation==='sabnzbd'||implementation==='nzbget') {
+      // Resolve before saving the immutable request. Readback returns only the receipt digest.
+      busy=true;
+      const resolved=await resolveScanTracking(providerId,remoteId,implementation);
+      busy=false;
+      if (!mounted) return;
+      if (!resolved.ok) { error=resolved.error; schedule(); return; }
+      if (blocked || !active || domainChanged) { error='Review the selected library before submitting the scan.'; return; }
+      form.remoteId=resolved.data;
+    }
     const valid = validateScanForm(form);
     if (!valid.ok) { error = valid.error; return; }
     const entry = createPendingScan(scope, crypto.randomUUID(), form);
@@ -356,11 +368,12 @@
     <fieldset class="tracked" disabled={busy}>
       <legend>Tracked download (optional)</legend>
       <p class="muted" id="scan-tracked-help">Name the download client and download ID when this folder is a client's completed download. Its files are then matched to that download and its processing record is updated when the scan finishes.</p>
-      <label>Scan tracked client<select aria-label="Scan tracked client" bind:value={providerId} aria-describedby="scan-tracked-help" onchange={() => { if (!providerId) remoteId = ''; }}>
+      <label>Scan tracked client<select aria-label="Scan tracked client" bind:value={providerId} aria-describedby="scan-tracked-help" onchange={() => { remoteId = ''; }}>
         <option value="">Not tracked</option>
         {#each clients as client (client.id)}<option value={client.id}>{client.name}{client.enabled ? '' : ' (disabled)'}</option>{/each}
       </select></label>
-      <label>Download ID<input aria-label="Download ID" bind:value={remoteId} disabled={!providerId} maxlength="64" autocomplete="off" spellcheck="false" placeholder="40 or 64 lowercase hexadecimal characters" /></label>
+      <label>Download ID<input aria-label="Download ID" bind:value={remoteId} disabled={!providerId} maxlength={implementation==='sabnzbd'?128:64} autocomplete="off" spellcheck="false" placeholder={idHint} /></label>
+      {#if implementation==='sabnzbd'||implementation==='nzbget'}<p class="muted">{idHint}. A saved scan’s hexadecimal ID also works.</p>{/if}
       {#if providersError}<p role="alert" class="error">{providersError}</p>{:else if providersPartial}<p class="muted">Only the first {providers.length} configured providers are listed.</p>{:else if !clients.length}<p class="muted">No download client is configured for {label(scope)}.</p>{/if}
     </fieldset>
     <button class="primary" disabled={blocked || pending.length >= SCAN_PENDING_LIMIT}>Scan and import</button>
