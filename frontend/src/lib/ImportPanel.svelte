@@ -108,11 +108,15 @@
   }
   function acceptOperation(e:ManualImportEntry, operation:Operation, ownershipFresh:boolean, activeCommand:ManualImportCommand|null) {
     const result = validateManualImportOperation(e,operation);
-    if (!result.ok) { observations = {...observations,[e.operationId]:{operation:null,fresh:false,ownershipFresh:false,activeCommand:null,error:result.error}}; return; }
+    if (!result.ok) { observations = {...observations,[e.operationId]:{operation:null,fresh:false,ownershipFresh:false,activeCommand:null,error:result.error}}; return e; }
     observations = {...observations,[e.operationId]:{operation:result.data.operation as RecoveryOperation,fresh:result.data.recoveryProjectionKnown,ownershipFresh,activeCommand,error:result.data.recoveryProjectionKnown?'':'Recovery details are unavailable. Refresh before authorizing another action.'}};
     if (operation.status === 'complete' && !completed.has(e.operationId)) {
       completed.add(e.operationId); oncomplete({operationId:e.operationId,target:{...e.request.target},owner:e.owner});
     }
+    if(operation.status==='complete')return {...e,completed:true as const,executionUncertain:false};
+    if(!e.completed)return e;
+    const {completed:_,...unfinished}=e;
+    return unfinished;
   }
   function schedule(delay = Math.min(POLL_MS * 2 ** failures,MAX_BACKOFF_MS)) {
     clearTimeout(timer);
@@ -142,9 +146,9 @@
             next = retained.data;
             commands = {...commands,[row.active_command.id]:{command:row.active_command,fresh:true,error:''}};
           }
-          updated = updated.map(old => old.operationId === next.operationId ? next : old);
-          if (row.operation) acceptOperation(next,row.operation,true,row.active_command);
+          if (row.operation) next=acceptOperation(next,row.operation,true,row.active_command);
           else observations = {...observations,[e.operationId]:{operation:null,fresh:false,ownershipFresh:true,activeCommand:null,error:'The saved operation was not found. Keep its identity; do not create a replacement transfer to bypass this conflict.'}};
+          updated[i]=next;
         }
         if (JSON.stringify(updated) !== JSON.stringify(entries)) save(updated);
       }
@@ -275,7 +279,10 @@
     const latest=current(e.operationId);
     if(latest && response.ok){
       const valid=validateManualImportOperation(latest,response.data);
-      if(valid.ok){acceptOperation(latest,response.data,false,null);}
+      if(valid.ok){
+        const next=acceptOperation(latest,response.data,false,null);
+        if(next!==latest)save(replace(next));
+      }
       else error=`${valid.error} Check the same operation before another action.`;
     }else if(!response.ok)error=`${response.error} Execution may have started. Check this same operation before explicitly resuming; do not create a replacement preview.`;
     busy=false;await check();
@@ -342,7 +349,7 @@
       if(lastStored!==null){const decoded=decodeManualImportReceipt(lastStored);if(decoded.ok)entries=[...decoded.data.entries];else{storageBlocked=true;storageError=`${decoded.error} Keep the saved data and recover its identities before new authorization.`;}}
       else legacyLoad();
     }catch{storageBlocked=true;storageError='Browser receipts could not be read. Recover saved import identities before authorizing new work.';}
-    if(entries.length || storageBlocked)onrestore?.();
+    if(entries.some(e=>!e.completed) || storageBlocked)onrestore?.();
     ready=true;
     const visibility=()=>{if(document.hidden){clearTimeout(timer);invalidate(entries.map(e=>e.operationId));}else schedule(0);};
     const storage=(event:StorageEvent)=>{
@@ -351,7 +358,7 @@
       invalidate(entries.map(e=>e.operationId));
     };
     const unload=(event:BeforeUnloadEvent)=>{
-      if(draftDirty || busy || (storageError && entries.length>0) || entries.some(e=>observed(e)?.operation?.status!=='complete' && (e.admissionUncertain || e.executionUncertain || e.cancelUncertainIds.length))){event.preventDefault();event.returnValue='';}
+      if(draftDirty || busy || (storageError && entries.length>0)){event.preventDefault();event.returnValue='';}
     };
     document.addEventListener('visibilitychange',visibility);window.addEventListener('storage',storage);window.addEventListener('beforeunload',unload);
     return()=>{mounted=false;++generation;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);window.removeEventListener('storage',storage);window.removeEventListener('beforeunload',unload);onwrite?.('idle');ondirty?.(false);};
@@ -390,15 +397,15 @@
           <dl><dt>Target</dt><dd>{entry.request.target.media_type} {entry.request.target.id}</dd><dt>Source</dt><dd>{entry.request.source}</dd><dt>Destination</dt><dd>{entry.request.destination}</dd><dt>Transfer mode</dt><dd>{entry.request.mode}</dd><dt>Operation ID</dt><dd>{entry.operationId}</dd><dt>Status</dt><dd>{op?.status??'Not yet verified'}{op?.error_code?` (${op.error_code})`:''}{view?.fresh?'':' — refresh required'}</dd></dl>
           {#if view?.error}<p role="alert">{view.error}</p>{/if}
           {#if diagnostic}<p role={op?.recovery_required?'alert':'status'}>{diagnostic}</p>{/if}
-          {#if entry.executionUncertain && op?.status!=='complete'}<p role="status">A direct execution was authorized for this operation. Its request outcome remains conservatively retained until completion. Use fresh status and explicit same-operation recovery; cancellation cannot clear this uncertainty.</p>{/if}
-          {#if entry.admissionUncertain}<p role="status">An earlier queue admission has no confirmed response. Current command observations do not identify that original batch. Cancelling a known command does not revoke a request still in flight.</p>{/if}
-          {#if op?.status==='complete' && (entry.executionUncertain || entry.admissionUncertain)}<p>The actual operation is complete and fences further effects for this UUID. Earlier HTTP request provenance can remain unknown; you may remove this completed receipt once no command remains active.</p>{/if}
+          {#if entry.executionUncertain && op?.status!=='complete'}<p role="status">This import was started. Check its status before resuming it. Do not start a second import for the same file.</p>{/if}
+          {#if entry.admissionUncertain && op?.status!=='complete'}<p role="status">An earlier queue admission has no confirmed response. Current command observations do not identify that original batch. Cancelling a known command does not revoke a request still in flight.</p>{/if}
+          {#if op?.status==='complete'}<p>Import complete. Dismissing this receipt keeps the imported file in your library.</p>{/if}
           {#if !view?.fresh || !view.ownershipFresh}<p>Check status before authorizing this operation. Saved receipts never restore action freshness.</p>{:else if view.activeCommand}<p>Current command: {view.activeCommand.status}. Execution and recovery remain under that command’s authority.</p>{:else if !action && op?.status!=='complete'}<p>No direct execution or recovery action is currently available.</p>{/if}
           <div class="actions">
             {#if !entry.authorized && canForget(entry)}<button disabled={busy} onclick={()=>edit(entry)}>Edit unexecuted preview</button>{/if}
             {#if action}<button class="primary" disabled={mutationBlocked} onclick={()=>execute(entry)}>{action==='execute' && !entry.authorized?'Execute import':'Resume import'}</button>{/if}
             {#if entry.admissionUncertain && queueEligible(entry)}<button disabled={mutationBlocked} onclick={()=>queue([entry])}>Authorize queue again</button>{/if}
-            {#if canForget(entry)}<button disabled={busy} onclick={()=>forget(entry)}>{op?.status==='complete'?'Prepare another import':entry.authorized?'Remove cancelled preview':'Remove unexecuted preview'}</button>{/if}
+            {#if canForget(entry)}<button disabled={busy} onclick={()=>forget(entry)}>{op?.status==='complete'?'Dismiss receipt':entry.authorized?'Remove cancelled preview':'Remove unexecuted preview'}</button>{/if}
           </div>
           {#if entry.admissionUncertain && action==='resume'}<p>Resume explicitly continues this same marked operation. Its retained failure prevents a late queue admission from authorizing another attempt; the older HTTP request remains recorded as uncertain.</p>{/if}
           {#if !entry.authorized}<p>No transfer has been authorized from this confirmation. Execute import or Queue selected imports authorizes the captured {entry.request.mode} operation.</p>{/if}

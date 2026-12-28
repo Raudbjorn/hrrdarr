@@ -12,9 +12,9 @@ type CapturedRequest = Readonly<Omit<ManualImportRequest, 'target'>> & { readonl
 export type ManualImportEntry = Readonly<{
   operationId: string; request: CapturedRequest; owner: ManualImportOwner | null; label: string;
   authorized: boolean; commands: readonly Readonly<{ id: string; batchId: string }>[];
-  admissionUncertain: boolean; executionUncertain: boolean; cancelUncertainIds: readonly string[];
+  completed?: true; admissionUncertain: boolean; executionUncertain: boolean; cancelUncertainIds: readonly string[];
 }>;
-/** Persisted identities and intent only. No stored observation grants action freshness. */
+/** Completion only controls panel restoration. No stored observation grants action freshness. */
 export type ManualImportReceipt = Readonly<{ version: 2; entries: readonly ManualImportEntry[] }>;
 export type CheckedManualImportOperation = { operation: Operation; recoveryProjectionKnown: boolean };
 const fail = <T>(error: string): Result<T> => ({ ok: false, error });
@@ -54,7 +54,8 @@ export function createManualImportEntry(operationId: string, input: ManualImport
     commands: [], admissionUncertain: false, executionUncertain: false, cancelUncertainIds: [] });
 }
 function entry(v: unknown): Result<ManualImportEntry> {
-  if (!object(v) || !keys(v, ['operationId', 'request', 'owner', 'label', 'authorized', 'commands', 'admissionUncertain', 'executionUncertain', 'cancelUncertainIds'])
+  if (!object(v) || !keys(v, ['operationId', 'request', 'owner', 'label', 'authorized', 'commands', 'admissionUncertain', 'executionUncertain', 'cancelUncertainIds', ...(Object.hasOwn(v,'completed') ? ['completed'] : [])])
+    || (Object.hasOwn(v,'completed') && (v.completed !== true || v.executionUncertain !== false))
     || typeof v.authorized !== 'boolean' || typeof v.admissionUncertain !== 'boolean' || typeof v.executionUncertain !== 'boolean'
     || !Array.isArray(v.commands) || v.commands.length > MANUAL_IMPORT_LIMIT
     || !Array.isArray(v.cancelUncertainIds) || v.cancelUncertainIds.length > MANUAL_IMPORT_LIMIT)
@@ -73,7 +74,7 @@ function entry(v: unknown): Result<ManualImportEntry> {
     pending.push(id.toLowerCase());
   }
   if (!v.authorized && (v.admissionUncertain || v.executionUncertain || commands.length || pending.length)) return fail('Command intent requires a retained authorization.');
-  return good({ ...created.data, authorized: v.authorized, commands, admissionUncertain: v.admissionUncertain, executionUncertain: v.executionUncertain, cancelUncertainIds: pending });
+  return good({ ...created.data, ...(v.completed === true ? {completed:true as const} : {}), authorized: v.authorized, commands, admissionUncertain: v.admissionUncertain, executionUncertain: v.executionUncertain, cancelUncertainIds: pending });
 }
 function receipt(v: unknown): Result<ManualImportReceipt> {
   if (!object(v) || !keys(v, ['version', 'entries']) || v.version !== 2 || !Array.isArray(v.entries) || v.entries.length > MANUAL_IMPORT_LIMIT)
