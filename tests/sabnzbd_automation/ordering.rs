@@ -416,7 +416,6 @@ async fn one_refresh_records_failures_before_admitting_completions_in_both_domai
 /// #434: a SABnzbd job folder with two episodes. The movie with the same native ID is unaffected.
 #[tokio::test]
 async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_alone() {
-    const JOB: &str = "Harbor.S01.1080p.WEB-DL";
     let (app, driver) = submitted(false).await;
     for media in ["tv", "movies"] {
         let query = HashMap::from([
@@ -427,18 +426,22 @@ async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_
         assert_eq!(sabnzbd(&app.state, &query).status(), 200);
     }
     // RSS cannot grab packs yet (#441), so widen the observed receipt and its finished job.
+    // The client names the folder after the job, whose name carries hrrdarr's marker.
+    let mut folder = String::new();
+    for item in app.state.history.lock().unwrap().iter_mut() {
+        if item["category"] == "tv" {
+            folder = item["name"].as_str().unwrap().to_owned();
+            item["storage"] = json!(format!("/remote/tv/{folder}"));
+        }
+    }
+    assert!(!folder.is_empty());
     let job = app.state.local_roots.lock().unwrap()["tv"]
         .join("tv")
-        .join(JOB);
+        .join(folder);
     std::fs::create_dir_all(&job).unwrap();
     for number in [1u8, 2] {
         let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.mkv");
         std::fs::write(job.join(name), vec![number + 10; FILE_BYTES]).unwrap();
-    }
-    for item in app.state.history.lock().unwrap().iter_mut() {
-        if item["category"] == "tv" {
-            item["storage"] = json!(format!("/remote/tv/{JOB}"));
-        }
     }
     app.db
         .connect()

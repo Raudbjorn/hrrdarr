@@ -309,6 +309,16 @@ test('each episode of a pack shows its own outcome and reason', () => {
   assert.equal(episodeOutcomes([episode(4, 2)], files, members, done)[0].state, 'Missing');
   assert.equal(outcomes([1080])[0][0], 'Missing');
   assert.equal(episodeOutcomes([episode(8)], [], new Map(), {...done, inventory_revision: 0, completed_at: null})[0].state, 'Waiting');
+  // The server also reads 1x02, but not a picture size.
+  const crossed = name => [file(6, name, 'rejected', {reasons: ['quality_profile_unconfigured']})];
+  const crossState = (name, n) => episodeOutcomes([episode(n)], crossed(name), new Map(), done)[0].state;
+  assert.deepEqual([2, 3, 4].map(n => crossState('Harbor.1x02-03.720p.mkv', n)), ['Not imported', 'Not imported', 'Missing']);
+  assert.equal(crossState('Harbor.1920x1080.mkv', 1080), 'Missing');
+  assert.equal(crossState('Harbor.2x02.mkv', 2), 'Missing');
+  // What an earlier scan imported is not a failure of this one.
+  const credited = [file(7, 'Harbor.S01E09.mkv', 'rejected', {reasons: ['coverage_already_credited']})];
+  const [nine] = episodeOutcomes([episode(9)], credited, new Map(), {...done, supersedes_command_id: id(50)});
+  assert.deepEqual([nine.state, nine.reason], ['Already imported', 'An earlier scan already imported this']);
   // A later scan lists only the files that were left.
   const later = {...done, supersedes_command_id: id(50)};
   assert.deepEqual(outcomes([1, 2, 8], later).map(([state]) => state), ['Imported', 'Failed', 'Unknown']);
