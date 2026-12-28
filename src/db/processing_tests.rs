@@ -551,6 +551,9 @@ async fn saved_transfer_modes_survive_the_new_default() -> Result<(), Error> {
     for (_, sql) in &MIGRATIONS[..at] {
         apply(sql).await?;
     }
+    // Only the policies matter here, so their providers have no media scopes.
+    c.execute("DROP TRIGGER processing_policy_insert", ())
+        .await?;
     let cases = [
         ("qbittorrent", "tv", None, "copy", 1, None),
         ("qbittorrent", "tv", None, "copy", 2, None),
