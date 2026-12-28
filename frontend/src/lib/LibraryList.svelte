@@ -8,15 +8,15 @@
   import SelectedSeasons from './SelectedSeasons.svelte';
   import LibraryFilters from '../features/library/LibraryFilters.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
-  import {hashFor} from './routes';
+  import {hashFor,libraryHash} from './routes';
 
-  let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,selected,onselect,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+  let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     columns?:typeof columnKeys;domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
     onmove:(ids:number[],owners:LibraryItem[])=>void;
     savedFilter:LibrarySavedFilter|null;onfilter:(value:LibrarySavedFilter|null)=>void;
     ontags:(ids:number[],owners:LibraryItem[])=>void;
     onrefresh:(ids:number[],owners:LibraryItem[])=>Promise<void>;refreshingTitles:boolean;
-    onselect:(id:number)=>void;onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch | LibraryUpdate[],owners:LibraryItem[])=>Promise<boolean>;
+    onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch | LibraryUpdate[],owners:LibraryItem[])=>Promise<boolean>;
     query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
   }=$props();
   const showDetails=$derived(columns.includes('profile') || columns.includes('size'));
@@ -193,8 +193,8 @@
           {#each page.items as item (item.id)}
             <tr>
               <td>{@render checkbox(item)}</td>
-              <td><button class="item" disabled={locked} aria-current={selected===item.id?'true':undefined}
-                aria-labelledby={`title-${domain}-${item.id}`+(showFacts?` facts-${domain}-${item.id}`:'')} onclick={()=>onselect(item.id)}>{@render title(item)}</button></td>
+              <td><a class="item" href={libraryHash(domain,item.id)} aria-current={selected===item.id?'true':undefined}
+                aria-labelledby={`title-${domain}-${item.id}`+(showFacts?` facts-${domain}-${item.id}`:'')}>{@render title(item)}</a></td>
               {#if showDetails}<td class="extra">{@render details(item)}</td>{/if}
               {#if showFacts}<td>{@render facts(item)}</td>{/if}
             </tr>
@@ -206,7 +206,7 @@
         {#each page.items as item (item.id)}
           <li>
             {@render checkbox(item)}
-            <button class="item" disabled={locked} aria-current={selected===item.id?'true':undefined} onclick={()=>onselect(item.id)}>
+            <a class="item" href={libraryHash(domain,item.id)} aria-current={selected===item.id?'true':undefined}>
               <span aria-hidden="true" class="cover">
                 {item.title.slice(0,2).toUpperCase()}
                 {#if item.poster?.startsWith('/api/v1/')}
@@ -216,7 +216,7 @@
               {@render title(item)}
               {#if showFacts}{@render facts(item)}{/if}
               {#if showDetails}{@render details(item)}{/if}
-            </button>
+            </a>
           </li>
         {/each}
       </ul>
@@ -241,15 +241,15 @@
 </aside>
 <style>
   aside{container-type:inline-size;min-width:0;padding:1.25rem;border-inline-end:1px solid #d7e0e7}
-  h2{margin:0;font-size:1.2rem} a{color:#164f95;text-underline-offset:.2em} .row{display:flex;flex-wrap:wrap;align-items:end;gap:.65rem;max-width:none}
+  h2{margin:0;font-size:1.2rem} a{color:var(--link, #164f95);text-underline-offset:.2em} .row{display:flex;flex-wrap:wrap;align-items:end;gap:.65rem;max-width:none}
   .row:first-child{align-items:center;justify-content:space-between} .row label{flex:1 1 9rem;min-width:0}
   .actions{align-items:center} button{font-size:.9rem}
   input[type=checkbox]{width:1.25rem;height:1.25rem;padding:0}
   table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:1rem;overflow-wrap:anywhere}
   th,td{text-align:start;padding-block:.25rem}th:first-child,td:first-child{width:3.5rem;text-align:center}
   th:last-child,td:last-child{width:min(35%,8rem);text-align:end}td{border-top:1px solid #d7e0e7}
-  .item{width:100%;border:0;text-align:start;font-size:1rem;padding:.65rem}
-  .name{font-weight:650;overflow-wrap:anywhere}.facts{font-size:.9rem}small{display:block;color:#4b6173;font-weight:400}
+  .item{display:block;width:100%;border-radius:5px;text-decoration:none;font-size:1rem;padding:.65rem}.item:hover{background:#e7eef7}.item:hover .name{text-decoration:underline}.item[aria-current]{background:#e0ebfb;color:#173f79}
+  .name{font-weight:650;overflow-wrap:anywhere}.facts{font-size:.9rem}small{display:block;color:var(--muted, #4b6173);font-weight:400}
   .metadata{overflow-wrap:anywhere;font-size:.9rem}
   @container(max-width:36rem){.extra{display:none}}
   .posters{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,9rem),1fr));gap:.75rem}

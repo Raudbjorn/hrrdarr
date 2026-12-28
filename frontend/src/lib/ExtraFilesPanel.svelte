@@ -47,5 +47,5 @@
   li { padding-block: .4rem; border-bottom: 1px solid #cbd5de; }
   span { display: block; overflow-wrap: anywhere; }
   button { min-height: 2.5rem; }
-  [role=alert] { color: #a12637; }
+  [role=alert] { color:var(--danger, #a12637); }
 </style>

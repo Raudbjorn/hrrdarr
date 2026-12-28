@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { downloadFailures, failurePolicy, recoverDownloadFailure } from './api';
+  import { targetLabel } from './target-label';
   import type { ApiPage, DownloadFailure, DownloadFailurePolicy, FailureRecoveryAction, MediaDomain, Provider } from './api.generated';
 
   let { provider, media, locked, onbusy }: {
@@ -37,7 +38,7 @@
     const description = action === 'retry'
       ? 'Request one background replacement search on the original indexer and client'
       : 'Release the target for future grabs without starting a search';
-    if (!window.confirm(`${description} for ${item.title} (${item.target.media_type} #${item.target.id}) on ${provider.name}? This is a one-time choice. Blocking, client jobs and files will stay unchanged.`)) return;
+    if (!window.confirm(`${description} for ${item.title} (${targetLabel(item.target, item.target_name)}) on ${provider.name}? This is a one-time choice. Blocking, client jobs and files will stay unchanged.`)) return;
     const offset = page?.offset ?? 0;
     writing = true;
     onbusy(true);
@@ -101,7 +102,7 @@
     {:else}
       <ul>
         {#each page.items as item (item.receipt_id)}
-          <li>{new Date(item.failed_at * 1000).toLocaleString()} &middot; {item.manual ? 'Marked manually' : 'Client failure'} &middot; {item.title} ({item.target.media_type} #{item.target.id})
+          <li>{new Date(item.failed_at * 1000).toLocaleString()} &middot; {item.manual ? 'Marked manually' : 'Client failure'} &middot; {item.title} ({targetLabel(item.target, item.target_name)})
             &middot; {item.blocklisted ? 'Title blocked' : 'Title allowed'} &middot; Replacement {item.replacement}
             {#if item.command_id}<code>{item.command_id}</code>{/if}
             {#if item.recovery_action && item.recovery_at !== null}
