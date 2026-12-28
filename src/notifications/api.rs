@@ -61,9 +61,23 @@ pub fn router(dispatcher: Arc<Dispatcher>) -> Router {
 type State_ = State<Arc<Dispatcher>>;
 
 async fn list(State(d): State_) -> Result<Json<NotificationList>> {
-    Ok(Json(NotificationList {
-        items: d.store.list().await?,
-    }))
+    let mut items = Vec::new();
+    let c = d.store.db.connect().await?;
+    for notification in d.store.list().await? {
+        let mut n = d.describe_script(notification).await;
+        if !n.enabled || n.script_warning.as_deref() == Some("script_not_allowed") {
+            let mut rows = c.query(
+                "SELECT count(*), min(created_at) FROM notification_deliveries WHERE notification_id=? AND state='pending'",
+                [n.id.to_string()],
+            ).await?;
+            if let Some(row) = rows.next().await? {
+                n.held_count = Some(row.get(0)?);
+                n.oldest_held_at = row.get(1)?;
+            }
+        }
+        items.push(n);
+    }
+    Ok(Json(NotificationList { items }))
 }
 async fn schema() -> Json<ImplementationList> {
     Json(ImplementationList {
@@ -71,7 +85,7 @@ async fn schema() -> Json<ImplementationList> {
     })
 }
 async fn detail(State(d): State_, Path(id): Path<String>) -> Result<Json<Notification>> {
-    Ok(Json(d.store.get(&id).await?))
+    Ok(Json(d.describe_script(d.store.get(&id).await?).await))
 }
 async fn create(
     State(d): State_,
@@ -79,7 +93,10 @@ async fn create(
 ) -> Result<(StatusCode, Json<Notification>)> {
     Ok((
         StatusCode::CREATED,
-        Json(d.store.create(&body(input)?).await?),
+        Json(
+            d.describe_script(d.store.create(&body(input)?).await?)
+                .await,
+        ),
     ))
 }
 async fn update(
@@ -87,7 +104,10 @@ async fn update(
     Path(id): Path<String>,
     input: std::result::Result<Json<NotificationInput>, JsonRejection>,
 ) -> Result<Json<Notification>> {
-    Ok(Json(d.store.update(&id, &body(input)?).await?))
+    Ok(Json(
+        d.describe_script(d.store.update(&id, &body(input)?).await?)
+            .await,
+    ))
 }
 async fn remove(State(d): State_, Path(id): Path<String>) -> Result<StatusCode> {
     d.store.delete(&id).await?;
@@ -250,6 +270,9 @@ pub(crate) async fn test_draft(
             tv: v.tv.clone(),
             movies: v.movies.clone(),
             authorization: None,
+            script_warning: None,
+            held_count: None,
+            oldest_held_at: None,
             created_at: 0,
             updated_at: 0,
         },

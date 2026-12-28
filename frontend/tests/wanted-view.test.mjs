@@ -44,7 +44,8 @@ test('labels explain monitoring, cutoff and availability facts',()=>{
   assert.equal(monitoredLabel({...episode,effective_monitored:false,monitored:false}),'Episode unmonitored');
   assert.equal(cutoffLabel({...episode,file:{id:1,path:'/x',quality_id:4,quality_name:'HDTV-720p'},cutoff:{profile_id:1,quality_rank:1,threshold_rank:2,basis:'first_allowed'}}),'HDTV-720p (rank 1 below 2, upgrades disabled)');
   assert.equal(availabilityLabel({availability:'unavailable',minimum_availability:'released'}),'Not yet available (released)');
-  assert.equal(availabilityLabel({availability:'ungated',minimum_availability:null}),'No availability policy');
+  // An unset minimum counts as released, so it is named like one.
+  assert.equal(availabilityLabel({availability:'unavailable',minimum_availability:null}),'Not yet available (released)');
 });
 
 test('search bodies and selections are canonical',()=>{
@@ -88,4 +89,10 @@ test('saved Wanted filters retain only valid options for this list and restart o
   assert.equal(savedWantedOptions(raw,'movies','cutoff'),null);
   for(const invalid of ['{', '[]', 'null', JSON.stringify({...options,limit:1}), JSON.stringify({...options,sort:'quality'})])
     assert.equal(savedWantedOptions(invalid,'movies','missing'),null);
+});
+
+test('deferred work remains visible on replay', () => {
+  for (const replayed of [false, true]) {
+    assert.match(receiptSummary({media_type:'movies',replayed,matched:1024,admitted:1024,skipped_active:0,deferred:166}), /166 deferred.*Search all again/);
+  }
 });
