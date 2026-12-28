@@ -1220,9 +1220,10 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
         (),
     )
     .await?;
+    // The folder and its fallback with the ID are both taken (#452).
     // A conflict on the second movie must roll back the first membership too.
     c.execute(
-        "INSERT INTO series(title,path) VALUES('Clash','/films/Second (2020)')",
+        "INSERT INTO series(title,path) VALUES('Clash','/films/Second (2020)'),('Clash','/films/Second (2020) [tmdb-2]')",
         (),
     )
     .await?;
