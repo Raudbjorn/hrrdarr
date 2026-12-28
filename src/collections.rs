@@ -864,6 +864,11 @@ pub(crate) async fn add_missing(
         crate::autotagging::apply_item(c, MediaDomain::Movies, movie_id)
             .await
             .map_err(|e| Error(e.0, e.1, e.2))?;
+        c.execute(
+            "INSERT INTO collection_movie_refreshes(movie_id) VALUES(?)",
+            [movie_id],
+        )
+        .await?;
         if search {
             c.execute(
                 "INSERT INTO collection_search_requests(movie_id,collection_id,refresh_command_id,next_attempt_at,created_at)VALUES(?,?,?,0,unixepoch())",
