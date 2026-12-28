@@ -46,6 +46,32 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
         }
         let mut item = json!({"id":0,"title":entry.title,"year":entry.year,"imdbId":entry.imdb_id});
         item[if app.is_tv() { "tvdbId" } else { "tmdbId" }] = json!(wire_id(entry.external_id)?);
+        let facts = &entry.facts;
+        item["runtime"] = json!(facts.runtime);
+        item["overview"] = json!(facts.overview);
+        titles::merge(
+            &mut item,
+            titles::forms(app.domain, &entry.title, Some(entry.external_id)),
+        )?;
+        titles::merge(&mut item, titles::facts(app.domain, facts)?)?;
+        titles::merge(
+            &mut item,
+            if app.is_tv() {
+                // Specials start unmonitored, as they do when a title is added upstream.
+                let seasons = facts
+                    .seasons
+                    .iter()
+                    .map(|number| json!({"seasonNumber":number,"monitored":*number > 0}))
+                    .collect::<Vec<_>>();
+                json!({"firstAired":instant(facts.first_aired.clone()),"seasons":seasons})
+            } else {
+                json!({"originalTitle":facts.original_title,"certification":facts.certification,
+                    "inCinemas":instant(facts.in_cinemas.clone()),
+                    "digitalRelease":instant(facts.digital_release.clone()),
+                    "physicalRelease":instant(facts.physical_release.clone()),
+                    "ratings":v3_ratings(&facts.ratings)})
+            },
+        )?;
         out.push(item)?;
     }
     if one {

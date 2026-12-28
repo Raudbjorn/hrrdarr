@@ -27,6 +27,7 @@ pub(super) mod profile;
 mod removal;
 mod rename;
 pub(super) mod schedule;
+mod titles;
 
 // Each of these handlers rejects unknown selectors itself. Root and mapping
 // handlers have no query parameters and remain behind the common check.
@@ -424,6 +425,13 @@ async fn membership_page(
         Err(error) => return pages.narrow(error).map(|()| true),
     };
     let count = items.len();
+    let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
+    let mut facts = titles::stored(tx, app.domain, ids.clone()).await?;
+    let mut airings = if app.is_tv() {
+        titles::airings(tx, ids).await?
+    } else {
+        BTreeMap::new()
+    };
     let mut movies = BTreeMap::new();
     let mut dates = BTreeMap::new();
     if !app.is_tv() && !items.is_empty() {
@@ -489,9 +497,21 @@ async fn membership_page(
             }
             fields
         };
-        row.as_object_mut()
-            .ok_or_else(unavailable)?
-            .extend(fields.as_object().ok_or_else(unavailable)?.clone());
+        titles::merge(&mut row, fields)?;
+        let known = facts.remove(&item.id).ok_or_else(unavailable)?;
+        titles::merge(&mut row, titles::facts(app.domain, &known)?)?;
+        let external = item.tvdb_id.or(item.tmdb_id);
+        titles::merge(&mut row, titles::forms(app.domain, &item.title, external))?;
+        if app.is_tv() {
+            row["imdbId"] = json!(known.imdb_id);
+            let around = airings.remove(&item.id);
+            titles::merge(
+                &mut row,
+                around.unwrap_or_else(|| {
+                    json!({"firstAired":null,"lastAired":null,"previousAiring":null,"nextAiring":null})
+                }),
+            )?;
+        }
         output.push(row)?;
     }
     Ok(pages.advance(count))
