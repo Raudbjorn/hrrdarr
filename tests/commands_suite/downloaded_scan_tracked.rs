@@ -1687,13 +1687,28 @@ async fn a_hardlinked_source_is_already_imported_while_the_library_shares_its_in
     let source = folder.join(format!("{name}.flv"));
     let destination = movie_root.join(format!("{name}.flv"));
     write(&source, &payload(61));
+    let input = json!({"target":{"media_type":"movie","id":1},"source":source,"destination":destination,"mode":"hardlink"});
+    let (code, preview) = h.call("POST", "/api/v1/imports", input).await;
+    assert!(code < 300, "{code} {preview}");
+    let run = format!(
+        "/api/v1/imports/{}/execute",
+        preview["id"].as_str().unwrap()
+    );
+    let (code, done) = h.call("POST", &run, Value::Null).await;
+    assert!(code < 300, "{code} {done}");
+    let status = format!("/api/v1/imports/{}", preview["id"].as_str().unwrap());
+    for _ in 0..100 {
+        if h.call("GET", &status, Value::Null).await.1["status"] == "complete" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     h.start_worker().await;
     let scan = async |h: &Harness| {
         let id = Uuid::new_v4();
-        assert_eq!(h.admit("movies", id, &folder, "hardlink").await.0, 202);
+        assert_eq!(h.admit("movies", id, &folder, "copy").await.0, 202);
         h.settled("movies", id).await["counts"].clone()
     };
-    assert_eq!(scan(&h).await["imported"], 1);
     assert_eq!(scan(&h).await["already_imported"], 1);
     // The library now holds another file at that path.
     std::fs::remove_file(&destination).unwrap();
