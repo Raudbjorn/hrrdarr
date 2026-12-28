@@ -1591,7 +1591,7 @@ export type RecycleBinSettings = { media_type: MediaDomain, revision: number, pa
 
 export type RecycleBinSettingsUpdate = { revision: number, path: string | null, cleanup_days: number, };
 
-export type RefreshSchedule = { intent: RefreshScheduleIntent, requested_enabled: boolean | null, target: RefreshTarget, revision: number, provider_revision: number, enabled: boolean, interval_seconds: number, next_run_at: number, last_run_at: number | null, error_code: string | null, };
+export type RefreshSchedule = { provider_name: string | null, intent: RefreshScheduleIntent, requested_enabled: boolean | null, target: RefreshTarget, revision: number, provider_revision: number, enabled: boolean, interval_seconds: number, next_run_at: number, last_run_at: number | null, error_code: string | null, };
 
 export type RefreshScheduleDelete = { target: RefreshTarget, revision: number, };
 

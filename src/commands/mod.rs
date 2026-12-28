@@ -294,6 +294,7 @@ pub struct RefreshScheduleReset {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct RefreshSchedule {
+    pub provider_name: Option<String>,
     pub intent: RefreshScheduleIntent,
     pub requested_enabled: Option<bool>,
     pub target: RefreshTarget,
@@ -632,9 +633,10 @@ async fn delete(
     finish(tx, result).await
 }
 
-const SCHEDULE_COLUMNS: &str = "provider_id,media_type,revision,provider_revision,enabled,interval_seconds,next_run_at,last_run_at,error_code,intent,requested_enabled";
+const SCHEDULE_COLUMNS: &str = "provider_id,media_type,revision,provider_revision,enabled,interval_seconds,next_run_at,last_run_at,error_code,intent,requested_enabled,(SELECT name FROM providers WHERE id=download_refresh_schedules.provider_id)";
 fn schedule_row(row: libsql::Row) -> Result<RefreshSchedule> {
     Ok(RefreshSchedule {
+        provider_name: row.get(11)?,
         intent: match row.get::<String>(9)?.as_str() {
             "inherited" => RefreshScheduleIntent::Inherited,
             "explicit" => RefreshScheduleIntent::Explicit,

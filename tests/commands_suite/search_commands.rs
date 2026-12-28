@@ -775,6 +775,14 @@ async fn automatic_and_interactive_search_preserve_context_targets_and_replay() 
             );
             if selection != "legacy_fixed" {
                 assert_eq!(selected["selected_client_attempts"][0]["state"], "observed");
+                assert_eq!(
+                    receipt["client_attempts"][0]["client_name"],
+                    download["name"]
+                );
+                assert_eq!(
+                    selected["selected_client_attempts"][0]["client_name"],
+                    download["name"]
+                );
             }
             assert_eq!(
                 receipt["target"]["media_type"],
@@ -2545,16 +2553,12 @@ async fn searches_and_receipts_name_their_targets_and_providers() {
     assert_eq!(receipt["target_name"], pilot, "{receipt}");
     assert_eq!(receipt["indexer_name"], indexer["name"]);
     assert_eq!(receipt["client_name"], download["name"]);
-    assert_eq!(
-        receipt["client_attempts"][0]["client_name"],
-        download["name"]
-    );
+    // Legacy fixed selections expose the chosen client without an attempt history.
+    assert_eq!(receipt["client_attempts"], json!([]));
     let done = command_row(&base, &tv["id"]).await;
     assert_eq!(done["selected_client_name"], download["name"], "{done}");
-    assert_eq!(
-        done["selected_client_attempts"][0]["client_name"],
-        download["name"]
-    );
+    // Legacy fixed selections expose the chosen client without an attempt history.
+    assert_eq!(done["selected_client_attempts"], json!([]));
 
     // Names follow a rename, and a finished search keeps one after its movie leaves the library.
     c.execute("UPDATE movie_metadata SET title='Harbour' WHERE id=1", ())
