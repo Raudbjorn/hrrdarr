@@ -202,6 +202,6 @@
 </section>
 <style>
   .grab-search{border-top:1px solid #cbd5de;margin-top:1rem;padding-top:1rem}
-  li,p,button{overflow-wrap:anywhere}small{display:block;color:#485f72}fieldset{margin-top:1rem;min-width:0}label,select,button{min-width:0;max-width:100%}
-  .actions{margin:.75rem 0}li{margin:.5rem 0}a{color:#194a8e;text-underline-offset:.15em}
+  small{display:block;color:var(--muted, #485f72)}li,p,button{overflow-wrap:anywhere}fieldset{margin-top:1rem;min-width:0}label,select,button{min-width:0;max-width:100%}
+  .actions{margin:.75rem 0}li{margin:.5rem 0}a{color:var(--link, #194a8e);text-underline-offset:.15em}
 </style>

@@ -109,6 +109,11 @@ test('error classes have plain-language messages and unknown classes stay generi
   for(const code of ['authentication','rate_limited','timeout','transport','server_error','rejected','redirect','host_denied','invalid_response','resource_limit','invalid_settings','unsupported','not_configured','credentials_locked'])
     assert.ok(ERROR_MESSAGES[code]&&!ERROR_MESSAGES[code].includes('_'),code);
   assert.match(describeError('invalid_response'),/not a valid list/);
+  assert.match(describeError('metadata_unavailable'),/details.*retry/i);
+  assert.match(describeError('library_conflict'),/conflict.*library/i);
+  assert.match(describeError('storage_unavailable'),/storage.*retry/i);
+  assert.match(describeError('source_series_missing'),/series.*source/i);
+  assert.match(describeError('add_rejected'),/rejected/i);
   assert.match(describeError('something_new'),/unrecognised/);
   assert.equal(describeError(null),'');
 });
@@ -119,6 +124,15 @@ test('test and run outcomes are summarised without remote content',()=>{
   assert.match(describeTest({ok:false,item_count:null,error:'authentication'}),/Test failed: .*credentials/);
   const run={id:ID,list_id:ID,media_type:'tv',origin:'manual',status:'succeeded',fetched:true,attempts:1,items_fetched:2,added:2,existing:0,excluded:0,unresolved:0,failed:0,pending:0,error_code:null,created_at:1,started_at:1,completed_at:2};
   assert.match(describeRun(run),/Succeeded: fetched 2, added 2/);
+  // A retained unresolved item is fetched again without a new outcome. Pending belongs to the live list.
+  const partial={...run,items_fetched:3,added:0,failed:2,pending:0};
+  assert.equal(describeRun(partial),'Completed with 2 failures: fetched 3, added 0, already in library 0, excluded 0, unresolved 0, failed 2, pending 0, unchanged 1.');
+  // Record-only runs finish without processing new items. Older snapshots have no stored pending count.
+  const recorded={...run,added:0,pending:2};
+  assert.match(describeRun(recorded),/pending 2\.$/);
+  assert.match(describeRun({...recorded,pending:1}),/pending 1, unchanged 1\.$/);
+  assert.match(describeRun({...partial,pending:4},false),/pending or unchanged 1\.$/);
+  assert.match(describeRun({...partial,failed:1}),/^Completed with 1 failure:/);
   assert.match(describeRun({...run,status:'queued'}),/Queued/);assert.match(describeRun({...run,status:'running',pending:1}),/Running.*pending 1/);
   assert.match(describeRun({...run,status:'failed',error_code:'invalid_response'}),/Failed: .*not a valid list/);
   assert.equal(isRunActive({status:'queued'}),true);assert.equal(isRunActive({status:'running'}),true);assert.equal(isRunActive({status:'failed'}),false);assert.equal(isRunActive(undefined),false);
@@ -384,6 +398,13 @@ test('only the fields the chosen preset or list type uses are shown',()=>{
   assert.deepEqual(shown(tmdbList,'movies',{list_type:'person'}),['list_type','target_id']);
   assert.deepEqual(shown(anilistList,'tv',{status:'current'}),['status','airing_finished']);
   assert.deepEqual(shown(anilistList,'tv',{status:'multiple'}),anilistList.fields.map(f=>f.name));
+});
+
+test('TMDb requires the ID of the selected target before submission',()=>{
+  const draft=blankDraft(tmdbList,'movies');
+  draft.enableAutomaticAdd=false;
+  draft.settings.list_type='person';
+  assert.equal(buildInput(draft,tmdbList).error,'TMDb person ID is required.');
 });
 
 test('values of fields that no longer apply stay in the draft but are not submitted',()=>{

@@ -894,7 +894,7 @@ mod tests {
     fn synthetic_fields() -> Vec<Field> {
         vec![
             field("mode", "Mode", FieldKind::Select, "")
-                .options(&["fast", "slow"])
+                .options(&[("fast", "Fast"), ("slow", "Slow")])
                 .option_minimum("slow", 720)
                 .with_default(text_default("fast")),
         ]

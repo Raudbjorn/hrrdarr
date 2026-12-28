@@ -121,3 +121,23 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
 pub fn supports(name: &str, media: MediaDomain) -> bool {
     find(name).is_some_and(|i| i.domains.contains(&media))
 }
+
+#[test]
+fn every_list_choice_has_a_label() {
+    for implementation in registry() {
+        for field in (implementation.fields)() {
+            if field.kind == super::model::FieldKind::Select {
+                assert!(!field.options.is_empty());
+            }
+            assert_eq!(field.options.len(), field.option_labels.len());
+            for value in field.options {
+                assert!(
+                    !field.option_labels[value].trim().is_empty(),
+                    "{}.{} {value}",
+                    implementation.name,
+                    field.name
+                );
+            }
+        }
+    }
+}

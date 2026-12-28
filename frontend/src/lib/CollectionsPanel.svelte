@@ -381,5 +381,5 @@
   .member-poster { display: block; width: 3rem; height: 4.5rem; flex: 0 0 3rem; border-radius: .2rem; overflow: hidden; }
   .member-body { min-width: 0; overflow-wrap: anywhere; }
   .member-body p { margin-block: .25rem; }
-  .secondary, .ratings { color: #526574; }
+  .secondary, .ratings { color:var(--muted, #526574); }
 </style>

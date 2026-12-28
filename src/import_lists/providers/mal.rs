@@ -14,13 +14,13 @@ use crate::import_lists::model::ListItem;
 const ORIGIN: &str = "https://api.myanimelist.net";
 const PAGE_SIZE: usize = 100;
 const MAX_SCORE: i64 = 10;
-const STATUSES: &[&str] = &[
-    "all",
-    "watching",
-    "completed",
-    "on_hold",
-    "dropped",
-    "plan_to_watch",
+const STATUSES: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("watching", "Watching"),
+    ("completed", "Completed"),
+    ("on_hold", "On hold"),
+    ("dropped", "Dropped"),
+    ("plan_to_watch", "Plan to watch"),
 ];
 
 pub fn implementation() -> Implementation {
@@ -208,7 +208,7 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
         return Err(FetchError::InvalidSettings);
     }
     let status = list.text("status").unwrap_or("watching");
-    if !STATUSES.contains(&status) {
+    if !STATUSES.iter().any(|&(value, _)| value == status) {
         return Err(FetchError::InvalidSettings);
     }
     let status = (status != "all").then_some(status);
