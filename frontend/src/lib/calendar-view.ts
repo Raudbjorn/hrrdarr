@@ -375,6 +375,45 @@ export function feedPath(
 	}
 	return `/feed/v1/calendar/${domain}.ics?${params.toString()}`;
 }
+const APPLICATION_FEEDS: Record<MediaDomain, string> = {
+	tv: "/sonarr/feed/v3/calendar/Sonarr.ics",
+	movies: "/radarr/feed/v3/calendar/Radarr.ics",
+};
+const APPLICATION_RELEASES: Record<MovieReleaseType, string> = {
+	in_cinemas: "cinemaRelease",
+	digital: "digitalRelease",
+	physical: "physicalRelease",
+};
+/**
+ * The live feed a calendar app can read without signing in: its application key travels in the
+ * URL. `base` is this app's own address without a trailing slash. Null when no release type is on.
+ */
+export function subscriptionUrl(
+	domain: MediaDomain,
+	options: CalendarOptions,
+	base: string,
+	key: string,
+): string | null {
+	const params = new URLSearchParams({
+		pastDays: String(FEED_PAST_DAYS),
+		futureDays: String(FEED_FUTURE_DAYS),
+	});
+	const tags = options.tags[domain];
+	if (tags.length) params.set("tags", tags.join(","));
+	if (domain === "movies" ? options.moviesUnmonitored ?? options.unmonitored : options.unmonitored)
+		params.set("unmonitored", "true");
+	if (domain === "tv") {
+		if (options.premieresOnly) params.set("premieresOnly", "true");
+		if (options.allDay) params.set("asAllDay", "true");
+	} else {
+		const types = RELEASE_TYPES.filter((type) => options.releaseTypes.includes(type));
+		if (!types.length) return null;
+		if (types.length < RELEASE_TYPES.length)
+			for (const type of types) params.append("releaseTypes", APPLICATION_RELEASES[type]);
+	}
+	params.set("apikey", key);
+	return `${base}${APPLICATION_FEEDS[domain]}?${params.toString()}`;
+}
 /** `webcal:` subscription form of an HTTP(S) feed URL; other schemes are refused. */
 export function webcalUrl(httpUrl: string): string | null {
 	return /^https?:\/\//.test(httpUrl)

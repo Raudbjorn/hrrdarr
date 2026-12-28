@@ -24,6 +24,24 @@ Preview and write require local database ownership, a symlink-free directory wal
 
 Publication uses a synchronized Linux anonymous temporary file and an atomic link through `/proc/self/fd`. Unsupported filesystems fail closed. An identical single-link regular file is accepted without modification. A different file requires manual reconciliation. The export never overwrites or deletes it. A created or identical file is recorded as hrrdarr's (below), so later automatic writes keep it current. As with imports, operate with exclusive control of library paths. A concurrent external rename during the final link cannot redirect that link away from the pinned directory, but can detach the directory from its expected path.
 
+## Document fields
+
+The following fields describe the native writers. Optional values depend on catalog data and writer options. A refresh or new catalog add populates the series facts added in migration 0175. A sparse refresh keeps previously recorded facts. The writer never guesses a premiere date from a year.
+
+| Writer | Document | Fields |
+| --- | --- | --- |
+| Plex | Series | Title, year, TVDB ID and optional episode mappings |
+| Kodi | Series | Title, TVDB ID, TVDB/IMDb/TMDb unique IDs, genres, status, year, plot, premiere date, network as studio, certification as mpaa, TVDB rating out of ten, optional episode guide and TVDB URL |
+| Kodi | Episode | Title, season, episode, air date, plot and TVDB unique ID |
+| WDTV | Episode | ID, title, series and episode names, season and episode numbers, first air date, genre and overview |
+| Roksbox | Episode | Series and episode title with numbering, air date in year, genre, description and length |
+| Media Browser | Movie | Local title, overview, production year, IMDb identifiers, running time, status, genres and lock flag |
+| Kodi | Movie | Title, genres, TMDb ID, TMDb/IMDb unique IDs, year, runtime, plot, studio, certification, optional collection and URLs |
+| WDTV | Movie | ID, title, genre and overview |
+| Roksbox | Movie | Title, year, genre, certification, description and length |
+
+The Kodi series document omits actors and vote counts. Episode documents omit stream details. Player compatibility remains unverified.
+
 ## Automatic writes
 
 Migration 0172 adds two tables.
