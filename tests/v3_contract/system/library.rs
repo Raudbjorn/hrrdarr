@@ -210,6 +210,8 @@ async fn published_files_are_hidden_until_native_import_recovery_commits() -> Re
         let destination = dir.0.join(kind).join("media.mkv");
         std::fs::write(&source, kind.as_bytes())?;
         let input = ImportInput::Typed(ManualImportRequest {
+            quality_id: None,
+            languages: None,
             target,
             source: source.to_str().unwrap().into(),
             destination: destination.to_str().unwrap().into(),

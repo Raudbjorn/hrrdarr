@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { ApiPage, MetadataCommand, MetadataRefreshSchedule, SceneRefreshSchedule, MetadataRefreshTarget } from './api.generated';
   import { getSceneRefresh, updateSceneRefresh, listMetadataSchedules, cancelMetadataPass, listMetadataCommands, getMetadataCommand, createMetadataCommand, cancelMetadataCommand, deleteMetadataCommand } from './api';
-  let {target, onreload}: {target:MetadataRefreshTarget; onreload:()=>void} = $props();
+  let {target, onreload, collectionPending=false}: {target:MetadataRefreshTarget; collectionPending?:boolean; onreload:()=>void} = $props();
   let page: ApiPage<MetadataCommand> | null = $state(null), selected: MetadataCommand | null = $state(null);
   let schedule = $state<MetadataRefreshSchedule | null>(null);
   let scene = $state<SceneRefreshSchedule | null>(null);
@@ -115,6 +115,11 @@
 </script>
 <section class="metadata-refresh" aria-label="Metadata refresh">
   <h2>Metadata refresh</h2>
+  {#if collectionPending && selected?.status !== 'succeeded'}
+    <p role="status">This movie was added from a collection. Full movie details have not loaded yet. Release dates, runtime and credits may be missing. Use Refresh metadata to request them.</p>
+  {:else if target.media_type === 'movies' && page?.total === 0}
+    <p>No metadata refresh is recorded for this movie. Use Refresh metadata to check for updated details.</p>
+  {/if}
   {#if scheduleError}<p role="alert">{scheduleError}</p>{/if}
   {#if schedule}
     <details>

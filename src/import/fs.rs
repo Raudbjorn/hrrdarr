@@ -96,6 +96,10 @@ pub struct Plan {
     pub source: String,
     pub destination: String,
     pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) quality_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) languages: Option<Vec<i32>>,
     root_identity: Parent,
     source_parent: Parent,
     destination_parent: Parent,
@@ -361,6 +365,8 @@ impl Plan {
                 source,
                 destination,
                 mode,
+                quality_id: None,
+                languages: None,
                 root_identity: Parent::read(&root_fd).map_err(|e| e.at(PathRole::Root))?,
                 source_parent: Parent::read(&source_parent).map_err(|e| e.at(PathRole::Source))?,
                 destination_parent: Parent::read(&destination_parent)?,
@@ -528,12 +534,25 @@ impl Plan {
         .map_err(|e: Error| e.at(PathRole::Destination))
     }
     pub fn verify_destination(&self, stage: &Stage) -> Result<()> {
+        self.verify_and_probe(stage, None).map(drop)
+    }
+    pub(super) fn verify_and_probe(
+        &self,
+        stage: &Stage,
+        scope: Option<&str>,
+    ) -> Result<Option<String>> {
         (|| {
             let (_, d) = self.parents()?;
-            verify(
-                &mut child(&d, parts(&self.destination)?.1, OFlags::RDONLY)?,
-                stage,
-            )
+            let mut file = child(&d, parts(&self.destination)?.1, OFlags::RDONLY)?;
+            verify(&mut file, stage)?;
+            let Some(scope) = scope else { return Ok(None) };
+            let before = Identity::read(&file)?;
+            let info = super::probe::manual(&file, scope);
+            // Recheck the anchored path after the potentially slow external read.
+            let (_, parent) = self.parents()?;
+            let current = child(&parent, parts(&self.destination)?.1, OFlags::RDONLY)?;
+            check(before.unchanged(&Identity::read(&current)?))?;
+            Ok(info)
         })()
         .map_err(|e: Error| e.at(PathRole::Destination))
     }
