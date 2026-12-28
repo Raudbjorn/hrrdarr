@@ -274,17 +274,21 @@ async fn withdraw(c: &Connection, cmd: &HealthCommand) -> Result<()> {
         // Each pending reason stands for at least one generation since the last valid observation.
         // If they account for the whole distance and none is a changed input, it is still valid.
         c.execute(
-            "UPDATE health_checks SET valid_generation=CASE WHEN observed_generation IS NOT NULL AND (pending_reasons & ?1)=0
-               AND generation-max(observed_generation,coalesce(valid_generation,0))<=(pending_reasons & 1)+((pending_reasons>>1) & 1)+((pending_reasons>>2) & 1)+((pending_reasons>>4) & 1)
-               THEN generation ELSE valid_generation END,
-             last_error=CASE last_error WHEN 'stale_inputs' THEN NULL ELSE last_error END
-             WHERE scope=?2 AND check_key=?3 AND generation=?4",
+            "INSERT INTO health_valid_generations(scope,check_key,generation)
+             SELECT h.scope,h.check_key,h.generation FROM health_checks h
+             LEFT JOIN health_valid_generations v ON v.scope=h.scope AND v.check_key=h.check_key
+             WHERE h.scope=?2 AND h.check_key=?3 AND h.generation=?4 AND h.observed_generation IS NOT NULL
+               AND (h.pending_reasons & ?1)=0
+               AND h.generation-max(h.observed_generation,coalesce(v.generation,0))
+                 <=(h.pending_reasons & 1)+((h.pending_reasons>>1) & 1)+((h.pending_reasons>>2) & 1)+((h.pending_reasons>>4) & 1)
+             ON CONFLICT(scope,check_key) DO UPDATE SET generation=excluded.generation",
             params![CONFIG, m.identity.scope.text(), m.identity.check_key.clone(), m.admitted_generation],
         )
         .await?;
         c.execute(
             "UPDATE health_checks SET pending_reasons=CASE WHEN ?1 THEN pending_reasons & 15 ELSE 0 END,
-             due_at=CASE WHEN ?1 AND (pending_reasons & 15)!=0 THEN due_at ELSE NULL END
+             due_at=CASE WHEN ?1 AND (pending_reasons & 15)!=0 THEN due_at ELSE NULL END,
+             last_error=CASE last_error WHEN 'stale_inputs' THEN NULL ELSE last_error END
              WHERE scope=?2 AND check_key=?3 AND generation=?4",
             params![cmd.is_grace, m.identity.scope.text(), m.identity.check_key.clone(), m.admitted_generation],
         )

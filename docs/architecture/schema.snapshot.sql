@@ -671,8 +671,7 @@ CREATE TABLE health_checks (
  reason TEXT CHECK(reason IS NULL OR (typeof(reason)='text' AND length(CAST(reason AS BLOB)) BETWEEN 1 AND 128)),
  message TEXT CHECK(message IS NULL OR (typeof(message)='text' AND length(CAST(message AS BLOB)) BETWEEN 1 AND 4096)),
  wiki_url TEXT CHECK(wiki_url IS NULL OR (typeof(wiki_url)='text' AND length(CAST(wiki_url AS BLOB)) BETWEEN 1 AND 2048)),
- compatibility_type TEXT NOT NULL CHECK(typeof(compatibility_type)='text' AND length(CAST(compatibility_type AS BLOB)) BETWEEN 1 AND 128), valid_generation INTEGER CHECK(valid_generation IS NULL OR
- (typeof(valid_generation)='integer' AND valid_generation BETWEEN 0 AND generation AND observed_generation IS NOT NULL)),
+ compatibility_type TEXT NOT NULL CHECK(typeof(compatibility_type)='text' AND length(CAST(compatibility_type AS BLOB)) BETWEEN 1 AND 128),
  PRIMARY KEY(scope,check_key),
  CHECK((pending_reasons=0 AND due_at IS NULL) OR (pending_reasons>0 AND due_at IS NOT NULL)),
  CHECK(observed_generation IS NULL OR observed_generation<=generation),
@@ -744,6 +743,13 @@ CREATE TABLE "health_transitions" (
  UNIQUE(event_id),
  UNIQUE(command_id,command_attempt,scope,check_key,kind,in_grace)
 );
+CREATE TABLE health_valid_generations (
+ scope TEXT NOT NULL,
+ check_key TEXT NOT NULL,
+ generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation BETWEEN 0 AND 9007199254740991),
+ PRIMARY KEY(scope,check_key),
+ FOREIGN KEY(scope,check_key) REFERENCES health_checks(scope,check_key) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE host_preferences (
     id INTEGER PRIMARY KEY CHECK(id=1),
     revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),

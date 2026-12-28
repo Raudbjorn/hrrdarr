@@ -1992,7 +1992,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     &source[start..start + source[start..].find("\nEND;").unwrap() + 5]
                 };
                 previous_health_scope = format!(
-                    "ALTER TABLE health_checks DROP COLUMN valid_generation;
+                    "DROP TABLE health_valid_generations;
                     DROP TRIGGER credential_health_rotate; DROP TRIGGER reset_health_consumed;
                     INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)
                      SELECT d.scope,h.check_key,h.startup,h.scheduled,h.compatibility_type FROM health_checks h

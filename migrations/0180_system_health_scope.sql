@@ -1,10 +1,15 @@
 -- Checks of the installation itself were registered once for each library, so one problem was listed
 -- twice and the System scope was empty (#466). Register each once, under System.
 --
--- A cancelled run leaves its checks at a newer generation than the last observation. valid_generation
+-- A cancelled run leaves its checks at a newer generation than the last observation. A row here
 -- records that this observation still describes the current inputs.
-ALTER TABLE health_checks ADD COLUMN valid_generation INTEGER CHECK(valid_generation IS NULL OR
- (typeof(valid_generation)='integer' AND valid_generation BETWEEN 0 AND generation AND observed_generation IS NOT NULL));
+CREATE TABLE health_valid_generations (
+ scope TEXT NOT NULL,
+ check_key TEXT NOT NULL,
+ generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation BETWEEN 0 AND 9007199254740991),
+ PRIMARY KEY(scope,check_key),
+ FOREIGN KEY(scope,check_key) REFERENCES health_checks(scope,check_key) ON DELETE CASCADE
+) WITHOUT ROWID;
 -- Cancelling is not a failed evaluation.
 UPDATE health_checks SET last_error=NULL WHERE last_error='cancelled';
 

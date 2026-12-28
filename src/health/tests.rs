@@ -234,7 +234,7 @@ async fn health_cancel_returns_to_the_earlier_result() {
     )
     .await
     .unwrap();
-    const VALID: &str = "SELECT count(*) FROM health_checks WHERE generation=max(observed_generation,coalesce(valid_generation,0)) AND checked_at=102 AND last_error IS NULL AND pending_reasons=0 AND due_at IS NULL";
+    const VALID: &str = "SELECT count(*) FROM health_checks WHERE generation=max(observed_generation,coalesce((SELECT v.generation FROM health_valid_generations v WHERE v.scope=health_checks.scope AND v.check_key=health_checks.check_key),0)) AND checked_at=102 AND last_error IS NULL AND pending_reasons=0 AND due_at IS NULL";
     assert_eq!(count(&c, VALID).await, 2);
     let stop = async |id, at| {
         let tx = c

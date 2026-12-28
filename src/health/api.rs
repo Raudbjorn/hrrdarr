@@ -185,7 +185,7 @@ async fn snapshot(
 async fn snapshot_at(c: &Connection, q: Page) -> Result<Json<HealthSnapshot>> {
     let life = lifecycle(c).await?;
     let command = active(c).await?;
-    let mut rows=c.query("SELECT scope,check_key,startup,scheduled,generation,observed_generation,checked_at,observed_epoch,last_error,pending_reasons,due_at,severity,reason,message,wiki_url,compatibility_type,valid_generation FROM health_checks WHERE (?1='all' OR scope=?1) ORDER BY scope,check_key LIMIT 128",[q.scope.text()]).await?;
+    let mut rows=c.query("SELECT scope,check_key,startup,scheduled,generation,observed_generation,checked_at,observed_epoch,last_error,pending_reasons,due_at,severity,reason,message,wiki_url,compatibility_type,(SELECT v.generation FROM health_valid_generations v WHERE v.scope=health_checks.scope AND v.check_key=health_checks.check_key) FROM health_checks WHERE (?1='all' OR scope=?1) ORDER BY scope,check_key LIMIT 128",[q.scope.text()]).await?;
     let mut checks = Vec::new();
     let mut issues = Vec::new();
     let mut pending = Vec::new();
