@@ -239,12 +239,12 @@ async fn check(tv: bool) -> Result<(), Error> {
     let issues = response(&client, &format!("{api}/health"), 200).await;
     let issues = issues.as_array().unwrap();
     assert_eq!(issues.len(), 2);
-    let source = |name: &str| issues.iter().find(|issue| issue["source"] == name).unwrap();
-    let domain_issue = source("ImportMechanismCheck");
+    let found = |name: &str| issues.iter().find(|issue| issue["source"] == name).unwrap();
+    let domain_issue = found("ImportMechanismCheck");
     assert_eq!(domain_issue["message"], domain);
     assert_eq!(domain_issue["type"], "warning");
     assert_eq!(domain_issue["wikiUrl"], "https://example.invalid/health");
-    assert_eq!(source("SystemTimeCheck")["message"], "clock");
+    assert_eq!(found("SystemTimeCheck")["message"], "clock");
     let disks = response(&client, &format!("{api}/diskspace"), 200).await;
     // Both trees use the same underlying device. Filtering after deduplication
     // would leak the first tree or produce an empty movie inventory.
