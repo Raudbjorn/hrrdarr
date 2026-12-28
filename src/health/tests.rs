@@ -3566,18 +3566,16 @@ async fn deployment_health_uses_effective_host_identity_and_scoped_sanitized_war
             .apply_with_identity(axum::Router::new(), bound, db.clone())
             .await
             .unwrap();
-        for scope in [HealthScope::Tv, HealthScope::Movies] {
-            let check = HealthIdentity {
-                scope,
-                check_key: "allowed_hosts".into(),
-            };
-            let issue = discovery::evaluate(&db, &client, &check).await.unwrap();
-            assert_eq!(issue.is_some(), warning);
-            if let Some(issue) = issue {
-                assert_eq!(issue.severity, HealthSeverity::Warning);
-                assert_eq!(issue.identity, check);
-                assert!(!issue.message.contains("127.0.0.1"));
-            }
+        let check = HealthIdentity {
+            scope: HealthScope::System,
+            check_key: "allowed_hosts".into(),
+        };
+        let issue = discovery::evaluate(&db, &client, &check).await.unwrap();
+        assert_eq!(issue.is_some(), warning);
+        if let Some(issue) = issue {
+            assert_eq!(issue.severity, HealthSeverity::Warning);
+            assert_eq!(issue.identity, check);
+            assert!(!issue.message.contains("127.0.0.1"));
         }
     }
 }
@@ -3732,7 +3730,7 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
             "SELECT count(*) FROM health_checks WHERE pending_reasons&2<>0"
         )
         .await,
-        5
+        3 // Each installation check once; the SQLite version is not scheduled.
     );
     assert_eq!(
         count(

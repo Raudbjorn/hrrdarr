@@ -371,6 +371,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         "full startup membership required"
     );
     member(&c, &grace, "movies").await?;
+    member(&c, &grace, "system").await?;
     c.execute(
         "UPDATE health_lifecycle SET epoch=?",
         [uuid::Uuid::new_v4().to_string()],
@@ -389,6 +390,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
     let current_grace = enqueue(&c).await?;
     member(&c, &current_grace, "tv").await?;
     member(&c, &current_grace, "movies").await?;
+    member(&c, &current_grace, "system").await?;
     c.execute(
         "UPDATE health_commands SET is_grace=1 WHERE id=?",
         [current_grace.clone()],

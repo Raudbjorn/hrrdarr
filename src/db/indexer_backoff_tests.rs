@@ -201,9 +201,11 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                 let mut expected = expected.clone();
                 for row in &mut expected {
                     row.push(libsql::Value::Null);
-                    // 0144 leaves the series IMDb ID unknown until a catalog refresh.
+                    // 0144 leaves the series IMDb ID unknown until a catalog refresh, and 0175 five more facts.
                     if *table == "series" {
-                        row.push(libsql::Value::Null);
+                        for _ in 0..6 {
+                            row.push(libsql::Value::Null);
+                        }
                     }
                     // 0166 appends original title, overview, ratings and translations,
                     // all unknown until the next movie refresh.
