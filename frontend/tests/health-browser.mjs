@@ -174,7 +174,7 @@ try{
  await child.getByRole('button',{name:'Check processing status',exact:true}).click();await child.getByText('Saved policy and related settings checked. Review before another action.',{exact:true}).waitFor();await idle(activity);await openHealth();await settings('movies');await openHealth();await current();
  assert.equal((await page.request.post(remote+'/fixture-mode?mode=3')).status(),204);
  await run('all');await until(fullHealth,snapshot=>snapshot.active_command?.status==='running','No running owned health probe');
- const pending=await run('all');assert.equal(pending.outcome,'pending');await idle(health);await health.getByText('Not yet verified — requested checks are pending, stale, failed, or not yet observed.',{exact:true}).first().waitFor();
+ const pending=await run('all');assert.equal(pending.outcome,'pending');await idle(health);await health.getByText(/^Not yet verified — \d+ of \d+ requested checks have no result yet\.$/).first().waitFor();
  let cancels=0;page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/health/commands/')&&request.url().endsWith('/cancel'))cancels++;});
  acceptDialogs=false;await health.getByRole('button',{name:'Cancel entire active batch',exact:true}).click();assert.equal(cancels,0);acceptDialogs=true;
  let releaseCancel,cancelStarted;const cancelGate=new Promise(resolve=>releaseCancel=resolve),cancelBegun=new Promise(resolve=>cancelStarted=resolve);held.push(releaseCancel);
@@ -194,7 +194,7 @@ try{
  await run('movies');await current();await refresh();
  const base=await get('/api/v1/health?scope=movies');let overlay=structuredClone(base);const healthPattern='**/api/v1/health?*';
  await page.route(healthPattern,route=>new URL(route.request().url()).searchParams.get('scope')==='all'?route.continue():route.fulfill({json:overlay}));
- overlay.lifecycle.epoch='00000000-0000-4000-8000-000000000001';await refresh();await health.getByText('Not yet verified — requested checks are pending, stale, failed, or not yet observed.',{exact:true}).waitFor();overlay=structuredClone(base);await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();await dismiss();
+ overlay.lifecycle.epoch='00000000-0000-4000-8000-000000000001';await refresh();await health.getByText(/^Not yet verified — \d+ of \d+ requested checks have no result yet\.$/).waitFor();overlay=structuredClone(base);await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();await dismiss();
  overlay.summary={total:6,current:1,never_run:2,stale:3,failed:2,non_ok:3};overlay.total=6;overlay.active_command=null;overlay.lifecycle.schedule_error='health_invariant';overlay.lifecycle.grace_phase='pending';overlay.lifecycle.grace_due_at=1;
  overlay.checks=['never_run','pending','running','stale','failed','current'].map((evaluation,n)=>({...base.checks[0],identity:{scope:n%2?'tv':'movies',check_key:`render_${n}`},evaluation,checked_at:n<3?null:base.checks[0].checked_at,observed_generation:n<3?null:base.checks[0].observed_generation,last_error:n===4?'owned_failed_probe':null}));overlay.coverage.identities=overlay.checks.map(check=>check.identity);overlay.issues=[{...base.issues[0],identity:overlay.checks[4].identity,severity:'warning',reason:'retained',message:'<script>unsafe</script> retained warning',wiki_url:'javascript:alert(1)',compatibility_type:'fixture'}];
  // Even a cached Error from a stale check must follow a current Warning.
