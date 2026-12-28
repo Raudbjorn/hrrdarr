@@ -128,11 +128,11 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             if matches!(*table, "series" | "episodes" | "movies" | "movie_metadata") {
                 for row in &mut expected {
                     row.push(libsql::Value::Null);
-                    // 0144 leaves the series IMDb ID unknown until a catalog refresh, and 0175 five more facts.
+                    // 0144 leaves the series IMDb ID unknown until a catalog refresh.
                     if *table == "series" {
-                        for _ in 0..6 {
-                            row.push(libsql::Value::Null);
-                        }
+                        row.push(libsql::Value::Null);
+                        // 0175 appends five catalog fields, all unknown before refresh.
+                        row.extend(std::iter::repeat_n(libsql::Value::Null, 5));
                     }
                     // 0166 appends original title, overview, ratings and translations,
                     // all unknown until the next movie refresh.
@@ -171,7 +171,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             ]
         );
     }
-    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 55); // Reasoning: system_health_scope registers installation checks once (63 -> 55).
+    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     // Reasoning: the preserved predecessor prefix is all 8 schema47 health rows (was 4 at schema43).
     assert_eq!(
         rows(&c, "SELECT * FROM health_checks ORDER BY rowid LIMIT 8").await?,
@@ -260,8 +260,8 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
         assert!(c.execute(sql, ()).await.is_err(), "accepted {sql}");
     }
     let tx = c.transaction().await?;
-    // Reasoning: system_health_scope registers installation checks once (55 rows), so 73 fixtures reach the 128-row cap.
-    for i in 0..73 {
+    // Reasoning: system_health_scope registers installation checks once (56 rows), so 72 fixtures reach the 128-row cap.
+    for i in 0..72 {
         tx.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system',?,0,0,'fixture')",[format!("fixture_{i}")]).await?;
     }
     assert!(tx.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system','overflow',0,0,'fixture')",()).await.is_err());
@@ -272,7 +272,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
     let db = Database::open_local(&path).await?;
     let c = db.connect().await?;
     assert_eq!(rows(&c, policy_sql).await?, policies);
-    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 55); // Reasoning: system_health_scope registers installation checks once (63 -> 55).
+    assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     c.execute("DELETE FROM providers WHERE id=?", [torznab.clone()])
         .await?;
     assert_eq!(
@@ -300,7 +300,7 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             "SELECT count(*) FROM health_checks"
         )
         .await?,
-        55 // Reasoning: system_health_scope registers installation checks once (63 -> 55).
+        56 // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     );
     Ok(())
 }

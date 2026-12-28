@@ -27,7 +27,7 @@ async fn request(
     let text = r.text().await.unwrap();
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
-// TV has 20 checks. Equal-value CDH saves also invalidate the second page.
+// TV has 21 checks. Equal-value CDH saves also invalidate the second page.
 async fn tv_checks(client: &reqwest::Client, base: &str) -> Value {
     let mut checks = Vec::new();
     for offset in [0, 16] {
@@ -42,7 +42,7 @@ async fn tv_checks(client: &reqwest::Client, base: &str) -> Value {
         assert_eq!(status, 200);
         checks.extend_from_slice(page["checks"].as_array().unwrap());
     }
-    assert_eq!(checks.len(), 20);
+    assert_eq!(checks.len(), 21);
     Value::Array(checks)
 }
 async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
@@ -52,8 +52,8 @@ async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
                 request(client, base, reqwest::Method::GET, "/api/v1/health", None).await;
             assert_eq!(status, 200);
             // Reasoning: 0153 adds 19 client and deployment checks which must also settle.
-            if v["summary"]["current"] == 55 {
-                // All 55 checks span four pages. Assertions need every complete scope.
+            if v["summary"]["current"] == 56 {
+                // All 56 checks span four pages. Assertions need every complete scope.
                 let mut v = v;
                 for offset in [16, 32, 48] {
                     let (status, page) = request(
@@ -102,7 +102,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
     assert_eq!(status, 200);
     // Reasoning: 0051 adds download_client_backoff per domain to the eighteen existing identities.
-    assert_eq!(fresh["summary"]["never_run"], 55); // Reasoning: system_health_scope registers installation checks once (63 -> 55).
+    assert_eq!(fresh["summary"]["never_run"], 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     let identities = |rows: &Value| {
         rows.as_array()
             .unwrap()
@@ -150,6 +150,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
             ("movies".to_owned(), "slack_url".to_owned()),
             ("movies".to_owned(), "ptp_old_settings".to_owned()),
             ("movies".to_owned(), "movie_folder_naming".to_owned()),
+            ("tv".to_owned(), "season_folder_naming".to_owned()),
         ])
         // Reasoning: system_health_scope registers what concerns the installation once.
         .chain(
@@ -172,7 +173,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     // The registry spans four API pages. Check every exact identity, including domain-only predicates.
     assert_eq!(fresh["checks"].as_array().unwrap().len(), 16);
     let mut actual = identities(&fresh["checks"]);
-    for (offset, size) in [(16, 16), (32, 16), (48, 7)] {
+    for (offset, size) in [(16, 16), (32, 16), (48, 8)] {
         let (status, page) = request(
             &client,
             &base,
@@ -255,7 +256,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     )
     .await;
     // Compare every member exactly.
-    assert_eq!(detail["members"].as_array().unwrap().len(), 55); // Reasoning: system_health_scope registers installation checks once (63 -> 55).
+    assert_eq!(detail["members"].as_array().unwrap().len(), 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     assert_eq!(identities(&detail["members"]), expected);
     let (_, filtered) = request(
         &client,

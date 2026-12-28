@@ -69,7 +69,45 @@ try {
   assert.equal(series.harbor,movies.triple);
   assert.equal(episodes.pilot,movies.triple);
   await page.goto(origin+'/#/tv/series/'+series.harbor);
-  const settings=detail.getByText('Library settings',{exact:true});
+  await page.setViewportSize({width:390,height:844});
+  const facts = detail.getByRole('region',{name:'Series details'});
+  await facts.getByText('Harbor Net').waitFor();
+  for(const text of ['Harbor story','45 min','Drama','continuing','First aired','Next airing']) await facts.getByText(text,{exact:true}).waitFor();
+  assert.match(await facts.getByRole('link',{name:'IMDb'}).getAttribute('href'),/tt1234567/);
+  assert.match(await facts.getByRole('link',{name:'TVDB'}).getAttribute('href'),/97101/);
+  const table=detail.getByRole('region',{name:'Episode list'});
+  await table.getByRole('columnheader',{name:'Air date'}).waitFor();
+  const pilotRow=table.getByRole('row').filter({hasText:'Calendar pilot'});
+  await pilotRow.getByText('Not aired yet').waitFor();
+  await pilotRow.getByText('Overview',{exact:true}).click();
+  await pilotRow.getByText('Pilot story',{exact:false}).first().waitFor();
+  await table.getByText('HDTV-720p',{exact:true}).waitFor();
+  await table.getByText('s01e02.mkv',{exact:true}).waitFor();
+  await table.getByText('Full path',{exact:true}).click();
+  await table.getByText('/owned-calendar/tv/harbor/s01e02.mkv',{exact:true}).waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'390px series detail overflow');
+  await page.setViewportSize({width:1280,height:900});
+  // The last page is short. Reversing only its two rows would miss most of the latest season.
+  const order = button(detail,'Highest season and episode first');
+  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
+  await button(detail,'Last episodes').click();
+  await detail.getByText('Episodes 26–27 of 27',{exact:true}).waitFor();
+  await button(detail,'Select episodes on this page').click();
+  await order.click();
+  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
+  assert.equal(await order.getAttribute('aria-pressed'),'true');
+  assert.equal(await button(detail,'Monitor selected episodes').count(),0);
+  const boxes=detail.getByRole('region',{name:'Episode list'}).getByRole('checkbox');
+  assert.equal(await boxes.count(),25);
+  assert.match(await boxes.first().getAttribute('aria-label'),/^Select S2 E23 /);
+  await button(detail,'Last episodes').click();
+  await detail.getByText('Episodes 26–27 of 27',{exact:true}).waitFor();
+  await button(detail,'First episodes').click();
+  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
+  await order.click();
+  await detail.getByRole('checkbox',{name:'Select S1 E1 Calendar pilot'}).waitFor();
+  // The same text also labels the settings overview. Open the disclosure.
+  const settings=detail.locator('summary').filter({hasText:/^Library settings$/});
   await settings.click();
   await detail.getByLabel('Series type',{exact:true}).selectOption('anime');
   assert.ok(await button(detail,'Unmonitor series').isDisabled(),'A title refresh must preserve unsaved settings');
@@ -244,6 +282,8 @@ try {
     const patch={quality_profile_id:profile.id};
     if(isTv) {
       await editor.getByLabel(/^New seasons/).selectOption('none');
+      // The preference controls Rename only, even with a format saved.
+      await editor.getByText(/Automatic imports use the series folder/).waitFor();
       await editor.getByLabel(/^Season folders/).selectOption({label:'Do not use folders'});
       Object.assign(patch,{monitor_new_items:'none',season_folder:false});
     } else {
@@ -307,5 +347,10 @@ try {
     if(isTv) assert.deepEqual((await api('movies/'+movies.triple)).tag_ids,[]);
   }
   assert.equal((await api('tv/series/'+series.harbor)).settings.series_type,'anime');
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin+'/#/movies/'+movies.triple);
+  const movieFacts=detail.getByRole('region',{name:'Movie details'});
+  for (const text of ['98 min','released','Cinema','Digital','Physical']) await movieFacts.getByText(text,{exact:true}).waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'390px movie detail overflow');
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}

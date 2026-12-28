@@ -78,9 +78,117 @@ pub(super) fn validate(settings: &ProviderSettings) -> Result<()> {
     Ok(())
 }
 
+/// Which of a client's two folders cannot be used, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FolderProblem {
+    role: Role,
+    cause: Cause,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Handoff,
+    Watch,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    Missing,
+    CategoryMissing,
+    NotFolder,
+    Denied,
+}
+impl FolderProblem {
+    pub(super) fn describe(self) -> (&'static str, &'static str) {
+        match (self.role, self.cause) {
+            (Role::Handoff, Cause::Missing) => (
+                "handoff_folder_missing",
+                "The handoff folder does not exist on the server; create it or correct the path",
+            ),
+            (Role::Watch, Cause::Missing) => (
+                "watch_folder_missing",
+                "The watch folder does not exist on the server; create it or correct the path",
+            ),
+            (Role::Handoff, Cause::CategoryMissing) => (
+                "handoff_category_missing",
+                "The handoff folder has no subfolder named after the category; create it, or save the client to have it created",
+            ),
+            (Role::Watch, Cause::CategoryMissing) => (
+                "watch_category_missing",
+                "The watch folder has no subfolder named after the category; create it, or save the client to have it created",
+            ),
+            (Role::Handoff, Cause::NotFolder) => (
+                "handoff_folder_invalid",
+                "The handoff path contains a file or a symbolic link where a folder is needed; use the real folder path",
+            ),
+            (Role::Watch, Cause::NotFolder) => (
+                "watch_folder_invalid",
+                "The watch path contains a file or a symbolic link where a folder is needed; use the real folder path",
+            ),
+            (Role::Handoff, Cause::Denied) => (
+                "handoff_folder_denied",
+                "The service account may not use the handoff folder; check its permissions",
+            ),
+            (Role::Watch, Cause::Denied) => (
+                "watch_folder_denied",
+                "The service account may not use the watch folder; check its permissions",
+            ),
+        }
+    }
+}
+/// Opens `<base>/<category>`. Only a failure that names no cause stays a retryable change.
+fn open_folder(base: &str, category: &str, role: Role) -> Result<File> {
+    let problem = |cause| Error::Folder(FolderProblem { role, cause });
+    crate::import::directory_io(&Path::new(base).join(category)).map_err(|error| {
+        match rustix::io::Errno::from_io_error(&error) {
+            Some(rustix::io::Errno::NOENT) => {
+                problem(if crate::import::directory_io(Path::new(base)).is_ok() {
+                    Cause::CategoryMissing
+                } else {
+                    Cause::Missing
+                })
+            }
+            Some(rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP) => problem(Cause::NotFolder),
+            Some(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => problem(Cause::Denied),
+            _ => io(error),
+        }
+    })
+}
+
+/// Creates each configured category's folder below both roots when a client is saved. The roots
+/// themselves are never created: a missing root is more likely a typing error or an absent mount.
+/// A folder that cannot be created does not undo the save; the client's test names it.
+pub(super) async fn create_category_folders(settings: &ProviderSettings) {
+    if !settings.is_blackhole() {
+        return;
+    }
+    for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+        if !settings.client_scoped(domain) {
+            continue;
+        }
+        let Ok(folders) = folder(settings, domain) else {
+            continue;
+        };
+        let created = blocking(move || {
+            for base in [&folders.handoff_base, &folders.watch_base] {
+                let root = crate::import::directory_io(Path::new(base)).map_err(io)?;
+                match fs::mkdirat(&root, folders.category.as_str(), Mode::from_raw_mode(0o755)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(error) => return Err(io(error)),
+                }
+            }
+            Ok(())
+        })
+        .await;
+        if created.is_err() {
+            eprintln!("event=category_folder_not_created media={domain:?}");
+        }
+    }
+}
+
 struct Folders {
     domain: MediaDomain,
     category: String,
+    handoff_base: String,
+    watch_base: String,
     handoff: String,
     watch: String,
     magnets: bool,
@@ -120,6 +228,8 @@ fn folder(settings: &ProviderSettings, domain: MediaDomain) -> Result<Folders> {
         domain,
         category: scope.category.clone(),
         pneumatic: matches!(settings, ProviderSettings::Pneumatic { .. }),
+        handoff_base: handoff.clone(),
+        watch_base: watch.clone(),
         handoff: format!("{handoff}/{}", scope.category),
         watch: format!("{watch}/{}", scope.category),
         magnets: matches!(
@@ -154,8 +264,8 @@ struct OpenFolders {
 }
 impl Folders {
     fn open(self, provider: Uuid) -> Result<OpenFolders> {
-        let handoff = crate::import::directory_io(Path::new(&self.handoff)).map_err(io)?;
-        let watch = crate::import::directory_io(Path::new(&self.watch)).map_err(io)?;
+        let handoff = open_folder(&self.handoff_base, &self.category, Role::Handoff)?;
+        let watch = open_folder(&self.watch_base, &self.category, Role::Watch)?;
         let a = handoff.metadata().map_err(io)?;
         let b = watch.metadata().map_err(io)?;
         let owner = rustix::process::geteuid().as_raw();
@@ -203,9 +313,9 @@ pub async fn test(settings: &ProviderSettings) -> Result<FolderTest> {
                 // Probe the same anonymous staging support as dispatch without
                 // ever exposing a test file to the downloader.
                 if dirs.paths.pneumatic {
-                    anonymous(&dirs.watch)?;
+                    writable(&dirs.watch, Role::Watch)?;
                 }
-                anonymous(&dirs.handoff)?;
+                writable(&dirs.handoff, Role::Handoff)?;
                 Ok(())
             })
             .await?;
@@ -296,7 +406,7 @@ pub(super) async fn prepare_source(
                 pneumatic::validate_title(&name, paths.domain)?;
                 title = Some(name);
             }
-            let mut address = url::Url::parse(&url).map_err(|_| Error::InvalidRequest)?;
+            let address = url::Url::parse(&url).map_err(|_| Error::InvalidRequest)?;
             if !matches!(address.scheme(), "http" | "https")
                 || !address.username().is_empty()
                 || address.password().is_some()
@@ -304,9 +414,8 @@ pub(super) async fn prepare_source(
             {
                 return Err(Error::InvalidRequest);
             }
-            let query = address.query_pairs().into_owned().collect::<Vec<_>>();
-            address.set_query(None);
-            let bytes = operation.get(address.as_str(), &query).await?;
+            // Preserve the signed NZB query and apply the locator DNS policy.
+            let bytes = operation.get_locator(&address, &[]).await?;
             nzb(&bytes)?;
             (bytes, "nzb")
         }
@@ -351,6 +460,24 @@ fn anonymous(dir: &File) -> Result<File> {
     )
     .map(File::from)
     .map_err(io)
+}
+
+/// Whether the service can create files in a folder, without leaving one behind.
+fn writable(dir: &File, role: Role) -> Result<()> {
+    use rustix::io::Errno;
+    match fs::openat(
+        dir,
+        ".",
+        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    ) {
+        Ok(_) => Ok(()),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Err(Error::Folder(FolderProblem {
+            role,
+            cause: Cause::Denied,
+        })),
+        Err(e) => Err(io(e)),
+    }
 }
 
 fn stage(mut file: File, data: &[u8]) -> Result<File> {
@@ -1003,5 +1130,91 @@ mod tests {
         ] {
             assert!(nzb(bad.as_bytes()).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_problem_tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[tokio::test]
+    async fn an_unusable_folder_is_named_instead_of_reported_as_a_changing_queue() {
+        let root = std::env::temp_dir().join(format!("blackhole-folders-{}", Uuid::new_v4()));
+        let private = std::fs::Permissions::from_mode(0o700);
+        for folder in ["in/tv", "out/tv", "bare", "closed/tv"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::set_permissions(root.join(folder), private.clone()).unwrap();
+        }
+        std::fs::write(root.join("file"), b"").unwrap();
+        symlink(root.join("out"), root.join("link")).unwrap();
+        std::fs::set_permissions(
+            root.join("closed/tv"),
+            std::fs::Permissions::from_mode(0o500),
+        )
+        .unwrap();
+        let mut cases = vec![
+            ("in", "out", None),
+            ("gone", "out", Some("handoff_folder_missing")),
+            ("in", "gone", Some("watch_folder_missing")),
+            ("bare", "out", Some("handoff_category_missing")),
+            ("in", "bare", Some("watch_category_missing")),
+            ("file", "out", Some("handoff_folder_invalid")),
+            ("in", "link", Some("watch_folder_invalid")),
+        ];
+        if !rustix::process::geteuid().is_root() {
+            cases.push(("closed", "out", Some("handoff_folder_denied")));
+        }
+        for kind in ["torrentblackhole", "usenetblackhole", "pneumatic"] {
+            for (handoff, watch, expected) in &cases {
+                let mut settings = serde_json::json!({
+                    "implementation": kind,
+                    "handoff_folder": root.join(handoff),
+                    "watch_folder": root.join(watch),
+                    "tv": {"category": "tv"},
+                    "movies": null,
+                });
+                if kind == "torrentblackhole" {
+                    settings["save_magnet_files"] = serde_json::json!(false);
+                }
+                let settings = serde_json::from_value(settings).unwrap();
+                let code = match test(&settings).await {
+                    Ok(_) => None,
+                    Err(Error::Folder(problem)) => Some(problem.describe().0),
+                    Err(other) => panic!("{kind} {handoff} {watch}: {other:?}"),
+                };
+                assert_eq!(code, *expected, "{kind} {handoff} {watch}");
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saving_creates_category_folders_but_never_the_roots() {
+        let root = std::env::temp_dir().join(format!("blackhole-create-{}", Uuid::new_v4()));
+        for folder in ["in", "out"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let settings = |watch: &str| {
+            serde_json::from_value(serde_json::json!({
+                "implementation": "usenetblackhole",
+                "handoff_folder": root.join("in"),
+                "watch_folder": root.join(watch),
+                "tv": {"category": "tv"},
+                "movies": {"category": "films"},
+            }))
+            .unwrap()
+        };
+        create_category_folders(&settings("gone")).await;
+        assert!(!root.join("gone").exists());
+        // Saving again keeps folders that already exist and leaves a client that passes its test.
+        for _ in 0..2 {
+            create_category_folders(&settings("out")).await;
+            assert!(test(&settings("out")).await.is_ok());
+        }
+        for folder in ["in/tv", "in/films", "out/tv", "out/films"] {
+            assert!(root.join(folder).is_dir(), "{folder}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

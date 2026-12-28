@@ -3,14 +3,15 @@
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
   import {savedQueueView, type QueueView} from './saved-views';
-  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
-  import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
+  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients, processDownloads } from './api';
+  import type { MediaDomain, QueueObservation, QueueSnapshot, RefreshSchedule } from './api.generated';
   import { hashFor, receiptHash } from './routes';
   import { targetLabel } from './target-label';
 
   type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'>;
   type Scope = RefreshScope & { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
-  let { providerVersion, clientControls, disabled, onrefresh }: {
+  let { schedules, providerVersion, clientControls, disabled, onrefresh }: {
+    schedules: RefreshSchedule[];
     providerVersion: number;
     clientControls: Snippet<[QueueSnapshot, QueueObservation, string, boolean]>;
     disabled: boolean;
@@ -45,6 +46,16 @@
       else markError = result.error + ' Check the refreshed queue and failure history before retrying.';
       refresh++;
     } finally { marking = false; }
+  }
+  async function retryImport(snapshot: QueueSnapshot, item: QueueObservation) {
+    if (marking || !item.receipt_id) return;
+    marking = true;
+    markNotice = markError = '';
+    const result = await processDownloads({ ...snapshot.target, provider_revision: snapshot.provider_revision, receipt_ids: [item.receipt_id] });
+    if (result.ok) markNotice = `Import of ${item.download.name} queued again.`;
+    else markError = `Import of ${item.download.name} was not confirmed as queued: ${result.error}`;
+    marking = false;
+    refresh++;
   }
   function defaults():QueueView{return {media:'',search:'',sort:'name',descending:false};}
   let view=$state<QueueView>(defaults()), search=$state('');
@@ -120,7 +131,7 @@
 
 <section aria-labelledby="queue-title" aria-busy={busy}>
   <header><h2 id="queue-title">Client downloads</h2><button disabled={busy} onclick={() => refresh++}>Reload client downloads</button></header>
-  {#if marking}<p role="status">Checking failure request...</p>{/if}
+  {#if marking}<p role="status">Sending the request…</p>{/if}
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
   <div role="search" aria-label="Queue filters">
@@ -153,6 +164,9 @@
         <button type="button" disabled={disabled || busy || marking} aria-label={`Refresh ${scope.media} downloads for ${scope.name}`}
           onclick={() => onrefresh(scope)}>Refresh {scope.media} downloads</button>
       </header>
+      {#if schedules.some(s=>s.target.provider_id===scope.target.provider_id&&s.target.media_type===scope.domain&&!s.enabled&&s.error_code==='provider_changed')}
+        <p role="alert">{label}: Automatic refresh stopped because the client settings changed. Review and save the refresh schedule to resume observation.</p>
+      {/if}
       {#if scope.error}<p role="alert">{label} unavailable: {scope.error}</p>
       {:else if !snapshot}<p>{label}: no successful observation yet.</p>
       {:else}
@@ -165,6 +179,9 @@
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
+                  {#if item.processing === 'blocked' && !item.failed}
+                    <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                  {/if}
                   {#if item.can_mark_failed}
                     <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
                   {/if}

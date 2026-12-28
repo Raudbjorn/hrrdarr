@@ -174,6 +174,10 @@ CREATE TABLE client_controls (
  CHECK((automatic=1 AND command_id IS NULL AND action='mark_imported') OR (automatic=0 AND command_id IS NOT NULL)),
  UNIQUE(candidate_id,automatic)
 );
+CREATE TABLE client_tag_revisions (
+ candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
+ revision INTEGER NOT NULL CHECK(revision BETWEEN 2 AND 9007199254740991)
+) STRICT;
 CREATE TABLE collection_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
  name TEXT NOT NULL CHECK(name='refresh_collections'),
@@ -2604,7 +2608,8 @@ CREATE TABLE wanted_search_receipts (
  skipped_active INTEGER NOT NULL CHECK(typeof(skipped_active)='integer' AND skipped_active BETWEEN 0 AND 1024),
  admitted INTEGER NOT NULL CHECK(typeof(admitted)='integer' AND admitted BETWEEN 0 AND 1024),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
- expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991),
+ expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991), deferred INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(deferred)='integer' AND deferred BETWEEN 0 AND 4294967295),
  CHECK(matched=admitted+skipped_active),
  CHECK(expires_at>created_at)
 );
@@ -2965,8 +2970,8 @@ END;
 CREATE TRIGGER client_control_after_import AFTER UPDATE OF status ON download_processing
 WHEN OLD.status!='imported' AND NEW.status='imported' BEGIN
  INSERT INTO client_controls(candidate_id,automatic,action)
- SELECT r.id,1,'mark_imported' FROM rss_candidates r
- JOIN providers p ON p.id=r.client_id AND p.revision=r.client_revision AND p.enabled=1
+ SELECT r.id,1,'mark_imported' FROM tracked_downloads r
+ JOIN providers p ON p.id=r.client_id AND p.revision=r.tracking_revision AND p.enabled=1
  JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type
  LEFT JOIN download_scope_options o ON o.provider_id=s.provider_id AND o.media_type=s.media_type
  WHERE r.id=NEW.candidate_id AND r.status='observed' AND coalesce(s.imported_category,o.imported_category) IS NOT NULL
@@ -3357,7 +3362,7 @@ CREATE TRIGGER downloaded_scan_transition BEFORE UPDATE ON downloaded_scan_comma
  SELECT CASE WHEN NEW.status='retry_wait' AND (OLD.inventory_revision!=0 OR EXISTS(SELECT 1 FROM downloaded_scan_children WHERE command_id=OLD.id AND operation_id IS NOT NULL)) THEN RAISE(ABORT,'effectful scan cannot automatically retry') END;
  SELECT CASE WHEN OLD.inventory_revision=1 AND (NEW.inventory_revision IS NOT OLD.inventory_revision OR NEW.inventory_json IS NOT OLD.inventory_json OR NEW.inventory_count IS NOT OLD.inventory_count OR NEW.inventory_bytes IS NOT OLD.inventory_bytes OR NEW.candidate_id IS NOT OLD.candidate_id OR NEW.predecessor_operation_id IS NOT OLD.predecessor_operation_id OR NEW.tracked_json IS NOT OLD.tracked_json OR NEW.processing_fence_json IS NOT OLD.processing_fence_json) THEN RAISE(ABORT,'published scan inventory is immutable') END;
  SELECT CASE WHEN OLD.candidate_id IS NOT NULL AND (NEW.candidate_id IS NOT OLD.candidate_id OR NEW.predecessor_operation_id IS NOT OLD.predecessor_operation_id OR NEW.tracked_json IS NOT OLD.tracked_json OR NEW.processing_fence_json IS NOT OLD.processing_fence_json) THEN RAISE(ABORT,'captured scan receipt is immutable') END;
- SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id AND (NEW.status!='running' OR OLD.inventory_revision!=0 OR NOT EXISTS(SELECT 1 FROM rss_candidates r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=NEW.candidate_id AND r.status='observed' AND r.media_type=NEW.media_type AND (NEW.requested_provider_id IS NULL OR (NEW.requested_provider_id=r.client_id AND NEW.requested_remote_id=r.observed_hash)) AND v.enabled=1 AND v.revision=r.client_revision AND (json_type(NEW.tracked_json,'$.version') IS 'integer' AND json_extract(NEW.tracked_json,'$.version') IS 1) AND json_extract(NEW.tracked_json,'$.provider_id') IS r.client_id AND json_extract(NEW.tracked_json,'$.provider_revision') IS r.client_revision AND json_extract(NEW.tracked_json,'$.remote_id') IS r.observed_hash) OR EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=NEW.candidate_id AND d.status='checking') OR EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=NEW.candidate_id AND i.operation_id IS NOT NEW.predecessor_operation_id) OR (NEW.predecessor_operation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=NEW.candidate_id AND i.operation_id=NEW.predecessor_operation_id))) THEN RAISE(ABORT,'invalid or busy scan receipt authority') END;
+ SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id AND (NEW.status!='running' OR OLD.inventory_revision!=0 OR NOT EXISTS(SELECT 1 FROM tracked_downloads r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=NEW.candidate_id AND r.status='observed' AND r.media_type=NEW.media_type AND (NEW.requested_provider_id IS NULL OR (NEW.requested_provider_id=r.client_id AND NEW.requested_remote_id=r.observed_hash)) AND v.enabled=1 AND v.revision=r.tracking_revision AND (json_type(NEW.tracked_json,'$.version') IS 'integer' AND json_extract(NEW.tracked_json,'$.version') IS 1) AND json_extract(NEW.tracked_json,'$.provider_id') IS r.client_id AND json_extract(NEW.tracked_json,'$.provider_revision') IS r.tracking_revision AND json_extract(NEW.tracked_json,'$.remote_id') IS r.observed_hash) OR EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=NEW.candidate_id AND d.status='checking') OR EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=NEW.candidate_id AND i.operation_id IS NOT NEW.predecessor_operation_id) OR (NEW.predecessor_operation_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=NEW.candidate_id AND i.operation_id=NEW.predecessor_operation_id))) THEN RAISE(ABORT,'invalid or busy scan receipt authority') END;
  SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id AND EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.candidate_id=NEW.candidate_id AND p.id!=NEW.id AND (p.status IN ('queued','running','retry_wait') OR (p.id NOT IN (WITH RECURSIVE ancestry(id,previous,depth) AS (SELECT id,supersedes_command_id,1 FROM downloaded_scan_commands WHERE id=NEW.supersedes_command_id UNION ALL SELECT a.id,a.supersedes_command_id,x.depth+1 FROM downloaded_scan_commands a JOIN ancestry x ON a.id=x.previous WHERE x.depth<1024) SELECT id FROM ancestry) AND p.coverage_state IN ('complete','incomplete')))) THEN RAISE(ABORT,'tracked receipt requires explicit scan lineage') END;
  SELECT CASE WHEN NEW.supersedes_command_id IS NOT NULL AND NEW.candidate_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.id=NEW.supersedes_command_id AND p.candidate_id=NEW.candidate_id AND p.coverage_state='incomplete') THEN RAISE(ABORT,'scan successor candidate changed') END;
  SELECT CASE WHEN NEW.inventory_revision!=OLD.inventory_revision AND (NEW.status!='running' OR NEW.cancel_requested!=0 OR (json_type(NEW.inventory_json,'$.version') IS NOT 'integer' OR json_extract(NEW.inventory_json,'$.version') IS NOT 1) OR NOT EXISTS(SELECT 1 FROM downloaded_scan_inventory_size s WHERE s.id=NEW.id AND NEW.inventory_count=s.child_count AND NEW.inventory_bytes=s.bytes+coalesce(length(CAST(NEW.inventory_json AS BLOB)),0)-coalesce(length(CAST(OLD.inventory_json AS BLOB)),0) AND s.member_count<=20000 AND s.expected_count<=20000 AND s.bytes+coalesce(length(CAST(NEW.inventory_json AS BLOB)),0)-coalesce(length(CAST(OLD.inventory_json AS BLOB)),0)<=67108864)) THEN RAISE(ABORT,'scan inventory must publish completely') END;
@@ -3505,6 +3510,30 @@ WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL AND NEW.started_a
 BEGIN
     UPDATE health_lifecycle SET next_scheduled_at=NEW.completed_at+21600
     WHERE id=1 AND epoch=NEW.epoch;
+END;
+CREATE TRIGGER health_season_folder_delete AFTER DELETE ON library_settings WHEN OLD.season_folder=1 BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
+END;
+CREATE TRIGGER health_season_folder_format AFTER UPDATE OF season_folder_format ON naming_settings WHEN NEW.domain='tv' AND NEW.season_folder_format IS NOT OLD.season_folder_format BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
+END;
+CREATE TRIGGER health_season_folder_insert AFTER INSERT ON library_settings WHEN NEW.season_folder=1 BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
+END;
+CREATE TRIGGER health_season_folder_update AFTER UPDATE OF season_folder ON library_settings WHEN NEW.season_folder IS NOT OLD.season_folder BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
 END;
 CREATE TRIGGER health_transition_attempt BEFORE INSERT ON health_transitions WHEN NEW.command_attempt NOT BETWEEN 1 AND 3 BEGIN SELECT RAISE(ABORT,'health transition requires an attempt'); END;
 CREATE TRIGGER health_transition_immutable BEFORE UPDATE ON health_transitions BEGIN SELECT RAISE(ABORT,'health transition is immutable'); END;
@@ -4429,7 +4458,7 @@ WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM rss_candidate_imports i J
 BEGIN SELECT RAISE(ABORT,'file path is owned by unfinished download import'); END;
 CREATE TRIGGER processing_admit BEFORE INSERT ON download_processing BEGIN
  SELECT CASE WHEN NEW.status!='queued' OR NEW.preflight_attempts!=0 OR NEW.total_preflight_attempts!=0 OR NEW.resume_requested!=0 THEN RAISE(ABORT,'processing must be queued') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=NEW.candidate_id AND r.status='observed' AND p.enabled=1 AND v.enabled=1 AND v.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND p.revision=NEW.policy_revision AND p.provider_revision=r.client_revision AND v.revision=r.client_revision) THEN RAISE(ABORT,'processing requires current authorized observed receipt') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM tracked_downloads r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=NEW.candidate_id AND r.status='observed' AND p.enabled=1 AND v.enabled=1 AND v.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND p.revision=NEW.policy_revision AND p.provider_revision=r.tracking_revision AND v.revision=r.tracking_revision) THEN RAISE(ABORT,'processing requires current authorized observed receipt') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') THEN RAISE(ABORT,'invalid processing reason') END;
 END;
 CREATE TRIGGER processing_policy_insert BEFORE INSERT ON download_processing_policies BEGIN
@@ -4461,7 +4490,7 @@ CREATE TRIGGER processing_transition BEFORE UPDATE ON download_processing WHEN N
  SELECT CASE WHEN NOT ((OLD.status='queued' AND NEW.status IN ('checking','blocked','cancelled')) OR (OLD.status='checking' AND NEW.status IN ('queued','importing','blocked','cancelled')) OR (OLD.status='importing' AND NEW.status IN ('importing','imported')) OR (OLD.status IN ('blocked','cancelled') AND NEW.status IN ('queued','cancelled'))) THEN RAISE(ABORT,'invalid processing transition') END;
  SELECT CASE WHEN NEW.total_preflight_attempts!=OLD.total_preflight_attempts+CASE WHEN OLD.status='queued' AND NEW.status='checking' THEN 1 ELSE 0 END OR NEW.preflight_attempts!=CASE WHEN OLD.status='queued' AND NEW.status='checking' THEN OLD.preflight_attempts+1 WHEN OLD.status IN ('blocked','cancelled') AND NEW.status='queued' THEN 0 ELSE OLD.preflight_attempts END THEN RAISE(ABORT,'invalid processing attempt counter') END;
  SELECT CASE WHEN NEW.policy_revision IS NOT OLD.policy_revision AND NOT(OLD.status IN ('blocked','cancelled') AND NEW.status='queued') THEN RAISE(ABORT,'processing authorization is immutable within retry round') END;
- SELECT CASE WHEN NEW.status IN ('checking','queued') AND NOT EXISTS(SELECT 1 FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=NEW.candidate_id AND r.status='observed' AND p.enabled=1 AND v.enabled=1 AND p.revision=NEW.policy_revision AND p.provider_revision=r.client_revision AND v.revision=r.client_revision) THEN RAISE(ABORT,'processing authorization changed') END;
+ SELECT CASE WHEN NEW.status IN ('checking','queued') AND NOT EXISTS(SELECT 1 FROM tracked_downloads r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=NEW.candidate_id AND r.status='observed' AND p.enabled=1 AND v.enabled=1 AND p.revision=NEW.policy_revision AND p.provider_revision=r.tracking_revision AND v.revision=r.tracking_revision) THEN RAISE(ABORT,'processing authorization changed') END;
  SELECT CASE WHEN NEW.status IN ('queued','checking','blocked','cancelled') AND EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=NEW.candidate_id) THEN RAISE(ABORT,'linked imports must resume same operation') END;
  SELECT CASE WHEN NEW.status IN ('importing','imported') AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=NEW.candidate_id) THEN RAISE(ABORT,'processing requires linked import') END;
  SELECT CASE WHEN NEW.status='imported' AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=NEW.candidate_id AND j.phase='complete') THEN RAISE(ABORT,'processing requires complete import history') END;
@@ -6004,3 +6033,7 @@ CREATE VIEW rss_dispatch_slots AS SELECT id FROM rss_candidates
  WHERE status IN ('pending','prepared','submitting','reconciling');
 CREATE VIEW search_offer_slots AS SELECT id,private_payload FROM search_results
  WHERE selected_candidate_id IS NULL AND private_payload IS NOT NULL;
+CREATE VIEW tracked_downloads AS
+ SELECT r.*, coalesce((SELECT t.revision FROM client_tag_revisions t WHERE t.candidate_id=r.id),
+                      r.client_revision) AS tracking_revision
+ FROM rss_candidates r;

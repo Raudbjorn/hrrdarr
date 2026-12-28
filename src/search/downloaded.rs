@@ -602,7 +602,7 @@ mod tests {
             assert_eq!(accepted.quality_id, 3);
             assert!(!accepted.basename.contains('/'));
         }
-        // No filename/receipt audio evidence exists here, so restricted policies still reject.
+        // The name carries no language, so it is taken to be in the movie's own (1, English).
         c.execute("UPDATE movie_metadata SET original_language=1", ())
             .await
             .unwrap();
@@ -621,10 +621,11 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(result.accepted.is_some(), language == -1);
+            let wanted = [-1, -2, 1].contains(&language);
+            assert_eq!(result.accepted.is_some(), wanted, "{language}");
             assert_eq!(
                 result.reasons.contains(&"language_not_wanted".into()),
-                language != -1
+                !wanted
             );
             assert!(
                 evaluate_fresh_release(
@@ -1237,6 +1238,7 @@ pub(crate) struct ScanFileInput<'a> {
     /// evaluator checks structure/equality; the caller must actually verify the FD.
     pub source_identity_json: &'a str,
     pub folder_name: Option<&'a str>,
+    pub pack_name: Option<&'a str>,
     /// Actual current client name, bound by caller to the matching provider/remote
     /// observation. This is evidence only and can never supply receipt authority.
     pub download_name: Option<&'a str>,
@@ -1362,6 +1364,8 @@ pub(crate) struct ScanDecisionProof {
     pub size: u64,
     pub source_identity_json: String,
     pub folder_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_name: Option<String>,
     pub download_name: Option<String>,
     pub authority_fingerprint: String,
     pub owner_fingerprint: String,
@@ -1637,7 +1641,7 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
     {
         return Err(SearchError("invalid_receipt_authority"));
     }
-    let r=c.query("SELECT r.media_type,r.series_id,r.movie_id,r.client_id,r.client_revision,r.observed_hash,r.status,substr(CAST(r.title AS BLOB),1,1025),substr(CAST(r.comparison_facts_json AS BLOB),1,16385),substr(CAST(r.submission_identity_json AS BLOB),1,4097),r.created_at,r.updated_at,r.search_result_id,p.revision,p.enabled,p.implementation FROM rss_candidates r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=?",[candidate_id.to_string()]).await?.next().await?.ok_or(SearchError("release_authority_changed"))?;
+    let r=c.query("SELECT r.media_type,r.series_id,r.movie_id,r.client_id,r.tracking_revision,r.observed_hash,r.status,substr(CAST(r.title AS BLOB),1,1025),substr(CAST(r.comparison_facts_json AS BLOB),1,16385),substr(CAST(r.submission_identity_json AS BLOB),1,4097),r.created_at,r.updated_at,r.search_result_id,p.revision,p.enabled,p.implementation FROM tracked_downloads r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=?",[candidate_id.to_string()]).await?.next().await?.ok_or(SearchError("release_authority_changed"))?;
     if r.get::<String>(0)? != super::domain(*media_type)
         || r.get::<String>(3)? != provider_id.to_string()
         || r.get::<i64>(4)? != *provider_revision
@@ -2043,7 +2047,7 @@ fn scan_file_valid(file: ScanFileInput<'_>) -> super::Result<String> {
     {
         return Err(SearchError("invalid_scan_file"));
     }
-    if file.folder_name.is_some_and(|s| {
+    if file.folder_name.into_iter().chain(file.pack_name).any(|s| {
         s.is_empty() || s.len() > 1024 || s.contains(['/', '\\']) || s.chars().any(char::is_control)
     }) {
         return Err(SearchError("invalid_scan_folder"));
@@ -2193,6 +2197,20 @@ async fn evaluate_scan_inner(
         .map(parse_identity)
         .transpose()
         .map_err(SearchError)?;
+    let pack = file
+        .pack_name
+        .map(parse_identity)
+        .transpose()
+        .map_err(SearchError)?;
+    if let Some(pack) = &pack {
+        use parser::DownloadedNumbering::{Episodes, Season};
+        if !matches!(authority, ScanAuthority::Local { .. })
+            || !matches!((&pack.numbering, folder.as_ref().and_then(|p| p.numbering.as_ref())),
+                (Some(Season { season }), Some(Episodes { season: inner, .. })) if season == inner)
+        {
+            return Ok(scan_rejected("folder_target_mismatch"));
+        }
+    }
     let download = file
         .download_name
         .map(parse_identity)
@@ -2206,6 +2224,7 @@ async fn evaluate_scan_inner(
     let mut identified = false;
     for observed in std::iter::once(&parsed)
         .chain(folder.iter())
+        .chain(pack.iter())
         .chain(download.iter())
         .chain(receipt_parsed.iter())
     {
@@ -2290,7 +2309,13 @@ async fn evaluate_scan_inner(
     };
     let revision = super::revision::scan_revision(
         &parsed.parsed,
-        folder.as_ref().map(|f| &f.parsed),
+        // A pack revision is folder evidence only when the episode folder lacks its own marker.
+        folder
+            .as_ref()
+            .filter(|f| f.parsed.revision_marker)
+            .or(pack.as_ref())
+            .or(folder.as_ref())
+            .map(|f| &f.parsed),
         download.as_ref().map(|f| &f.parsed),
         receipt
             .as_ref()
@@ -2304,6 +2329,7 @@ async fn evaluate_scan_inner(
         parsed.parsed.quality_name = folder
             .as_ref()
             .and_then(|p| p.parsed.quality_name.clone())
+            .or_else(|| pack.as_ref().and_then(|p| p.parsed.quality_name.clone()))
             .or_else(|| {
                 download
                     .as_ref()
@@ -2385,6 +2411,7 @@ async fn evaluate_scan_inner(
         size: file.size,
         source_identity_json: identity,
         folder_name: file.folder_name.map(str::to_owned),
+        pack_name: file.pack_name.map(str::to_owned),
         download_name: file.download_name.map(str::to_owned),
         authority_fingerprint: receipt
             .as_ref()
@@ -2512,6 +2539,7 @@ mod scan_tests {
             size: 1073741824,
             source_identity_json: IDENTITY,
             folder_name: None,
+            pack_name: None,
             download_name: None,
         }
     }
@@ -2624,6 +2652,7 @@ mod scan_tests {
                 size: wav.len() as u64,
                 source_identity_json: &identity,
                 folder_name: None,
+                pack_name: None,
                 download_name: None,
             };
             let p = eligible(assess(&c, &authority, input).await);
@@ -2741,6 +2770,30 @@ mod scan_tests {
             .await
             .unwrap();
         }
+    }
+
+    /// Neither name states a language, so a language format scores both files the same.
+    #[tokio::test]
+    async fn scan_movie_replacement_without_a_language_ties_the_current_file() {
+        let (_s, _db, c) = fixture().await;
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Movies { movie_id: 1 },
+        };
+        c.execute_batch(
+            r#"UPDATE movie_metadata SET original_language=1;
+            INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'/fictional/movie/current.mkv');
+            INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json)
+            VALUES('movies',1,3,'{"version":1,"real":0,"is_repack":false}');
+            INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)
+            VALUES(1,'movies','English',0,'[{"name":"English","required":false,"negate":false,"condition":{"kind":"language","value":1,"except_language":false}}]');
+            INSERT INTO quality_profile_format_scores VALUES(2,1,'movies',40);"#,
+        )
+        .await
+        .unwrap();
+        let file = input("Harbor.2020.1080p.WEB-DL.mkv");
+        let decided = eligible(assess(&c, &authority, file).await);
+        assert_eq!(decided.quality.score, 40);
+        assert_eq!(decided.quality.originals[0].score, 40);
     }
 
     #[tokio::test]

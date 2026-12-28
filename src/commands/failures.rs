@@ -91,9 +91,9 @@ async fn record(
 ) -> Result<u64> {
     Ok(c.execute("INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
             SELECT r.id,?,?,p.revision,coalesce(p.blocklist,0),CASE WHEN p.retry=1 THEN 'pending' ELSE 'disabled' END
-            FROM rss_candidates r JOIN providers v ON v.id=r.client_id AND v.revision=r.client_revision AND v.implementation IN ('sabnzbd','nzbget') AND v.enabled=1
-            LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.client_revision
-            WHERE r.status='observed' AND r.client_id=? AND r.client_revision=? AND r.media_type=? AND r.observed_hash=?
+            FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision AND v.implementation IN ('sabnzbd','nzbget') AND v.enabled=1
+            LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.tracking_revision
+            WHERE r.status='observed' AND r.client_id=? AND r.tracking_revision=? AND r.media_type=? AND r.observed_hash=?
               AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
               AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)
               AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)",
@@ -134,13 +134,13 @@ async fn verified_observation(
     };
     // Require the same retained snapshot and permanent hash claim, including the
     // exact target. A stale click cannot act on a different queue observation.
-    let row=tx.query("SELECT r.observed_hash,s.items_json,f.manual FROM rss_candidates r
-            JOIN providers v ON v.id=r.client_id AND v.enabled=1 AND v.revision=r.client_revision
+    let row=tx.query("SELECT r.observed_hash,s.items_json,f.manual FROM tracked_downloads r
+            JOIN providers v ON v.id=r.client_id AND v.enabled=1 AND v.revision=r.tracking_revision
             LEFT JOIN download_failures f ON f.candidate_id=r.id
             JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id
-            JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.media_type=r.media_type AND s.provider_revision=r.client_revision
+            JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.media_type=r.media_type AND s.provider_revision=r.tracking_revision
             LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
-            WHERE r.id=? AND r.client_id=? AND r.client_revision=? AND r.media_type=? AND r.status='observed'
+            WHERE r.id=? AND r.client_id=? AND r.tracking_revision=? AND r.media_type=? AND r.status='observed'
             AND r.movie_id IS ? AND e.episode_id IS ? AND s.command_id=?
             AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)
             AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)",
@@ -212,15 +212,12 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
             .is_some()),
         MediaTarget::Movie(id) => {
             let Some(row)=c.query(
-                "SELECT l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release,p.availability_delay_days
+                "SELECT l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release,coalesce(p.availability_delay_days,0)
                  FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id
                  LEFT JOIN library_settings l ON l.movie_id=m.id AND l.media_type='movies'
                  LEFT JOIN release_delay_policies p ON p.media_type='movies'
                  WHERE m.id=? AND m.monitored=1",[*id]
             ).await?.next().await? else{return Ok(false)};
-            let Some(delay) = row.get::<Option<i64>>(4)? else {
-                return Ok(true);
-            };
             Ok(crate::search::movie_available(
                 &crate::search::MovieReleaseFacts {
                     minimum: row.get::<Option<String>>(0)?.as_deref(),
@@ -229,7 +226,7 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
                     physical: row.get::<Option<String>>(3)?.as_deref(),
                 },
                 timestamp,
-                delay,
+                row.get(4)?,
             ))
         }
     }
@@ -238,10 +235,10 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
 // One local admission per claim transaction, leaving half the pool for ordinary work.
 // No downloads or network calls run under this lock.
 pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
-    let Some(row)=c.query("SELECT f.candidate_id,r.indexer_id,r.indexer_revision,r.client_id,r.client_revision,r.movie_id,e.episode_id,
+    let Some(row)=c.query("SELECT f.candidate_id,r.indexer_id,r.indexer_revision,r.client_id,r.tracking_revision,r.movie_id,e.episode_id,
         (p.retry=1 AND p.revision=f.policy_revision AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)) IS TRUE
-        FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id
-        LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.client_revision
+        FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
+        LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.tracking_revision
         LEFT JOIN search_release_identities i ON i.candidate_id=r.id
         LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
         WHERE f.replacement='pending' ORDER BY f.failed_at,f.candidate_id LIMIT 1",()).await?.next().await? else{return Ok(())};
@@ -335,7 +332,7 @@ pub(super) async fn recover_failure(
         let key=receipt.receipt_id.to_string();
         let row=tx.query("SELECT r.indexer_id,r.indexer_revision,
             (r.search_result_id IS NULL OR i.digest IS NOT NULL)
-            FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id
+            FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
             LEFT JOIN search_release_identities i ON i.candidate_id=r.id
             WHERE f.candidate_id=? AND f.replacement IN ('disabled','skipped') AND f.recovery_action IS NULL",
             [key.clone()]).await?.next().await?.ok_or_else(conflict)?;
@@ -401,10 +398,10 @@ pub(super) async fn list(
         .transaction_with_behavior(TransactionBehavior::ReadOnly)
         .await?;
     let result=async{
-        let source="download_failures f JOIN rss_candidates r ON r.id=f.candidate_id LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id LEFT JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.provider_revision=r.client_revision AND s.media_type=r.media_type WHERE r.client_id=? AND r.media_type=?";
+        let source="download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id LEFT JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.provider_revision=r.tracking_revision AND s.media_type=r.media_type WHERE r.client_id=? AND r.media_type=?";
         let total=tx.query(&format!("SELECT count(*) FROM {source}"),params![id.clone(),m.clone()]).await?.next().await?.ok_or_else(bad)?.get(0)?;
         let name=names::target_name_sql!("r.movie_id","=e.episode_id");
-        let mut rows=tx.query(&format!("SELECT f.candidate_id,f.failed_at,r.movie_id,e.episode_id,r.title,f.blocklisted,f.replacement,f.command_id,f.manual,r.client_revision,s.command_id,f.recovery_action,f.recovery_at,{name} FROM {source} ORDER BY f.failed_at DESC,f.candidate_id LIMIT ? OFFSET ?"),params![id,m,i64::from(LIMIT),i64::from(offset)]).await?;
+        let mut rows=tx.query(&format!("SELECT f.candidate_id,f.failed_at,r.movie_id,e.episode_id,r.title,f.blocklisted,f.replacement,f.command_id,f.manual,r.tracking_revision,s.command_id,f.recovery_action,f.recovery_at,{name} FROM {source} ORDER BY f.failed_at DESC,f.candidate_id LIMIT ? OFFSET ?"),params![id,m,i64::from(LIMIT),i64::from(offset)]).await?;
         let mut items=Vec::new();
         while let Some(row)=rows.next().await?{
             let target=match row.get::<Option<i64>>(2)?{

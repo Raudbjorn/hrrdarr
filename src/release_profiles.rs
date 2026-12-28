@@ -1,5 +1,9 @@
 //! Domain-specific restriction catalogs. Every applicable enabled profile participates.
-use crate::{api::MediaDomain, db::Database};
+use crate::{
+    api::MediaDomain,
+    db::Database,
+    release_profile_terms::{self, MAX_TERM_BYTES, Refusal, TermError, TermList},
+};
 use axum::{
     Json,
     http::StatusCode,
@@ -192,28 +196,72 @@ impl Profile {
         }
     }
 }
+/// The refused term of a submitted profile, counted from zero.
+#[derive(Clone, Copy, Debug, Serialize, ts_rs::TS)]
+#[ts(rename = "ReleaseProfileTermProblem")]
+pub struct TermProblem {
+    pub list: TermList,
+    pub index: usize,
+}
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(rename = "ReleaseProfileErrorDetail")]
+pub struct ErrorDetail {
+    pub code: &'static str,
+    pub message: String,
+    /// Present when one term of the submitted profile is at fault.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub term: Option<TermProblem>,
+}
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(rename = "ReleaseProfileErrorEnvelope")]
+pub struct ErrorEnvelope {
+    pub error: ErrorDetail,
+}
 #[derive(Debug)]
-pub struct Error(StatusCode, &'static str);
+pub struct Error(
+    StatusCode,
+    &'static str,
+    Option<(TermProblem, &'static str)>,
+);
 impl Error {
+    fn new(status: StatusCode, code: &'static str) -> Self {
+        Self(status, code, None)
+    }
+    fn term(error: TermError, list: TermList, index: usize, reason: &'static str) -> Self {
+        Self(
+            StatusCode::BAD_REQUEST,
+            error.code(),
+            Some((TermProblem { list, index }, reason)),
+        )
+    }
     pub(crate) fn code(&self) -> &'static str {
         self.1
     }
 }
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (
-            self.0,
-            Json(crate::api::ApiErrorEnvelope::new(
-                self.1,
-                "Release profile operation failed",
-            )),
-        )
-            .into_response()
+        let message = self.2.map_or_else(
+            || "Release profile operation failed".to_owned(),
+            |(term, reason)| {
+                let list = match term.list {
+                    TermList::Required => "Required",
+                    TermList::Ignored => "Ignored",
+                };
+                format!("{list} term {} {reason}", term.index + 1)
+            },
+        );
+        let error = ErrorDetail {
+            code: self.1,
+            message,
+            term: self.2.map(|(term, _)| term),
+        };
+        (self.0, Json(ErrorEnvelope { error })).into_response()
     }
 }
 impl From<libsql::Error> for Error {
     fn from(_: libsql::Error) -> Self {
-        Self(
+        Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "release_profile_storage_error",
         )
@@ -221,16 +269,16 @@ impl From<libsql::Error> for Error {
 }
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 fn invalid() -> Error {
-    Error(StatusCode::BAD_REQUEST, "invalid_release_profile")
+    Error::new(StatusCode::BAD_REQUEST, "invalid_release_profile")
 }
 fn corrupt() -> Error {
-    Error(StatusCode::SERVICE_UNAVAILABLE, "release_profile_invariant")
+    Error::new(StatusCode::SERVICE_UNAVAILABLE, "release_profile_invariant")
 }
 fn conflict() -> Error {
-    Error(StatusCode::CONFLICT, "release_profile_conflict")
+    Error::new(StatusCode::CONFLICT, "release_profile_conflict")
 }
 fn missing() -> Error {
-    Error(StatusCode::NOT_FOUND, "release_profile_not_found")
+    Error::new(StatusCode::NOT_FOUND, "release_profile_not_found")
 }
 fn domain(m: MediaDomain) -> &'static str {
     crate::revision_policy::domain(m)
@@ -486,7 +534,7 @@ async fn validate_references(c: &Connection, m: MediaDomain, v: &Definition) -> 
     }
     for reference in &v.indexers {
         if let IndexerReference::Provider { id } = reference {
-            if c.query("SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND s.media_type=? AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",params![id.to_string(),domain(m)]).await?.next().await?.is_none(){return Err(Error(StatusCode::CONFLICT,"release_profile_indexer_unavailable"))}
+            if c.query("SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND s.media_type=? AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",params![id.to_string(),domain(m)]).await?.next().await?.is_none(){return Err(Error::new(StatusCode::CONFLICT,"release_profile_indexer_unavailable"))}
         }
     }
     Ok(())
@@ -528,7 +576,7 @@ async fn applicable_inner(
     }
     let tags = crate::tags::assigned(c, m, owner).await.map_err(|e| {
         if e.1 == "database_error" {
-            Error(
+            Error::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "release_profile_storage_error",
             )
@@ -574,7 +622,7 @@ pub(crate) async fn bump(c: &Connection, m: MediaDomain, expected: i64, local: b
     crate::revision_policy::wake_pending(c, m)
         .await
         .map_err(|_| {
-            Error(
+            Error::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "release_profile_storage_error",
             )
@@ -585,7 +633,10 @@ pub(crate) async fn allocate(c: &Connection) -> Result<i64> {
     let max = crate::db::resource_ids::high_water(c, "release_profiles").await?;
     max.checked_add(1)
         .filter(|id| *id <= MAX_ID)
-        .ok_or(Error(StatusCode::CONFLICT, "release_profile_id_exhausted"))
+        .ok_or(Error::new(
+            StatusCode::CONFLICT,
+            "release_profile_id_exhausted",
+        ))
 }
 /// Graph persistence only. Callers must carry real prepared matcher validation before activation.
 /// No HTTP/snapshot caller is wired until that dependency is delivered.
@@ -745,23 +796,23 @@ pub(crate) async fn provider_scopes_allowed(
             None => false,
         };
         if !supported {
-            return Err(Error(StatusCode::CONFLICT, "provider_in_use"));
+            return Err(Error::new(StatusCode::CONFLICT, "provider_in_use"));
         }
     }
     Ok(())
 }
 
-pub(crate) fn terms(definitions: &[Definition]) -> Vec<crate::release_profile_terms::ProfileTerms> {
+pub(crate) fn terms(definitions: &[Definition]) -> Vec<release_profile_terms::ProfileTerms> {
     definitions
         .iter()
-        .map(|v| crate::release_profile_terms::ProfileTerms {
+        .map(|v| release_profile_terms::ProfileTerms {
             required: v.required.clone(),
             ignored: v.ignored.clone(),
         })
         .collect()
 }
-fn matcher_error(error: crate::release_profile_terms::TermError) -> Error {
-    Error(
+fn matcher_error(error: release_profile_terms::TermError) -> Error {
+    Error::new(
         if error.retryable() {
             StatusCode::SERVICE_UNAVAILABLE
         } else {
@@ -769,6 +820,50 @@ fn matcher_error(error: crate::release_profile_terms::TermError) -> Error {
         },
         error.code(),
     )
+}
+/// A term the matcher would refuse before it compiles anything.
+fn check_terms(v: &Definition) -> Result<()> {
+    for (list, terms) in [
+        (TermList::Required, &v.required),
+        (TermList::Ignored, &v.ignored),
+    ] {
+        for (index, term) in terms.iter().enumerate() {
+            if term.trim().is_empty() {
+                let reason = "is empty. Enter text or remove the term.";
+                return Err(Error::term(TermError::InvalidSyntax, list, index, reason));
+            }
+            if term.len() > MAX_TERM_BYTES {
+                let reason = "is longer than 2048 UTF-8 bytes.";
+                return Err(Error::term(TermError::LimitExceeded, list, index, reason));
+            }
+        }
+    }
+    Ok(())
+}
+/// Names the term only when it is in the submitted profile, `own` in the prepared list.
+fn refusal(refused: Refusal, own: Option<usize>) -> Error {
+    let reason = match refused.error {
+        TermError::InvalidSyntax => {
+            "is not a valid regular expression. Check for an unclosed bracket or group, or a misplaced quantifier."
+        }
+        TermError::UnsupportedDialect => {
+            "uses a regular expression feature that is not supported, such as class subtraction, balancing groups or numbered captures."
+        }
+        TermError::LimitExceeded => "is too complex. Shorten it or use smaller repeat counts.",
+        // The matcher could not finish; the term is not known to be wrong.
+        TermError::Busy
+        | TermError::Timeout
+        | TermError::WorkerFailed
+        | TermError::StateChanged => {
+            return matcher_error(refused.error);
+        }
+    };
+    match refused.place {
+        Some(place) if Some(place.profile) == own => {
+            Error::term(refused.error, place.list, place.index, reason)
+        }
+        _ => matcher_error(refused.error),
+    }
 }
 use axum::{
     Extension, Router,
@@ -805,7 +900,7 @@ fn body(
 async fn bounded<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(std::time::Duration::from_secs(15), f)
         .await
-        .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "release_profile_timeout"))?
+        .map_err(|_| Error::new(StatusCode::SERVICE_UNAVAILABLE, "release_profile_timeout"))?
 }
 pub fn router(db: Arc<Database>) -> Router {
     let mut router = Router::new();
@@ -901,11 +996,18 @@ pub(crate) async fn save_bounded(
             return Err(conflict());
         }
         let definitions = proposed(&before, id, value.as_ref())?;
+        if let Some(v) = &value {
+            check_terms(v)?;
+        }
         validate_catalog(m, &definitions)?;
+        let own = value.as_ref().and_then(|_| match id {
+            Some(id) => before.profiles.iter().position(|p| p.id() == id),
+            None => definitions.len().checked_sub(1),
+        });
         // Real bounded preparation outside the writer; no permissive placeholder validation.
-        let prepared = crate::release_profile_terms::prepare_terms(m, terms(&definitions))
+        let prepared = release_profile_terms::prepare_terms_located(m, terms(&definitions))
             .await
-            .map_err(matcher_error)?;
+            .map_err(|refused| refusal(refused, own))?;
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
@@ -915,7 +1017,7 @@ pub(crate) async fn save_bounded(
                 return Err(conflict());
             }
             let definitions = proposed(&current, id, value.as_ref())?;
-            crate::release_profile_terms::validate_prepared(&prepared, m, &terms(&definitions))
+            release_profile_terms::validate_prepared(&prepared, m, &terms(&definitions))
                 .map_err(matcher_error)?;
             match value {
                 Some(v) => {

@@ -340,7 +340,8 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             files: vec![],
             tracked: BTreeMap::new(),
         };
-        let mut rows=c.query("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=? ORDER BY f.id",[id]).await?;
+        // A retired original keeps its row as a receipt; it is no longer a file to rename.
+        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=? AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),[id]).await?;
         let mut by_id: BTreeMap<i64, usize> = BTreeMap::new();
         while let Some(r) = rows.next().await? {
             total_files += 1;

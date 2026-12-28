@@ -292,10 +292,10 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         (),
     )
     .await?;
-    // Reasoning: system_health_scope registers installation checks once, which leaves 20 TV identities; every admission retains generation1.
+    // Reasoning: system_health_scope registers installation checks once, which leaves 21 TV identities; every admission retains generation1.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        20 // Reasoning: system_health_scope registers installation checks once.
+        21 // Reasoning: system_health_scope registers installation checks once.
     );
     assert_eq!(
         scalar(
@@ -303,7 +303,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_command_checks WHERE admitted_generation=1"
         )
         .await?,
-        20, // Reasoning: system_health_scope registers installation checks once.
+        21, // Reasoning: system_health_scope registers installation checks once.
         "later dirty generation is not cancellation ownership"
     );
     c.execute(
@@ -479,8 +479,8 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         .is_err(),
         "byte ceiling, not scalar count"
     );
-    // Reasoning: system_health_scope registers installation checks once, leaving 73 slots within the 128 cap.
-    for i in 0..73 {
+    // Reasoning: system_health_scope registers installation checks once, leaving 72 slots within the 128 cap.
+    for i in 0..72 {
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system',?,0,0,'FutureCheck')",[format!("check_{i}")]).await?;
     }
     assert!(c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system','overflow',0,0,'FutureCheck')",()).await.is_err());
@@ -499,7 +499,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        2560 // Reasoning: system_health_scope registers installation checks once, so a retained command has 20 TV identities (128 * 20).
+        2688 // Reasoning: system_health_scope registers installation checks once, so a retained command has 21 TV identities (128 * 21).
     );
     // Migration43 requires explicit attempt provenance on all new diagnostic events.
     let event_command = uuid::Uuid::new_v4().to_string();
@@ -783,7 +783,7 @@ async fn health_communication_upgrade_rollback_reopen_and_attempt_identity() -> 
         assert_eq!(version(&c).await?, crate::db::latest_schema_version());
         assert_eq!(rows(&c, "health_transitions").await?, before);
         assert_eq!(rows(&c, "sqlite_sequence").await?, sequence);
-        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 55); // Reasoning: system_health_scope registers installation checks once (63 -> 55).
+        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     }
     Ok(())
 }

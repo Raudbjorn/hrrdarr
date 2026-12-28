@@ -667,7 +667,8 @@ async fn generations(c: &libsql::Connection) -> Vec<(String, String, i64)> {
 // 0129 adds scoped outage checks. Provider edits must leave these generations alone.
 // 0136 adds six readiness checks. These fixtures do not change PassThePopcorn settings.
 // 0153 adds deployment checks and two client-status predicates per scope.
-const IDENTITIES: [(&str, &str); 55] = [
+// 0181 adds a TV-only naming warning independent of provider writes.
+const IDENTITIES: [(&str, &str); 56] = [
     ("movies", "collection_root_folder"),
     ("movies", "completed_download_handling"),
     ("movies", "download_client_automatic_removal"),
@@ -723,6 +724,7 @@ const IDENTITIES: [(&str, &str); 55] = [
     ("tv", "remote_path_mapping"),
     ("tv", "removed_metadata"),
     ("tv", "root_folder"),
+    ("tv", "season_folder_naming"),
 ];
 /// Indexer edits invalidate capability, binding and backoff checks for their domain.
 fn indexer_keys(domains: &[&'static str]) -> Vec<(&'static str, &'static str)> {

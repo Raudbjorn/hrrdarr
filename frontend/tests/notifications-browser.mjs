@@ -356,6 +356,16 @@ try {
 	assert.equal(new URL(page.url()).search, "", "the relayed answer is removed from the address");
 	assert.equal((await api(startPath)).state, "none");
 	await page.unroute("**/api/v1/notifications/authorization/complete");
+	// Saving a path for another process must warn even when there is no backlog yet.
+	await panel.getByLabel("Add notification").selectOption({ label: "Custom Script" });
+	await panel.getByText(/Restart the server after changing this list/).waitFor();
+	await panel.getByLabel("Name", { exact: true }).fill("Held script");
+	await panel.getByLabel(/^Script path/).fill("/unlisted/example.sh");
+	await tv.getByLabel("On series add", { exact: true }).check();
+	await panel.getByRole("button", { name: "Save", exact: true }).click();
+	await panel.getByRole("status").filter({hasText:/saved.*HRRDARR_ALLOWED_SCRIPT_PATHS/}).waitFor();
+	await panel.getByRole("alert").filter({hasText:/Held script.*restart/}).waitFor();
+	await panel.getByText("Held deliveries: 0", {exact:true}).first().waitFor();
 	assert.deepEqual(errors, []);
 	console.log(
 		"Notifications browser passed: add/validate/test/save, write-only secret, tv-only triggers, outbox delivery of a real series add, test saved, delete, movie scope (draft test, real movie add and kept-files removal delivered as movie events), tag catalog refresh with a retained draft, committed create/update/delete with lost responses and failed then successful Reload, a late X start superseded by a save, an address-bar X answer reported from the status read after it.",

@@ -381,7 +381,7 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
     // Reasoning: preserve predecessor (version<=45) health rows; exclude later registrations,
     // including the two 0053 path diagnostics and two 0060 recycle_bin identities covered by their migration tests.
     // Reasoning: 0080 and 0127 register root, mount and discovery checks after this predecessor; they are excluded like other later registrations.
-    out.push(rows(c,"SELECT * FROM health_checks WHERE check_key NOT IN ('removed_metadata','indexer_search','indexer_rss','indexer_download_client','indexer_status','indexer_failures','download_client_backoff','remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all','notification_status','import_list_status','ptp_old_settings','movie_folder_naming','app_data_location','allowed_hosts','api_key','download_client_automatic_removal','download_client_sorting','package_message','update','proxy','system_time','oidc','sqlite_version','release_branch','password_reset_token') ORDER BY scope,check_key").await?);
+    out.push(rows(c,"SELECT * FROM health_checks WHERE check_key NOT IN ('removed_metadata','indexer_search','indexer_rss','indexer_download_client','indexer_status','indexer_failures','download_client_backoff','remote_path_mapping','recycle_bin','root_folder','collection_root_folder','mount_read_only','import_list_root','slack_url','jackett_all','notification_status','import_list_status','ptp_old_settings','movie_folder_naming','app_data_location','allowed_hosts','api_key','download_client_automatic_removal','download_client_sorting','package_message','update','proxy','system_time','oidc','sqlite_version','release_branch','password_reset_token','season_folder_naming') ORDER BY scope,check_key").await?);
     out.push(
         rows(
             c,
@@ -465,6 +465,10 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
         for row in &mut upgraded[index] {
             row.push(Value::Null);
         }
+    }
+    // 0175 appends five unknown series catalog fields without changing predecessor values.
+    for row in &mut upgraded[0] {
+        row.extend(std::iter::repeat_n(Value::Null, 5));
     }
     // 0166 appends movie original title, overview, ratings and translations,
     // all unknown until the next movie refresh.

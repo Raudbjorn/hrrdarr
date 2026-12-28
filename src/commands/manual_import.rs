@@ -565,7 +565,7 @@ mod tests {
         }
         async fn preview(&self, db: Arc<Database>) -> Uuid {
             std::fs::write(
-                self.path("downloads/media"),
+                self.path("downloads/media.mkv"),
                 b"manual-import-command-content",
             )
             .unwrap();
@@ -573,7 +573,7 @@ mod tests {
                 db,
                 crate::import::ImportInput::Typed(crate::import::ManualImportRequest {
                     target: crate::db::MediaTarget::Episode(1),
-                    source: self.path("downloads/media"),
+                    source: self.path("downloads/media.mkv"),
                     mode: crate::import::Mode::Copy,
                     destination: self.path("tv/media.mkv"),
                 }),
@@ -955,7 +955,7 @@ mod tests {
                 let scratch = Scratch::new();
                 let db = scratch.database().await;
                 scratch.setup(&db).await;
-                let source = scratch.path("downloads/media");
+                let source = scratch.path("downloads/media.mkv");
                 let destination = scratch.path(if movie {
                     "movies/media.mkv"
                 } else {
