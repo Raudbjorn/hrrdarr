@@ -1,7 +1,7 @@
 //! RefreshCollections (job.012): refreshes every collection graph from the movie metadata service
 //! and, for monitored collections with a complete policy, adds missing members to the library.
 //! One active command at a time (unique index); a run may span several worker slices via a cursor.
-//! Scheduled once per interval when collections exist; manual runs are always admitted.
+//! First fetches and targeted manual requests leave the daily sweep deadline unchanged.
 //! Additions, their search-on-add intents and this command's addition counters commit together
 //! per collection, so a crash cannot leave counted work without its durable intent.
 use super::*;
@@ -34,9 +34,14 @@ pub enum CollectionRefreshOrigin {
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
-pub struct CollectionRefreshInput {}
+pub struct CollectionRefreshInput {
+    #[serde(default, deserialize_with = "present")]
+    #[ts(optional)]
+    pub collection_id: Option<i64>,
+}
 #[derive(Serialize, ts_rs::TS)]
 pub struct CollectionRefreshCommand {
+    pub collection_id: Option<i64>,
     pub id: Uuid,
     pub name: CollectionRefreshName,
     pub origin: CollectionRefreshOrigin,
@@ -67,7 +72,7 @@ pub struct CollectionRefreshCommand {
 /// `searches_requested`. The outstanding count is derived.
 fn columns() -> String {
     format!(
-        "id,origin,status,attempts,created_at,started_at,completed_at,error_code,collections_checked,collections_failed,movies_added,searches_pending,cursor,(SELECT count(*) FROM collection_search_requests q WHERE q.refresh_command_id=collection_refresh_commands.id AND {}),unavailable",
+        "id,origin,status,attempts,created_at,started_at,completed_at,error_code,collections_checked,collections_failed,movies_added,searches_pending,cursor,(SELECT count(*) FROM collection_search_requests q WHERE q.refresh_command_id=collection_refresh_commands.id AND {}),unavailable,collection_id",
         collections::OUTSTANDING_SEARCH
     )
 }
@@ -93,6 +98,7 @@ fn row(r: libsql::Row) -> Result<CollectionRefreshCommand> {
         cursor: r.get(12)?,
         searches_pending: r.get(13)?,
         unavailable: r.get(14)?,
+        collection_id: r.get(15)?,
     })
 }
 async fn read(c: &Connection, id: Uuid) -> Result<CollectionRefreshCommand> {
@@ -129,6 +135,7 @@ pub(super) async fn enqueue(
     c: &Connection,
     origin: &str,
     timestamp: i64,
+    target: Option<i64>,
 ) -> Result<CollectionRefreshCommand> {
     if let Some(r) = c
         .query(
@@ -142,12 +149,25 @@ pub(super) async fn enqueue(
         .next()
         .await?
     {
-        return row(r);
+        let active = row(r)?;
+        return if active.collection_id == target { Ok(active) } else { Err(conflict()) };
+    }
+    if let Some(id) = target {
+        if id <= 0 || id > 9_007_199_254_740_991 {
+            return Err(bad());
+        }
+        if collections::refreshable(c, 0, target, 1)
+            .await
+            .map_err(map)?
+            .is_empty()
+        {
+            return Err(Error(StatusCode::NOT_FOUND, "collection_not_found"));
+        }
     }
     let id = Uuid::new_v4();
     c.execute(
-        "INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at)VALUES(?,'refresh_collections',?,'queued',?,?)",
-        params![id.to_string(), origin, timestamp, timestamp],
+        "INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at,collection_id)VALUES(?,'refresh_collections',?,'queued',?,?,?)",
+        params![id.to_string(), origin, timestamp, timestamp,target],
     )
     .await?;
     read(c, id).await
@@ -156,12 +176,13 @@ async fn create(
     State(db): State<Arc<Database>>,
     input: std::result::Result<Json<CollectionRefreshInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CollectionRefreshCommand>)> {
-    let _ = input.map_err(|_| bad())?;
+    let Json(input) = input.map_err(|_| bad())?;
     let c = connection(&db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome = async { bounded(enqueue(&tx, "manual", now()?).await?) }.await;
+    let outcome =
+        async { bounded(enqueue(&tx, "manual", now()?, input.collection_id).await?) }.await;
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
 async fn list(
@@ -226,18 +247,16 @@ async fn detail(
 
 /// Inside the worker's claim transaction: one automatic run per interval while collections exist.
 pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
-    let due = c
-        .query(
-            "SELECT EXISTS(SELECT 1 FROM movie_collections WHERE tmdb_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM collection_refresh_commands WHERE status IN ('queued','running','retry_wait') OR (started_at IS NOT NULL AND completed_at>?))",
-            [timestamp - INTERVAL_SECONDS],
-        )
-        .await?
-        .next()
-        .await?
-        .ok_or_else(bad)?
-        .get::<i64>(0)?;
-    if due == 1 {
-        enqueue(c, "automatic", timestamp).await?;
+    // Targeted jobs must not postpone the daily full sweep.
+    let due = c.query("SELECT CASE
+        WHEN EXISTS(SELECT 1 FROM collection_refresh_commands WHERE status IN ('queued','running','retry_wait')) THEN NULL
+        WHEN EXISTS(SELECT 1 FROM movie_collections WHERE tmdb_id IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM collection_refresh_commands WHERE collection_id IS NULL AND started_at IS NOT NULL AND completed_at>?) THEN 0
+        ELSE (SELECT id FROM movie_collections c WHERE tmdb_id IS NOT NULL AND graph_complete=0 AND refresh_failed=0
+          AND NOT EXISTS(SELECT 1 FROM movie_collection_intents i WHERE i.tmdb_id=c.tmdb_id AND i.removed=1 AND i.removal_reason='user')
+          ORDER BY id LIMIT 1) END", [timestamp-INTERVAL_SECONDS]).await?.next().await?.ok_or_else(bad)?.get::<Option<i64>>(0)?;
+    if let Some(id) = due {
+        enqueue(c, "automatic", timestamp, (id != 0).then_some(id)).await?;
     }
     Ok(())
 }
@@ -280,9 +299,10 @@ pub(super) async fn run(
     let id = command.id;
     let started = std::time::Instant::now();
     let c = connection(db).await?;
-    let batch = collections::refreshable(&c, command.cursor, SLICE_COLLECTIONS)
-        .await
-        .map_err(map)?;
+    let batch =
+        collections::refreshable(&c, command.cursor, command.collection_id, SLICE_COLLECTIONS)
+            .await
+            .map_err(map)?;
     // Member certifications follow the configured movie certification country, as lookups do.
     let country = match c
         .query(
@@ -306,6 +326,7 @@ pub(super) async fn run(
         if started.elapsed() > SLICE_BUDGET || !still_running(&c, id).await? {
             break;
         }
+        let failures_before = failed;
         match client.collection_for_country(*tmdb_id, &country).await {
             Ok(graph) => {
                 let tx = c
@@ -361,6 +382,9 @@ pub(super) async fn run(
             }
             Err(_) => failed += 1,
         }
+        if failed != failures_before {
+            mark_failed(&c, *collection_id, *tmdb_id).await?;
+        }
         cursor = *collection_id;
     }
     // Additions were counted in their own transactions above.
@@ -383,8 +407,12 @@ pub(super) async fn run(
     // Still throttled after the retry window: stop with an honest failure instead of reporting a
     // run that never reached the metadata service as a success.
     let gave_up = retry_after.is_some();
+    if gave_up && let Some(&(collection_id, tmdb_id)) = batch.iter().find(|(key, _)| *key > cursor)
+    {
+        mark_failed(&c, collection_id, tmdb_id).await?;
+    }
     // Everything up to `cursor` is settled; anything left runs in a later slice.
-    let more = !collections::refreshable(&c, cursor, 1)
+    let more = !collections::refreshable(&c, cursor, command.collection_id, 1)
         .await
         .map_err(map)?
         .is_empty();
@@ -413,8 +441,15 @@ pub(super) async fn run(
         ],
     )
     .await?;
+    // The latest full sweep anchors the daily deadline even after a burst of targeted jobs.
     c.execute(
-        "DELETE FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled') AND id NOT IN (SELECT id FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled') ORDER BY created_at DESC,id DESC LIMIT ?)",
+        "DELETE FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled')
+         AND id NOT IN (
+            SELECT id FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled')
+            ORDER BY (id = (SELECT id FROM collection_refresh_commands
+                            WHERE collection_id IS NULL AND started_at IS NOT NULL AND completed_at IS NOT NULL
+                            ORDER BY completed_at DESC,id DESC LIMIT 1)) DESC,
+                     created_at DESC,id DESC LIMIT ?)",
         [RETAINED_TERMINAL],
     )
     .await?;
@@ -424,5 +459,14 @@ pub(super) async fn run(
         total_failed,
         command.movies_added + added
     );
+    Ok(())
+}
+
+async fn mark_failed(c: &Connection, id: i64, tmdb_id: i64) -> Result<()> {
+    c.execute(
+        "UPDATE movie_collections SET refresh_failed=1 WHERE id=? AND tmdb_id=?",
+        params![id, tmdb_id],
+    )
+    .await?;
     Ok(())
 }

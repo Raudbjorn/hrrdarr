@@ -90,7 +90,11 @@ export function listQuery(filter: MonitorFilter, text: string, page: number): { 
 
 export const pageCount = (total: number): number => Math.max(1, Math.ceil(Math.max(0, total) / PAGE_SIZE));
 
-export const countsLabel = (c: Pick<MovieCollection, 'library_movie_count' | 'movie_count' | 'missing_movie_count'>): string =>
+export const membersLoaded = (c: MovieCollection) => c.graph_complete && !c.refresh_failed;
+
+export const countsLabel = (c: MovieCollection): string =>
+  c.refresh_failed ? 'Member refresh failed. Known movies may be out of date.' :
+  !c.graph_complete ? 'Members not loaded yet' :
   `${c.library_movie_count} of ${c.movie_count} in library, ${c.missing_movie_count} missing`;
 
 export const pendingSearchesLabel = (c: Pick<MovieCollection, 'searches_pending'>): string =>

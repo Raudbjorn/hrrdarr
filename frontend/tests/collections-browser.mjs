@@ -33,11 +33,26 @@ try{
  // The worker may enqueue an automatic refresh right after seeding; let it settle so the manual run is unambiguous.
  await until(async()=>(await api('get','/api/v1/movies/collections/refresh-commands?limit=5')).items.length,n=>n>0,'automatic refresh enqueued',5000).catch(()=>{});
  await until(async()=>(await api('get','/api/v1/movies/collections/refresh-commands?limit=5')).items.some(c=>['queued','running','retry_wait'].includes(c.status)),active=>!active,'automatic refresh settles',30000);
+ // Simulate a pending first fetch on the first list read. The retry uses the real worker.
+ const listPattern='**/api/v1/movies/collections?*';
+ await page.route(listPattern,async route=>{
+   const response=await route.fetch();
+   const list=await response.json();
+   const first=list.items.find(c=>c.id===CID);
+   Object.assign(first,{graph_complete:false,last_info_sync:null,refresh_failed:false});
+   await route.fulfill({response,json:list});
+ },{times:1});
  await page.goto(`${origin}/#/collections`);
  const region=page.getByRole('region',{name:'Collections',exact:true});
  await region.waitFor();
  const row=region.getByRole('list',{name:'Collection list'}).getByRole('listitem').filter({hasText:'Fixture Saga'});
  await row.waitFor();
+ await row.getByText('Members not loaded yet').waitFor();
+ assert.doesNotMatch(await row.innerText(),/in library|missing|downloaded/);
+ const retry=page.waitForRequest(r=>r.method()==='POST' && r.url().endsWith('/collections/refresh-commands'));
+ await row.getByRole('button',{name:'Refresh Fixture Saga'}).click();
+ assert.deepEqual((await retry).postDataJSON(),{collection_id:CID});
+ await row.getByText(/1 of \d in library/).waitFor();
  assert.match(await row.innerText(),/1 of \d in library/);
  assert.match(await row.innerText(),/No policy configured/);
  await page.screenshot({path:join(artifacts,'collections-list.png'),fullPage:true});

@@ -335,9 +335,9 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "file_deletions" | "upgrade_recycles" => &["recovery_attempts", "recovery_next_at"],
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
             // No historical evidence distinguishes outages from missing collections.
-            "collection_refresh_commands" => &["unavailable"],
+            "collection_refresh_commands" => &["unavailable", "collection_id"],
             // 0166 collection translations arrive with the next collection refresh.
-            "movie_collections" => &["translations_json"],
+            "movie_collections" => &["translations_json", "refresh_failed"],
             // 0106 leaves release status unknown for historical memberships; 0166 graph facts
             // arrive with the next collection refresh.
             "movie_collection_members" => &[
