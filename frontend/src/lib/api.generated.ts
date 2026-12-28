@@ -1113,7 +1113,7 @@ export type ManualImportReconcileInput = { operation_ids: Array<string>, };
 
 export type ManualImportReconciliation = { operation_id: string, operation: Operation | null, active_command: ManualImportCommand | null, };
 
-export type ManualImportRequest = { target: MediaTarget, source: string, mode: Mode, destination: string, };
+export type ManualImportRequest = { quality_id?: number, languages?: Array<number>, target: MediaTarget, source: string, mode: Mode, destination: string, };
 
 export type Mapping = { id: number, media_type: MediaDomain, host: string, remote_path: string, local_path: string, revision: number, };
 

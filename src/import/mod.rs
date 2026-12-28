@@ -368,6 +368,12 @@ impl Mode {
 #[derive(Debug, Deserialize, Serialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ManualImportRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quality_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub languages: Option<Vec<i32>>,
     pub target: MediaTarget,
     pub source: String,
     pub mode: Mode,
@@ -384,6 +390,8 @@ impl ImportInput {
         match self {
             Self::Typed(r) => Ok(r),
             Self::Legacy(r) => Ok(ManualImportRequest {
+                quality_id: None,
+                languages: None,
                 target: MediaTarget::Episode(r.episode_id),
                 source: r.source,
                 destination: r.destination,
@@ -665,6 +673,22 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     local(&db)?;
     let req = input.request()?;
     let c = db.connect().await?;
+    let scope = crate::import_policy::domain(media(&req.target));
+    if let Some(id) = req.quality_id
+        && c.query(
+            "SELECT 1 FROM quality_definitions WHERE media_type=? AND quality_id=?",
+            params![scope, id],
+        )
+        .await?
+        .next()
+        .await?
+        .is_none()
+    {
+        return Err(Error::bad("Unknown quality in this domain"));
+    }
+    if let Some(ids) = &req.languages {
+        crate::media_files::languages(&serde_json::json!(ids), scope).map_err(Error::bad)?;
+    }
     let (owner_id, root, _) = owner(&c, &req.target).await?;
     destination_free(&c, &req.destination).await?;
     source_unmanaged(&c, &req.source).await?;
@@ -672,10 +696,16 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     let opid = Uuid::new_v4();
     let text = opid.to_string();
     let sid = text.clone();
-    let plan = blocking(move || {
+    let mut plan = blocking(move || {
         Plan::preview(owner_id, root, req.source, req.destination, req.mode, &sid)
     })
     .await?;
+    plan.quality_id = req.quality_id;
+    plan.languages = req.languages;
+    let plan_json = json(&plan)?;
+    if plan_json.len() > 16384 {
+        return Err(Error::bad("Import plan exceeds the journal limit"));
+    }
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -691,7 +721,7 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     tx.execute("INSERT INTO operations(id,media_type,episode_id,movie_id,source,mode,destination,status,message) VALUES(?,?,?,?,?,?,?,'preview','Manual import preview')",params![text.clone(),domain,episode,movie,plan.source.clone(),plan.mode.name(),plan.destination.clone()]).await?;
     tx.execute(
         "INSERT INTO import_journal(operation_id,plan_json,phase)VALUES(?,?,'preview')",
-        params![text.clone(), json(&plan)?],
+        params![text.clone(), plan_json],
     )
     .await?;
     tx.commit().await?;
@@ -1295,10 +1325,16 @@ async fn run_inner(
     if rec.phase == "published" {
         let p = plan.clone();
         let s = stage.clone();
-        leased(lease, move || p.verify_destination(&s)).await?;
+        let manual =
+            !scan_owned::is_scan(&c, opid).await? && owned::facts(&c, opid).await?.is_none();
+        let scope = crate::import_policy::domain(media(&rec.target));
+        let info = leased(lease, move || {
+            p.verify_and_probe(&s, manual.then_some(scope))
+        })
+        .await?;
         // Recovery also warms current scoring before acquiring the writer lock.
         owned::before(&c, opid, &rec.target).await?;
-        commit(&c, opid, &rec.target, &plan, &stage).await?;
+        commit(&c, opid, &rec.target, &plan, &stage, info).await?;
         rec.phase = "committed".into();
     }
     if rec.phase == "committed" {
@@ -1333,12 +1369,26 @@ async fn run_inner(
     }
     status(db, opid).await
 }
+fn audio_languages(info: Option<&str>, tv: bool) -> Option<Vec<i32>> {
+    let fields: serde_json::Value = serde_json::from_str(info?).ok()?;
+    let mut ids = Vec::new();
+    for code in fields["audio_languages"].as_str()?.split('/') {
+        if let Some(id) = crate::custom_formats::language(code, tv)
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    (!ids.is_empty()).then_some(ids)
+}
+
 async fn commit(
     c: &Connection,
     opid: &str,
     t: &MediaTarget,
     plan: &Plan,
     stage: &Stage,
+    info: Option<String>,
 ) -> Result<()> {
     if scan_owned::is_scan(c, opid).await? {
         return scan_owned::commit(c, opid, t, plan, stage).await;
@@ -1386,9 +1436,12 @@ async fn commit(
             if let Ok(parsed)=crate::search::parser::parse(stem,tv){
                 let evidence=crate::custom_formats::parsed(stem,&parsed,tv,Some(stage.size()));
                 let quality=if let Some(name)=parsed.quality_name {tx.query("SELECT quality_id FROM quality_definitions WHERE media_type=? AND name=?",params![scope,name]).await?.next().await?.map(|r|r.get::<i64>(0)).transpose()?}else{None};
-                tx.execute(&format!("UPDATE file_metadata SET quality_id=?,languages_json=?,release_group=?,release_type=?,revision_json=? WHERE media_type=? AND {column}=?"),params![quality,evidence.languages.as_ref().map(json).transpose()?,evidence.release_group,evidence.release_type,if parsed.revision_marker { parsed.revision.as_ref().map(json).transpose()? } else { None },scope,fid]).await?;
+                tx.execute(&format!("UPDATE file_metadata SET quality_id=?,languages_json=?,release_group=?,release_type=?,revision_json=? WHERE media_type=? AND {column}=?"),params![quality,evidence.languages.as_ref().map(json).transpose()?,evidence.release_group,evidence.release_type,if parsed.revision_marker || quality.is_some() || plan.quality_id.is_some() { parsed.revision.as_ref().map(json).transpose()? } else { None },scope,fid]).await?;
                 if let Some(fid)=file_movie {tx.execute("UPDATE movie_files SET edition=? WHERE id=?",params![evidence.edition,fid]).await?;}
             }
+            let languages=plan.languages.clone().or_else(||audio_languages(info.as_deref(),tv)).as_ref().map(json).transpose()?;
+            let revision=plan.quality_id.map(|_|json(&crate::media_files::FileRevision{version:1,real:0,is_repack:false})).transpose()?;
+            tx.execute(&format!("UPDATE file_metadata SET quality_id=coalesce(?,quality_id),revision_json=coalesce(revision_json,?),languages_json=coalesce(?,languages_json),media_info_json=? WHERE media_type=? AND {column}=?"),params![plan.quality_id,revision,languages,info,scope,fid]).await?;
         }
         tx.execute("INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)VALUES(?,?,?,?,?,?,?,?,?,?)",params![opid,domain,episode,movie,file_episode,file_movie,plan.source.clone(),plan.destination.clone(),size,stage.sha256.clone().ok_or_else(Error::internal)?]).await?;
         tx.execute("UPDATE import_journal SET phase='committed',error_code=NULL,updated_at=CURRENT_TIMESTAMP WHERE operation_id=?",[opid]).await?;
