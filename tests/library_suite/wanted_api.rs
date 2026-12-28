@@ -1343,7 +1343,7 @@ async fn expired_empty_receipt_outside_sweep_can_be_readmitted() {
             [timestamp],
         ).await.unwrap();
         c.execute(
-            "INSERT INTO wanted_search_receipts VALUES(?,?,zeroblob(32),0,0,0,?,?)",
+            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at) VALUES(?,?,zeroblob(32),0,0,0,?,?)",
             libsql::params![
                 id,
                 if path == TV { "tv" } else { "movies" },
