@@ -873,6 +873,12 @@ fn multi_examples(
     }
     .and_then(|v| MultiEpisodeStyle::try_from(v).ok());
     let rename = query.rename_enabled.unwrap_or(row.rename_enabled);
+    let chosen = |provided: &Option<String>, stored: &Option<String>| {
+        provided
+            .clone()
+            .or_else(|| if draft { None } else { stored.clone() })
+    };
+    let standard = chosen(&query.standard_episode_format, &row.standard_episode_format);
     let mut result = Vec::with_capacity(6);
     for (field, provided, stored) in [
         (
@@ -891,11 +897,14 @@ fn multi_examples(
             &row.anime_episode_format,
         ),
     ] {
-        let template = if draft {
-            provided.as_deref()
+        // As for imports, an empty daily or anime format uses the standard one.
+        let own = chosen(provided, stored);
+        let format = if own.is_some() {
+            field
         } else {
-            provided.as_deref().or(stored.as_deref())
+            TemplateField::StandardEpisode
         };
+        let template = own.as_deref().or(standard.as_deref());
         for contiguous in [true, false] {
             let episodes = if contiguous {
                 vec![7, 8, 9]
@@ -939,7 +948,7 @@ fn multi_examples(
                     ),
                 )
             } else {
-                match render::parse(field, template.unwrap())
+                match render::parse(format, template.unwrap())
                     .map_err(|_| "invalid_template")
                     .and_then(|t| {
                         render::render_episode_set(&t, &facts, style, config).map_err(|e| match e {
@@ -1210,11 +1219,11 @@ mod tests {
     #[tokio::test]
     async fn tv_put_round_trips_bumps_revision_and_rejects_stale_revision() {
         let (_sandbox, ctx) = open().await;
-        let updated = put_tv(State(ctx.clone()), Ok(Json(tv_update(1))))
+        let updated = put_tv(State(ctx.clone()), Ok(Json(tv_update(2))))
             .await
             .unwrap()
             .0;
-        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.revision, 3);
         assert!(updated.rename_enabled);
         assert_eq!(
             updated.standard_episode_format.as_deref(),
@@ -1222,8 +1231,8 @@ mod tests {
             Some("{Series Title} S{season:00}E{episode:00}")
         );
         let fetched = get_tv(State(ctx.clone())).await.unwrap().0;
-        assert_eq!(fetched.revision, 2);
-        let stale = put_tv(State(ctx), Ok(Json(tv_update(1))))
+        assert_eq!(fetched.revision, 3);
+        let stale = put_tv(State(ctx), Ok(Json(tv_update(2))))
             .await
             .unwrap_err();
         assert_eq!(stale.status, StatusCode::CONFLICT);
@@ -1236,9 +1245,9 @@ mod tests {
             .await
             .unwrap()
             .0;
-        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.revision, 3);
         let fetched = get_movies(State(ctx.clone())).await.unwrap().0;
-        assert_eq!(fetched.revision, 2);
+        assert_eq!(fetched.revision, 3);
         let stale = put_movies(State(ctx), Ok(Json(movie_update(1))))
             .await
             .unwrap_err();
@@ -1248,7 +1257,7 @@ mod tests {
     #[tokio::test]
     async fn examples_can_preview_a_different_colon_mode_than_the_stored_custom_one() {
         let (_sandbox, ctx) = open().await;
-        let mut custom = tv_update(1);
+        let mut custom = tv_update(2);
         custom.colon_replacement = ColonReplacement::Custom;
         custom.custom_colon_replacement = Some("~".into());
         let _ = put_tv(State(ctx.clone()), Ok(Json(custom))).await.unwrap();
@@ -1275,7 +1284,7 @@ mod tests {
     #[tokio::test]
     async fn multi_examples_distinguish_saved_policy_from_cleared_draft_without_writes() {
         let (_sandbox, ctx) = open().await;
-        let mut settings = tv_update(1);
+        let mut settings = tv_update(2);
         settings.rename_enabled = true;
         settings.multi_episode_style = Some(5);
         settings.standard_episode_format = Some("S{season:00}E{episode:00}".into());
@@ -1325,6 +1334,19 @@ mod tests {
                 .all(|e| matches!(e.status, MultiEpisodeExampleStatus::Preserved))
         );
         assert_eq!(cleared.standard_episode_format.as_deref(), Some("S03E07"));
+        // Empty daily and anime formats show what the standard one gives.
+        let standard = read(
+            serde_json::json!({"multi_episode_draft":true,"rename_enabled":true,"multi_episode_style":0,"standard_episode_format":"S{season:00}E{episode:00}"}),
+        );
+        let standard = examples_tv(State(ctx.clone()), Ok(Query(standard)))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(standard.multi_episode_examples.len(), 6);
+        assert!(standard.multi_episode_examples.iter().all(|e| {
+            matches!(e.status, MultiEpisodeExampleStatus::Rendered)
+                && e.filename.as_deref().unwrap().starts_with("S03E07")
+        }));
         for invalid in [
             serde_json::json!({"multi_episode_draft":true}),
             serde_json::json!({"multi_episode_style":6}),
@@ -1336,7 +1358,7 @@ mod tests {
             );
         }
         let after = get_tv(State(ctx)).await.unwrap().0;
-        assert_eq!(after.revision, 2);
+        assert_eq!(after.revision, 3);
         assert_eq!(after.multi_episode_style, Some(5));
     }
     #[test]
@@ -1384,9 +1406,9 @@ mod tests {
         assert!(!tv.rename_enabled);
         assert!(tv.replace_illegal_characters);
         assert_eq!(tv.colon_replacement, ColonReplacement::Smart);
-        assert_eq!(tv.revision, 1);
-        assert!(tv.standard_episode_format.is_none());
-        assert!(tv.multi_episode_style.is_none());
+        assert_eq!(tv.revision, 2);
+        assert!(tv.standard_episode_format.is_some());
+        assert_eq!(tv.multi_episode_style, Some(5));
         let movies = to_movie_resource(fetch(&conn, "movies").await.unwrap()).unwrap();
         assert!(!movies.rename_enabled);
         assert!(movies.standard_movie_format.is_none());

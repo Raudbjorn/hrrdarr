@@ -471,7 +471,8 @@ TV `GET .../examples` additionally accepts `multi_episode_style` and
 required, and omitted style/filename templates mean NULL for the multi-episode
 specimens. Without draft mode, omitted fields use saved settings. The six
 `multi_episode_examples` cover standard/daily/anime formats with consecutive
-and nonconsecutive episodes. Each contains `field`, `contiguous`, `episodes`,
+and nonconsecutive episodes. As for imports, an empty daily or anime format uses the
+standard one. Each contains `field`, `contiguous`, `episodes`,
 `status`, `filename`, and `reason`; statuses are `rendered`, `preserved`,
 `needs_policy`, or `invalid`.
 
