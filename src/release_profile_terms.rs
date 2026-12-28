@@ -68,6 +68,32 @@ impl TermError {
         )
     }
 }
+/// The list of a profile that holds a term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(rename = "ReleaseProfileTermList")]
+pub enum TermList {
+    Required,
+    Ignored,
+}
+/// Where a refused term is, counted from zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermPlace {
+    pub profile: usize,
+    pub list: TermList,
+    pub index: usize,
+}
+/// Why preparation failed, and at which term when one term is to blame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    pub error: TermError,
+    pub place: Option<TermPlace>,
+}
+impl From<TermError> for Refusal {
+    fn from(error: TermError) -> Self {
+        Self { error, place: None }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileTerms {
     pub required: Vec<String>,
@@ -289,34 +315,50 @@ fn engine_error(error: fancy_regex::Error) -> TermError {
         _ => TermError::InvalidSyntax,
     }
 }
-fn prepare(media: MediaDomain, profiles: Vec<ProfileTerms>) -> Result<PreparedTerms> {
+fn prepare(
+    media: MediaDomain,
+    profiles: Vec<ProfileTerms>,
+) -> std::result::Result<PreparedTerms, Refusal> {
     let digest = digest_terms(media, &profiles)?;
     let started = Instant::now();
     let mut total_work = 0;
-    let mut list = |terms: &[String]| -> Result<Vec<Matcher>> {
+    let mut matcher = |term: &str| -> Result<Matcher> {
+        deadline(started)?;
+        match dialect::recognize(term) {
+            dialect::Term::Literal(value) => Ok(Matcher::Literal(lower_literal(value))),
+            dialect::Term::Regex { pattern, flags } => {
+                let normalized = dialect::normalize(pattern, flags)?;
+                compile(&normalized, &mut total_work).map(Matcher::Regex)
+            }
+        }
+    };
+    let mut matchers = |profile: usize, list: TermList, terms: &[String]| {
         terms
             .iter()
-            .map(|term| {
-                deadline(started)?;
-                match dialect::recognize(term) {
-                    dialect::Term::Literal(value) => Ok(Matcher::Literal(lower_literal(value))),
-                    dialect::Term::Regex { pattern, flags } => {
-                        let normalized = dialect::normalize(pattern, flags)?;
-                        compile(&normalized, &mut total_work).map(Matcher::Regex)
-                    }
-                }
+            .enumerate()
+            .map(|(index, term)| {
+                matcher(term).map_err(|error| Refusal {
+                    error,
+                    // A busy or slow worker says nothing about the term it was at.
+                    place: (!error.retryable()).then_some(TermPlace {
+                        profile,
+                        list,
+                        index,
+                    }),
+                })
             })
-            .collect()
+            .collect::<std::result::Result<Vec<_>, _>>()
     };
     let compiled = profiles
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
             Ok(CompiledProfile {
-                required: list(&p.required)?,
-                ignored: list(&p.ignored)?,
+                required: matchers(i, TermList::Required, &p.required)?,
+                ignored: matchers(i, TermList::Ignored, &p.ignored)?,
             })
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<std::result::Result<Vec<_>, Refusal>>()?;
     deadline(started)?;
     Ok(PreparedTerms {
         inner: Arc::new(Prepared {
@@ -330,8 +372,17 @@ pub async fn prepare_terms(
     media: MediaDomain,
     profiles: Vec<ProfileTerms>,
 ) -> Result<PreparedTerms> {
+    prepare_terms_located(media, profiles)
+        .await
+        .map_err(|refusal| refusal.error)
+}
+/// [`prepare_terms`], also naming the refused term.
+pub async fn prepare_terms_located(
+    media: MediaDomain,
+    profiles: Vec<ProfileTerms>,
+) -> std::result::Result<PreparedTerms, Refusal> {
     digest_terms(media, &profiles)?;
-    bounded(move || prepare(media, profiles)).await
+    bounded(move || Ok(prepare(media, profiles))).await?
 }
 pub fn validate_prepared(
     prepared: &PreparedTerms,

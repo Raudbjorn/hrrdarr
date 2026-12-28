@@ -617,6 +617,7 @@ async fn evaluate_check(
         | "import_list_root"
         | "slack_url"
         | "ptp_old_settings"
+        | "season_folder_naming"
         | "movie_folder_naming" => discovery::evaluate(db, client, &member.identity).await,
         "recycle_bin" => recycle_bin::evaluate(db, &member.identity).await,
         "root_folder" | "collection_root_folder" => {
