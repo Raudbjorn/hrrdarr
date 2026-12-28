@@ -1981,7 +1981,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_detail_facts;
         let previous_episode_file_delete;
         let undo = match name.as_str() {
-            // 0175 only redefines the scan transition trigger; restore 0057's.
+            // 0176 only redefines the scan transition trigger; restore 0057's.
             "scan_multiple_owners" => {
                 let source = include_str!("../../migrations/0057_scan_media.sql");
                 let start = source
@@ -1991,6 +1991,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_scan_transition = &source[start..end];
                 previous_scan_transition
             }
+            // 0175 adds only sparse catalog fields.
+            "series_document_facts" => "ALTER TABLE series DROP COLUMN tmdb_id; ALTER TABLE series DROP COLUMN rating; ALTER TABLE series DROP COLUMN certification; ALTER TABLE series DROP COLUMN first_aired; ALTER TABLE series DROP COLUMN overview;",
             // 0174 owns only this table, its indexes and its admission trigger.
             "rss_rejected_matches" => "DROP TABLE rss_rejected_matches;",
             // 0173 adds one column to metadata_consumers.

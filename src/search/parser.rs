@@ -914,6 +914,11 @@ pub(crate) fn adds_release_facts(folder: &str, file_title: Option<&str>, tv: boo
             && file_title.is_none_or(|file| normalize(file) == title)
     })
 }
+/// Whether two folder names carry the same, non-empty title.
+pub(crate) fn same_title(a: &str, b: &str, tv: bool) -> bool {
+    let title = |name| parse_downloaded(name, tv).map(|p| normalize(&p.parsed.title));
+    matches!((title(a), title(b)), (Ok(a), Ok(b)) if !a.is_empty() && a == b)
+}
 /// Whether a folder name carries no release fact at all, only words. A name that cannot be
 /// parsed is not plain: it stays an observation the evaluator must refuse.
 pub(crate) fn plain_folder(folder: &str, tv: bool) -> bool {
