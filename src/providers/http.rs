@@ -111,7 +111,6 @@ struct RevisionGuard<'a> {
 pub struct HttpOperation<'a> {
     max_response_bytes: usize,
     client: &'a HttpClient,
-    sender: &'a reqwest::Client,
     issued: Option<&'a AtomicBool>,
     revision_guard: Option<RevisionGuard<'a>>,
     lane: Arc<Lane>,
@@ -254,7 +253,6 @@ impl HttpClient {
         Ok(HttpOperation {
             max_response_bytes: MAX_BODY_BYTES,
             client: self,
-            sender: &self.client,
             issued: None,
             revision_guard: None,
             lane,
@@ -264,22 +262,14 @@ impl HttpClient {
         })
     }
 }
-impl<'a> HttpOperation<'a> {
-    pub(super) fn restrict_locator(
-        &mut self,
-        endpoint: &url::Url,
-        locator: &url::Url,
-    ) -> Result<(), HttpError> {
-        if endpoint.origin() != locator.origin() {
-            return Err(HttpError::InvalidRequest);
-        }
-        // Explicit IP endpoints support local indexers. DNS names must resolve publicly at connect time.
-        if endpoint.domain().is_some() {
-            self.sender = &self.client.public_dns;
-        }
-        Ok(())
+pub(super) fn restrict_locator(endpoint: &url::Url, locator: &url::Url) -> Result<(), HttpError> {
+    if endpoint.origin() != locator.origin() {
+        return Err(HttpError::InvalidRequest);
     }
+    Ok(())
+}
 
+impl<'a> HttpOperation<'a> {
     pub(crate) fn with_response_limit(mut self, bytes: usize) -> Self {
         self.max_response_bytes = bytes;
         self
@@ -478,6 +468,12 @@ impl<'a> HttpOperation<'a> {
         {
             return Err(HttpError::InvalidRequest);
         }
+        // Only get_locator passes None. Keep client API calls on their configured transport.
+        let sender = if query.is_none() && url.domain().is_some() {
+            &self.client.public_dns
+        } else {
+            &self.client.client
+        };
         if let Some(query) = query {
             if url.query().is_some() || query.len() > 64 {
                 return Err(HttpError::InvalidRequest);
@@ -696,7 +692,7 @@ impl<'a> HttpOperation<'a> {
             if let Some(issued) = self.issued {
                 issued.store(true, Ordering::SeqCst);
             }
-            let mut response = self.sender.execute(request).await.map_err(|error| {
+            let mut response = sender.execute(request).await.map_err(|error| {
                 if let Some(evidence) = certificate_trust_failure {
                     evidence.store(is_certificate_trust_failure(&error), Ordering::Relaxed);
                 }
@@ -1111,8 +1107,6 @@ mod tests {
 
     #[test]
     fn indexer_locators_use_the_configured_origin_and_restricted_dns() {
-        let client = HttpClient::new().unwrap();
-        let mut op = client.operation(Uuid::new_v4()).unwrap();
         for address in [
             "127.0.0.1",
             "10.0.0.1",
@@ -1126,13 +1120,9 @@ mod tests {
         assert!(!non_public("1.1.1.1".parse().unwrap()));
         let local = url::Url::parse("http://127.0.0.1:9117/api").unwrap();
         let remote = url::Url::parse("https://index.example/api").unwrap();
-        assert!(op.restrict_locator(&remote, &local).is_err());
-        op.restrict_locator(&local, &local.join("/download").unwrap())
-            .unwrap();
-        assert!(std::ptr::eq(op.sender, &client.client));
-        op.restrict_locator(&remote, &remote.join("/download").unwrap())
-            .unwrap();
-        assert!(std::ptr::eq(op.sender, &client.public_dns));
+        assert!(restrict_locator(&remote, &local).is_err());
+        restrict_locator(&local, &local.join("/download").unwrap()).unwrap();
+        restrict_locator(&remote, &remote.join("/download").unwrap()).unwrap();
     }
 
     #[tokio::test]
