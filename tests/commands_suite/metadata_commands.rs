@@ -93,7 +93,10 @@ async fn remote(
     // Health probes share the mock origin with metadata reads. An unhandled
     // qBittorrent request must not signal the metadata arrival or block the
     // worker before it claims the queued refresh after a database reopen.
-    if uri.path() == "/search/is" {
+    if matches!(uri.path(), "/search/de" | "/shows/de/101") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if matches!(uri.path(), "/search/is" | "/search/en") {
         return axum::Json(json!([{"tvdbId":101,"title":"Series 0","firstAired":"2020-01-01"}]))
             .into_response();
     }
@@ -1103,6 +1106,70 @@ async fn until_removed_health(base: &str, media: &str, has_issue: bool) -> Value
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+#[tokio::test]
+async fn rejected_tv_language_retries_in_english_without_changing_preferences() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let origin = format!("{endpoint}/");
+    let client = Arc::new(MetadataClient::with_origins(&origin, &origin).unwrap());
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let global = "/api/v1/tv/metadata-source";
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"de","revision":1}))
+            .await
+            .0,
+        200
+    );
+    let (code, items) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/series/lookup?term=Series",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(items[0]["external_id"], 101);
+    let targets = seed(&base, &scratch).await;
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    state.version.store(1, Ordering::SeqCst);
+    let job = enqueue(&base, &targets[0], "normal").await;
+    assert_eq!(until(&base, &job["id"], "succeeded").await["attempts"], 1);
+    assert_eq!(title(&db, "tv").await, "Series 1");
+    assert_eq!(
+        request(&base, "GET", global, Value::Null).await.1["effective_language"],
+        "de"
+    );
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(
+        calls
+            .windows(2)
+            .any(|w| w[0] == "/search/de?term=Series" && w[1] == "/search/en?term=Series"),
+        "{calls:?}"
+    );
+    for lang in ["de", "en"] {
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|p| p.trim_end_matches('?') == format!("/shows/{lang}/101"))
+                .count(),
+            2,
+            "{calls:?}"
+        );
+    }
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
 }
 
 #[tokio::test]

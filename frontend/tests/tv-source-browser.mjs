@@ -62,8 +62,10 @@ try {
     await language.selectOption(code);
     await button('Save language').click();
   }
+  // A stored preference does not promise a translation.
+  await panel.getByText(/SkyHook may offer English only/).waitFor();
   await save('is');
-  await panel.getByText(/Current language: Icelandic/).waitFor();
+  await panel.getByText(/Preferred language: Icelandic/).waitFor();
   const scope=panel.getByRole('combobox',{name:'Apply to'});
   await scope.selectOption({label:'Show 2020 (#9)'});
   await panel.getByRole('option',{name:'Use TV default (is)'}).waitFor({state:'attached'});
@@ -98,7 +100,7 @@ try {
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'TV folder preview must fit mobile');
   await save('fr');
-  await panel.getByText(/Current language: French/).waitFor();
+  await panel.getByText(/Preferred language: French/).waitFor();
   assert.equal(await current.count(),0,'A saved revision retires prior previews');
   await language.selectOption('inherit');
   await preview.click();
@@ -112,9 +114,9 @@ try {
   page.once('dialog',dialog=>dialog.accept());
   await button('Reload settings').click();
   await panel.getByText('Settings changed.').waitFor({state:'hidden'});
-  await panel.getByText(/Current language: French/).waitFor();
+  await panel.getByText(/Preferred language: French/).waitFor();
   await save('inherit');
-  await panel.getByText(/Current language: Icelandic/).waitFor();
+  await panel.getByText(/Preferred language: Icelandic/).waitFor();
   assert.deepEqual(writes,[[null,{language:'is',revision:1}],[9,{language:'fr',revision:2}],
     [9,{language:'inherit',revision:3}],[9,{language:'inherit',revision:4}]]);
   assert.deepEqual(errors,[]);
@@ -149,7 +151,7 @@ if (process.env.UI_FIXTURE_JSON) {
     const save=page.getByRole('button',{name:'Save language'});
     await language.selectOption('is');
     await save.click();
-    await page.getByText(/Current language: Icelandic/).waitFor();
+    await page.getByText(/Preferred language: Icelandic/).waitFor();
     const list=await api('tv/series');
     const id=list.items[0].id;
     const title=id===calendar.series.harbor?'Port':'Journal';
@@ -163,7 +165,7 @@ if (process.env.UI_FIXTURE_JSON) {
     assert.equal((await api('tv/metadata-source/'+id)).effective_language,'is');
     assert.equal((await api('tv/series')).items[0].title,list.items[0].title);
     await save.click();
-    await page.getByText(/Current language: French/).waitFor();
+    await page.getByText(/Preferred language: French/).waitFor();
     assert.equal(await folder.count(),0);
     assert.equal((await api('tv/metadata-source/'+id)).effective_language,'fr');
     assert.equal((await api('tv/metadata-source')).effective_language,'is');
