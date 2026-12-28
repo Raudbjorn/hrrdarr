@@ -159,25 +159,34 @@ async fn native_policy_is_scoped_complete_and_atomic() {
                 .1["release_group"],
             "Bulk edit"
         );
+        // The definition update may also have propagated new profile sizes.
+        let mut revision =
+            request(&client, &base, "GET", &route, Value::Null).await.1["revision"].clone();
         for explicit_null in [false, true] {
             let mut input = graph();
+            input["revision"] = revision;
             if explicit_null {
                 input["policy"] = Value::Null;
             }
             let (code, result) = request(&client, &base, "PUT", &route, input).await;
             assert_eq!(code, 200, "{result}");
             assert!(result["policy"].is_null());
+            revision = result["revision"].clone();
         }
         let mut input = graph();
+        input["revision"] = revision;
         input["policy"] = policy(media);
         let (code, configured) = request(&client, &base, "PUT", &route, input.clone()).await;
         assert_eq!(code, 200, "{configured}");
+        input["revision"] = configured["revision"].clone();
         assert_eq!(configured["policy"], input["policy"]);
         // A disabled upgrade flag does not waive cutoff validity, and negative cutoff scores
         // need not be greater than minimum scores in either source contract.
+        input["revision"] = configured["revision"].clone();
         assert_eq!(configured["policy"]["upgrade_allowed"], false);
         for clear in [false, true] {
             let mut missing = graph();
+            missing["revision"] = configured["revision"].clone();
             if clear {
                 missing["policy"] = Value::Null;
             }
@@ -238,6 +247,7 @@ async fn native_policy_is_scoped_complete_and_atomic() {
                 input["policy"]["language_id"] = json!(language);
                 let (code, result) = request(&client, &base, "PUT", &route, input.clone()).await;
                 assert_eq!(code, 200, "{result}");
+                input["revision"] = result["revision"].clone();
                 assert_eq!(result["policy"]["language_id"], language);
             }
         }
@@ -250,6 +260,7 @@ async fn native_policy_is_scoped_complete_and_atomic() {
         input["policy"]["min_upgrade_format_score"] = json!(i32::MAX);
         let (code, reordered) = request(&client, &base, "PUT", &route, input.clone()).await;
         assert_eq!(code, 200, "{reordered}");
+        input["revision"] = reordered["revision"].clone();
         assert_eq!(reordered["policy"], input["policy"]);
         assert_eq!(
             request(&client, &base, "GET", &library_route, Value::Null)
@@ -516,14 +527,22 @@ async fn profile_drafts_defaults_and_deletion_are_scoped_atomic_and_preserve_set
         draft["policy"]["cutoff"] = json!({"kind":"quality","quality_id":1});
         let (code, profile) = request(&client, &base, "POST", &path, draft).await;
         assert_eq!(code, 201, "{profile}");
-        let route = format!("{path}/{}", profile["id"]);
+        let route = format!(
+            "{path}/{}?revision={}",
+            profile["id"],
+            profile["revision"].as_str().unwrap()
+        );
         let opposite = if media == "tv" { "movies" } else { "tv" };
         assert_eq!(
             request(
                 &client,
                 &base,
                 "DELETE",
-                &format!("/{opposite}/quality-profiles/{}", profile["id"]),
+                &format!(
+                    "/{opposite}/quality-profiles/{}?revision={}",
+                    profile["id"],
+                    profile["revision"].as_str().unwrap()
+                ),
                 Value::Null
             )
             .await

@@ -147,7 +147,7 @@ try{
   {implementation:'collection',values:[7000]},{implementation:'root_folder',path:'/owned-collections/movies'},{implementation:'status',values:['in_cinemas']}]);
  const pickedRow=panel.getByRole('list',{name:'Auto tagging rules'}).getByRole('listitem').filter({hasText:'Picked'}).first();
  await pickedRow.getByText('collection is Fixture Saga').waitFor();await pickedRow.getByText('status is In cinemas').waitFor();
- await api('delete',`/api/v1/movies/quality-profiles/${doomed.id}`,undefined,[200,204]);
+ await api('delete',`/api/v1/movies/quality-profiles/${doomed.id}?revision=${doomed.revision}`,undefined,[200,204]);
  await panel.getByRole('button',{name:'Reload rules',exact:true}).click();await ready();
  await pickedRow.getByText(`Unavailable: ID ${doomed.id}`).waitFor();
  await panel.getByRole('button',{name:'Edit Picked',exact:true}).click();

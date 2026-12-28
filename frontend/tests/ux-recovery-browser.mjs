@@ -399,8 +399,10 @@ try {
   await tagSettings.getByRole('button', { name: 'TV', exact: true }).click();
   await tagSettings.getByText('No tags in this media type.').waitFor();
   await go('Connect');
-  await page.waitForFunction((n) => performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname === '/api/v1/tv/tags').length > n, tagReadsBefore);
-  assert.ok(reads.filter((r) => r === '/api/v1/tv/tags').length > tagReadsBefore, 'the catalog change must reload tags');
+  // The browser keeps only its first 250 resource timings, so count requests here instead.
+  const tagReads = () => reads.filter((r) => r === '/api/v1/tv/tags').length;
+  for (let waited = 0; waited < 15_000 && tagReads() <= tagReadsBefore; waited += 100) await page.waitForTimeout(100);
+  assert.ok(tagReads() > tagReadsBefore, 'the catalog change must reload tags');
   await unknownOutcome.waitFor();
   assert.equal(await notifSave.isDisabled(), true);
   assert.equal(await notif.getByLabel('Name', { exact: true }).inputValue(), 'Hook One');

@@ -51,6 +51,19 @@ try {
   await panel.getByLabel('Profile name',{exact:true}).fill(`${name} draft`);
   await navigate(page, 'Library');await navigate(page, 'Profiles');
   assert.equal(await panel.getByLabel('Profile name',{exact:true}).inputValue(),`${name} draft`);
+  // A second writer changes the policy while this editor has an unsaved name.
+  const {id,media_type,...other} = saved;
+  other.policy.upgrade_allowed = false;
+  const concurrent = await page.request.put(`${origin}/api/v1/${domain}/quality-profiles/${id}`,{data:other});
+  assert.equal(concurrent.status(),200);
+  await panel.getByRole('button',{name:'Save profile',exact:true}).click();
+  await panel.getByText('This profile changed elsewhere.',{exact:false}).waitFor();
+  assert.equal(await panel.getByLabel('Profile name',{exact:true}).inputValue(),`${name} draft`);
+  assert.equal((await read(`${domain}/quality-profiles/${id}`)).policy.upgrade_allowed,false);
+  await panel.getByRole('button',{name:'Reload saved profile'}).click();
+  await panel.getByRole('button',{name:'Save profile',exact:true}).click({trial:true});
+  assert.equal(await panel.getByLabel('Profile name',{exact:true}).inputValue(),name);
+  await panel.getByLabel('Profile name',{exact:true}).fill(`${name} draft`);
   // A lost write response blocks retry and preserves input until explicit reconciliation.
   await page.route(`**/api/v1/${domain}/quality-profiles/${created.id}`,route=>route.request().method()==='PUT'?route.abort('failed'):route.continue());
   await panel.getByRole('button',{name:'Save profile',exact:true}).click();await panel.getByText('The write outcome is unknown.',{exact:false}).waitFor();
@@ -106,7 +119,7 @@ try {
   const detail=await read(`${libraryPath}/${item.id}`);
   const assigned=await page.request.put(`${origin}/api/v1/${libraryPath}/${item.id}`,{data:{quality_profile_id:created.id}});assert.equal(assigned.status(),200);
   await panel.getByRole('button',{name:`Edit ${name}`,exact:true}).click();await panel.getByRole('button',{name:'Delete profile',exact:true}).click();
-  const rejected=page.waitForResponse(r=>r.request().method()==='DELETE' && r.url().endsWith(`/quality-profiles/${created.id}`));
+  const rejected=page.waitForResponse(r=>r.request().method()==='DELETE' && new URL(r.url()).pathname.endsWith(`/quality-profiles/${created.id}`));
   await panel.getByRole('button',{name:'Confirm delete profile',exact:true}).click();assert.equal((await rejected).status(),409);
   assert.equal((await read(`${domain}/quality-profiles/${created.id}`)).name,name);
   assert.equal((await page.request.put(`${origin}/api/v1/${libraryPath}/${item.id}`,{data:{quality_profile_id:detail.settings.quality_profile_id}})).status(),200);
