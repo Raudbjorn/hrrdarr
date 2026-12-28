@@ -1742,10 +1742,11 @@ async fn process_candidate(
     // A deleted RSS command can also leave command_id NULL, so check the durable receipt.
     let owner = if matches!(
         &source,
-        crate::providers::download::ReleaseSource::Torrent {
-            source: qbittorrent::AddSource::Url(_),
-            ..
-        }
+        crate::providers::download::ReleaseSource::Usenet { .. }
+            | crate::providers::download::ReleaseSource::Torrent {
+                source: qbittorrent::AddSource::Url(_),
+                ..
+            }
     ) && (p.command_id.is_some()
         || matches!(p.origin, super::search::CandidateOrigin::Search { .. })
         || c.query(

@@ -2,7 +2,7 @@
   import {onMount,untrack} from 'svelte';
   import {checkRootPage, matchesRoot} from './root-readback';
   import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, getQualityProfile, getRootFolder, getTitleFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
-  import {folderName} from './setup-draft';
+  import {chooseProfile, folderName} from './setup-draft';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
   let {domain, disabled, title, year=null, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
@@ -15,6 +15,8 @@
   let saving=$state(false), uncertain=$state(false);
   // The parent remounts this form for every title, so the first value is the only one.
   let folder=$state(untrack(()=>folderName(title,year)));
+  // Unassigned can be chosen, but never happens by itself while a profile exists.
+  let profileTouched=false;
   let profileRequest=0, rootStatus=$state('');
   const current=$derived(roots?.items.find(r=>r.id===rootId)??chosen);
   function selectRoot(root:RootFolder|null) {
@@ -101,9 +103,19 @@
     // Set before the list loads, so a quick submit cannot miss it; drop it if it was since deleted.
     if (profileId===null && preferredProfile!==undefined) profileId=preferredProfile;
     await loadProfiles();
-    if (!alive || preferredProfile===undefined || profileId!==preferredProfile || profiles?.items.some(p=>p.id===preferredProfile)) return;
-    const saved=await getQualityProfile(domain,preferredProfile);
-    if (alive && !saved.ok && saved.status===404 && profileId===preferredProfile) profileId=null;
+    if (!alive) return;
+    if (preferredProfile!==undefined && profileId===preferredProfile && !profiles?.items.some(p=>p.id===preferredProfile)) {
+      const saved=await getQualityProfile(domain,preferredProfile);
+      if (alive && !saved.ok && saved.status===404 && profileId===preferredProfile) profileId=null;
+    }
+    fallbackProfile();
+  }
+  function fallbackProfile() {
+    if (alive && profileId===null && !profileTouched && profiles) profileId=chooseProfile(profiles.items);
+  }
+  async function retryProfiles() {
+    await loadProfiles();
+    fallbackProfile();
   }
   onMount(()=>{void loadRoots();void applyFormat();void applyDefaults();void applyProfile();return()=>{alive=false;};});
 </script>
@@ -146,16 +158,17 @@
 </fieldset>
 <fieldset disabled={disabled||rootLocked}>
   <legend>Acquisition</legend>
-  <label>Quality profile for new title<select bind:value={profileId}>
+  <label>Quality profile for new title<select bind:value={profileId} onchange={()=>profileTouched=true}>
     <option value={null}>Unassigned</option>
     {#if profileId!==null && !profiles?.items.some(p=>p.id===profileId)}<option value={profileId}>Profile {profileId}</option>{/if}
     {#each profiles?.items??[] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
   </select></label>
-  {#if profileError}<p role="alert">{profileError}</p><button type="button" onclick={()=>loadProfiles()}>Retry profiles</button>{/if}
+  {#if profileError}<p role="alert">{profileError}</p><button type="button" onclick={retryProfiles}>Retry profiles</button>{/if}
   {#if profiles && profiles.total>profiles.limit}
     <div class="actions"><button type="button" disabled={!profiles.offset} onclick={()=>loadProfiles(Math.max(0,profiles!.offset-profiles!.limit))}>Previous profiles</button>
     <button type="button" disabled={profiles.offset+profiles.limit>=profiles.total} onclick={()=>loadProfiles(profiles!.offset+profiles!.limit)}>Next profiles</button></div>
   {/if}
+  {#if monitored && profileId===null && profiles}<p role="note">{profiles.total?'Without a quality profile this title is monitored, but every release for it is rejected.':'No quality profile exists yet. Create one under Settings → Profiles; until then every release for this title is rejected.'}</p>{/if}
   <label><input type="checkbox" bind:checked={monitored} />Monitor new title</label>
   <label><input type="checkbox" bind:checked={openSearch} />Open release search after adding{domain==='tv'?' for the first missing episode':''}</label>
   <p class="muted">Adding never submits a download. Choose how to search and grab after reviewing the title.</p>

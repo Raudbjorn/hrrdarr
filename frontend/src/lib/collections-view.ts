@@ -202,7 +202,7 @@ export function titleLines(m: Pick<CollectionMovie, 'title' | 'translated_title'
 
 /** Artwork routes are same-origin server paths; anything else is never used as an image source. */
 export const artworkSrc = (path: string | null | undefined): string | null =>
-  typeof path === 'string' && /^\/api\/v1\/artwork\/(movie|collection|person)\/[1-9]\d{0,15}\/[a-z]+$/.test(path) ? path : null;
+  typeof path === 'string' && /^\/api\/v1\/artwork\/(movie|series|collection|person)\/[1-9]\d{0,15}\/[a-z]+$/.test(path) ? path : null;
 
 /** Import-list exclusion for a member, or null when the member has no TMDb identity. */
 export function exclusionInput(m: Pick<CollectionMovie, 'tmdb_id' | 'title' | 'year'>): ImportListExclusionInput | null {
