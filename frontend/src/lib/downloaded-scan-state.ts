@@ -3,8 +3,8 @@
 import type { Result } from './api';
 import { isDownloadClient } from './provider-draft.ts';
 import type {
-  CommandPriority, CommandStatus, DownloadedScanCommand, DownloadedScanInput, MediaDomain, Provider,
-  ScanChild, ScanChildResumeInput, ScanCleanup, ScanCleanupPhase, ScanCleanupResumeInput, ScanCleanupState, ScanCoverage,
+  CommandPriority, CommandStatus, DownloadedScanCommand, DownloadedScanInput, EpisodeName, MediaDomain, Provider,
+  ScanChild, ScanChildMember, ScanChildResumeInput, ScanCleanup, ScanCleanupPhase, ScanCleanupResumeInput, ScanCleanupState, ScanCoverage,
   ScanCoverageState, ScanMode, ScanPhase, ScanSource, ScanTracked, ScanTracking,
 } from './api.generated';
 
@@ -360,6 +360,41 @@ const REASON_TEXT: Record<string, string> = {
 };
 /** Plain-language reason for one entry; an unlisted code is shown as is rather than guessed. */
 export const scanReasonText = (code: string): string => REASON_TEXT[code] ?? code;
+
+/** What became of one file of a scan. */
+export const scanFileState = (file: ScanChild): string => file.disposition === 'imported' ? 'Imported'
+  : file.disposition === 'already_imported' ? 'Already imported'
+  : file.disposition === 'ready' ? 'Waiting' : file.disposition === 'importing' ? 'Importing'
+  : file.disposition === 'failed' ? 'Failed' : 'Not imported';
+export const scanFileReason = (file: ScanChild): string =>
+  [...file.reasons, ...(file.error_code ? [file.error_code] : [])].map(scanReasonText).join('. ');
+
+const EPISODE_NUMBERS = /s(\d{1,4})[ ._]?((?:[ ._]?-?[ex]?\d{1,4}(?!\d|p\b))+)/i;
+/** A refused file has no confirmed episodes, only the numbers in its name. */
+function namesEpisode(path: string, season: number, number: number): boolean {
+  const found = EPISODE_NUMBERS.exec(path.split('/').pop() ?? '');
+  if (!found || Number(found[1]) !== season || !/^[ ._]?e/i.test(found[2]!)) return false;
+  const numbers = [...found[2]!.matchAll(/\d+/g)].map(match => Number(match[0]));
+  if (numbers.length === 2 && found[2]!.includes('-')) return numbers[0]! <= number && number <= numbers[1]!;
+  return numbers.includes(number);
+}
+
+export type EpisodeOutcome = { episode: EpisodeName; state: string; reason: string };
+const OUTCOME_ORDER: readonly ScanChild['disposition'][] = ['imported', 'already_imported', 'importing', 'ready', 'failed', 'cancelled', 'rejected'];
+/** The outcome of each episode of a download, from the best file that covers it. */
+export function episodeOutcomes(episodes: readonly EpisodeName[], files: readonly ScanChild[],
+  members: ReadonlyMap<string, readonly ScanChildMember[]>, scan: Pick<DownloadedScanCommand, 'inventory_revision' | 'completed_at'>): EpisodeOutcome[] {
+  return episodes.map(episode => {
+    const [file] = files.filter(item => {
+      const known = members.get(item.id);
+      return known ? known.some(member => member.season_number === episode.season && member.episode_number === episode.number)
+        : !item.selected && namesEpisode(item.relative_path || item.source_path, episode.season, episode.number);
+    }).sort((a, b) => OUTCOME_ORDER.indexOf(a.disposition) - OUTCOME_ORDER.indexOf(b.disposition));
+    if (file) return { episode, state: scanFileState(file), reason: scanFileReason(file) };
+    if (scan.inventory_revision === 0 && scan.completed_at === null) return { episode, state: 'Waiting', reason: '' };
+    return { episode, state: 'Missing', reason: 'No file in this download was recognized as this episode' };
+  });
+}
 
 export const scanPhaseText = (phase: ScanPhase) => PHASE_TEXT[phase] ?? phase;
 

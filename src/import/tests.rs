@@ -1418,3 +1418,14 @@ async fn extra_files_follow_a_committed_import_when_the_setting_is_on() {
         );
     }
 }
+
+#[test]
+fn a_sticky_folder_keeps_the_files_of_other_users() {
+    use super::fs::sticky_refuses;
+    let (me, other) = (1000, 1001);
+    assert!(sticky_refuses(0o41777, 0, other, me));
+    assert!(!sticky_refuses(0o41777, 0, me, me));
+    assert!(!sticky_refuses(0o41777, me, other, me));
+    assert!(!sticky_refuses(0o41777, other, other, 0));
+    assert!(!sticky_refuses(0o40777, 0, other, me));
+}

@@ -953,9 +953,17 @@ export type ImportPolicy = { media_type: MediaDomain, revision: number, skip_fre
 /**
  * Torrents are hardlinked into the library when the filesystem allows it, not copied.
  */
-use_hardlinks: boolean, };
+use_hardlinks: boolean,
+/**
+ * Subtitles and other files beside a video are imported with it.
+ */
+import_extra_files: boolean,
+/**
+ * Lower-case extensions without dots, separated by commas.
+ */
+extra_file_extensions: string, };
 
-export type ImportPolicyUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, };
+export type ImportPolicyUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, };
 
 export type ImportRequest = { episode_id: number, source: string, mode: string, destination: string, };
 
