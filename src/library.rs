@@ -1326,10 +1326,11 @@ pub(crate) async fn fetch(
     offset: i64,
     include_seasons: bool,
 ) -> Result<Vec<LibraryItem>> {
+    // The artwork route serves a poster only when metadata recorded a source for it.
     let core = if d == Domain::Tv {
-        "r.id,NULL,r.title,r.year,r.tvdb_id,NULL,NULL,r.path,r.poster,r.monitored"
+        "r.id,NULL,r.title,r.year,r.tvdb_id,NULL,NULL,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='series' AND a.owner_id=r.tvdb_id AND a.cover_type='poster'),r.monitored"
     } else {
-        "r.id,r.metadata_id,m.title,m.year,NULL,m.tmdb_id,m.imdb_id,r.path,NULL,r.monitored"
+        "r.id,r.metadata_id,m.title,m.year,NULL,m.tmdb_id,m.imdb_id,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='movie' AND a.owner_id=m.tmdb_id AND a.cover_type='poster'),r.monitored"
     };
     let runtime = if d == Domain::Tv {
         "r.runtime"
@@ -1353,6 +1354,13 @@ pub(crate) async fn fetch(
     let mut items = vec![];
     let mut bytes = 1024;
     while let Some(r) = rows.next().await? {
+        let (kind, artwork_id) = match d {
+            Domain::Tv => ("series", r.get(4)?),
+            Domain::Movies => ("movie", r.get(5)?),
+        };
+        let poster = (r.get::<i64>(8)? != 0)
+            .then(|| crate::collections::artwork_path(kind, artwork_id, "poster"))
+            .flatten();
         let item = LibraryItem {
             runtime: r.get(18)?,
             tag_ids: crate::tags::assigned(c, d, r.get(0)?)
@@ -1367,7 +1375,7 @@ pub(crate) async fn fetch(
             tmdb_id: r.get(5)?,
             imdb_id: r.get(6)?,
             path: r.get(7)?,
-            poster: r.get(8)?,
+            poster,
             monitored: r.get::<i64>(9)? != 0,
             settings: Settings {
                 quality_profile_id: r.get(10)?,
