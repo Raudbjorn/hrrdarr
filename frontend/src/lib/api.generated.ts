@@ -1245,7 +1245,7 @@ export type MovieFileResource = { movie_id: number, edition: string | null, orig
 
 export type MovieIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, remove_year?: boolean, minimum_seeders?: number | null, required_flags?: Array<number>, };
 
-export type MovieLookupAdd = { tmdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, monitor?: CollectionMonitoring, collection_expected_revision?: number | null, };
+export type MovieLookupAdd = { member_of?: number, search_on_add?: boolean, tmdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, monitor?: CollectionMonitoring, collection_expected_revision?: number | null, };
 
 export type MovieNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_movie_format: string | null, movie_folder_format: string | null,
 /**
@@ -1590,7 +1590,7 @@ export type QueueObservation = { can_mark_failed: boolean, failed: boolean, asso
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, q?: string, sort?: QueueSort, descending?: boolean, limit?: number, offset?: number, };
 
-export type QueueSnapshot = { target: RefreshTarget, provider_revision: number, observed_at: number, command_id: string | null, items: Array<QueueObservation>, total: number, limit: number, offset: number, };
+export type QueueSnapshot = { failed_at: number | null, refresh_error: string | null, target: RefreshTarget, provider_revision: number, observed_at: number, command_id: string | null, items: Array<QueueObservation>, total: number, limit: number, offset: number, };
 
 export type QueueSort = "name" | "progress" | "status";
 

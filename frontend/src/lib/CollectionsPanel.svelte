@@ -21,7 +21,7 @@
   import type { CollectionMovie } from './api.generated';
 
   // A collection another workspace asked to open; taken once, so a later visit starts normally.
-  let { target = null, ontaken }: { target?: number | null; ontaken?: () => void } = $props();
+  let { target = null, ontaken, onadd }: { onadd:(collection:MovieCollection,movie:CollectionMovie)=>void; target?: number | null; ontaken?: () => void } = $props();
   const LOOKUP_MAX_PAGES = 10;
 
   let items = $state<MovieCollection[]>([]), total = $state(0), page = $state(0);
@@ -357,6 +357,14 @@
             {#if m.certification}<span> · Rated {m.certification}</span>{/if}
             {#if m.ratings.length}<span class="ratings"> · {ratingsLabel(m.ratings)}</span>{/if}
             {#if m.overview}<p class="overview">{m.overview}</p>{/if}
+            {#if m.movie_id === null && m.state === 'available' && m.tmdb_id}
+              <p><button type="button" disabled={!idle || dirty} onclick={()=>onadd(detail!,m)}>Add {m.title}</button>
+              {#if dirty}Save or discard collection changes before adding a movie.{/if}</p>
+            {:else if m.state === 'announced'}
+              <p>Not available to add until it reaches cinemas or is released.</p>
+            {:else if m.state === 'unknown' || (m.state === 'available' && !m.tmdb_id)}
+              <p>Refresh the collection to check the release and movie ID before adding.</p>
+            {/if}
             {#if action.kind === 'remove'}
               <p><span>Excluded from automatic additions.</span> <button type="button" disabled={!idle} onclick={() => unexclude(m, action.id)}>Remove exclusion for {m.title}</button></p>
             {:else if action.kind === 'imported'}

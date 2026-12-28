@@ -115,8 +115,20 @@ async fn upgrade_keeps_refresh_history_without_backfilling_searches() -> Result<
         columns.push(r.get::<String>(0)?);
     }
     drop(rows);
-    assert_eq!(columns.len(), 16);
-    assert_eq!(&columns[14..], ["searches_pending", "unavailable"]);
+    // 0183 appends an optional scope. Historical refreshes remain library-wide.
+    assert_eq!(columns.len(), 17);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM collection_refresh_commands WHERE collection_id IS NOT NULL"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        &columns[14..],
+        ["searches_pending", "unavailable", "collection_id"]
+    );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM collection_search_requests").await,
         0,
@@ -154,7 +166,7 @@ async fn intents_and_authority_markers_enforce_their_lifecycle() -> Result<(), E
     )
     .await?;
     let intent = "INSERT INTO collection_search_requests(movie_id,collection_id,next_attempt_at,created_at) VALUES(?,?,0,0)";
-    // Only a member of a monitored collection with search_on_add may carry an intent.
+    // Automatic intents still require a monitored collection with search_on_add.
     for (movie, collection) in [(3, 2), (1, 2), (3, 1)] {
         assert!(
             c.execute(intent, params![movie, collection]).await.is_err(),
