@@ -254,6 +254,8 @@ test('"Scan remaining files" is a new reviewed request naming the settled incomp
   assert.deepEqual(request.data, {domain: 'tv', input: {id: id(11), path: form.path, mode: 'move', priority: 'high',
     tracked: {provider_id: provider, remote_id: hash}, supersedes_command_id: id(10)}});
   assert.ok(Object.isFrozen(request.data.input));
+  // Auto copies, or links as the scan before it did; an explicit copy would lose that.
+  assert.equal(successorRequest({...settled, mode: 'copy'}, id(11)).data.input.mode, 'auto');
   // Never reopens the original: the identity must be new.
   assert.equal(successorRequest(settled, id(10)).ok, false);
   for (const blocked of [{successor_allowed: false}, {status: 'running', phase: 'awaiting_import'}, {coverage: {state: 'complete', expected: 1, covered: 1, missing: 0}}, {tracked: null}])

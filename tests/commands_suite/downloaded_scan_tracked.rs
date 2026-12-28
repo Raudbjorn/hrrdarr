@@ -2327,18 +2327,18 @@ async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
     }
 }
 
+/// The fixture has one download client; what matters to a transfer is only its protocol.
+async fn usenet(c: &libsql::Connection) {
+    c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent';").await.unwrap();
+}
+
 /// #454: a Usenet pack is moved, and only its own files leave the download folder.
 #[tokio::test]
 async fn a_completed_usenet_pack_is_moved() {
     let f = Upgrade::new().await;
     third_episode(&f).await;
     let c = f.h.db.connect().await.unwrap();
-    c.execute(
-        "UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent'",
-        (),
-    )
-    .await
-    .unwrap();
+    usenet(&c).await;
     let title = "Harbor.S01.1080p.WEB-DL";
     let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
     let listed: Vec<&str> = files.iter().map(String::as_str).collect();
@@ -2354,6 +2354,33 @@ async fn a_completed_usenet_pack_is_moved() {
     assert_eq!(f.h.get("tv", id).await.1["mode"], "move");
     assert!(files.iter().all(|n| !folder.join(n).exists()));
     assert!(foreign.is_file());
+}
+
+/// #454: a file that cannot be removed from its own folder is copied; the others are still moved.
+#[tokio::test]
+async fn a_usenet_pack_copies_only_the_files_it_cannot_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let files = [
+        format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+        format!("{title}/Harbor.S01E02.1080p.WEB-DL.flv"),
+        format!("{title}/locked/Harbor.S01E03.1080p.WEB-DL.flv"),
+    ];
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let folder = f.h.dir("client-a");
+    let locked = folder.join(title).join("locked");
+    let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let row = until(&f, &candidate, finished).await;
+    mode(0o755).unwrap();
+    assert_eq!(row["status"], "imported", "{row}");
+    let kept: Vec<bool> = files.iter().map(|n| folder.join(n).exists()).collect();
+    assert_eq!(kept, [false, false, true]);
 }
 
 /// #434: a pack stops importing once completed-download handling is turned off, between two files

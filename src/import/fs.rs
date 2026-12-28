@@ -354,7 +354,7 @@ pub(super) fn usable_mode(mode: Mode, source: &str, destination: &str, id: &str)
     if refused { Mode::Copy } else { mode }
 }
 /// Whether files can be removed from a folder. A missing folder is not a refusal.
-pub(crate) fn can_remove_from(folder: &str) -> bool {
+fn can_remove_from(folder: &str) -> bool {
     use rustix::{fs::Access, io::Errno};
     !matches!(
         fs::accessat(
@@ -795,7 +795,9 @@ pub(crate) fn digest_of(file: &mut File) -> Result<String> {
     }
 }
 /// Links or renames open files. That changes their change time but not their contents, so what is
-/// known about them is kept.
+/// known about them is kept. A writer that changes a file between the two looks around this one
+/// call, and also restores its size and modification time, is not noticed. Reading the file again
+/// would leave the same gap after that read.
 fn relink(
     files: &[&File],
     operation: impl FnOnce() -> rustix::io::Result<()>,

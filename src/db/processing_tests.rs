@@ -543,33 +543,48 @@ async fn saved_transfer_modes_survive_the_new_default() -> Result<(), Error> {
         .iter()
         .position(|(name, _)| *name == "import_transfer_default")
         .unwrap();
+    let apply = async |sql: &str| {
+        let tx = c.transaction().await?;
+        tx.execute_batch(sql).await?;
+        tx.commit().await
+    };
     for (_, sql) in &MIGRATIONS[..at] {
-        c.execute_batch(sql).await?;
+        apply(sql).await?;
     }
     let cases = [
-        ("tv", None, "copy", None),
-        ("movies", None, "hardlink", Some("hardlink")),
-        ("tv", Some(1), "copy", Some("copy")),
-        ("movies", Some(0), "copy", Some("copy")),
+        ("qbittorrent", "tv", None, "copy", 1, None),
+        ("qbittorrent", "tv", None, "copy", 2, None),
+        (
+            "qbittorrent",
+            "movies",
+            None,
+            "hardlink",
+            1,
+            Some("hardlink"),
+        ),
+        ("qbittorrent", "tv", Some(1), "copy", 1, Some("copy")),
+        ("qbittorrent", "movies", Some(0), "copy", 1, Some("copy")),
+        // A changed Usenet policy may hold a copy that someone chose; a move would remove files.
+        ("sabnzbd", "tv", None, "copy", 1, None),
+        ("sabnzbd", "tv", None, "copy", 2, Some("copy")),
     ];
-    for (i, (media, enabled, mode, _)) in cases.iter().enumerate() {
+    for (i, (client, media, enabled, mode, revision, _)) in cases.iter().enumerate() {
         let id = format!("00000000-0000-4000-8000-00000000000{i}");
-        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?1,'qbittorrent',?1,1,1,1,1,'http://fixture.invalid')", [id.clone()]).await?;
-        c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,'media',0,0,'started','default',0,0,0)", [id.clone(), (*media).into()]).await?;
-        c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,1,0,?,?)", libsql::params![id, *media, *mode, *enabled]).await?;
+        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?1,?2,?1,1,1,1,1,'http://fixture.invalid')", [id.clone(), (*client).into()]).await?;
+        c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,?,0,?,?)", libsql::params![id, *media, *revision, *mode, *enabled]).await?;
     }
-    c.execute_batch(MIGRATIONS[at].1).await?;
+    apply(MIGRATIONS[at].1).await?;
     let mut rows = c
         .query(
             "SELECT mode_override,revision FROM download_processing_policies ORDER BY provider_id",
             (),
         )
         .await?;
-    for (_, _, _, expected) in cases {
+    for (_, _, _, _, revision, expected) in cases {
         let row = rows.next().await?.unwrap();
         assert_eq!(row.get::<Option<String>>(0)?.as_deref(), expected);
         // Queued imports hold this revision, so an upgrade must not change it.
-        assert_eq!(row.get::<i64>(1)?, 1);
+        assert_eq!(row.get::<i64>(1)?, revision);
     }
     Ok(())
 }

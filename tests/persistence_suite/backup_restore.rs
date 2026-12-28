@@ -1987,7 +1987,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_push;
         let previous_transfer;
         let undo = match name.as_str() {
-            // Restore 0054's trigger, then drop the three columns.
+            // Restore 0054's trigger, then drop the added columns.
             "import_transfer_default" => {
                 let source = include_str!("../../migrations/0054_downloaded_scan.sql");
                 let start = source.find("CREATE TRIGGER scan_import_facts_admit ").unwrap();
@@ -1996,7 +1996,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     "DROP TRIGGER scan_import_facts_admit; {}
                      ALTER TABLE downloaded_scan_commands DROP COLUMN prefer_hardlink;
                      ALTER TABLE download_processing_policies DROP COLUMN mode_override;
-                     ALTER TABLE import_policies DROP COLUMN use_hardlinks;",
+                     ALTER TABLE import_policies DROP COLUMN use_hardlinks;
+                     ALTER TABLE snapshot_imports DROP COLUMN use_hardlinks_version;",
                     &source[start..end]
                 );
                 previous_transfer.as_str()

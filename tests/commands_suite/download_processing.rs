@@ -1957,7 +1957,7 @@ async fn completed_downloads_link_torrents_and_move_usenet_by_default() {
             let mut elsewhere = None;
             if usenet {
                 // The fixture has one download client; what matters here is only its protocol.
-                c.execute("UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent'", ()).await.unwrap();
+                c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent';").await.unwrap();
             } else if obstacle {
                 let device = |p: &std::path::Path| std::fs::metadata(p).unwrap().dev();
                 if !shm.is_dir() || device(shm) == device(&ctx.scratch.0) {

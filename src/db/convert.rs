@@ -811,7 +811,8 @@ async fn convert_in(
              SELECT 'tv',id FROM main.series UNION ALL SELECT 'movies',id FROM main.movies;
          INSERT INTO main.scene_refresh_schedules(series_id) SELECT id FROM main.series;
          -- 0196 keeps a client's transfer that someone chose.
-         UPDATE main.download_processing_policies SET mode_override=mode WHERE enabled_override IS NOT NULL OR mode='hardlink';",
+         UPDATE main.download_processing_policies SET mode_override=mode WHERE enabled_override IS NOT NULL OR mode='hardlink'
+             OR (revision>1 AND (SELECT i.protocol FROM main.providers v JOIN main.provider_implementations i ON i.implementation=v.implementation WHERE v.id=provider_id)='usenet');",
     )
     .await?;
     let (mapped, pending) = match lineage {
