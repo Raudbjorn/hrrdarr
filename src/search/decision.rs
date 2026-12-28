@@ -635,6 +635,11 @@ pub(super) async fn apply_quality(
 ) -> Result<QualityAssessment> {
     let mut assessment = QualityAssessment::default();
     let tv = matches!(media, MediaDomain::Tv);
+    let mut assumed = evidence.clone();
+    if !tv {
+        crate::custom_formats::assume_original(&mut assumed.languages, original_language);
+    }
+    let evidence = &assumed;
     let quality = if let Some(name) = &parsed.quality_name {
         c.query("SELECT quality_id,min_size,max_size FROM quality_definitions WHERE media_type=? AND name=?",params![domain(media),name.as_str()]).await?.next().await?
     } else {
@@ -707,20 +712,28 @@ pub(super) async fn apply_quality(
                     }
                     result.custom_formats = Some(score.clone());
                     if !tv && policy.language_id != Some(-1) {
-                        let wanted = if policy.language_id == Some(-2) {
-                            original_language
-                                .filter(|v| *v > 0)
-                                .and_then(|v| i32::try_from(v).ok())
+                        let original = original_language
+                            .filter(|v| *v > 0)
+                            .and_then(|v| i32::try_from(v).ok());
+                        let wants_original = policy.language_id == Some(-2);
+                        let wanted = if wants_original {
+                            original
                         } else {
                             policy.language_id
                         };
-                        if !wanted.is_some_and(|id| {
-                            evidence
-                                .languages
-                                .as_ref()
-                                .is_some_and(|langs| langs.contains(&id))
-                        }) {
-                            result.deny("language_not_wanted");
+                        // Without catalog facts only a release that names a language can be
+                        // checked. An unnamed one is in the original language, whichever it is.
+                        let named = evidence
+                            .languages
+                            .as_ref()
+                            .filter(|ids| ids.iter().any(|id| *id > 0));
+                        match (named, wanted) {
+                            (Some(ids), Some(id)) if ids.contains(&id) => {}
+                            (None, _) if wants_original => {}
+                            (Some(_), None) | (None, Some(_)) if original.is_none() => {
+                                result.deny("original_language_unknown");
+                            }
+                            _ => result.deny("language_not_wanted"),
                         }
                     }
                     let cutoff = match policy.cutoff {
@@ -952,6 +965,12 @@ pub(super) async fn assess_downloaded_quality(
     if files.len() > parser::MAX_DOWNLOADED_MEMBERS {
         return Err(SearchError("episode_match_limit"));
     }
+    // The stored file gets the same assumption, so two unnamed languages compare as equal.
+    let mut assumed = evidence.clone();
+    if media == MediaDomain::Movies {
+        crate::custom_formats::assume_original(&mut assumed.languages, original_language);
+    }
+    let evidence = &assumed;
     let quality_name = parsed
         .quality_name
         .as_deref()

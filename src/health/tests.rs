@@ -814,7 +814,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
     for attempt in 1..=3 {
         let cmd = take(&c, id, 110 + attempt * 10).await;
         // Reasoning: registry now contains nine checks per domain (0050 adds indexer_status/indexer_failures); retry must retain all eighteen.
-        assert_eq!(cmd.members.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
+        assert_eq!(cmd.members.len(), 64); // Reasoning: 0181 adds the TV season folder check.
         assert_eq!(i64::from(cmd.attempts), attempt);
         publish_outcomes(&c, &cmd, mixed(&cmd, attempt != 2), 111 + attempt * 10)
             .await
@@ -828,7 +828,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
                 "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
             )
             .await,
-            if attempt < 3 { 63 } else { 0 } // Reasoning: 0153 adds 19 deployment and client checks.
+            if attempt < 3 { 64 } else { 0 } // Reasoning: 0181 adds the TV season folder check.
         );
         assert_eq!(
             lifecycle(&c).await.unwrap().last_batch_completed_at,
@@ -881,7 +881,7 @@ async fn communication_partial_grace_exhaustion_preserves_other_reasons_and_late
             "SELECT count(*) FROM health_checks WHERE pending_reasons=1"
         )
         .await,
-        63 // Reasoning: 0153 adds 19 deployment and client checks.
+        64 // Reasoning: 0181 adds the TV season folder check.
     );
     tick(&c, 1032).await;
     let ordinary = take(&c, active(&c).await.unwrap().unwrap().id, 1032).await;
@@ -944,7 +944,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
     let id = admit(&c, HealthScope::All, 100).await;
     let cmd = take(&c, id, 100).await;
     // Reasoning: the full registry now has twenty members (0051 adds one client backoff check per domain), so every member needs an outcome.
-    publish(&c, &cmd, Ok(vec![None; 63]), 101).await.unwrap(); // Reasoning: 0153 adds 19 deployment and client checks.
+    publish(&c, &cmd, Ok(vec![None; 64]), 101).await.unwrap(); // Reasoning: 0181 adds the TV season folder check.
     for at in 200..212 {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -998,7 +998,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
             "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
         )
         .await,
-        63 // Reasoning: 0153 adds 19 deployment and client checks.
+        64 // Reasoning: 0181 adds the TV season folder check.
     );
 }
 
@@ -1195,7 +1195,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
             "SELECT count(*) FROM health_checks WHERE scope='tv' AND pending_reasons>0"
         )
         .await,
-        29 // Reasoning: 0153 adds nine TV checks.
+        30 // Reasoning: 0181 adds the TV season folder check.
     );
     assert_eq!(
         count(
@@ -1216,7 +1216,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
     tick(&c, 106).await;
     let next = active(&c).await.unwrap().unwrap();
     assert_ne!(next.id, id);
-    assert_eq!(next.members.len(), 29); // Reasoning: 0153 adds nine TV checks.
+    assert_eq!(next.members.len(), 30); // Reasoning: 0181 adds the TV season folder check.
     assert!(
         next.members
             .iter()
@@ -1523,7 +1523,7 @@ async fn indexer_marker_state(c: &Connection) -> Vec<(String, String, i64, i64, 
 async fn indexer_configuration_marker_is_scoped_transactional_and_debounced() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
+    assert_eq!(initial.len(), 64); // Reasoning: 0181 adds the TV season folder check.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(indexer_configuration_changed(&c, media).await.is_err());
     }
@@ -1595,7 +1595,7 @@ async fn indexer_configuration_exhaustion_preflights_all_keys_and_rolls_back_aut
             .await
             .unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
+        assert_eq!(before.len(), 64); // Reasoning: 0181 adds the TV season folder check.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -1719,7 +1719,7 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
 async fn indexer_client_marker_scoped_transaction_and_rollback() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
+    assert_eq!(initial.len(), 64); // Reasoning: 0181 adds the TV season folder check.
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(
             indexer_client_configuration_changed(&c, media)
@@ -1831,7 +1831,7 @@ async fn indexer_client_marker_exhaustion_rolls_back_binding_authority() {
         .unwrap();
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,generation,compatibility_type) VALUES(?,'indexer_download_client',1,1,?,'IndexerDownloadClientCheck')",params![scope,MAX_INTEGER]).await.unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 63); // Reasoning: 0153 adds 19 deployment and client checks.
+        assert_eq!(before.len(), 64); // Reasoning: 0181 adds the TV season folder check.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -3728,4 +3728,49 @@ async fn owner_moves_deletions_and_import_results_recheck_only_applicable_paths(
         );
         tx.rollback().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn season_folder_warning_follows_series_and_naming_settings() {
+    let (_scratch, db, c) = fixture_all().await;
+    let db = std::sync::Arc::new(db);
+    let (_, client) = crate::providers::router_with_refresh(db.clone(), None);
+    let id = HealthIdentity {
+        scope: HealthScope::Tv,
+        check_key: "season_folder_naming".into(),
+    };
+    let check = || discovery::evaluate(&db, &client, &id);
+    assert!(check().await.unwrap().is_none());
+    c.execute_batch(
+        "INSERT INTO series(id,title,path) VALUES(1,'Pilot','/tv/Pilot');
+        INSERT INTO library_settings(media_type,series_id,season_folder) VALUES('tv',1,1);",
+    )
+    .await
+    .unwrap();
+    let issue = check().await.unwrap().unwrap();
+    assert_eq!(issue.severity, HealthSeverity::Warning);
+    assert!(issue.message.contains("Automatic imports"));
+    for (sql, warns) in [
+        (
+            "UPDATE naming_settings SET season_folder_format='Season {season:00}', revision=revision+1 WHERE domain='tv'",
+            false,
+        ),
+        (
+            "UPDATE naming_settings SET season_folder_format=NULL, revision=revision+1 WHERE domain='tv'",
+            true,
+        ),
+        (
+            "UPDATE library_settings SET season_folder=0 WHERE series_id=1",
+            false,
+        ),
+        (
+            "UPDATE library_settings SET season_folder=1 WHERE series_id=1",
+            true,
+        ),
+        ("DELETE FROM library_settings WHERE series_id=1", false),
+    ] {
+        c.execute(sql, ()).await.unwrap();
+        assert_eq!(check().await.unwrap().is_some(), warns);
+    }
+    assert_eq!(count(&c,"SELECT generation FROM health_checks WHERE check_key='season_folder_naming' AND pending_reasons=8").await,6);
 }

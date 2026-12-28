@@ -1983,6 +1983,11 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_download_events;
         let previous_reconciliation;
         let undo = match name.as_str() {
+            "season_folder_health" => "DROP TRIGGER health_season_folder_insert;
+                DROP TRIGGER health_season_folder_delete;
+                DROP TRIGGER health_season_folder_update;
+                DROP TRIGGER health_season_folder_format;
+                DELETE FROM health_checks WHERE check_key='season_folder_naming';",
             // 0180 only redefines the scan transition trigger; restore 0057's.
             "scan_multiple_owners" => {
                 let source = include_str!("../../migrations/0057_scan_media.sql");

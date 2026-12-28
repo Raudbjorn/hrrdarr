@@ -518,6 +518,7 @@ fn communication_error(error: qbittorrent::QbitError) -> CommunicationProbeError
             | H::Timeout
             | H::InvalidResponse,
         )
+        | Q::Folder(_)
         // The item-list probe only yields NotFound from an HTTP 404: a rejected route is remote.
         | Q::NotFound
         | Q::InvalidResponse
@@ -2981,7 +2982,9 @@ pub(crate) async fn create_with_options(
     changes.mark(&tx).await?;
     Ok((StatusCode::CREATED, bounded(read(&tx, &id).await?.0)?))
     }.await;
-    finish(tx, outcome).await
+    let saved = finish(tx, outcome).await?;
+    blackhole::create_category_folders(&input.settings).await;
+    Ok(saved)
 }
 pub(crate) async fn update(
     State(context): State<Context>,
@@ -3036,7 +3039,7 @@ pub(crate) async fn update_with_options(
     release_profile_references(&tx,&id,Some(&input.config.settings)).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, Some(&old.settings), Some(&input.config.settings)).await?;
-    let changed=tx.execute("UPDATE providers SET name=?,enabled=?,priority=?,revision=revision+1,endpoint=?,credentials=? WHERE id=? AND revision=?",params![input.config.name,i64::from(input.config.enabled),i64::from(input.config.priority),input.config.settings.endpoint(),secret,id.clone(),input.revision]).await?;
+    let changed=tx.execute("UPDATE providers SET name=?,enabled=?,priority=?,revision=revision+1,endpoint=?,credentials=? WHERE id=? AND revision=?",params![input.config.name.clone(),i64::from(input.config.enabled),i64::from(input.config.priority),input.config.settings.endpoint(),secret,id.clone(),input.revision]).await?;
     if changed != 1 {
         return Err(conflict());
     }
@@ -3049,7 +3052,9 @@ pub(crate) async fn update_with_options(
     changes.mark(&tx).await?;
     bounded(read(&tx, &id).await?.0)
     }.await;
-    finish(tx, outcome).await
+    let saved = finish(tx, outcome).await?;
+    blackhole::create_category_folders(&input.config.settings).await;
+    Ok(saved)
 }
 /// Every edit starts a new revision, and saved tests are bound to one. When the edit left the
 /// settings and credentials as they were tested (a rename, a priority, enabling), the last test
@@ -4139,6 +4144,14 @@ fn qbit_error(error: qbittorrent::QbitError) -> (Error, &'static str) {
         ),
         Q::InvalidResponse | Q::Rejected | Q::MutationUnknown => {
             http_error(http::HttpError::InvalidResponse)
+        }
+        // A 502, so a refresh keeps its last snapshot and recovers once the folder is back.
+        Q::Folder(problem) => {
+            let (code, message) = problem.describe();
+            (
+                Error::Plain(StatusCode::BAD_GATEWAY, code, message),
+                "transport_error",
+            )
         }
         // Retryable (a 502 maps to `refresh_failed`) and distinct from every absence outcome.
         Q::Unstable => (

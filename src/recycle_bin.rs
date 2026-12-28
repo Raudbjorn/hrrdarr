@@ -15,7 +15,11 @@ use axum::{
 };
 use libsql::{Connection, params};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+};
 
 /// Upstream default retention; inert until a bin path is configured.
 pub const DEFAULT_CLEANUP_DAYS: i64 = 7;
@@ -115,6 +119,11 @@ pub struct Update {
     #[serde(deserialize_with = "required")]
     pub path: Option<String>,
     pub cleanup_days: i64,
+    // Cleanup removes everything old enough in the bin, so a folder that already holds something
+    // is accepted only when this is set.
+    #[serde(default)]
+    #[ts(optional)]
+    pub accept_existing_files: Option<bool>,
 }
 #[derive(Debug)]
 pub struct Error(
@@ -247,6 +256,125 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Settings> {
 async fn library_overlap(c: &Connection, bin: &str) -> Result<bool> {
     Ok(c.query("SELECT EXISTS(SELECT 1 FROM (SELECT path p FROM root_folders UNION ALL SELECT path FROM series UNION ALL SELECT path FROM movies) WHERE rtrim(p,'/')=?1 OR substr(rtrim(p,'/'),1,length(?1)+1)=?1||'/' OR substr(?1,1,length(rtrim(p,'/'))+1)=rtrim(p,'/')||'/')", [bin]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"recycle_bin_storage_error","Recycle bin storage is unavailable; nothing was changed"))?.get::<i64>(0)? == 1)
 }
+/// Folders whose content cleanup must never reach.
+#[derive(Default)]
+struct Reserved {
+    /// The open database. Its folder may hold a bin, but only beside hrrdarr's own files.
+    database: Option<PathBuf>,
+    /// Folders that belong to hrrdarr or a download client outright.
+    owned: Vec<PathBuf>,
+    /// Mapped download folders. A bin beside the downloads in one is a normal shared mount.
+    mounts: Vec<PathBuf>,
+}
+async fn reserved(db: &Database, c: &Connection) -> Result<Reserved> {
+    let mut found = Reserved {
+        database: db.local_path().map(FsPath::to_path_buf),
+        ..Reserved::default()
+    };
+    if let Some(database) = &found.database {
+        let row = c
+            .query("SELECT folder FROM backup_settings WHERE id=1", ())
+            .await?
+            .next()
+            .await?;
+        let folder = match row {
+            Some(row) => row.get::<Option<String>>(0)?,
+            None => None,
+        };
+        found
+            .owned
+            .extend(crate::backup::resolve_folder(database, folder.as_deref()).ok());
+    }
+    for (sql, into) in [
+        (
+            "SELECT endpoint FROM providers WHERE implementation IN ('torrentblackhole','usenetblackhole','pneumatic')
+             UNION SELECT watch_folder FROM blackhole_roots",
+            &mut found.owned,
+        ),
+        (
+            "SELECT local_path FROM remote_path_mappings",
+            &mut found.mounts,
+        ),
+    ] {
+        let mut rows = c.query(sql, ()).await?;
+        while let Some(row) = rows.next().await? {
+            into.push(PathBuf::from(row.get::<String>(0)?));
+        }
+    }
+    Ok(found)
+}
+/// Whether [`set`] would accept `bin` as a folder neither domain uses yet.
+async fn unseen(c: &Connection, media: MediaDomain, bin: &str, revision: i64) -> Result<bool> {
+    for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+        let saved = read(c, domain).await?;
+        if domain == media && saved.revision != revision {
+            return Ok(false);
+        }
+        if saved
+            .path
+            .is_some_and(|saved| saved == bin || (domain != media && overlaps(&saved, bin)))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(!library_overlap(c, bin).await?)
+}
+fn unavailable_folder() -> Error {
+    Error(
+        StatusCode::BAD_REQUEST,
+        "recycle_bin_folder_missing",
+        "The recycle bin must be an existing folder that the server can read",
+    )
+}
+/// Whether `bin` may be emptied by cleanup. Links are resolved on both sides.
+fn admissible(bin: &FsPath, reserved: &Reserved, accept_existing: bool) -> Result<()> {
+    let bin = bin.canonicalize().map_err(|_| unavailable_folder())?;
+    let mut entries = std::fs::read_dir(&bin).map_err(|_| unavailable_folder())?;
+    let resolved = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+    let own_files = reserved.database.as_ref().is_some_and(|database| {
+        let database = resolved(database);
+        let (Some(folder), Some(name)) = (database.parent(), database.file_name()) else {
+            return false;
+        };
+        // The artwork cache and the restore folders are named after the database file.
+        let named_after = |entry: &std::ffi::OsStr| {
+            let (entry, name) = (entry.as_encoded_bytes(), name.as_encoded_bytes());
+            entry.strip_prefix(b".").unwrap_or(entry).starts_with(name)
+        };
+        folder.starts_with(&bin)
+            || bin
+                .strip_prefix(folder)
+                .ok()
+                .and_then(|below| below.iter().next())
+                .is_some_and(named_after)
+    });
+    if own_files
+        || reserved
+            .owned
+            .iter()
+            .map(resolved)
+            .any(|path| path.starts_with(&bin) || bin.starts_with(&path))
+        || reserved
+            .mounts
+            .iter()
+            .map(resolved)
+            .any(|path| path.starts_with(&bin))
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "recycle_bin_protected",
+            "Cleanup deletes old files in the recycle bin, so it cannot hold hrrdarr's data, its backups or a download client's folder",
+        ));
+    }
+    if !accept_existing && entries.next().is_some() {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "recycle_bin_not_empty",
+            "This folder already contains files; cleanup would delete them too once they are old enough",
+        ));
+    }
+    Ok(())
+}
 /// Caller owns an IMMEDIATE transaction; the revision CAS makes this the only write path.
 pub(crate) async fn set(
     c: &Connection,
@@ -369,6 +497,17 @@ async fn update(
     let now = crate::commands::now().map_err(|_| timeout())?;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let c = db.connect().await?;
+        // Only a newly chosen folder is inspected: other settings stay editable while the saved bin
+        // is away, and a bin the other domain already uses holds recycled files.
+        if let Some(bin) = normalize(input.path.as_deref())?
+            && unseen(&c, media, &bin, input.revision).await?
+        {
+            let reserved = reserved(&db, &c).await?;
+            let accept = input.accept_existing_files == Some(true);
+            tokio::task::spawn_blocking(move || admissible(FsPath::new(&bin), &reserved, accept))
+                .await
+                .map_err(|_| timeout())??;
+        }
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;

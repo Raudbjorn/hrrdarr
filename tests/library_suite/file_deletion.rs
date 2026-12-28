@@ -90,11 +90,20 @@ impl App {
         self.call(reqwest::Method::DELETE, path, Some(body)).await
     }
     async fn settings(&self, media: &str, path: Option<&Path>, days: i64) -> (u16, Value) {
+        self.settings_with(media, path, days, false).await
+    }
+    async fn settings_with(
+        &self,
+        media: &str,
+        path: Option<&Path>,
+        days: i64,
+        accept_existing: bool,
+    ) -> (u16, Value) {
         let current = self.get(&format!("/api/v1/{media}/recycle-bin")).await;
         self.call(
             reqwest::Method::PUT,
             &format!("/api/v1/{media}/recycle-bin"),
-            Some(json!({"revision":current["revision"],"path":path.map(|p| p.to_str().unwrap()),"cleanup_days":days})),
+            Some(json!({"revision":current["revision"],"path":path.map(|p| p.to_str().unwrap()),"cleanup_days":days,"accept_existing_files":accept_existing})),
         )
         .await
     }
@@ -511,7 +520,46 @@ async fn settings_validate_paths_overlap_revision_and_both_domain_isolation() {
         )
         .await;
     assert_eq!(status, 400, "{body}");
-    // Normalized, saved without requiring existence (Health reports a missing bin).
+    // Cleanup deletes whatever is old enough in the bin, so hrrdarr's own data, its backups, a
+    // download client's folder, a plain file and a missing folder are all refused.
+    let data = app.db.local_path().unwrap().parent().unwrap().to_owned();
+    let file = scratch.0.join("plain-file");
+    std::fs::write(&file, b"x").unwrap();
+    let downloads = scratch.0.join("downloads");
+    let filled = scratch.0.join("filled");
+    for folder in [
+        &data.join("Backups/old"),
+        &downloads.join("tv"),
+        &filled.join("keep"),
+        &scratch.0.join("bins/tv"),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&downloads, scratch.0.join("alias")).unwrap();
+    app.db
+        .connect()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path) VALUES('tv','client.example','/downloads','posix','/downloads',?)",
+            [s(&downloads)],
+        )
+        .await
+        .unwrap();
+    for (path, code, error) in [
+        (data.join("Backups"), 409, "recycle_bin_protected"),
+        (data.join("Backups/old"), 409, "recycle_bin_protected"),
+        (downloads.clone(), 409, "recycle_bin_protected"),
+        (scratch.0.join("alias"), 409, "recycle_bin_protected"),
+        (file, 400, "recycle_bin_folder_missing"),
+        (scratch.0.join("gone"), 400, "recycle_bin_folder_missing"),
+        (filled.clone(), 409, "recycle_bin_not_empty"),
+    ] {
+        let (status, body) = app.settings("tv", Some(&path), 7).await;
+        assert_eq!(status, code, "{path:?}: {body}");
+        assert_eq!(body["error"]["code"], error, "{path:?}");
+    }
+    // Normalized; a folder that already holds files needs the explicit flag.
     let bin = scratch.0.join("bins/tv");
     let (status, saved) = app
         .call(
@@ -541,6 +589,16 @@ async fn settings_validate_paths_overlap_revision_and_both_domain_isolation() {
     let (status, body) = app.settings("movies", Some(&bin.join("nested")), 7).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"]["code"], "recycle_bin_nested");
+    assert_eq!(app.settings("movies", Some(&bin), 7).await.0, 200);
+    let movies = app.get("/api/v1/movies/recycle-bin").await;
+    let (status, accepted) = app
+        .call(
+            reqwest::Method::PUT,
+            "/api/v1/movies/recycle-bin",
+            Some(json!({"revision":movies["revision"],"path":s(&filled),"cleanup_days":7,"accept_existing_files":true})),
+        )
+        .await;
+    assert_eq!(status, 200, "{accepted}");
     assert_eq!(app.settings("movies", Some(&bin), 7).await.0, 200);
     // Inverse guard: a new library declaration inside the bin is refused by storage.
     let c = app.db.connect().await.unwrap();
@@ -616,7 +674,7 @@ async fn cleanup_command_removes_only_expired_files_inside_the_bin() {
     assert_eq!(done["status"], "succeeded", "{done}");
     assert_eq!(done["outcome"], "not_configured");
     assert!(old.exists());
-    assert_eq!(app.settings("tv", Some(&bin), 0).await.0, 200);
+    assert_eq!(app.settings_with("tv", Some(&bin), 0, true).await.0, 200);
     let (_, queued) = app
         .call(
             reqwest::Method::POST,
@@ -768,8 +826,10 @@ async fn recycle_bin_health_reports_missing_bin_and_restores_per_domain() {
     let app = App::start(db).await;
     let (check, issues) = recycle_check(&app, "tv", 0).await;
     assert!(issues.is_empty(), "unset bin is healthy: {check}");
-    // Configured but missing: Error with the upstream compatibility type, TV only.
+    // Configured, then gone: Error with the upstream compatibility type, TV only.
+    std::fs::create_dir(&bin).unwrap();
     assert_eq!(app.settings("tv", Some(&bin), 7).await.0, 200);
+    std::fs::remove_dir(&bin).unwrap();
     let generation = app
         .scalar("SELECT generation FROM health_checks WHERE scope='tv' AND check_key='recycle_bin'")
         .await;
@@ -817,8 +877,13 @@ async fn movie_cleanup_runs_manually_and_on_schedule_without_touching_the_tv_bin
     age(&expired, 8);
     age(&tv_expired, 30);
     let app = App::start(db).await;
-    assert_eq!(app.settings("movies", Some(&movie_bin), 7).await.0, 200);
-    assert_eq!(app.settings("tv", Some(&tv_bin), 0).await.0, 200);
+    assert_eq!(
+        app.settings_with("movies", Some(&movie_bin), 7, true)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(app.settings_with("tv", Some(&tv_bin), 0, true).await.0, 200);
     // Manual movie cleanup removes only the expired movie file and its emptied folder.
     let (status, queued) = app
         .call(
