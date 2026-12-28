@@ -52,6 +52,14 @@ impl Api {
             .merge(p)
             .merge(naming::router(db.clone()))
             .merge(hrrdarr::library::router(db.clone()))
+            .nest(
+                "/sonarr",
+                hrrdarr::v3::router(db.clone(), hrrdarr::api::MediaDomain::Tv),
+            )
+            .nest(
+                "/radarr",
+                hrrdarr::v3::router(db.clone(), hrrdarr::api::MediaDomain::Movies),
+            )
             .merge(commands::router(db));
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let stop = shutdown.clone().notified_owned();
@@ -3111,5 +3119,116 @@ async fn library_moves_reject_reused_ids_and_competing_scans() -> R {
     );
     assert!(s.exists("old/show/sample.mkv"));
     assert!(!s.exists("new/show"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    let driver = commands::start_driven(db, api.client.clone()).await?;
+    for (media, base, key, files) in [
+        ("tv", "/sonarr/api/v3/series", "seriesIds", "episode_files"),
+        ("movies", "/radarr/api/v3/movie", "movieIds", "movie_files"),
+    ] {
+        let old = s.s(&format!("{media}/old"));
+        let new = s.s(&format!("{media}/new"));
+        std::fs::create_dir_all(&new)?;
+        s.write(&format!("{media}/old/Title/media.mkv"));
+        c.execute(
+            "INSERT INTO root_folders(media_type,path) VALUES(?1,?2),(?1,?3)",
+            params![media, old.clone(), new.clone()],
+        )
+        .await?;
+        let source = format!("{old}/Title");
+        let file = format!("{source}/media.mkv");
+        if media == "tv" {
+            seed_series(&c, 1, "Title", &source, None).await;
+            seed_file(&c, 1, 1, &file).await;
+        } else {
+            seed_movie(&c, 1, "Title", &source, Some((1, &file))).await;
+        }
+        let detail = format!("{base}/1");
+        let editor = format!("{base}/editor");
+        let mut body = api.ok("GET", &detail, None, 200).await;
+        let target = format!("{new}/Renamed");
+        body["path"] = json!(target);
+        api.ok(
+            "PUT",
+            &detail,
+            Some(json!({"path":target,"monitored":!body["monitored"].as_bool().unwrap()})),
+            422,
+        )
+        .await;
+        let result = api
+            .ok("PUT", &format!("{detail}?moveFiles=false"), Some(body), 202)
+            .await;
+        assert_eq!(result["path"], target);
+        assert!(Path::new(&file).exists() && !Path::new(&target).exists());
+        let query = format!("SELECT path FROM {files} WHERE id=1");
+        assert_eq!(
+            c.query(&query, ())
+                .await?
+                .next()
+                .await?
+                .unwrap()
+                .get::<String>(0)?,
+            format!("{target}/media.mkv")
+        );
+        let bulk = json!({(key):[1],"rootFolderPath":old,"moveFiles":false});
+        let mut too_many = bulk.clone();
+        too_many[key] = json!((1..=21).collect::<Vec<_>>());
+        let error = api.ok("PUT", &editor, Some(too_many), 400).await;
+        assert!(error["message"].as_str().unwrap().contains("twenty"));
+        api.ok(
+            "PUT",
+            &editor,
+            Some(bulk),
+            if media == "tv" { 202 } else { 200 },
+        )
+        .await;
+        assert_eq!(
+            api.ok("GET", &detail, None, 200).await["path"],
+            format!("{old}/Renamed")
+        );
+        // Simulate the operator finishing the disk change after the path-only edits.
+        std::fs::rename(&source, format!("{old}/Renamed"))?;
+        api.ok(
+            "PUT",
+            &format!("{detail}?moveFiles=true"),
+            Some(json!({"path":target})),
+            202,
+        )
+        .await;
+        assert!(!Path::new(&target).exists());
+        // FollowUp yields one iteration to ordinary commands after every move.
+        for _ in 0..2 {
+            driver.step().await.unwrap();
+        }
+        assert!(Path::new(&format!("{target}/media.mkv")).exists());
+        api.ok(
+            "PUT",
+            &editor,
+            Some(json!({(key):[1],"rootFolderPath":old,"moveFiles":true})),
+            202,
+        )
+        .await;
+        // FollowUp yields one iteration to ordinary commands after every move.
+        for _ in 0..2 {
+            driver.step().await.unwrap();
+        }
+        assert!(Path::new(&format!("{old}/Renamed/media.mkv")).exists());
+        assert_eq!(
+            c.query(
+                "SELECT count(*) FROM library_moves WHERE media_type=? AND phase='complete'",
+                [media]
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?,
+            2
+        );
+    }
     Ok(())
 }

@@ -22,7 +22,7 @@ export function definitionUpdates(drafts: DefinitionDraft[], baseline: QualityDe
     const supplied = values.filter((v): v is number => v !== null);
     if (supplied.some((v,index) => index > 0 && v < supplied[index-1])) return {ok:false,error:`${row.title}: minimum ≤ preferred ≤ maximum is required for supplied values.`};
     const [min_size,preferred_size,max_size] = values;
-    if (row.title !== original.title || min_size !== original.min_size || preferred_size !== original.preferred_size || max_size !== original.max_size) updates.push({id:row.id,title:row.title,min_size,preferred_size,max_size});
+    if (row.title !== original.title || min_size !== original.min_size || preferred_size !== original.preferred_size || max_size !== original.max_size) updates.push({id:row.id,revision:original.revision,title:row.title,min_size,preferred_size,max_size});
   }
   return {ok:true,data:updates};
 }

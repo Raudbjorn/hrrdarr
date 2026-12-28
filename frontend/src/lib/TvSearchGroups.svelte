@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import type { LibrarySeason, TvSearchGroup } from './api.generated';
   import { cancelTvSearchGroup, listTvSearchGroups, startTvSearchGroup } from './api';
@@ -159,7 +160,7 @@
       {#each visible as group (group.id)}
         <li>
           <strong>{searchScope(group.season)} · {group.status}</strong>
-          <span>{new Date(group.created_at * 1000).toLocaleString()}</span>
+          <span>{formatSeconds(group.created_at)}</span>
           <span>{group.completed} completed, {group.failed} failed, {group.cancelled} cancelled of {group.total} episodes</span>
           {#if activeGroup(group)}
             <button disabled={!ready || busy || !!pending || disabled}

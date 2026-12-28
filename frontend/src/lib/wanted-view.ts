@@ -1,5 +1,6 @@
 // Pure Wanted view helpers: query building, sort choices, labels and request bodies.
 // No DOM or network access; every value here is rendered as text by the caller.
+import { formatDay, formatInstant } from './instant.ts';
 import type { ClientSelection, MediaDomain, MovieWantedItem, TvWantedItem, WantedAvailability, WantedDirection, WantedKind, WantedMonitored, WantedSearchInput, WantedSearchReceipt, WantedSelection, WantedSort } from './api.generated';
 
 export const WANTED_PAGE_SIZES = [25, 50, 100] as const;
@@ -49,22 +50,15 @@ export function episodeLabel(item: TvWantedItem): string {
   return parts.join(' · ');
 }
 
-export function formatDate(value: string | null): string {
-  if (!value) return 'Unknown';
-  const parsed = Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : 'Unknown';
-}
+const readable = (value: string) => Number.isFinite(Date.parse(value));
 
-/** Server sends RFC 3339 UTC seconds; shown as minute-precision UTC so it never depends on locale. */
-export function formatDateTime(value: string | null): string | null {
-  if (!value) return null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? `${new Date(parsed).toISOString().slice(0, 16).replace('T', ' ')} UTC` : null;
+export function formatDate(value: string | null): string {
+  return value && readable(value) ? formatDay(value) : 'Unknown';
 }
 
 export function lastSearchLabel(item: TvWantedItem | MovieWantedItem): string {
-  const when = formatDateTime(item.last_search_time);
-  if (!when) return 'Never searched';
+  if (!item.last_search_time || !readable(item.last_search_time)) return 'Never searched';
+  const when = formatInstant(item.last_search_time);
   return item.last_search_source === 'imported' ? `${when} (imported)` : when;
 }
 

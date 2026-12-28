@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import { onReconnect } from './connection';
   import type { ApiPage, MediaDomain, RssCandidate } from './api.generated';
@@ -73,7 +74,7 @@
               {row.queue_grab_requested ? 'Grab requested' : 'Awaiting worker review'}
             {/if}
             <small>{row.error_code ?? row.reasons.join(', ')}
-              {#if row.not_before}Next check {new Date(row.not_before * 1000).toLocaleString()}{/if}
+              {#if row.not_before}Next check {formatSeconds(row.not_before)}{/if}
             </small>
           </li>
         {/each}
