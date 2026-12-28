@@ -158,8 +158,8 @@ is one of `delete`, `dash`, `space_dash`, `space_dash_space`, `smart`,
 `custom`. `custom_colon_replacement` must be present iff `colon_replacement`
 is `custom`, 1–16 bytes, and free of control characters, `/`, `\`, and `:`.
 `multi_episode_style` (TV only) is nullable: `0` Extend, `1` Duplicate,
-`2` Repeat, `3` Scene, `4` Range, `5` Prefixed range. Historical NULL remains
-unknown; no migration supplies a default. See multi-episode previews below.
+`2` Repeat, `3` Scene, `4` Range, `5` Prefixed range. NULL in saved settings stays
+unknown; only settings that were never saved get a default. See multi-episode previews below.
 
 A saved format must tell apart what it names, or the write fails with `400
 naming_format_not_identifying`: the standard format needs `{season:…}` and `{episode:…}`; the daily
