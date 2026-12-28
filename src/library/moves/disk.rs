@@ -169,6 +169,13 @@ impl Proof {
         self.entries.values().filter(|s| !s.directory).count()
     }
 }
+// A path-only edit must never transfer ownership of unrelated existing files.
+pub(super) fn check_destination(new: &str) -> Result<()> {
+    if observe(&parent(new)?, split(new)?.1)?.is_some() {
+        return Err(changed());
+    }
+    Ok(())
+}
 pub(super) fn inspect(old: &str, new: &str) -> Result<Proof> {
     let src = parent(old)?;
     let dst = parent(new)?;
