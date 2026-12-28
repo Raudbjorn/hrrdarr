@@ -24,7 +24,37 @@ impl Drop for Sandbox {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
+// The existing validation, rollback and propagation cases model a fresh editor.
+// Concurrency tests below send their own saved revision directly through raw_request.
 async fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, Value) {
+    if method == "PUT"
+        && path.contains("/quality-definitions/")
+        && let Ok(mut value) = serde_json::from_str::<Value>(body)
+    {
+        let catalog = raw_request(addr, "GET", path.rsplit_once('/').unwrap().0, "")
+            .await
+            .1;
+        let add = |item: &mut Value| {
+            if item.is_object()
+                && let Some(row) = catalog
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["id"] == item["id"])
+            {
+                item["revision"] = row["revision"].clone();
+            }
+        };
+        if let Some(rows) = value.as_array_mut() {
+            rows.iter_mut().for_each(add)
+        } else {
+            add(&mut value);
+        }
+        return raw_request(addr, method, path, &value.to_string()).await;
+    }
+    raw_request(addr, method, path, body).await
+}
+async fn raw_request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, Value) {
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
@@ -131,6 +161,30 @@ async fn real_http_quality_contract_both_domains_atomicity_and_persistence() -> 
             request(address, "PUT", &route(media, "/20"), &data.to_string()).await;
         assert_eq!(status, 200);
         assert_eq!(result["title"], "Custom");
+        let mut stale = data.clone();
+        stale["revision"] = detail["revision"].clone();
+        assert_eq!(
+            raw_request(address, "PUT", &route(media, "/20"), &data.to_string())
+                .await
+                .0,
+            400
+        );
+        let old_zero = request(address, "GET", &route(media, "/0"), "").await.1;
+        let mut first = edit(0, "No partial save", json!(0), json!(100), json!(5));
+        first["revision"] = old_zero["revision"].clone();
+        let (status, error) = raw_request(
+            address,
+            "PUT",
+            &route(media, "/bulk"),
+            &json!([first, stale]).to_string(),
+        )
+        .await;
+        assert_eq!(status, 409, "{error}");
+        assert_eq!(error["error"]["code"], "settings_changed");
+        assert_eq!(
+            request(address, "GET", &route(media, "/0"), "").await.1,
+            old_zero
+        );
         assert_eq!(result["min_size"], 5.);
         assert_eq!(
             request(address, "GET", &route(media, "/defaults"), "")

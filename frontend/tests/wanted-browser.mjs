@@ -11,7 +11,7 @@ assert.equal(new URL(origin).hostname,'127.0.0.1');
 assert.equal(new URL(fixture.api).hostname,'127.0.0.1');
 const artifacts=await screenshotDir('wanted');
 const browser=await launchChromium();
-const page=await browser.newPage();page.setDefaultTimeout(20000);
+const page=await browser.newPage({locale:'en-US',timezoneId:'UTC'});page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 let groupConfirmation = '';
 page.on('dialog',dialog=>{
@@ -19,6 +19,8 @@ page.on('dialog',dialog=>{
    groupConfirmation=''; void dialog.accept(); return;
  }
  errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+// Times follow the default preferences: the browser's zone and clock.
+const shown=(iso,time=true)=>new Intl.DateTimeFormat('en-US',{timeZone:'UTC',dateStyle:'medium',...(time?{timeStyle:'medium'}:{})}).format(new Date(iso));
 async function api(method,path,data,status=200){
  const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
  assert.equal(response.status(),status,`${method} ${path}: ${await response.text()}`);return status===204?null:response.json();
@@ -83,13 +85,13 @@ try{
  assert.equal(await workspaceLink(page, 'Missing').getAttribute('aria-current'),'page');
  let rows=await rowsOf('Missing episodes');
  assert.equal(rows.length,3,rows.join('\n'));
- assert.ok(rows[1].includes('Wanted pilot')&&rows[1].includes('S01E01')&&rows[1].includes('2020-01-01'),rows[1]);
+ assert.ok(rows[1].includes('Wanted pilot')&&rows[1].includes('S01E01')&&rows[1].includes(shown('2020-01-01',false)),rows[1]);
  assert.ok(rows[2].includes('Wanted second'));
  assert.ok(!rows.join('\n').includes('Wanted future'),'Future episodes are not missing');
  await wanted.getByText('Showing 1–2 of 2 missing episodes.',{exact:false}).waitFor();
- // Last searched column: native fact in UTC, never-searched explicit; the time is machine-readable.
+ // Last searched column: native fact, never-searched explicit; the time is machine-readable.
  assert.ok(rows[0].includes('Last searched'),rows[0]);
- assert.ok(rows[1].includes('2023-11-14 22:13 UTC'),rows[1]);
+ assert.ok(rows[1].includes(shown('2023-11-14T22:13:20Z')),rows[1]);
  assert.ok(rows[2].includes('Never searched'),rows[2]);
  assert.equal(await table('Missing episodes').locator('time[datetime="2023-11-14T22:13:20Z"]').count(),1);
  const sortBy=wanted.getByLabel('Sort by',{exact:true}),direction=wanted.getByLabel('Sort direction',{exact:true});
@@ -150,7 +152,7 @@ try{
  rows=await rowsOf('Cutoff unmet episodes');
  assert.equal(rows.length,2,rows.join('\n'));
  assert.ok(rows[1].includes('Wanted low quality')&&rows[1].includes('HDTV-720p'),rows[1]);
- assert.ok(rows[1].includes('2024-01-01 00:00 UTC (imported)'),'Imported snapshot value is labelled as imported: '+rows[1]);
+ assert.ok(rows[1].includes(shown('2024-01-01T00:00:00Z')+' (imported)'),'Imported snapshot value is labelled as imported: '+rows[1]);
  assert.ok(!rows.join('\n').includes('Wanted good quality'));
  await wanted.getByLabel('Monitoring filter',{exact:true}).selectOption('unmonitored');
  await wanted.getByText('No cutoff unmet episodes for this filter.',{exact:false}).waitFor();
@@ -182,7 +184,7 @@ try{
  await wanted.getByLabel('Availability filter',{exact:true}).selectOption('all');
  await until(async()=>(await rowsOf('Missing movies')).length,n=>n===3,'Availability reset');
  rows=await rowsOf('Missing movies');
- assert.ok(rows[1].includes('2025-06-15 15:06 UTC'),'Movie fact is its own, not the equal-numbered episode\'s: '+rows[1]);
+ assert.ok(rows[1].includes(shown('2025-06-15T15:06:40Z')),'Movie fact is its own, not the equal-numbered episode\'s: '+rows[1]);
  assert.ok(rows[2].includes('Never searched'),rows[2]);
  await wanted.getByLabel('Sort by',{exact:true}).selectOption('last_search');
  await until(async()=>(await rowsOf('Missing movies')).slice(1).map(r=>r.includes('Wanted Bravo')?'bravo':'alpha').join(),v=>v==='bravo,alpha','Movies: never searched first');

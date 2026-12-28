@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatInstant } from './instant';
   import {onMount} from 'svelte';
   import { onReconnect } from './connection';
   import {getHistory} from './api';
@@ -112,7 +113,7 @@
           <li>
             <h2>{event.eventLabel} <small>({event.domain}: {event.target})</small></h2>
             <p><strong>{event.originLabel}</strong></p>
-            <p>{event.timeLabel}: <time datetime={event.time}>{event.time}</time></p>
+            <p>{event.timeLabel}: <time datetime={event.time}>{formatInstant(event.time)}</time></p>
             {#if event.sourceEventType!==null}<p>Original source event type: <code>{event.sourceEventType}</code>{#if event.sourceCodeNote} — {event.sourceCodeNote}{/if}</p>{/if}
             {#each event.warnings as warning (warning)}<p role="alert">{warning}</p>{/each}
             <dl>{#each event.facts as item (item.label)}<dt>{item.label}</dt><dd>{#if item.recorded}<code>{item.value}</code>{:else}<em>{item.value}</em>{/if}</dd>{/each}</dl>

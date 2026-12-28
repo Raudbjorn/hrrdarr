@@ -289,7 +289,13 @@ Preview accepts 1 to 20 distinct IDs under a configured source root. Choose an e
 
 Admission is transactional. Filesystem work proceeds separately per owner. A queued item can become cancelled or moving. A moving item can reach complete or require attention. The worker commits the new library path, file path updates and a folder event together. On a cross-device move it stages a copy and retains the original at the receipt's recovery path. The destination needs enough free space and support for anonymous temporary files (`O_TMPFILE`), with `/proc/self/fd` available. Before publication the worker records and rechecks each staged entry, file contents, owner, group, mode and POSIX access and default ACLs. A partial stage without recorded entry identities, a replacement or permissions that cannot be reproduced require attention. Preserve staging and recovery files when investigating interruptions. A receipt does not authorize deletion of any remaining copy.
 
-The native workflow is separate from the [rename commands](rename.md). See [library controls](library-ui.md#move-folders-and-review-receipts) for preview, confirmation and recovery. `tests/rename_commands.rs` contains the `library_moves_` integration cases. `frontend/tests/library-moves-browser.mjs` intercepts the API for browser coverage. Neither verifies general filesystem compatibility or V3 move commands.
+The native workflow is separate from the [rename commands](rename.md). See [library controls](library-ui.md#move-folders-and-review-receipts) for preview, confirmation and recovery. `tests/commands_suite/rename_commands.rs` contains the `library_moves_` integration cases. `frontend/tests/library-moves-browser.mjs` intercepts the API for browser coverage. Neither verifies general filesystem compatibility or V3 move commands.
+
+### V3 folder edits
+
+On the Sonarr and Radarr mounts, PUT a new absolute `path` to `series/{id}` or `movie/{id}` with the `moveFiles` query flag. For `series/editor` or `movie/editor`, send `seriesIds` or `movieIds`, `rootFolderPath` and a boolean `moveFiles` in the body. The editor preserves each folder name. Use one to twenty distinct IDs, configured roots in the same domain and unused destinations. Submit unrelated changes separately. Mixed edits return 422.
+
+With `moveFiles=true`, the request authorizes the native preview and admission. HTTP 202 returns the library resource or list. Its path can still be the original until the worker commits. Check the native receipts before retrying. With false or an omitted flag, the title and tracked file paths change together in the database. The operator must arrange the corresponding disk change. No directory is created or moved and existing destination folders are rejected. The loopback test `v3_folder_changes_repoint_or_journal_in_both_domains` exercises both mounts with a real worker.
 
 ## Remove library membership and keep files
 

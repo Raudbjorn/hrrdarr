@@ -1,3 +1,4 @@
+import { formatSeconds } from './instant.ts';
 import type { QueueSnapshot } from './api.generated';
 
 const reasons: Record<string, string> = {
@@ -18,6 +19,5 @@ export function refreshProblem(code: string): string {
 
 export function staleWarning(snapshot: QueueSnapshot): string {
   if (snapshot.failed_at == null || !snapshot.refresh_error) return '';
-  const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
-  return `Refresh failed at ${date(snapshot.failed_at)}. ${refreshProblem(snapshot.refresh_error)} Showing the earlier observation from ${date(snapshot.observed_at)}.`;
+  return `Refresh failed at ${formatSeconds(snapshot.failed_at)}. ${refreshProblem(snapshot.refresh_error)} Showing the earlier observation from ${formatSeconds(snapshot.observed_at)}.`;
 }
