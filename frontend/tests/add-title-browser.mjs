@@ -56,7 +56,7 @@ try {
       assert.equal(await list.locator('li[data-result]').count(), 20);
       await last.getByText('Harbor Net · in cinemas', { exact: true }).waitFor();
       await last.getByText('The one about the harbor.', { exact: true }).waitFor();
-      assert.match(await last.locator('img').getAttribute('src'), /\/artwork\/(series|movie)\/719\/poster/);
+      assert.match(await last.locator('img').getAttribute('src'), /\/artwork\/(series|movie)\/719\/thumbnail/);
       const owned = list.getByRole('link', { name: /^Already in your library/ });
       assert.equal(await owned.count(), 1);
       assert.match(await owned.getAttribute('href'), domain === 'TV' ? /tv.*44/ : /movies.*44/);

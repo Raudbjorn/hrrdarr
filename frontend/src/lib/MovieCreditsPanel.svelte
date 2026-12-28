@@ -4,6 +4,7 @@
   import { listMovieAlternativeTitles, listMovieCredits } from './api';
   import { artworkSrc } from './collections-view';
   import ArtworkImage from './ArtworkImage.svelte';
+  import { thumbnailPath } from './artwork';
   import { creditedPeople, leadingPeople } from './movie-credits';
 
   let { movieId }: { movieId: number } = $props();
@@ -15,7 +16,7 @@
   const groups = [{kind: 'cast', label: 'Cast'}, {kind: 'crew', label: 'Crew'}] as const;
   const personLink = (id: number) => Number.isSafeInteger(id) && id > 0 ? `https://www.themoviedb.org/person/${id}` : null;
   // Headshots come from hrrdarr's artwork cache, never straight from the provider.
-  const headshot = (credit: MovieCredit): string | null => artworkSrc(credit.headshot);
+  const headshot = (credit: MovieCredit): string | null => thumbnailPath(artworkSrc(credit.headshot));
   async function load() {
     const captured = movieId, version = ++generation;
     loading = true; error = ''; credits = [];
