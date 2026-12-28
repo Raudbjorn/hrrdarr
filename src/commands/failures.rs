@@ -249,7 +249,8 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
 
 /// Failures of one episode or movie within a day that are followed by another automatic download, from
 /// a replacement search or from RSS. An indexer that keeps offering broken releases must not use up
-/// the connection or the account. A user can still ask for another.
+/// the connection or the account. A pack counts once for each of its episodes, and is refused when one
+/// of them has reached the limit. A user can still ask for another.
 const DAILY_FAILURES: i64 = 5;
 const DAY_SECONDS: i64 = 24 * 60 * 60;
 pub(super) async fn within_limit(
@@ -260,7 +261,8 @@ pub(super) async fn within_limit(
 ) -> Result<bool> {
     let failed: i64 = c
         .query(
-            "SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND (r.movie_id=?2 OR EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=r.id AND e.episode_id IN (SELECT value FROM json_each(?3))))",
+            "SELECT max((SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND r.movie_id=?2),
+               coalesce((SELECT max(failed) FROM (SELECT count(*) AS failed FROM download_failures f JOIN rss_candidate_episodes e ON e.candidate_id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND e.episode_id IN (SELECT value FROM json_each(?3)) GROUP BY e.episode_id)),0))",
             params![
                 timestamp - DAY_SECONDS,
                 movie,
@@ -522,6 +524,38 @@ mod tests {
             assert!(limit(now + DAY_SECONDS).await);
             c.execute_batch("DELETE FROM tracked_downloads; DELETE FROM rss_candidate_episodes; DELETE FROM download_failures;").await.unwrap();
         }
+        // Failures of different episodes are not added up, and a failed pack counts once for each.
+        let all: Vec<i64> = (1..=DAILY_FAILURES + 1).collect();
+        for id in &all {
+            c.execute("INSERT INTO rss_candidate_episodes VALUES(?1,?1)", [*id])
+                .await
+                .unwrap();
+            c.execute(
+                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL)",
+                [*id, now],
+            )
+            .await
+            .unwrap();
+        }
+        assert!(within_limit(&c, None, &all, now).await.unwrap());
+        for pack in 100..100 + DAILY_FAILURES {
+            for episode in [1, 2] {
+                c.execute(
+                    "INSERT INTO rss_candidate_episodes VALUES(?,?)",
+                    [pack, episode],
+                )
+                .await
+                .unwrap();
+            }
+            c.execute(
+                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL)",
+                [pack, now],
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!within_limit(&c, None, &all, now).await.unwrap());
+        assert!(within_limit(&c, None, &[3], now).await.unwrap());
     }
     #[tokio::test]
     async fn replacement_checks_current_monitoring_and_availability_before_network_io() {
