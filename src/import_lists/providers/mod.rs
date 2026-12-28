@@ -173,6 +173,7 @@ pub fn field(
         help,
         default: None,
         options: Vec::new(),
+        option_labels: BTreeMap::new(),
         option_minimum_minutes: None,
         min: None,
         max: None,
@@ -193,8 +194,11 @@ impl Field {
         self.default = Some(value);
         self
     }
-    pub fn options(mut self, options: &[&'static str]) -> Self {
-        self.options = options.to_vec();
+    pub fn options(mut self, options: &[(&'static str, &str)]) -> Self {
+        for &(value, label) in options {
+            self.options.push(value);
+            self.option_labels.insert(value.into(), label.into());
+        }
         self
     }
     pub fn option_minimum(mut self, option: &str, minutes: u32) -> Self {

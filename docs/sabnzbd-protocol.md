@@ -55,7 +55,7 @@ Submission runs these steps in order:
 4. With URL submission, `addurl` passes the locator as `name`. With `upload_nzb`, hrrdarr fetches the signed locator without SAB credentials, validates up to 1 MiB of UTF-8 XML containing an NZB file and nonempty segment, and sends `addfile` with the `name` multipart file (`application/x-nzb`). Both forms supply `nzbname`, `cat` and `priority`. A failed fetch or validation stops before dispatch; no URL fallback occurs.
 5. Exactly one `nzo_id` is required. Its queue or history entry must show both the configured category and exact marker.
 
-Any failure after dispatch is `MutationUnknown`, except a definite authentication failure. It is never retried automatically. Reconciliation searches by marker. If the job turns up in the other domain's category, that is `ScopeConflict`, never "absent". Because the durable journal does not allow `reconciling → observed`, a lost response whose job is later found becomes `needs_attention` / `presence_unconfirmed`, and is not resubmitted.
+Any failure after dispatch is `MutationUnknown`, except a definite authentication failure. It is never retried automatically. Reconciliation searches by marker. If the job turns up in the other domain's category, that is `ScopeConflict`, never "absent". A lost response whose job is later found in its own category becomes `observed` and is imported, without being resubmitted (see [receipt recovery](rss.md)).
 
 ## Refresh and completed handoff
 
@@ -74,7 +74,7 @@ Any failure after dispatch is `MutationUnknown`, except a definite authenticatio
 - A job that appears in both queue and history while it moves between them is reported once, from the queue.
 - Names that look like URLs, which SABnzbd shows while it fetches an NZB and may carry an indexer key, are projected as `(fetching NZB)`.
 - The output of a completed job is its history `storage` path, widened to the enclosing folder named after the job. Only rooted POSIX, UNC or drive paths are accepted.
-- SABnzbd does not list the files of completed jobs, so the output must be readable here: through a remote path mapping for the endpoint host, or at the same path when no mapping matches. Otherwise processing is blocked with `path_mapping_missing` (health `hc021_mapping_missing`). The mapped local output is enumerated on a blocking thread, bounded to 2048 files and depth 6, with symlinks and special files skipped. CDH/import then proceeds as for qBittorrent, for both domains.
+- SABnzbd does not list the files of completed jobs, so the output must be readable here: through a remote path mapping for the endpoint host, or at the same path for loopback clients when no mapping matches. Otherwise processing is blocked with `path_mapping_missing` (health `hc021_mapping_missing`). The mapped local output is enumerated on a blocking thread, bounded to 2048 files and depth 6, with symlinks and special files skipped. CDH/import then proceeds as for qBittorrent, for both domains.
 - The health and status snapshot uses `misc.complete_dir`, falling back to `fullstatus.completedir` when the configured value is relative, joined with the category folder.
 
 ## Controls

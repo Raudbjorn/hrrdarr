@@ -70,6 +70,8 @@ impl Version {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct ClientTest {
+    #[serde(skip)]
+    pub(super) folders: Vec<(MediaDomain, Option<String>)>,
     pub api_version: String,
     pub application_version: String,
     pub domains: Vec<MediaDomain>,
@@ -1223,6 +1225,7 @@ pub async fn test_connection(
         .ok_or(QbitError::InvalidResponse)?;
     let categories = session.categories().await?;
     let mut domains = Vec::new();
+    let mut folders = Vec::new();
     let mut missing_categories = Vec::new();
     for domain in [MediaDomain::Tv, MediaDomain::Movies] {
         let Ok(configured) = scope(settings, domain) else {
@@ -1253,9 +1256,22 @@ pub async fn test_connection(
         {
             return Err(QbitError::ScopeConflict);
         }
+        let folder = preferences
+            .get("save_path")
+            .and_then(Value::as_str)
+            .and_then(|base| {
+                remote_root(
+                    base,
+                    categories.get(&configured.category).map(String::as_str),
+                )
+                .ok()
+            })
+            .map(|(path, _)| session.redact(path));
+        folders.push((domain, folder));
         domains.push(domain);
     }
     Ok(ClientTest {
+        folders,
         api_version: session.version.text(),
         application_version: session.redact(application_version),
         domains,
@@ -2083,10 +2099,26 @@ pub async fn control(
             _ => Err(QbitError::MutationUnknown),
         };
     }
-    let after = session
-        .find_in_category(domain, &expected, destination)
-        .await
-        .map_err(|_| QbitError::MutationUnknown)?;
+    let mut polls = 0;
+    let after = loop {
+        let after = session
+            .find_in_category(domain, &expected, destination)
+            .await
+            .map_err(|_| QbitError::MutationUnknown)?;
+        // The client publishes state on its own refresh timer (1.5 s by default), so an accepted
+        // stop or start reads back as the old state at first.
+        let state = after.get("state").and_then(Value::as_str).unwrap_or("");
+        let stale = match action {
+            Control::Pause => observed_running(state),
+            Control::Resume => observed_paused(state),
+            _ => false,
+        };
+        if !stale || polls == SETTLE_POLLS {
+            break after;
+        }
+        polls += 1;
+        tokio::time::sleep(SETTLE_DELAY).await;
+    };
     if let Control::FilePriority { priority, .. } = action {
         let files = session
             .raw_files(&expected)

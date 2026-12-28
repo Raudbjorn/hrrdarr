@@ -104,6 +104,33 @@ pub(super) async fn ownership(
         .ok_or_else(Error::missing)?;
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
 }
+/// The configured root folder that holds a title.
+pub(super) struct LibraryRoot {
+    pub path: String,
+    /// The library has recorded files under this root, so an empty directory is suspect.
+    pub has_files: bool,
+}
+pub(super) async fn library_root(
+    c: &Connection,
+    t: &MediaTarget,
+    title: &str,
+) -> Result<Option<LibraryRoot>> {
+    let (media, files) = match t {
+        MediaTarget::Episode(_) => ("tv", "episode_files"),
+        MediaTarget::Movie(_) => ("movies", "movie_files"),
+    };
+    let sql = format!(
+        "SELECT r.path,EXISTS(SELECT 1 FROM {files} f WHERE substr(f.path,1,length(r.path)+1)=r.path||'/') FROM root_folders r WHERE r.media_type=? AND substr(?,1,length(r.path)+1)=r.path||'/' ORDER BY length(r.path) DESC LIMIT 1"
+    );
+    let row = c.query(&sql, params![media, title]).await?.next().await?;
+    row.map(|r| {
+        Ok(LibraryRoot {
+            path: r.get(0)?,
+            has_files: r.get::<i64>(1)? == 1,
+        })
+    })
+    .transpose()
+}
 pub(super) async fn old_record(
     c: &Connection,
     t: &MediaTarget,
@@ -221,6 +248,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         return Err(Error::bad("Invalid file facts"));
     }
     let own = ownership(&c, &input.target).await?;
+    let library = library_root(&c, &input.target, &own.1).await?;
     source_unmanaged(&c, &input.source).await?;
     let old = match own.3 {
         Some(fid) => Some((fid, old_record(&c, &input.target, fid).await?)),
@@ -248,6 +276,9 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         let old = old
             .map(|(fid, (path, metadata))| OldFile::capture(fid, path, metadata, &root, &op))
             .transpose()?;
+        if let Some(library) = &library {
+            fs::create_title_folder(library, &root)?;
+        }
         let plan = Plan::preview_replacement(
             own.0,
             root.clone(),

@@ -67,7 +67,7 @@ pub fn with_web_ui(
         http::{HeaderValue, header::CACHE_CONTROL},
         middleware::{self, Next},
     };
-    use tower_http::services::ServeDir;
+    use tower_http::{compression::CompressionLayer, services::ServeDir};
 
     if !bound.ip().is_loopback() {
         return Ok(app);
@@ -109,6 +109,9 @@ pub fn with_web_ui(
                     .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
             }
             response
-        }));
+        }))
+        // Bundle files only. API replies mix secrets with caller-chosen text, which compression
+        // would let an observer measure.
+        .layer(CompressionLayer::new());
     Ok(app.merge(ui))
 }

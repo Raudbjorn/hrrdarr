@@ -649,4 +649,24 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "metadata_consumer_options",
         include_str!("../../migrations/0173_metadata_consumer_options.sql"),
     ),
+    (
+        "rss_rejected_matches",
+        include_str!("../../migrations/0174_rss_rejected_matches.sql"),
+    ),
+    (
+        "series_document_facts",
+        include_str!("../../migrations/0175_series_document_facts.sql"),
+    ),
+    (
+        "metadata_response_size",
+        include_str!("../../migrations/0176_metadata_response_size.sql"),
+    ),
+    (
+        "download_refresh_events",
+        include_str!("../../migrations/0177_download_refresh_events.sql"),
+    ),
+    (
+        "reconciled_downloads",
+        include_str!("../../migrations/0178_reconciled_downloads.sql"),
+    ),
 ];

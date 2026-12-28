@@ -155,7 +155,7 @@ pub(super) async fn read(
         let parsed = if let Some(input) = parsed {
             match native::validate(media, &input).await {
                 Ok(json) => Some((input, json)),
-                Err(e) if e.0 == axum::http::StatusCode::SERVICE_UNAVAILABLE => {
+                Err(e) if e.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE => {
                     return Err(ImportError(
                         "custom format validation temporarily unavailable; retry snapshot",
                     ));

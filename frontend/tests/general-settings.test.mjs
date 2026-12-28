@@ -112,6 +112,22 @@ test('validate all eight values including stored choices shadowed by environment
     {proxy:'https://user@example.org/'},{proxy:'http://proxy.test/path'},{proxy:'https://proxy.test/?q=x'},
     {tls:'proxy'},{tls:'on'},{log_level:'debug'},{update_channel:'daily'},
   ]) assert.ok(check(fields));
+  // A refused list names the first bad entry and what to change; only a long list mentions the limit.
+  for (const [change, message] of [
+    [{allowed_hosts:'evil.example:80'}, /^Allowed hosts: "evil\.example:80" \(entry 1\): remove the port\.$/],
+    [{allowed_hosts:'[::1]:80'}, /remove the port/],
+    [{allowed_hosts:'a.test, *.example.com, b:1'}, /"\*\.example\.com" \(entry 2\): wildcards aren't supported/],
+    [{allowed_hosts:'a'.repeat(300)}, /"a{60}…" \(entry 1\): a hostname can have at most 253/],
+    [{allowed_hosts:'a'.repeat(64)+'.test'}, /at most 63 characters/],
+    [{allowed_hosts:'https://a.test'}, /remove the scheme/], [{allowed_hosts:'a.test/x'}, /remove the path/],
+    [{allowed_hosts:'::1'}, /square brackets/], [{allowed_hosts:'127.1'}, /not a valid IPv4 address/],
+    [{allowed_hosts:'[zz]'}, /not a valid IPv6 address/], [{allowed_hosts:'-a.test'}, /inner hyphens/],
+    [{allowed_hosts:'a.test,,b.test'}, /^Allowed hosts: entry 2 is empty/],
+    [{trusted_networks:'10.0.0.0/33'}, /^Trusted networks: "10\.0\.0\.0\/33" \(entry 1\): the IPv4 prefix must be a number from 0 to 32\.$/],
+    [{trusted_networks:'::1/129'}, /IPv6 prefix must be a number from 0 to 128/],
+    [{trusted_networks:'10.0.0.0/8/8'}, /IPv4 prefix/], [{trusted_networks:'proxy.test'}, /not a hostname or port/],
+    [{allowed_hosts:'x,'.repeat(64)+'x'}, /^Allowed hosts has 65 entries; the limit is 64\.$/],
+  ]) assert.match(check(change), message, JSON.stringify(change).slice(0, 80));
   const forced = {...current,sources:{...current.sources,trusted_networks:'environment'}};
   assert.match(check({tls:'proxy',allowed_hosts:'host.test',trusted_networks:'::1'},forced),/trusted networks/);
   assert.equal(check({tls:'proxy',allowed_hosts:'host.test'}, {...forced,effective:{...defaults,trusted_networks:'::1'}}), '');

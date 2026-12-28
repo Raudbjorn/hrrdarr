@@ -36,7 +36,27 @@ An unavailable result also parks later qualified torrent releases in the same RS
 
 A local provider database read failure is distinct from a release or client failure. Preparation retains any durably recorded byte identity and pending payload. If submission positively proves that no add occurred, a `local_storage_retry` checkpoint retains the same client, attempt ordinal, round, identity and original expiry, with a future retry deadline. It does not select an alternate, start a new round or penalize client health. The safe checkpoint and claim release commit together; failure to publish them leaves the original dispatch journal for conservative recovery. No send occurs before identity persistence succeeds. Bytes fetched but never successfully written to the journal are not crash-persistent evidence.
 
-After an add may have been dispatched, the boundary is irrevocable. Timeout, disconnect, cancellation after dispatch, follow-up option failure or restart permits only read-only reconciliation against the original client, at most three observations. Private release payloads are erased when uncertainty settles; immutable attempts and hash ownership remain. `NotObserved` never authorizes another POST. Presence discovered during reconciliation becomes `needs_attention/presence_unconfirmed`: it cannot establish that this process submitted the torrent or completed its configured options. An already-present torrent becomes `needs_attention/preexisting_download`, without a trusted association. Only a direct successful submitted-and-observed outcome becomes `observed`. The receipt and its typed target form the native grab history for this unit; this is not an import event.
+After an add may have been dispatched, the boundary is irrevocable. Timeout, disconnect, cancellation after dispatch, follow-up option failure or restart permits only read-only reconciliation against the original client, at most three observations. Private release payloads are erased when uncertainty settles; immutable attempts and hash ownership remain. `NotObserved` never authorizes another POST. An already-present download becomes `needs_attention/preexisting_download`, without a trusted association. The receipt and its typed target form the native grab history for this unit; this is not an import event.
+
+A `reconciling` receipt whose own submitted identity is found in the configured scope becomes `observed`, and normal download processing then imports it. Recovery requires three observations.
+
+- **It was absent.** Each adapter looks the identity up immediately before its add and stops with `preexisting_download` if it is there.
+- **The adapter reached dispatch.** `rss_add_dispatches` (migration 0178) gets a row just before the add request leaves, after that lookup. An add that cannot be journaled is not sent. `submitting` alone is not enough: it is committed before the adapter connects, so a crash or timeout before the lookup would otherwise adopt a torrent someone else added. The database refuses `reconciling → observed` without the row, and a later attempt never inherits the row of a refused one.
+- **The identity is exact.** It is an info hash, or for Usenet a marker derived from the client, its settings, the target and the release URL. The lookup accepts only the configured category, label or directory.
+
+The blackhole clients send no request and need no row. Their claim file is created without replacing anything and binds the published inode and bytes.
+
+The other outcomes stay in `needs_attention`:
+
+| Seen during reconciliation | `error_code` |
+| --- | --- |
+| Found, but no add was journaled as sent | `presence_unconfirmed` |
+| Found in another category, label or directory | the lookup's own error |
+| Not found in three observations | `not_observed` |
+
+Recovery confirms presence, not options: a lost reply can leave the initial state, queue position, tags or seed limits unapplied. It does not ease client backoff, which only a fresh accepted add does. Two cases remain possible: someone adds the same torrent to the same category between our lookup and our add, or after an add that never arrived and before the last observation. Either is adopted for this receipt's target.
+
+Receipts that were already `needs_attention/presence_unconfirmed` before migration 0178 are left unchanged, because nothing recorded whether their add was sent. Receipts that were `reconciling` during that upgrade also settle there. Check the client and import those manually.
 
 Client/hash ownership and typed target ownership prevent another release from acquiring the same target, even through another client. Owned receipts and hash claims are retained. Completed owned imports release the corresponding target-admission fence through validated import provenance; retained receipts and hash claims remain durable. Uncertainty evidence is not automatically deleted to free capacity.
 

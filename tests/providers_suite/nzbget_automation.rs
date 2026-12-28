@@ -319,7 +319,7 @@ async fn app(label: &str) -> App {
             Value::Null,
         ),
     ] {
-        let mut body = json!({"name":"owned","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }
@@ -608,7 +608,7 @@ async fn provider_api_validates_and_tests_nzbget_configuration() {
     let base = &app.base;
     let origin = app.state.origin.lock().unwrap().clone();
     let create = |settings: Value, credentials: Value| {
-        let mut body = json!({"name":"nzbget","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("nzbget {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }
@@ -679,6 +679,11 @@ async fn provider_api_validates_and_tests_nzbget_configuration() {
     let (code, v) = request(base, "POST", "/api/v1/providers/test-draft", json!({"source":null,"config":{"name":"draft","enabled":false,"priority":1,"settings":ng("tv","movies"),"credentials":login}})).await;
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["result"]["nzbget_version"], "21.1");
+    // Draft checks should identify both absent category folders.
+    assert_eq!(
+        v["unresolved_folders"],
+        json!([["tv", "/remote/tv"], ["movies", "/remote/movies"]])
+    );
     assert_eq!(v["result"]["domains"], json!(["tv", "movies"]));
     // Saved settings round-trip priorities and add-paused exactly.
     let (code, saved) = request(

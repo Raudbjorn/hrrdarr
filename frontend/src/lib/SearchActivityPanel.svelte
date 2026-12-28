@@ -6,7 +6,8 @@
   import type { ApiPage, CommandStatus, SearchCommand } from './api.generated';
   import { listAllSearchCommands } from './api';
   import { receiptHash } from './routes';
-  import { SEARCH_ACTIVITY_IDLE_POLL_MS, SEARCH_ACTIVITY_PAGE_SIZE, SEARCH_STATUSES, STATUS_TEXT, nextPollMs, outcomeLabel, searchActivityQuery, statusSummary, targetLabel } from './search-activity';
+  import { SEARCH_ACTIVITY_IDLE_POLL_MS, SEARCH_ACTIVITY_PAGE_SIZE, SEARCH_STATUSES, STATUS_TEXT, nextPollMs, outcomeLabel, searchActivityQuery, statusSummary } from './search-activity';
+  import { providerLabel, targetLabel } from './target-label';
   let { active = true }: { active?: boolean } = $props();
 
   let status = $state<'' | CommandStatus>(''), offset = $state(0);
@@ -57,7 +58,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The wide table needs independent keyboard scrolling.) -->
     <div class="scroll" role="region" aria-label="Search results and receipts" tabindex="0"><table aria-label="Search command history"><thead><tr><th scope="col">Target</th><th scope="col">Status</th><th scope="col">Attempts / outcome</th><th scope="col">Releases fetched</th><th scope="col">Created</th><th scope="col">Command</th></tr></thead>
       <tbody>{#each page.items as command (command.id)}<tr data-status={command.status}>
-        <th scope="row">{targetLabel(command.target)}<small>{command.source.media_type === 'tv' ? 'TV' : 'Movies'} · {command.mode} search</small></th>
+        <th scope="row">{targetLabel(command.target, command.target_name)}<small>{command.source.media_type === 'tv' ? 'TV' : 'Movies'} · {command.mode} search on {providerLabel(command.indexer_name, 'indexer')}</small></th>
         <td>{STATUS_TEXT[command.status]}</td>
         <td>{command.attempts} / {outcomeLabel(command)}
           {#if command.selected_candidate_id}<br /><a href={receiptHash(command.selected_candidate_id)}>View receipt</a>{/if}
@@ -71,6 +72,6 @@
 </section>
 
 <style>
-  a{color:#194a8e;text-underline-offset:.15em}
-  .surface{background:white;border:1px solid #cbd5de;padding:1.25rem;margin:1rem 0}.surface h2{margin-top:0}.controls{display:flex;flex-wrap:wrap;gap:1rem;margin-bottom:1rem;align-items:end}.controls label{min-width:180px}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:.7rem;border-bottom:1px solid #dce3e9;vertical-align:top}small{display:block;overflow-wrap:anywhere;color:#596b7b;font-weight:400}.actions{margin-top:1rem}@media(max-width:700px){.surface{padding:1rem}.controls{display:block}}
+  a{color:var(--link, #194a8e);text-underline-offset:.15em}
+  .surface{background:white;border:1px solid #cbd5de;padding:1.25rem;margin:1rem 0}.surface h2{margin-top:0}.controls{display:flex;flex-wrap:wrap;gap:1rem;margin-bottom:1rem;align-items:end}.controls label{min-width:180px}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:.7rem;border-bottom:1px solid #dce3e9;vertical-align:top}small{display:block;overflow-wrap:anywhere;color:var(--muted, #596b7b);font-weight:400}.actions{margin-top:1rem}@media(max-width:700px){.surface{padding:1rem}.controls{display:block}}
 </style>

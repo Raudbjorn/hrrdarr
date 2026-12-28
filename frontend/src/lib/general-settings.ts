@@ -163,18 +163,30 @@ function validBind(value: string) {
     : host.startsWith('127.') && ipv4(host);
 }
 
-function validHost(host: string) {
-  if (host.length > 253) return false;
-  if (host.startsWith('[') && host.endsWith(']')) return ipv6(host.slice(1, -1));
-  if (/^[\d.]+$/.test(host)) return ipv4(host);
-  return host.replace(/\.$/, '').split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+/** Why one allowed-host entry is refused, or an empty string when it is valid. */
+function hostProblem(host: string): string {
+  if (host.includes('://')) return 'remove the scheme; enter only the hostname';
+  if (host.includes('/')) return 'remove the path; enter only the hostname';
+  if (host.includes('*')) return "wildcards aren't supported; list each hostname";
+  if (ipv6(host)) return 'put the IPv6 address in square brackets';
+  if (/^(\[.*\]|[^:]*):\d*$/.test(host)) return 'remove the port';
+  if (host.startsWith('[') && host.endsWith(']')) return ipv6(host.slice(1, -1)) ? '' : 'not a valid IPv6 address';
+  if (/^[\d.]+$/.test(host)) return ipv4(host) ? '' : 'not a valid IPv4 address';
+  if (host.length > 253) return 'a hostname can have at most 253 characters';
+  const labels = host.replace(/\.$/, '').split('.');
+  if (labels.some(label => label.length > 63)) return 'each part between dots can have at most 63 characters';
+  return labels.every(label => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label))
+    ? '' : 'use letters, digits and inner hyphens, with single dots between the parts';
 }
 
-function validNetwork(network: string) {
+/** Why one trusted-network entry is refused, or an empty string when it is valid. */
+function networkProblem(network: string): string {
   const [ip, prefix, extra] = network.split('/');
   const v4 = ipv4(ip);
-  return extra === undefined && (v4 || ipv6(ip))
-    && (prefix === undefined || (/^\d{1,3}$/.test(prefix) && Number(prefix) <= (v4 ? 32 : 128)));
+  if (!v4 && !ipv6(ip)) return 'enter an IPv4 or IPv6 address or CIDR range, not a hostname or port';
+  const max = v4 ? 32 : 128;
+  return extra === undefined && (prefix === undefined || (/^\d{1,3}$/.test(prefix) && Number(prefix) <= max))
+    ? '' : `the ${v4 ? 'IPv4' : 'IPv6'} prefix must be a number from 0 to ${max}`;
 }
 
 export function hostWriteError(input: HostWrite, current?: HostPreferences): string {
@@ -189,10 +201,14 @@ export function hostWriteError(input: HostWrite, current?: HostPreferences): str
   if (v.url_base && !/^(\/[a-zA-Z0-9_-]+)+$/.test(v.url_base)) return 'Use a URL base such as /media, without a trailing slash.';
   for (const key of ['allowed_hosts', 'trusted_networks'] as const) {
     if (/^ *$/.test(v[key])) continue;
-    const items = v[key].split(',');
-    const check = key === 'allowed_hosts' ? validHost : validNetwork;
-    if (items.length > MAX_LIST_ENTRIES || !items.every(item => check(item.trim()))) {
-      return HOST_FIELDS[key].label + ' must contain at most 64 valid comma-separated entries.';
+    const items = v[key].split(',').map(item => item.trim());
+    const label = HOST_FIELDS[key].label;
+    if (items.length > MAX_LIST_ENTRIES) return `${label} has ${items.length} entries; the limit is ${MAX_LIST_ENTRIES}.`;
+    const problem = key === 'allowed_hosts' ? hostProblem : networkProblem;
+    for (const [index, item] of items.entries()) {
+      if (!item) return `${label}: entry ${index + 1} is empty; remove the extra comma.`;
+      const reason = problem(item);
+      if (reason) return `${label}: "${item.length > 60 ? item.slice(0, 60) + '…' : item}" (entry ${index + 1}): ${reason}.`;
     }
   }
   const effective = (key: HostField) => current?.sources[key] === 'environment' ? current.effective[key] : v[key];

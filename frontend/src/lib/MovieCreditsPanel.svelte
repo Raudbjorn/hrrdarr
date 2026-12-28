@@ -4,12 +4,13 @@
   import { listMovieAlternativeTitles, listMovieCredits } from './api';
   import { artworkSrc } from './collections-view';
   import ArtworkImage from './ArtworkImage.svelte';
-  import MovieFactsPanel from './MovieFactsPanel.svelte';
+  import { creditedPeople, leadingPeople } from './movie-credits';
 
   let { movieId }: { movieId: number } = $props();
   let titles = $derived(listMovieAlternativeTitles(movieId));
   let credits: MovieCredit[] = $state([]);
   let loading = $state(true), error = $state('');
+  let showAll = $state(false);
   let alive = true, generation = 0;
   const groups = [{kind: 'cast', label: 'Cast'}, {kind: 'crew', label: 'Crew'}] as const;
   const personLink = (id: number) => Number.isSafeInteger(id) && id > 0 ? `https://www.themoviedb.org/person/${id}` : null;
@@ -30,8 +31,6 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++generation; }; });
 </script>
-
-<MovieFactsPanel {movieId} />
 
 <section aria-label="Alternative titles">
   <h2>Alternative titles</h2>
@@ -62,13 +61,15 @@
       <p>No credits available for this movie.</p>
     {:else}
       {#each groups as group (group.kind)}
-        {@const members = credits.filter(credit => credit.type === group.kind)}
+        {@const everyone = creditedPeople(credits, group.kind)}
+        {@const members = showAll ? everyone : leadingPeople(everyone, group.kind)}
         <section aria-label={group.label}>
           <h3>{group.label}</h3>
-          {#if members.length === 0}<p>No {group.kind} credits available.</p>
+          {#if everyone.length === 0}<p>No {group.kind} credits available.</p>
+          {:else if members.length === 0}<p>No director or writer recorded.</p>
           {:else}
             <ul>
-              {#each members as credit (credit.id)}
+              {#each members as { person: credit, roles } (credit.id)}
                 {@const photo = headshot(credit)}
                 {@const link = personLink(credit.person_tmdb_id)}
                 <li data-credit-id={credit.id}>
@@ -76,8 +77,9 @@
                   <div>
                     {#if link}<a href={link} target="_blank" rel="noopener noreferrer">{credit.person_name}<span class="link-note">{' (TMDb)'}</span></a>
                     {:else}<span>{credit.person_name}</span>{/if}
-                    {#if credit.type === 'cast'}<p>{credit.character || 'Character not recorded'}</p>
-                    {:else}<p>{credit.job || 'Job not recorded'}</p>{#if credit.department}<p class="department">{credit.department}</p>{/if}{/if}
+                    {#each roles as role (role.id)}
+                      <p><span>{role.name}</span>{#if role.department}<span class="department"> · {role.department}</span>{/if}</p>
+                    {/each}
                   </div>
                 </li>
               {/each}
@@ -85,6 +87,9 @@
           {/if}
         </section>
       {/each}
+      {#if showAll || groups.some(({ kind }) => { const everyone = creditedPeople(credits, kind); return leadingPeople(everyone, kind).length < everyone.length; })}
+        <button type="button" aria-expanded={showAll} onclick={() => showAll = !showAll}>{showAll ? 'Show fewer credits' : 'Show all cast and crew'}</button>
+      {/if}
     {/if}
   {/if}
 </section>
@@ -97,5 +102,5 @@
   li div { min-width: 0; overflow-wrap: anywhere; }
   .headshot { display: block; width: 4rem; height: 6rem; flex: 0 0 4rem; border-radius: .25rem; overflow: hidden; }
   p { margin-block: .35rem; }
-  .department, .link-note { color: #526574; font-size: .85rem; }
+  .department, .link-note { color:var(--muted, #526574); font-size: .85rem; }
 </style>

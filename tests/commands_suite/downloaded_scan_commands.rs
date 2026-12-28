@@ -476,6 +476,30 @@ async fn both_domains_with_colliding_ids_publish_one_complete_immutable_inventor
 }
 
 #[tokio::test]
+async fn a_scan_creates_the_missing_title_folder_below_its_root_folder() {
+    let mut h = Harness::new().await;
+    let (tv, _) = h.library().await;
+    let c = h.db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('tv',?)",
+        [tv.parent().unwrap().to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    std::fs::remove_dir(&tv).unwrap();
+    let folder = h.dir("dl-folder").join("Harbor.S01E02.1080p.WEB-DL");
+    let name = "Harbor.S01E02.1080p.WEB-DL.flv";
+    write(&folder.join(name), b"scan media");
+    h.start_worker().await;
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("tv", id, &folder, "copy").await.0, 202);
+    let done = h.settled("tv", id).await;
+    assert_eq!(done["outcome"], "success", "{done}");
+    assert_eq!(std::fs::read(tv.join(name)).unwrap(), b"scan media");
+    h.stop_worker().await;
+}
+
+#[tokio::test]
 async fn nonexistent_empty_and_unusable_sources_settle_without_children_or_effects() {
     let mut h = Harness::new().await;
     let missing = h
@@ -1763,6 +1787,9 @@ async fn a_settled_scan_reaches_every_destination_that_delivers_import_complete(
             return json!({"data":{"dm_event_id":"718"}})
                 .to_string()
                 .into_response();
+        }
+        if uri.path().ends_with("/sendPush") {
+            return json!({"success":true}).to_string().into_response();
         }
         if uri.path().ends_with("/jsonrpc") {
             let rpc: Value = serde_json::from_slice(&body).unwrap();

@@ -27,7 +27,7 @@ For each wanted file, join the reported `directory` and its relative `GET /api/t
 
 ## Submission
 
-`POST /api/torrents/add-urls` (magnet) and `add-files` (base64 `.torrent`) carry `tags: [<category>]` and `start: !add_paused`. The client waits for visibility (up to 15 polls, 200 ms apart). An existing hash without the active scope tag is a conflict, never permission to add it again. A lost reply is reconciled by hash and tag without another add or automatic promotion to an owned import.
+`POST /api/torrents/add-urls` (magnet) and `add-files` (base64 `.torrent`) carry `tags: [<category>]` and `start: !add_paused`. The client waits for visibility (up to 15 polls, 200 ms apart). An existing hash without the active scope tag is a conflict, never permission to add it again. A lost reply is reconciled by hash and tag without another add; a match becomes `observed` and is imported (see [receipt recovery](rss.md)).
 
 ## Controls
 

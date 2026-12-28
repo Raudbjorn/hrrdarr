@@ -162,6 +162,7 @@ pub enum ProcessingStatus {
 pub struct DownloadProcessing {
     pub receipt_id: Uuid,
     pub target: ReleaseTarget,
+    pub target_name: Option<names::TargetName>,
     pub provider_id: Uuid,
     pub provider_revision: i64,
     pub remote_id: String,
@@ -251,8 +252,14 @@ impl ProcessingStatus {
         }
     }
 }
-const COLUMNS: &str = "d.candidate_id,r.media_type,r.series_id,r.movie_id,e.episode_id,r.client_id,r.client_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1)";
-const FROM: &str = "download_processing d JOIN rss_candidates r ON r.id=d.candidate_id LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id LEFT JOIN rss_candidate_imports i ON i.candidate_id=r.id LEFT JOIN import_journal j ON j.operation_id=i.operation_id";
+const COLUMNS: &str = concat!(
+    "d.candidate_id,r.media_type,r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id ORDER BY episode_id)),r.client_id,r.client_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1),",
+    names::target_name_sql!(
+        "r.movie_id",
+        "IN (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id)"
+    )
+);
+const FROM: &str = "download_processing d JOIN rss_candidates r ON r.id=d.candidate_id LEFT JOIN rss_candidate_imports i ON i.candidate_id=r.id LEFT JOIN import_journal j ON j.operation_id=i.operation_id";
 fn positive(value: i64) -> Result<i64> {
     if (1..=MAX_REVISION).contains(&value) {
         Ok(value)
@@ -264,7 +271,14 @@ fn row(r: libsql::Row) -> Result<DownloadProcessing> {
     let target = match r.get::<String>(1)?.as_str() {
         "tv" => ReleaseTarget::Tv {
             series_id: positive(r.get(2)?)?,
-            episode_ids: vec![positive(r.get(4)?)?],
+            episode_ids: {
+                let ids: Vec<i64> =
+                    serde_json::from_str(&r.get::<String>(4)?).map_err(|_| bad())?;
+                if ids.is_empty() {
+                    return Err(bad());
+                }
+                ids.into_iter().map(positive).collect::<Result<_>>()?
+            },
         },
         "movies" => ReleaseTarget::Movies {
             movie_id: positive(r.get(3)?)?,
@@ -293,6 +307,7 @@ fn row(r: libsql::Row) -> Result<DownloadProcessing> {
     Ok(DownloadProcessing {
         receipt_id: Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| bad())?,
         target,
+        target_name: names::target(&r, 26)?,
         provider_id: Uuid::parse_str(&r.get::<String>(5)?).map_err(|_| bad())?,
         provider_revision: r.get(6)?,
         remote_id: r.get(7)?,
@@ -340,7 +355,8 @@ fn target(value: &ReleaseTarget) -> Result<crate::db::MediaTarget> {
         ReleaseTarget::Tv { episode_ids, .. } if episode_ids.len() == 1 => {
             Ok(crate::db::MediaTarget::Episode(episode_ids[0]))
         }
-        _ => Err(bad()),
+        // Singleton preflight cannot prove coverage of a pack. Never import just its first episode.
+        ReleaseTarget::Tv { .. } => Err(Error(StatusCode::CONFLICT, "unsupported_download")),
     }
 }
 fn media(value: &ReleaseTarget) -> MediaDomain {
@@ -548,10 +564,22 @@ async fn requeue(
 }
 /// A saved mapping may be the one these imports were waiting for, so each is checked once more.
 /// One that still has no usable path blocks again. The newest 100 are taken, as in one retry.
-pub(crate) async fn requeue_mapping_blocked(c: &Connection, media: MediaDomain) -> Result<()> {
-    let mut rows = c.query("SELECT d.candidate_id,p.revision FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id WHERE d.status='blocked' AND d.error_code IN ('path_mapping_missing','path_mapping_changed') AND r.media_type=? AND r.status='observed' AND p.enabled=1 AND p.provider_revision=r.client_revision AND v.enabled=1 AND v.revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id) ORDER BY d.created_at DESC,d.candidate_id DESC LIMIT 100",[domain(media)]).await?;
+pub(crate) async fn requeue_mapping_blocked(
+    c: &Connection,
+    media: MediaDomain,
+    host: &str,
+) -> Result<()> {
+    let mut rows = c.query("SELECT d.candidate_id,p.revision,v.endpoint FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id WHERE d.status='blocked' AND d.error_code IN ('path_mapping_missing','path_mapping_changed') AND r.media_type=? AND r.status='observed' AND p.enabled=1 AND p.provider_revision=r.client_revision AND v.enabled=1 AND v.revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id) ORDER BY d.created_at DESC,d.candidate_id DESC LIMIT 100",[domain(media)]).await?;
     let mut waiting = Vec::new();
     while let Some(row) = rows.next().await? {
+        let endpoint = row.get::<String>(2)?;
+        if !url::Url::parse(&endpoint)
+            .ok()
+            .and_then(|url| crate::remote_paths::host(url.host_str()?).ok())
+            .is_some_and(|value| value == host)
+        {
+            continue;
+        }
         let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?;
         waiting.push((id, row.get::<i64>(1)?));
     }
@@ -1093,7 +1121,7 @@ async fn preflight(
             let mapping = mapped.mapping();
             let usable = match mapping {
                 Some(_) => !observed.local_watch || mapped.output == path,
-                None => crate::remote_paths::exists_unmapped(&mapped.output).await,
+                None => crate::remote_paths::exists_unmapped(&observed.host, &mapped.output).await,
             };
             if !usable {
                 blocked(
@@ -1350,38 +1378,143 @@ mod path_diagnostics_tests {
         for (media, digit) in [("tv", "a"), ("movies", "b")] {
             c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode) VALUES(?,?,1,1,1,'copy')", params![client.clone(),media]).await?;
             let command = uuid::Uuid::new_v4().to_string();
-            let candidate = uuid::Uuid::new_v4().to_string();
             c.execute("INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at) VALUES(?,'rss_sync',?,?,1,?,1,100,100)", params![command.clone(),media,indexer.clone(),client.clone()]).await?;
-            c.execute("INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,created_at,updated_at) SELECT ?,id,media_type,indexer_id,indexer_revision,client_id,client_revision,?,'Release',?,?,'pending','[]',100,100 FROM rss_commands WHERE id=?", params![candidate.clone(),digit.repeat(64),vec![1u8;29],if media=="tv" {Some(1)} else {None},command]).await?;
-            if media == "tv" {
-                c.execute(
-                    "INSERT INTO rss_candidate_episodes VALUES(?,1,1)",
-                    [candidate.clone()],
-                )
-                .await?;
-            }
-            let hash = digit.repeat(40);
-            let identity = serde_json::json!({"version":1,"target":{"media_type":if media=="tv" {"episode"} else {"movie"},"id":1},"hashes":[hash],"settings_fingerprint":"c".repeat(64),"payload_sha256":"d".repeat(64)}).to_string();
-            c.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,movie_id=? WHERE id=?", params![identity,if media=="movies" {Some(1)} else {None},candidate.clone()]).await?;
-            c.execute(
-                "INSERT INTO rss_hash_claims VALUES(?,?,?)",
-                params![client.clone(), hash.clone(), candidate.clone()],
+            seed_receipt(
+                c,
+                &client,
+                &command,
+                digit,
+                if media == "tv" { &[1] } else { &[] },
+                100,
             )
             .await?;
-            c.execute(
-                "UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id=?",
-                [candidate.clone()],
-            )
-            .await?;
-            c.execute(
-                "UPDATE rss_candidates SET status='observed',observed_hash=? WHERE id=?",
-                params![hash, candidate.clone()],
-            )
-            .await?;
-            c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at) VALUES(?,1,'queued',100,100,100)", [candidate.clone()]).await?;
-            c.execute("UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=1 WHERE candidate_id=?", [candidate.clone()]).await?;
-            c.execute("UPDATE download_processing SET status='blocked',error_code='source_unavailable',reasons_json='[\"source_unavailable\"]' WHERE candidate_id=?", [candidate]).await?;
         }
+        Ok(())
+    }
+
+    async fn seed_receipt(
+        c: &Connection,
+        client: &str,
+        command: &str,
+        digit: &str,
+        episodes: &[i64],
+        created: i64,
+    ) -> std::result::Result<(), crate::db::Error> {
+        let media = if episodes.is_empty() { "movies" } else { "tv" };
+        let candidate = Uuid::new_v4().to_string();
+        c.execute("INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,created_at,updated_at) SELECT ?,id,media_type,indexer_id,indexer_revision,client_id,client_revision,?,'Release',?,?,'pending','[]',100,100 FROM rss_commands WHERE id=?", params![candidate.clone(),digit.repeat(64),vec![1u8;29],if media=="tv" {Some(1)} else {None},command]).await?;
+        for &episode in episodes {
+            c.execute(
+                "INSERT INTO rss_candidate_episodes VALUES(?,1,?)",
+                params![candidate.clone(), episode],
+            )
+            .await?;
+        }
+        let hash = digit.repeat(40);
+        let identity = serde_json::json!({"version":1,"target":{"media_type":if media=="tv" {"episode"} else {"movie"},"id":episodes.first().copied().unwrap_or(1)},"hashes":[hash],"settings_fingerprint":"c".repeat(64),"payload_sha256":"d".repeat(64)}).to_string();
+        c.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,movie_id=? WHERE id=?", params![identity,if media=="movies" {Some(1)} else {None},candidate.clone()]).await?;
+        c.execute(
+            "INSERT INTO rss_hash_claims VALUES(?,?,?)",
+            params![client, hash.clone(), candidate.clone()],
+        )
+        .await?;
+        c.execute(
+            "UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id=?",
+            [candidate.clone()],
+        )
+        .await?;
+        c.execute(
+            "UPDATE rss_candidates SET status='observed',observed_hash=? WHERE id=?",
+            params![hash, candidate.clone()],
+        )
+        .await?;
+        c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at) VALUES(?,1,'queued',100,?,?)", params![candidate.clone(),created,created]).await?;
+        c.execute("UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=1 WHERE candidate_id=?", [candidate.clone()]).await?;
+        c.execute("UPDATE download_processing SET status='blocked',error_code='source_unavailable',reasons_json='[\"source_unavailable\"]' WHERE candidate_id=?", [candidate]).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn processing_pages_keep_episode_sets_together()
+    -> std::result::Result<(), crate::db::Error> {
+        let (_scratch, db, c) = fixture().await?;
+        let tv = receipt(&c, MediaDomain::Tv).await?;
+        let command = c
+            .query(
+                "SELECT command_id FROM rss_candidates WHERE id=?",
+                [tv.receipt_id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(bad)?
+            .get::<String>(0)?;
+        for episode in 2..=9 {
+            c.execute(
+                "INSERT INTO episodes(id,series_id,season,number,title) VALUES(?,1,1,?,'Episode')",
+                params![episode, episode],
+            )
+            .await?;
+        }
+        let client = tv.provider_id.to_string();
+        seed_receipt(&c, &client, &command, "c", &[3, 2], 102).await?;
+        seed_receipt(&c, &client, &command, "d", &[9, 8, 7, 6, 5, 4], 101).await?;
+        let mut rows = Vec::new();
+        for offset in [0, 2] {
+            let Json(page) = list(
+                State(db.clone()),
+                Ok(Query(ProcessingQuery {
+                    provider_id: Some(tv.provider_id),
+                    media_type: None,
+                    status: None,
+                    receipt_id: None,
+                    limit: 2,
+                    offset,
+                })),
+            )
+            .await?;
+            assert_eq!(
+                (page.total, page.limit, page.offset, page.items.len()),
+                (4, 2, offset, 2)
+            );
+            rows.extend(page.items);
+        }
+        // The pack ends page one. Neither its links nor the same-numbered movie can displace another receipt.
+        assert_eq!(
+            rows[0].target,
+            ReleaseTarget::Tv {
+                series_id: 1,
+                episode_ids: vec![2, 3]
+            }
+        );
+        let pack = &rows[1];
+        assert_eq!(
+            pack.target,
+            ReleaseTarget::Tv {
+                series_id: 1,
+                episode_ids: (4..=9).collect()
+            }
+        );
+        assert!(rows[2..].iter().any(|r| r.target == tv.target));
+        assert!(
+            rows[2..]
+                .iter()
+                .any(|r| r.target == ReleaseTarget::Movies { movie_id: 1 })
+        );
+        // This is a supported receipt but not a singleton import or a retryable storage failure.
+        assert!(matches!(
+            target(&pack.target),
+            Err(Error(_, "unsupported_download"))
+        ));
+        let id = pack.receipt_id.to_string();
+        let Json(one) = detail(State(db.clone()), Path(id.clone()), Ok(Query(Empty {}))).await?;
+        assert_eq!(one.target, pack.target);
+        assert_eq!(one.target_name, pack.target_name);
+        assert_eq!(one.target_name.as_ref().unwrap().episodes.len(), 6);
+        retry(&db, pack).await?;
+        let Json(cancelled) = cancel(State(db), Path(id), Ok(Query(Empty {}))).await?;
+        assert_eq!(cancelled.target, pack.target);
+        assert!(matches!(cancelled.status, ProcessingStatus::Cancelled));
         Ok(())
     }
 

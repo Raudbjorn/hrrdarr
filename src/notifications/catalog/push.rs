@@ -5,9 +5,9 @@ use crate::api::MediaDomain;
 use crate::notifications::{
     events::{EventKind, Message},
     model::{Field, ImplementationKind},
-    transport::{MAX_URL_BYTES, Outgoing, basic_auth},
+    transport::{MAX_URL_BYTES, Outgoing, SendError, basic_auth},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn url_with_query(base: &str, query: &[(&str, &str)]) -> Result<String, &'static str> {
     let mut url = url::Url::parse(base).map_err(|_| "invalid_url")?;
@@ -234,6 +234,24 @@ fn pushsafer(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     )])
 }
 
+/// Pushsafer answers refusals with a 2xx status and `{"status":0,"error":…}`.
+fn pushsafer_receipt(
+    _: &Config,
+    _: &Message,
+    _: &Outgoing,
+    body: &Value,
+) -> Result<(), &'static str> {
+    if body["status"] == 1 {
+        return Ok(());
+    }
+    Err(match body["error"].as_str() {
+        Some(error) if error.to_ascii_lowercase().contains("invalid key") => {
+            SendError::Authentication.code()
+        }
+        _ => SendError::Rejected.code(),
+    })
+}
+
 fn simplepush(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let mut form = vec![
         ("key".to_owned(), c.text("key").to_owned()),
@@ -301,6 +319,23 @@ fn join(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         return Err("invalid_url");
     }
     Ok(vec![Outgoing::get(url)])
+}
+
+/// Join answers refusals with 200 and `{"success":false,"errorMessage":…,"userAuthError":…}`. It has
+/// been seen to report an unknown key with `userAuthError: false`, so the message counts too.
+fn join_receipt(_: &Config, _: &Message, _: &Outgoing, body: &Value) -> Result<(), &'static str> {
+    if body["success"] == true {
+        return Ok(());
+    }
+    let unauthenticated = body["userAuthError"] == true
+        || body["errorMessage"]
+            .as_str()
+            .is_some_and(|m| m.eq_ignore_ascii_case("user not authenticated"));
+    Err(if unauthenticated {
+        SendError::Authentication.code()
+    } else {
+        SendError::Rejected.code()
+    })
 }
 
 fn pushcut(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
@@ -464,7 +499,7 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::number("vibration", "Vibration", 0, 3),
                 ]
             },
-            build: Build::Http(pushsafer),
+            build: Build::CheckedHttp(pushsafer, pushsafer_receipt),
         },
         Implementation {
             name: "simplepush",
@@ -508,7 +543,7 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::select("priority", "Priority", "0", &priority_options()),
                 ]
             },
-            build: Build::Http(join),
+            build: Build::CheckedHttp(join, join_receipt),
         },
         Implementation {
             name: "pushcut",

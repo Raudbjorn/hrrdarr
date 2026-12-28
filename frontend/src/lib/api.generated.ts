@@ -167,7 +167,7 @@ pending_effects: number,
  */
 blocked_reason: string | null, };
 
-export type ClientAttempt = { ordinal: number, selection_round: number, client_id: string, client_revision: number, state: ClientAttemptState, error_code: string | null, created_at: number, updated_at: number, };
+export type ClientAttempt = { ordinal: number, selection_round: number, client_id: string, client_name: string | null, client_revision: number, state: ClientAttemptState, error_code: string | null, created_at: number, updated_at: number, };
 
 export type ClientAttemptState = "selected" | "prepared" | "dispatching" | "definitely_not_submitted" | "observed" | "unknown";
 
@@ -288,7 +288,7 @@ export type CollectionSearchStatus = "pending" | "admitted" | "skipped";
 
 export type ColonReplacement = "delete" | "dash" | "space_dash" | "space_dash_space" | "smart" | "custom";
 
-export type Command = { id: string, name: CommandName, target: RefreshTarget, provider_revision: number, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, items_observed: number, origin: CommandOrigin, manual_bypass: boolean, suppression_reason: string | null, suppression_until: number | null, };
+export type Command = { id: string, name: CommandName, target: RefreshTarget, provider_revision: number, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, items_observed: number, origin: CommandOrigin, manual_bypass: boolean, suppression_reason: string | null, suppression_until: number | null, provider_name: string | null, };
 
 export type CommandInput = { name: CommandInputName, target: RefreshTarget, provider_revision: number, priority: CommandPriority, };
 
@@ -510,7 +510,7 @@ export type DownloadContentLayout = "default" | "original" | "subfolder";
 
 export type DownloadDiagnostic = "error" | "missing_files" | "stalled" | "metadata" | "dht_disabled" | "unknown_state" | "verifying" | "repairing" | "extracting" | "moving" | "post_processing" | "disk_full";
 
-export type DownloadFailure = { receipt_id: string, failed_at: number, manual: boolean, provider_revision: number, snapshot_command_id: string | null, recovery_action: string | null, recovery_at: number | null, target: MediaTarget, title: string, blocklisted: boolean, replacement: string, command_id: string | null, };
+export type DownloadFailure = { receipt_id: string, failed_at: number, manual: boolean, provider_revision: number, snapshot_command_id: string | null, recovery_action: string | null, recovery_at: number | null, target: MediaTarget, target_name: TargetName | null, title: string, blocklisted: boolean, replacement: string, command_id: string | null, };
 
 export type DownloadFailurePolicy = { provider_revision: number, revision: number | null, blocklist: boolean, retry: boolean, };
 
@@ -526,7 +526,7 @@ export type DownloadItem = { hash: string, domain: MediaDomain, name: string, ca
 
 export type DownloadPage = { domain: MediaDomain, offset: number, limit: number, next_offset: number | null, items: Array<DownloadItem>, };
 
-export type DownloadProcessing = { receipt_id: string, target: ReleaseTarget, provider_id: string, provider_revision: number, remote_id: string, policy_revision: number, status: ProcessingStatus, preflight_attempts: number, total_preflight_attempts: number, next_attempt_at: number, operation_id: string | null, import_phase: string | null, resume_requested: boolean, retirement_state: string | null, recycle_state: string | null, recovery_bytes_retained: boolean, error_code: string | null, path_failure_code: string | null, recovery_required: boolean, reasons: Array<string>, created_at: number, updated_at: number, scan_command_id: string | null, scan_reserved: boolean, };
+export type DownloadProcessing = { receipt_id: string, target: ReleaseTarget, target_name: TargetName | null, provider_id: string, provider_revision: number, remote_id: string, policy_revision: number, status: ProcessingStatus, preflight_attempts: number, total_preflight_attempts: number, next_attempt_at: number, operation_id: string | null, import_phase: string | null, resume_requested: boolean, retirement_state: string | null, recycle_state: string | null, recovery_bytes_retained: boolean, error_code: string | null, path_failure_code: string | null, recovery_required: boolean, reasons: Array<string>, created_at: number, updated_at: number, scan_command_id: string | null, scan_reserved: boolean, };
 
 export type DownloadQuery = { domain: MediaDomain, offset: number, limit: number, imported: boolean, };
 
@@ -561,6 +561,8 @@ export type EpisodeMonitor = { monitored: boolean, };
 export type EpisodeMonitorMany = { episode_ids: Array<number>, monitored: boolean, };
 
 export type EpisodeMonitoringPreset = "all" | "none" | "future" | "recent" | "missing" | "existing" | "pilot" | "first_season" | "last_season" | "monitor_specials" | "unmonitor_specials";
+
+export type EpisodeName = { season: number, number: number, title: string | null, };
 
 export type EpisodeQuery = { series_id?: number, season?: number, episode_ids?: string, episode_file_id?: number, offset?: number, limit?: number, include_series?: boolean, include_episode_file?: boolean, include_images?: boolean, };
 
@@ -796,7 +798,7 @@ export type ImportListField = { name: string, label: string, kind: ImportListFie
 /**
  * Secret fields are submitted through `secrets`, stored encrypted and never returned.
  */
-secret: boolean, help: string, default: ImportListSettingValue | null, options: Array<string>,
+secret: boolean, help: string, default: ImportListSettingValue | null, options: Array<string>, option_labels: { [key in string]: string },
 /**
  * A select option can require a longer refresh interval than the provider default.
  */
@@ -1225,7 +1227,11 @@ export type MovieIndexerScope = { enable_rss?: boolean, enable_automatic_search?
 
 export type MovieLookupAdd = { tmdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, monitor?: CollectionMonitoring, collection_expected_revision?: number | null, };
 
-export type MovieNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_movie_format: string | null, movie_folder_format: string | null, };
+export type MovieNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_movie_format: string | null, movie_folder_format: string | null,
+/**
+ * Present only when a saved format needs attention.
+ */
+format_problems?: Array<NamingFormatProblem>, };
 
 export type MovieNamingExamples = { standard_movie_format: string | null, movie_folder_format: string | null, };
 
@@ -1274,6 +1280,8 @@ export type MultiEpisodeNamingExample = { field: string, contiguous: boolean, ep
 export type NamingErrorDetail = { code: string, message: string, };
 
 export type NamingErrorEnvelope = { error: NamingErrorDetail, };
+
+export type NamingFormatProblem = { field: string, message: string, };
 
 export type NativeDeletionEvent = { id: string, deletion_id: string, event_type: DeletionEventType, reason: DeletionReason, target: MediaTarget, file: HistoricalFile, path: string, recycle_path: string | null, deleted_at: string, };
 
@@ -1466,7 +1474,7 @@ export type ProviderDownloadResult = { provider_id: string, revision: number, pa
 
 export type ProviderDraftInput = { source: ProviderDraftSource | null, config: ProviderInput, };
 
-export type ProviderDraftResult = { source: ProviderDraftSource | null, tested_at: number, result: ProviderTestOutcome, };
+export type ProviderDraftResult = { unresolved_folders: Array<[MediaDomain, string | null]>, source: ProviderDraftSource | null, tested_at: number, result: ProviderTestOutcome, };
 
 export type ProviderDraftSource = { id: string, revision: number, };
 
@@ -1506,7 +1514,7 @@ export type ProviderTestObservation = { revision: number, tested_at: number, sta
 
 export type ProviderTestOutcome = IndexerTest | FeedTest | ClientTest | SabnzbdTest | VortexTest | NzbgetTest | TransmissionTest | LabelClientTest | FolderTest;
 
-export type ProviderTestResult = { provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
+export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, string | null]>, provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
 
 export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
@@ -1550,7 +1558,7 @@ export type QualityResetCommand = { id: string, media_type: MediaDomain, reset_t
 
 export type QualityResetInput = { media_type: MediaDomain, reset_titles: boolean, priority: CommandPriority, };
 
-export type QueueObservation = { can_mark_failed: boolean, failed: boolean, association: MediaTarget | null, receipt_id: string | null, processing: ProcessingStatus | null, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
+export type QueueObservation = { can_mark_failed: boolean, failed: boolean, association: MediaTarget | null, association_name: TargetName | null, receipt_id: string | null, processing: ProcessingStatus | null, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, q?: string, sort?: QueueSort, descending?: boolean, limit?: number, offset?: number, };
 
@@ -1583,7 +1591,7 @@ export type RecycleBinSettings = { media_type: MediaDomain, revision: number, pa
 
 export type RecycleBinSettingsUpdate = { revision: number, path: string | null, cleanup_days: number, };
 
-export type RefreshSchedule = { intent: RefreshScheduleIntent, requested_enabled: boolean | null, target: RefreshTarget, revision: number, provider_revision: number, enabled: boolean, interval_seconds: number, next_run_at: number, last_run_at: number | null, error_code: string | null, };
+export type RefreshSchedule = { provider_name: string | null, intent: RefreshScheduleIntent, requested_enabled: boolean | null, target: RefreshTarget, revision: number, provider_revision: number, enabled: boolean, interval_seconds: number, next_run_at: number, last_run_at: number | null, error_code: string | null, };
 
 export type RefreshScheduleDelete = { target: RefreshTarget, revision: number, };
 
@@ -1699,7 +1707,7 @@ export type RootObservationStatus = "available" | "inaccessible" | "timeout" | "
 
 export type RootQuery = { path?: string, limit?: number, offset?: number, };
 
-export type RssCandidate = { queue_grab_requested: boolean, client_attempts: Array<ClientAttempt>, origin: CandidateOrigin, id: string, command_id: string | null, source: RssTarget, title: string, target: ReleaseTarget | null, status: string, reasons: Array<string>, not_before: number | null, attempts: number, created_at: number, updated_at: number, error_code: string | null, };
+export type RssCandidate = { queue_grab_requested: boolean, client_attempts: Array<ClientAttempt>, origin: CandidateOrigin, id: string, command_id: string | null, source: RssTarget, indexer_name: string | null, client_name: string | null, title: string, target: ReleaseTarget | null, target_name: TargetName | null, status: string, reasons: Array<string>, not_before: number | null, attempts: number, created_at: number, updated_at: number, error_code: string | null, };
 
 export type RssCandidateQuery = { media_type?: MediaDomain, command_id?: string, status?: string, limit?: number, offset?: number, };
 
@@ -1771,7 +1779,7 @@ export type Score = { format_ids: Array<number>, score: number, };
 
 export type SearchCapability = { available: boolean, parameters: Array<string>, aggregate_ids: boolean, search_engine: SearchEngine, };
 
-export type SearchCommand = { id: string, mode: SearchMode, target: MediaTarget, source: RssTarget, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, fetched: number, fetch_complete: boolean, selected_client_id: string | null, selected_client_attempts: Array<ClientAttempt>, selected_candidate_id: string | null, selected_candidate_status: string | null, selected_candidate_error_code: string | null, selected_candidate_reasons: Array<string>, dispatch_completed_at: number | null, };
+export type SearchCommand = { id: string, mode: SearchMode, target: MediaTarget, target_name: TargetName | null, source: RssTarget, indexer_name: string | null, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, fetched: number, fetch_complete: boolean, selected_client_id: string | null, selected_client_name: string | null, selected_client_attempts: Array<ClientAttempt>, selected_candidate_id: string | null, selected_candidate_status: string | null, selected_candidate_error_code: string | null, selected_candidate_reasons: Array<string>, dispatch_completed_at: number | null, };
 
 export type SearchCommandInput = { request_id: string, mode: SearchMode, target: MediaTarget, indexer_id: string, indexer_revision: number, client_selection?: ClientSelection, client_id?: string, client_revision?: number, priority: CommandPriority, };
 
@@ -1785,7 +1793,7 @@ export type SearchResult = { id: string, command_id: string, metadata: ReleaseMe
 
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
-export type SeriesDetails = { runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
+export type SeriesDetails = { overview: string | null, first_aired: string | null, certification: string | null, rating: number | null, tmdb_id: number | null, runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
 
 export type SeriesLookupAdd = { tvdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, };
 
@@ -1843,11 +1851,19 @@ export type TagOwners = { ids: Array<number>, total: number, limit: number, offs
 
 export type TagOwnersQuery = { limit?: number, offset?: number, };
 
+export type TargetName = { title: string, year: number | null,
+/**
+ * In broadcast order; empty for a movie.
+ */
+episodes: Array<EpisodeName>, };
+
 export type TestStatus = "never_tested" | "success" | "failure";
 
 export type Theme = "light" | "dark" | "system";
 
 export type TimeStyle = "locale" | "twelve" | "twenty_four";
+
+export type TitleFolder = { folder: string | null, };
 
 export type TitleTranslation = {
 /**
@@ -1883,7 +1899,11 @@ export type TvMetadataSource = { source: string, series_id: number | null, revis
 
 export type TvMetadataUpdate = { revision: number, language: string, };
 
-export type TvNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_style: number | null, };
+export type TvNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_style: number | null,
+/**
+ * Present only when a saved format needs attention.
+ */
+format_problems?: Array<NamingFormatProblem>, };
 
 export type TvNamingExamples = { standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_examples: Array<MultiEpisodeNamingExample>, };
 

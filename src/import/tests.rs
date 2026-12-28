@@ -586,7 +586,10 @@ async fn restart_recovery() {
     checkpoint(&c, &id, "committed", Some(&stage))
         .await
         .unwrap();
+    let staged = dir.path(&format!("tv/.hrrdarr-import-{id}"));
+    assert!(std::path::Path::new(&staged).is_dir());
     plan.cleanup(&stage).unwrap();
+    assert!(!std::path::Path::new(&staged).exists());
     std::fs::write(dir.path("downloads/media"), b"new download at old path").unwrap();
     drop(c);
     drop(db);

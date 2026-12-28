@@ -34,6 +34,7 @@ Protocol gates are checked before category creation or submission. The current a
 | Share-limit command / inline add limits | API 2.0.1 / 2.8.1 | Earlier supported clients use a scoped follow-up command; inline-capable clients send limits with add. |
 | Inactive seeding limit | API 2.9.2+ | TV `use_inactive_seeding_time` sends release minutes as `inactiveSeedingTimeLimit` inline instead of `seedingTimeLimit`. Movie releases use elapsed time. A separate share-limit control omitting inactivity preserves and verifies its observed raw value, including sentinels. |
 | Multiple file-priority indexes | API 2.2+ | Earlier clients permit only one index per invocation. |
+| Pause and resume readback | All | The client publishes torrent state on its refresh timer (1.5 s by default), so an accepted stop or start first reads back as the old state. The readback repeats every 250 ms for up to 3 s and never resends the command; a state still unchanged then is `MutationUnknown`. |
 | Add report | API 2.14+ | `torrents/add` answers with `success_count`, `pending_count` and `failure_count` instead of `Ok.`. Added and pending torrents continue to the same identity readback; only failures, or 409 for a duplicate, mean rejected. Any other body is `MutationUnknown`. |
 | Share-limit action and mode | API 2.12+ / 2.15.3+ | `setShareLimits` also requires `shareLimitAction` and `shareLimitsMode`. The torrent's own values are sent back unchanged. |
 | Stopped/start endpoints | API 2.11+ | Use `stopped`, `stop`, `start`; earlier versions use `paused`, `pause`, `resume`. |
@@ -148,3 +149,17 @@ The public download item carries an optional static `diagnostic` enum, never a c
 Coherent completion forces ETA to zero. The client's unknown sentinel (8,640,000 seconds), negative/malformed values and values above 365 days remain null.
 
 A category move requires the exact torrent ID in the intended domain, a complete state, full progress and zero remaining bytes if supplied. The client checks these facts before provisioning, again before moving and after the move. A complete torrent already in the configured imported category satisfies the request without creating a category or repeating a move, including after an applied move lost its reply. Failed or ambiguous provisioning never proceeds to `setCategory`; an observed category creation may remain if a later check fails. Automatic torrent management can move remote files and external actors can still change a torrent between requests. No operation automatically retries a mutation.
+
+## Loopback observation on 2026-12-28
+
+With qBittorrent-nox 5.3.1.10 in a disposable profile using a username and password, the ignored
+`live_client_confirms_every_add_and_control` test passed ten rounds of add, share limits, force
+start, pause, resume and removal. Run this only against a disposable client. It removes test
+torrents with their data.
+
+A separate local adaptation of the download-processing fixture served a private TV torrent and
+preloaded its 1 MiB of content into the client save directory. With that directory mapped, the
+provider test passed, RSS submitted the torrent, the receipt reached observed, and refresh led to
+a complete import with identical library bytes. The first run with a stale fixture mapping stopped
+at `path_mapping_missing`. No external peers, live movie import or other client versions were
+exercised in this check.

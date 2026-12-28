@@ -457,11 +457,16 @@ impl Resolution {
         })
     }
 }
-/// A client path without a mapping is usable only when this host has it: the client runs here or
-/// shares the mount. The path is never searched for or adjusted.
-pub(crate) async fn exists_unmapped(path: &str) -> bool {
+// A remote client must never be able to nominate an arbitrary local file for a move.
+pub(crate) fn loopback(host: &str) -> bool {
+    host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+pub(crate) async fn exists_unmapped(host: &str, path: &str) -> bool {
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
-    if path.starts_with("//") {
+    if !loopback(host) || path.starts_with("//") {
         return false;
     }
     let Some(path) = crate::library::normalized_path(path) else {
@@ -632,7 +637,7 @@ pub(crate) async fn write(
                      remote_key=?,local_path=?,revision=revision+1
                      WHERE id=? AND media_type=? AND revision=?",
                     params![
-                        input.host, input.remote_path, kind, key, input.local_path,
+                        input.host.as_str(), input.remote_path, kind, key, input.local_path,
                         id, name(media), revision
                     ],
                 )
@@ -645,7 +650,7 @@ pub(crate) async fn write(
             tx.execute(
                 "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path)
                  VALUES(?,?,?,?,?,?)",
-                params![name(media), input.host, input.remote_path, kind, key, input.local_path],
+                params![name(media), input.host.as_str(), input.remote_path, kind, key, input.local_path],
             )
             .await?;
             tx.last_insert_rowid()
@@ -654,7 +659,7 @@ pub(crate) async fn write(
             return Err(conflict());
         }
         crate::health::download_roots_changed(&tx, Some(media)).await?;
-        crate::commands::requeue_mapping_blocked(&tx, media)
+        crate::commands::requeue_mapping_blocked(&tx, media, &input.host)
             .await
             .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"))?;
         read(&tx, media, id).await
@@ -775,6 +780,17 @@ async fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn only_loopback_clients_may_use_local_paths_directly() {
+        let path = std::env::temp_dir();
+        let path = path.to_str().unwrap();
+        for host in ["127.0.0.1", "localhost", "::1"] {
+            assert!(exists_unmapped(host, path).await);
+        }
+        assert!(!exists_unmapped("remote.example", path).await);
+        assert!(!exists_unmapped("localhost", "//server/share").await);
+    }
+
     #[test]
     fn foreign_path_boundaries_case_and_host_canonicalization() {
         for (base, path, expected) in [

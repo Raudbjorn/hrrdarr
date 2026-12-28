@@ -114,7 +114,7 @@ async fn upstream(
         // Explicit disabled retention settings keep this authentication/scope fixture safe under connection validation.
         "/api/v2/app/preferences" => {
             let unsafe_retention = state.mode.load(Ordering::SeqCst) == 3;
-            axum::Json(json!({"queueing_enabled":true,"max_ratio_enabled":unsafe_retention,"max_ratio":if unsafe_retention {1} else {-1},"max_seeding_time_enabled":false,"max_seeding_time":-1,"max_ratio_act":if unsafe_retention {1} else {0},"dht":false,"private_unused_value":SECRET})).into_response()
+            axum::Json(json!({"save_path":"/downloads","queueing_enabled":true,"max_ratio_enabled":unsafe_retention,"max_ratio":if unsafe_retention {1} else {-1},"max_seeding_time_enabled":false,"max_seeding_time":-1,"max_ratio_act":if unsafe_retention {1} else {0},"dht":false,"private_unused_value":SECRET})).into_response()
         }
         "/api/v2/torrents/categories" => axum::Json(
             json!({"tv":{"savePath":"/private/tv"},"movies":{"savePath":"/private/movies"}}),
@@ -204,6 +204,11 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
     let route = format!("/api/v1/providers/{provider_id}");
     let (status, result) = request(address, "POST", &format!("{route}/test"), "").await;
     assert_eq!(status, 200, "{result}");
+    // Category folders override the default and neither has a mapping here.
+    assert_eq!(
+        result["unresolved_folders"],
+        json!([["tv", "/private/tv"], ["movies", "/private/movies"]])
+    );
     assert_eq!(result["result"]["domains"], json!(["tv", "movies"]));
     assert!(result["result"].get("capabilities").is_none());
     assert_eq!(
@@ -381,7 +386,9 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
         .unwrap();
     assert_eq!(status, 409);
     let (_, current) = request(other, "GET", &route, "").await;
-    assert_eq!(current["test_status"], "never_tested");
+    // A rename preserves the authentication failure and rejects the stale probe.
+    assert_eq!(current["test_status"], "failure");
+    assert_eq!(current["last_test"]["error_code"], "authentication");
     // Config edits rebind existing incident history; the obsolete successful Test cannot recover it.
     for row in &mut history {
         row["revision"] = json!(2);
@@ -565,6 +572,7 @@ async fn bypass_and_expired_sid_reads_are_scoped_bounded_and_redacted() -> Resul
     // Run bypass after SID scenarios too: per-operation cookies must never become ambient credentials.
     for mode in [0, 1, 2, 3, 0] {
         let mut input = base.clone();
+        input["name"] = json!(format!("Auth fixture {}", uuid::Uuid::new_v4()));
         if mode != 0 {
             input["credentials"] = json!({"kind":"username_password","username":SESSION_USER,"password":SESSION_PASSWORD});
         }

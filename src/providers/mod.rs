@@ -56,7 +56,9 @@ mod tests;
 pub(crate) use crate::api::MAX_DOMAIN_CLIENTS;
 pub use dto::*;
 pub(crate) use error::{Error, Result};
-use error::{bad, capacity, conflict, corrupt, locked, missing};
+use error::{
+    bad, bad_endpoint, capacity, conflict, corrupt, credentials_required, invalid, locked, missing,
+};
 pub use scopes::*;
 pub use settings::*;
 
@@ -1325,6 +1327,7 @@ impl RefreshClient {
         provider_id: &str,
         revision: i64,
         indexer: (Uuid, i64),
+        receipt: Uuid,
         prepared: download::PreparedSubmission,
     ) -> std::result::Result<qbittorrent::AddOutcome, AutomationError> {
         fn before_add(mut error: AutomationError) -> AutomationError {
@@ -1358,6 +1361,7 @@ impl RefreshClient {
             .operation(provider.id)
             .map_err(|e| before_add(refresh_error(http_error(e).0)))?;
         operation.guard_revision(&context.db, &provider, Some(indexer));
+        operation.journal_add(receipt);
         let work = async {
             let result = match (&provider.settings, prepared) {
                 (settings, download::PreparedSubmission::Blackhole(prepared))
@@ -1805,7 +1809,7 @@ impl RefreshClient {
         .map_err(|_| RefreshError::new("path_mapping_missing", false))?;
         drop(connection);
         if resolution.mapping_id.is_none()
-            && !crate::remote_paths::exists_unmapped(&resolution.output).await
+            && !crate::remote_paths::exists_unmapped(host, &resolution.output).await
         {
             return Err(RefreshError::new("path_mapping_missing", false));
         }
@@ -1865,20 +1869,28 @@ fn validate(input: &ProviderInput) -> Result<()> {
     if input.name.trim().is_empty()
         || input.name.len() > 128
         || input.name.chars().any(char::is_control)
-        || !(1..=100).contains(&input.priority)
     {
-        return Err(bad());
+        return Err(invalid(
+            "Name: use 1 to 128 bytes without control characters",
+        ));
+    }
+    if !(1..=100).contains(&input.priority) {
+        return Err(invalid("Priority: use a number from 1 to 100"));
     }
     input.settings.validate()?;
     // Older versions accepted an ignored queue position. Keep those configurations
     // readable so they can be corrected, but refuse to save or test them anew.
     if !label_client::supports_priorities(&input.settings) {
-        return Err(bad());
+        return Err(invalid(
+            "Queue priority: this client cannot set one; choose Last",
+        ));
     }
     if let Change::Value(c) = &input.credentials
         && !c.valid(input.settings.implementation())
     {
-        return Err(bad());
+        return Err(invalid(
+            "Credentials: incomplete, too long or not the kind this provider uses",
+        ));
     }
     Ok(())
 }
@@ -2888,6 +2900,52 @@ pub(crate) async fn create(
     )
     .await
 }
+fn name_conflict() -> Error {
+    Error::Plain(
+        StatusCode::CONFLICT,
+        "provider_name_conflict",
+        "Name: another provider already uses this name",
+    )
+}
+
+/// Indexers and download clients are picked and reported by name, so each kind keeps its own
+/// unique names. Older databases may hold duplicates, which is why storage does not enforce it.
+/// V3 checks only the mounted domain: one manager may sync the same name to both
+/// applications, and neither application can see the other's entry.
+async fn name_available(
+    context: &Context,
+    conn: &Connection,
+    id: &str,
+    implementation: &str,
+    name: &str,
+) -> Result<()> {
+    let taken: i64 = conn
+        .query(
+            "SELECT EXISTS(
+                SELECT 1 FROM providers p JOIN provider_implementations i USING(implementation)
+                WHERE p.id<>?1 AND trim(p.name)=trim(?3) COLLATE NOCASE
+                AND i.kind=(SELECT kind FROM provider_implementations WHERE implementation=?2)
+                AND (?4 IS NULL OR EXISTS(
+                    SELECT 1 FROM provider_scopes WHERE provider_id=p.id AND media_type=?4
+                ))
+            )",
+            params![
+                id,
+                implementation,
+                name,
+                context.mounted_scopes().map(|(media, _)| media)
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    if taken != 0 {
+        return Err(name_conflict());
+    }
+    Ok(())
+}
 pub(crate) async fn create_with_options(
     context: Context,
     input: ProviderInput,
@@ -2908,6 +2966,7 @@ pub(crate) async fn create_with_options(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
+    name_available(&context, &tx, &id, input.settings.implementation(), &input.name).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
@@ -2958,6 +3017,10 @@ pub(crate) async fn update_with_options(
     {
         return Err(conflict());
     }
+    // Entries that already share a name stay editable; only a new name has to be free.
+    if !old.name.trim_matches(' ').eq_ignore_ascii_case(input.config.name.trim_matches(' ')) {
+        name_available(&context, &tx, &id, old.settings.implementation(), &input.config.name).await?;
+    }
     let secret = credentials(
         &context,
         &id,
@@ -2974,11 +3037,34 @@ pub(crate) async fn update_with_options(
     }
     write_scopes(&tx, &id, &input.config.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
+    if matches!(input.config.credentials, Change::Missing) {
+        keep_test(&tx, &id, &old).await?;
+    }
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
     changes.mark(&tx).await?;
     bounded(read(&tx, &id).await?.0)
     }.await;
     finish(tx, outcome).await
+}
+/// Every edit starts a new revision, and saved tests are bound to one. When the edit left the
+/// settings and credentials as they were tested (a rename, a priority, enabling), the last test
+/// still describes them: move it to the new revision instead of reporting "never tested".
+async fn keep_test(tx: &Connection, id: &str, old: &Provider) -> Result<()> {
+    let Some(test) = &old.last_test else {
+        return Ok(());
+    };
+    let (new, _) = read(tx, id).await?;
+    let text = |settings: &ProviderSettings| serde_json::to_string(settings).map_err(|_| corrupt());
+    if text(&new.settings)? != text(&old.settings)? {
+        return Ok(());
+    }
+    let status = match test.status {
+        TestStatus::Success => "success",
+        TestStatus::Failure => "failure",
+        TestStatus::NeverTested => return Ok(()),
+    };
+    tx.execute("INSERT INTO provider_tests(provider_id,config_revision,tested_at,status,error_code) VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET config_revision=excluded.config_revision,tested_at=excluded.tested_at,status=excluded.status,error_code=excluded.error_code",params![id,new.revision,test.tested_at,status,test.error_code.clone()]).await?;
+    Ok(())
 }
 async fn detail(
     State(context): State<Context>,
@@ -3275,6 +3361,14 @@ fn indexer_error(
         I::RateLimited {
             retry_after_seconds,
         } => http_error(operation.rate_limit(retry_after_seconds)),
+        I::TooManyItems => (
+            Error::Plain(
+                StatusCode::BAD_GATEWAY,
+                "response_too_large",
+                "Indexer response exceeds the 500-item limit",
+            ),
+            "response_too_large",
+        ),
         I::InvalidResponse => http_error(http::HttpError::InvalidResponse),
         I::Transport(error) => http_error(error),
     }
@@ -3302,6 +3396,23 @@ async fn check_dispatch_revision(
     {
         return Err(conflict());
     }
+    Ok(())
+}
+/// Durable evidence that the add for `receipt` was reached, so its adapter had just found the
+/// download absent. Repeated sends within one add keep the first row.
+async fn journal_add_dispatch(db: &Database, provider: &Provider, receipt: Uuid) -> Result<()> {
+    db.connect()
+        .await?
+        .execute(
+            "INSERT INTO rss_add_dispatches(candidate_id,client_id,client_revision,dispatched_at)
+             VALUES(?,?,?,unixepoch()) ON CONFLICT(candidate_id) DO NOTHING",
+            params![
+                receipt.to_string(),
+                provider.id.to_string(),
+                provider.revision
+            ],
+        )
+        .await?;
     Ok(())
 }
 async fn record_test(
@@ -3388,6 +3499,9 @@ async fn probe(
     settings: &ProviderSettings,
     credentials: &Option<Credentials>,
 ) -> std::result::Result<ProviderTestOutcome, (Error, &'static str)> {
+    if credentials.is_none() && settings.requires_credentials() {
+        return Err((credentials_required(), "invalid_request"));
+    }
     if settings.is_blackhole() {
         blackhole::test(settings)
             .await
@@ -3451,6 +3565,42 @@ async fn probe(
         .map_err(|e| indexer_error(e, operation))
     }
 }
+async fn unresolved_folders(
+    db: &Database,
+    settings: &ProviderSettings,
+    result: &ProviderTestOutcome,
+) -> Result<Vec<(MediaDomain, Option<String>)>> {
+    let folders = match result {
+        ProviderTestOutcome::DownloadClient(test) => &test.folders,
+        ProviderTestOutcome::UsenetClient(test) => &test.folders,
+        ProviderTestOutcome::NzbgetClient(test) => &test.folders,
+        _ => return Ok(Vec::new()),
+    };
+    let endpoint = url::Url::parse(settings.endpoint()).map_err(|_| bad())?;
+    let host =
+        crate::remote_paths::host(endpoint.host_str().ok_or_else(bad)?).map_err(|_| bad())?;
+    let mut warnings = Vec::new();
+    for (domain, folder) in folders {
+        if let Some(path) = folder {
+            let input = crate::remote_paths::ResolveInput {
+                host: host.clone(),
+                path: path.clone(),
+                direction: crate::remote_paths::Direction::RemoteToLocal,
+            };
+            let mapped = crate::remote_paths::resolve(&db.connect().await?, *domain, input).await;
+            if let Ok(mapped) = mapped
+                && (mapped.mapping_id.is_some() || crate::remote_paths::loopback(&host))
+                && let Some(local) = local_download_root(&mapped.output)
+                && crate::health::accessible_output(local).await
+            {
+                continue;
+            }
+        }
+        warnings.push((*domain, folder.clone()));
+    }
+    Ok(warnings)
+}
+
 async fn run_test(
     context: &Context,
     mut provider: Provider,
@@ -3715,6 +3865,8 @@ async fn run_test(
         operation.ensure_active().map_err(|e| http_error(e).0)?;
         match result {
             Ok(result) => {
+                let unresolved_folders =
+                    unresolved_folders(&context.db, &provider.settings, &result).await?;
                 let tested_at = record_test(
                     &context.db,
                     &provider,
@@ -3726,6 +3878,7 @@ async fn run_test(
                 )
                 .await?;
                 bounded(ProviderTestResult {
+                    unresolved_folders,
                     provider_id: provider.id,
                     revision: provider.revision,
                     tested_at,

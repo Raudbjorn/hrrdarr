@@ -464,7 +464,7 @@ async fn app_with(label: &str, usenet: bool) -> App {
             Value::Null,
         )
     })) {
-        let mut body = json!({"name":"owned","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }
@@ -896,10 +896,10 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
             .unwrap();
     let receipt = wait_candidate(
         &app,
-        "an unconfirmed add must surface for attention",
+        "a lost add must be found again",
         deadline.saturating_duration_since(tokio::time::Instant::now()),
         REQUEST_TIMEOUT,
-        &["needs_attention"],
+        &["observed"],
     )
     .await;
     assert_eq!(receipt["id"], pending["id"]);
@@ -907,8 +907,9 @@ async fn lost_torrent_add_response_is_reconciled_without_a_second_submission() {
         count(&app.db, "SELECT count(*) FROM import_history").await,
         0
     );
-    // The torrent was found by its info hash, but an uncertain add is never silently promoted.
-    assert_eq!(receipt["error_code"], "presence_unconfirmed");
+    // Reasoning: was presence_unconfirmed. The add was journaled as sent after an absence check,
+    // so its hash is adopted. No refresh runs here, so nothing is imported yet.
+    assert!(receipt["error_code"].is_null(), "{receipt}");
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
     // The mock marks a transfer complete only when Aria2 lists it after the lost reply.
@@ -948,7 +949,7 @@ async fn provider_api_validates_and_tests_aria2_configuration() {
     let base = &app.base;
     let origin = app.state.origin.lock().unwrap().clone();
     let create = |settings: Value, credentials: Value| {
-        let mut body = json!({"name":"dg","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("dg {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }

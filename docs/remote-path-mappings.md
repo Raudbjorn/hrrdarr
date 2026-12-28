@@ -69,11 +69,18 @@ That preview still enforces source identity, no-follow traversal, target ownersh
 and destination constraints. Translation alone grants no filesystem authority.
 This endpoint does not bypass durable client submissions. Automatic download processing
 now consumes these mappings separately: it resolves each completed download's client path
-remote-to-local. When no mapping matches, the client's path is used unchanged if this host has it,
-so a client on the same host, or a container that shares the mount at the same path, needs no mapping.
-`path_mapping_missing` means that no mapping matched and the path is not on this host.
-Creating or updating a mapping requeues up to 100 of the newest imports in that library that
-are blocked by `path_mapping_missing` or `path_mapping_changed`. Receipts held by a downloaded-folder
+remote-to-local. Loopback clients (localhost, 127.0.0.0/8 and ::1) may use an existing local
+path directly. No identity mapping is needed. All other hosts require a mapping even when
+the reported path also exists here. This prevents a remote client from selecting local files.
+A missing mapping blocks the import with `path_mapping_missing` when direct use is unavailable.
+The importer still validates readability, ownership and file identity.
+
+The saved and draft tests for qBittorrent, SABnzbd and NZBGet return `unresolved_folders` pairs
+with the media domain and the client folder, or null when the folder could not be determined.
+Test probes the configured directory. A particular job may report a different path.
+Queue and receipt views allow a manual retry. Saving a mapping checks the newest 100 eligible
+path-blocked receipts in that domain and retries those for the same host.
+Receipts held by a downloaded-folder
 scan are left to that scan.
 `path_mapping_changed` means the captured mapping failed revalidation while recording
 a preparation failure. A newer revision can still match the same host and remote path
