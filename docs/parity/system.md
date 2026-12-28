@@ -362,6 +362,7 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 - Titles carry status, genres, original language, network or studio, sort, clean and slug titles; series also carry their IMDb ID and airing times ([#363][i363]). [Airing times](../../src/compat_v3/library/titles.rs) come from episode instants, unknown facts are left out, and the slug is derived from the title because the catalog slug is not stored. Lookups return the catalog details, including seasons. Images and series ratings, certification and air time are not stored and stay absent. [Stored facts](../../tests/v3_contract/library/facts.rs) are checked in both applications.
 - A lookup result that is already in the library carries its library ID, path, monitoring, seasons and files ([#400][i400]). `PUT series` and `PUT movie` also take the ID from the body, as request managers send it. Catalog facts in an update are ignored; changed titles, paths and identities are still refused. The [add, look up and update sequence](../../tests/v3_contract/library/lookup.rs) runs in both applications.
 - The command route starts the native operation behind each upstream name: episode, movie, missing and cutoff searches, RSS and list syncs, download refresh, renames, downloaded scans, collection refresh, backup, health and release checks ([#336][i336]). [One V3 command](../../src/compat_v3/library/command/batches.rs) can stand for several native commands or for none, with a message saying why (0174). Bulk searches start up to 256 titles, longest unsearched first, and leave a quarter of the command pool free. Cancelling stops only the commands it started. Unsupported names are refused by name. [Command starts](../../tests/library_suite/wanted_api.rs) cover both applications.
+- The manual import preview lists up to 1,000 media files under one folder, so a download root can be opened as a whole ([#365][i365]). A larger folder is refused with 413 and a message that names the limit. See the [preview checks](../../tests/v3_contract/library/manual.rs).
 
 **Release decisions and profiles ([#136][i136]).** The [route checks](../../tests/v3_contract/system.rs) compare 35 decision operations per mount with this manifest. At `88dea48d73b679b2a77feba25d8d3e02401efd10`, `cargo test --locked --test v3_contract` passed all 44 tests with both pinned schemas, including api.104–106 and api.112–114. [Parsing](../../tests/v3_contract/library/parse.rs) distinguishes TV packs, multiple episodes, ambiguous matches and movie remakes with editions. [Profile and size writes](../../tests/v3_contract/activity/edits.rs), [quality profiles](../../tests/v3_contract/catalog.rs) and [format edits](../../tests/v3_contract/catalog/formats.rs) exercise independent catalog edits, bulk validation, delay ordering, TV pack rules and movie languages. Sonarr returns 202 on bulk quality updates despite the inventory's 200. Radarr returns 200. Both mounts preserve the native indexer restriction on a release profile. A write cannot drop it, replace it or flatten an unresolved or multi-indexer rule. The movie adapter also refuses to erase hidden size settings.
 
@@ -1114,6 +1115,7 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i393]: https://github.com/Raudbjorn/hrrdarr/issues/393
 [i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
 [i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
+[i365]: https://github.com/Raudbjorn/hrrdarr/issues/365
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
 [i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
@@ -1188,6 +1190,7 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i393]: https://github.com/Raudbjorn/hrrdarr/issues/393
 [i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
 [i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
+[i365]: https://github.com/Raudbjorn/hrrdarr/issues/365
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
 [i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398

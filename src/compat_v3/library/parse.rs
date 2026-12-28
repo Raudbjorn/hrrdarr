@@ -27,64 +27,78 @@ pub(in crate::v3) async fn read(State(app): State<Application>, raw: RawQuery) -
     if title.trim().is_empty() || title.len() > 1024 || title.chars().any(char::is_control) {
         return Err(invalid());
     }
-    Ok(Json(diagnostic(&app, title).await?))
+    let diagnostics = Diagnostics::load(&app).await?;
+    Ok(Json(diagnostics.title(&app, title).await?))
 }
 
-pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value> {
-    let mut result = json!({"title":title});
-    if app.is_tv() {
-        let matched = crate::parse::tv_diagnostic(app.db.clone(), title.clone())
+/// What matching a release title needs from the library, read once for any number of titles.
+pub(super) struct Diagnostics {
+    titles: crate::parse::Titles,
+    qualities: Vec<qualities::Definition>,
+}
+impl Diagnostics {
+    pub(super) async fn load(app: &Application) -> Result<Self> {
+        let titles = crate::parse::Titles::load(&app.db, app.is_tv())
             .await
             .map_err(Failure::native)?;
-        if let Some(parsed) = matched.parsed {
-            let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
-            if let Some(group) = parser::release_group(&title, true) {
-                info["releaseGroup"] = json!(group);
-            }
-            if let Some(hash) = parser::release_hash(&title) {
-                info["releaseHash"] = json!(hash);
-            }
-            quality_info(app, &parsed, &mut info).await?;
-            episode_numbers(&mut info, parsed.numbering)?;
-            result["parsedEpisodeInfo"] = info;
-        }
-        if let Some(series) = matched.series {
-            let id = wire_id(series.id)?;
-            result["series"] = json!({"id":id,"title":series.title});
-            let mut episodes = vec![];
-            for e in matched.episodes {
-                episodes.push(json!({"id":wire_id(e.id)?,"seriesId":id,"seasonNumber":wire_id(e.season)?,"episodeNumber":wire_id(e.number)?}));
-            }
-            result["episodes"] = json!(episodes);
-        }
-    } else {
-        let matched = crate::parse::movie_diagnostic(app.db.clone(), title.clone())
+        let c = app.db.connect().await?;
+        let qualities = qualities::fetch(&c, app.media(), false)
             .await
-            .map_err(Failure::native)?;
-        if let Some(parsed) = matched.parsed {
-            let mut info = json!({"releaseTitle":title,"movieTitle":parsed.title,"movieTitles":[parsed.title],"primaryMovieTitle":parsed.title,"year":parsed.year,"edition":parsed.edition});
-            if let Some(group) = parser::release_group(&title, false) {
-                info["releaseGroup"] = json!(group);
-            }
-            quality_info(app, &parsed, &mut info).await?;
-            result["parsedMovieInfo"] = info;
-        }
-        if let Some(movie) = matched.movie {
-            result["movie"] =
-                json!({"id":wire_id(movie.id)?,"title":movie.title,"year":movie.year});
-        }
+            .map_err(|_| unavailable())?;
+        Ok(Self { titles, qualities })
     }
-    Ok(result)
+    pub(super) async fn title(&self, app: &Application, title: String) -> Result<Value> {
+        let mut result = json!({"title":title});
+        if app.is_tv() {
+            let matched = self
+                .titles
+                .tv(title.clone())
+                .await
+                .map_err(Failure::native)?;
+            if let Some(parsed) = matched.parsed {
+                let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
+                if let Some(group) = parser::release_group(&title, true) {
+                    info["releaseGroup"] = json!(group);
+                }
+                if let Some(hash) = parser::release_hash(&title) {
+                    info["releaseHash"] = json!(hash);
+                }
+                quality_info(&self.qualities, &parsed, &mut info);
+                episode_numbers(&mut info, parsed.numbering)?;
+                result["parsedEpisodeInfo"] = info;
+            }
+            if let Some(series) = matched.series {
+                let id = wire_id(series.id)?;
+                result["series"] = json!({"id":id,"title":series.title});
+                let mut episodes = vec![];
+                for e in matched.episodes {
+                    episodes.push(json!({"id":wire_id(e.id)?,"seriesId":id,"seasonNumber":wire_id(e.season)?,"episodeNumber":wire_id(e.number)?}));
+                }
+                result["episodes"] = json!(episodes);
+            }
+        } else {
+            let matched = self.titles.movie(title.clone());
+            if let Some(parsed) = matched.parsed {
+                let mut info = json!({"releaseTitle":title,"movieTitle":parsed.title,"movieTitles":[parsed.title],"primaryMovieTitle":parsed.title,"year":parsed.year,"edition":parsed.edition});
+                if let Some(group) = parser::release_group(&title, false) {
+                    info["releaseGroup"] = json!(group);
+                }
+                quality_info(&self.qualities, &parsed, &mut info);
+                result["parsedMovieInfo"] = info;
+            }
+            if let Some(movie) = matched.movie {
+                result["movie"] =
+                    json!({"id":wire_id(movie.id)?,"title":movie.title,"year":movie.year});
+            }
+        }
+        Ok(result)
+    }
 }
 
-async fn quality_info(app: &Application, parsed: &ParsedRelease, info: &mut Value) -> Result<()> {
+fn quality_info(catalog: &[qualities::Definition], parsed: &ParsedRelease, info: &mut Value) {
     let Some(name) = &parsed.quality_name else {
-        return Ok(());
+        return;
     };
-    let c = app.db.connect().await?;
-    let catalog = qualities::fetch(&c, app.media(), false)
-        .await
-        .map_err(|_| unavailable())?;
     if let Some(definition) = catalog
         .iter()
         .find(|entry| entry.quality.name.eq_ignore_ascii_case(name))
@@ -96,7 +110,6 @@ async fn quality_info(app: &Application, parsed: &ParsedRelease, info: &mut Valu
         }
         info["quality"] = model;
     }
-    Ok(())
 }
 
 pub(in crate::v3) fn episode_numbers(info: &mut Value, numbering: Option<Numbering>) -> Result<()> {
