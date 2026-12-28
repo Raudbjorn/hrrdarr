@@ -1471,7 +1471,10 @@ async fn movie_language_policy_is_enforced_at_search_and_grab() {
     let (base, server, client) = app(db.clone()).await;
     let (indexer, download) = providers(&base, &remote_base).await;
     let runtime = commands::start(db.clone(), client).await.unwrap();
-    for language in [-2, 1, -1] {
+    c.execute("UPDATE movie_metadata SET original_language=1", ())
+        .await
+        .unwrap();
+    for language in [57, 2, -1] {
         c.execute(
             "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
             [language],
@@ -1494,8 +1497,7 @@ async fn movie_language_policy_is_enforced_at_search_and_grab() {
                 offer["decision"]["disposition"],
                 if language == -1 { "accept" } else { "reject" }
             );
-            // These filenames have no audio evidence: real language matching now
-            // reports a mismatch instead of the former blanket unsupported guard.
+            // These filenames name no language, so they count as the movie's own, English.
             assert_eq!(
                 offer["decision"]["reasons"]
                     .as_array()
@@ -1513,7 +1515,7 @@ async fn movie_language_policy_is_enforced_at_search_and_grab() {
             continue;
         }
         // A previously accepted Any offer cannot bypass a newly restrictive policy.
-        for restrictive in [-2, 1] {
+        for restrictive in [57, 2] {
             c.execute(
                 "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
                 [restrictive],
