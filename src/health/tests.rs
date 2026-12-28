@@ -2718,6 +2718,39 @@ async fn drain_deliveries(
         .unwrap();
     out
 }
+/// #466: a check that moved to System keeps notifying only the connections it always notified.
+#[tokio::test]
+async fn system_checks_keep_the_notification_audience_they_had() {
+    let (_s, db, c) = fixture_all().await;
+    let db = std::sync::Arc::new(db);
+    c.execute_batch(&format!(
+        "INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES('{ALL_TARGET}','TV','webhook','{{}}',1,1),('{ERROR_TARGET}','movies','webhook','{{}}',1,1);
+        INSERT INTO notification_scopes(notification_id,media_type,on_health_issue,on_health_restored,include_health_warnings) VALUES('{ALL_TARGET}','tv',1,1,1),('{ERROR_TARGET}','movies',1,1,1);"
+    ))
+    .await
+    .unwrap();
+    for (key, expected) in [
+        ("release_branch", &["movies"][..]),
+        ("sqlite_version", &["movies"]),
+        ("password_reset_token", &["tv"]),
+        ("system_time", &["tv", "movies"]),
+    ] {
+        for kind in ["health_issue", "health_restored"] {
+            c.execute(
+                "INSERT INTO notification_events(kind,scope,payload_json,created_at) VALUES(?,'system',json_object('check_key',?,'severity',3,'message','x'),1)",
+                params![kind, key],
+            )
+            .await
+            .unwrap();
+            let told: Vec<_> = drain_deliveries(&db, &c)
+                .await
+                .into_iter()
+                .map(|(_, media, ..)| media)
+                .collect();
+            assert_eq!(told, expected, "{key} {kind}");
+        }
+    }
+}
 fn observed(
     cmd: &HealthCommand,
     tv: Option<HealthSeverity>,
