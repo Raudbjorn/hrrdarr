@@ -653,4 +653,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "rss_rejected_matches",
         include_str!("../../migrations/0174_rss_rejected_matches.sql"),
     ),
+    (
+        "series_document_facts",
+        include_str!("../../migrations/0175_series_document_facts.sql"),
+    ),
 ];
