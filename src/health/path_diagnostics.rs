@@ -177,6 +177,33 @@ fn receipt_marker(code: &str) -> Result<Option<Finding>> {
         other => path_code(other, true).map(Some),
     }
 }
+/// A receipt's own error when it carries no measured path cause. The codes are the closed set of
+/// `download_processing.error_code`; only some of them say anything about paths.
+fn receipt_error(code: &str) -> Result<Option<Finding>> {
+    match code {
+        "path_mapping_missing"
+        | "path_mapping_changed"
+        | "source_unavailable"
+        | "import_failed"
+        | "import_conflict" => Ok(Some(GENERIC)),
+        // Decisions about the release, the client's own state, and work that is retried.
+        "quality_rejected"
+        | "target_changed"
+        | "unsupported_download"
+        | "ambiguous_files"
+        | "invalid_download_files"
+        | "processing_disabled"
+        | "provider_changed"
+        | "download_not_complete"
+        | "download_failed"
+        | "download_unavailable"
+        | "download_timeout"
+        | "import_busy"
+        | "interrupted"
+        | "storage_error" => Ok(None),
+        _ => Err("check_failed"),
+    }
+}
 fn receipt_reasons(raw: &str) -> Result<(bool, Option<Finding>)> {
     let reasons: Vec<String> = serde_json::from_str(raw).map_err(|_| "check_failed")?;
     if reasons.len() > 64
@@ -413,20 +440,7 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
             }
             match diagnosed {
                 Some(finding) => Ok(Some(finding)),
-                None if matches!(
-                    error.as_deref(),
-                    Some(
-                        "path_mapping_missing"
-                            | "path_mapping_changed"
-                            | "source_unavailable"
-                            | "import_failed"
-                            | "import_conflict"
-                    )
-                ) =>
-                {
-                    Ok(Some(GENERIC))
-                }
-                None => Err("check_failed"),
+                None => receipt_error(error.as_deref().ok_or("check_failed")?),
             }
         })();
         evidence.record(result);
@@ -794,6 +808,23 @@ mod tests {
             malformed[field] = value;
             assert!(valid_plan(&malformed.to_string()).is_err());
         }
+    }
+    #[test]
+    fn every_stored_receipt_error_is_classified() {
+        let schema = include_str!("../../docs/architecture/schema.snapshot.sql");
+        let table = &schema[schema.find("CREATE TABLE download_processing (").unwrap()..];
+        let list = &table[table.find("error_code IN (").unwrap() + "error_code IN (".len()..];
+        let codes: Vec<_> = list[..list.find(')').unwrap()]
+            .split(',')
+            .map(|code| code.trim().trim_matches('\''))
+            .collect();
+        assert!(codes.len() > 15, "{codes:?}");
+        for code in codes {
+            assert!(receipt_error(code).is_ok(), "{code}");
+        }
+        assert!(receipt_error("quality_rejected").unwrap().is_none());
+        assert!(receipt_error("path_mapping_missing").unwrap().is_some());
+        assert_eq!(receipt_error("unknown_code").err(), Some("check_failed"));
     }
     #[test]
     fn marker_validation_never_hides_corrupt_evidence() {

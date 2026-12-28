@@ -1203,7 +1203,11 @@ async fn legacy_revision_marker_conflict_preserves_sources() {
 
 async fn linked_preview_retains_prior_path_diagnosis() {
     for movie in [false, true] {
-        for marker in ["hc021_source_missing_prepare", "hc021_unresolved_attempt"] {
+        for (marker, error) in [
+            ("hc021_source_missing_prepare", "source_unavailable"),
+            ("hc021_unresolved_attempt", "interrupted"),
+            ("hc021_unresolved_attempt", "quality_rejected"),
+        ] {
             let dir = Scratch::new();
             let db = dir.database().await;
             let mut input = fixture(&dir, &db, movie, false).await;
@@ -1221,20 +1225,18 @@ async fn linked_preview_retains_prior_path_diagnosis() {
                 Err("check_failed")
             );
             let reasons = serde_json::to_string(&[marker]).unwrap();
-            let error = if marker == "hc021_source_missing_prepare" {
-                "source_unavailable"
-            } else {
-                "interrupted"
-            };
             c.execute("UPDATE download_processing SET status='blocked',error_code=?,reasons_json=? WHERE candidate_id=? AND status='checking'", params![error,reasons.clone(),candidate.clone()]).await.unwrap();
             let expected = if marker == "hc021_source_missing_prepare" {
                 Ok(Some("path_import_unavailable"))
             } else {
                 Err("check_failed")
             };
+            // A blocked receipt has settled: without a path cause it is no path problem. Only an
+            // attempt still in progress stays unknown (#439).
             assert_eq!(
                 crate::health::retained_path_diagnostic(&db, domain).await,
-                expected
+                expected.or(Ok(None)),
+                "{error}"
             );
             c.execute("UPDATE download_processing SET status='queued',preflight_attempts=0,error_code=NULL WHERE candidate_id=? AND status='blocked'", [candidate.clone()]).await.unwrap();
             c.execute("UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=2 WHERE candidate_id=? AND status='queued'", [candidate.clone()]).await.unwrap();

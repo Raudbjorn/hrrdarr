@@ -77,7 +77,7 @@ try{
  await health.getByRole('button',{name:'Run all health checks',exact:true}).click();
  const admissionResponse=await admitted;assert.equal(admissionResponse.status(),202);checkAdmission(await admissionResponse.json(),'all');
 
- const allRequest=health.getByRole('region',{name:'Manual health requests'}).getByRole('article').filter({has:page.getByRole('heading',{name:/Request \d+: all —/})});
+ const allRequest=health.getByRole('region',{name:'Manual health requests'}).getByRole('article').filter({has:page.getByRole('heading',{name:/Request \d+: All checks/})});
  await allRequest.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();
  assert.equal(await health.getByRole('region',{name:'Registered check coverage'}).getByRole('article').count(),16);
  assert.deepEqual(errors,[]);
