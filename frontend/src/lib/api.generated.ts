@@ -1171,7 +1171,7 @@ export type MoveConfirmation = { preview_id: string, confirm: boolean, };
 
 export type MoveItem = { owner_id: number, source: string, destination: string, recovery: string | null, file_count: number, bytes: number, phase: string, error_code: string | null, };
 
-export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, };
+export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, folder_name?: string, };
 
 export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
