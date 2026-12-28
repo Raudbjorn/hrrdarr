@@ -564,13 +564,12 @@ async fn artwork_targets(
 
 async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> Result<Vec<Target>> {
     let media = consumer.media();
-    let table = if media == "tv" { "series" } else { "movies" };
-    let Some(row) = c
-        .query(&format!("SELECT path FROM {table} WHERE id=?"), [owner])
-        .await?
-        .next()
-        .await?
-    else {
+    let sql = if media == "tv" {
+        "SELECT path, EXISTS(SELECT 1 FROM episode_files WHERE series_id=?1) FROM series WHERE id=?1"
+    } else {
+        "SELECT path, EXISTS(SELECT 1 FROM movie_files WHERE movie_id=?1) FROM movies WHERE id=?1"
+    };
+    let Some(row) = c.query(sql, [owner]).await?.next().await? else {
         return Ok(vec![]);
     };
     let path: String = row.get(0)?;
@@ -582,13 +581,34 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> R
     let root: i64 = c
         .query(
             "SELECT id FROM root_folders WHERE media_type=? AND path=?",
-            params![media, parent],
+            params![media, parent.as_str()],
         )
         .await?
         .next()
         .await?
         .ok_or(Error(StatusCode::CONFLICT, "metadata_root_folder_missing"))?
         .get(0)?;
+    // Only a missing child under an accessible root is normal before the first import.
+    if row.get::<i64>(1)? == 0 {
+        import::validate_path(&path).map_err(|_| invalid())?;
+        let leaf = FsPath::new(&path)
+            .file_name()
+            .ok_or_else(invalid)?
+            .to_owned();
+        let absent = tokio::task::spawn_blocking(move || {
+            import::filesystem_directory(FsPath::new(&parent)).is_ok_and(|dir| {
+                matches!(
+                    fs::statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW),
+                    Err(Errno::NOENT)
+                )
+            })
+        })
+        .await
+        .map_err(|_| unavailable())?;
+        if absent {
+            return Ok(vec![]);
+        }
+    }
     let setting = consumer.setting(c).await?;
     let (revision, options) = (setting.revision, setting.options);
     let on = |option| options.on(option);
