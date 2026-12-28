@@ -235,12 +235,12 @@ pub(crate) async fn read_for_client(
     id: Option<i64>,
     movie_id: Option<i64>,
     metadata_id: Option<i64>,
-) -> std::result::Result<Vec<Credit>, StatusCode> {
+) -> std::result::Result<Vec<Credit>, axum::response::Response> {
     if let Some(id) = id {
         return detail(State(db), Ok(Path(id)))
             .await
             .map(|Json(item)| vec![item])
-            .map_err(|e| e.0);
+            .map_err(axum::response::IntoResponse::into_response);
     }
     let Json(page) = list(
         State(db),
@@ -252,9 +252,11 @@ pub(crate) async fn read_for_client(
         })),
     )
     .await
-    .map_err(|e| e.0)?;
+    .map_err(axum::response::IntoResponse::into_response)?;
     if page.total != page.items.len() as i64 {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        return Err(axum::response::IntoResponse::into_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ));
     }
     Ok(page.items)
 }

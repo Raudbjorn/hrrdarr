@@ -50,6 +50,6 @@ pub(in crate::v3) async fn many(
 async fn remove(app: &Application, ids: Vec<i64>) -> Result {
     native::remove_memberships(&app.db, app.domain, ids)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     Ok(Json(Value::Null))
 }
