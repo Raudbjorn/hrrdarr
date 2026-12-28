@@ -1993,6 +1993,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_push = format!("DROP TRIGGER release_push_episode; {}", &source[start..end]);
                 previous_push.as_str()
             }
+            "scan_client_files" => {
+                "ALTER TABLE downloaded_scan_commands DROP COLUMN client_files_json;"
+            }
             "queue_refresh_failure" => "DROP TRIGGER queue_refresh_failure;
                 DROP TRIGGER queue_refresh_recovered; DROP TABLE queue_refresh_failures;",
             "member_search" => {

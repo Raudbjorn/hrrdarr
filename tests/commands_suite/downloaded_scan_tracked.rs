@@ -2231,6 +2231,10 @@ async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
     let mut all: Vec<&str> = files.iter().map(String::as_str).collect();
     all.push(&sample);
     let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &all).await;
+    // A better file of another download in the same folder is not this download's to import.
+    let foreign = "Harbor.S01E02.PROPER.1080p.WEB-DL.flv";
+    let foreign_path = f.h.dir("client-a").join(title).join(foreign);
+    write(&foreign_path, &payload(9));
 
     // Stop after the first file. The receipt is not imported while episodes are missing.
     let partial = tokio::time::timeout(WAIT, async {
@@ -2263,6 +2267,9 @@ async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
     );
     let expected: Vec<_> = names.into_iter().map(Some).collect();
     assert_eq!(episode_paths(&f).await, expected);
+    let children = by_path(&f.h.children("tv", id, "?limit=100").await);
+    assert_eq!(children[foreign]["reasons"], json!(["not_in_download"]));
+    assert!(foreign_path.is_file());
     // One history event for each file, and the client's own files stay where they are.
     assert_eq!(
         f.h.count("SELECT count(*) FROM import_history", vec![])

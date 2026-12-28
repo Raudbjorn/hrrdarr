@@ -1697,6 +1697,19 @@ async fn live(c: &Connection, claim: &ScanClaim) -> std::result::Result<(), Fail
         Fence::Stale => Err(Failure::Stale),
     }
 }
+/// The video files the download client listed, when the scan was started for its download.
+async fn client_files(
+    c: &Connection,
+    id: Uuid,
+) -> std::result::Result<Option<HashSet<String>>, Failure> {
+    let sql = "SELECT client_files_json FROM downloaded_scan_commands WHERE id=?";
+    let row = c.query(sql, [id.hyphenated().to_string()]).await?;
+    let row = { row }.next().await?.ok_or(Failure::Stale)?;
+    row.get::<Option<String>>(0)?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(|_| Failure::Fail("scan_facts_invalid"))
+}
 /// What a completed import read from a source path.
 struct ImportedSource {
     size: i64,
@@ -1894,6 +1907,7 @@ async fn discover(
         .envelope_json(claim.media)
         .map_err(|e| path_failure(&e))?;
     let tv = claim.media == MediaDomain::Tv;
+    let client_files = client_files(&c, claim.id).await?;
     let mut history = imported_sources(&c, &claim.path).await?;
     let folder_root = std::path::Path::new(&claim.path)
         .file_name()
@@ -1936,6 +1950,16 @@ async fn discover(
                 }
                 .into(),
             ]);
+            items.push(item);
+            continue;
+        }
+        // The folder can hold files of another download, which this one must not claim.
+        let extension = item.relative_path.rsplit_once('.').map(|(_, e)| e);
+        if extension.is_some_and(|e| scan_extension_supported(e, tv))
+            && let Some(files) = &client_files
+            && !files.contains(&item.relative_path)
+        {
+            item.state = Verdict::Rejected(vec!["not_in_download".into()]);
             items.push(item);
             continue;
         }

@@ -1014,12 +1014,22 @@ pub(super) async fn run(
     }
     Ok(())
 }
-/// The file or folder that holds this download and nothing else, or why there is none.
+/// The most bytes of file names one scan can carry.
+const MAX_CLIENT_FILES_BYTES: usize = 1024 * 1024;
+#[derive(Debug, PartialEq)]
+struct DownloadRoot {
+    path: String,
+    /// The video files the client listed below `path`. Another download can keep files in the same
+    /// folder, so the scan takes only these. None when `path` is a file or belongs to this download.
+    files: Option<Vec<String>>,
+}
+/// The file or folder that holds this download, or why there is none.
 fn download_root(
     details: &crate::providers::download::DownloadDetails,
-) -> std::result::Result<String, Refusal> {
+) -> std::result::Result<DownloadRoot, Refusal> {
     let conflict = |code| Refusal::Error(Error(StatusCode::CONFLICT, code));
     let mut roots = std::collections::BTreeSet::new();
+    let mut listed = Vec::new();
     for file in &details.files {
         let parts: Vec<_> = file.name.split(['/', '\\']).collect();
         if parts
@@ -1028,17 +1038,20 @@ fn download_root(
         {
             return Err(conflict("invalid_download_files"));
         }
+        let video = parts[parts.len() - 1]
+            .rsplit_once('.')
+            .is_some_and(|(_, e)| crate::search::downloaded::scan_extension_supported(e, true));
         if file.progress < 1.0 {
             if file.priority != 0 {
                 return Err(conflict("download_not_complete"));
             }
             // The scan reads the folder, so it would take an unfinished file for a whole one.
-            let video = parts[parts.len() - 1]
-                .rsplit_once('.')
-                .is_some_and(|(_, e)| crate::search::downloaded::scan_extension_supported(e, true));
             if video {
                 return Err(Refusal::Reason("download_partly_selected"));
             }
+        }
+        if video && parts.len() > 1 {
+            listed.push(parts[1..].join("/"));
         }
         roots.insert(parts[0]);
     }
@@ -1047,15 +1060,22 @@ fn download_root(
         return Err(conflict("invalid_download_files"));
     }
     if details.own_folder {
-        return Ok(folder.to_owned());
+        return Ok(DownloadRoot {
+            path: folder.to_owned(),
+            files: None,
+        });
     }
+    let single = details.files.iter().any(|f| !f.name.contains(['/', '\\']));
     let separator = if details.save_path.contains('\\') {
         '\\'
     } else {
         '/'
     };
     match roots.first() {
-        Some(root) if roots.len() == 1 => Ok(format!("{folder}{separator}{root}")),
+        Some(root) if roots.len() == 1 => Ok(DownloadRoot {
+            path: format!("{folder}{separator}{root}"),
+            files: (!single).then_some(listed),
+        }),
         // Loose files share their folder with other downloads, which a scan would import too.
         _ => Err(Refusal::Reason("download_without_folder")),
     }
@@ -1083,7 +1103,7 @@ async fn hand_to_scan(
     local_watch: bool,
     details: &crate::providers::download::DownloadDetails,
 ) -> Result<()> {
-    let root = match download_root(details) {
+    let DownloadRoot { path: root, files } = match download_root(details) {
         Ok(root) => root,
         Err(Refusal::Error(error)) => return Err(error),
         Err(Refusal::Reason(reason)) => {
@@ -1116,6 +1136,15 @@ async fn hand_to_scan(
         .await;
     }
     let path = mapped.output.trim_end_matches('/').to_owned();
+    let files = files
+        .map(|files| serde_json::to_string(&files).map_err(|_| bad()))
+        .transpose()?;
+    if files
+        .as_ref()
+        .is_some_and(|f| f.len() > MAX_CLIENT_FILES_BYTES)
+    {
+        return Err(Error(StatusCode::CONFLICT, "invalid_download_files"));
+    }
     let attempt = item.total_preflight_attempts;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1149,7 +1178,7 @@ async fn hand_to_scan(
                 return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"));
             }
             tx.execute(
-                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at) VALUES(?,?,?,'copy',?,?,0,?,?,?)",
+                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,client_files_json) VALUES(?,?,?,'copy',?,?,0,?,?,?,?)",
                 params![
                     handoff_scan(item.receipt_id, attempt).to_string(),
                     domain(media(&item.target)),
@@ -1158,7 +1187,8 @@ async fn hand_to_scan(
                     item.remote_id.clone(),
                     timestamp,
                     timestamp,
-                    timestamp
+                    timestamp,
+                    files
                 ],
             )
             .await?;
@@ -1557,7 +1587,10 @@ mod download_root_tests {
             files: files.iter().map(file).collect(),
             own_folder,
         }) {
-            Ok(path) => path,
+            Ok(root) => match root.files {
+                Some(files) => format!("{} [{}]", root.path, files.join(",")),
+                None => root.path,
+            },
             Err(Refusal::Error(error)) => error.1.into(),
             Err(Refusal::Reason(reason)) => reason.into(),
         }
@@ -1566,8 +1599,17 @@ mod download_root_tests {
     fn only_the_downloads_own_files_are_scanned() {
         let (one, two) = (("P/a.mkv", 1.0, 1), ("P/s/b.mkv", 1.0, 1));
         let (a, b) = (("a.mkv", 1.0, 1), ("b.mkv", 1.0, 1));
-        assert_eq!(root("/dl/tv/", false, &[one, two]), "/dl/tv/P");
-        assert_eq!(root("C:\\dl", false, &[("P\\a.mkv", 1.0, 1)]), "C:\\dl\\P");
+        // Another download can share a torrent's folder, so the listed videos go along.
+        let listed = "/dl/tv/P [a.mkv,s/b.mkv]";
+        assert_eq!(root("/dl/tv/", false, &[one, two]), listed);
+        assert_eq!(
+            root(
+                "C:\\dl",
+                false,
+                &[("P\\s\\a.mkv", 1.0, 1), ("P\\a.nfo", 1.0, 1)]
+            ),
+            "C:\\dl\\P [s/a.mkv]"
+        );
         assert_eq!(root("/dl/tv", false, &[a]), "/dl/tv/a.mkv");
         // A Usenet job or a watch folder holds nothing else; a torrent's category folder does.
         assert_eq!(root("/dl/job", true, &[a, b]), "/dl/job");
@@ -1575,7 +1617,7 @@ mod download_root_tests {
         // An unfinished file the user did not select looks whole to a scan.
         let skipped = |name| root("/dl", false, &[one, (name, 0.4, 0)]);
         assert_eq!(skipped("P/b.mkv"), "download_partly_selected");
-        assert_eq!(skipped("P/b.nfo"), "/dl/P");
+        assert_eq!(skipped("P/b.nfo"), "/dl/P [a.mkv]");
         assert_eq!(
             root("/dl", false, &[("P/a.mkv", 0.9, 1)]),
             "download_not_complete"
