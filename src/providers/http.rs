@@ -93,6 +93,7 @@ struct LaneState {
 }
 pub struct HttpClient {
     client: reqwest::Client,
+    public_dns: reqwest::Client,
     gate: Arc<Semaphore>,
     lanes: Mutex<HashMap<Uuid, Arc<Lane>>>,
 }
@@ -110,6 +111,7 @@ struct RevisionGuard<'a> {
 pub struct HttpOperation<'a> {
     max_response_bytes: usize,
     client: &'a HttpClient,
+    sender: &'a reqwest::Client,
     issued: Option<&'a AtomicBool>,
     revision_guard: Option<RevisionGuard<'a>>,
     lane: Arc<Lane>,
@@ -117,24 +119,62 @@ pub struct HttpOperation<'a> {
     _provider: OwnedSemaphorePermit,
     deadline: Instant,
 }
+fn non_public(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    let ip = ip.to_canonical();
+    if crate::notifications::transport::ip_denied(ip) || ip.is_loopback() {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(addr) => {
+            addr.is_private()
+                || addr.is_documentation()
+                || matches!(
+                    addr.octets(),
+                    [0 | 240..=255, ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 88, 99, _]
+                        | [198, 18..=19, ..]
+                )
+        }
+        // Permit global unicast only, excluding special-use, documentation and 6to4.
+        IpAddr::V6(addr) => {
+            !matches!(addr.segments(), [0x2000..=0x3fff, ..])
+                || matches!(
+                    addr.segments(),
+                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002 | 0x3fff, ..]
+                )
+        }
+    }
+}
+
 impl HttpClient {
     pub fn new() -> Result<Self, HttpError> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .referer(false)
-            .connection_verbose(false)
-            .timeout(REQUEST_TIMEOUT)
-            .connect_timeout(Duration::from_secs(3))
-            .read_timeout(Duration::from_secs(5))
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .user_agent("hrrdarr/0.1")
+        let builder = || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .referer(false)
+                .connection_verbose(false)
+                .timeout(REQUEST_TIMEOUT)
+                .connect_timeout(Duration::from_secs(3))
+                .read_timeout(Duration::from_secs(5))
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(Duration::from_secs(30))
+                .user_agent("hrrdarr/0.1")
+        };
+        let client = builder().build().map_err(|_| HttpError::Transport)?;
+        let public_dns = builder()
+            .dns_resolver(Arc::new(crate::notifications::transport::PolicyResolver(
+                non_public,
+            )))
             .build()
             .map_err(|_| HttpError::Transport)?;
         Ok(Self {
             client,
+            public_dns,
             gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
             lanes: Mutex::new(HashMap::new()),
         })
@@ -214,6 +254,7 @@ impl HttpClient {
         Ok(HttpOperation {
             max_response_bytes: MAX_BODY_BYTES,
             client: self,
+            sender: &self.client,
             issued: None,
             revision_guard: None,
             lane,
@@ -224,6 +265,21 @@ impl HttpClient {
     }
 }
 impl<'a> HttpOperation<'a> {
+    pub(super) fn restrict_locator(
+        &mut self,
+        endpoint: &url::Url,
+        locator: &url::Url,
+    ) -> Result<(), HttpError> {
+        if endpoint.origin() != locator.origin() {
+            return Err(HttpError::InvalidRequest);
+        }
+        // Explicit IP endpoints support local indexers. DNS names must resolve publicly at connect time.
+        if endpoint.domain().is_some() {
+            self.sender = &self.client.public_dns;
+        }
+        Ok(())
+    }
+
     pub(crate) fn with_response_limit(mut self, bytes: usize) -> Self {
         self.max_response_bytes = bytes;
         self
@@ -640,7 +696,7 @@ impl<'a> HttpOperation<'a> {
             if let Some(issued) = self.issued {
                 issued.store(true, Ordering::SeqCst);
             }
-            let mut response = self.client.client.execute(request).await.map_err(|error| {
+            let mut response = self.sender.execute(request).await.map_err(|error| {
                 if let Some(evidence) = certificate_trust_failure {
                     evidence.store(is_certificate_trust_failure(&error), Ordering::Relaxed);
                 }
@@ -1051,6 +1107,32 @@ mod tests {
             );
         }
         server.abort();
+    }
+
+    #[test]
+    fn indexer_locators_use_the_configured_origin_and_restricted_dns() {
+        let client = HttpClient::new().unwrap();
+        let mut op = client.operation(Uuid::new_v4()).unwrap();
+        for address in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.1.1",
+            "::1",
+            "::ffff:192.168.0.1",
+            "fd00::1",
+        ] {
+            assert!(non_public(address.parse().unwrap()));
+        }
+        assert!(!non_public("1.1.1.1".parse().unwrap()));
+        let local = url::Url::parse("http://127.0.0.1:9117/api").unwrap();
+        let remote = url::Url::parse("https://index.example/api").unwrap();
+        assert!(op.restrict_locator(&remote, &local).is_err());
+        op.restrict_locator(&local, &local.join("/download").unwrap())
+            .unwrap();
+        assert!(std::ptr::eq(op.sender, &client.client));
+        op.restrict_locator(&remote, &remote.join("/download").unwrap())
+            .unwrap();
+        assert!(std::ptr::eq(op.sender, &client.public_dns));
     }
 
     #[tokio::test]

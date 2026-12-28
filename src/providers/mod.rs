@@ -1115,20 +1115,20 @@ impl RefreshClient {
                 Some(Credentials::UsernamePassword { username, password }),
             ) => vec![("apiuser".into(), username), ("apikey".into(), password)],
             (ProviderSettings::Passthepopcorn { .. }, _) => return Err(lookup(locked())),
-            _ => return Ok(()),
+            _ => Vec::new(),
         };
         let invalid = || preparation_error(qbittorrent::QbitError::InvalidRequest);
         let url = url::Url::parse(locator).map_err(|_| invalid())?;
         let endpoint = url::Url::parse(indexer.settings.endpoint()).map_err(|_| invalid())?;
-        if url.origin() != endpoint.origin() {
-            return Err(invalid());
-        }
         let mut operation = if matches!(indexer.settings, ProviderSettings::Torrentrss { .. }) {
             transport.operation(indexer.id)
         } else {
             transport.indexer_operation(indexer.id)
         }
         .map_err(|e| preparation_error(e.into()))?;
+        operation
+            .restrict_locator(&endpoint, &url)
+            .map_err(|_| invalid())?;
         operation.guard_revision(&context.db, &indexer, None);
         indexer_backoff::admit(&context.db, &indexer, media)
             .await
