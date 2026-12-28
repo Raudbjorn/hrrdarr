@@ -866,8 +866,7 @@ impl TitleFolders {
                 render::render(template, RenderFacts::Movie(&facts), &config)
             }
         };
-        // A title's folder is one level below its root folder.
-        name.ok().filter(|name| !name.contains('/')).ok_or_else(|| {
+        name.map_err(|_| {
             err(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "title_folder_unavailable",
@@ -875,8 +874,8 @@ impl TitleFolders {
             )
         })
     }
-    /// A path below `root` that no other title uses. A name that is taken gets the catalog
-    /// identity added, so two titles never share a folder.
+    /// A path below `root` that no other title uses. The format may name several levels. If the path
+    /// is taken, the last level gets the catalog identity, so two titles never share a folder.
     pub(crate) async fn path(
         &self,
         c: &Connection,
@@ -895,7 +894,8 @@ impl TitleFolders {
             MediaDomain::Tv => format!(" [tvdb-{external}]"),
             MediaDomain::Movies => format!(" [tmdb-{external}]"),
         };
-        let kept = name.floor_char_boundary(render::MAX_COMPONENT_BYTES - suffix.len());
+        let last = name.rfind('/').map_or(0, |slash| slash + 1);
+        let kept = name.floor_char_boundary(last + render::MAX_COMPONENT_BYTES - suffix.len());
         let path = format!("{root}/{}{suffix}", name[..kept].trim_end());
         if folder_destination_in_use(c, &path, None, None).await? {
             return Err(err(
@@ -1361,6 +1361,22 @@ mod title_folder_tests {
             path().await.unwrap(),
             "/films/2018 - Avengers- Infinity War"
         );
+        // A format with a separator puts the title below a shared folder.
+        c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Release Year}/{Movie Title}',revision=revision+1 WHERE domain='movies';
+            INSERT INTO series(id,title,path) VALUES(1,'Clash','/films/2018/Avengers- Infinity War'),(2,'Neighbour','/films/2018/Other');").await.unwrap();
+        let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        assert_eq!(
+            folders
+                .path(&c, "/films", title, Some(2018), 299536)
+                .await
+                .unwrap(),
+            "/films/2018/Avengers- Infinity War [tmdb-299536]"
+        );
+        let long = folders
+            .path(&c, "/films", &"é".repeat(100), Some(2018), 1)
+            .await
+            .unwrap();
+        assert_eq!(long, format!("/films/2018/{}", "é".repeat(100)));
         drop(c);
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
