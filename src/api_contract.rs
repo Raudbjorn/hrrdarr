@@ -240,6 +240,8 @@ pub fn render() -> String {
         crate::filesystem::FilesystemMediaFiles,
         crate::root_folders::RootInput,
         crate::root_folders::RootQuery,
+        crate::root_folders::RootUsage,
+        crate::root_folders::RootUsageQuery,
         crate::root_folders::RootFolder,
         crate::api::ApiPage<crate::root_folders::RootFolder>,
         crate::providers::indexer::IndexerSearch,

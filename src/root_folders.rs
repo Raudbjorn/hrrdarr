@@ -105,6 +105,11 @@ pub struct RootQuery {
     #[ts(as = "Option<u32>", optional)]
     pub offset: u32,
 }
+#[derive(Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct RootUsageQuery {
+    pub path: String,
+}
 fn default_limit() -> u16 {
     50
 }
@@ -137,6 +142,21 @@ pub struct RootFolder {
     pub free_space: Option<u64>,
     pub total_space: Option<u64>,
     pub unmapped_folders: Option<Vec<UnmappedFolder>>,
+}
+/// What the library already keeps at one path, whether or not it is registered as a root.
+#[derive(Serialize, ts_rs::TS)]
+pub struct RootUsage {
+    pub media_type: MediaDomain,
+    pub path: String,
+    /// Titles whose folder is this path or below it.
+    pub titles: i64,
+    /// A title whose own folder is this path or above it.
+    pub title_folder: Option<String>,
+    /// Another registered root that contains this path or lies below it.
+    pub overlapping_root: Option<String>,
+    /// Import lists and collections that add titles to this root.
+    pub import_lists: Vec<String>,
+    pub collections: Vec<String>,
 }
 impl RootFolder {
     fn unknown(
@@ -171,6 +191,7 @@ pub fn router(db: Arc<Database>) -> Router {
         router = router.merge(
             Router::new()
                 .route(&prefix, get(list).post(create))
+                .route(&format!("{prefix}/usage"), get(usage))
                 .route(&format!("{prefix}/{{id}}"), get(detail).delete(delete))
                 .layer(Extension(media))
                 .layer(DefaultBodyLimit::max(8192))
@@ -443,6 +464,91 @@ async fn list(
         total,
         limit: q.limit,
         offset: q.offset,
+    })
+}
+fn contains(outer: &str, inner: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+async fn names(
+    tx: &libsql::Transaction,
+    sql: &str,
+    media: MediaDomain,
+    path: &str,
+) -> Result<Vec<String>> {
+    let mut rows = tx.query(sql, params![domain_name(media), path]).await?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next().await? {
+        found.push(row.get(0)?);
+    }
+    Ok(found)
+}
+/// Reads the database only. Paths compare as text, like library ownership does.
+async fn usage(
+    State(db): State<Arc<Database>>,
+    Extension(media): Extension<MediaDomain>,
+    query: std::result::Result<Query<RootUsageQuery>, QueryRejection>,
+) -> Result<Json<RootUsage>> {
+    let path =
+        crate::library::normalized_path(&query.map_err(|_| bad())?.0.path).ok_or_else(bad)?;
+    let c = db
+        .connect()
+        .await
+        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "root_storage_error"))?;
+    let tx = c.transaction().await?;
+    let titled = if media == MediaDomain::Tv {
+        "SELECT title,path FROM series LIMIT 10001"
+    } else {
+        "SELECT m.title,f.path FROM movies f JOIN movie_metadata m ON m.id=f.metadata_id LIMIT 10001"
+    };
+    let mut rows = tx.query(titled, ()).await?;
+    let (mut read, mut titles, mut title_folder) = (0, 0, None);
+    while let Some(row) = rows.next().await? {
+        if read >= MAX_ENTRIES {
+            return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "root_library_limit"));
+        }
+        read += 1;
+        let stored = row.get::<String>(1)?;
+        let folder = crate::library::normalized_path(&stored).unwrap_or(stored);
+        titles += i64::from(contains(&path, &folder));
+        if title_folder.is_none() && contains(&folder, &path) {
+            title_folder = Some(row.get(0)?);
+        }
+    }
+    drop(rows);
+    let overlapping_root = names(
+        &tx,
+        "SELECT path FROM root_folders WHERE media_type=?1 AND path<>?2 ORDER BY id",
+        media,
+        &path,
+    )
+    .await?
+    .into_iter()
+    .find(|root| contains(root, &path) || contains(&path, root));
+    let import_lists = names(
+        &tx,
+        "SELECT l.name FROM import_lists l JOIN root_folders r ON r.id=l.root_folder_id AND r.media_type=l.media_type WHERE r.media_type=?1 AND r.path=?2 ORDER BY l.name,l.id",
+        media,
+        &path,
+    )
+    .await?;
+    let collections = names(
+        &tx,
+        "SELECT m.title FROM movie_collection_settings s JOIN movie_collections m ON m.id=s.collection_id JOIN root_folders r ON r.id=s.root_folder_id WHERE r.media_type=?1 AND r.path=?2 ORDER BY m.title,m.id",
+        media,
+        &path,
+    )
+    .await?;
+    tx.commit().await?;
+    bounded(RootUsage {
+        media_type: media,
+        path,
+        titles,
+        title_folder,
+        overlapping_root,
+        import_lists,
+        collections,
     })
 }
 async fn read(db: &Database, media: MediaDomain, id: i64) -> Result<RootFolder> {

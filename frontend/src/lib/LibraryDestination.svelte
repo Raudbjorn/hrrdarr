@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount,untrack} from 'svelte';
+  import { confirmNewRoot, freeSpace } from './root-usage';
   import {checkRootPage, matchesRoot} from './root-readback';
   import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, getQualityProfile, getRootFolder, getTitleFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
   import {chooseProfile, folderName} from './setup-draft';
@@ -73,6 +74,7 @@
   async function saveRoot(){
     if(disabled||reading||saving||uncertain||!newRoot.trim())return;
     saving=true;rootLocked=true;rootError=rootStatus='';
+    if(!await confirmNewRoot(domain,newRoot)){saving=rootLocked=false;return;}
     const result=await createRootFolder(domain,newRoot.trim());
     saving=false;
     if(!result.ok){
@@ -168,7 +170,7 @@
     <select value={rootId??(catalogOnly?'catalog':'')} required disabled={uncertain} onchange={e=>chooseDestination(e.currentTarget.value)}>
       <option value="" disabled>{reading?'Reading library roots…':noRoots?'Add a library root first':'Choose a library root'}</option>
       {#if chosen && !roots?.items.some(r=>r.id===chosen?.id)}<option value={chosen.id}>{chosen.path}</option>{/if}
-      {#each roots?.items??[] as root (root.id)}<option value={root.id}>{root.path}</option>{/each}
+      {#each roots?.items??[] as root (root.id)}{@const free=freeSpace(root)}<option value={root.id}>{root.path}{free&&` · ${free}`}</option>{/each}
       <option value="catalog">Catalog only · no folder check, no imports</option>
     </select>
   </label>
