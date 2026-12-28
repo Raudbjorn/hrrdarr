@@ -44,6 +44,8 @@ The Kodi series document omits actors and vote counts. Episode documents omit st
 
 ## Automatic writes
 
+Before the first import, a refresh can finish without writing anything. If the registered root is accessible, the title folder is absent and the title has no file records, the worker skips the title without creating a directory or scheduling retries. The first import queues a new write. A missing root or a missing folder with recorded media still requires attention.
+
 Migration 0172 adds two tables.
 
 * `metadata_write_jobs` holds one durable job per series or movie. A committed import (`import_history`) and a metadata refresh that succeeds queue a job, but only while a writer in that domain is enabled. Repeated events coalesce into the one job, and each enqueue bumps its `generation`.
