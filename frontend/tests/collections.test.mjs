@@ -128,7 +128,8 @@ test('translated title leads and the original title is kept',()=>{
 test('only same-origin artwork routes become image sources',()=>{
   assert.equal(artworkSrc('/api/v1/artwork/movie/201/poster'),'/api/v1/artwork/movie/201/poster');
   assert.equal(artworkSrc('/api/v1/artwork/person/7/headshot'),'/api/v1/artwork/person/7/headshot');
-  for(const bad of [null,undefined,'','https://image.tmdb.org/t/p/x.jpg','//evil/api/v1/artwork/movie/1/poster','/api/v1/artwork/movie/0/poster','/api/v1/artwork/movie/1/../x','/api/v1/artwork/series/1/poster','javascript:alert(1)'])
+  assert.equal(artworkSrc('/api/v1/artwork/series/101/poster'),'/api/v1/artwork/series/101/poster');
+  for(const bad of [null,undefined,'','https://image.tmdb.org/t/p/x.jpg','//evil/api/v1/artwork/movie/1/poster','/api/v1/artwork/movie/0/poster','/api/v1/artwork/movie/1/../x','javascript:alert(1)'])
     assert.equal(artworkSrc(bad),null,String(bad));
 });
 test('exclusion editor actions follow the member exclusion',()=>{
