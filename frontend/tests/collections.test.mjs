@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {policyComplete,draftOf,policyPatch,draftDirty,monitorPatch,libraryMonitorPatch,toggleId,listQuery,pageCount,countsLabel,lastSyncLabel,policySummary,isActive,isTerminal,statusText,refreshSummary,searchRequestText,pendingSearchesLabel,searchesOutstanding,visibleSelection,nextSearchPollDelay,SEARCH_POLL_MIN_MS,SEARCH_POLL_MAX_MS,PAGE_SIZE} from '../src/lib/collections-view.ts';
+import { showTimesIn } from '../src/lib/instant.ts';
+// Fixed zone and preferences: these labels follow the saved display settings now.
+process.env.TZ = 'UTC';
+showTimesIn({locale:'en-GB',time_zone:'UTC',date_style:'medium',time_style:'twenty_four'});
 
 const base={id:1,tmdb_id:7,title:'Saga',overview:null,monitored:false,search_on_add:false,quality_profile_id:null,root_folder_id:null,root_folder_path:null,minimum_availability:null,tag_ids:[],last_info_sync:null,movie_count:3,library_movie_count:1,missing_movie_count:2,movies:[]};
 const full={...base,quality_profile_id:4,root_folder_id:2,root_folder_path:'/m',minimum_availability:'released',tag_ids:[5,3],search_on_add:true};
@@ -52,7 +56,7 @@ test('labels',()=>{
   assert.equal(countsLabel({...base,graph_complete:true}),'1 of 3 in library, 2 missing');
   assert.equal(lastSyncLabel(null),'Never synced');
   assert.equal(lastSyncLabel('garbage'),'Never synced');
-  assert.equal(lastSyncLabel('2026-10-18T12:34:56Z'),'Synced 2026-10-18 12:34 UTC');
+  assert.equal(lastSyncLabel('2026-10-18T12:34:56Z'),'Synced 18 Oct 2026, 12:34:56');
   const names=new Map([[4,'HD']]);
   assert.equal(policySummary(base,names),'No policy configured');
   assert.equal(policySummary(full,names),'HD · /m · Released · search on add · 2 tags');

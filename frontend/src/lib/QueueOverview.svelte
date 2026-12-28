@@ -1,5 +1,6 @@
 <script lang="ts">
   import { staleWarning } from './queue-refresh';
+  import { formatSeconds } from './instant';
   import type { Snippet } from 'svelte';
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
@@ -182,7 +183,7 @@
       {@const snapshot = scope.snapshot}
       {@const label = `${scope.name} · ${scope.media}`}
       <header class="scope">
-        <h3>{label}{#if snapshot}<small>Observed {new Date(snapshot.observed_at * 1000).toLocaleString()}</small>{/if}</h3>
+        <h3>{label}{#if snapshot}<small>Observed {formatSeconds(snapshot.observed_at)}</small>{/if}</h3>
         <button type="button" disabled={disabled || busy || marking} aria-label={`Refresh ${scope.media} downloads for ${scope.name}`}
           onclick={() => onrefresh(scope)}>Refresh {scope.media} downloads</button>
       </header>

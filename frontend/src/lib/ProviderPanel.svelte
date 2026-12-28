@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import RemotePathMappings from './RemotePathMappings.svelte';
   import IndexerOptionsPanel from './IndexerOptionsPanel.svelte';
@@ -647,7 +648,7 @@
         {#if selected}
           <p>Saved status: {selected.enabled?'Enabled':'Disabled'}.</p>
           <p>Saved revision {selected.revision}. Credentials: {selected.has_credentials ? 'stored (write-only)' : 'none stored'}.</p>
-          <p>Saved test: {selected.test_status.replaceAll('_',' ')}{selected.last_test ? ` at ${new Date(selected.last_test.tested_at * 1000).toLocaleString()} (revision ${selected.last_test.revision})` : ''}{selected.last_test?.error_code ? `: ${selected.last_test.error_code}` : ''}.</p>
+          <p>Saved test: {selected.test_status.replaceAll('_',' ')}{selected.last_test ? ` at ${formatSeconds(selected.last_test.tested_at)} (revision ${selected.last_test.revision})` : ''}{selected.last_test?.error_code ? `: ${selected.last_test.error_code}` : ''}.</p>
           <dl aria-label="Saved eligibility">
             <dt>TV</dt><dd>{scopeSummary(selected,'tv')}</dd>
             <dt>Movies</dt><dd>{scopeSummary(selected,'movies')}</dd>

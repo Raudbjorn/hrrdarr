@@ -275,12 +275,11 @@ async fn native_crud_scores_atomicity_and_current_file_recomputation() {
         .await
         .unwrap();
         // Re-evaluate old ORIGINAL title with current definitions, despite a renamed filename.
-        let (code, _) = request(
-            &base,
-            "PUT",
-            &format!("{prefix}/{fid}"),
-            definition("Preferred", "Preferred|Old"),
-        )
+        let (code, _) = request(&base, "PUT", &format!("{prefix}/{fid}"), {
+            let mut body = definition("Preferred", "Preferred|Old");
+            body["revision"] = format["revision"].clone();
+            body
+        })
         .await;
         assert_eq!(code, 200);
         let d = search::evaluate(
@@ -525,6 +524,7 @@ async fn schema_presets_are_valid_scoped_copies_with_independent_patterns() {
         assert_eq!(request(&base, "POST", &prefix, clone).await.0, 201);
         input["specifications"][0]["condition"]["pattern"] = json!("changed");
         let id = original["id"].as_i64().unwrap();
+        input["revision"] = original["revision"].clone();
         assert_eq!(
             request(&base, "PUT", &format!("{prefix}/{id}"), input)
                 .await
@@ -624,6 +624,8 @@ async fn format_clone_and_native_json_roundtrip_stay_domain_scoped() {
         let object = document.as_object_mut().unwrap();
         object.remove("id");
         object.remove("media_type");
+        // A revision belongs to the saved row, never to a portable clone.
+        object.remove("revision");
         assert_eq!(document, source);
         // Importing the export under a new name clones an independent definition with a new identity.
         let mut clone = document.clone();
@@ -674,13 +676,17 @@ async fn format_clone_and_native_json_roundtrip_stay_domain_scoped() {
         );
         // Editing and deleting the source leaves the clone's stored conditions untouched.
         let mut edited = source.clone();
+        edited["revision"] = exported["revision"].clone();
         edited["specifications"][0]["condition"]["pattern"] = json!("changed");
         assert_eq!(
-            request(&base, "PUT", &format!("{prefix}/{id}"), edited)
+            request(&base, "PUT", &format!("{prefix}/{id}"), edited.clone())
                 .await
                 .0,
             200
         );
+        let stale = request(&base, "PUT", &format!("{prefix}/{id}"), edited).await;
+        assert_eq!(stale.0, 409, "{stale:?}");
+        assert_eq!(stale.1["error"]["code"], "settings_changed");
         assert_eq!(
             request(&base, "DELETE", &format!("{prefix}/{id}"), Value::Null)
                 .await

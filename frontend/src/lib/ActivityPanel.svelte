@@ -1,5 +1,6 @@
 <script lang="ts">
   import { refreshProblem, staleWarning } from './queue-refresh';
+  import { formatSeconds } from './instant';
   import { onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import ClientActions from './ClientActions.svelte';
@@ -45,7 +46,7 @@
   const canRefresh = $derived.by(() => !!provider && !providerMissing && provider.enabled && isDownloadClient(provider) && !!provider.settings[media]);
   const commandTarget=(command:Command|RefreshSchedule)=>`${providerLabel(command.provider_name,'client')} · ${command.target.media_type==='tv'?'TV':'Movies'}`;
   const terminal = (command: Command) => ['succeeded','failed','cancelled'].includes(command.status);
-  const date = (seconds: number | null) => seconds === null ? 'Not recorded' : new Date(seconds * 1000).toLocaleString();
+  const date = (seconds: number | null) => seconds === null ? 'Not recorded' : formatSeconds(seconds);
   function schedulePoll() {clearTimeout(timer); if (alive && active && !document.hidden) timer = setTimeout(() => void read(), 5000);}
   function editSchedule() {scheduleRevision = currentSchedule?.revision ?? null; scheduleEnabled = currentSchedule?.requested_enabled ?? currentSchedule?.enabled ?? false; interval = currentSchedule?.interval_seconds ?? 300; scheduleDirty = false; scheduleStale=false; scheduleProviderRevision=provider?.revision??null; scheduleReady = true; confirmDelete = null;}
   // A child policy write owns the readback slot; only its onreload (owned) may read until it settles.

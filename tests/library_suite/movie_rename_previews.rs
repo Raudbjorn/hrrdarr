@@ -528,13 +528,18 @@ async fn current_cold_custom_formats_and_factual_quality_revision_drive_names() 
         "Rename membership is independent of profile score weights"
     );
     // No score/profile warmup precedes that preview. Each live definition edit must change membership.
-    api.request(
-        "PUT",
-        &format!("/api/v1/movies/custom-formats/{}", a["id"]),
-        Some(format_definition("Changed", "Preferred", true)),
-        200,
-    )
-    .await;
+    let updated = api
+        .request(
+            "PUT",
+            &format!("/api/v1/movies/custom-formats/{}", a["id"]),
+            Some({
+                let mut edit = format_definition("Changed", "Preferred", true);
+                edit["revision"] = a["revision"].clone();
+                edit
+            }),
+            200,
+        )
+        .await;
     api.config(true, Some("{Movie Title} {Custom Formats:-Zulu}"))
         .await;
     assert_eq!(
@@ -550,7 +555,11 @@ async fn current_cold_custom_formats_and_factual_quality_revision_drive_names() 
     api.request(
         "PUT",
         &format!("/api/v1/movies/custom-formats/{}", a["id"]),
-        Some(format_definition("Changed", "DoesNotMatch", true)),
+        Some({
+            let mut edit = format_definition("Changed", "DoesNotMatch", true);
+            edit["revision"] = updated["revision"].clone();
+            edit
+        }),
         200,
     )
     .await;

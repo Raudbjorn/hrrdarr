@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
   import { onReconnect } from './connection';
   import type {EventPage,LogCatalog} from './api.generated';
@@ -16,7 +17,7 @@
   let loading=$state(false), saving=$state(false), message=$state(''), error=$state('');
   let content=$state('');
   const busy=$derived(loading||saving);
-  const stamp=(seconds:number)=>new Date(seconds*1000).toLocaleString();
+  const stamp=(seconds:number)=>formatSeconds(seconds);
   async function refresh(offset=0){
     if(busy||view==='updates')return;
     loading=true;

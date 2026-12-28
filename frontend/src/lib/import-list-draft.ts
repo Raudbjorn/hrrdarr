@@ -1,3 +1,4 @@
+import { formatSeconds } from './instant.ts';
 import type {
   ImportList, ImportListImplementation, ImportListInput, ImportListItem, ImportListMonitor, ImportListRun, ImportListSettingValue, ImportListTestResult,
   ImportListExclusionInput, MediaDomain, MinimumAvailability, SeriesType, ImportListAuthorization,
@@ -385,8 +386,7 @@ export const pollDelay = (attempt: number): number => Math.min(POLL_MAX_MS, POLL
 /** Seconds since the epoch, as the server stores them. */
 export function formatTime(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return 'never';
-  const date = new Date(seconds * 1000);
-  return Number.isNaN(date.getTime()) ? 'never' : date.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  return formatSeconds(seconds);
 }
 
 /** One-line status for a configured list. */

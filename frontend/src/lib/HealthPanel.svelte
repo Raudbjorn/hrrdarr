@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import {onMount,untrack,tick} from 'svelte';
   import {getHealth,getHealthOverview,getHealthRequestObservation,healthRequestProgress,listHealthCommands,getHealthCommand,createHealthCommand,cancelHealthCommand,getHealthTransitions} from './api';
   import type {HealthRequestObservation} from './api';
@@ -30,7 +31,7 @@
     offset=next;
     changed();
   }
-  const date=(value:number|null)=>value===null?'Not recorded':new Date(value*1000).toLocaleString();
+  const date=(value:number|null)=>value===null?'Not recorded':formatSeconds(value);
   const terminal=(command:HealthCommand)=>['succeeded','failed','cancelled'].includes(command.status);
   const safeLink=(value:string)=>/^https?:\/\//i.test(value)?value:null;
   const issueFor=(key:HealthIdentity)=>snapshot?.issues.find(issue=>identity(issue.identity)===identity(key));

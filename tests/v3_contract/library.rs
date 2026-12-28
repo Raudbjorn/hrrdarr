@@ -489,8 +489,9 @@ async fn check(tv: bool) -> Result<(), Error> {
     .await;
     write(
         client.put(&detail),
+        // Mixed edits are explicitly unsupported so neither half can commit alone.
         json!({"path":"/unrequested","monitored":true}),
-        400,
+        422,
     )
     .await;
     assert_eq!(response(&client, &detail, 200).await["monitored"], false);

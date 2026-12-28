@@ -4,6 +4,10 @@ import {readFileSync} from 'node:fs';
 import {blankDraft,draftFromList,buildInput,buildExclusion,describeTest,describeRun,describeError,describeTaskFailure,describeSearch,monitorOptions,domainFields,withDomain,supportedDomains,listStatus,formatTime,pollDelay,isRunActive,isRunResumable,ERROR_MESSAGES,validHttpUrl,pageCount,minimumInterval,fieldApplies,fieldOptions} from '../src/lib/import-list-draft.ts';
 import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions} from '../src/lib/api.ts';
 import {parseHash,hashFor,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS} from '../src/lib/routes.ts';
+import { showTimesIn } from '../src/lib/instant.ts';
+// Fixed zone and preferences: these labels follow the saved display settings now.
+process.env.TZ = 'UTC';
+showTimesIn({locale:'en-GB',time_zone:'UTC',date_style:'medium',time_style:'twenty_four'});
 
 const field=(over)=>({name:'x',label:'X',kind:'text',required:false,secret:false,help:'',default:null,options:[],min:null,max:null,max_length:512,...over});
 const custom={implementation:'custom',label:'Custom list',description:'',domains:['tv','movies'],default_interval_minutes:360,min_interval_minutes:5,fields:[
@@ -155,7 +159,7 @@ test('a run stopped after repeated interruptions is explained and offers resume'
 test('list status, time formatting and polling back-off are bounded',()=>{
   assert.equal(listStatus({last_sync_at:null,last_error:null,last_success_at:null}),'Not synced yet');
   assert.match(listStatus({last_sync_at:1700000000,last_error:'timeout',last_success_at:null}),/failed: .*too long/);
-  assert.match(listStatus({last_sync_at:1700000000,last_error:null,last_success_at:1700000000}),/2023-11-14 22:13 UTC succeeded/);
+  assert.match(listStatus({last_sync_at:1700000000,last_error:null,last_success_at:1700000000}),/14 Nov 2023, 22:13:20 succeeded/);
   assert.equal(formatTime(0),'never');assert.equal(formatTime(null),'never');
   assert.equal(pollDelay(0),1000);assert.ok(pollDelay(10)>1000);assert.equal(pollDelay(100000),5000);
   assert.equal(pageCount(0,25),1);assert.equal(pageCount(26,25),2);
@@ -246,7 +250,7 @@ const pending=(over={})=>({status:'pending',user_code:'AB12-CD34',verification_u
 
 test('authorization states read as plain language and never as remote content',()=>{
   assert.match(describeAuthorization(authz()),/Not connected\. Syncs use the static access token/);
-  assert.match(describeAuthorization(authz({state:'connected',refresh_after:1_700_000_000})),/Connected with Trakt\. The token is refreshed automatically after 2023-11-14 22:13 UTC/);
+  assert.match(describeAuthorization(authz({state:'connected',refresh_after:1_700_000_000})),/Connected with Trakt\. The token is refreshed automatically after 14 Nov 2023, 22:13:20/);
   assert.match(describeAuthorization(authz({state:'refreshing'})),/being refreshed/);
   for(const reason of Object.keys(RECONNECT_REASONS)){
     const text=describeAuthorization(authz({state:'reconnect_required',reason}));

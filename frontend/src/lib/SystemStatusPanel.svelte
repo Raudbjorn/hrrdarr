@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatInstant } from './instant';
   import { onMount } from 'svelte';
   import { onReconnect } from './connection';
   import { canManageProcess, getSystemStatus, manageProcess, restartAvailable } from './api';
@@ -61,7 +62,7 @@
       return;
     }
     error = '';
-    checked = new Date().toLocaleString();
+    checked = formatInstant(new Date());
     status = result.data;
   }
   onMount(() => { void refresh(); return onReconnect(() => void refresh()); });

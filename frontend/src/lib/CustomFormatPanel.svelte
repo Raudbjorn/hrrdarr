@@ -6,6 +6,7 @@
   import { listCustomFormats, getCustomFormatSchema, createCustomFormat, updateCustomFormat, deleteCustomFormat } from './api';
   let domain: MediaDomain = $state('tv');
   let formats: CustomFormat[] = $state([]), schema: CustomFormatSchema | null = $state(null);
+  let savedRevision=$state("");
   let draft: CustomFormatInput | null = $state(null), selected: number | null = $state(null);
   let loading = $state(false), busy = $state(false), uncertain = $state(false), confirming = $state(false);
   let jsonText = $state(''), appliedJson = $state(''), baseline = $state('');
@@ -32,7 +33,7 @@
     domain = next; notice = ''; jsonText = appliedJson = ''; void load();
   }
   function edit(format?: CustomFormat) {
-    selected = format?.id ?? null;
+    selected = format?.id ?? null; savedRevision=format?.revision??"";
     draft = format ? copy({ name: format.name, include_when_renaming: format.include_when_renaming, specifications: format.specifications }) : { name: '', include_when_renaming: false, specifications: [] };
     baseline = JSON.stringify(draft);
     confirming = false; error = ''; notice = '';
@@ -49,7 +50,7 @@
     if (!checked || !checked.ok) { error = checked ? checked.error : 'Reload the condition schema.'; return; }
     const scope = domain, version = generation;
     busy = true; error = ''; notice = '';
-    const result = selected === null ? await createCustomFormat(scope, copy(draft)) : await updateCustomFormat(scope, selected, copy(draft));
+    const result = selected === null ? await createCustomFormat(scope, copy(draft)) : await updateCustomFormat(scope, selected, {...copy(draft),revision:savedRevision});
     if (!alive || version !== generation) return;
     if (!result.ok) { busy = false; error = result.error; uncertain = result.status === undefined || result.status >= 500; return; }
     const refreshed = await load();

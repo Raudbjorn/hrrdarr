@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import { downloadFailures, failurePolicy, recoverDownloadFailure } from './api';
   import { targetLabel } from './target-label';
@@ -100,11 +101,11 @@
     {:else}
       <ul>
         {#each page.items as item (item.receipt_id)}
-          <li>{new Date(item.failed_at * 1000).toLocaleString()} &middot; {item.manual ? 'Marked manually' : 'Client failure'} &middot; {item.title} ({targetLabel(item.target, item.target_name)})
+          <li>{formatSeconds(item.failed_at)} &middot; {item.manual ? 'Marked manually' : 'Client failure'} &middot; {item.title} ({targetLabel(item.target, item.target_name)})
             &middot; {item.blocklisted ? 'Title blocked' : 'Title allowed'} &middot; Replacement {item.replacement}
             {#if item.command_id}<code>{item.command_id}</code>{/if}
             {#if item.recovery_action && item.recovery_at !== null}
-              <small>Manual {item.recovery_action} on {new Date(item.recovery_at * 1000).toLocaleString()}</small>
+              <small>Manual {item.recovery_action} on {formatSeconds(item.recovery_at)}</small>
             {:else if item.replacement === 'disabled' || item.replacement === 'skipped'}
               {#if item.provider_revision !== provider.revision}
                 <small>Client settings have changed. This receipt belongs to an earlier revision.</small>
