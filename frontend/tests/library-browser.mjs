@@ -69,7 +69,8 @@ async function add(domain, title, path, setup, query = 'Fixture', create = false
   await page.getByRole('button', {name:new RegExp(title+' .*')} ).click();
   const directory = page.getByLabel('Existing library directory',{exact:true});
   const save = page.getByRole('button', {name:'Add to library',exact:true});
-  let root = setup?.root;
+  // Saving the download mapping re-registers the roots, so their IDs may be newer than the setup's.
+  let root = setup && (await (await page.request.get(`${origin}/api/v1/${domain}/root-folders`)).json()).items.find(item => item.path === setup.root.path);
   if (!root) {
     await page.getByLabel('Library root path',{exact:true}).fill(scratch);
     root = await submit(page.getByRole('button',{name:'Save library root',exact:true}), `/api/v1/${domain}/root-folders`);
@@ -415,6 +416,19 @@ async function verifyRss() {
   await panel.getByText('RSS status checked. Inspect recorded commands and receipts before another action.',{exact:true}).waitFor();
 }
 
+// This journey uses the whole scratch folder as its library root, so downloads arrive inside it. A
+// new mapping there is refused (#317). One saved before the root was added keeps working.
+async function mapBesideRoots(domain,expectStatus) {
+  const input={host:'127.0.0.1',remote_path:'/remote',local_path:`${scratch}/incoming`};
+  const refused=await page.request.post(`${origin}/api/v1/${domain}/remote-path-mappings`,{data:input});
+  await expectStatus(refused,422);assert.equal((await refused.json()).error.code,'mapping_local_directory_protected');
+  const removed=[];
+  for(const scope of ['tv','movies'])for(const root of (await (await page.request.get(`${origin}/api/v1/${scope}/root-folders`)).json()).items){
+    await expectStatus(await page.request.delete(`${origin}/api/v1/${scope}/root-folders/${root.id}`),204);removed.push([scope,root.path]);
+  }
+  await expectStatus(await page.request.post(`${origin}/api/v1/${domain}/remote-path-mappings`,{data:input}),201);
+  for(const [scope,path] of removed)await expectStatus(await page.request.post(`${origin}/api/v1/${scope}/root-folders`,{data:{path}}),201);
+}
 async function verifyDownloadProcessing() {
   const providerOrigin=process.env.UI_PROVIDER_ORIGIN;
   const providers=(await (await page.request.get(`${origin}/api/v1/providers`)).json()).items;
@@ -470,7 +484,7 @@ async function verifyDownloadProcessing() {
     // A real inherited periodic observation admits the receipt; no manual refresh or policy save.
     const blocked=await poll(timeout=>processing(domain,timeout),rows=>rows.some(r=>r.status==='blocked'),'mapping conflict');
     assert.ok(blocked.some(r=>r.error_code==='path_mapping_missing'));assert.ok(blocked.every(r=>r.operation_id===null));
-    await expectStatus(await page.request.post(`${origin}/api/v1/${domain}/remote-path-mappings`,{data:{host:'127.0.0.1',remote_path:'/remote',local_path:`${scratch}/incoming`}}),201);
+    await mapBesideRoots(domain,expectStatus);
     if(domain==='movies')await expectStatus(await page.request.post(`${origin}/api/fixture/fail-import-history?enabled=1`),204);
     await panel.getByRole('button',{name:'Check processing status',exact:true}).click();
     let retryAccepted=false,retryWrites=0;
