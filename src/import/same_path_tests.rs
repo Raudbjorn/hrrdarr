@@ -29,7 +29,7 @@ pub(super) async fn fixture(
     .unwrap();
     if matches!(mode, Mode::Hardlink) {
         c.execute(
-            "UPDATE download_processing_policies SET mode='hardlink',revision=revision+1",
+            "UPDATE download_processing_policies SET mode_override='hardlink',revision=revision+1",
             (),
         )
         .await

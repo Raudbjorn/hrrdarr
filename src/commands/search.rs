@@ -217,6 +217,39 @@ pub(crate) async fn identity(c: &Connection, target: &MediaTarget) -> Result<Str
     };
     serde_json::to_string(&value).map_err(|_| bad())
 }
+/// What a pushed release captured. One for several episodes also records each member's number.
+pub(crate) async fn push_identity(
+    c: &Connection,
+    target: &crate::search::ReleaseTarget,
+) -> Result<String> {
+    let ids = match target {
+        crate::search::ReleaseTarget::Movies { movie_id } => {
+            return identity(c, &MediaTarget::Movie(*movie_id)).await;
+        }
+        crate::search::ReleaseTarget::Tv { episode_ids, .. } => episode_ids,
+    };
+    let first = identity(c, &MediaTarget::Episode(*ids.first().ok_or_else(bad)?)).await?;
+    if ids.len() == 1 {
+        return Ok(first);
+    }
+    let mut rows = c
+        .query(
+            "SELECT season,number FROM episodes WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            [serde_json::to_string(ids).map_err(|_| bad())?],
+        )
+        .await?;
+    let mut members = Vec::new();
+    while let Some(row) = rows.next().await? {
+        members.push((row.get::<i64>(0)?, row.get::<i64>(1)?));
+    }
+    if members.len() != ids.len() {
+        return Err(Error(StatusCode::CONFLICT, "target_changed"));
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&first).map_err(|_| bad())?;
+    value["episode_ids"] = serde_json::json!(ids);
+    value["members"] = serde_json::json!(members);
+    serde_json::to_string(&value).map_err(|_| bad())
+}
 async fn require_tags(c: &Connection, indexer: Uuid, target: &MediaTarget) -> Result<()> {
     let media = target_parts(target).0;
     let owner = crate::providers::search_owner(c, media, target_id(target))
@@ -231,12 +264,12 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
     let stored = c
         .query(
             "SELECT captured_target_json,
-                 NOT EXISTS (SELECT 1 FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
+                 NOT EXISTS (SELECT 1 FROM download_failure_searches x JOIN download_failures f ON f.candidate_id=x.candidate_id JOIN tracked_downloads r ON r.id=f.candidate_id
                    LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
-                   WHERE f.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
+                   WHERE x.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
                      THEN p.revision IS NOT f.recovery_policy_revision
-                     ELSE (p.provider_revision=r.tracking_revision AND p.revision=f.policy_revision AND p.retry=1) IS NOT TRUE END),
-                 EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id),
+                     ELSE (p.revision IS f.policy_revision AND coalesce(p.retry,1)=1) IS NOT TRUE END),
+                 EXISTS (SELECT 1 FROM download_failure_searches WHERE command_id=search_commands.id),
                  EXISTS (SELECT 1 FROM wanted_tv_scopes WHERE command_id=search_commands.id)
                FROM search_commands WHERE id=?",
             [command.id.to_string()],
@@ -291,15 +324,19 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
                 let value: serde_json::Value =
                     serde_json::from_str(&captured).map_err(|_| bad())?;
                 let target = match value["media_type"].as_str() {
-                    Some("movies") => {
-                        MediaTarget::Movie(value["movie_id"].as_i64().ok_or_else(bad)?)
-                    }
-                    Some("tv") => {
-                        MediaTarget::Episode(value["episode_id"].as_i64().ok_or_else(bad)?)
-                    }
+                    Some("movies") => crate::search::ReleaseTarget::Movies {
+                        movie_id: value["movie_id"].as_i64().ok_or_else(bad)?,
+                    },
+                    Some("tv") => crate::search::ReleaseTarget::Tv {
+                        series_id: value["series_id"].as_i64().ok_or_else(bad)?,
+                        episode_ids: match value.get("episode_ids") {
+                            Some(ids) => serde_json::from_value(ids.clone()).map_err(|_| bad())?,
+                            None => vec![value["episode_id"].as_i64().ok_or_else(bad)?],
+                        },
+                    },
                     _ => return Err(bad()),
                 };
-                if identity(c, &target).await? != captured {
+                if push_identity(c, &target).await? != captured {
                     return Err(Error(StatusCode::CONFLICT, "target_changed"));
                 }
             }
@@ -317,7 +354,7 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
 async fn decision_context(c: &Connection, id: Uuid) -> Result<SearchContext> {
     Ok(
         if c.query(
-            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM download_failures WHERE command_id=?1",
+            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM download_failure_searches WHERE command_id=?1",
             [id.to_string()],
         )
         .await?
@@ -409,6 +446,22 @@ async fn evaluate(
             != Some(crate::providers::Protocol::Usenet)
     {
         decision.deny("unsupported_protocol")
+    }
+    crate::search::deny_held(c, &mut decision)
+        .await
+        .map_err(|e| decision_error(e, "invalid_release"))?;
+    // The command names one episode, but a pack also covers others that may have failed more often.
+    if let Some(target) = &decision.target
+        && super::failures::replacement_exhausted(
+            c,
+            command.id,
+            command.source.indexer_id,
+            target,
+            now()?,
+        )
+        .await?
+    {
+        decision.deny("failed_download_limit");
     }
     if context == SearchContext::UserSearch {
         decision.not_before = None;
@@ -1521,6 +1574,17 @@ pub(crate) async fn grab_with_client(
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
 
+/// Refuses a grab. A release that only another download stands in the way of says so.
+fn rejected(only_held: bool) -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        if only_held {
+            "target_conflict"
+        } else {
+            "release_rejected"
+        },
+    )
+}
 async fn select(
     c: &Connection,
     client: &RefreshClient,
@@ -1529,7 +1593,7 @@ async fn select(
     id: Uuid,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<Uuid> {
-    let row=c.query("SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title FROM search_results WHERE id=? AND command_id=?",params![id.to_string(),command.id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_result_not_found"))?;
+    let row=c.query("SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title,json_extract(decision_json,'$.reasons') IS '[\"target_conflict\"]' FROM search_results WHERE id=? AND command_id=?",params![id.to_string(),command.id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_result_not_found"))?;
     // Receipt readback survives expiry and mutable provider/library policy changes.
     if let Some(existing) = row.get::<Option<String>>(0)? {
         return uuid(existing);
@@ -1539,7 +1603,7 @@ async fn select(
     }
     let payload: Vec<u8> = row
         .get::<Option<Vec<u8>>>(2)?
-        .ok_or(Error(StatusCode::CONFLICT, "release_rejected"))?;
+        .ok_or(rejected(row.get(5)?))?;
     let fingerprint: String = row.get(3)?;
     let title: String = row.get(4)?;
     drop(row);
@@ -1570,7 +1634,7 @@ async fn select(
         && !(decision.disposition == Disposition::Delay
             && decision_context(c, command.id).await? == SearchContext::Rss)
     {
-        return Err(Error(StatusCode::CONFLICT, "release_rejected"));
+        return Err(rejected(decision.reasons == ["target_conflict"]));
     }
     let candidate_id = Uuid::new_v4();
     let stable_digest = rss::digest(

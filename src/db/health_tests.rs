@@ -149,6 +149,12 @@ async fn health_schema41_upgrade_rollback_preserves_rows_and_admission_predicate
                 ]);
             }
         }
+        if *table == "download_processing_policies" {
+            // Reasoning: 0236 appends mode_override and copies the mode someone chose into it.
+            for row in &mut expected {
+                row.push(libsql::Value::Text("copy".into()));
+            }
+        }
         assert_eq!(&rows(&c, table).await?, &expected);
     }
     // Remove only the later selection-default exception and exact Health/scan

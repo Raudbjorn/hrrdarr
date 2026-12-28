@@ -438,7 +438,7 @@ async fn exercise() {
         assert_eq!(code, 200, "{policy}");
         assert_eq!(policy["enabled_override"], Value::Null);
         assert_eq!(policy["enabled"], true);
-        assert_eq!(policy["mode"], "copy");
+        assert_eq!(policy["mode"], "hardlink");
         let (code,value)=request(&base,"PUT",&policy_path,json!({"provider_revision":client["revision"],"revision":policy["revision"],"enabled":true,"mode":"copy"})).await;
         assert_eq!(code, 200, "{value}");
         let command = enqueue(&base, target(&indexer, &client, media)).await;

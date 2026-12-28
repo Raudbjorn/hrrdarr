@@ -171,6 +171,8 @@ pub struct RssCandidate {
     pub created_at: i64,
     pub updated_at: i64,
     pub error_code: Option<String>,
+    /// The download that still holds the target of a release refused with `target_conflict`.
+    pub held_by: Option<crate::search::TargetHolder>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -463,9 +465,13 @@ pub(super) fn payload_context(id: Uuid, t: RssTarget) -> String {
 pub(crate) fn digest(bytes: &[u8]) -> String {
     crate::api::sha256_hex(bytes)
 }
-fn singleton(target: &Option<ReleaseTarget>) -> bool {
-    matches!(target, Some(ReleaseTarget::Movies { .. }))
-        || matches!(target,Some(ReleaseTarget::Tv{episode_ids,..}) if episode_ids.len()==1)
+/// A receipt owns one movie, or every episode its release covers.
+fn dispatchable(target: &Option<ReleaseTarget>) -> bool {
+    match target {
+        Some(ReleaseTarget::Tv { episode_ids, .. }) => !episode_ids.is_empty(),
+        Some(ReleaseTarget::Movies { .. }) => true,
+        None => false,
+    }
 }
 /// Called inside the same immediate transaction as capture or selection. The storage
 /// triggers enforce these limits for every writer, including the atomic offer transfer.
@@ -538,7 +544,7 @@ async fn insert_captured(
     if expected.is_some() && decision.target.as_ref() != expected {
         return Err(Error(StatusCode::CONFLICT, "target_changed"));
     }
-    if !singleton(&decision.target) {
+    if !dispatchable(&decision.target) && !matches!(decision.disposition, Disposition::Reject) {
         decision.disposition = Disposition::Reject;
         decision.reasons.push("unsupported_target".into());
     }
@@ -586,22 +592,22 @@ async fn insert_captured(
     if let Some(bytes) = &payload {
         check_dispatch_capacity(c, bytes.len() as i64).await?;
     }
-    let (series, movie, episode) = match decision.target {
+    let (series, movie, episodes) = match decision.target {
         Some(ReleaseTarget::Tv {
             series_id,
             episode_ids,
-        }) if episode_ids.len() == 1 => (Some(series_id), None, episode_ids.first().copied()),
-        Some(ReleaseTarget::Movies { movie_id }) => (None, Some(movie_id), None),
-        _ => (None, None, None),
+        }) => (Some(series_id), None, episode_ids),
+        Some(ReleaseTarget::Movies { movie_id }) => (None, Some(movie_id), Vec::new()),
+        None => (None, None, Vec::new()),
     };
     let status = if matches!(decision.disposition, Disposition::Reject) {
         "rejected"
     } else {
         "pending"
     };
-    // Match the journal's single-target limit. A rejected pack cannot claim its first episode.
+    // A diagnostic match names one target. A rejected pack cannot claim its first episode.
     let rejected = status == "rejected";
-    let diagnostic = rejected && expected.is_none() && (episode.is_some() || movie.is_some());
+    let diagnostic = rejected && expected.is_none() && (episodes.len() == 1 || movie.is_some());
     let (owned_series, owned_movie) = if rejected {
         (None, None)
     } else {
@@ -612,15 +618,17 @@ async fn insert_captured(
     if diagnostic {
         c.execute(
             "INSERT INTO rss_rejected_matches(candidate_id,episode_id,movie_id) VALUES(?,?,?)",
-            params![id.to_string(), episode, movie],
+            params![id.to_string(), episodes.first().copied(), movie],
         )
         .await?;
-    } else if let Some(episode) = episode.filter(|_| !rejected) {
-        c.execute(
-            "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",
-            params![id.to_string(), series, episode],
-        )
-        .await?;
+    } else if !rejected {
+        for episode in episodes {
+            c.execute(
+                "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",
+                params![id.to_string(), series, episode],
+            )
+            .await?;
+        }
     }
     Ok(())
 }
@@ -880,6 +888,7 @@ async fn candidate(c: &Connection, id: Uuid) -> Result<CandidateWork> {
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
         error_code: row.get(15)?,
+        held_by: None,
     };
     let payload = row.get(16)?;
     let identity = row
@@ -931,6 +940,13 @@ pub(super) async fn public_candidate(c: &Connection, id: Uuid) -> Result<RssCand
             });
         }
     }
+    if receipt.error_code.as_deref() == Some("target_conflict")
+        && let Some(target) = &receipt.target
+    {
+        receipt.held_by = crate::search::target_holder(c, Some(id), target)
+            .await
+            .map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.0))?;
+    }
     Ok(receipt)
 }
 async fn candidate_state(
@@ -963,7 +979,7 @@ pub(crate) async fn cancel_pending_in_transaction(
     if candidate.status != "pending"
         || candidate.source.media_type != media
         || !matches!(candidate.origin, super::search::CandidateOrigin::Rss)
-        || !singleton(&candidate.target)
+        || !dispatchable(&candidate.target)
         || !candidate.client_attempts.is_empty()
         || candidate.attempts != 0
     {
@@ -1093,15 +1109,8 @@ async fn settle_local(
     )
     .await?;
     grab::apply(&current.public, &mut decision);
-    // A search candidate may own every episode its pack covers; an RSS capture stays one episode.
-    let unsupported = !singleton(&decision.target)
-        && matches!(current.public.origin, super::search::CandidateOrigin::Rss);
-    if unsupported || matches!(decision.disposition, Disposition::Reject) {
-        let reasons = if unsupported {
-            vec!["unsupported_target".into()]
-        } else {
-            decision.reasons
-        };
+    if matches!(decision.disposition, Disposition::Reject) {
+        let reasons = decision.reasons;
         c.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='target_changed',updated_at=? WHERE candidate_id=? AND state IN ('selected','prepared')",params![timestamp,expected.id.to_string()]).await?;
         c.execute("UPDATE rss_candidates SET status='rejected',private_payload=NULL,decision_reasons_json=?,not_before=NULL,updated_at=? WHERE id=? AND status IN ('pending','prepared')",params![serde_json::to_string(&reasons).map_err(|_|bad())?,timestamp,expected.id.to_string()]).await?;
         return Ok(None);
@@ -1192,26 +1201,9 @@ fn automatic_selection(p: &RssCandidate) -> bool {
 // Match both target-ownership triggers in 0054. Coverage must belong to this exact
 // prior receipt. Neither a terminal scan status nor a matching path releases a target.
 async fn target_owned(c: &Connection, id: Uuid, target: &ReleaseTarget) -> Result<bool> {
-    let (source, key): (String, libsql::Value) = match target {
-        ReleaseTarget::Movies { movie_id } => {
-            ("rss_candidates c WHERE c.movie_id=?".into(), (*movie_id).into())
-        }
-        ReleaseTarget::Tv { episode_ids, .. } => (
-            "rss_candidate_episodes e JOIN rss_candidates c ON c.id=e.candidate_id WHERE e.episode_id IN (SELECT value FROM json_each(?))".into(),
-            serde_json::to_string(episode_ids).map_err(|_| bad())?.into(),
-        ),
-    };
-    let sql = format!(
-        "SELECT 1 FROM {source} AND c.id!=? AND c.status IN ('prepared','submitting','reconciling','observed','needs_attention')
-         AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=c.id AND f.replacement IN ('admitted','released'))
-         AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
-             JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete')
-         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id) LIMIT 1"
-    );
-    Ok(c.query(&sql, params![key, id.to_string()])
-        .await?
-        .next()
-        .await?
+    Ok(crate::search::target_holder(c, Some(id), target)
+        .await
+        .map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.0))?
         .is_some())
 }
 
@@ -1268,7 +1260,7 @@ async fn park_batch(
         )
         .await?;
         if !matches!(decision.disposition, Disposition::Accept)
-            || !singleton(&decision.target)
+            || !dispatchable(&decision.target)
             || decision.target != p.target
         {
             continue;
@@ -1865,6 +1857,17 @@ async fn process_candidate(
         }
         if p.status=="pending" {
             if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
+            // A delayed replacement was offered before the failures that came since.
+            let exhausted=match &p.origin {
+                // Someone who asked for this release decides about the failures before it.
+                super::search::CandidateOrigin::Rss=>!current.public.queue_grab_requested&&!super::failures::within_limit(&tx,p.source.indexer_id,movie,&episodes,timestamp).await?,
+                super::search::CandidateOrigin::Search{command_id,..}=>super::failures::replacement_exhausted(&tx,*command_id,p.source.indexer_id,&target,timestamp).await?,
+            };
+            if exhausted {
+                // A decision about the title, like the policy reasons, not an error of this receipt.
+                tx.execute("UPDATE rss_candidates SET decision_reasons_json='[\"failed_download_limit\"]' WHERE id=?",[p.id.to_string()]).await?;
+                candidate_state(&tx,p.id,"rejected",None,None).await?;return Ok(false)
+            }
             if matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             tx.execute("DELETE FROM rss_candidate_episodes WHERE candidate_id=? AND episode_id NOT IN (SELECT value FROM json_each(?))",params![p.id.to_string(),serde_json::to_string(&episodes).map_err(|_|bad())?]).await?;
             tx.execute("UPDATE rss_candidates SET series_id=?,movie_id=?,updated_at=? WHERE id=?",params![series,movie,now()?,p.id.to_string()]).await?;

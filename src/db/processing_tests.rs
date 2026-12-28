@@ -531,3 +531,70 @@ async fn retired_snapshot_episode_file_cannot_be_reactivated_by_exact_reupload()
     );
     Ok(())
 }
+
+/// #454: only transfers that someone saved survive as a client's own choice.
+#[tokio::test]
+async fn saved_transfer_modes_survive_the_new_default() -> Result<(), Error> {
+    let db = libsql::Builder::new_local(":memory:").build().await?;
+    let c = db.connect()?;
+    // As the migration runner does.
+    c.execute("PRAGMA foreign_keys = OFF", ()).await?;
+    let at = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "import_transfer_default")
+        .unwrap();
+    let apply = async |sql: &str| {
+        let tx = c.transaction().await?;
+        tx.execute_batch(sql).await?;
+        tx.commit().await
+    };
+    for (_, sql) in &MIGRATIONS[..at] {
+        apply(sql).await?;
+    }
+    // Only the policies matter here, so their providers have no media scopes.
+    c.execute("DROP TRIGGER processing_policy_insert", ())
+        .await?;
+    let cases = [
+        ("qbittorrent", "tv", None, "copy", 1, None),
+        ("qbittorrent", "tv", None, "copy", 2, None),
+        (
+            "qbittorrent",
+            "movies",
+            None,
+            "hardlink",
+            1,
+            Some("hardlink"),
+        ),
+        ("qbittorrent", "tv", Some(1), "copy", 1, Some("copy")),
+        ("qbittorrent", "movies", Some(0), "copy", 1, Some("copy")),
+        // A changed Usenet policy may hold a copy that someone chose; a move would remove files.
+        ("sabnzbd", "tv", None, "copy", 1, None),
+        ("sabnzbd", "tv", None, "copy", 2, Some("copy")),
+    ];
+    for (i, (client, media, enabled, mode, revision, _)) in cases.iter().enumerate() {
+        let id = format!("00000000-0000-4000-8000-00000000000{i}");
+        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?1,?2,?1,1,1,1,1,'http://fixture.invalid')", [id.clone(), (*client).into()]).await?;
+        c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,1,0,?,?)", libsql::params![id.clone(), *media, *mode, *enabled]).await?;
+        for _ in 1..*revision {
+            c.execute(
+                "UPDATE download_processing_policies SET revision=revision+1 WHERE provider_id=?",
+                [id.clone()],
+            )
+            .await?;
+        }
+    }
+    apply(MIGRATIONS[at].1).await?;
+    let mut rows = c
+        .query(
+            "SELECT mode_override,revision FROM download_processing_policies ORDER BY provider_id",
+            (),
+        )
+        .await?;
+    for (_, _, _, _, revision, expected) in cases {
+        let row = rows.next().await?.unwrap();
+        assert_eq!(row.get::<Option<String>>(0)?.as_deref(), expected);
+        // Queued imports hold this revision, so an upgrade must not change it.
+        assert_eq!(row.get::<i64>(1)?, revision);
+    }
+    Ok(())
+}

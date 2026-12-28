@@ -721,4 +721,24 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "autotagging_tested_tags",
         include_str!("../../migrations/0221_autotagging_tested_tags.sql"),
     ),
+    (
+        "scan_client_files",
+        include_str!("../../migrations/0233_scan_client_files.sql"),
+    ),
+    (
+        "release_push_packs",
+        include_str!("../../migrations/0234_release_push_packs.sql"),
+    ),
+    (
+        "failed_downloads_free_targets",
+        include_str!("../../migrations/0235_failed_downloads_free_targets.sql"),
+    ),
+    (
+        "import_transfer_default",
+        include_str!("../../migrations/0236_import_transfer_default.sql"),
+    ),
+    (
+        "import_extra_files",
+        include_str!("../../migrations/0237_import_extra_files.sql"),
+    ),
 ];

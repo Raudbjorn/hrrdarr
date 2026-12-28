@@ -14,6 +14,7 @@ use hrrdarr::{
 };
 use serde_json::{Value, json};
 use std::{
+    os::unix::fs::MetadataExt,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -847,6 +848,8 @@ async fn partial_coverage_hands_back_blocked_and_preserves_the_hc021_marker() {
 struct UpgradeRemote {
     feed: String,
     adds: Vec<(String, String)>,
+    /// A completed download: its save path and the file names below it.
+    done: Option<(PathBuf, Vec<String>)>,
 }
 
 async fn upgrade_remote(
@@ -875,11 +878,28 @@ async fn upgrade_remote(
             remote.adds.push((form["category"].to_string(), hash));
             "Ok.".into_response()
         }
+        "/api/v2/torrents/files" => {
+            let (_, files) = remote.done.as_ref().unwrap();
+            axum::Json(files.iter().enumerate().map(|(index, name)| json!({"index":index,"name":name,"size":20140,"progress":1.0,"priority":1})).collect::<Vec<_>>()).into_response()
+        }
+        "/api/v2/torrents/properties" => {
+            let (path, _) = remote.done.as_ref().unwrap();
+            axum::Json(json!({"save_path":path,"total_size":20140,"addition_date":1,"completion_date":2,"seeding_time":0})).into_response()
+        }
         "/api/v2/torrents/info" => {
             let items = remote.adds.iter().filter(|(category, hash)| {
                 query.get("category").is_none_or(|c| c == category.as_str())
                     && query.get("hashes").is_none_or(|q| q.split('|').any(|v| v == hash.as_str()))
-            }).map(|(category, hash)| json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"Harbor","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"priority":5,"force_start":false,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""})).collect::<Vec<_>>();
+            }).map(|(category, hash)| json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"Harbor","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"priority":5,"force_start":false,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""})).map(|mut item| {
+                if let Some((path, files)) = &remote.done {
+                    item["state"] = json!("pausedUP");
+                    item["progress"] = json!(1.0);
+                    item["amount_left"] = json!(0);
+                    item["save_path"] = json!(path);
+                    item["content_path"] = json!(path.join(files[0].split('/').next().unwrap()));
+                }
+                item
+            }).collect::<Vec<_>>();
             axum::Json(items).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -892,8 +912,17 @@ struct Upgrade {
     _server: Server,
     p: Providers,
     h: Harness,
+    endpoint: String,
 }
 impl Upgrade {
+    async fn driver(db: &Arc<Database>, endpoint: &str) -> commands::Driver {
+        let key = Arc::new(providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
+        let (_, client) = providers::router_with_refresh(db.clone(), Some(key));
+        let metadata = Arc::new(MetadataClient::with_origins(endpoint, endpoint).unwrap());
+        commands::start_driven_with_metadata(db.clone(), client, metadata)
+            .await
+            .unwrap()
+    }
     async fn new() -> Self {
         let h = Harness::new().await;
         h.library().await;
@@ -924,18 +953,14 @@ impl Upgrade {
             axum::serve(listener, app).await.unwrap()
         }));
         let p = providers_at(&h, &endpoint).await;
-        let key = Arc::new(providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
-        let (_, client) = providers::router_with_refresh(h.db.clone(), Some(key));
-        let metadata = Arc::new(MetadataClient::with_origins(&endpoint, &endpoint).unwrap());
-        let driver = commands::start_driven_with_metadata(h.db.clone(), client, metadata)
-            .await
-            .unwrap();
+        let driver = Self::driver(&h.db, &endpoint).await;
         Self {
             driver,
             remote,
             _server: server,
             p,
             h,
+            endpoint,
         }
     }
 
@@ -1049,7 +1074,7 @@ impl Upgrade {
 async fn scene_season_folders_preserve_receipt_and_shared_file_membership_after_reopen() {
     let mut f = Upgrade::new().await;
     let c = f.h.db.connect().await.unwrap();
-    // Both seasons have aired so the second refusal isolates the receipt membership limit.
+    // Episodes 2 and 3 share one library season but belong to another scene season.
     c.execute_batch(
         "UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;
          INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(3,1,1,3,'Last',45);
@@ -1093,14 +1118,7 @@ async fn scene_season_folders_preserve_receipt_and_shared_file_membership_after_
         json!(["folder_target_mismatch"])
     );
 
-    // Neither member can stand in for a multi-episode receipt.
     let title = "Harbor.S07.1080p.WEB-DL";
-    let (done, rejected) = f.rss_candidate("tv", title, &"b".repeat(40)).await;
-    assert_eq!(done["rejected"], 1, "{done}");
-    assert_eq!(rejected["reasons"], json!(["unsupported_target"]));
-    assert_eq!(rejected["target"], Value::Null);
-    assert!(f.remote.lock().unwrap().adds.is_empty());
-
     // A separate, untracked scan can import both explicitly named members of one shared file.
     let source = f.h.dir("local").join(title);
     let shared = "Harbor.S07E08-E09.1080p.WEB-DL.flv";
@@ -2171,6 +2189,549 @@ async fn a_measured_prepare_refusal_is_health_evidence_until_the_source_is_resca
     assert_eq!(done["outcome"], "success", "{done}");
     assert!(recheck(&h, "tv").await["issue"].is_null());
     h.stop_worker().await;
+}
+
+/// A completed download of several episodes, asked to import. Returns the receipt.
+async fn completed_pack(
+    f: &Upgrade,
+    title: &str,
+    episodes: &[i64],
+    tag: char,
+    files: &[&str],
+) -> String {
+    let folder = f.h.dir(&format!("client-{tag}"));
+    for (i, name) in files.iter().enumerate() {
+        write(&folder.join(name), &payload(i as u8 + 1));
+    }
+    let (candidate, hash) = receipt(&f.h, &f.p, "tv", title, episodes, tag).await;
+    {
+        let mut remote = f.remote.lock().unwrap();
+        remote.adds = vec![("tv".into(), hash)];
+        remote.done = Some((folder, files.iter().map(|n| (*n).to_owned()).collect()));
+    }
+    let (status, queued) = f
+        .h
+        .call(
+            "POST",
+            "/api/v1/download-processing",
+            json!({"provider_id":f.p.client,"provider_revision":1,"media_type":"tv","receipt_ids":[candidate]}),
+        )
+        .await;
+    assert_eq!(status, 202, "{queued}");
+    candidate
+}
+async fn until(f: &Upgrade, candidate: &str, done: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let row = processing(&f.h, candidate).await;
+            if done(&row) {
+                return row;
+            }
+            if !f.driver.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("import of {candidate} did not settle"))
+}
+fn finished(row: &Value) -> bool {
+    matches!(row["status"].as_str(), Some("imported" | "blocked"))
+}
+async fn episode_paths(f: &Upgrade) -> Vec<Option<String>> {
+    let c = f.h.db.connect().await.unwrap();
+    let mut rows = c.query("SELECT p.path FROM episodes e LEFT JOIN episode_files p ON p.id=e.episode_file_id ORDER BY e.id", ()).await.unwrap();
+    let mut paths = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        paths.push(
+            row.get::<Option<String>>(0)
+                .unwrap()
+                .map(|p| p.rsplit('/').next().unwrap().to_owned()),
+        );
+    }
+    paths
+}
+async fn third_episode(f: &Upgrade) {
+    f.h.db.connect().await.unwrap().execute_batch(
+        "INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(3,1,1,3,'Last',45);
+         UPDATE episodes SET air_date_utc='2020-01-01 00:00:00';",
+    ).await.unwrap();
+}
+
+/// #434: every episode of a pack is imported from its own file, also across a restart.
+#[tokio::test]
+async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
+    let mut f = Upgrade::new().await;
+    third_episode(&f).await;
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let names: Vec<String> = (1..=3)
+        .map(|n| format!("Harbor.S01E0{n}.1080p.WEB-DL.flv"))
+        .collect();
+    let sample = format!("{title}/Sample/harbor.s01e01.sample.flv");
+    let files: Vec<String> = names.iter().map(|n| format!("{title}/{n}")).collect();
+    let mut all: Vec<&str> = files.iter().map(String::as_str).collect();
+    all.push(&sample);
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &all).await;
+    // A better file of another download in the same folder is not this download's to import.
+    let foreign = "Harbor.S01E02.PROPER.1080p.WEB-DL.flv";
+    let foreign_path = f.h.dir("client-a").join(title).join(foreign);
+    write(&foreign_path, &payload(9));
+
+    // Stop after the first file. The receipt is not imported while episodes are missing.
+    let partial = tokio::time::timeout(WAIT, async {
+        while f
+            .h
+            .count("SELECT count(*) FROM episode_files", vec![])
+            .await
+            == 0
+        {
+            f.driver.step().await.unwrap();
+        }
+        processing(&f.h, &candidate).await
+    })
+    .await
+    .unwrap();
+    assert_ne!(partial["status"], "imported", "{partial}");
+    let (db, endpoint) = (f.h.db.clone(), f.endpoint.clone());
+    drop(f.driver);
+    f.driver = Upgrade::driver(&db, &endpoint).await;
+
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    assert_eq!(row["reasons"], json!([]), "{row}");
+    let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", id).await;
+    assert_eq!(
+        scan["coverage"],
+        json!({"state":"complete","expected":3,"covered":3,"missing":0}),
+        "{scan}"
+    );
+    let expected: Vec<_> = names.into_iter().map(Some).collect();
+    assert_eq!(episode_paths(&f).await, expected);
+    let children = by_path(&f.h.children("tv", id, "?limit=100").await);
+    assert_eq!(children[foreign]["reasons"], json!(["not_in_download"]));
+    assert!(foreign_path.is_file());
+    // One history event for each file, and the client's own files stay where they are.
+    assert_eq!(
+        f.h.count("SELECT count(*) FROM import_history", vec![])
+            .await,
+        3
+    );
+    let folder = f.h.dir("client-a");
+    assert!(files.iter().all(|n| folder.join(n).is_file()));
+    // #454: a torrent's files are linked, which the scan shows once each file has its operation.
+    for file in &files {
+        let name = file.rsplit('/').next().unwrap();
+        assert_eq!(children[name]["resolved_mode"], "hardlink", "{children:?}");
+        assert_eq!(std::fs::metadata(folder.join(file)).unwrap().nlink(), 2);
+    }
+}
+
+/// The fixture has torrent providers; what matters to a transfer is only their protocol.
+async fn usenet(c: &libsql::Connection) {
+    c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation IN ('qbittorrent','torznab');").await.unwrap();
+}
+
+/// The folder a Usenet client makes for the job of the receipt tagged `a`.
+fn job_folder(title: &str) -> String {
+    format!("{title}.hrrdarr-{}", "a".repeat(40))
+}
+
+/// #454: the client reports its folder, so a pack outside a job folder hrrdarr named is copied.
+#[tokio::test]
+async fn a_usenet_pack_in_an_unknown_folder_is_copied() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = "Harbor.S01.1080p.WEB-DL";
+    // The token of another job in the path does not make it this one's folder.
+    let folder = format!("{title}.hrrdarr-{}/{title}", "b".repeat(40));
+    let files = [1, 2, 3].map(|n| format!("{folder}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    let folder = f.h.dir("client-a");
+    assert!(files.iter().all(|n| folder.join(n).is_file()));
+}
+
+/// #454: a Usenet pack is moved, and only its own files leave the download folder.
+#[tokio::test]
+async fn a_completed_usenet_pack_is_moved() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
+    let folder = f.h.dir("client-a");
+    let foreign = folder
+        .join(title)
+        .join("Harbor.S01E02.PROPER.1080p.WEB-DL.flv");
+    write(&foreign, &payload(9));
+    // #372: each episode takes its own subtitle along. One that names no episode stays behind.
+    c.execute(
+        "UPDATE import_policies SET import_extra_files=1,revision=revision+1 WHERE media_type='tv'",
+        (),
+    )
+    .await
+    .unwrap();
+    let subtitle = |n: i32| {
+        folder
+            .join(title)
+            .join(format!("Harbor.S01E0{n}.1080p.WEB-DL.en.srt"))
+    };
+    for n in 1..=3 {
+        write(&subtitle(n), format!("subtitle {n}").as_bytes());
+    }
+    let loose = folder.join(title).join("Subs/English.srt");
+    std::fs::create_dir(loose.parent().unwrap()).unwrap();
+    write(&loose, b"whose?");
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    assert_eq!(f.h.get("tv", id).await.1["mode"], "move");
+    let mut rows = c
+        .query("SELECT path FROM episode_files ORDER BY id", ())
+        .await
+        .unwrap();
+    let mut imported = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let video = std::path::PathBuf::from(row.get::<String>(0).unwrap());
+        imported.extend(std::fs::read_to_string(video.with_extension("en.srt")));
+    }
+    imported.sort();
+    assert_eq!(imported, ["subtitle 1", "subtitle 2", "subtitle 3"]);
+    assert!((1..=3).all(|n| !subtitle(n).exists()));
+    assert!(loose.is_file());
+    assert!(files.iter().all(|n| !folder.join(n).exists()));
+    assert!(foreign.is_file());
+}
+
+/// #454: a file that cannot be removed from its own folder is copied; the others are still moved.
+#[tokio::test]
+async fn a_usenet_pack_copies_only_the_files_it_cannot_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let files = [
+        format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+        format!("{title}/Harbor.S01E02.1080p.WEB-DL.flv"),
+        format!("{title}/locked/Harbor.S01E03.1080p.WEB-DL.flv"),
+    ];
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
+    let folder = f.h.dir("client-a");
+    let locked = folder.join(title).join("locked");
+    let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let row = until(&f, &candidate, finished).await;
+    mode(0o755).unwrap();
+    assert_eq!(row["status"], "imported", "{row}");
+    let kept: Vec<bool> = files.iter().map(|n| folder.join(n).exists()).collect();
+    assert_eq!(kept, [false, false, true]);
+}
+
+/// #454: a scan of the remaining files repeats the automatic move, and copies where that one would.
+#[tokio::test]
+async fn a_continued_usenet_pack_keeps_the_copy_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let late = format!("{title}/locked/Harbor.S01E03.1080p.WEB-DL.flv");
+    let files = [
+        format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+        format!("{title}/Harbor.S01E02.1080p.WEB-DL.flv"),
+        late.clone(),
+    ];
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
+    let late = f.h.dir("client-a").join(late);
+    std::fs::remove_file(&late).unwrap();
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "blocked", "{row}");
+    let first = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", first).await;
+    assert_eq!(scan["mode"], "move", "{scan}");
+
+    write(&late, &payload(3));
+    let locked = late.parent().unwrap();
+    let mode = |mode| std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let (status, next) = f
+        .h
+        .call(
+            "POST",
+            "/api/v1/tv/downloaded-scan-commands",
+            json!({"id":Uuid::new_v4(),"path":scan["path"],"mode":"move","priority":"normal","supersedes_command_id":first,
+                "tracked":{"provider_id":f.p.client,"remote_id":"a".repeat(40)}}),
+        )
+        .await;
+    assert_eq!(status, 202, "{next}");
+    let row = until(&f, &candidate, |row| row["status"] == "imported").await;
+    mode(0o755).unwrap();
+    assert_eq!(row["reasons"], json!([]), "{row}");
+    assert!(late.is_file());
+}
+
+/// #434: a pack scan does not read a folder that the client's path no longer leads to.
+#[tokio::test]
+async fn a_changed_path_mapping_stops_an_automatic_pack_scan() {
+    // No mapping at first, an edit of the one in use, and an earlier one that takes over.
+    for case in ["new", "edited", "earlier"] {
+        let f = Upgrade::new().await;
+        third_episode(&f).await;
+        let c = f.h.db.connect().await.unwrap();
+        let folder = f.h.dir("client-a").to_str().unwrap().to_owned();
+        let add = "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path) VALUES('tv','127.0.0.1',?1,'posix',?1,?1)";
+        if case == "earlier" {
+            c.execute(add, ["/elsewhere"]).await.unwrap();
+        }
+        if case != "new" {
+            c.execute(add, [folder.clone()]).await.unwrap();
+        }
+        let title = "Harbor.S01.1080p.WEB-DL";
+        let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+        let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+        let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+        let count = |sql: &'static str| f.h.count(sql, vec![]);
+        tokio::time::timeout(WAIT, async {
+            while count("SELECT count(*) FROM downloaded_scan_commands").await == 0 {
+                f.driver.step().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        if case == "new" {
+            c.execute(add, [folder]).await.unwrap();
+        } else {
+            let parent = Path::new(&folder).parent().unwrap().to_str().unwrap();
+            let covers = if case == "edited" { &folder } else { parent };
+            c.execute(
+                "UPDATE remote_path_mappings SET remote_path=?1,remote_key=?1,revision=revision+1 WHERE id=(SELECT min(id) FROM remote_path_mappings)",
+                [covers],
+            )
+            .await
+            .unwrap();
+        }
+        let row = until(&f, &candidate, finished).await;
+        assert_eq!(row["status"], "blocked", "{row}");
+        assert_eq!(count("SELECT count(*) FROM import_history").await, 0);
+        assert_eq!(
+            count("SELECT count(*) FROM downloaded_scan_commands WHERE status='cancelled'").await,
+            1
+        );
+    }
+}
+
+/// #434: a pack stops importing once completed-download handling is turned off, between two files
+/// as well as before the first.
+#[tokio::test]
+async fn turning_imports_off_stops_an_automatic_pack_scan() {
+    for imported in [0, 1] {
+        let f = Upgrade::new().await;
+        third_episode(&f).await;
+        let title = "Harbor.S01.1080p.WEB-DL";
+        let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+        let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+        let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+        let ready = if imported == 0 {
+            "SELECT count(*) FROM downloaded_scan_commands"
+        } else {
+            "SELECT count(*) FROM import_history"
+        };
+        tokio::time::timeout(WAIT, async {
+            while f.h.count(ready, vec![]).await == 0 {
+                f.driver.step().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let path = "/api/v1/tv/completed-download-handling";
+        let (_, setting) = f.h.call("GET", path, Value::Null).await;
+        let input = json!({"enabled":false,"revision":setting["revision"]});
+        let (code, saved) = f.h.call("PUT", path, input).await;
+        assert_eq!(code, 200, "{saved}");
+        let row = until(&f, &candidate, finished).await;
+        assert_eq!(row["status"], "blocked", "{row}");
+        let count = |sql: &'static str| f.h.count(sql, vec![]);
+        assert_eq!(count("SELECT count(*) FROM import_history").await, imported);
+        assert_eq!(
+            count("SELECT count(*) FROM downloaded_scan_commands WHERE status='cancelled'").await,
+            1
+        );
+    }
+}
+
+/// #434: scanning the remaining files keeps to the files of this download too.
+#[tokio::test]
+async fn a_successor_scan_does_not_import_a_file_of_another_download() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let files = [1, 2].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let foreign = "Harbor.S01E03.1080p.WEB-DL.flv";
+    write(&f.h.dir("client-a").join(title).join(foreign), &payload(9));
+
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "blocked", "{row}");
+    let first = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", first).await;
+    assert_eq!(scan["successor_allowed"], true, "{scan}");
+    let c = f.h.db.connect().await.unwrap();
+    let request = c
+        .query(
+            "SELECT source_path,requested_remote_id FROM downloaded_scan_commands WHERE id=?",
+            [first.to_string()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let (path, remote): (String, String) = (request.get(0).unwrap(), request.get(1).unwrap());
+    let next = Uuid::new_v4();
+    let tracked = Some((f.p.client.as_str(), remote.as_str()));
+    let admitted = admit_successor(&f.h, "tv", next, Path::new(&path), tracked, first).await;
+    assert_eq!(admitted.0, 202, "{}", admitted.1);
+    let done = tokio::time::timeout(WAIT, async {
+        loop {
+            let (_, scan) = f.h.get("tv", next).await;
+            if !scan["completed_at"].is_null() {
+                return scan;
+            }
+            if !f.driver.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done["coverage"]["missing"], 1, "{done}");
+    let children = by_path(&f.h.children("tv", next, "?limit=100").await);
+    assert_eq!(children[foreign]["reasons"], json!(["not_in_download"]));
+    assert_eq!(episode_paths(&f).await[2], None);
+}
+
+/// #434: what cannot be imported is named, and does not stop the other episodes.
+#[tokio::test]
+async fn a_pack_with_a_bad_file_and_an_owned_episode_imports_the_rest_and_stays_blocked() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let owned = f.h.dir("lib/tv").join("Harbor.S01E01.1080p.Bluray.flv");
+    write(&owned, &payload(9));
+    let c = f.h.db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path) VALUES(1,1,?)",
+        [owned.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    c.execute_batch("UPDATE episodes SET episode_file_id=1 WHERE id=1; INSERT INTO file_metadata(media_type,episode_file_id,quality_id) VALUES('tv',1,7);").await.unwrap();
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let bad = format!("{title}/Harbor.S01E02.480p.HDTV.flv");
+    let candidate = completed_pack(
+        &f,
+        title,
+        &[1, 2, 3],
+        'b',
+        &[
+            &format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+            &bad,
+            &format!("{title}/Harbor.S01E03.1080p.WEB-DL.flv"),
+        ],
+    )
+    .await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "blocked", "{row}");
+    assert_eq!(row["error_code"], "import_failed", "{row}");
+    assert!(
+        row["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("downloaded_scan_incomplete")),
+        "{row}"
+    );
+    assert_eq!(
+        episode_paths(&f).await,
+        [
+            Some("Harbor.S01E01.1080p.Bluray.flv".into()),
+            None,
+            Some("Harbor.S01E03.1080p.WEB-DL.flv".into())
+        ]
+    );
+    let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", id).await;
+    assert_eq!(scan["coverage"]["missing"], 2, "{scan}");
+    for (name, child) in by_path(&f.h.children("tv", id, "?limit=100").await) {
+        assert_eq!(
+            child["disposition"] == "imported",
+            name.contains("S01E03"),
+            "{child}"
+        );
+        assert!(
+            child["disposition"] == "imported" || !child["reasons"].as_array().unwrap().is_empty(),
+            "{child}"
+        );
+    }
+}
+
+/// #434: one file with two episodes is imported once, for both, even without a folder.
+#[tokio::test]
+async fn a_double_episode_is_one_file_for_both_episodes_and_loose_files_are_not_scanned() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    // Loose files share the client's folder, where another download also lies.
+    let loose = completed_pack(
+        &f,
+        "Harbor.S01.1080p.WEB-DL",
+        &[1, 2, 3],
+        'c',
+        &[
+            "Harbor.S01E01.1080p.WEB-DL.flv",
+            "Harbor.S01E02.1080p.WEB-DL.flv",
+        ],
+    )
+    .await;
+    let row = until(&f, &loose, finished).await;
+    assert_eq!(row["error_code"], "unsupported_download", "{row}");
+    assert!(
+        row["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("download_without_folder")),
+        "{row}"
+    );
+    assert_eq!(episode_paths(&f).await, [None, None, None]);
+    drop(f);
+
+    let f = Upgrade::new().await;
+    let name = "Harbor.S01E01E02.1080p.WEB-DL.flv";
+    let candidate =
+        completed_pack(&f, "Harbor.S01E01E02.1080p.WEB-DL", &[1, 2], 'd', &[name]).await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    assert_eq!(
+        episode_paths(&f).await,
+        [Some(name.to_owned()), Some(name.to_owned())]
+    );
+    assert_eq!(
+        f.h.count("SELECT count(*) FROM episode_files", vec![])
+            .await,
+        1
+    );
 }
 
 #[tokio::test]

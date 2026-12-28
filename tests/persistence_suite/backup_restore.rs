@@ -1984,12 +1984,59 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_download_events;
         let previous_reconciliation;
         let previous_tracking;
+        let previous_push;
+        let previous_transfer;
+        let previous_owners;
         let undo = match name.as_str() {
             // 0221 owns only this table and its index.
             "autotagging_tested_tags" => "DROP TABLE autotagging_tested_tags;",
+            // This only narrows two triggers; restore 0102's.
+            "failed_downloads_free_targets" => {
+                let source = include_str!("../../migrations/0102_download_failures.sql");
+                let start = source.find("DROP TRIGGER rss_movie_target_owned;").unwrap();
+                let last = "'episode target already owned'); END;";
+                previous_owners = format!(
+                    "DROP TRIGGER failure_search_recorded; DROP TABLE download_failure_searches; {}",
+                    &source[start..source.find(last).unwrap() + last.len()]
+                );
+                previous_owners.as_str()
+            }
             "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
                 ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
                 ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",
+            "import_extra_files" => {
+                "ALTER TABLE import_policies DROP COLUMN import_extra_files;
+                 ALTER TABLE import_policies DROP COLUMN extra_file_extensions;
+                 ALTER TABLE snapshot_imports DROP COLUMN extra_files_version;"
+            }
+            // Restore 0054's trigger, then drop the three columns.
+            "import_transfer_default" => {
+                let source = include_str!("../../migrations/0054_downloaded_scan.sql");
+                let start = source.find("CREATE TRIGGER scan_import_facts_admit ").unwrap();
+                let end = start + source[start..].find("\nEND;").unwrap() + "\nEND;".len();
+                previous_transfer = format!(
+                    "DROP TRIGGER scan_import_facts_admit; {}
+                     ALTER TABLE downloaded_scan_commands DROP COLUMN prefer_hardlink;
+                     ALTER TABLE download_processing_policies DROP COLUMN mode_override;
+                     ALTER TABLE import_policies DROP COLUMN use_hardlinks;
+                     ALTER TABLE snapshot_imports DROP COLUMN use_hardlinks_version;",
+                    &source[start..end]
+                );
+                previous_transfer.as_str()
+            }
+            // This only widens one trigger; restore 0111's.
+            "release_push_packs" => {
+                let source = include_str!("../../migrations/0111_release_push.sql");
+                let start = source.find("CREATE TRIGGER release_push_episode ").unwrap();
+                let end = start + source[start..].find("END;").unwrap() + "END;".len();
+                previous_push = format!("DROP TRIGGER release_push_episode; {}", &source[start..end]);
+                previous_push.as_str()
+            }
+            "scan_client_files" => {
+                "ALTER TABLE downloaded_scan_commands DROP COLUMN client_files_json;
+                 ALTER TABLE downloaded_scan_commands DROP COLUMN mapping_json;
+                 ALTER TABLE downloaded_scan_commands DROP COLUMN automatic;"
+            }
             // This only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
