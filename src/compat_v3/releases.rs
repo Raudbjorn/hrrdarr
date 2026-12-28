@@ -129,7 +129,10 @@ fn request_id(key: &impl serde::Serialize) -> Result<Uuid> {
 
 // Each request addresses one movie or episodes of a single series. Snapshot
 // its policy once so a profile edit cannot reuse stale approvals during polling.
-async fn policy_key(app: &Application, target: i64) -> Result<String> {
+async fn policy_key(
+    app: &Application,
+    target: i64,
+) -> Result<(String, Vec<crate::custom_formats::Format>)> {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let row = tx
@@ -166,7 +169,10 @@ async fn policy_key(app: &Application, target: i64) -> Result<String> {
         .await
         .map_err(|_| unavailable())?;
     tx.commit().await?;
-    ids::digest(&(revisions, tags, profile, qualities, formats))
+    Ok((
+        ids::digest(&(revisions, tags, profile, qualities, &formats))?,
+        formats,
+    ))
 }
 
 async fn admit(
@@ -216,22 +222,86 @@ async fn admit(
     Ok(command)
 }
 
+fn rejection(code: &str) -> String {
+    match code {
+        "release_required_term_missing" => "A required release term is missing.".into(),
+        "release_ignored_term" => "The title contains a forbidden release term.".into(),
+        "quality_not_allowed" => "The profile excludes this quality.".into(),
+        "quality_profile_unconfigured" => "Choose a quality profile for this title.".into(),
+        "language_not_wanted" => "The profile excludes this language.".into(),
+        "requested_target_mismatch" => {
+            "The release does not match the requested title or episode.".into()
+        }
+        "custom_format_minimum_score" => "The custom format score is too low.".into(),
+        "cutoff_met" => "The current file meets the cutoff.".into(),
+        "size_outside_profile" => "The size is outside the profile limits.".into(),
+        _ => format!("Release rejected because of {}.", code.replace('_', " ")),
+    }
+}
+
+struct Listing<'a> {
+    now: i64,
+    formats: &'a [crate::custom_formats::Format],
+    command: &'a search::SearchCommand,
+}
+
 fn wire(
     app: &Application,
     source: &Source,
     indexer: i32,
     target: i64,
     offer: search::SearchResult,
-    available: bool,
+    listing: &Listing,
 ) -> Result<Value> {
     let d = offer.decision;
     let m = offer.metadata;
+    let available =
+        listing.command.selected_candidate_id.is_none() && offer.expires_at > listing.now;
     let approved = d.disposition == Disposition::Accept;
     let mut row = json!({"guid":offer.id,"indexerId":indexer,"indexer":source.name,"protocol":source.protocol,"title":m.title,
  "publishDate":m.published_at,"size":m.size_bytes,"seeders":m.seeders,"leechers":m.leechers,"approved":approved,
  "downloadAllowed":approved && available,"temporarilyRejected":d.disposition==Disposition::Delay,"rejected":!approved,
- "rejections":d.reasons,"customFormatScore":d.custom_formats.map_or(0,|s|s.score),
+ "rejections":d.reasons.iter().map(|s|rejection(s)).collect::<Vec<_>>(),"rejectionCodes":d.reasons,
+ "customFormatScore":d.custom_formats.as_ref().map_or(0,|s|s.score),
  "quality":{"quality":{"id":d.quality_id,"name":d.parsed.as_ref().and_then(|p|p.quality_name.as_ref())}}});
+    let mut matched = Vec::new();
+    if let Some(score) = d.custom_formats {
+        for id in score.format_ids {
+            if let Some(format) = listing.formats.iter().find(|f| f.id == id) {
+                matched.push(json!({"id":wire_id(id)?,"name":format.definition.name}));
+            }
+        }
+    }
+    row["customFormats"] = Value::Array(matched);
+    if let Some(published) = crate::search::timestamp(&m.published_at) {
+        let seconds = (listing.now - published).max(0);
+        row["age"] = json!(seconds / 86400);
+        row["ageHours"] = json!(seconds as f64 / 3600.);
+        row["ageMinutes"] = json!(seconds as f64 / 60.);
+    }
+    if let Some(rev) = d.parsed.as_ref().and_then(|p| p.revision.as_ref()) {
+        row["quality"]["revision"] =
+            json!({"version":rev.version,"real":rev.real,"isRepack":rev.is_repack});
+    }
+    if let Some(title) = m.title.as_deref() {
+        row["releaseGroup"] = json!(crate::search::parser::release_group(title, app.is_tv()));
+        if app.is_tv() {
+            row["releaseHash"] = json!(crate::search::parser::release_hash(title));
+        }
+    }
+    if let Some(flags) = d.indexer_flags {
+        // Sonarr V3 uses a bitmask. Radarr V3 lists the names of the active flags.
+        row["indexerFlags"] = if app.is_tv() {
+            json!(wire_id(flags)?)
+        } else {
+            json!(
+                decision::flag_names(false)
+                    .iter()
+                    .filter_map(|(bit, name)| (flags & i64::from(*bit) != 0).then_some(name))
+                    .collect::<Vec<_>>()
+            )
+        };
+    }
     let mut languages = crate::custom_formats::indexer_languages(&m, app.is_tv());
     if languages.is_empty()
         && let Some(parsed) = &d.parsed
@@ -255,6 +325,21 @@ fn wire(
     if app.is_tv() {
         if let Some(parsed) = d.parsed {
             library::parse::episode_numbers(&mut row, parsed.numbering)?;
+        }
+        if let Some(crate::search::ReleaseTarget::Tv {
+            series_id,
+            episode_ids,
+        }) = d.target
+            && episode_ids.contains(&target)
+        {
+            row["seriesId"] = json!(wire_id(series_id)?);
+            row["episodeIds"] = json!(
+                episode_ids
+                    .into_iter()
+                    .map(wire_id)
+                    .collect::<Result<Vec<_>>>()?
+            );
+            row["seriesTitle"] = json!(listing.command.target_name.as_ref().map(|n| &n.title));
         }
         row["episodeId"] = json!(target);
         row["episodeRequested"] = json!(true);
@@ -280,7 +365,7 @@ pub(super) async fn list(
         return Ok(Json(json!([])).into_response());
     }
     let state = context(&app, client)?;
-    let policy = policy_key(&app, targets[0]).await?;
+    let (policy, formats) = policy_key(&app, targets[0]).await?;
     let keys = sources
         .iter()
         .map(|s| ids::digest(&s.id))
@@ -310,6 +395,11 @@ pub(super) async fn list(
     let mut rows = Vec::new();
     let mut bytes = 2;
     for (command, source, indexer, target) in commands {
+        let listing = Listing {
+            now,
+            formats: &formats,
+            command: &command,
+        };
         let mut offset = 0;
         loop {
             let q = commands::CommandQuery {
@@ -327,8 +417,7 @@ pub(super) async fn list(
                 if rows.len() >= MAX_RESULTS {
                     return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
                 }
-                let available = command.selected_candidate_id.is_none() && offer.expires_at > now;
-                let row = wire(&app, source, indexer, target, offer, available)?;
+                let row = wire(&app, source, indexer, target, offer, &listing)?;
                 bytes += serde_json::to_vec(&row).map_err(|_| unavailable())?.len() + 1;
                 if bytes > 4 * 1024 * 1024 {
                     return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
@@ -371,6 +460,17 @@ pub(super) async fn grab(
                 "indexer"
                     | "protocol"
                     | "title"
+                    | "age"
+                    | "ageHours"
+                    | "ageMinutes"
+                    | "releaseGroup"
+                    | "releaseHash"
+                    | "seriesId"
+                    | "episodeIds"
+                    | "seriesTitle"
+                    | "customFormats"
+                    | "indexerFlags"
+                    | "rejectionCodes"
                     | "publishDate"
                     | "size"
                     | "seeders"

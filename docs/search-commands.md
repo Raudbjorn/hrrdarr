@@ -8,6 +8,19 @@ Client selection uses the [shared RSS selection contract](rss.md): `client_selec
 
 Identity, requested target, media category, current quality/profile, size, cutoff, blocklist and client capability checks still apply. This accepted-result selection is not a forced override. Forced target, quality and language overrides remain future work. Episode/season/series/missing/cutoff command fanout, full ranking/custom-format breadth, packs and other clients also remain incomplete. These native routes do not claim V3 wire compatibility or upstream runtime equivalence.
 
+## Interactive V3 results
+
+Both V3 release lists calculate age from the publication timestamp and report release
+group, quality revision, named custom formats and score when known. TV results identify
+the matched series and episodes. `rejections` contains display sentences and
+`rejectionCodes` retains the corresponding native codes. Returned display fields can
+round-trip through selection without changing the stored offer.
+
+New search decisions retain the indexer flag mask separately from private transport
+data. Sonarr V3 reports the mask as an integer and Radarr V3 reports flag names.
+Older decisions can lack this field. Provider links, including information and download
+URLs, stay private because they may contain credentials. Use the offer GUID to grab.
+
 ## Interactive V3 grab
 
 On both mounts, `POST /api/v3/release` selects a stored offer by `guid` and `indexerId`.
