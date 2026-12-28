@@ -64,7 +64,7 @@ fn identifier(kind: &str, id: Option<i64>) -> String {
     id.map(|id| format!("<uniqueid type=\"{kind}\" default=\"true\">{id}</uniqueid>"))
         .unwrap_or_default()
 }
-fn optional(field: &str, value: Option<String>) -> Result<String> {
+pub(super) fn optional(field: &str, value: Option<String>) -> Result<String> {
     match value.filter(|s| !s.trim().is_empty()) {
         Some(value) => Ok(format!("<{field}>{}</{field}>", xml(&value)?)),
         None => Ok(String::new()),
@@ -199,7 +199,7 @@ pub(super) async fn film(
 ) -> Result<Document> {
     let id = target.library_id;
     let r=c.query("SELECT m.path,d.title,d.tmdb_id,d.year,d.imdb_id,d.runtime,d.genres_json,f.path,d.studio,d.certification,
-         (SELECT CASE WHEN count(*)=1 THEN min(k.title) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id AND length(CAST(k.title AS BLOB))<=4096)
+         (SELECT CASE WHEN count(*)=1 THEN min(k.title) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id AND length(CAST(k.title AS BLOB))<=4096),d.overview
         FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id WHERE m.id=?
         AND length(CAST(m.path AS BLOB))<=4096 AND length(CAST(coalesce(f.path,'') AS BLOB))<=4096
         AND length(CAST(d.title AS BLOB))<=4096 AND length(CAST(coalesce(d.imdb_id,'') AS BLOB))<=128",[id]).await?.next().await?.ok_or_else(missing)?;
@@ -222,6 +222,7 @@ pub(super) async fn film(
                 }
                 out.push_str(&number("year", r.get(3)?));
                 out.push_str(&number("runtime", r.get(5)?));
+                out.push_str(&optional("plot", r.get(11)?)?);
                 out.push_str(&optional("studio", r.get(8)?)?);
                 out.push_str(&optional("mpaa", r.get(9)?)?);
                 if let Some(set) = r.get::<Option<String>>(10)?
@@ -250,15 +251,25 @@ pub(super) async fn film(
             }
             ("nfo", out)
         }
-        WdtvMovie => (
-            "xml",
-            format!("<details><id>{id}</id><title>{title}</title>{genre}</details>\n"),
-        ),
+        WdtvMovie => {
+            let overview = optional("overview", r.get(11)?)?;
+            (
+                "xml",
+                format!(
+                    "<details><id>{id}</id><title>{title}</title>{genre}{overview}</details>\n"
+                ),
+            )
+        }
         RoksboxMovie => {
+            let year = number("year", r.get(3)?);
+            let mpaa = optional("mpaa", r.get(9)?)?;
+            let description = optional("description", r.get(11)?)?;
             let duration = number("length", r.get(5)?);
             (
                 "xml",
-                format!("<video><title>{title}</title>{genre}{duration}</video>\n"),
+                format!(
+                    "<video><title>{title}</title>{year}{genre}{mpaa}{description}{duration}</video>\n"
+                ),
             )
         }
         _ => return Err(invalid()),
