@@ -19,13 +19,13 @@ try {
       ? key === 'plex'
         ? { plex_match_file: true }
         : key === 'kodi'
-          ? { series_metadata: true, series_episode_guide: false, series_url: false, episode_metadata: true, series_images: true }
-          : { episode_metadata: true, series_images: true }
+          ? { series_metadata: true, series_episode_guide: false, series_url: false, episode_image_thumb: false, episode_metadata: true, series_images: true, season_images: true, episode_images: true }
+          : { episode_metadata: true, series_images: true, season_images: true, episode_images: true }
       : key === 'mediabrowser'
         ? { movie_metadata: true }
         : key === 'kodi'
-          ? { movie_metadata: true, movie_nfo: false, movie_url: false, collection_name: true, movie_images: true }
-          : { movie_metadata: true, movie_images: true };
+          ? { movie_metadata: true, movie_nfo: false, movie_metadata_language: 1, movie_url: false, collection_name: true, movie_images: true, certification_country: 'global' }
+          : { movie_metadata: true, movie_images: true, certification_country: 'global' };
   for (const [domain, implementation] of [
     ['tv', 'plex'],
     ['movies', 'mediabrowser'],
@@ -75,6 +75,8 @@ try {
     if (domain === 'episodes')
       return json(pageOf({ id: 17, series_id: 8, season: 1, number: 1, title: 'Pilot', has_file: true }));
     if (!saved.has(domain)) return json({}, 404);
+    if (kind === 'languages' && !tv)
+      return json([{value: -2, label:'Original'}, {value:-1, label:'Any'}, {value:0, label:'Unknown'}, {value:1,label:'English'}, {value:9,label:'Icelandic'}]);
     if (kind === 'root-folders') return json(pageOf({ media_type: domain, id: 11, path: root }, { media_type: domain, id: 12, path: root + "2" }));
     if (kind === 'series' || !kind)
       return json(
@@ -265,6 +267,10 @@ try {
       await panel.getByRole('heading', { name: 'Kodi for movies' }).waitFor();
       assert.equal(await label('Series images').count(), 0);
       assert.equal(await label('Add the collection name').isChecked(), true);
+      const language = panel.getByRole('combobox', {name:'Movie metadata language',exact:true});
+      assert.deepEqual(await language.locator('option').allTextContents(), ['Original','English','Icelandic']);
+      await language.selectOption('9');
+      await panel.getByRole('combobox', {name:'Certification country',exact:true}).selectOption('gb');
       await label('Name the document movie.nfo').check();
       await label('Add the collection name').uncheck();
       await panel.getByText('Revision 2 · Unsaved changes').waitFor();
@@ -279,7 +285,7 @@ try {
             revision: 2,
             enabled: true,
             episode_mappings: false,
-            options: { ...defaults('movies', 'kodi'), movie_nfo: true, collection_name: false },
+            options: { ...defaults('movies', 'kodi'), movie_metadata_language: 9, certification_country: 'gb', movie_nfo: true, collection_name: false },
           },
         ],
       ]);
@@ -296,6 +302,20 @@ try {
       await panel.getByText('Technical details').click();
       await panel.getByText('metadata_option_disabled', { exact: true }).waitFor();
       writes.splice(0);
+    }
+    {
+      const panel = page.getByRole('region',{name:'Metadata files'});
+      await panel.getByRole('button',{name:'TV',exact:true}).click();
+      await panel.getByRole('button',{name:'Kodi',exact:true}).click();
+      await panel.getByRole('heading',{name:'Kodi for TV'}).waitFor();
+      await panel.getByLabel('Season images',{exact:true}).uncheck();
+      await panel.getByLabel('Episode images',{exact:true}).uncheck();
+      await panel.getByLabel('Add the episode image URL to the NFO').check();
+      await panel.getByRole('button',{name:'Save metadata settings'}).click();
+      await panel.getByText('Metadata settings saved.').waitFor();
+      assert.deepEqual(writes.splice(0)[0][2].options, {
+        ...defaults('tv','kodi'), season_images:false, episode_images:false, episode_image_thumb:true,
+      });
     }
     assert.deepEqual(errors, []);
     assert.equal(guards.get('metadata-consumers'), false, 'initial read');

@@ -2965,6 +2965,9 @@ async fn add_inner(
                 return Err(conflict());
             }
         }
+        if let Some(detail) = &tv_facts {
+            crate::artwork::record_tv_sources(&tx, item.id, &detail.season_posters, &detail.episode_stills).await?;
+        }
         if let Some(mode) = preset {
             apply_episode_monitor(&tx,item.id,mode).await?;
         }
