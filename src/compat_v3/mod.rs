@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 mod activity;
+mod auto_tags;
 mod catalog;
 mod config;
 mod decision;
