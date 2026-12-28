@@ -158,5 +158,5 @@
 </section>
 
 <style>
-  section{margin-top:1rem;min-width:0}fieldset{display:grid;gap:.6rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=number],select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637;overflow-wrap:anywhere}button{min-height:2.5rem}.meta{color:#5b6e7c;margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
+  section{margin-top:1rem;min-width:0}fieldset{display:grid;gap:.6rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=number],select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:var(--danger, #a12637);overflow-wrap:anywhere}button{min-height:2.5rem}.meta{color:var(--muted, #5b6e7c);margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
 </style>

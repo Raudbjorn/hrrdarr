@@ -6,6 +6,8 @@
   --ink: #e6eef5;
   --muted: #bdccd9;
   --link: #a3d1ff;
+  --success: #a5e5b8;
+  --danger: #ffbfb5;
 }
 html[data-theme="dark"] body { background: #101a24; color: var(--ink) }
 html[data-theme="dark"] #app :is(nav, aside, article, section, fieldset, table, th, td, details, form, .workspace, .empty, .panel, .card, .cover, .surface, .receipt, .confirm, .skip) {
@@ -24,5 +26,5 @@ html[data-theme="dark"] #app :is(button:not(:disabled):hover, a:hover, td[aria-s
   background-color: #285782;
   color: white;
 }
-html[data-theme="dark"] #app :is(.error,[role="alert"]) { color: #ffbfb5; background-color: #44292a }
+html[data-theme="dark"] #app :is(.error,[role="alert"]) { color: var(--danger); background-color: #44292a }
 html[data-theme="dark"] #app :focus-visible { outline: 3px solid #86c9ff; outline-offset: 2px }

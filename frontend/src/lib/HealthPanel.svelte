@@ -239,7 +239,7 @@
   .checks h3,.checks p{margin:0 0 .25rem}
   .checks h3{font-size:1rem}
   .checks a{margin-right:.8rem}
-  .quiet,summary{font-size:.9rem;color:#395468}
+  .quiet,summary{font-size:.9rem;color:var(--muted, #395468)}
   summary{cursor:pointer;overflow-wrap:anywhere;padding-block:.45rem}
   .more{font-weight:600}
 

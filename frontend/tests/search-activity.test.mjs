@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SEARCH_ACTIVITY_ACTIVE_POLL_MS,SEARCH_ACTIVITY_IDLE_POLL_MS,SEARCH_STATUSES,isActiveSearch,nextPollMs,outcomeLabel,searchActivityQuery,statusSummary,targetLabel} from '../src/lib/search-activity.ts';
+import {SEARCH_ACTIVITY_ACTIVE_POLL_MS,SEARCH_ACTIVITY_IDLE_POLL_MS,SEARCH_STATUSES,isActiveSearch,nextPollMs,outcomeLabel,searchActivityQuery,statusSummary} from '../src/lib/search-activity.ts';
+import {targetLabel} from '../src/lib/target-label.ts';
 
 test('query lists every target with a bounded page and an optional known status',()=>{
   assert.equal(searchActivityQuery('',0),'limit=25&offset=0');

@@ -2,8 +2,9 @@
 //! Queue group and upload marker identify a receipt, while add_uuid (or the
 //! legacy numeric ID) identifies the remote job after an observed submission.
 use super::{
-    Credentials, ProviderSettings, UsenetPriority, UsenetScope,
+    Credentials, ProviderSettings, UsenetPriority, UsenetScope, bad_endpoint,
     http::{HttpError, HttpOperation, HttpRequestBody},
+    invalid,
     qbittorrent::{
         AddOutcome, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem, DownloadPage,
         DownloadQuery, DownloadStatus, QbitError, Reconciliation, SubmissionIdentity, digest_hex,
@@ -33,14 +34,16 @@ pub(super) fn validate_config(
     endpoint: &str,
     tv: &Option<UsenetScope>,
     movies: &Option<UsenetScope>,
-) -> Result<()> {
-    let url = url::Url::parse(endpoint).map_err(|_| QbitError::InvalidRequest)?;
+) -> super::Result<()> {
+    let url = url::Url::parse(endpoint).map_err(|_| bad_endpoint())?;
     if url.scheme() != "https"
         && !url
             .host_str()
             .is_some_and(|h| matches!(h, "127.0.0.1" | "[::1]"))
     {
-        return Err(QbitError::InvalidRequest);
+        return Err(invalid(
+            "Endpoint: NZBVortex needs https:// unless it runs on this machine",
+        ));
     }
     for scope in tv.iter().chain(movies.iter()) {
         for priority in [scope.recent_priority, scope.older_priority] {
@@ -51,7 +54,9 @@ pub(super) fn validate_config(
                     | UsenetPriority::Normal
                     | UsenetPriority::High
             ) {
-                return Err(QbitError::InvalidRequest);
+                return Err(invalid(
+                    "Priority: NZBVortex offers default, low, normal or high",
+                ));
             }
         }
     }

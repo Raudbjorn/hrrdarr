@@ -132,22 +132,23 @@ fn pattern(c: &Condition) -> Option<&str> {
         _ => None,
     }
 }
+/// Returns the first condition whose pattern is refused, with the reason.
 pub(crate) async fn compile_specs(
     specs: Vec<Specification>,
-) -> std::result::Result<(), &'static str> {
+) -> std::result::Result<Option<(usize, &'static str)>, &'static str> {
     bounded(move || {
         let started = std::time::Instant::now();
-        for s in specs {
+        for (index, s) in specs.iter().enumerate() {
             if started.elapsed()
                 > std::time::Duration::from_secs(MATCH_COOPERATIVE_DEADLINE_SECONDS)
             {
                 return Err("custom_format_timeout");
             }
-            if let Some(p) = pattern(&s.condition) {
-                regex(p)?;
+            if let Some(Err(code)) = pattern(&s.condition).map(regex) {
+                return Ok(Some((index, code)));
             }
         }
-        Ok(())
+        Ok(None)
     })
     .await
 }
@@ -896,7 +897,9 @@ mod tests {
             assert_eq!(!result.format_ids.is_empty(), expected);
             assert_eq!(result.score, if expected { i64::from(i32::MAX) } else { 0 });
         }
-        assert!(
+        // A refused pattern is now a located answer, not an error, so that a save can name
+        // the condition; errors are left for a validator that could not run.
+        assert_eq!(
             compile_specs(vec![spec(
                 Condition::ReleaseTitle {
                     pattern: "(".into()
@@ -904,8 +907,8 @@ mod tests {
                 false,
                 false
             )])
-            .await
-            .is_err()
+            .await,
+            Ok(Some((0, "custom_format_regex_invalid")))
         );
         let costly = spec(
             Condition::ReleaseTitle {

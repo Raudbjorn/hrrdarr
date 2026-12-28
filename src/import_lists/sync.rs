@@ -1078,29 +1078,54 @@ async fn persist_snapshot(
         )
         .await?;
     }
+    let (mut present, mut excluded) = (0_i64, 0_i64);
     for (seq, (key, item)) in keyed.iter().enumerate() {
         let seq = i64::try_from(seq).unwrap_or(0);
+        let (preview, library) = if list.enable_automatic_add {
+            ("pending", None)
+        } else {
+            // Preview only local identities. Never trigger metadata lookups or add side effects.
+            let external = match list.media_type {
+                MediaDomain::Tv => item.tvdb_id,
+                MediaDomain::Movies => item.tmdb_id,
+            };
+            match external {
+                Some(id) if super::excluded(&tx, list.media_type, id).await? => {
+                    excluded += 1;
+                    ("excluded", None)
+                }
+                Some(id) => match existing_library_id(&tx, list.media_type, id).await? {
+                    Some(found) => {
+                        present += 1;
+                        ("existing", Some(found))
+                    }
+                    None => ("pending", None),
+                },
+                None => ("pending", None),
+            }
+        };
         match existing.get(key) {
             Some((state, updated)) => {
-                let keep = match state.as_str() {
-                    "added" => true,
-                    "failed" => t - updated < FAILED_RETRY_SECONDS,
-                    "unresolved" => t - updated < UNRESOLVED_RETRY_SECONDS,
-                    _ => false,
-                };
-                let next = if keep { state.as_str() } else { "pending" };
+                let keep = list.enable_automatic_add
+                    && match state.as_str() {
+                        "added" => true,
+                        "failed" => t - updated < FAILED_RETRY_SECONDS,
+                        "unresolved" => t - updated < UNRESOLVED_RETRY_SECONDS,
+                        _ => false,
+                    };
+                let next = if keep { state.as_str() } else { preview };
                 tx.execute(
                     // A titleless item's id-derived stand-in never replaces the catalog title
                     // recorded when it was resolved.
-                    "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=CASE WHEN ?=? THEN title ELSE ? END,year=?,state=?,error_code=CASE WHEN ?='pending' THEN NULL ELSE error_code END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
-                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), super::providers::untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref()), item.title.clone(), item.year, next, next, next, t, list_id.clone(), key.clone()],
+                    "UPDATE import_list_items SET seq=?,tvdb_id=CASE WHEN ? THEN tvdb_id ELSE ? END,tmdb_id=?,imdb_id=?,title=CASE WHEN ?=? THEN title ELSE ? END,year=?,state=?,library_id=CASE WHEN ? THEN library_id ELSE ? END,error_code=CASE WHEN ? THEN error_code ELSE NULL END,updated_at=CASE WHEN ?=state THEN updated_at ELSE ? END WHERE list_id=? AND key=?",
+                    params![seq, i64::from(keep && tmdb_scoped::tv_source(&list.implementation)), item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), super::providers::untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref()), item.title.clone(), item.year, next, i64::from(keep), library, i64::from(keep), next, t, list_id.clone(), key.clone()],
                 )
                 .await?;
             }
             None => {
                 tx.execute(
-                    "INSERT INTO import_list_items(list_id,key,seq,tvdb_id,tmdb_id,imdb_id,title,year,state,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)",
-                    params![list_id.clone(), key.clone(), seq, item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.year, t],
+                    "INSERT INTO import_list_items(list_id,key,seq,tvdb_id,tmdb_id,imdb_id,title,year,state,library_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    params![list_id.clone(), key.clone(), seq, item.tvdb_id, item.tmdb_id, item.imdb_id.clone(), item.title.clone(), item.year, preview, library, t],
                 )
                 .await?;
             }
@@ -1109,8 +1134,8 @@ async fn persist_snapshot(
     tx.execute("DELETE FROM import_list_outages WHERE list_id=? AND EXISTS(SELECT 1 FROM import_lists WHERE id=? AND revision=?)",params![list_id.clone(),list_id.clone(),list.revision]).await?;
     // A recorded snapshot is persisted progress: the interruption budget is restored with it.
     tx.execute(
-        "UPDATE import_list_runs SET fetched_at=?,items_fetched=?,interruptions=0 WHERE id=?",
-        params![t, i64::try_from(keyed.len()).unwrap_or(0), run_id],
+        "UPDATE import_list_runs SET fetched_at=?,items_fetched=?,existing=?,excluded=?,interruptions=0 WHERE id=?",
+        params![t, i64::try_from(keyed.len()).unwrap_or(0), present, excluded, run_id],
     )
     .await?;
     tx.commit().await?;

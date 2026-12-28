@@ -87,7 +87,21 @@ impl TemplateField {
             ),
         }
     }
-    /// The `naming_settings` column name, used to build specific error messages.
+    /// The name the settings form shows, for messages people read.
+    pub fn label(self) -> &'static str {
+        use TemplateField::*;
+        match self {
+            StandardEpisode => "Standard episode format",
+            DailyEpisode => "Daily episode format",
+            AnimeEpisode => "Anime episode format",
+            SeriesFolder => "Series folder format",
+            SeasonFolder => "Season folder format",
+            SpecialsFolder => "Specials folder format",
+            StandardMovie => "Standard movie format",
+            MovieFolder => "Movie folder format",
+        }
+    }
+    /// The `naming_settings` column name.
     pub fn name(self) -> &'static str {
         use TemplateField::*;
         match self {
@@ -304,6 +318,38 @@ pub struct Template {
 }
 
 impl Template {
+    /// What a saved format still needs so that two different items cannot get the same name.
+    /// Specials share one folder, so a fixed name is fine there.
+    pub(super) fn missing_identity(&self, field: TemplateField) -> Option<&'static str> {
+        let has = |wanted: fn(&Token) -> bool| {
+            self.components
+                .iter()
+                .flatten()
+                .any(|s| matches!(s, Segment::Token(token) if wanted(token)))
+        };
+        let numbered =
+            has(|t| matches!(t, Token::Season(_))) && has(|t| matches!(t, Token::Episode(_)));
+        let (identified, needs) = match field {
+            TemplateField::StandardEpisode => (numbered, "{season:00} and {episode:00}"),
+            TemplateField::DailyEpisode => (
+                numbered || has(|t| matches!(t, Token::AirDate)),
+                "{Air-Date}, or {season:00} and {episode:00}",
+            ),
+            TemplateField::AnimeEpisode => (
+                numbered || has(|t| matches!(t, Token::Absolute(_))),
+                "{absolute:000}, or {season:00} and {episode:00}",
+            ),
+            TemplateField::SeriesFolder => {
+                (has(|t| matches!(t, Token::SeriesTitle)), "{Series Title}")
+            }
+            TemplateField::SeasonFolder => (has(|t| matches!(t, Token::Season(_))), "{season:00}"),
+            TemplateField::SpecialsFolder => (true, ""),
+            TemplateField::StandardMovie | TemplateField::MovieFolder => {
+                (self.uses_movie_title(), "{Movie Title}")
+            }
+        };
+        (!identified).then_some(needs)
+    }
     pub(super) fn uses_movie_title(&self) -> bool {
         self.components
             .iter()

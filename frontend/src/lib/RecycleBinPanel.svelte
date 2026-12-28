@@ -66,7 +66,7 @@
 <section aria-label="Recycle bin" aria-busy={loading||busy}>
   <h2>Recycle bin</h2>
   <nav aria-label="Recycle bin media"><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>TV</button><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>Movies</button></nav>
-  <p>When set, deleting a {domain==='tv'?'episode':'movie'} file moves it into this folder (inside a folder named after the {domain==='tv'?'series':'movie'}) instead of deleting it. Leave the path empty to delete files permanently; every deletion still asks for confirmation.</p>
+  <p>When set, deleting {domain==='tv'?'an episode':'a movie'} file moves it into this folder (inside a folder named after the {domain==='tv'?'series':'movie'}) instead of deleting it. Leave the path empty to delete files permanently; every deletion still asks for confirmation.</p>
   {#if loading}<p role="status">Loading recycle bin settings…</p>{/if}
   {#if busy}<p role="status">Saving recycle bin settings…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
@@ -93,5 +93,5 @@
   </section>
 </section>
 <style>
-  section{margin-top:1.5rem}fieldset{display:grid;gap:.8rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}fieldset p{margin:0;font-size:.9rem}input{width:100%;max-width:40rem;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637}button{min-height:2.5rem}
+  section{margin-top:1.5rem}fieldset{display:grid;gap:.8rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}fieldset p{margin:0;font-size:.9rem}input{width:100%;max-width:40rem;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:var(--danger, #a12637)}button{min-height:2.5rem}
 </style>

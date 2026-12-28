@@ -73,6 +73,34 @@ try{
  const implementations=await until(()=>panel.getByLabel('Implementation',{exact:true}).locator('option').allTextContents(),o=>o.length>0,'schema options');
  assert.ok(implementations.includes('Custom list'),`implementations: ${implementations}`);
  // Check the generated provider fields without contacting an external account.
+ // TMDb uses different numeric codes for the same watchlist in the two domains.
+ for(const [name,domain,field,code] of [['TMDb TV account','tv','TV list','3'],['TMDb movie user','movies','Movie list','1']]){
+   await addList(name,domain);
+   const choice=panel.getByLabel(field,{exact:true});
+   assert.equal(await choice.inputValue(),code);
+   assert.equal(await choice.locator('option:checked').textContent(),'Watchlist');
+   await panel.getByRole('form',{name:`Add ${name}`}).getByRole('button',{name:'Cancel'}).click();
+ }
+ await addList('TMDb','movies');
+ const tmdb=panel.getByRole('form',{name:'Add TMDb',exact:true});
+ for(const type of ['person','company','keyword','list']){
+   await tmdb.getByLabel('List type',{exact:true}).selectOption(type);
+   await tmdb.getByLabel(`TMDb ${type} ID *`,{exact:true}).waitFor();
+ }
+ await tmdb.getByRole('button',{name:'Cancel'}).click();
+ // The label must survive editing without converting stored numbers to strings.
+ await addList('StevenLu rated movies','movies');
+ const rated=panel.getByRole('form',{name:'Add StevenLu rated movies'});
+ await rated.getByLabel('Rating source').selectOption({label:'Metacritic'});
+ await rated.getByLabel('Name',{exact:true}).fill('Rated films');
+ await rated.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await rated.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByRole('button',{name:'Edit Rated films',exact:true}).click();
+ assert.equal((await lists())[0].settings.source,2);
+ assert.equal(await panel.getByLabel('Rating source').locator('option:checked').textContent(),'Metacritic');
+ await panel.getByRole('form',{name:'Edit Rated films'}).getByRole('button',{name:'Cancel'}).click();
+ await panel.getByRole('button',{name:'Delete Rated films',exact:true}).click();
+ await panel.getByText('Import list "Rated films" deleted.').waitFor();
  await addList('Trakt','tv');
  const smart=panel.getByRole('form',{name:'Add Trakt'});
  await smart.getByLabel('List type',{exact:true}).selectOption('smart_list');
@@ -81,6 +109,54 @@ try{
  assert.equal(await interval.getAttribute('min'),'720');
  assert.equal(await interval.inputValue(),'720');
  await smart.getByRole('button',{name:'Cancel'}).click();
+ // Fields follow the preset or list type, and values left in hidden fields do not block the save.
+ await addList('Trakt','movies');
+ const trakt=panel.getByRole('form',{name:'Add Trakt'});
+ await trakt.getByLabel('Certifications',{exact:true}).fill('pg');
+ await trakt.getByLabel('List type',{exact:true}).selectOption('user_list');
+ for(const label of ['Certifications','Period','Years','Rating','Genres'])assert.equal(await trakt.getByLabel(label,{exact:true}).count(),0,`${label} is hidden for a movie user list`);
+ await trakt.getByLabel('Username',{exact:true}).fill('someone');
+ await trakt.getByLabel('List slug',{exact:true}).fill('films');
+ await trakt.getByLabel(/^Client ID/).fill('fixture-client-id');
+ await trakt.getByLabel('Name',{exact:true}).fill('User films');
+ await trakt.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await trakt.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByText('Import list "User films" saved.').waitFor();
+ assert.equal('certifications' in (await lists())[0].settings,false);
+ await panel.getByRole('button',{name:'Delete User films',exact:true}).click();
+ await panel.getByText('Import list "User films" deleted.').waitFor();
+ await addList('RSS list','movies');
+ const feed=panel.getByRole('form',{name:'Add RSS list'});
+ assert.equal(await feed.getByLabel('IMDb ID',{exact:true}).count(),0,'the custom preset takes no IMDb ID');
+ // Human-readable labels must preserve the preset values used by the API.
+ const preset=feed.getByLabel('Preset',{exact:true});
+ for(const [value,label] of [['custom','Custom feed'],['imdb_list','IMDb list'],['imdb_watchlist','IMDb watchlist']]){
+   assert.equal(await preset.getByRole('option',{name:label,exact:true}).getAttribute('value'),value);
+ }
+ await preset.selectOption('imdb_list');
+ assert.equal(await feed.getByLabel('Feed URL',{exact:true}).count(),0,'an IMDb preset takes no feed URL');
+ await feed.getByLabel('IMDb ID',{exact:true}).fill('ls123');
+ await feed.getByLabel('Preset',{exact:true}).selectOption('custom');
+ await feed.getByLabel('Feed URL',{exact:true}).fill(`${fixture.list_origin}/feed/rss`);
+ await feed.getByLabel('Name',{exact:true}).fill('Film feed');
+ await feed.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await feed.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByText('Import list "Film feed" saved.').waitFor();
+ assert.equal('imdb_id' in (await lists())[0].settings,false);
+ await panel.getByRole('button',{name:'Delete Film feed',exact:true}).click();
+ await panel.getByText('Import list "Film feed" deleted.').waitFor();
+ // A record-only sync stores both new movies as pending even though the run succeeded.
+ await addList('Custom list','movies');
+ const record=panel.getByRole('form',{name:'Add Custom list'});
+ await record.getByLabel('Name',{exact:true}).fill('Record movies');
+ await record.getByLabel(/^List URL/).fill(`${fixture.list_origin}/feed/movies`);
+ await record.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await record.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByRole('button',{name:'Sync now Record movies',exact:true}).click();
+ // A record-only sync previews eligible titles without adding them.
+ await status('Record movies').getByText(/^Record only: 2 found · 0 already in library · 2 would be added\.$/).waitFor();
+ await panel.getByRole('button',{name:'Delete Record movies',exact:true}).click();
+ await panel.getByText('Import list "Record movies" deleted.').waitFor();
  await addList('Plex Watchlist RSS','movies');
  const rss=panel.getByRole('form',{name:'Add Plex Watchlist RSS'});
  assert.equal(await rss.getByLabel(/^Watchlist RSS URL/).getAttribute('type'),'password');
@@ -153,7 +229,7 @@ try{
 
  // --- Second sync: finished items keep their state, so nothing is added again and no duplicates appear.
  await panel.getByRole('button',{name:'Sync now TV feed',exact:true}).click();
- await status('TV feed').getByText(/^Succeeded: fetched 2, added 0, already in library 0, excluded 0, unresolved 0, failed 0, pending 0/).waitFor();
+ await status('TV feed').getByText(/^Succeeded: fetched 2, added 0, already in library 0, excluded 0, unresolved 0, failed 0, pending 0, unchanged 2/).waitFor();
  assert.equal((await library('tv')).filter(s=>[202,203].includes(s.tvdb_id)).length,2);
  assert.deepEqual((await items(tvList.id)).map(i=>i.state),['added','added'],'finished items keep their state');
 

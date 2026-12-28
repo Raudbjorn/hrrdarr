@@ -314,6 +314,10 @@ are a separate server-validated workflow:
 | POST `/api/v1/tv/series/lookup` | `{tvdb_id,path,settings?}`; HTTP 201 library resource |
 | POST `/api/v1/movies/lookup` | `{tmdb_id,path,settings?,monitor?,collection_expected_revision?}`; HTTP 201 library resource |
 
+A term that ends in a year searches for the title and lists that year first. `Dune (2021)`
+always does. `Dune 2021` does so only when the whole term finds nothing, because the number can
+belong to the title (`Blade Runner 2049`). Other years stay in the results.
+
 Lookup results include `media_type` so equal TV/movie external IDs remain distinct.
 POST accepts a canonical selected ID, never a caller-supplied title/episode payload
 or an upstream URL. The server fetches details again, validating the complete catalog
@@ -324,8 +328,9 @@ Production origins are fixed; tests inject owned loopback origins through the cl
 
 A TV selected add creates the series, library settings, every returned season and
 all returned episodes together. A validated empty upcoming catalog is allowed;
-missing, contradictory, duplicate or oversized metadata is rejected. Every source
-season defaults to monitored, independently from series-level monitoring. Explicit
+missing, contradictory, duplicate or oversized metadata is rejected. Every regular
+season defaults to monitored and specials (season zero) to unmonitored, independently
+from series-level monitoring. Explicit
 `settings.seasons` overrides must identify distinct seasons present in that catalog
 and determine the initial episode flags for those seasons. `monitor_new_items` does
 not reinterpret this initial graph. All nullable episode facts remain absent when
