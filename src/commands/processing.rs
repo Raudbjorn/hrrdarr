@@ -692,7 +692,10 @@ async fn list(
         let filter="(? IS NULL OR r.client_id=?) AND (? IS NULL OR r.media_type=?) AND (? IS NULL OR d.status=?) AND (? IS NULL OR d.candidate_id=?)";
         let total=tx.query(&format!("SELECT count(*) FROM {FROM} WHERE {filter}"),params![provider.clone(),provider.clone(),media,media,status,status,receipt.clone(),receipt.clone()]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?;
         let mut result=tx.query(&format!("SELECT {COLUMNS} FROM {FROM} WHERE {filter} ORDER BY d.created_at DESC,d.candidate_id DESC LIMIT ? OFFSET ?"),params![provider.clone(),provider,media,media,status,status,receipt.clone(),receipt,i64::from(q.limit),i64::from(q.offset)]).await?;
-        let mut items=Vec::new();while let Some(r)=result.next().await?{items.push(row(r)?)}bounded(ApiPage{items,total,limit:q.limit,offset:q.offset})
+        let mut items=Vec::new();while let Some(r)=result.next().await?{items.push(row(r)?)}
+        drop(result);
+        for item in &mut items { explain_unclaimed(&tx,item).await?; }
+        bounded(ApiPage{items,total,limit:q.limit,offset:q.offset})
     }.await;
     finish(tx, outcome).await
 }
@@ -704,15 +707,20 @@ async fn detail(
     q.map_err(|_| bad())?;
     let c = connection(&db).await?;
     let mut item = read(&c, Uuid::parse_str(&id).map_err(|_| bad())?).await?;
-    // A scan that ended before it took the receipt cannot settle it, so its error is added here.
+    explain_unclaimed(&c, &mut item).await?;
+    bounded(item)
+}
+/// A scan that ended before it took the receipt cannot settle it, so its error is added when the
+/// receipt is read.
+async fn explain_unclaimed(c: &Connection, item: &mut DownloadProcessing) -> Result<()> {
     if matches!(item.status, ProcessingStatus::Blocked)
         && let Some(started) = item.reasons.iter().position(|r| r == SCAN_STARTED)
         && let Some(code) =
-            unclaimed_failure(&c, item.receipt_id, item.total_preflight_attempts).await?
+            unclaimed_failure(c, item.receipt_id, item.total_preflight_attempts).await?
     {
         item.reasons[started] = code;
     }
-    bounded(item)
+    Ok(())
 }
 async fn cancel(
     State(db): State<Arc<Database>>,
@@ -2162,12 +2170,21 @@ mod path_diagnostics_tests {
         .await?;
         let scan = handoff_scan(item.receipt_id, checked.total_preflight_attempts).to_string();
         c.execute("INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,ready_order_at,next_attempt_at,created_at) VALUES(?,'tv','/gone','copy',100,100,100)", [scan.clone()]).await?;
+        // The Queue reads the list, so both say the same.
         let reasons = async || -> Result<Vec<String>> {
             let id = Path(item.receipt_id.to_string());
-            Ok(detail(State(db.clone()), id, Ok(Query(Empty {})))
-                .await?
-                .0
-                .reasons)
+            let one = detail(State(db.clone()), id, Ok(Query(Empty {}))).await?.0;
+            let query = ProcessingQuery {
+                provider_id: None,
+                media_type: None,
+                status: None,
+                receipt_id: Some(item.receipt_id),
+                limit: default_limit(),
+                offset: 0,
+            };
+            let page = list(State(db.clone()), Ok(Query(query))).await?.0;
+            assert_eq!(page.items[0].reasons, one.reasons);
+            Ok(one.reasons)
         };
         assert_eq!(reasons().await?, [SCAN_STARTED]);
         for change in [

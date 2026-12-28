@@ -370,11 +370,14 @@ export const scanFileReason = (file: ScanChild): string =>
 const EPISODE_NUMBERS = /s(\d{1,4})[ ._]?((?:[ ._]?-?[ex]?\d{1,4}(?!\d|p\b))+)/i;
 // `1x02`. The server takes at most two season digits, so that 1920x1080 is not an episode.
 const CROSS_NUMBERS = /(?<![\da-z])(\d{1,2})(x\d{1,4}(?!\d|p\b)(?:-?[ex]?\d{1,4}(?!\d|p\b))*)/i;
-/** A refused file has no confirmed episodes, only the numbers in its name. */
-function namesEpisode(path: string, season: number, number: number): boolean {
+function episodeNumbers(path: string): RegExpExecArray | null {
   const name = path.split('/').pop() ?? '';
   const standard = EPISODE_NUMBERS.exec(name);
-  const found = standard && /^[ ._]?e/i.test(standard[2]!) ? standard : CROSS_NUMBERS.exec(name);
+  return standard && /^[ ._]?e/i.test(standard[2]!) ? standard : CROSS_NUMBERS.exec(name);
+}
+/** A refused file has no confirmed episodes, only the numbers in its name. */
+function namesEpisode(path: string, season: number, number: number): boolean {
+  const found = episodeNumbers(path);
   if (!found || Number(found[1]) !== season) return false;
   const numbers = [...found[2]!.matchAll(/\d+/g)].map(match => Number(match[0]));
   if (numbers.length === 2 && found[2]!.includes('-')) return numbers[0]! <= number && number <= numbers[1]!;
@@ -387,6 +390,9 @@ const OUTCOME_ORDER: readonly ScanChild['disposition'][] = ['imported', 'already
 export function episodeOutcomes(episodes: readonly EpisodeName[], files: readonly ScanChild[],
   members: ReadonlyMap<string, readonly ScanChildMember[]>, scan: Pick<DownloadedScanCommand, 'inventory_revision' | 'completed_at' | 'coverage' | 'supersedes_command_id'>,
   complete = true): EpisodeOutcome[] {
+  // A file that an earlier scan imported has no episodes here, and a date or an absolute number does not tell which it is.
+  const unplaced = files.some(file => file.disposition === 'already_imported' && !members.has(file.id)
+    && !episodeNumbers(file.relative_path || file.source_path));
   return episodes.map(episode => {
     const [file] = files.filter(item => {
       const known = members.get(item.id);
@@ -396,10 +402,13 @@ export function episodeOutcomes(episodes: readonly EpisodeName[], files: readonl
     const done = file?.disposition === 'imported' || file?.disposition === 'already_imported';
     // A scan of the remaining files does not list what the scan before it imported.
     if (!done && scan.supersedes_command_id && scan.coverage.state === 'complete') return { episode, state: 'Imported', reason: 'An earlier scan of this download imported it' };
-    if (file) return { episode, state: scanFileState(file), reason: scanFileReason(file) };
+    // A refused or failed file decides nothing while a file that was not read may hold the episode.
+    const refused = file && !done && file.disposition !== 'importing' && file.disposition !== 'ready';
+    if (file && (complete || !refused)) return { episode, state: scanFileState(file), reason: scanFileReason(file) };
     if (scan.inventory_revision === 0 && scan.completed_at === null) return { episode, state: 'Waiting', reason: '' };
     if (!complete) return { episode, state: 'Unknown', reason: 'This scan has more files than this page reads. Open the scan to see them all' };
     if (scan.supersedes_command_id) return { episode, state: 'Unknown', reason: 'An earlier scan of this download may have imported it. Open that scan to see its files' };
+    if (unplaced) return { episode, state: 'Unknown', reason: 'A file that was imported before does not say which episode it is. Open the scan to see it' };
     return { episode, state: 'Missing', reason: 'No file in this download was recognized as this episode' };
   });
 }
