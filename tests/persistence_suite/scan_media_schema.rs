@@ -156,6 +156,8 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         // overview, first air date, rating and TMDb ID.
         // 0189 adds the movie's regional certifications and localized plots.
         // The scan of a pack adds the client files, automatic mark and path mappings.
+        // 0236 adds the link preference, and the hardlink setting with its snapshot marker.
+        // The extra files setting adds two columns and its snapshot marker.
         // Compare all schema 56 fields by name.
         let columns = if matches!(
             table,
@@ -165,10 +167,11 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
                 | "series"
                 | "movie_metadata"
                 | "downloaded_scan_commands"
+                | "import_policies"
         ) {
             let mut names = Vec::new();
             let mut rows = c
-                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification','client_files_json','automatic','mapping_json') AND ('{table}'!='series' OR name NOT IN ('imdb_id','overview','first_aired','rating','tmdb_id')) AND ('{table}'!='movie_metadata' OR name NOT IN ('original_title','overview','ratings_json','translations_json','regional_certifications_json','localized_plots_json')) ORDER BY name"), ())
+                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification','client_files_json','automatic','mapping_json','prefer_hardlink','use_hardlinks','use_hardlinks_version','import_extra_files','extra_file_extensions','extra_files_version') AND ('{table}'!='series' OR name NOT IN ('imdb_id','overview','first_aired','rating','tmdb_id')) AND ('{table}'!='movie_metadata' OR name NOT IN ('original_title','overview','ratings_json','translations_json','regional_certifications_json','localized_plots_json')) ORDER BY name"), ())
                 .await?;
             while let Some(row) = rows.next().await? {
                 names.push(row.get::<String>(0)?);

@@ -345,7 +345,10 @@ const REASON_TEXT: Record<string, string> = {
   not_in_download: 'Not one of the files the download client listed for this download',
   download_partly_selected: 'Some video files of this download were not selected in the client and are unfinished',
   directory: 'Folder; its files are listed separately', symlink_not_followed: 'Links are not followed', special_file: 'Not a regular file',
-  unsupported_file_type: 'Not a supported media file', excluded_media_path: 'Extras, samples and trailers are not imported',
+  unsupported_file_type: 'Not a supported media file',
+  extra_files_off: 'Skipped: Import extra files is off in Settings → Media management',
+  extra_file: 'Extra file: it is imported with the video it belongs to, if that video is imported',
+  excluded_media_path: 'Extras, samples and trailers are not imported',
   filename_target_mismatch: 'The file or its release folder names a different title or year', folder_target_mismatch: 'The release folder names different episodes than the file',
   release_target_mismatch: 'The file is not part of the tracked download', no_library_match: 'No title in the library matches this name',
   ambiguous_library_match: 'More than one title in the library matches this name', missing_owner_identification: 'Neither the file nor its folder names a title',
@@ -433,13 +436,13 @@ export function describeScan(parent: DownloadedScanCommand): string {
 
 /**
  * The reviewed "Scan remaining files" request for a settled tracked scan with incomplete
- * coverage: a NEW identity with the same path, mode, priority and tracked receipt, explicitly
- * naming the settled scan. Never reopens the original inventory. Null when not offered.
+ * coverage: a NEW identity with the same path, priority and tracked receipt, explicitly naming the
+ * settled scan. A tracked auto scan copies, or links if the settled scan did, so auto repeats copy. Never reopens the original inventory. Null when not offered.
  */
 export function successorRequest(parent: DownloadedScanCommand, id: string): Result<PendingScan> | null {
   if (!parent.successor_allowed || !isTerminalScan(parent.status) || parent.coverage.state !== 'incomplete' || !parent.tracked) return null;
   return createPendingScan(parent.media_type, id, {
-    path: parent.path, mode: parent.mode, priority: parent.priority,
+    path: parent.path, mode: parent.mode === 'copy' ? 'auto' : parent.mode, priority: parent.priority,
     providerId: parent.tracked.provider_id, remoteId: parent.tracked.remote_id,
   }, parent.id);
 }

@@ -797,8 +797,12 @@ impl OpenFolders {
                 }
                 let meta =
                     fs::statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-                if fs::FileType::from_raw_mode(meta.st_mode) != fs::FileType::RegularFile
-                    || meta.st_nlink != 1
+                let kind = fs::FileType::from_raw_mode(meta.st_mode);
+                // An import that moves a file out leaves its own folder here, now empty.
+                if kind == fs::FileType::Directory && name.starts_with(".hrrdarr-move-") {
+                    continue;
+                }
+                if kind != fs::FileType::RegularFile
                     || meta.st_uid != before.uid()
                     || meta.st_mode & 0o022 != 0
                 {
@@ -809,8 +813,15 @@ impl OpenFolders {
                     .checked_add(bytes)
                     .filter(|v| *v <= MAX_FILE_BYTES)
                     .ok_or(Error::InvalidResponse)?;
+                // Importing with a hardlink adds a link to this file and changes its ctime, but not its
+                // contents or its mtime. Without a second link, a new ctime means that it was rewritten.
+                let changed = if meta.st_nlink > 1 {
+                    meta.st_mtime
+                } else {
+                    meta.st_ctime.max(meta.st_mtime)
+                };
                 if bytes == 0
-                    || i128::from(meta.st_ctime.max(meta.st_mtime)) > i128::from(cutoff)
+                    || i128::from(changed) > i128::from(cutoff)
                     || name.starts_with('.')
                     || [".part", ".partial", ".tmp", ".!qb"]
                         .iter()
@@ -1092,6 +1103,12 @@ mod tests {
         std::fs::write(output.join("x.mkv"), b"x").unwrap();
         std::fs::set_permissions(output.join("x.mkv"), std::fs::Permissions::from_mode(0o600))
             .unwrap();
+        // The folder of an import that moved a file out does not stop the client from being read.
+        let moved = output.join(".hrrdarr-move-1");
+        std::fs::create_dir(&moved).unwrap();
+        let listed = refresh(provider, &settings, MediaDomain::Tv).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        std::fs::remove_dir(&moved).unwrap();
         let dirs = folder(&settings, MediaDomain::Tv)
             .unwrap()
             .open(provider)
@@ -1103,6 +1120,23 @@ mod tests {
         let ready = dirs.inspect(&id, &mut budget, settled).unwrap();
         assert!(ready.item.completed);
         assert_eq!(ready.files[0].name, "x.mkv");
+        std::thread::sleep(Duration::from_millis(1100));
+        let modified = std::time::UNIX_EPOCH + Duration::from_secs(now as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(output.join("x.mkv"))
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        // A rewrite that restores the old modification time still starts the wait again.
+        let rewritten = dirs.inspect(&id, &mut budget, settled - 1).unwrap();
+        assert!(!rewritten.item.completed);
+        // An import that links the file into the library, even just now, leaves it complete.
+        std::fs::hard_link(output.join("x.mkv"), root.0.join("library.mkv")).unwrap();
+        assert!(output.join("x.mkv").metadata().unwrap().ctime() > now);
+        let linked = dirs.inspect(&id, &mut budget, settled - 1).unwrap();
+        assert!(linked.item.completed);
+        std::fs::remove_file(root.0.join("library.mkv")).unwrap();
         std::fs::write(output.join("active.part"), b"unfinished").unwrap();
         std::fs::set_permissions(
             output.join("active.part"),

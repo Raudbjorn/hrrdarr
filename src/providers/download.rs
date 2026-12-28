@@ -106,6 +106,23 @@ pub(crate) enum LocalListing {
     File(u64),
     Missing,
 }
+/// Whether a file or folder of the path carries `claimed`, the token of this download's submission.
+/// hrrdarr names each Usenet job that way, so a client cannot point such a path at files of another
+/// program or job. Download Station names the folder with the `bare` token.
+pub(crate) fn in_job_output(path: &str, claimed: &str, bare: bool) -> bool {
+    path.split('/').any(|part| {
+        let token = match part.rsplit_once(sabnzbd::TOKEN_MARKER) {
+            Some((_, token)) => token,
+            None if bare => part,
+            None => return false,
+        };
+        // A client adds `.1` when the name is taken, and a job's only file keeps its extension.
+        let (token, rest) = token
+            .split_at_checked(sabnzbd::TOKEN_HEX)
+            .unwrap_or(("", ""));
+        sabnzbd::hex_token(token) && token == claimed && (rest.is_empty() || rest.starts_with('.'))
+    })
+}
 /// Bounded enumeration of a locally mapped completed output. Symlinks and special files are
 /// skipped; nothing is opened for reading. Must run on a blocking thread.
 pub(crate) fn list_local_output(root: &std::path::Path) -> std::io::Result<LocalListing> {
@@ -186,6 +203,29 @@ fn list_local_output_until(
     Ok(LocalListing::Directory(files))
 }
 
+#[test]
+fn only_a_submission_token_marks_a_job_output() {
+    let token = "0a".repeat(20);
+    for path in [
+        format!("/dl/Show.S01.hrrdarr-{token}"),
+        format!("/dl/Show.S01.hrrdarr-{token}.1/sub/a.mkv"),
+        format!("/dl/Show.S01E01.hrrdarr-{token}.mkv"),
+    ] {
+        assert!(in_job_output(&path, &token, false), "{path}");
+    }
+    for path in [
+        "/dl/Show.S01/a.mkv".to_owned(),
+        "/dl/Show.hrrdarr-0a0a/a.mkv".to_owned(),
+        format!("/dl/Show.hrrdarr-{token}0/a.mkv"),
+        format!("/dl/{token}/a.mkv"),
+        // The folder of another job.
+        format!("/dl/Other.hrrdarr-{}/Show.S01/a.mkv", "0b".repeat(20)),
+    ] {
+        assert!(!in_job_output(&path, &token, false), "{path}");
+    }
+    assert!(in_job_output(&format!("/dl/{token}/a.mkv"), &token, true));
+    assert!(!in_job_output("/dl/Show.S01/a.mkv", &token, true));
+}
 #[cfg(test)]
 mod tests {
     use super::*;

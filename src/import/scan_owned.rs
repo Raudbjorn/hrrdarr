@@ -637,6 +637,8 @@ pub(crate) const SCAN_REVOKED: &str = concat!(
     "))"
 );
 struct Child {
+    prefer_hardlink: bool,
+    automatic: bool,
     status: String,
     revision: i64,
     run_generation: i64,
@@ -663,7 +665,7 @@ struct Child {
 async fn child(c: &Connection, claim: &ScanChildAdmission) -> Result<Child> {
     let r = c
         .query(
-            &format!("SELECT p.status,p.inventory_revision,p.run_generation,p.cancel_requested=1 OR {SCAN_REVOKED},c.selected,c.disposition,c.operation_id,c.source_path,c.destination,c.resolved_mode,c.series_id,c.movie_id,c.expected_old_movie_file_id,c.quality_id,c.revision_json,c.edition,c.source_identity_json,CASE WHEN length(CAST(json_extract(c.decision_json,'$.proof') AS BLOB))<=? THEN json_extract(c.decision_json,'$.proof') END,c.resume_generation,c.resume_requested,p.candidate_id,p.media_type,json_extract(p.tracked_json,'$.provider_id'),json_extract(p.tracked_json,'$.provider_revision'),json_extract(p.tracked_json,'$.remote_id') FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.id=? AND c.command_id=?"),
+            &format!("SELECT p.status,p.inventory_revision,p.run_generation,p.cancel_requested=1 OR {SCAN_REVOKED},c.selected,c.disposition,c.operation_id,c.source_path,c.destination,c.resolved_mode,c.series_id,c.movie_id,c.expected_old_movie_file_id,c.quality_id,c.revision_json,c.edition,c.source_identity_json,CASE WHEN length(CAST(json_extract(c.decision_json,'$.proof') AS BLOB))<=? THEN json_extract(c.decision_json,'$.proof') END,c.resume_generation,c.resume_requested,p.candidate_id,p.media_type,json_extract(p.tracked_json,'$.provider_id'),json_extract(p.tracked_json,'$.provider_revision'),json_extract(p.tracked_json,'$.remote_id'),p.prefer_hardlink,p.automatic FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.id=? AND c.command_id=?"),
             params![
                 MAX_PROOF_BYTES as i64,
                 claim.child_id.hyphenated().to_string(),
@@ -675,6 +677,8 @@ async fn child(c: &Connection, claim: &ScanChildAdmission) -> Result<Child> {
         .await?
         .ok_or_else(Error::missing)?;
     let child = Child {
+        prefer_hardlink: r.get::<i64>(25)? == 1,
+        automatic: r.get::<i64>(26)? == 1,
         status: r.get(0)?,
         revision: r.get(1)?,
         run_generation: r.get(2)?,
@@ -815,6 +819,7 @@ async fn selection(c: &Connection, child_id: &str, child: &Child) -> Result<Sele
         target,
         destination: child.destination.clone().ok_or_else(Error::internal)?,
         mode: match child.mode.as_deref() {
+            Some("copy") if child.prefer_hardlink => Mode::Hardlink,
             Some("copy") => Mode::Copy,
             Some("move") => Mode::Move,
             _ => return Err(Error::internal()),
@@ -934,6 +939,7 @@ pub(crate) async fn prepare_scan(
     let source = current.source.clone();
     let destination = s.destination.clone();
     let mode = s.mode;
+    let adaptable = current.automatic || current.prefer_hardlink || matches!(mode, Mode::Hardlink);
     let identity = s.identity.clone();
     let (plan, olds) = blocking(move || {
         let olds = captured
@@ -943,6 +949,12 @@ pub(crate) async fn prepare_scan(
         if let Some(library) = &library {
             super::fs::create_title_folder(library, &root)?;
         }
+        // A move that someone asked for stays a move. What the scan chose itself can become a copy.
+        let mode = if adaptable {
+            super::fs::usable_mode(mode, &source, &destination, &op)
+        } else {
+            mode
+        };
         let plan = Plan::preview_replacement(
             own.0,
             root.clone(),

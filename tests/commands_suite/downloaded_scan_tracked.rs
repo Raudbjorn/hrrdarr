@@ -14,6 +14,7 @@ use hrrdarr::{
 };
 use serde_json::{Value, json};
 use std::{
+    os::unix::fs::MetadataExt,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -2318,6 +2319,168 @@ async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
     );
     let folder = f.h.dir("client-a");
     assert!(files.iter().all(|n| folder.join(n).is_file()));
+    // #454: a torrent's files are linked, which the scan shows once each file has its operation.
+    for file in &files {
+        let name = file.rsplit('/').next().unwrap();
+        assert_eq!(children[name]["resolved_mode"], "hardlink", "{children:?}");
+        assert_eq!(std::fs::metadata(folder.join(file)).unwrap().nlink(), 2);
+    }
+}
+
+/// The fixture has torrent providers; what matters to a transfer is only their protocol.
+async fn usenet(c: &libsql::Connection) {
+    c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation IN ('qbittorrent','torznab');").await.unwrap();
+}
+
+/// The folder a Usenet client makes for the job of the receipt tagged `a`.
+fn job_folder(title: &str) -> String {
+    format!("{title}.hrrdarr-{}", "a".repeat(40))
+}
+
+/// #454: the client reports its folder, so a pack outside a job folder hrrdarr named is copied.
+#[tokio::test]
+async fn a_usenet_pack_in_an_unknown_folder_is_copied() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = "Harbor.S01.1080p.WEB-DL";
+    // The token of another job in the path does not make it this one's folder.
+    let folder = format!("{title}.hrrdarr-{}/{title}", "b".repeat(40));
+    let files = [1, 2, 3].map(|n| format!("{folder}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    let folder = f.h.dir("client-a");
+    assert!(files.iter().all(|n| folder.join(n).is_file()));
+}
+
+/// #454: a Usenet pack is moved, and only its own files leave the download folder.
+#[tokio::test]
+async fn a_completed_usenet_pack_is_moved() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
+    let folder = f.h.dir("client-a");
+    let foreign = folder
+        .join(title)
+        .join("Harbor.S01E02.PROPER.1080p.WEB-DL.flv");
+    write(&foreign, &payload(9));
+    // #372: each episode takes its own subtitle along. One that names no episode stays behind.
+    c.execute(
+        "UPDATE import_policies SET import_extra_files=1,revision=revision+1 WHERE media_type='tv'",
+        (),
+    )
+    .await
+    .unwrap();
+    let subtitle = |n: i32| {
+        folder
+            .join(title)
+            .join(format!("Harbor.S01E0{n}.1080p.WEB-DL.en.srt"))
+    };
+    for n in 1..=3 {
+        write(&subtitle(n), format!("subtitle {n}").as_bytes());
+    }
+    let loose = folder.join(title).join("Subs/English.srt");
+    std::fs::create_dir(loose.parent().unwrap()).unwrap();
+    write(&loose, b"whose?");
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    assert_eq!(f.h.get("tv", id).await.1["mode"], "move");
+    let mut rows = c
+        .query("SELECT path FROM episode_files ORDER BY id", ())
+        .await
+        .unwrap();
+    let mut imported = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let video = std::path::PathBuf::from(row.get::<String>(0).unwrap());
+        imported.extend(std::fs::read_to_string(video.with_extension("en.srt")));
+    }
+    imported.sort();
+    assert_eq!(imported, ["subtitle 1", "subtitle 2", "subtitle 3"]);
+    assert!((1..=3).all(|n| !subtitle(n).exists()));
+    assert!(loose.is_file());
+    assert!(files.iter().all(|n| !folder.join(n).exists()));
+    assert!(foreign.is_file());
+}
+
+/// #454: a file that cannot be removed from its own folder is copied; the others are still moved.
+#[tokio::test]
+async fn a_usenet_pack_copies_only_the_files_it_cannot_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let files = [
+        format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+        format!("{title}/Harbor.S01E02.1080p.WEB-DL.flv"),
+        format!("{title}/locked/Harbor.S01E03.1080p.WEB-DL.flv"),
+    ];
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
+    let folder = f.h.dir("client-a");
+    let locked = folder.join(title).join("locked");
+    let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let row = until(&f, &candidate, finished).await;
+    mode(0o755).unwrap();
+    assert_eq!(row["status"], "imported", "{row}");
+    let kept: Vec<bool> = files.iter().map(|n| folder.join(n).exists()).collect();
+    assert_eq!(kept, [false, false, true]);
+}
+
+/// #454: a scan of the remaining files repeats the automatic move, and copies where that one would.
+#[tokio::test]
+async fn a_continued_usenet_pack_keeps_the_copy_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let late = format!("{title}/locked/Harbor.S01E03.1080p.WEB-DL.flv");
+    let files = [
+        format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+        format!("{title}/Harbor.S01E02.1080p.WEB-DL.flv"),
+        late.clone(),
+    ];
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
+    let late = f.h.dir("client-a").join(late);
+    std::fs::remove_file(&late).unwrap();
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "blocked", "{row}");
+    let first = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", first).await;
+    assert_eq!(scan["mode"], "move", "{scan}");
+
+    write(&late, &payload(3));
+    let locked = late.parent().unwrap();
+    let mode = |mode| std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let (status, next) = f
+        .h
+        .call(
+            "POST",
+            "/api/v1/tv/downloaded-scan-commands",
+            json!({"id":Uuid::new_v4(),"path":scan["path"],"mode":"move","priority":"normal","supersedes_command_id":first,
+                "tracked":{"provider_id":f.p.client,"remote_id":"a".repeat(40)}}),
+        )
+        .await;
+    assert_eq!(status, 202, "{next}");
+    let row = until(&f, &candidate, |row| row["status"] == "imported").await;
+    mode(0o755).unwrap();
+    assert_eq!(row["reasons"], json!([]), "{row}");
+    assert!(late.is_file());
 }
 
 /// #434: a pack scan does not read a folder that the client's path no longer leads to.

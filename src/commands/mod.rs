@@ -275,10 +275,10 @@ pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 ) -> std::result::Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
-fn required_nullable<'de, D: serde::Deserializer<'de>>(
+fn required_nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<i64>, D::Error> {
-    Option::<i64>::deserialize(d)
+) -> std::result::Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(d)
 }
 #[derive(Clone, Copy, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]

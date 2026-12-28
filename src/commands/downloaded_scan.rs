@@ -312,6 +312,7 @@ pub enum ScanEntryKind {
 pub enum ScanResolvedMode {
     Copy,
     Move,
+    Hardlink,
 }
 #[derive(Clone, Copy, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -979,9 +980,11 @@ pub(super) async fn admit(
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
     }
     let timestamp = now()?;
-    // A successor stays within the files the client listed for the same download.
+    // A successor stays within the files the client listed for the same download. In auto mode it
+    // also links as the scan before it did; an explicit copy is a copy. A move that repeats an automatic
+    // one still copies a file that cannot be removed.
     tx.execute(
-            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id,client_files_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,(SELECT client_files_json FROM downloaded_scan_commands WHERE id=?11))",
+            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id,client_files_json,prefer_hardlink) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,(SELECT client_files_json FROM downloaded_scan_commands WHERE id=?11),coalesce((SELECT (?4='auto' AND prefer_hardlink=1) OR (?4='move' AND requested_mode='move' AND (automatic=1 OR prefer_hardlink=1)) FROM downloaded_scan_commands WHERE id=?11),0))",
             params![
                 request.id.clone(),
                 domain(media),
@@ -1169,7 +1172,7 @@ async fn detail(
     .await;
     finish(tx, outcome).await
 }
-const CHILD_COLUMNS: &str = "c.id,c.ordinal,c.relative_path,c.source_path,json_extract(c.decision_json,'$.entry_kind'),c.disposition,c.selected,c.reasons_json,c.series_id,c.movie_id,(SELECT min(m.episode_id) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),(SELECT count(*) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),c.expected_old_movie_file_id,c.destination,c.resolved_mode,c.quality_id,c.revision_json,c.edition,json_extract(c.source_identity_json,'$.size'),json_extract(c.decision_json,'$.observation.state'),c.error_code,c.operation_id,c.resume_generation,c.resume_requested,j.phase,CASE WHEN length(CAST(j.path_failure_code AS BLOB))<=64 THEN j.path_failure_code END,j.error_code IS NOT NULL";
+const CHILD_COLUMNS: &str = "c.id,c.ordinal,c.relative_path,c.source_path,json_extract(c.decision_json,'$.entry_kind'),c.disposition,c.selected,c.reasons_json,c.series_id,c.movie_id,(SELECT min(m.episode_id) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),(SELECT count(*) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),c.expected_old_movie_file_id,c.destination,coalesce((SELECT mode FROM operations WHERE id=c.operation_id),c.resolved_mode),c.quality_id,c.revision_json,c.edition,json_extract(c.source_identity_json,'$.size'),json_extract(c.decision_json,'$.observation.state'),c.error_code,c.operation_id,c.resume_generation,c.resume_requested,j.phase,CASE WHEN length(CAST(j.path_failure_code AS BLOB))<=64 THEN j.path_failure_code END,j.error_code IS NOT NULL";
 /// Child rows always join their (optional) linked journal for the operation projection.
 const CHILD_FROM: &str =
     "downloaded_scan_children c LEFT JOIN import_journal j ON j.operation_id=c.operation_id";
@@ -1213,6 +1216,7 @@ fn child(r: libsql::Row) -> Result<ScanChild> {
             None => None,
             Some("copy") => Some(ScanResolvedMode::Copy),
             Some("move") => Some(ScanResolvedMode::Move),
+            Some("hardlink") => Some(ScanResolvedMode::Hardlink),
             Some(_) => return Err(bad()),
         },
         quality_id: r.get(15)?,
@@ -1960,6 +1964,9 @@ async fn discover(
         .map_err(|e| path_failure(&e))?;
     let tv = claim.media == MediaDomain::Tv;
     let client_files = client_files(&c, claim.id).await?;
+    let policy = crate::import_policy::read(&c, claim.media)
+        .await
+        .map_err(|_| Failure::Retry("scan_storage_error"))?;
     let mut history = imported_sources(&c, &claim.path).await?;
     let folder_root = std::path::Path::new(&claim.path)
         .file_name()
@@ -2100,7 +2107,18 @@ async fn discover(
             continue;
         };
         if !scan_extension_supported(extension, tv) {
-            item.state = Verdict::Rejected(vec!["unsupported_file_type".into()]);
+            // An extra file is no import of its own: it follows the video that it belongs to.
+            let extra = policy
+                .extra_extensions()
+                .any(|e| e.eq_ignore_ascii_case(extension));
+            item.state = Verdict::Rejected(vec![
+                match (extra, policy.import_extra_files) {
+                    (false, _) => "unsupported_file_type",
+                    (true, false) => "extra_files_off",
+                    (true, true) => "extra_file",
+                }
+                .into(),
+            ]);
             items.push(item);
             continue;
         }

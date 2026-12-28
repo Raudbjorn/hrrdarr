@@ -2729,6 +2729,9 @@ mod scan_tests {
                     skip_free_space_check_when_importing: true,
                     minimum_free_space_mib: 100,
                     download_client_working_folders: "downloads".into(),
+                    use_hardlinks: true,
+                    import_extra_files: false,
+                    extra_file_extensions: "srt".into(),
                 },
                 true,
             )
@@ -3035,6 +3038,9 @@ mod scan_tests {
                         .skip_free_space_check_when_importing,
                     minimum_free_space_mib: other_policy.minimum_free_space_mib,
                     download_client_working_folders: other_policy.download_client_working_folders,
+                    use_hardlinks: true,
+                    import_extra_files: false,
+                    extra_file_extensions: "srt".into(),
                 },
                 true,
             )
@@ -3060,6 +3066,9 @@ mod scan_tests {
                         .skip_free_space_check_when_importing,
                     minimum_free_space_mib: current.minimum_free_space_mib,
                     download_client_working_folders: current.download_client_working_folders,
+                    use_hardlinks: true,
+                    import_extra_files: false,
+                    extra_file_extensions: "srt".into(),
                 };
                 match changed {
                     0 => {

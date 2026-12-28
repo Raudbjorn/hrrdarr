@@ -33,7 +33,7 @@ try {
       const after=await read(domain);assert.equal(after.revision,before.revision+1);assert.equal(after.minimum_free_space_mib,freeSpace);assert.equal(after.skip_free_space_check_when_importing,domain==='tv');assert.equal(after.download_client_working_folders,value===''?'_UNPACK_|_FAILED_':value);assert.equal(await folders.inputValue(),after.download_client_working_folders);assert.deepEqual(await read(other),untouched);
     }
     const before=await read(domain);await folders.fill('retained draft||');
-    const response=await page.request.put(`${origin}/api/v1/${domain}/import-policy`,{data:{revision:before.revision,minimum_free_space_mib:123,skip_free_space_check_when_importing:false,download_client_working_folders:'concurrent'}});assert.equal(response.status(),200);
+    const response=await page.request.put(`${origin}/api/v1/${domain}/import-policy`,{data:{revision:before.revision,minimum_free_space_mib:123,skip_free_space_check_when_importing:false,download_client_working_folders:'concurrent',use_hardlinks:true,import_extra_files:false,extra_file_extensions:'srt'}});assert.equal(response.status(),200);
     await save.click();await panel.getByText('Import policy changed in another request.',{exact:false}).waitFor();assert.equal(await folders.inputValue(),'retained draft||');assert.equal(await save.isDisabled(),true);
     await reload.click();await panel.getByText('Saved import policy loaded.',{exact:true}).waitFor();assert.equal(await folders.inputValue(),'concurrent');
     const pattern=`**/api/v1/${domain}/import-policy`;
