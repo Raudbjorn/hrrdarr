@@ -290,12 +290,8 @@ pub(super) async fn replacement_exhausted(
 ) -> Result<bool> {
     let automatic = c
         .query(
-            // A failed pack records its first search only. The others were made with it.
-            "SELECT 1 FROM download_failures f WHERE f.recovery_action IS NULL AND (f.command_id=?1 OR EXISTS(
-               SELECT 1 FROM search_commands s
-               JOIN search_commands o ON o.id=f.command_id AND o.created_at=s.created_at AND o.indexer_id=s.indexer_id
-               JOIN rss_candidate_episodes e ON e.candidate_id=f.candidate_id AND e.episode_id=s.requested_episode_id
-               WHERE s.id=?1 AND s.mode='automatic'))",
+            "SELECT 1 FROM download_failure_searches x JOIN download_failures f ON f.candidate_id=x.candidate_id
+             WHERE x.command_id=?1 AND f.recovery_action IS NULL",
             [command.to_string()],
         )
         .await?
@@ -364,17 +360,55 @@ pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
     if command_capacity(c).await? + wanted.len() as i64 > MAX_COMMANDS / 2 {
         return Ok(());
     }
-    let mut first = None;
-    for target in &wanted {
-        let id = insert_replacement(c, target, source, timestamp).await?;
-        first.get_or_insert(id);
-    }
+    let first = search_all(c, &receipt, &wanted, source, timestamp).await?;
     c.execute(
         "UPDATE download_failures SET replacement='admitted',command_id=? WHERE candidate_id=?",
-        params![first.map(|id| id.to_string()), receipt],
+        params![first, receipt],
     )
     .await?;
     Ok(())
+}
+/// Starts a search for each target of a failed download and returns the first. Each is tied to the
+/// failure, so that later changes to its policy or targets still stop it.
+async fn search_all(
+    c: &Connection,
+    receipt: &str,
+    targets: &[MediaTarget],
+    source: rss::RssTarget,
+    timestamp: i64,
+) -> Result<Option<String>> {
+    let mut first = None;
+    for target in targets {
+        let id = insert_replacement(c, target, source, timestamp)
+            .await?
+            .to_string();
+        c.execute(
+            "INSERT INTO download_failure_searches(command_id,candidate_id) VALUES(?,?)",
+            params![id.clone(), receipt],
+        )
+        .await?;
+        first.get_or_insert(id);
+    }
+    Ok(first)
+}
+/// What a user can have searched for again: a pack is offered while one of its episodes qualifies.
+pub(super) async fn replaceable(
+    c: &Connection,
+    receipt: &str,
+    target: &MediaTarget,
+    timestamp: i64,
+) -> Result<Vec<MediaTarget>> {
+    let movie = match target {
+        MediaTarget::Movie(id) => Some(*id),
+        MediaTarget::Episode(_) => None,
+    };
+    let mut wanted = Vec::new();
+    for target in failed_targets(c, receipt, movie).await? {
+        if eligible(c, &target, timestamp).await? {
+            wanted.push(target);
+        }
+    }
+    Ok(wanted)
 }
 /// The most episodes of one failed pack that are searched for. RSS still finds the others.
 const MAX_REPLACEMENT_SEARCHES: i64 = 100;
@@ -463,12 +497,12 @@ pub(super) async fn recover_failure(
             FailureRecoveryAction::Retry=>{
                 let source=rss::RssTarget{media_type:receipt.media_type,indexer_id:Uuid::parse_str(&row.get::<String>(0)?).map_err(|_|bad())?,
                     indexer_revision:row.get(1)?,selection_kind:rss::SelectionKind::Explicit,client_id:Some(receipt.provider_id),client_revision:Some(receipt.provider_revision)};
-                if !eligible(&tx,&receipt.target,timestamp).await? || !rss::valid_target(&tx,source,IndexerOperation::Automatic).await?{
+                let wanted=replaceable(&tx,&key,&receipt.target,timestamp).await?;
+                if wanted.is_empty() || !rss::valid_target(&tx,source,IndexerOperation::Automatic).await?{
                     return Err(Error(StatusCode::CONFLICT,"replacement_unavailable"))
                 }
-                if command_capacity(&tx).await?>=MAX_COMMANDS{return Err(Error(StatusCode::TOO_MANY_REQUESTS,"command_limit"))}
-                let id=insert_replacement(&tx,&receipt.target,source,timestamp).await?;
-                ("retry","admitted",Some(id.to_string()))
+                if command_capacity(&tx).await?+wanted.len() as i64>MAX_COMMANDS{return Err(Error(StatusCode::TOO_MANY_REQUESTS,"command_limit"))}
+                ("retry","admitted",search_all(&tx,&key,&wanted,source,timestamp).await?)
             }
         };
         if tx.execute("UPDATE download_failures SET replacement=?,command_id=?,recovery_action=?,recovery_at=?,recovery_policy_revision=?
@@ -548,7 +582,7 @@ mod tests {
         c.execute_batch(
             "CREATE TABLE tracked_downloads(id,movie_id,indexer_id);
           CREATE TABLE rss_candidate_episodes(candidate_id,episode_id);
-          CREATE TABLE search_commands(id,mode,indexer_id,requested_episode_id,created_at);
+          CREATE TABLE download_failure_searches(command_id,candidate_id);
           CREATE TABLE download_failures(candidate_id,failed_at,replacement,recovery_action,command_id);",
         )
         .await
@@ -660,20 +694,13 @@ mod tests {
                 .unwrap()
         };
         assert!(!exhausted(&[1, 3]).await);
-        let link = "UPDATE download_failures SET command_id=? WHERE candidate_id=3";
+        let link = "INSERT INTO download_failure_searches VALUES(?,3)";
         c.execute(link, [command.to_string()]).await.unwrap();
         assert!(exhausted(&[1, 3]).await);
         assert!(!exhausted(&[3]).await);
         // The other searches for a failed pack are automatic too; a later one of a user is not.
         let (other, own) = (Uuid::new_v4(), Uuid::new_v4());
-        for (id, at) in [(command, now), (other, now), (own, now + 9)] {
-            c.execute(
-                "INSERT INTO search_commands VALUES(?,'automatic',?,3,?)",
-                params![id.to_string(), hostile.to_string(), at],
-            )
-            .await
-            .unwrap();
-        }
+        c.execute(link, [other.to_string()]).await.unwrap();
         for (id, limited) in [(other, true), (own, false)] {
             let target = pack(&[1, 3]);
             let refused = replacement_exhausted(&c, id, hostile, &target, now).await;

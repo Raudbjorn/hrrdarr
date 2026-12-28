@@ -66,7 +66,7 @@
         }
       });
       if (result.ok) markNotice = `Searching for a replacement for ${item.download.name}.`;
-      else markError = `No replacement search was started for ${item.download.name}: ${result.error}`;
+      else markError = `A replacement search for ${item.download.name} was not confirmed: ${result.error} Check the refreshed failure history before trying again.`;
       refresh++;
     } finally { marking = false; }
   }
