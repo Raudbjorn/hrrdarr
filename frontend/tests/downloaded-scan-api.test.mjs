@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createDownloadedScanCommand, listDownloadedScanCommands, getDownloadedScanCommand,
+  resolveScanTracking, createDownloadedScanCommand, listDownloadedScanCommands, getDownloadedScanCommand,
   listDownloadedScanChildren, cancelDownloadedScanCommand, resumeDownloadedScanChild,
 } from '../src/lib/api.ts';
 
@@ -108,4 +108,21 @@ test('child resume names the exact operation and generation and is never retried
     assert.deepEqual(await resumeDownloadedScanChild('tv', id, child, body), {ok: false, error: 'The connection to hrrdarr was lost before it answered.'});
   });
   assert.equal(attempts, 1);
+});
+
+test('Usenet scan IDs use the selected provider before journaling and never digest a saved hash twice', async () => {
+  const calls=[];
+  await withFetch(async (path,options)=>{
+    const body=JSON.parse(options.body);
+    calls.push([path,options.method,body.remote_id]);
+    return response({provider_id:body.remote_id==='99'?id:body.provider_id,remote_id:hash});
+  },async ()=>{
+    for(const [client,native] of [['sabnzbd','SABnzbd_nzo_hhh1'],['nzbget','123']]){
+      assert.deepEqual(await resolveScanTracking(provider,native,client),{ok:true,data:hash});
+      assert.deepEqual(await resolveScanTracking(provider,hash,client),{ok:true,data:hash});
+    }
+    for(const [client,invalid] of [['sabnzbd','bad id'],['sabnzbd','a'.repeat(129)],['nzbget','0'],['nzbget','2147483648'],['nzbget','99'],['qbittorrent','123']])
+      assert.equal((await resolveScanTracking(provider,invalid,client)).ok,false);
+  });
+  assert.deepEqual(calls,['SABnzbd_nzo_hhh1','123','99'].map(native=>['/api/v1/downloaded-scan-tracking','POST',native]));
 });
