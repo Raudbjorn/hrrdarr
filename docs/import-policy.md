@@ -30,6 +30,10 @@ their download client has no setting of its own. Usenet downloads are moved. See
 [transfer modes](download-processing.md). An imported Sonarr or Radarr `CopyUsingHardlinks` value is
 applied, and the V3 media management settings read and write it as `copyUsingHardlinks`.
 
+A hardlink is a second name for the same file. Whoever can write to the download, such as the torrent
+client, can therefore also change the imported file. Turn the setting off, or choose Copy for one
+client, if a program that writes to the download folder is not trusted with the library.
+
 ## Where it applies
 
 Every import checks the policy of its media type before it touches the library. A file is refused
