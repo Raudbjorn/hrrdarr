@@ -326,7 +326,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "import_extra_files",
                 "extra_file_extensions",
             ],
-            // Early PR #32 databases have the older markers. Imports before 0196 and 0215 did not
+            // Early PR #32 databases have the older markers. Imports before 0214 and 0215 did not
             // read these settings.
             "snapshot_imports" => &["extra_files_version", "use_hardlinks_version"],
             // Filled in after the copy.
@@ -819,12 +819,12 @@ async fn convert_in(
     for table in &straight {
         copy_straight(&tx, table).await?;
     }
-    // 0134, 0139 and 0196 ran on an empty destination, and the triggers are suspended.
+    // 0134, 0139 and 0214 ran on an empty destination, and the triggers are suspended.
     tx.execute_batch(
         "INSERT INTO main.library_move_incarnations(media_type,owner_id)
              SELECT 'tv',id FROM main.series UNION ALL SELECT 'movies',id FROM main.movies;
          INSERT INTO main.scene_refresh_schedules(series_id) SELECT id FROM main.series;
-         -- 0196 keeps a client's transfer that someone chose.
+         -- 0214 keeps a client's transfer that someone chose.
          UPDATE main.download_processing_policies SET mode_override=mode WHERE enabled_override IS NOT NULL OR mode='hardlink'
              OR (revision>1 AND (SELECT i.protocol FROM main.providers v JOIN main.provider_implementations i ON i.implementation=v.implementation WHERE v.id=provider_id)='usenet');",
     )

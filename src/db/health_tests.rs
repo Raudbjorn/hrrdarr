@@ -150,7 +150,7 @@ async fn health_schema41_upgrade_rollback_preserves_rows_and_admission_predicate
             }
         }
         if *table == "download_processing_policies" {
-            // Reasoning: 0196 appends mode_override and copies the mode someone chose into it.
+            // Reasoning: 0214 appends mode_override and copies the mode someone chose into it.
             for row in &mut expected {
                 row.push(libsql::Value::Text("copy".into()));
             }
