@@ -701,4 +701,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "release_push_packs",
         include_str!("../../migrations/0189_release_push_packs.sql"),
     ),
+    (
+        "failed_downloads_free_targets",
+        include_str!("../../migrations/0190_failed_downloads_free_targets.sql"),
+    ),
 ];

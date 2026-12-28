@@ -268,7 +268,7 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
                    LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
                    WHERE f.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
                      THEN p.revision IS NOT f.recovery_policy_revision
-                     ELSE (p.provider_revision=r.tracking_revision AND p.revision=f.policy_revision AND p.retry=1) IS NOT TRUE END),
+                     ELSE (p.revision IS f.policy_revision AND coalesce(p.retry,1)=1) IS NOT TRUE END),
                  EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id),
                  EXISTS (SELECT 1 FROM wanted_tv_scopes WHERE command_id=search_commands.id)
                FROM search_commands WHERE id=?",
@@ -442,6 +442,9 @@ async fn evaluate(
     {
         decision.deny("unsupported_protocol")
     }
+    crate::search::deny_held(c, &mut decision)
+        .await
+        .map_err(|e| decision_error(e, "invalid_release"))?;
     if context == SearchContext::UserSearch {
         decision.not_before = None;
     }

@@ -27,44 +27,43 @@ try {
     const input = {name: 'Policies ' + implementation, settings, enabled: false, priority: 1};
     const provider = await api('post', 'providers', input, 201);
     const policy = media => api('get', 'download-processing/failure-policies/' + provider.id + '/' + media);
-    const open = async () => {
+    const open = async states => {
       await page.goto(origin);
       await navigate(page, 'Providers');
       await list.getByRole('button', {name: new RegExp('^' + provider.name + ' ')}).click();
       await editor.getByRole('heading', {name: provider.name, exact: true}).waitFor();
       for (const scope of ['TV', 'Movie']) {
         await group(scope).getByText('No confirmed failures recorded.').waitFor();
-        await button(scope, 'Automatic replacement off').waitFor();
-        await button(scope, 'Blocklist title off').waitFor();
+        await button(scope, 'Automatic replacement ' + states[scope][0]).waitFor();
+        await button(scope, 'Blocklist title ' + states[scope][1]).waitFor();
       }
     };
-    await open();
+    await open({TV: ['on', 'on'], Movie: ['on', 'on']});
     for (const [scope, label] of [['TV', 'Automatic replacement'], ['Movie', 'Blocklist title']]) {
       let prompt;
       page.once('dialog', async dialog => {
         prompt = dialog.message();
         await dialog.accept();
       });
-      await button(scope, label + ' off').click();
-      await button(scope, label + ' on').waitFor();
+      await button(scope, label + ' on').click();
+      await button(scope, label + ' off').waitFor();
       assert.ok(prompt.includes(provider.name) && prompt.includes(scope === 'Movie' ? 'movie' : 'TV'));
     }
     const expected = (retry, blocklist) => ({provider_revision: provider.revision, revision: 1, retry, blocklist});
-    assert.deepEqual(await policy('tv'), expected(true, false));
-    assert.deepEqual(await policy('movies'), expected(false, true));
-    // A new provider revision invalidates both permissions, including a stale tab's intent.
+    assert.deepEqual(await policy('tv'), expected(false, true));
+    assert.deepEqual(await policy('movies'), expected(true, false));
+    // Saved choices survive an edit to the client. A tab with the old revision still cannot save.
     const edited = await api('put', 'providers/' + provider.id, {...input, revision: provider.revision, priority: 2});
     assert.equal(edited.revision, provider.revision + 1);
     page.once('dialog', dialog => dialog.accept());
-    await button('TV', 'Blocklist title off').click();
+    await button('TV', 'Blocklist title on').click();
     await group('TV').getByRole('alert').filter({hasText: 'Reload failure settings'}).waitFor();
-    await open();
-    for (const media of ['tv', 'movies']) {
-      assert.deepEqual(await policy(media), {...expected(false, false), provider_revision: edited.revision});
-    }
+    await open({TV: ['off', 'on'], Movie: ['on', 'off']});
+    assert.deepEqual(await policy('tv'), {...expected(false, true), provider_revision: edited.revision});
+    assert.deepEqual(await policy('movies'), {...expected(true, false), provider_revision: edited.revision});
   }
   assert.deepEqual(errors, []);
-  console.log('PASS SABnzbd and NZBGet TV and movie failure permissions, stale edits and revision reset');
+  console.log('PASS SABnzbd and NZBGet TV and movie failure permissions, stale edits and choices kept across client edits');
 } finally {
   await browser.close();
 }

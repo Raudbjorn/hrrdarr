@@ -285,6 +285,7 @@ async fn evaluate_bound(
         quality_id: None,
         parsed: Some(parsed.clone()),
         custom_formats: None,
+        held_by: None,
     };
 
     let mut evidence = crate::custom_formats::parsed(stem, &parsed, tv, Some(size));

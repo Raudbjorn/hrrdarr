@@ -18,8 +18,9 @@ pub struct DownloadFailurePolicy {
     retry: bool,
 }
 
+/// Both choices are on until one is saved, as upstream. A saved choice survives provider edits.
 async fn read(c: &Connection, id: &str, m: &str) -> Result<DownloadFailurePolicy> {
-    let row=c.query("SELECT p.revision,f.revision,coalesce(f.blocklist AND f.provider_revision=p.revision,0),coalesce(f.retry AND f.provider_revision=p.revision,0)
+    let row=c.query("SELECT p.revision,f.revision,coalesce(f.blocklist,1),coalesce(f.retry,1)
         FROM providers p JOIN provider_scopes s ON s.provider_id=p.id LEFT JOIN download_failure_policies f ON f.provider_id=p.id AND f.media_type=s.media_type
         WHERE p.id=? AND s.media_type=? AND p.implementation IN ('sabnzbd','nzbget')",params![id,m]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"provider_not_found"))?;
     Ok(DownloadFailurePolicy {
@@ -90,9 +91,9 @@ async fn record(
     manual: bool,
 ) -> Result<u64> {
     Ok(c.execute("INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
-            SELECT r.id,?,?,p.revision,coalesce(p.blocklist,0),CASE WHEN p.retry=1 THEN 'pending' ELSE 'disabled' END
+            SELECT r.id,?,?,p.revision,coalesce(p.blocklist,1),CASE WHEN coalesce(p.retry,1)=1 THEN 'pending' ELSE 'disabled' END
             FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision AND v.implementation IN ('sabnzbd','nzbget') AND v.enabled=1
-            LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.tracking_revision
+            LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
             WHERE r.status='observed' AND r.client_id=? AND r.tracking_revision=? AND r.media_type=? AND r.observed_hash=?
               AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
               AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)
@@ -236,12 +237,12 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
 // No downloads or network calls run under this lock.
 pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
     let Some(row)=c.query("SELECT f.candidate_id,r.indexer_id,r.indexer_revision,r.client_id,r.tracking_revision,r.movie_id,e.episode_id,
-        (p.retry=1 AND p.revision=f.policy_revision AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)) IS TRUE
+        (coalesce(p.retry,1)=1 AND p.revision IS f.policy_revision AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)) IS TRUE
         FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
-        LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.tracking_revision
+        LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
         LEFT JOIN search_release_identities i ON i.candidate_id=r.id
         LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
-        WHERE f.replacement='pending' ORDER BY f.failed_at,f.candidate_id LIMIT 1",()).await?.next().await? else{return Ok(())};
+        WHERE f.replacement='pending' ORDER BY f.failed_at,f.candidate_id,e.episode_id LIMIT 1",()).await?.next().await? else{return Ok(())};
     if command_capacity(c).await? >= MAX_COMMANDS / 2 {
         return Ok(());
     }

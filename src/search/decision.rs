@@ -379,6 +379,7 @@ pub(crate) async fn evaluate_with_pending(
         quality_id: None,
         parsed: Some(parsed.clone()),
         custom_formats: None,
+        held_by: None,
     };
     if candidate.status.as_deref() == Some("deleted") {
         result.deny("movie_deleted")

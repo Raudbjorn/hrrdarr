@@ -6,7 +6,7 @@
   import { formatBytes } from './backup-view';
   import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
   import { releaseReason } from './release-reasons';
-  import { hashFor } from './routes';
+  import { hashFor, receiptHash } from './routes';
   let {target,label,onsettings}: {target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void} = $props();
   const domain = $derived(target.media_type === 'episode' ? 'tv' : 'movies');
   let providers: ApiPage<Provider> | null = $state(null), chosen: Provider | null = $state(null);
@@ -70,6 +70,7 @@
       <p>Indexer categories: {release.categories.join(', ')||'Not supplied'}. Quality ID: {decision.quality_id??'Unknown'}.</p>
     </details>
   {:else}<p>{decision.disposition==='accept'?'Eligible for this target.':decision.disposition==='reject'?'Rejected.':'Delayed.'}</p>{/if}
+  {#if decision.held_by}<p>Held by <a href={receiptHash(decision.held_by.receipt_id)}>{decision.held_by.title}</a>.</p>{/if}
   {#if decision.not_before}<p>Eligible after {new Date(decision.not_before*1000).toLocaleString()}</p>{/if}
 {/snippet}
 <section aria-label="Release search" class="release-search">

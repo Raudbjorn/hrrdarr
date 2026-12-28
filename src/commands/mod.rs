@@ -336,6 +336,8 @@ pub struct QueueQuery {
 pub struct QueueObservation {
     pub can_mark_failed: bool,
     pub failed: bool,
+    /// No replacement was searched for this failed download, and one can be requested.
+    pub can_replace: bool,
     pub association: Option<crate::db::MediaTarget>,
     pub association_name: Option<names::TargetName>,
     pub receipt_id: Option<Uuid>,
@@ -822,6 +824,7 @@ async fn queue(
         let mut item = QueueObservation {
             can_mark_failed: false,
             failed: false,
+            can_replace: false,
             association: None,
             association_name: None,
             receipt_id: None,
@@ -839,7 +842,8 @@ async fn queue(
                      EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id),
                      EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.tracking_revision AND p.enabled=1 AND p.implementation IN ('sabnzbd','nzbget'))
                      AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id),
-                     ", names::target_name_sql!("r.movie_id", "=e.episode_id"), "
+                     ", names::target_name_sql!("r.movie_id", "=e.episode_id"), ",
+                     EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id AND replacement IN ('disabled','skipped') AND recovery_action IS NULL)
                      FROM tracked_downloads r
                      LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
                      LEFT JOIN download_processing d ON d.candidate_id=r.id
@@ -868,6 +872,7 @@ async fn queue(
                 if item.association.is_some() {
                     item.association_name = names::target(&row, 6)?;
                     item.failed = row.get(4)?;
+                    item.can_replace = command_id.is_some() && row.get::<bool>(7)?;
                     item.can_mark_failed = command_id.is_some()
                         && !item.failed
                         && item.download.completed
