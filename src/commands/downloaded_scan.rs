@@ -1754,14 +1754,10 @@ fn release_folder(
             .to_owned()
     };
     if !tracked
-        && let Some(nearest) = relative_path
-            .rsplit('/')
-            .skip(1)
-            .find(|name| {
-                let name = strip(name);
-                parser::names_release(&name, tv)
-                    || parser::adds_release_facts(&name, file_title, tv)
-            })
+        && let Some(nearest) = relative_path.rsplit('/').skip(1).find(|name| {
+            let name = strip(name);
+            parser::names_release(&name, tv) || parser::adds_release_facts(&name, file_title, tv)
+        })
     {
         return Some(nearest.to_owned());
     }

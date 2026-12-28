@@ -369,9 +369,9 @@
 <style>
   .wizard{width:100%;max-width:42rem;margin:0 auto;padding:clamp(1rem,4vw,2rem);background:#fff;border:1px solid #cbd5de;border-radius:.5rem}
   h1{margin:0 0 .75rem;font-size:1.65rem;line-height:1.2}
-  .steps{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;margin:0 0 1.5rem;padding:0 0 .75rem;border-bottom:1px solid #d7e0e7;list-style-position:inside;color:#5b6e7c}
-  .steps [aria-current]{font-weight:700;color:#164f95}
-  .steps .done{color:#25633c}
+  .steps{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;margin:0 0 1.5rem;padding:0 0 .75rem;border-bottom:1px solid #d7e0e7;list-style-position:inside;color:var(--muted, #5b6e7c)}
+  .steps [aria-current]{font-weight:700;color:var(--link, #164f95)}
+  .steps .done{color:var(--success, #25633c)}
   form,.field{display:grid;gap:1rem;min-width:0}
   .field{gap:.4rem}
   label{display:grid;gap:.35rem;font-weight:600;min-width:0}
@@ -386,14 +386,14 @@
   .plain summary{cursor:pointer;font-weight:600;margin-bottom:.85rem}
   p{margin:0 0 1rem}
   form p{margin:0}
-  .hint{color:#455f72;font-size:.92rem}
+  .hint{color:var(--muted, #455f72);font-size:.92rem}
   .plain + .hint{margin-top:1rem}
-  .ok{color:#25633c;font-weight:600}
-  [role="alert"]{color:#9b271e}
+  .ok{color:var(--success, #25633c);font-weight:600}
+  [role="alert"]{color:var(--danger, #9b271e)}
   dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.5rem 1.25rem;margin:0 0 1.25rem}
   dt{font-weight:600}
   dd{margin:0;overflow-wrap:anywhere}
-  .skip-setup{margin:1.5rem 0 0;padding-top:.85rem;border-top:1px solid #d7e0e7;color:#455f72;font-size:.92rem}
-  .link{border:0;background:none;padding:.4rem .3rem .4rem 0;color:#164f95;text-decoration:underline}
+  .skip-setup{margin:1.5rem 0 0;padding-top:.85rem;border-top:1px solid #d7e0e7;color:var(--muted, #455f72);font-size:.92rem}
+  .link{border:0;background:none;padding:.4rem .3rem .4rem 0;color:var(--link, #164f95);text-decoration:underline}
   @media(max-width:480px){dl{grid-template-columns:minmax(0,1fr);gap:.15rem}dd{margin-bottom:.6rem}}
 </style>

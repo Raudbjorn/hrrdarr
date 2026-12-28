@@ -1,4 +1,5 @@
 //! Independently implemented token grammar. Unrecognized numbering never becomes a guess.
+use super::quality;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
@@ -183,6 +184,43 @@ fn numbering(value: &str) -> Option<Numbering> {
     Some(Numbering::Episodes { season, episodes })
 }
 
+fn is_episode_token(token: &str) -> bool {
+    token.starts_with('e') && token.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+}
+/// `S01.Part.1` holds an unknown share of the season, so it is never a season pack.
+fn partial_season(rest: &[String]) -> bool {
+    let numbered = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    rest.first().is_some_and(|word| {
+        word.strip_prefix("part").is_some_and(|tail| {
+            numbered(tail) || (tail.is_empty() && rest.get(1).is_some_and(|s| numbered(s)))
+        })
+    })
+}
+/// Episodes written apart from their season: `S01 E07`, `S01.E07.E08` and `S01 - E07`.
+/// Returns the combined numbering and how many of the following tokens it used.
+fn separated_episodes(
+    season: &str,
+    rest: &[String],
+) -> Result<Option<(Numbering, usize)>, &'static str> {
+    let start = usize::from(rest.first().is_some_and(|s| s == "-"));
+    if !rest.get(start).is_some_and(|s| is_episode_token(s)) {
+        return Ok(None);
+    }
+    let mut joined = format!("{season}{}", rest[start]);
+    let mut found = numbering(&joined).ok_or("unsupported_numbering")?;
+    let mut width = start + 1;
+    while let Some(next) = rest.get(width).filter(|s| is_episode_token(s)) {
+        joined.push_str(next);
+        // A later word such as `E3` in an episode title does not continue the list.
+        let Some(longer) = numbering(&joined) else {
+            break;
+        };
+        found = longer;
+        width += 1;
+    }
+    Ok(Some((found, width)))
+}
+
 fn daily_date(tokens: &[&str]) -> Option<(String, usize)> {
     let (text, width) = match tokens {
         [day, ..] if day.len() == 10 && day.contains('-') => (day.to_string(), 1),
@@ -218,6 +256,55 @@ fn tokenize(value: &str) -> Vec<&str> {
         .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// Splits a leading `[Group]` tag from a television name. A movie title can itself be
+/// bracketed, so callers never use this for movies.
+fn leading_group(value: &str) -> Option<(&str, &str)> {
+    let trimmed = value.trim_start();
+    let (rest, close) = match trimmed.chars().next()? {
+        '[' => (&trimmed[1..], ']'),
+        '【' => (&trimmed['【'.len_utf8()..], '】'),
+        _ => return None,
+    };
+    let (group, rest) = rest.split_once(close)?;
+    let named = group.chars().any(char::is_alphanumeric) && !group.contains(['[', '【']);
+    // The remainder must still start with a title, not with another tag or the numbering.
+    let first = tokenize(rest).into_iter().find(|s| *s != "-")?;
+    let titled = !rest.trim_start().starts_with(['[', '【'])
+        && scan_coordinate(first).is_ok_and(|found| found.is_none());
+    (named && titled).then_some((group.trim(), rest))
+}
+fn title_tokens(value: &str, tv: bool) -> Vec<&str> {
+    tokenize(match leading_group(value) {
+        Some((_, rest)) if tv => rest,
+        _ => value,
+    })
+}
+/// The group that published a release: the word after the last hyphen, or a leading tag.
+pub(crate) fn release_group(value: &str, tv: bool) -> Option<&str> {
+    value
+        .rsplit_once('-')
+        .map(|(_, s)| s)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.chars().all(|c| c.is_ascii_alphanumeric())
+                && !matches!(s.to_ascii_lowercase().as_str(), "dl" | "ray")
+                && !s.chars().all(|c| c.is_ascii_digit())
+                && !quality::is_technical(&s.to_ascii_lowercase())
+        })
+        .or_else(|| {
+            leading_group(value)
+                .filter(|(group, _)| tv && group.len() <= 64)
+                .map(|(group, _)| group)
+        })
+}
+/// The CRC-32 that fansub names carry as their last bracketed tag, e.g. `[ABCD1234]`.
+pub(crate) fn release_hash(value: &str) -> Option<&str> {
+    let (head, _) = value.rsplit_once(']')?;
+    let (_, tag) = head.rsplit_once('[')?;
+    (tag.len() == 8 && tag.bytes().all(|b| b.is_ascii_hexdigit())).then_some(tag)
 }
 
 /// Consider only complete edition phrases. Each cut leaves at least one title token.
@@ -312,7 +399,7 @@ pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens = tokenize(value);
+    let tokens = title_tokens(value, tv);
     let lower: Vec<String> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
     let mut boundary = tokens.len();
     let mut parsed_numbering = None;
@@ -320,11 +407,21 @@ pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
     let mut year = None;
     if tv {
         for (i, token) in lower.iter().enumerate() {
-            if let Some(n) = numbering(token) {
+            if let Some(mut n) = numbering(token) {
                 if parsed_numbering.is_some() {
                     return Err("ambiguous_numbering");
                 }
                 boundary = i;
+                if matches!(n, Numbering::Season { .. }) {
+                    let rest = &lower[i + 1..];
+                    if partial_season(rest) {
+                        return Err("unsupported_numbering");
+                    }
+                    if let Some((episodes, width)) = separated_episodes(token, rest)? {
+                        n = episodes;
+                        identity_end = Some(i + 1 + width);
+                    }
+                }
                 parsed_numbering = Some(n);
             }
         }
@@ -357,30 +454,21 @@ pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
                 });
                 identity_end = Some(i + 4);
             } else if tail.is_empty()
-                || tail.first().is_some_and(|s| {
-                    s == "complete"
-                        || matches!(
-                            s.as_str(),
-                            "480p"
-                                | "576p"
-                                | "720p"
-                                | "1080p"
-                                | "2160p"
-                                | "hdtv"
-                                | "web-dl"
-                                | "webdl"
-                                | "webrip"
-                                | "bluray"
-                        )
-                })
+                || tail
+                    .first()
+                    .is_some_and(|s| s == "complete" || quality::is_technical(s))
             {
                 parsed_numbering = Some(Numbering::Season { season });
                 identity_end = Some(i + 2);
             }
         }
         if parsed_numbering.is_none()
-            && let Some(i) = tokens.iter().position(|s| *s == "-")
-            && let Some(episode) = lower.get(i + 1).and_then(|s| number(version_suffix(s).0))
+            && let Some((i, episode)) = lower.windows(2).enumerate().find_map(|(i, pair)| {
+                (pair[0] == "-")
+                    .then(|| number(version_suffix(&pair[1]).0))
+                    .flatten()
+                    .map(|episode| (i, episode))
+            })
         {
             boundary = i;
             parsed_numbering = Some(Numbering::Absolute { episode });
@@ -395,20 +483,7 @@ pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
         // The rightmost year before technical metadata handles numeric movie titles.
         let technical = lower
             .iter()
-            .position(|s| {
-                matches!(
-                    s.as_str(),
-                    "480p"
-                        | "576p"
-                        | "720p"
-                        | "1080p"
-                        | "2160p"
-                        | "bluray"
-                        | "web-dl"
-                        | "webrip"
-                        | "hdtv"
-                )
-            })
+            .position(|s| quality::is_technical(s))
             .unwrap_or(tokens.len());
         for (i, token) in tokens.iter().enumerate().take(technical).skip(1) {
             if let Some(y) = number(token).filter(|y| (1870..=2199).contains(y)) {
@@ -455,47 +530,6 @@ fn finish_parse(
         (boundary, None)
     };
     let title = tokens[..title_end].join(" ");
-    let resolutions: std::collections::BTreeSet<_> = lower
-        .iter()
-        .filter_map(|s| match s.as_str() {
-            "480p" => Some(480),
-            "576p" => Some(576),
-            "720p" => Some(720),
-            "1080p" => Some(1080),
-            "2160p" => Some(2160),
-            _ => None,
-        })
-        .collect();
-    if resolutions.len() > 1 {
-        return Err("ambiguous_quality");
-    }
-    let resolution = resolutions.first().copied();
-    let has = |name: &str| lower.iter().any(|s| s == name);
-    let sources = [
-        ("WEBDL", has("web-dl") || has("webdl")),
-        ("WEBRip", has("webrip")),
-        ("Bluray", has("bluray") || has("blu-ray")),
-        ("HDTV", has("hdtv")),
-    ];
-    let found: Vec<_> = sources.iter().filter(|(_, yes)| *yes).collect();
-    if found.len() > 1 {
-        return Err("ambiguous_quality");
-    }
-    let quality_name = if found.len() == 1 {
-        resolution.map(|r| {
-            if has("remux") && found[0].0 == "Bluray" {
-                if tv {
-                    format!("Bluray-{r}p Remux")
-                } else {
-                    format!("Remux-{r}p")
-                }
-            } else {
-                format!("{}-{r}p", found[0].0)
-            }
-        })
-    } else {
-        None
-    };
     let identity_tokens =
         end.map(|end| end - boundary)
             .unwrap_or_else(|| match &parsed_numbering {
@@ -503,6 +537,7 @@ fn finish_parse(
                 Some(Numbering::Absolute { .. }) => 2,
                 _ => 1,
             });
+    let quality_name = quality::name(&lower, boundary + identity_tokens, tv)?;
     let technical_start = Some(
         tokens
             .get(boundary + identity_tokens)
@@ -637,7 +672,8 @@ fn scan_coordinate(raw: &str) -> Result<Option<(i64, Option<Vec<i64>>)>, &'stati
     }
     if let Some((season, episodes)) = raw
         .split_once('x')
-        .filter(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        // Width excludes picture dimensions such as 1920x1080.
+        .filter(|(s, _)| (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
     {
         return Ok(Some((scan_number(season)?, Some(scan_numbers(episodes)?))));
     }
@@ -649,7 +685,7 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens = tokenize(value);
+    let tokens = title_tokens(value, tv);
     let lower = tokens
         .iter()
         .map(|s| s.to_ascii_lowercase())
@@ -670,21 +706,7 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
         }
         let technical = lower
             .iter()
-            .position(|s| {
-                matches!(
-                    s.as_str(),
-                    "480p"
-                        | "576p"
-                        | "720p"
-                        | "1080p"
-                        | "2160p"
-                        | "web-dl"
-                        | "webdl"
-                        | "webrip"
-                        | "bluray"
-                        | "hdtv"
-                )
-            })
+            .position(|s| quality::is_technical(s))
             .unwrap_or(tokens.len());
         let year = (0..technical).rev().find_map(|i| {
             scan_number(tokens[i])
@@ -729,11 +751,12 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
                 pack = true;
             }
         } else if season.is_some()
-            && i == end
-            && token.starts_with('e')
-            && token.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+            && is_episode_token(token)
+            && (i == end || (pack && i == end + 1 && lower[end] == "-"))
         {
             episodes.extend(scan_numbers(&token[1..])?);
+            // The season was written apart from this episode, so it was not a pack.
+            pack = false;
             end = i + 1;
         }
         if episodes.len() > MAX_DOWNLOADED_MEMBERS {
@@ -816,11 +839,12 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     }
     // Absolute syntax explicitly separates the title and numeric span with ` - `;
     // a number-only filename is also identifiable using a trusted folder/receipt.
-    let start = if let Some(i) = tokens.iter().position(|s| *s == "-") {
-        i + 1
-    } else {
-        0
-    };
+    let numbered = |s: &&str| s.as_bytes().first().is_some_and(u8::is_ascii_digit);
+    let dash = tokens
+        .windows(2)
+        .position(|pair| pair[0] == "-" && numbered(&pair[1]))
+        .or_else(|| tokens.iter().position(|s| *s == "-"));
+    let start = if let Some(i) = dash { i + 1 } else { 0 };
     if let Some(raw) = lower
         .get(start)
         .filter(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit) && !s.ends_with('p'))
@@ -854,21 +878,7 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     // absence explicit; the complete-file resolver must obtain a real member set.
     let boundary = lower
         .iter()
-        .position(|s| {
-            matches!(
-                s.as_str(),
-                "480p"
-                    | "576p"
-                    | "720p"
-                    | "1080p"
-                    | "2160p"
-                    | "web-dl"
-                    | "webdl"
-                    | "webrip"
-                    | "bluray"
-                    | "hdtv"
-            )
-        })
+        .position(|s| quality::is_technical(s))
         .unwrap_or(tokens.len());
     let parsed = finish_parse(
         value,
@@ -948,6 +958,111 @@ mod tests {
         // Quality alone is a release fact, although it names no title.
         assert!(!plain_folder("1080p.WEB-DL", false));
         assert!(!names_release("1080p.WEB-DL", false));
+    }
+    #[test]
+    fn separated_episode_tokens_are_not_a_season_pack() {
+        for (name, episodes) in [
+            ("Harbor S01 E07 720p HDTV x264-GRP", vec![7]),
+            ("Harbor.S01.E07.720p.HDTV.x264-GRP", vec![7]),
+            ("Harbor_S01_E07_720p_HDTV_x264-GRP", vec![7]),
+            ("Harbor - S01 - E07 - Pilot", vec![7]),
+            ("Harbor.S01.E01E02.720p.HDTV", vec![1, 2]),
+            ("Harbor.S01.E01-E03.720p.HDTV", vec![1, 2, 3]),
+            ("Harbor.S01.E01.E02.720p.HDTV", vec![1, 2]),
+            ("Harbor.S01.E05.E3.Special.720p.HDTV", vec![5]),
+        ] {
+            let parsed = parse(name, true).unwrap();
+            assert_eq!(parsed.title.trim_end_matches(" -"), "Harbor", "{name}");
+            assert_eq!(
+                parsed.numbering,
+                Some(Numbering::Episodes {
+                    season: 1,
+                    episodes: episodes.clone()
+                }),
+                "{name}"
+            );
+            if name.contains("E05") {
+                continue;
+            }
+            assert_eq!(
+                parse_downloaded(name, true).unwrap().numbering,
+                Some(DownloadedNumbering::Episodes {
+                    season: 1,
+                    episodes
+                }),
+                "{name}"
+            );
+        }
+        let revised = parse("Harbor S01 E07v2 720p HDTV", true).unwrap();
+        assert_eq!(revised.revision.unwrap().version, 2);
+        for name in ["Harbor.S01.Part.1.720p.HDTV", "Harbor.S01.Part1.720p.HDTV"] {
+            assert_eq!(parse(name, true).unwrap_err(), "unsupported_numbering");
+        }
+        assert_eq!(
+            parse("Harbor.S01.COMPLETE.720p.HDTV", true)
+                .unwrap()
+                .numbering,
+            Some(Numbering::Season { season: 1 })
+        );
+    }
+    #[test]
+    fn leading_group_tags_are_not_part_of_the_title() {
+        for (name, group, hash) in [
+            (
+                "[SubsPlease] One Piece - 1150 (1080p) [ABCD1234]",
+                "SubsPlease",
+                Some("ABCD1234"),
+            ),
+            (
+                "[Judas] One Piece - 1150 [1080p][HEVC x265 10bit][Multi-Subs] (Weekly)",
+                "Judas",
+                None,
+            ),
+            (
+                "[Erai-raws] One Piece - 1150 [1080p][Multiple Subtitle]",
+                "Erai-raws",
+                None,
+            ),
+            ("【Fansub】One Piece - 1150v2 [1080p]", "Fansub", None),
+        ] {
+            let parsed = parse(name, true).unwrap();
+            assert_eq!(parsed.title, "One Piece", "{name}");
+            assert_eq!(
+                parsed.numbering,
+                Some(Numbering::Absolute { episode: 1150 })
+            );
+            assert_eq!(parsed.quality_name.as_deref(), Some("HDTV-1080p"), "{name}");
+            assert_eq!(release_group(name, true), Some(group));
+            assert_eq!(release_hash(name), hash);
+            let file = parse_downloaded(name, true).unwrap();
+            assert_eq!(file.parsed.title, "One Piece", "{name}");
+            assert_eq!(
+                file.numbering,
+                Some(DownloadedNumbering::Absolute {
+                    episodes: vec![1150]
+                })
+            );
+        }
+        // A suffix group is more specific than a leading site tag.
+        assert_eq!(
+            release_group("[site.example] Harbor.S01E01.720p.HDTV.x264-GRP", true),
+            Some("GRP")
+        );
+        assert_eq!(release_group("Harbor.S01E01.1080p.WEB-DL", true), None);
+        // Bracketed titles keep their words when nothing else can be the title.
+        assert_eq!(parse("[Harbor] S01E01 720p", true).unwrap().title, "Harbor");
+        assert_eq!(
+            parse("[REC].2007.1080p.BluRay.x264-GRP", false)
+                .unwrap()
+                .title,
+            "REC"
+        );
+        assert_eq!(
+            parse("Harbor - Night Shift - 05 [720p]", true)
+                .unwrap()
+                .numbering,
+            Some(Numbering::Absolute { episode: 5 })
+        );
     }
     #[test]
     fn revision_facts_and_legacy_decode() {
