@@ -1170,7 +1170,7 @@ async fn communication_real_tv_and_all_failure_is_visible_despite_cdh_failure() 
 async fn communication_aggregate_deadline_retains_completed_results_and_releases_probe() {
     let (_scratch, db, c) = fixture_all().await;
     init(&c, 100).await;
-    // A later registered fixture must remain explicitly unevaluated at aggregate expiry.
+    // A later registered fixture is never attempted, so it must not count as failed (#466).
     c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type) VALUES('tv','zzz_unvisited_fixture',1,1,'Fixture')",()).await.unwrap();
 
     let entered = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -1211,7 +1211,15 @@ async fn communication_aggregate_deadline_retains_completed_results_and_releases
     );
     assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='download_client_communication' AND severity=0 AND last_error IS NULL").await,1);
     assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='completed_download_handling' AND observed_generation IS NULL AND last_error='check_timeout'").await,1);
-    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE check_key='zzz_unvisited_fixture' AND observed_generation IS NULL AND last_error='check_timeout'").await,1);
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE check_key='zzz_unvisited_fixture' AND observed_generation IS NULL AND last_error IS NULL AND pending_reasons!=0").await,1);
+    // Cancelling the retry keeps it that way.
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await
+        .unwrap();
+    cancel(&tx, id, 200).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE check_key='zzz_unvisited_fixture' AND last_error IS NULL AND pending_reasons=0").await,1);
     // The deadline-dropped CDH future releases the same-provider permit.
     assert!(matches!(
         super::detectors::evaluate_communication(&db, &client, MediaDomain::Tv).await,

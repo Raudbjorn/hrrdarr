@@ -4,6 +4,9 @@ use std::time::Duration;
 /// Internal outcome: a cached provider cooldown refused dispatch before any request was sent.
 /// Persisted as `check_failed`; the CONFIG recheck is deferred to the cooldown boundary.
 pub(crate) const PROVIDER_COOLDOWN: &str = "provider_cooldown";
+/// Internal outcome: the batch ran out of time before this check started. Never persisted: only a
+/// check that was attempted can have failed to run.
+const NOT_REACHED: &str = "not_reached";
 fn stored_code(code: &'static str) -> &'static str {
     if code == PROVIDER_COOLDOWN {
         "check_failed"
@@ -442,7 +445,8 @@ async fn publish_deferred(
                 *result = deployment::reset(&tx, &member.identity, timestamp).await;
             }
         }
-        let error = results.iter().find_map(|v| v.as_ref().err().copied()).map(stored_code);
+        let error = results.iter().filter_map(|v| v.as_ref().err().copied()).min_by_key(|code| *code == NOT_REACHED)
+            .map(|code| if code == NOT_REACHED { "check_timeout" } else { stored_code(code) });
         // Retrying cannot dispatch inside a cooldown; only another failure earns the retry budget.
         let deferred = |r: &CheckOutcome, s: &Option<u32>| s.is_some() && r.as_ref().err() == Some(&PROVIDER_COOLDOWN);
         let retry = cmd.attempts < 3 && results.iter().zip(&cooldowns).any(|(r, s)| r.is_err() && !deferred(r, s));
@@ -467,6 +471,7 @@ async fn publish_deferred(
                     }
                     tx.execute("UPDATE health_checks SET observed_generation=generation,observed_epoch=?,checked_at=?,last_error=NULL,severity=?,reason=?,message=?,wiki_url=? WHERE scope=? AND check_key=?",params![cmd.epoch.to_string(),timestamp,new.as_ref().map_or(0,|v|v.severity.number()),new.as_ref().map(|v|v.reason.clone()),new.as_ref().map(|v|v.message.clone()),new.as_ref().map(|v|v.wiki_url.clone()),member.identity.scope.text(),member.identity.check_key.clone()]).await?;
                 }
+                Err(NOT_REACHED) => {}
                 Err(code) => {
                     // Only the failed member's error changes; its observed payload remains intact.
                     tx.execute("UPDATE health_checks SET last_error=? WHERE scope=? AND check_key=?",params![stored_code(code),member.identity.scope.text(),member.identity.check_key.clone()]).await?;
@@ -529,7 +534,7 @@ async fn run_with_deadline(
     // Keep outcomes outside the cancellable current-check future: deadline must not erase
     // completed independent observations. Communication runs first to observe remote failures
     // before a CDH status probe can populate the shared transport's cooldown.
-    let mut results: Vec<CheckOutcome> = cmd.members.iter().map(|_| Err("check_timeout")).collect();
+    let mut results: Vec<CheckOutcome> = cmd.members.iter().map(|_| Err(NOT_REACHED)).collect();
     let mut cooldowns: Vec<Option<u32>> = cmd.members.iter().map(|_| None).collect();
     let mut order: Vec<usize> = (0..cmd.members.len()).collect();
     order.sort_by_key(|&i| cmd.members[i].identity.check_key != "download_client_communication");
@@ -551,7 +556,10 @@ async fn run_with_deadline(
         };
         match outcome {
             Some((value, cooldown)) => (results[index], cooldowns[index]) = (value, cooldown),
-            None => break,
+            None => {
+                results[index] = Err("check_timeout");
+                break;
+            }
         }
     }
     publish_deferred(&db.connect().await?, &cmd, results, cooldowns, now()?).await
