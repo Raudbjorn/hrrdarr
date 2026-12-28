@@ -2,6 +2,7 @@ import type { ClientControlAction, ClientControlInput, ClientControlResult } fro
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
 import { validDisplay } from './display.ts';
+import { gatewayFailure, serverReturned } from './connection.ts';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome, ConsumerRetry, ConsumerRetried } from './api.generated';
@@ -101,7 +102,49 @@ export const rotateApplicationKey = (app: KeyApplication, input: ApplicationKeyC
 export const revokeApplicationKey = (app: KeyApplication, input: ApplicationKeyChange) =>
   request<ApplicationKeyStatus>(`/api/v1/auth/keys/${app}/revoke`, input, 'POST', true);
 
-async function fetchApi(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
+// Any answer proves that the server is there, so this carries no session.
+const probe = (signal: AbortSignal) =>
+  fetch(appBase() + '/api/v1/auth/status', { signal, cache: 'no-store', credentials: 'omit', redirect: 'manual' });
+
+const isRead = (init: RequestInit) => !init.method || init.method === 'GET';
+
+/** Raw browser errors differ by browser and mean nothing to the user. */
+function failureText(error: unknown, read: boolean) {
+  const name = error instanceof Error ? error.name : '';
+  return name === 'TimeoutError' ? 'hrrdarr took too long to answer.' :
+    name === 'AbortError' ? 'Request cancelled.' :
+    read ? 'The connection to hrrdarr was interrupted. Try again.' : 'The connection to hrrdarr was lost before it answered.';
+}
+
+function cancelled(signal: AbortSignal | null | undefined) {
+  return new Promise<never>((_, reject) => {
+    if (signal?.aborted) reject(signal.reason);
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+}
+
+/** Whether to run a failed request again. Waits while the server is away. */
+async function retryRead(init: RequestInit, error: unknown) {
+  if (init.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) return false;
+  const back = serverReturned(probe);
+  return isRead(init) && await (init.signal ? Promise.race([back, cancelled(init.signal)]) : back);
+}
+
+/** `wait` false reports a lost connection at once, for an action the user expects to finish now. */
+async function fetchApi(path: string, init: RequestInit, timeout: number, wait = true): Promise<Result<Response>> {
+  while (true) {
+    try {
+      const result = await fetchOnce(path, init, timeout);
+      if (!result.ok || !gatewayFailure(result.data)) return result;
+      await result.data.body?.cancel();
+      throw new Error('gateway');
+    } catch (error) {
+      if (!wait || !await retryRead(init, error)) throw error;
+    }
+  }
+}
+
+async function fetchOnce(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
   const session = installedSession;
   const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup' ||
     path === '/api/v1/auth/reset' || path === '/api/v1/auth/basic' || path === '/api/v1/auth/oidc';
@@ -127,11 +170,11 @@ async function fetchApi(path: string, init: RequestInit, timeout: number): Promi
 // Native image and download links cannot send the tab proof.
 export function installedFiles() { return !!installedSession; }
 
-export async function fileBlob(path: string, signal?: AbortSignal): Promise<Blob | null> {
+export async function fileBlob(path: string, signal?: AbortSignal, wait = true): Promise<Blob | null> {
   if (!path.startsWith('/api/v1/') && !/^\/feed\/v1\/calendar\/(tv|movies)\.ics(?:\?|$)/.test(path)) return null;
   const session = installedSession;
   try {
-    const result = await fetchApi(path, {signal}, 120_000);
+    const result = await fetchApi(path, {signal}, 120_000, wait);
     if (!result.ok || !result.data.ok) return null;
     const file = await result.data.blob();
     return installedSession === session ? file : null;
@@ -139,7 +182,7 @@ export async function fileBlob(path: string, signal?: AbortSignal): Promise<Blob
 }
 
 export async function downloadFile(path: string, name: string) {
-  const file = await fileBlob(path);
+  const file = await fileBlob(path, undefined, false);
   if (!file) return false;
   const link = document.createElement('a');
   link.href = URL.createObjectURL(file);
@@ -150,8 +193,10 @@ export async function downloadFile(path: string, name: string) {
 }
 
 async function send<T>(path: string, init: RequestInit, method: string | undefined, native: boolean, timeout: number, plainText=false): Promise<Result<T>> {
+  let answered = false;
   try {
     const result = await fetchApi(path, init, timeout);
+    answered = true;
     if (!result.ok) return result;
     const response = result.data;
     if (method === 'DELETE' && response.status === 204) return { ok: true, data: undefined as T };
@@ -192,7 +237,9 @@ async function send<T>(path: string, init: RequestInit, method: string | undefin
     }
     return { ok: true, data: data as T };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'API request failed.' };
+    // The connection can also drop while the body arrives.
+    if (answered && await retryRead(init, error).catch(() => false)) return send<T>(path, init, method, native, timeout, plainText);
+    return { ok: false, error: failureText(error, isRead(init)) };
   }
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { onReconnect } from './connection';
   import { canManageProcess, getSystemStatus, manageProcess, restartAvailable } from './api';
   import type { SystemRoot, SystemStatus } from './api.generated';
   import { formatBytes } from './backup-view';
@@ -63,7 +64,7 @@
     checked = new Date().toLocaleString();
     status = result.data;
   }
-  onMount(() => { void refresh(); });
+  onMount(() => { void refresh(); return onReconnect(() => void refresh()); });
 </script>
 
 {#snippet roots(items: SystemRoot[])}

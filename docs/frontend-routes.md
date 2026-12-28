@@ -62,3 +62,19 @@ views at 390 CSS pixels, checks keyboard selection and Back navigation, and
 fails if a filter issues a write. Run against a local Vite server with
 `UI_URL=http://127.0.0.1:<port>`. It intercepts API requests and does not
 verify provider behavior.
+
+## When the server does not answer
+
+`frontend/src/lib/connection.ts` keeps one view of the connection for the whole app. When a request
+fails, it asks `/api/v1/auth/status` whether the server is there. Any answer counts, except a
+reverse proxy's own error page.
+
+- While the server is away, one notice says so at the top of the page. It is announced once.
+- Reads wait and run again when the server is back, so panels show no error of their own and keep
+  what they had loaded. Retries start after one second and slow down to every 15 seconds. They also
+  run when the browser regains its network or the tab is shown again.
+- Writes never wait or repeat. They report an unknown outcome, as for any lost response.
+- When the server returns, Tags, Status, History, Statistics, pending releases and the system logs
+  read again. Pages that poll continue. Settings forms keep what they show. If the restart ended the
+  session, the sign-in form appears.
+- If only one request failed and the server still answers, the panel reports that request.
