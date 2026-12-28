@@ -320,13 +320,21 @@ impl Transport {
         url.to_owned()
     }
     pub async fn send(&self, out: &Outgoing) -> Result<Response, SendError> {
-        self.send_limited(out, DEFAULT_RESPONSE_BYTES).await
+        self.send_inner(out, None).await
     }
     pub async fn send_limited(
         &self,
         out: &Outgoing,
         max_response: usize,
     ) -> Result<Response, SendError> {
+        self.send_inner(out, Some(max_response)).await
+    }
+    async fn send_inner(
+        &self,
+        out: &Outgoing,
+        body_limit: Option<usize>,
+    ) -> Result<Response, SendError> {
+        let max_response = body_limit.unwrap_or(DEFAULT_RESPONSE_BYTES);
         let request = self.build(out)?;
         let _permit = self
             .gate
@@ -356,16 +364,26 @@ impl Transport {
         if !status.is_success() {
             return Err(SendError::Rejected);
         }
+        // Requests ask for `identity`, but object stores send what they stored.
+        let gzip = response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(classify)? {
             if chunk.len() > max_response - body.len() {
                 // A notification only needs the status; an oversized body is simply discarded.
-                if max_response > DEFAULT_RESPONSE_BYTES {
+                if body_limit.is_some() {
                     return Err(SendError::TooLarge);
                 }
                 break;
             }
             body.extend_from_slice(&chunk);
+        }
+        if gzip && body_limit.is_some() {
+            body = tokio::task::spawn_blocking(move || decompress(&body, max_response))
+                .await
+                .map_err(|_| SendError::Transport)??;
         }
         Ok(Response {
             status: status.as_u16(),
@@ -513,9 +531,42 @@ fn classify(error: reqwest::Error) -> SendError {
 
 pub use crate::providers::http::basic_auth;
 
+fn decompress(body: &[u8], limit: usize) -> Result<Vec<u8>, SendError> {
+    use std::io::Read;
+    let mut plain = Vec::new();
+    flate2::read::MultiGzDecoder::new(body)
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut plain)
+        .map_err(|_| SendError::Transport)?;
+    if plain.len() > limit {
+        return Err(SendError::TooLarge);
+    }
+    Ok(plain)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stored_gzip_is_decoded_within_the_plain_body_limit() {
+        use std::io::Write;
+        let gzip = |plain: &[u8]| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            out.write_all(plain).unwrap();
+            out.finish().unwrap()
+        };
+        assert_eq!(decompress(&gzip(b"[1,2]"), 5), Ok(b"[1,2]".to_vec()));
+        // A valid first member alone must never be mistaken for the whole list.
+        let joined = [gzip(b"[1,2]"), gzip(b" ")].concat();
+        assert_eq!(decompress(&joined, 5), Err(SendError::TooLarge));
+        assert_eq!(
+            decompress(&joined[..joined.len() - 1], 6),
+            Err(SendError::Transport)
+        );
+        let bomb = gzip(&vec![0; 1 << 20]);
+        assert!(bomb.len() < 4096);
+        assert_eq!(decompress(&bomb, 4096), Err(SendError::TooLarge));
+    }
     #[test]
     fn part_ids_separate_requests_and_are_stable() {
         let a = Outgoing::post_json("https://ntfy.sh", serde_json::json!({"topic":"a"}));

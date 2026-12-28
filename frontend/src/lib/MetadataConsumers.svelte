@@ -7,13 +7,16 @@
     ConsumerPreview,
     ConsumerSetting,
     ConsumerTarget,
+    CustomFormatChoice,
     Episode,
     LibraryPage,
     MediaDomain,
     RootFolder,
   } from './api.generated';
   import {
+    certificationCountries,
     consumerName,
+    listLanguages,
     listConsumers,
     listEpisodes,
     listLibrary,
@@ -32,6 +35,7 @@
   let enabled = $state(false),
     episodes = $state(false);
   let options = $state<ConsumerOptions>({});
+  let languages = $state<CustomFormatChoice[]>([]);
   let titleId = $state(0),
     rootId = $state(0);
   let writing = $state(false);
@@ -44,7 +48,7 @@
   let jobs = $state<ConsumerJobs | null>(null);
   const failures: Record<string, string> = {
     metadata_file_user_owned: 'A file you created or edited is at this path. It was kept; move or remove it, then retry.',
-    metadata_shared_episode_file: 'One file holds several episodes, which this writer cannot describe yet.',
+    metadata_shared_episode_file: 'The episodes sharing this file could not be described together.',
     metadata_root_folder_missing: 'The folder is not directly inside a configured root folder.',
     metadata_consumer_filesystem_unavailable: 'The folder could not be written. Check its permissions and storage.',
   };
@@ -64,6 +68,11 @@
     series_url: 'Add the TheTVDB URL to tvshow.nfo',
     episode_metadata: 'Episode metadata',
     series_images: 'Series images',
+    season_images: 'Season images',
+    episode_images: 'Episode images',
+    episode_image_thumb: 'Add the episode image URL to the NFO',
+    certification_country: 'Certification country',
+    movie_metadata_language: 'Movie metadata language',
     movie_metadata: 'Movie metadata',
     movie_nfo: 'Name the document movie.nfo',
     movie_url: 'Add the TMDb and IMDb URLs',
@@ -114,7 +123,14 @@
       (setting.implementation === 'plex' || !setting.episode_mappings) &&
       !!setting.options &&
       typeof setting.options === 'object' &&
-      Object.entries(setting.options).every(([key, value]) => key in optionLabels && typeof value === 'boolean') &&
+      Object.entries(setting.options).every(([key, value]) => {
+        if (key === 'certification_country')
+          return domain === 'movies' && setting.implementation !== 'mediabrowser' &&
+            typeof value === 'string' && (value === 'global' || Object.hasOwn(certificationCountries, value));
+        if (key === 'movie_metadata_language')
+          return domain === 'movies' && setting.implementation === 'kodi' && typeof value === 'number' && Number.isSafeInteger(value) && (value === -2 || value > 0);
+        return Object.hasOwn(optionLabels, key) && typeof value === 'boolean';
+      }) &&
       Number.isSafeInteger(setting.revision) &&
       setting.revision > 0
     );
@@ -205,10 +221,11 @@
     titles = null;
     titleId = rootId = 0;
     changed();
-    const [catalog, library, folders] = await Promise.all([
+    const [catalog, library, folders, choices] = await Promise.all([
       listConsumers(domain),
       listLibrary(domain, titleOffset),
       listRootFolders(domain, rootOffset),
+      domain === 'movies' && writer === 'kodi' ? listLanguages(domain) : null,
     ]);
     busy = '';
     jobs = catalog.ok ? readJobs(catalog.data?.jobs) : null;
@@ -217,6 +234,18 @@
     if (!selected) {
       error = catalog.ok ? 'Unexpected metadata settings. Reload before continuing.' : catalog.error;
       return;
+    }
+    if (selected.options.movie_metadata_language !== undefined) {
+      if (!choices?.ok || !Array.isArray(choices.data)) {
+        error = choices && !choices.ok ? choices.error : 'Could not load movie languages. Reload before continuing.';
+        return;
+      }
+      languages = choices.data.filter((item) => Number.isSafeInteger(item?.value) &&
+        (item.value === -2 || item.value > 0) && typeof item.label === 'string');
+      if (!languages.some((item) => item.value === selected.options.movie_metadata_language)) {
+        error = 'The saved language is unavailable. Reload before continuing.';
+        return;
+      }
     }
     accept(selected);
     if (!library.ok) {
@@ -461,7 +490,22 @@
       <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> Enable writer</label>
       {#if writer==='plex'}<label><input type="checkbox" bind:checked={episodes} onchange={changed}/> Include episode mappings</label>{/if}
       {#each optionKeys(saved.options) as key (key)}
-        <label><input type="checkbox" checked={options[key]} onchange={event=>{options={...options,[key]:event.currentTarget.checked};changed();}}/> {optionLabels[key]}</label>
+        {#if key === 'certification_country'}
+          <label>{optionLabels[key]}
+            <select bind:value={options.certification_country} onchange={changed}>
+              <option value="global">Use library setting</option>
+              {#each Object.entries(certificationCountries) as [code, name]}<option value={code}>{name}</option>{/each}
+            </select>
+          </label>
+        {:else if key === 'movie_metadata_language'}
+          <label>{optionLabels[key]}
+            <select bind:value={options.movie_metadata_language} onchange={changed}>
+              {#each languages as language}<option value={language.value}>{language.label}</option>{/each}
+            </select>
+          </label>
+        {:else}
+          <label><input type="checkbox" checked={options[key]} onchange={event=>{options={...options,[key]:event.currentTarget.checked};changed();}}/> {optionLabels[key]}</label>
+        {/if}
       {/each}
       <button disabled={!dirty} onclick={save}>Save metadata settings</button>
     </fieldset>

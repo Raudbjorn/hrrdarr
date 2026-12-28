@@ -1161,7 +1161,8 @@ async fn stevenlu_default_link_resolves_items_through_the_catalog() {
     let h = Harness::new().await;
     h.meta.movie(8101, "Movie A", Some(2020), Some("tt0100001"));
     h.meta.movie(8102, "Movie B", Some(2021), Some("tt0100002"));
-    h.feed.json(
+    // S3 serves the stored gzip object even when asked for identity.
+    h.feed.gzip_json(
         STEVENLU_ROUTE,
         json!([
             {"title": "Movie A", "imdb_id": "tt0100001", "poster_url": "https://img.example/a.jpg", "genres": ["x"]},
@@ -1183,6 +1184,7 @@ async fn stevenlu_default_link_resolves_items_through_the_catalog() {
         (req.method.as_str(), req.target.as_str()),
         ("GET", STEVENLU_ROUTE)
     );
+    assert_eq!(req.header("accept-encoding"), Some("identity"));
     assert_eq!(req.header("accept"), Some("application/json"));
 
     let created = h.call("POST", "/api/v1/importlist", draft).await.1;

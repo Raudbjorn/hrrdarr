@@ -76,14 +76,18 @@ async fn settings_are_scoped_opt_in_and_revision_checked() -> Result<(), Error> 
         let options = |key: &str| match (domain, key) {
             ("tv", "plex") => json!({"plex_match_file":true}),
             ("tv", "kodi") => {
-                json!({"series_metadata":true,"series_episode_guide":false,"series_url":false,"episode_metadata":true,"series_images":true})
+                json!({"series_metadata":true,"series_episode_guide":false,"series_url":false,"episode_image_thumb":false,"episode_metadata":true,"series_images":true,"season_images":true,"episode_images":true})
             }
-            ("tv", _) => json!({"episode_metadata":true,"series_images":true}),
+            ("tv", _) => {
+                json!({"episode_metadata":true,"series_images":true,"season_images":true,"episode_images":true})
+            }
             (_, "mediabrowser") => json!({"movie_metadata":true}),
             (_, "kodi") => {
-                json!({"movie_metadata":true,"movie_nfo":false,"movie_url":false,"collection_name":true,"movie_images":true})
+                json!({"movie_metadata":true,"movie_metadata_language":1,"movie_nfo":false,"movie_url":false,"collection_name":true,"movie_images":true,"certification_country":"global"})
             }
-            _ => json!({"movie_metadata":true,"movie_images":true}),
+            _ => {
+                json!({"movie_metadata":true,"movie_images":true,"certification_country":"global"})
+            }
         };
         let expected:Vec<_>=[name,"kodi","wdtv","roksbox"].iter().map(|key|json!({"implementation":key,"enabled":false,"episode_mappings":false,"options":options(key),"revision":1})).collect();
         assert_eq!(settings["consumers"], json!(expected));
@@ -373,10 +377,42 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
                 assert_eq!(node.attribute("default") == Some("true"), kind == "tvdb");
             }
             target["episode_id"] = json!(7);
-            // The existing file represents two episodes. Refuse to describe
-            // only one of its occupants until they have separate files.
-            f.call("POST", domain, "/kodi/preview", target.clone(), 409)
-                .await;
+            // Either occupant must select the complete file, in episode order rather than row ID order.
+            fs::write(f.dir.join("tv/Show/Season 1/two.mkv"), "media fixture")?;
+            for (writer, tag) in [
+                ("kodi", "episodedetails"),
+                ("wdtv", "details"),
+                ("roksbox", "video"),
+            ] {
+                let route = format!("/{writer}/preview");
+                let mut other = target.clone();
+                other["episode_id"] = json!(6);
+                let first = f.call("POST", domain, &route, target.clone(), 200).await;
+                let second = f.call("POST", domain, &route, other, 200).await;
+                assert_eq!(first["content"], second["content"]);
+                let wrapped = format!(
+                    "<fragments>{}</fragments>",
+                    first["content"].as_str().unwrap()
+                );
+                let parsed = roxmltree::Document::parse(&wrapped)?;
+                let titles: Vec<_> = parsed
+                    .root_element()
+                    .children()
+                    .filter(|e| e.has_tag_name(tag))
+                    .map(|e| {
+                        e.children()
+                            .find(|n| n.has_tag_name("title"))
+                            .unwrap()
+                            .text()
+                            .unwrap()
+                    })
+                    .collect();
+                assert_eq!(titles.len(), 2);
+                assert!(
+                    titles[0].ends_with("One") && titles[1].ends_with("Two"),
+                    "{writer} {titles:?}"
+                );
+            }
             c.execute(
                 "UPDATE episodes SET episode_file_id=8,overview='A & B' WHERE id=7",
                 (),
@@ -655,29 +691,17 @@ async fn refreshes_write_enabled_sidecars_and_keep_only_their_own_files_current(
     );
     // WDTV and Roksbox are disabled: no output.
     assert!(!show.join("Season 1/three.xml").exists());
-    // The shared file cannot be expressed yet; the rest was written and the failure is visible.
-    assert!(!show.join("Season 1/two.nfo").exists());
-    let (state, error, path) = job(&f, "tv").await.unwrap();
+    // The two occupants now share one updatable sidecar. A repeat pass must leave current files alone.
+    let pair = show.join("Season 1/two.nfo");
     assert_eq!(
-        (state.as_str(), error.as_deref()),
-        ("failed", Some("metadata_shared_episode_file"))
+        fs::read_to_string(&pair)?
+            .matches("<episodedetails>")
+            .count(),
+        2
     );
-    assert!(path.unwrap().ends_with("Season 1/two.mkv"));
-    let listed = f.call("GET", "tv", "", Value::Null, 200).await["jobs"].clone();
-    assert_eq!(listed["pending"], 0);
-    assert_eq!(listed["failed"][0]["title"], "Example");
-    assert_eq!(listed["failed"][0]["error"], "metadata_shared_episode_file");
-
-    // Retrying rewrites nothing that is already current.
+    assert_eq!(job(&f, "tv").await, None);
     let before = fs::metadata(&nfo)?;
-    let retried = f
-        .call("POST", "tv", "/retry", json!({"owner_id":7}), 200)
-        .await;
-    assert_eq!(retried["retried"], 1);
-    assert_eq!(
-        f.call("POST", "tv", "/retry", json!({}), 200).await["retried"],
-        0
-    );
+    refreshed(&f, "tv", 7).await?;
     assert!(run(&f).await);
     let after = fs::metadata(&nfo)?;
     assert_eq!(
@@ -693,8 +717,9 @@ async fn refreshes_write_enabled_sidecars_and_keep_only_their_own_files_current(
     assert!(run(&f).await);
     assert!(fs::read_to_string(&nfo)?.contains("<title>Renamed</title>"));
     assert!(fs::read_to_string(show.join(".plexmatch"))?.starts_with("Title: Renamed\n"));
-    // With the shared file now single-episode, the pass completes and the job is gone.
-    assert!(show.join("Season 1/two.nfo").exists());
+    // Losing one occupant must also remove its old fragment.
+    let remaining = fs::read_to_string(&pair)?;
+    assert!(remaining.contains("<title>One</title>") && !remaining.contains("<title>Two</title>"));
     assert_eq!(job(&f, "tv").await, None);
     let names: Vec<_> = fs::read_dir(&show)?
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -718,6 +743,24 @@ async fn refreshes_write_enabled_sidecars_and_keep_only_their_own_files_current(
     assert_eq!(
         (state.as_str(), error.as_deref(), path.as_deref()),
         ("failed", Some("metadata_file_user_owned"), nfo.to_str())
+    );
+    // Use the actual user edit to exercise failure reporting and manual retry now that shared files work.
+    let listed = f.call("GET", "tv", "", Value::Null, 200).await["jobs"].clone();
+    assert_eq!(listed["pending"], 0);
+    assert_eq!(listed["failed"][0]["title"], "Third");
+    assert_eq!(listed["failed"][0]["error"], "metadata_file_user_owned");
+    let retried = f
+        .call("POST", "tv", "/retry", json!({"owner_id":7}), 200)
+        .await;
+    assert_eq!(retried["retried"], 1);
+    assert_eq!(
+        f.call("POST", "tv", "/retry", json!({}), 200).await["retried"],
+        0
+    );
+    assert!(run(&f).await);
+    assert_eq!(
+        fs::read_to_string(&nfo)?,
+        "<tvshow><title>Mine</title></tvshow>\n"
     );
     let owned: i64 = c
         .query(
@@ -800,6 +843,8 @@ async fn passes_out_of_time_resume_where_they_stopped_and_keep_the_first_failure
     )
     .await?;
     fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    // A user-owned companion is a permanent refusal even when the shared file can be rendered.
+    fs::write(show.join("Season 1/two.nfo"), b"user")?;
     fs::write(show.join("Season 1/three.mkv"), b"media")?;
     // The user's own three.nfo: the last pass fails there too, but the first failure (carried from
     // an earlier pass) is the one the job keeps.
@@ -849,9 +894,9 @@ async fn passes_out_of_time_resume_where_they_stopped_and_keep_the_first_failure
     let (state, error, path) = job(&f, "tv").await.unwrap();
     assert_eq!(
         (state.as_str(), error.as_deref()),
-        ("failed", Some("metadata_shared_episode_file"))
+        ("failed", Some("metadata_file_user_owned"))
     );
-    assert!(path.unwrap().ends_with("Season 1/two.mkv"));
+    assert!(path.unwrap().ends_with("Season 1/two.nfo"));
     Ok(())
 }
 
@@ -1237,6 +1282,8 @@ async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> 
     )
     .await?;
     fs::write(show.join("Season 1/two.mkv"), b"media")?;
+    // A user-owned companion is a permanent refusal even when the shared file can be rendered.
+    fs::write(show.join("Season 1/two.nfo"), b"user")?;
     fs::write(show.join("Season 1/three.mkv"), b"media")?;
     f.call(
         "PUT",
@@ -1258,7 +1305,7 @@ async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> 
     let (state, error, _) = job(&f, "tv").await.unwrap();
     assert_eq!(
         (state.as_str(), error.as_deref()),
-        ("pending", Some("metadata_shared_episode_file"))
+        ("pending", Some("metadata_file_user_owned"))
     );
     // three.nfo meets an unreachable folder: a transient error with a backoff.
     if privileged() {
@@ -1289,7 +1336,7 @@ async fn a_transient_retry_keeps_a_failure_an_earlier_partial_pass_carried() -> 
     let (state, error, _) = job(&f, "tv").await.expect("the carried failure is kept");
     assert_eq!(
         (state.as_str(), error.as_deref()),
-        ("failed", Some("metadata_shared_episode_file"))
+        ("failed", Some("metadata_file_user_owned"))
     );
     Ok(())
 }
@@ -1570,7 +1617,7 @@ async fn a_resumed_pass_finds_its_episode_after_an_earlier_file_left() -> Result
     )
     .await;
     refreshed(&f, "tv", 7).await?;
-    // tvshow.nfo, then the shared file (refused); the cursor now names three.nfo's episode.
+    // tvshow.nfo, then the shared file; the cursor now names three.nfo's episode.
     for _ in 0..2 {
         assert!(
             metadata_consumers::sidecars::execute_due_within(&f.db, Duration::ZERO, None)
@@ -2833,6 +2880,94 @@ async fn roksbox_names_the_poster_copy_after_the_title_folder() -> Result<(), Er
     Ok(())
 }
 
+#[tokio::test]
+async fn movie_documents_use_selected_language_and_rating_region() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    let c = f.db.connect().await?;
+    c.execute_batch(
+        r#"UPDATE movie_metadata SET original_title='Original',original_language=2,
+        translations_json='[{"language":"is","title":"Ís & snjór"}]',
+        localized_plots_json='{"is-is":"A < B","fr":"Résumé"}',
+        regional_certifications_json='{"gb":"12A","us":"PG-13"}' WHERE id=9;"#,
+    )
+    .await?;
+    for writer in ["kodi", "wdtv", "roksbox"] {
+        let mut options = json!({"certification_country":"gb"});
+        let revision = if writer == "kodi" {
+            options["movie_metadata_language"] = json!(9);
+            2
+        } else {
+            1
+        };
+        let response=f.call("PUT","movies",&format!("/{writer}"),json!({"revision":revision,"enabled":true,"episode_mappings":false,"options":options}),200).await;
+        let preview = f
+            .call(
+                "POST",
+                "movies",
+                &format!("/{writer}/preview"),
+                json!({"library_id":7,"root_folder_id":2,"revision":response["revision"]}),
+                200,
+            )
+            .await;
+        let content = preview["content"].as_str().unwrap();
+        assert!(content.contains("<mpaa>12A</mpaa>"), "{content}");
+        if writer == "kodi" {
+            assert!(
+                content.contains("<title>Ís &amp; snjór</title>")
+                    && content.contains("<plot>A &lt; B</plot>"),
+                "{content}"
+            );
+        }
+    }
+    // Original language must prefer the stored original title. A missing region must not reuse a different country's rating.
+    f.call("PUT","movies","/kodi",json!({"revision":3,"enabled":true,"episode_mappings":false,"options":{"certification_country":"de","movie_metadata_language":-2}}),200).await;
+    let preview = f
+        .call(
+            "POST",
+            "movies",
+            "/kodi/preview",
+            json!({"library_id":7,"root_folder_id":2,"revision":4}),
+            200,
+        )
+        .await;
+    let content = preview["content"].as_str().unwrap();
+    assert!(
+        content.contains("<title>Original</title>")
+            && content.contains("<plot>Résumé</plot>")
+            && !content.contains("<mpaa>"),
+        "{content}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn kodi_thumb_is_opt_in_and_cannot_publish_private_queries() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    fs::write(f.dir.join("tv/Show/Season 1/two.mkv"), "media")?;
+    f.db.connect().await?.execute_batch("INSERT INTO episode_stills(episode_id,url) VALUES (7,'https://artworks.thetvdb.com/one.jpg'),(6,'https://artworks.thetvdb.com/two.jpg?token=private')").await?;
+    for (revision, enabled) in [(1, false), (2, true)] {
+        f.call("PUT","tv","/kodi",json!({"revision":revision,"enabled":true,"episode_mappings":false,"options":{"episode_image_thumb":enabled}}),200).await;
+        let preview = f
+            .call(
+                "POST",
+                "tv",
+                "/kodi/preview",
+                json!({"library_id":7,"root_folder_id":1,"episode_id":6,"revision":revision+1}),
+                200,
+            )
+            .await;
+        let content = preview["content"].as_str().unwrap();
+        assert_eq!(
+            content.contains("<thumb>https://artworks.thetvdb.com/one.jpg</thumb>"),
+            enabled
+        );
+        assert!(!content.contains("two.jpg"));
+    }
+    Ok(())
+}
+
 /// Writer options follow Sonarr's and Radarr's settings: a PUT changes only the keys it names,
 /// refuses keys the writer does not offer, and the documents a pass writes follow the result.
 #[tokio::test]
@@ -2855,7 +2990,7 @@ async fn writer_options_choose_the_documents_and_their_lines() -> Result<(), Err
     .await;
     assert_eq!(
         saved["options"],
-        json!({"movie_metadata":true,"movie_nfo":true,"movie_url":true,"collection_name":false,"movie_images":true})
+        json!({"movie_metadata":true,"movie_metadata_language":1,"movie_nfo":true,"movie_url":true,"collection_name":false,"movie_images":true,"certification_country":"global"})
     );
     // A PUT without options keeps them.
     let kept = f
@@ -2904,8 +3039,7 @@ async fn writer_options_choose_the_documents_and_their_lines() -> Result<(), Err
     Ok(())
 }
 
-/// Kodi TV: the episode guide is off by default and opt-in; with episode documents off, a shared
-/// episode file no longer fails the pass because no episode document is attempted.
+/// The guide and the shared episode document can be switched independently.
 #[tokio::test]
 async fn kodi_series_options_add_the_guide_and_skip_episode_documents() -> Result<(), Error> {
     let f = Fixture::new().await?;
@@ -2929,5 +3063,78 @@ async fn kodi_series_options_add_the_guide_and_skip_episode_documents() -> Resul
         "<tvshow><title>Example</title><id>99</id><uniqueid type=\"tvdb\" default=\"true\">99</uniqueid><year>2024</year><episodeguide>{\"tvdb\":\"99\"}</episodeguide></tvshow>\nhttps://www.thetvdb.com/?tab=series&id=99\n"
     );
     assert!(!show.join("Season 1/two.nfo").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn tv_writer_images_use_the_first_episode_and_survive_cursor_resumption() -> Result<(), Error>
+{
+    for (writer, poster, still) in [
+        ("kodi", "season01-poster.jpg", "two-thumb.jpg"),
+        ("wdtv", "Season 1/folder.jpg", "two.metathumb"),
+        ("roksbox", "Season 1/Season 1.jpg", "two.jpg"),
+    ] {
+        let f = Fixture::new().await?;
+        library(&f).await?;
+        let show = f.dir.join("tv/Show");
+        let folder = show.join("Season 1");
+        fs::write(folder.join("two.mkv"), b"fixture")?;
+        f.call(
+            "PUT",
+            "tv",
+            &format!("/{writer}"),
+            json!({"enabled":true,"episode_mappings":false,"revision":1}),
+            200,
+        )
+        .await;
+        let c = f.db.connect().await?;
+        c.execute_batch("INSERT INTO seasons(series_id,number) VALUES(7,0);
+            INSERT INTO season_posters VALUES(7,0,'https://artworks.thetvdb.com/banners/posters/s.png'),(7,1,'https://artworks.thetvdb.com/banners/posters/s.png');
+            INSERT INTO episode_stills VALUES(7,'https://artworks.thetvdb.com/banners/posters/e.png');").await?;
+        let images: Images = Arc::default();
+        for name in ["s", "e"] {
+            images.lock().unwrap().insert(
+                format!("/artworks.thetvdb.com/banners/posters/{name}.png"),
+                Some(png()),
+            );
+        }
+        let (service, server) = artwork_service(&f, &images).await?;
+        refreshed(&f, "tv", 7).await?;
+        for _ in 0..12 {
+            if !metadata_consumers::sidecars::execute_due_within(
+                &f.db,
+                Duration::ZERO,
+                Some(&service),
+            )
+            .await
+            .unwrap()
+            {
+                break;
+            }
+        }
+        assert_eq!(job(&f, "tv").await, None, "{writer}");
+        for path in [show.join(poster), folder.join(still)] {
+            let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            assert_eq!(
+                image::guess_format(&bytes).unwrap(),
+                image::ImageFormat::Jpeg
+            );
+            assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 1);
+        }
+        if writer == "kodi" {
+            assert!(show.join("season-specials-poster.jpg").exists());
+        }
+        fs::write(folder.join(still), b"edited")?;
+        refreshed(&f, "tv", 7).await?;
+        metadata_consumers::sidecars::execute_due(&f.db, Some(&service))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(folder.join(still))?, b"edited");
+        assert_eq!(
+            job(&f, "tv").await.unwrap().1.as_deref(),
+            Some("metadata_file_user_owned")
+        );
+        server.abort();
+    }
     Ok(())
 }
