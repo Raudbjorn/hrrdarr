@@ -247,29 +247,32 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
     }
 }
 
-/// Automatic replacements of one episode or movie within a day. An indexer that keeps offering broken
-/// releases must not use up the connection or the account. A user can still ask for another.
-const DAILY_REPLACEMENTS: i64 = 5;
+/// Failures of one episode or movie within a day that are followed by another automatic download, from
+/// a replacement search or from RSS. An indexer that keeps offering broken releases must not use up
+/// the connection or the account. A user can still ask for another.
+const DAILY_FAILURES: i64 = 5;
 const DAY_SECONDS: i64 = 24 * 60 * 60;
-async fn within_limit(c: &Connection, target: &MediaTarget, timestamp: i64) -> Result<bool> {
-    let (sql, id) = match target {
-        MediaTarget::Movie(id) => ("r.movie_id=?", *id),
-        MediaTarget::Episode(id) => (
-            "EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=r.id AND e.episode_id=?)",
-            *id,
-        ),
-    };
-    let admitted: i64 = c
+pub(super) async fn within_limit(
+    c: &Connection,
+    movie: Option<i64>,
+    episodes: &[i64],
+    timestamp: i64,
+) -> Result<bool> {
+    let failed: i64 = c
         .query(
-            &format!("SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.replacement='admitted' AND f.recovery_action IS NULL AND f.failed_at>? AND {sql}"),
-            params![timestamp - DAY_SECONDS, id],
+            "SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND (r.movie_id=?2 OR EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=r.id AND e.episode_id IN (SELECT value FROM json_each(?3))))",
+            params![
+                timestamp - DAY_SECONDS,
+                movie,
+                serde_json::to_string(episodes).map_err(|_| bad())?
+            ],
         )
         .await?
         .next()
         .await?
         .ok_or_else(bad)?
         .get(0)?;
-    Ok(admitted < DAILY_REPLACEMENTS)
+    Ok(failed <= DAILY_FAILURES)
 }
 
 // One local admission per claim transaction, leaving half the pool for ordinary work.
@@ -301,7 +304,10 @@ pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
     };
     if !row.get::<bool>(7)?
         || !eligible(c, &target, timestamp).await?
-        || !within_limit(c, &target, timestamp).await?
+        || !(match &target {
+            MediaTarget::Movie(id) => within_limit(c, Some(*id), &[], timestamp).await?,
+            MediaTarget::Episode(id) => within_limit(c, None, &[*id], timestamp).await?,
+        })
         || !rss::valid_target(c, source, IndexerOperation::Automatic).await?
     {
         c.execute(
@@ -460,7 +466,7 @@ pub(super) async fn list(
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn automatic_replacements_of_one_title_stop_after_the_daily_limit() {
+    async fn automatic_downloads_of_one_title_stop_after_the_daily_limit() {
         let db = libsql::Builder::new_local(":memory:")
             .build()
             .await
@@ -474,10 +480,13 @@ mod tests {
         .await
         .unwrap();
         let now = 1_800_000_000;
-        for (movie, target) in [
-            (true, MediaTarget::Movie(1)),
-            (false, MediaTarget::Episode(1)),
-        ] {
+        for movie in [true, false] {
+            let limit = async |at: i64| {
+                let episodes: &[i64] = if movie { &[] } else { &[1, 7] };
+                within_limit(&c, movie.then_some(1), episodes, at)
+                    .await
+                    .unwrap()
+            };
             let add = async |id: i64, owner: i64, at: i64, recovery: Option<&str>| {
                 c.execute(
                     "INSERT INTO tracked_downloads VALUES(?,?)",
@@ -494,23 +503,23 @@ mod tests {
                     .unwrap();
                 }
                 c.execute(
-                    "INSERT INTO download_failures VALUES(?,?,'admitted',?)",
+                    "INSERT INTO download_failures VALUES(?,?,'skipped',?)",
                     params![id, at, recovery],
                 )
                 .await
                 .unwrap();
             };
-            for n in 1..DAILY_REPLACEMENTS {
+            for n in 1..=DAILY_FAILURES {
                 add(n, 1, now - n, None).await;
             }
             // Another title, an old failure and a user's own retry do not count.
             add(20, 2, now, None).await;
             add(21, 1, now - DAY_SECONDS, None).await;
             add(22, 1, now, Some("retry")).await;
-            assert!(within_limit(&c, &target, now).await.unwrap());
+            assert!(limit(now).await);
             add(23, 1, now, None).await;
-            assert!(!within_limit(&c, &target, now).await.unwrap());
-            assert!(within_limit(&c, &target, now + DAY_SECONDS).await.unwrap());
+            assert!(!limit(now).await);
+            assert!(limit(now + DAY_SECONDS).await);
             c.execute_batch("DELETE FROM tracked_downloads; DELETE FROM rss_candidate_episodes; DELETE FROM download_failures;").await.unwrap();
         }
     }

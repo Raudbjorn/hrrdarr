@@ -14,6 +14,7 @@ const reasonText:Record<string,string>={
     release_required_term_missing:'A required release term is missing',
     release_policy_unconfigured:'No background delay policy was saved for this media type',
     target_conflict:'Another download already covers this target. It is released when that download is imported or fails',
+    failed_download_limit:'Too many downloads for this title failed within a day. RSS tries again later; you can still search and grab',
     download_client_unavailable:'No eligible download client is available',
 };
 

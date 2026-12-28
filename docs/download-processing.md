@@ -62,13 +62,13 @@ A one-way digest of the indexer GUID or locator excludes the same release across
 
 ### Manually reporting a bad download
 
-In Client downloads, **Mark failed** appears for a completed SABnzbd or NZBGet job and for a torrent in any state, only while the receipt has no processing record or scan reservation. Review the current title block and replacement settings in the confirmation. The action permanently prevents normal import from that receipt and leaves the client job and its files in place. When automatic replacement is off the failed receipt continues to reserve the target. The failed receipt no longer reserves the target, also when automatic replacement is off.
+In Client downloads, **Mark failed** appears for a completed SABnzbd or NZBGet job and for a torrent in any state, only while the receipt has no processing record or scan reservation. Review the current title block and replacement settings in the confirmation. The action permanently prevents normal import from that receipt and leaves the client job and its files in place. The failed receipt no longer reserves the target, also when automatic replacement is off.
 
 `POST /api/v1/queue/mark-failed` requires the receipt ID, client ID and revision, media type, typed target, current queue snapshot command ID, nullable failure policy revision and explicit confirmation. A stale command, policy or provider, different target, ambiguous observation, active import, reserved scan or repeated submission cannot create a failure. Success returns the receipt ID. The provider history distinguishes manual reports from client-reported failures. Both use the same transactional failure record and replacement path.
 
 ### Recovering a reserved target
 
-An episode or movie gets at most five automatic replacements within 24 hours. Later failures are recorded as skipped, so that an indexer offering only broken releases cannot use up the connection or the account.
+An episode or movie gets at most five automatic replacements within 24 hours, so that an indexer offering only broken releases cannot use up the connection or the account. After a sixth failure in that time, the replacement is recorded as skipped and RSS refuses releases for it with `failed_download_limit`. Failures that a user already chose to retry or release do not count, and a user can still search and grab.
 
 For a disabled or skipped replacement, open the saved client's failure history. **Search for replacement** requests one background search for a monitored and available target on the original indexer and client. Activity offers the same button on the failed row. The search preserves the failed release exclusion, existing title block, client job and files. It does not change the automatic settings.
 

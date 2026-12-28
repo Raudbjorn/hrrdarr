@@ -1857,6 +1857,11 @@ async fn process_candidate(
         }
         if p.status=="pending" {
             if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
+            if matches!(p.origin,super::search::CandidateOrigin::Rss) && !super::failures::within_limit(&tx,movie,&episodes,timestamp).await? {
+                // A decision about the title, like the policy reasons, not an error of this receipt.
+                tx.execute("UPDATE rss_candidates SET decision_reasons_json='[\"failed_download_limit\"]' WHERE id=?",[p.id.to_string()]).await?;
+                candidate_state(&tx,p.id,"rejected",None,None).await?;return Ok(false)
+            }
             if matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             tx.execute("DELETE FROM rss_candidate_episodes WHERE candidate_id=? AND episode_id NOT IN (SELECT value FROM json_each(?))",params![p.id.to_string(),serde_json::to_string(&episodes).map_err(|_|bad())?]).await?;
             tx.execute("UPDATE rss_candidates SET series_id=?,movie_id=?,updated_at=? WHERE id=?",params![series,movie,now()?,p.id.to_string()]).await?;

@@ -716,6 +716,56 @@ impl CapacityCase {
     }
 }
 
+/// #450: a failure frees its movie for RSS, but not without end.
+#[tokio::test]
+async fn rss_stops_after_too_many_failed_downloads_of_a_title() {
+    for (failures, status) in [(5, "observed"), (6, "rejected")] {
+        let case = CapacityCase::new().await;
+        for _ in 0..failures {
+            case.park(1, 64).await;
+            case.c
+                .execute(
+                    "UPDATE rss_candidates SET movie_id=1 WHERE status='pending'",
+                    (),
+                )
+                .await
+                .unwrap();
+            case.observe_parked().await;
+            case.c
+                .execute(
+                    "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+                     SELECT id,unixepoch(),0,1,'skipped' FROM rss_candidates
+                     WHERE status='observed' AND id NOT IN (SELECT candidate_id FROM download_failures)",
+                    (),
+                )
+                .await
+                .unwrap();
+        }
+        let done = case.run("movies").await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let (_, page) = request(
+            &case.base,
+            "GET",
+            &format!(
+                "/api/v1/rss/candidates?command_id={}",
+                done["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        let receipt = &page["items"][0];
+        assert_eq!(receipt["status"], status, "{failures}: {page}");
+        let refused = receipt["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("failed_download_limit")));
+        assert_eq!(refused, failures == 6, "{page}");
+        assert_eq!(
+            case.remote.adds.lock().unwrap().len(),
+            usize::from(failures == 5)
+        );
+    }
+}
+
 #[tokio::test]
 async fn observed_receipts_allow_fresh_rss_and_replay_then_recover_across_pages() {
     let case = CapacityCase::new().await;
