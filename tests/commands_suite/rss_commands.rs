@@ -1001,7 +1001,7 @@ fn assert_candidate_limit(command: &Value) {
 async fn rejected_feed_matches_are_display_only() {
     let case = CapacityCase::new().await;
     case.c
-        .execute("DELETE FROM release_delay_policies", ())
+        .execute("UPDATE quality_profile_items SET allowed=0", ())
         .await
         .unwrap();
     for media in ["tv", "movies"] {
