@@ -931,8 +931,9 @@ async fn create(
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
         }
         let timestamp = now()?;
+        // A successor stays within the files the client listed for the same download.
         tx.execute(
-            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id,client_files_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,(SELECT client_files_json FROM downloaded_scan_commands WHERE id=?11))",
             params![
                 request.id.clone(),
                 domain(media),

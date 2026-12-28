@@ -432,6 +432,11 @@ async fn evaluate(
     )
     .await
     .map_err(|e| decision_error(e, "invalid_release"))?;
+    // Capture only the public bitmask before rejected or expired offers lose private facts.
+    decision.indexer_flags = Some(crate::custom_formats::release_flags(
+        release,
+        command.source.media_type == MediaDomain::Tv,
+    ));
     if !matches_target(&command.target, &decision.target) {
         decision.deny("requested_target_mismatch")
     }

@@ -1980,6 +1980,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let previous_detail_facts;
         let previous_episode_file_delete;
+        let previous_retired_paths;
         let previous_download_events;
         let previous_reconciliation;
         let previous_tracking;
@@ -1995,6 +1996,22 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             }
             "scan_client_files" => {
                 "ALTER TABLE downloaded_scan_commands DROP COLUMN client_files_json;"
+            }
+            // This only widens two triggers; restore 0028's and 0054's.
+            "retired_files_follow_series" => {
+                let trigger = |source: &'static str, name: &str| {
+                    let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
+                    let end = start + source[start..].find("END;").unwrap() + "END;".len();
+                    format!("DROP TRIGGER {name};\n{}\n", &source[start..end])
+                };
+                previous_retired_paths = trigger(
+                    include_str!("../../migrations/0028_same_path_replacements.sql"),
+                    "replaced_episode_file_path",
+                ) + &trigger(
+                    include_str!("../../migrations/0054_downloaded_scan.sql"),
+                    "scan_old_episode_path",
+                );
+                previous_retired_paths.as_str()
             }
             "queue_refresh_failure" => "DROP TRIGGER queue_refresh_failure;
                 DROP TRIGGER queue_refresh_recovered; DROP TABLE queue_refresh_failures;",

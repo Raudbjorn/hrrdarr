@@ -25,6 +25,24 @@ component lifetime and request epoch. A response for another domain is not adopt
 This singleton uses the existing settings-write states independently of unrelated
 revision, naming, and quality settings. No new dependency is introduced.
 
+## Where it applies
+
+Every import checks the policy of its media type before it touches the library. A file is refused
+when the filesystem that holds the title's folder has less available than the file's size plus the
+minimum (`minimum_free_space`), or when a folder above the file starts with a working-folder prefix
+(`working_folder`). The space is only measured, not reserved. If it cannot be measured, the import
+continues. The check is the same for copy, move and hardlink, as in Sonarr and Radarr.
+
+- Downloaded-folder scans reject the file and list the reason.
+- A completed download is blocked with `quality_rejected` and the reason. Its receipt page explains
+  it. Retry the import after making space or changing the policy.
+  The policy is checked again when the import starts, because other imports may have used the space
+  while it waited. If it no longer fits, the import stays prepared, its receipt shows the reason, and
+  it is checked again every minute.
+- A manual import is refused with 409 and the reason as its code, at preview and again when it
+  starts, because earlier files of the same batch may have used the space. The preview stays valid
+  and can be started later.
+
 ## Verification
 
 `frontend/tests/import-policy.test.mjs` covers numeric bounds, UTF-8 byte limits,
@@ -39,10 +57,8 @@ locked Playwright dependency ([browser toolchain](library-ui.md#browser-toolchai
 
 ## Not claimed
 
-Downloaded-folder scans consume the saved domain policy: observation rejects
-working-folder prefixes and insufficient free space before discovery admits a file.
-The settings-editor tests do not establish enforcement in every other import path,
-filesystem safety under low disk space, full Media Management parity,
+The settings-editor tests do not establish filesystem safety under low disk space, full
+Media Management parity,
 or Sonarr/Radarr runtime equivalence. Browser tests use isolated local state, not
 production providers or media. Adding tests does not itself establish that they ran;
 record execution results separately.

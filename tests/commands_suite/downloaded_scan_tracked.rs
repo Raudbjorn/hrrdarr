@@ -2280,6 +2280,59 @@ async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
     assert!(files.iter().all(|n| folder.join(n).is_file()));
 }
 
+/// #434: scanning the remaining files keeps to the files of this download too.
+#[tokio::test]
+async fn a_successor_scan_does_not_import_a_file_of_another_download() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let files = [1, 2].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let foreign = "Harbor.S01E03.1080p.WEB-DL.flv";
+    write(&f.h.dir("client-a").join(title).join(foreign), &payload(9));
+
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "blocked", "{row}");
+    let first = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", first).await;
+    assert_eq!(scan["successor_allowed"], true, "{scan}");
+    let c = f.h.db.connect().await.unwrap();
+    let request = c
+        .query(
+            "SELECT source_path,requested_remote_id FROM downloaded_scan_commands WHERE id=?",
+            [first.to_string()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let (path, remote): (String, String) = (request.get(0).unwrap(), request.get(1).unwrap());
+    let next = Uuid::new_v4();
+    let tracked = Some((f.p.client.as_str(), remote.as_str()));
+    let admitted = admit_successor(&f.h, "tv", next, Path::new(&path), tracked, first).await;
+    assert_eq!(admitted.0, 202, "{}", admitted.1);
+    let done = tokio::time::timeout(WAIT, async {
+        loop {
+            let (_, scan) = f.h.get("tv", next).await;
+            if !scan["completed_at"].is_null() {
+                return scan;
+            }
+            if !f.driver.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done["coverage"]["missing"], 1, "{done}");
+    let children = by_path(&f.h.children("tv", next, "?limit=100").await);
+    assert_eq!(children[foreign]["reasons"], json!(["not_in_download"]));
+    assert_eq!(episode_paths(&f).await[2], None);
+}
+
 /// #434: what cannot be imported is named, and does not stop the other episodes.
 #[tokio::test]
 async fn a_pack_with_a_bad_file_and_an_owned_episode_imports_the_rest_and_stays_blocked() {

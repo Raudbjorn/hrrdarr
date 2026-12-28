@@ -754,6 +754,8 @@ pub(super) async fn observe(
 // The ready index serves this order. A checking receipt leaves that state on
 // recovery, so the committed state is the cursor even across another restart.
 const RECOVERY_PAGE: i64 = 16;
+/// How long a prepared import waits before the import policy is checked again.
+const POLICY_RETRY_SECONDS: i64 = 60;
 pub(super) async fn recover(c: &Connection, _timestamp: i64, code: &str) -> Result<()> {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1292,6 +1294,7 @@ async fn preflight(
         return hand_to_scan(&c, item, &observed.host, observed.local_watch, &details).await;
     }
     let mut accepted = None;
+    let mut vetoes = Vec::new();
     let mut reasons = Vec::new();
     for file in &details.files {
         if file.priority == 0 {
@@ -1418,6 +1421,17 @@ async fn preflight(
                     ));
                 }
             };
+            let policy = crate::import_policy::read(&c, media(&item.target))
+                .await
+                .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"))?;
+            vetoes = crate::import::scan::policy_reasons(
+                policy,
+                mapped.output.clone(),
+                facts.root.clone(),
+                file.size_bytes,
+            )
+            .await
+            .map_err(|_| Error(StatusCode::CONFLICT, "import_conflict"))?;
             accepted = Some(crate::import::OwnedImport {
                 candidate_id: item.receipt_id.to_string(),
                 target: match target {
@@ -1454,6 +1468,11 @@ async fn preflight(
         blocked(&c, item, "quality_rejected", reasons, None).await?;
         return Ok(());
     };
+    // Settled only now, so that a second importable file is still reported as ambiguous.
+    if !vetoes.is_empty() {
+        let vetoes = vetoes.into_iter().map(str::to_owned).collect();
+        return blocked(&c, item, "quality_rejected", vetoes, None).await;
+    }
     // Recheck captured mapping facts inside failure persistence; old mapped failures cannot replace newer facts.
     let mapping = MappingFence {
         mapping: input.mapping,
@@ -1514,6 +1533,9 @@ async fn advance_import(
     let Some(generation) = generation? else {
         return Ok(());
     };
+    if !policy_admits(&c, &item, &operation).await? {
+        return Ok(());
+    }
     match crate::import::start_owned(db.clone(), &operation).await {
         Ok(_) => {
             // Scheduling does not change evidence or authorization; fence it to this linked lifetime.
@@ -1548,6 +1570,30 @@ async fn advance_import(
         }
     }
     Ok(())
+}
+/// Holds a prepared import back while the import policy refuses it, for example because other
+/// imports used the space first. The receipt shows the reason, and the import starts once it fits.
+async fn policy_admits(c: &Connection, item: &DownloadProcessing, operation: &str) -> Result<bool> {
+    let vetoes: Vec<String> = crate::import::start_vetoes(c, operation)
+        .await
+        .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.code()))?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let waiting = item
+        .reasons
+        .iter()
+        .any(|reason| matches!(reason.as_str(), "minimum_free_space" | "working_folder"));
+    if waiting || !vetoes.is_empty() {
+        let reasons = path_reasons(&item.reasons, &vetoes, PathReasonChange::Preserve)?;
+        let delay = if vetoes.is_empty() {
+            0
+        } else {
+            POLICY_RETRY_SECONDS
+        };
+        c.execute("UPDATE download_processing SET reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=? AND status='importing' AND total_preflight_attempts=?",params![encoded_reasons(&reasons)?,now()?+delay,now()?,item.receipt_id.to_string(),item.total_preflight_attempts]).await?;
+    }
+    Ok(vetoes.is_empty())
 }
 async fn import_failed(c: &Connection, item: &DownloadProcessing) -> Result<()> {
     if c.is_autocommit() {

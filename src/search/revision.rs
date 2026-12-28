@@ -229,8 +229,10 @@ impl EvaluationClock {
 }
 
 pub(crate) struct Facts<'a> {
-    pub quality_id: i64,
-    pub rank: usize,
+    /// Without a value the quality is unknown, or not part of the profile. `None` sorts below every
+    /// rank, so any allowed quality replaces it and it never meets a cutoff, as upstream.
+    pub quality_id: Option<i64>,
+    pub rank: Option<usize>,
     pub revision: Option<&'a FileRevision>,
     pub score: i64,
     pub group: Option<&'a str>,
@@ -283,8 +285,9 @@ pub(crate) fn compare(
         .revision
         .zip(current.revision)
         .map(|(a, b)| order(a, b));
-    let exact_revision_upgrade =
-        candidate.quality_id == current.quality_id && revision_order == Some(Ordering::Greater);
+    let exact_revision_upgrade = candidate.quality_id.is_some()
+        && candidate.quality_id == current.quality_id
+        && revision_order == Some(Ordering::Greater);
     let mut result = Comparison {
         quality_order,
         revision_order,
@@ -297,7 +300,9 @@ pub(crate) fn compare(
     // Sonarr/Radarr UpgradeDiskSpecification run CutoffNotMet before IsUpgradable: a file at
     // the quality cutoff and format cutoff, not facing a same-quality revision upgrade, is
     // rejected as cutoff met, whatever the candidate's score or quality.
-    let cutoff_met = profile.cutoff_rank.is_some_and(|rank| current.rank >= rank)
+    let cutoff_met = profile
+        .cutoff_rank
+        .is_some_and(|rank| current.rank >= Some(rank))
         && !exact_revision_upgrade
         && current.score >= profile.cutoff_score;
     if cutoff_met {
@@ -306,7 +311,10 @@ pub(crate) fn compare(
         match quality_order {
             Ordering::Less => result.reasons.push("not_quality_upgrade"),
             Ordering::Greater => {
-                if profile.cutoff_rank.is_some_and(|rank| current.rank >= rank) {
+                if profile
+                    .cutoff_rank
+                    .is_some_and(|rank| current.rank >= Some(rank))
+                {
                     result.reasons.push("cutoff_met");
                 }
             }
@@ -507,16 +515,16 @@ mod tests {
         let proper = revision(2, 0, false);
         let repack = revision(2, 0, true);
         let current = Facts {
-            quality_id: 1,
-            rank: 1,
+            quality_id: Some(1),
+            rank: Some(1),
             revision: Some(&old),
             score: 100,
             group: Some("Group"),
             date_added: Some(100),
         };
         let mut candidate = Facts {
-            quality_id: 1,
-            rank: 1,
+            quality_id: Some(1),
+            rank: Some(1),
             revision: Some(&proper),
             score: 0,
             group: Some("group"),
@@ -540,10 +548,10 @@ mod tests {
         let comparison = compare(&candidate, &current, &policy, &context);
         assert!(comparison.allowed()); // Boundary equality accepts; revision path precedes CF cutoff.
         assert!(comparison.delay_bypass(false, true, context.mode));
-        candidate.quality_id = 2;
+        candidate.quality_id = Some(2);
         assert!(!compare(&candidate, &current, &policy, &context).exact_revision_upgrade);
         assert!(!compare(&candidate, &current, &policy, &context).allowed());
-        candidate.quality_id = 1;
+        candidate.quality_id = Some(1);
         context.clock.proper_cutoff_utc = 101;
         assert!(
             compare(&candidate, &current, &policy, &context)
@@ -592,16 +600,16 @@ mod tests {
     fn disk_cutoff_gate_precedes_upgrade_reasons() {
         let v1 = revision(1, 0, false);
         let current = Facts {
-            quality_id: 3,
-            rank: 1,
+            quality_id: Some(3),
+            rank: Some(1),
             revision: Some(&v1),
             score: 0,
             group: None,
             date_added: None,
         };
         let mut candidate = Facts {
-            quality_id: 3,
-            rank: 1,
+            quality_id: Some(3),
+            rank: Some(1),
             revision: Some(&v1),
             score: 0,
             group: None,
@@ -627,13 +635,13 @@ mod tests {
             compare(&candidate, &current, &policy, &context).reasons,
             vec!["cutoff_met"]
         );
-        candidate.rank = 0;
+        candidate.rank = Some(0);
         assert_eq!(
             compare(&candidate, &current, &policy, &context).reasons,
             vec!["cutoff_met"]
         );
         // Below the format cutoff the gate is open and IsUpgradable order applies.
-        candidate.rank = 1;
+        candidate.rank = Some(1);
         policy.cutoff_score = 10;
         assert_eq!(
             compare(&candidate, &current, &policy, &context).reasons,
@@ -645,16 +653,16 @@ mod tests {
         let old = revision(1, 0, false);
         let new = revision(2, 0, false);
         let current = Facts {
-            quality_id: 1,
-            rank: 1,
+            quality_id: Some(1),
+            rank: Some(1),
             revision: Some(&old),
             score: 0,
             group: None,
             date_added: None,
         };
         let candidate = Facts {
-            quality_id: 1,
-            rank: 1,
+            quality_id: Some(1),
+            rank: Some(1),
             revision: Some(&new),
             score: 10,
             group: None,
@@ -713,16 +721,16 @@ mod tests {
         );
         assert_eq!(order(&high, &revision(2, 0, true)), Ordering::Equal);
         let current = Facts {
-            quality_id: 1,
-            rank: 1,
+            quality_id: Some(1),
+            rank: Some(1),
             revision: None,
             score: 0,
             group: None,
             date_added: None,
         };
         let mut candidate = Facts {
-            quality_id: 1,
-            rank: 1,
+            quality_id: Some(1),
+            rank: Some(1),
             revision: Some(&high),
             score: 10,
             group: None,
@@ -747,7 +755,7 @@ mod tests {
             compare(&candidate, &current, &policy, &context).reasons,
             vec!["revision_unknown"]
         );
-        candidate.rank = 2;
+        candidate.rank = Some(2);
         assert!(compare(&candidate, &current, &policy, &context).allowed());
     }
     #[test]
@@ -913,16 +921,16 @@ mod scan_import_tests {
         let revision = parsed("").revision.unwrap();
         let higher = parsed("PROPER").revision.unwrap();
         let old = Facts {
-            quality_id: 3,
-            rank: 1,
+            quality_id: Some(3),
+            rank: Some(1),
             revision: Some(&revision),
             score: 10,
             group: Some("A"),
             date_added: Some(1),
         };
         let mut incoming = Facts {
-            quality_id: 3,
-            rank: 1,
+            quality_id: Some(3),
+            rank: Some(1),
             revision: Some(&revision),
             score: 10,
             group: Some("B"),
@@ -936,9 +944,9 @@ mod scan_import_tests {
             compare_import(&incoming, &old, mode, None),
             vec!["not_custom_format_upgrade"]
         );
-        incoming.rank = 2;
+        incoming.rank = Some(2);
         assert!(compare_import(&incoming, &old, mode, None).is_empty());
-        incoming.rank = 0;
+        incoming.rank = Some(0);
         assert_eq!(
             compare_import(&incoming, &old, mode, None),
             vec!["not_quality_upgrade"]
@@ -947,7 +955,7 @@ mod scan_import_tests {
             revision: Some(&higher),
             ..old
         };
-        incoming.rank = 1;
+        incoming.rank = Some(1);
         incoming.revision = Some(&revision);
         incoming.score = 10;
         assert_eq!(
