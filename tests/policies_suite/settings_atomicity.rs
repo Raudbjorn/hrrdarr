@@ -254,16 +254,38 @@ async fn full_profile_replacements_never_mix_parent_children_or_policy_and_rollb
             request(&base, "POST", &collection, profile(domain, "Original", 1)).await;
         assert_eq!(status, 201, "{created}");
         let route = format!("{collection}/{}", created["id"]);
+        let edit = |name, quality, source: &Value| {
+            let mut input = profile(domain, name, quality);
+            input["revision"] = source["revision"].clone();
+            input
+        };
+        assert_eq!(
+            request(&base, "PUT", &route, profile(domain, "Missing", 1))
+                .await
+                .0,
+            400
+        );
+        assert_eq!(request(&base, "DELETE", &route, Value::Null).await.0, 400);
         let results = race(
             &base,
             &route,
-            profile(domain, "A", 1),
-            profile(domain, "B", 4),
+            edit("A", 1, &created),
+            edit("B", 4, &created),
         )
         .await;
-        for result in &results {
-            assert_eq!(result.0, 200, "{result:?}");
-        }
+        // Both editors saw the same revision. Only one may replace that graph.
+        let mut statuses = [results[0].0, results[1].0];
+        statuses.sort();
+        assert_eq!(statuses, [200, 409], "{results:?}");
+        assert_eq!(
+            results.iter().find(|r| r.0 == 409).unwrap().1["error"]["code"],
+            "profile_changed"
+        );
+        let stale_delete = format!("{route}?revision={}", created["revision"].as_str().unwrap());
+        assert_eq!(
+            request(&base, "DELETE", &stale_delete, Value::Null).await.0,
+            409
+        );
         let (status, winner) = request(&base, "GET", &route, Value::Null).await;
         assert_eq!(status, 200);
         assert!(results.iter().any(|r| r.1 == winner));
@@ -278,7 +300,7 @@ async fn full_profile_replacements_never_mix_parent_children_or_policy_and_rollb
         let conn = db.connect().await.unwrap();
         conn.execute_batch("CREATE TRIGGER fail_policy BEFORE INSERT ON quality_profile_policies BEGIN SELECT RAISE(ABORT,'injected policy failure'); END;").await.unwrap();
         assert_eq!(
-            request(&base, "PUT", &route, profile(domain, "Failed", 7))
+            request(&base, "PUT", &route, edit("Failed", 7, &winner))
                 .await
                 .0,
             500

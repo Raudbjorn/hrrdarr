@@ -1558,13 +1558,13 @@ export type QualityDefinitionReset = { reset_titles?: boolean, };
 
 export type QualityDefinitionUpdate = { id: number, title: string, min_size?: number | null, max_size?: number | null, preferred_size?: number | null, };
 
-export type QualityProfile = { id: number, media_type: MediaDomain, name: string, items: Array<QualityProfileItem>, policy: QualityProfilePolicy | null, };
+export type QualityProfile = { revision: string, id: number, media_type: MediaDomain, name: string, items: Array<QualityProfileItem>, policy: QualityProfilePolicy | null, };
 
 export type QualityProfileCutoff = { "kind": "quality", quality_id: number, } | { "kind": "group", position: number, };
 
 export type QualityProfileFormatScore = { format_id: number, score: number, };
 
-export type QualityProfileInput = { name: string, items: Array<QualityProfileItemInput>, policy?: QualityProfilePolicy | null, };
+export type QualityProfileInput = { revision?: string | null, name: string, items: Array<QualityProfileItemInput>, policy?: QualityProfilePolicy | null, };
 
 export type QualityProfileItem = { "kind": "quality" } & QualityProfileLeaf | { "kind": "group", name: string, allowed: boolean, items: Array<QualityProfileLeaf>, };
 
