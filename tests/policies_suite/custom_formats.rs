@@ -802,10 +802,11 @@ async fn final_format_delete_resets_only_its_domain_atomically_and_survives_reop
                 );
                 // An implicit zero item remains even though the sparse score table is now empty.
                 profiles[0]["policy"]["format_items"] = json!([{"format_id":zid,"score":0}]);
-                assert_eq!(
-                    request(&base, "GET", &profile_path, Value::Null).await.1,
-                    profiles[0]
-                );
+                // Removing format scores changes the saved profile revision.
+                let actual = request(&base, "GET", &profile_path, Value::Null).await.1;
+                assert_ne!(actual["revision"], profiles[0]["revision"]);
+                profiles[0]["revision"] = actual["revision"].clone();
+                assert_eq!(actual, profiles[0]);
             }
             let delete_path = if bulk {
                 format!("{prefix}/bulk")
@@ -841,10 +842,11 @@ async fn final_format_delete_resets_only_its_domain_atomically_and_survives_reop
             expected["policy"]["min_format_score"] = json!(0);
             expected["policy"]["cutoff_format_score"] = json!(0);
             expected["policy"]["min_upgrade_format_score"] = json!(1);
-            assert_eq!(
-                request(&base, "GET", &profile_path, Value::Null).await.1,
-                *expected
-            );
+            // Removing format scores changes the saved profile revision.
+            let actual = request(&base, "GET", &profile_path, Value::Null).await.1;
+            assert_ne!(actual["revision"], expected["revision"]);
+            expected["revision"] = actual["revision"].clone();
+            assert_eq!(actual, *expected);
             server.0.abort();
             // Await cancellation before reopening: the router owns the database lock.
             let stopped = tokio::time::timeout(std::time::Duration::from_secs(10), &mut server.0)
