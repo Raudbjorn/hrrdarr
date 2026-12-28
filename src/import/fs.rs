@@ -338,6 +338,12 @@ pub(super) fn usable_mode(mode: Mode, source: &str, destination: &str, id: &str)
                 if linked.is_ok() {
                     fs::unlinkat(&to, probe.as_str(), AtFlags::empty()).map_err(io)?;
                 }
+                // Some layered filesystems link a file whose device differs from its new folder's.
+                // The import checks devices, so such a file is copied.
+                let device = std::fs::symlink_metadata(source).map_err(io)?.dev();
+                if linked.is_ok() && device != Identity::read(&to)?.dev {
+                    return Ok(Err(Errno::XDEV));
+                }
                 Ok::<_, Error>(linked)
             };
             matches!(

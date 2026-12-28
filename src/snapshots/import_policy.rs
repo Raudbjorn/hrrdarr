@@ -31,6 +31,7 @@ pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Opt
         extensions: native::DEFAULT_EXTRA_EXTENSIONS.into(),
     };
     let mut seen = [false; 6];
+    let mut no_extensions = false;
     let mut unsupported = table
         .columns
         .iter()
@@ -67,9 +68,25 @@ pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Opt
             3 if value.trim().eq_ignore_ascii_case("false") => plan.hardlinks = false,
             4 if value.trim().eq_ignore_ascii_case("true") => plan.extras = true,
             4 if value.trim().eq_ignore_ascii_case("false") => plan.extras = false,
+            // Extra files are a small part of the policy, so one odd extension must not cost the rest.
             5 => match native::canonical_extra_extensions(value) {
                 Ok(extensions) => plan.extensions = extensions,
-                Err(_) => unsupported = true,
+                Err(_) => {
+                    profiles::issue(
+                        issues,
+                        "Config",
+                        "some extra file extensions are unsupported",
+                    );
+                    let usable: Vec<_> = value
+                        .split(',')
+                        .filter(|e| !e.trim().is_empty())
+                        .filter_map(|e| native::canonical_extra_extensions(e).ok())
+                        .collect();
+                    match native::canonical_extra_extensions(&usable.join(",")) {
+                        Ok(extensions) if !usable.is_empty() => plan.extensions = extensions,
+                        _ => no_extensions = true,
+                    }
+                }
             },
             1 => match value.trim().parse::<i32>() {
                 Ok(n) if i64::from(n) >= native::MINIMUM_FREE_SPACE_MIB => {
@@ -84,6 +101,8 @@ pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Opt
             _ => unsupported = true,
         }
     }
+    // The default list would import files that the source never did.
+    plan.extras &= !no_extensions;
     if unsupported {
         profiles::issue(
             issues,

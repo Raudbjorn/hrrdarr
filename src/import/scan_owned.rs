@@ -628,6 +628,9 @@ macro_rules! mapping_rules {
         concat!("(SELECT coalesce(group_concat(rule),'') FROM (SELECT m.id||':'||m.revision AS rule FROM remote_path_mappings m WHERE m.media_type=", $media, " AND m.host=", $host, " ORDER BY m.id))")
     };
 }
+/// Whether scan `p`, and not a user, chose its transfer. A scan of the remaining files repeats the mode
+/// of the automatic scan it continues.
+const CHOSEN_MODE: &str = "(p.automatic=1 OR EXISTS(WITH RECURSIVE earlier(id) AS (SELECT p.supersedes_command_id UNION SELECT q.supersedes_command_id FROM downloaded_scan_commands q JOIN earlier ON q.id=earlier.id) SELECT 1 FROM earlier JOIN downloaded_scan_commands q ON q.id=earlier.id WHERE q.automatic=1 AND q.requested_mode=p.requested_mode))";
 pub(crate) const MAPPING_RULES: &str = mapping_rules!("?1", "?2");
 /// An automatic scan `p` has the authority of its client's import policy only while that is on, and
 /// only while the path mappings of the client's host are the ones that led to the folder.
@@ -665,7 +668,7 @@ struct Child {
 async fn child(c: &Connection, claim: &ScanChildAdmission) -> Result<Child> {
     let r = c
         .query(
-            &format!("SELECT p.status,p.inventory_revision,p.run_generation,p.cancel_requested=1 OR {SCAN_REVOKED},c.selected,c.disposition,c.operation_id,c.source_path,c.destination,c.resolved_mode,c.series_id,c.movie_id,c.expected_old_movie_file_id,c.quality_id,c.revision_json,c.edition,c.source_identity_json,CASE WHEN length(CAST(json_extract(c.decision_json,'$.proof') AS BLOB))<=? THEN json_extract(c.decision_json,'$.proof') END,c.resume_generation,c.resume_requested,p.candidate_id,p.media_type,json_extract(p.tracked_json,'$.provider_id'),json_extract(p.tracked_json,'$.provider_revision'),json_extract(p.tracked_json,'$.remote_id'),p.prefer_hardlink,p.automatic FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.id=? AND c.command_id=?"),
+            &format!("SELECT p.status,p.inventory_revision,p.run_generation,p.cancel_requested=1 OR {SCAN_REVOKED},c.selected,c.disposition,c.operation_id,c.source_path,c.destination,c.resolved_mode,c.series_id,c.movie_id,c.expected_old_movie_file_id,c.quality_id,c.revision_json,c.edition,c.source_identity_json,CASE WHEN length(CAST(json_extract(c.decision_json,'$.proof') AS BLOB))<=? THEN json_extract(c.decision_json,'$.proof') END,c.resume_generation,c.resume_requested,p.candidate_id,p.media_type,json_extract(p.tracked_json,'$.provider_id'),json_extract(p.tracked_json,'$.provider_revision'),json_extract(p.tracked_json,'$.remote_id'),p.prefer_hardlink,{CHOSEN_MODE} FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.id=? AND c.command_id=?"),
             params![
                 MAX_PROOF_BYTES as i64,
                 claim.child_id.hyphenated().to_string(),

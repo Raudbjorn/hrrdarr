@@ -370,7 +370,7 @@ async fn snapshots_policy_defaults_supported_shapes_and_whole_policy_rejection()
     }
     for modern in [false, true] {
         let bytes = source(&s, &format!("movie-supported-{modern}.db"), Application::Radarr, modern,
-            "INSERT INTO Config VALUES(1,'skipfreespacecheckwhenimporting','true'),(2,'minimumfreespacewhenimporting','201'),(3,'downloadclientworkingfolders',' lead ||尾|'||char(9)||char(10)||char(0)),(4,'copyusinghardlinks','False'),(5,'importextrafiles','True'),(6,'extrafileextensions','srt, .SUB');").await?;
+            "INSERT INTO Config VALUES(1,'skipfreespacecheckwhenimporting','true'),(2,'minimumfreespacewhenimporting','201'),(3,'downloadclientworkingfolders',' lead ||尾|'||char(9)||char(10)||char(0)),(4,'copyusinghardlinks','False'),(5,'importextrafiles','True'),(6,'extrafileextensions','srt, .SUB, nfo-orig, img');").await?;
         let target =
             Database::open_local(s.0.join(format!("movie-supported-target-{modern}.db"))).await?;
         let c = target.connect().await?;
