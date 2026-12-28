@@ -503,6 +503,14 @@ async fn unfiltered_history_exposes_native_grabs_and_failures() {
             .collect();
         for record in feed["records"].as_array().unwrap() {
             assert_eq!(record, &filtered_by_id[&record["id"].as_i64().unwrap()]);
+            assert!(record["quality"]["revision"]["isRepack"].is_boolean());
+            assert!(record["languages"].is_array());
+            assert!(record["customFormats"].is_array());
+            assert!(record["customFormatScore"].is_number());
+            assert!(record["qualityCutoffNotMet"].is_boolean());
+            if record["eventType"] == "downloadFailed" {
+                assert_eq!(record["data"]["message"], "Manually marked as failed");
+            }
         }
         assert!(
             feed["records"]
