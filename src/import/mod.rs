@@ -851,7 +851,7 @@ tokio::task_local! {
     pub(crate) static WORKER_HASH: tokio::sync::watch::Sender<()>;
 }
 
-fn file_task<T: Send + 'static>(
+pub(crate) fn file_task<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
     let progress = WORKER_HASH.try_with(Clone::clone).ok();

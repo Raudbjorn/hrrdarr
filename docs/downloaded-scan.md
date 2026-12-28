@@ -129,7 +129,9 @@ encoding), `scan_source_denied`, `scan_source_invalid`, `scan_source_changed` (r
 ## Discovery
 
 Everything below runs on the worker, never in an HTTP request, with a 30-second discovery budget
-(40 seconds hard) inside the worker's 45-second step timeout.
+excluding time spent hashing historical sources. Each hash retains the import transfer limits.
+Read progress renews the 40-second discovery and 45-second worker idle timers. Cancellation
+stops verification after the current blocking read returns.
 
 1. `Inventory::capture` on a blocking thread: anchored, no symlink following, depth 32, 20,000
    visited entries (unsupported entries included), 64 MiB serialized. Any limit, permission or

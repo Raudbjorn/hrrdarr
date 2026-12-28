@@ -1815,13 +1815,32 @@ fn entry_kind_text(kind: Kind) -> &'static str {
     }
 }
 
+// Only verified read progress renews the idle deadline. Dropping the receiver stops
+// the blocking verifier at its next read boundary, including on worker shutdown.
+async fn discovery_timeout<T>(
+    work: impl std::future::Future<Output = std::result::Result<T, Failure>>,
+) -> std::result::Result<T, Failure> {
+    let (tx, mut rx) = tokio::sync::watch::channel(());
+    let work = crate::import::WORKER_HASH.scope(tx, work);
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            Ok(()) = rx.changed() => {
+                let _ = crate::import::WORKER_HASH.try_with(|worker| worker.send_replace(()));
+            }
+            _ = tokio::time::sleep(DISCOVERY_DEADLINE) => return Err(Failure::Retry("scan_discovery_timeout")),
+        }
+    }
+}
+
 async fn discover(
     db: &Arc<Database>,
     claim: &ScanClaim,
 ) -> std::result::Result<Discovery, Failure> {
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(cancel.clone());
-    let deadline = Instant::now() + DISCOVERY_BUDGET;
+    let mut deadline = Instant::now() + DISCOVERY_BUDGET;
     let c = connection(db).await?;
     live(&c, claim).await?;
     let tracking = receipt::resolve(&c, claim).await?;
@@ -1920,9 +1939,10 @@ async fn discover(
                 .ok()
                 .and_then(|r| r.ok())
                 .ok_or(Failure::Busy("scan_capture_busy", CAPTURE_BUSY_DELAY))?;
-            let covered = tokio::task::spawn_blocking(move || {
+            let mut check = crate::import::file_task(move || {
                 let _permit = permit;
                 let mut digest = None;
+                let mut hashing = Duration::ZERO;
                 for import in imports.iter().filter(|i| u64::try_from(i.size) == Ok(size)) {
                     // Reuse the recorded hash only for unchanged device, inode, size and ns timestamps.
                     if !import
@@ -1931,12 +1951,14 @@ async fn discover(
                         .is_some_and(|id| observer.entries()[index].unchanged_since(id))
                     {
                         if digest.is_none() {
+                            let started = Instant::now();
                             let mut file =
                                 observer.open_file(index).map_err(|e| path_failure(&e))?;
                             digest = Some(
                                 crate::import::hash_file(&mut file)
                                     .map_err(|e| path_failure(&e))?,
                             );
+                            hashing = started.elapsed();
                             observer
                                 .verify_open_file(index, &file)
                                 .map_err(|e| path_failure(&e))?;
@@ -1946,16 +1968,23 @@ async fn discover(
                         }
                     }
                     match std::fs::symlink_metadata(&import.destination) {
-                        Ok(meta) if meta.is_file() && meta.len() == size => return Ok(true),
+                        Ok(meta) if meta.is_file() && meta.len() == size => {
+                            return Ok((true, hashing));
+                        }
                         Ok(_) => (),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                         Err(_) => return Err(Failure::Retry("scan_source_io")),
                     }
                 }
-                Ok(false)
-            })
-            .await
-            .map_err(|_| Failure::Retry("scan_source_io"))??;
+                Ok((false, hashing))
+            });
+            let (covered, hashing) = loop {
+                tokio::select! {
+                    result = &mut check => break result.map_err(|_| Failure::Retry("scan_source_io"))??,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => live(&c, claim).await?,
+                }
+            };
+            deadline += hashing;
             if covered {
                 item.state = Verdict::AlreadyImported;
                 items.push(item);
@@ -2647,10 +2676,7 @@ pub(super) async fn run(db: &Arc<Database>, claim: ScanClaim) -> Result<()> {
     if claim.continuation {
         return continuation::step(db, claim).await;
     }
-    let found = match tokio::time::timeout(DISCOVERY_DEADLINE, discover(db, &claim)).await {
-        Ok(found) => found,
-        Err(_) => Err(Failure::Retry("scan_discovery_timeout")),
-    };
+    let found = discovery_timeout(discover(db, &claim)).await;
     let outcome = match found {
         Ok(discovery) => publish(db, &claim, discovery).await,
         Err(failure) => Err(failure),

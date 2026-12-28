@@ -1002,3 +1002,31 @@ fn only_a_matching_enclosing_season_supplies_episode_quality() {
     assert_eq!(find("Harbor.S02.1080p.WEB-DL"), None);
     assert_eq!(find("Other.S01.1080p.WEB-DL"), None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn historical_hash_progress_renews_both_deadlines_and_stalled_reads_are_cancelled() {
+    let started = tokio::time::Instant::now();
+    let (outer, mut updates) = tokio::sync::watch::channel(());
+    let mut verifier = None;
+    let result = crate::import::WORKER_HASH
+        .scope(
+            outer,
+            discovery_timeout(async {
+                let sender = crate::import::WORKER_HASH.with(Clone::clone);
+                verifier = Some(sender.clone());
+                for _ in 0..3 {
+                    tokio::time::sleep(DISCOVERY_DEADLINE / 2).await;
+                    sender.send(()).unwrap();
+                }
+                std::future::pending::<std::result::Result<(), Failure>>().await
+            }),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(Failure::Retry("scan_discovery_timeout"))
+    ));
+    assert!(started.elapsed() >= DISCOVERY_DEADLINE * 2);
+    assert!(updates.changed().await.is_ok());
+    assert!(verifier.unwrap().is_closed());
+}
