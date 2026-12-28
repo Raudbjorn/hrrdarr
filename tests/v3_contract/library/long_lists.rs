@@ -71,5 +71,23 @@ async fn unpaged_lists_return_every_match_in_large_libraries() -> Result<(), Err
     }
     let route = format!("{base}/sonarr/api/v3/episodefile?seriesId=1");
     assert_eq!(ids(&response(&client, &route, 200).await), episodes);
+
+    // The native readers refuse a page over 8 MiB. These titles and seasons exceed that in one
+    // page but stay far below the limit of the whole answer.
+    c.execute_batch(
+        "
+        INSERT INTO seasons(series_id,number,monitored)
+          WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM n WHERE i<400)
+          SELECT s.id,n.i,1 FROM series s JOIN n WHERE s.id<=200;
+        UPDATE episodes SET title=title||' '||printf('%.*c',9000,'x') WHERE id<=200;
+        UPDATE episode_files SET path='/tv/S1/'||id||printf('%.*c',4000,'y')||'.mkv' WHERE id<=200;
+    ",
+    )
+    .await?;
+    let series = response(&client, &format!("{base}/sonarr/api/v3/series"), 200).await;
+    assert_eq!(ids(&series), titles);
+    assert_eq!(series[199]["seasons"].as_array().unwrap().len(), 401);
+    let route = format!("{base}/sonarr/api/v3/episode?seriesId=1&includeEpisodeFile=true");
+    assert_eq!(ids(&response(&client, &route, 200).await), episodes);
     Ok(())
 }

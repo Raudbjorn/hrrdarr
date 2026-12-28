@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod alttitle;
 mod browse;
+mod budget;
 mod collections;
 pub(super) mod command;
 mod covers;
@@ -152,6 +153,11 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
     routes
         .into_iter()
         .map(|(path, route)| {
+            let route = if budget::applies(path) {
+                route.layer(axum::middleware::from_fn(budget::limit))
+            } else {
+                route
+            };
             (
                 path,
                 route.layer(axum::extract::DefaultBodyLimit::max(match path {
@@ -165,7 +171,8 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
 }
 
 /// The pinned clients have no paging on these lists and expect every match. Read fixed-size
-/// pages inside one transaction; the totals only bound memory for one response.
+/// pages inside one transaction; the totals bound memory for one response and [`budget`] bounds how
+/// many are in memory together.
 const PAGE: usize = 200;
 const MAX_ITEMS: usize = 50_000;
 const MAX_SELECTORS: usize = 200;
@@ -278,6 +285,42 @@ impl Output {
     }
 }
 
+/// Offsets of the internal pages behind one complete list. The native readers bound a page by its
+/// size as well, so a page they refuse is read again in halves.
+struct Pages {
+    offset: i64,
+    limit: usize,
+}
+impl Pages {
+    fn new() -> Self {
+        Self {
+            offset: 0,
+            limit: PAGE,
+        }
+    }
+    /// Use a smaller page after a native refusal, or pass the refusal on.
+    fn narrow(&mut self, error: impl IntoResponse) -> Result<()> {
+        if !matches!(
+            error.into_response().status(),
+            StatusCode::CONFLICT | StatusCode::PAYLOAD_TOO_LARGE
+        ) {
+            return Err(unavailable());
+        }
+        if self.limit == 1 {
+            return Err(too_large());
+        }
+        self.limit /= 2;
+        Ok(())
+    }
+    /// Move past a page of `count` rows. False when it was the last one.
+    fn advance(&mut self, count: usize) -> bool {
+        let more = count == self.limit;
+        self.offset += count as i64;
+        self.limit = (self.limit * 2).min(PAGE);
+        more
+    }
+}
+
 fn stats(s: &native::Statistics) -> Value {
     let mut result = json!({"episodeFileCount":s.episode_file_count,"episodeCount":s.episode_count,"totalEpisodeCount":s.total_episode_count});
     if let Some(count) = s.season_count {
@@ -328,34 +371,34 @@ pub(super) async fn membership_output(
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let mut output = Output::default();
-    for offset in (0..).step_by(PAGE) {
-        if membership_page(&tx, app, &filter, offset, &mut output).await? < PAGE {
-            break;
-        }
-    }
+    let mut pages = Pages::new();
+    while membership_page(&tx, app, &filter, &mut pages, &mut output).await? {}
     tx.commit().await?;
     output.finish(id)
 }
-/// Append one page of titles to `output` and return how many it held.
+/// Append one page of titles to `output` and return whether more may follow.
 async fn membership_page(
     tx: &Connection,
     app: &Application,
     filter: &(String, Vec<Sql>),
-    offset: i64,
+    pages: &mut Pages,
     output: &mut Output,
-) -> Result<usize> {
-    let items = native::fetch(
+) -> Result<bool> {
+    let items = match native::fetch(
         tx,
         app.domain,
         &filter.0,
         filter.1.clone(),
         "r.id",
-        PAGE as i64,
-        offset,
+        pages.limit as i64,
+        pages.offset,
         app.is_tv(),
     )
     .await
-    .map_err(|_| unavailable())?;
+    {
+        Ok(items) => items,
+        Err(error) => return pages.narrow(error).map(|()| true),
+    };
     let count = items.len();
     let mut movies = BTreeMap::new();
     let mut dates = BTreeMap::new();
@@ -427,7 +470,7 @@ async fn membership_page(
             .extend(fields.as_object().ok_or_else(unavailable)?.clone());
         output.push(row)?;
     }
-    Ok(count)
+    Ok(pages.advance(count))
 }
 
 /// Radarr `Ratings`: one `{votes,value,type}` child per known source; unknown sources are not
@@ -497,11 +540,17 @@ async fn episode_records(
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let mut output = Output::default();
-    for offset in (0..).step_by(PAGE) {
+    let mut pages = Pages::new();
+    loop {
+        let (limit, offset) = (pages.limit as i64, pages.offset);
         let episodes =
-            episodes::fetch(&tx, &filter, values.clone(), PAGE as i64, offset, &includes)
-                .await
-                .map_err(|_| unavailable())?;
+            match episodes::fetch(&tx, &filter, values.clone(), limit, offset, &includes).await {
+                Ok(episodes) => episodes,
+                Err(error) => {
+                    pages.narrow(error)?;
+                    continue;
+                }
+            };
         let count = episodes.len();
         let mut by_id = BTreeMap::new();
         if includes.include_episode_file {
@@ -516,7 +565,7 @@ async fn episode_records(
             }
         }
         episode_output(episodes, by_id, &mut output)?;
-        if count < PAGE {
+        if !pages.advance(count) {
             break;
         }
     }
@@ -593,13 +642,19 @@ async fn file_records(
         .await
         .map_err(|_| unavailable())?;
     let mut out = Output::default();
-    for offset in (0..).step_by(PAGE) {
-        let records = files::fetch(tx, domain, &filter, values.clone(), PAGE as i64, offset)
-            .await
-            .map_err(|_| unavailable())?;
+    let mut pages = Pages::new();
+    loop {
+        let (limit, offset) = (pages.limit as i64, pages.offset);
+        let records = match files::fetch(tx, domain, &filter, values.clone(), limit, offset).await {
+            Ok(records) => records,
+            Err(error) => {
+                pages.narrow(error)?;
+                continue;
+            }
+        };
         let count = records.len();
         file_output(app.domain, &catalog, records, &mut out)?;
-        if count < PAGE {
+        if !pages.advance(count) {
             break;
         }
     }
