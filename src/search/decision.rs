@@ -785,19 +785,17 @@ pub(super) async fn apply_quality(
                             "movie_file_id"
                         };
                         let existing = c.query(&format!("SELECT quality_id,revision_json,release_group,date_added FROM file_metadata WHERE media_type=? AND {column}=?"),params![domain(media),file]).await?.next().await?;
-                        let Some(row) = existing else {
-                            result.deny("existing_quality_unknown");
-                            continue;
+                        let (old_quality, old_revision, old_group, old_date) = match existing {
+                            Some(row) => (
+                                row.get::<Option<i64>>(0)?,
+                                row.get::<Option<String>>(1)?,
+                                row.get::<Option<String>>(2)?,
+                                row.get::<Option<String>>(3)?,
+                            ),
+                            None => (None, None, None, None),
                         };
-                        let old_quality = row.get::<Option<i64>>(0)?;
-                        let Some((old_id, old_rank, ..)) =
-                            old_quality.and_then(|id| ranked.iter().find(|(q, ..)| *q == id))
-                        else {
-                            result.deny("existing_quality_unknown");
-                            continue;
-                        };
-                        let old_revision = row
-                            .get::<Option<String>>(1)?
+                        let (old_id, old_rank) = known_rank(&ranked, old_quality);
+                        let old_revision = old_revision
                             .map(|s| {
                                 serde_json::from_str::<crate::media_files::FileRevision>(&s)
                                     .map_err(|_| SearchError("existing_revision_invalid"))
@@ -807,8 +805,7 @@ pub(super) async fn apply_quality(
                             old.validate()
                                 .map_err(|_| SearchError("existing_revision_invalid"))?;
                         }
-                        let old_group: Option<String> = row.get(2)?;
-                        let old_date = row.get::<Option<String>>(3)?.as_deref().and_then(timestamp);
+                        let old_date = old_date.as_deref().and_then(timestamp);
                         let old_facts = crate::custom_formats::existing(c, media, file).await?;
                         let old_score = crate::custom_formats::score(
                             &formats,
@@ -821,22 +818,22 @@ pub(super) async fn apply_quality(
                         .await?
                         .score;
                         let incoming = revision::Facts {
-                            quality_id,
-                            rank: *rank,
+                            quality_id: Some(quality_id),
+                            rank: Some(*rank),
                             revision: parsed.revision.as_ref(),
                             score: score.score,
                             group: evidence.release_group.as_deref(),
                             date_added: None,
                         };
                         let current = revision::Facts {
-                            quality_id: *old_id,
-                            rank: *old_rank,
+                            quality_id: old_id,
+                            rank: old_rank,
                             revision: old_revision.as_ref(),
                             score: old_score,
                             group: old_group.as_deref(),
                             date_added: old_date,
                         };
-                        if renamed && rank == old_rank && score.score < old_score {
+                        if renamed && Some(*rank) == old_rank && score.score < old_score {
                             let before = crate::custom_formats::score(
                                 &formats,
                                 media,
@@ -891,8 +888,9 @@ async fn load_profile(
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImportOldQuality {
     pub file_id: i64,
-    pub quality_id: i64,
-    pub rank: usize,
+    /// Null when the quality is unknown or not part of the profile.
+    pub quality_id: Option<i64>,
+    pub rank: Option<usize>,
     pub revision: Option<crate::media_files::FileRevision>,
     pub evidence: crate::custom_formats::Evidence,
     pub score: i64,
@@ -1101,16 +1099,12 @@ pub(super) async fn assess_downloaded_quality(
         .copied()
         .collect::<std::collections::BTreeSet<_>>()
     {
-        let row=c.query(&format!("SELECT quality_id,substr(CAST(revision_json AS BLOB),1,1025) FROM file_metadata WHERE media_type=? AND {column}=?"),params![domain(media),file_id]).await?.next().await?.ok_or(SearchError("existing_quality_unknown"))?;
-        let old_id = row
-            .get::<Option<i64>>(0)?
-            .ok_or(SearchError("existing_quality_unknown"))?;
-        let old_rank = ranked
-            .iter()
-            .find(|(id, ..)| *id == old_id)
-            .map(|(_, rank, ..)| *rank)
-            .ok_or(SearchError("existing_quality_unknown"))?;
-        let raw = row.get::<Option<Vec<u8>>>(1)?;
+        let row=c.query(&format!("SELECT quality_id,substr(CAST(revision_json AS BLOB),1,1025) FROM file_metadata WHERE media_type=? AND {column}=?"),params![domain(media),file_id]).await?.next().await?;
+        let (old_quality, raw) = match row {
+            Some(row) => (row.get::<Option<i64>>(0)?, row.get::<Option<Vec<u8>>>(1)?),
+            None => (None, None),
+        };
+        let (old_id, old_rank) = known_rank(&ranked, old_quality);
         let old_revision = raw
             .map(|raw| {
                 if raw.len() > 1024 {
@@ -1149,8 +1143,8 @@ pub(super) async fn assess_downloaded_quality(
             .score
         };
         let incoming = revision::Facts {
-            quality_id,
-            rank,
+            quality_id: Some(quality_id),
+            rank: Some(rank),
             revision: parsed.revision.as_ref(),
             score: score.score,
             group: evidence.release_group.as_deref(),
@@ -1205,6 +1199,15 @@ pub(super) async fn assess_downloaded_quality(
     })
 }
 
+/// A stored quality and its rank, when the profile has it.
+fn known_rank(
+    ranked: &[(i64, usize, bool, Option<f64>, Option<f64>)],
+    quality: Option<i64>,
+) -> (Option<i64>, Option<usize>) {
+    quality
+        .and_then(|id| ranked.iter().find(|(known, ..)| *known == id))
+        .map_or((None, None), |(id, rank, ..)| (Some(*id), Some(*rank)))
+}
 fn profile_ranks(items: &[ProfileItem]) -> Vec<(i64, usize, bool, Option<f64>, Option<f64>)> {
     let mut ranked = Vec::new();
     for (rank, item) in items.iter().enumerate() {
