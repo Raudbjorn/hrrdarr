@@ -987,8 +987,9 @@ pub(crate) async fn ordered_targets(
     db: &Database,
     media: MediaDomain,
     raw: &str,
-) -> std::result::Result<Vec<i64>, StatusCode> {
-    let (selector, window) = parse_list_query(Some(raw), media).map_err(|error| error.0)?;
+) -> std::result::Result<Vec<i64>, axum::response::Response> {
+    let (selector, window) =
+        parse_list_query(Some(raw), media).map_err(axum::response::IntoResponse::into_response)?;
     read_only(db, async |c: &Connection| {
         let targets: Vec<_> = match media {
             MediaDomain::Tv => select_tv(c, &selector, &window, MAX_ENTRIES)
@@ -1019,7 +1020,7 @@ pub(crate) async fn ordered_targets(
         Ok(ids)
     })
     .await
-    .map_err(|error| error.0)
+    .map_err(axum::response::IntoResponse::into_response)
 }
 
 async fn list(

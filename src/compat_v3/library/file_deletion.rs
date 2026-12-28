@@ -48,7 +48,7 @@ pub(super) async fn bulk(
     input: std::result::Result<Json<Selection>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
     let mode = confirmed(query)?;
-    let Json(selection) = input.map_err(|_| invalid())?;
+    let Json(selection) = input.map_err(Failure::json)?;
     let ids = match (app.domain, selection) {
         (MediaDomain::Tv, Selection::Tv { ids })
         | (MediaDomain::Movies, Selection::Movies { ids }) => ids,
@@ -60,6 +60,6 @@ pub(super) async fn bulk(
 async fn submit(app: Application, ids: Vec<i64>, mode: Mode) -> Result {
     deletion::delete_files(app.db, app.domain, ids, mode)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     Ok(Json(Value::Null))
 }

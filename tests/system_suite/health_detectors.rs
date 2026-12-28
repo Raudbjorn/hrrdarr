@@ -170,7 +170,7 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> Value {
 }
 fn provider_input(endpoint: &str, tv: bool) -> Value {
     let scope = json!({"category":if tv{"tv"}else{"movies"},"imported_category":null,"recent_priority":0,"older_priority":0});
-    json!({"name":"Health owned peer","enabled":true,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":endpoint,"tv":if tv{scope.clone()}else{Value::Null},"movies":if tv{Value::Null}else{scope}}})
+    json!({"name":format!("Health owned peer {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":endpoint,"tv":if tv{scope.clone()}else{Value::Null},"movies":if tv{Value::Null}else{scope}}})
 }
 
 #[tokio::test]

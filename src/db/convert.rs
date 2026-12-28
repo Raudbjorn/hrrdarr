@@ -319,12 +319,14 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             // 0179 historical Wanted batches were admitted without deferrals.
             "wanted_search_receipts" => &["deferred"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
-            // with the next metadata refresh.
+            // with the next metadata refresh, as do the 0189 regional certifications and plots.
             "movie_metadata" => &[
                 "certification",
+                "localized_plots_json",
                 "original_title",
                 "overview",
                 "ratings_json",
+                "regional_certifications_json",
                 "translations_json",
             ],
             // Early PR #32 deliveries predate 0129 and cannot prove an outage.

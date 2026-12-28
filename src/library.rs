@@ -51,7 +51,14 @@ impl IntoResponse for Error {
     }
 }
 impl From<libsql::Error> for Error {
-    fn from(_: libsql::Error) -> Self {
+    fn from(error: libsql::Error) -> Self {
+        if crate::db::is_busy(&error) {
+            return Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_busy",
+                "Database is busy. Try again shortly.",
+            );
+        }
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
             "database_error",
@@ -1504,11 +1511,13 @@ pub(crate) async fn fetch(
         stats.size_on_disk = r.get(3)?;
     }
     if include_seasons && d == Domain::Tv {
-        let mut rows=c.query(&format!("SELECT s.series_id,s.number,s.monitored,count(e.id),count(e.episode_file_id),coalesce(sum(e.episode_file_id IS NOT NULL OR (e.monitored=1 AND julianday(e.air_date_utc)<=julianday('now'))),0) FROM seasons s LEFT JOIN episodes e ON e.series_id=s.series_id AND e.season=s.number WHERE s.series_id IN ({placeholders}) GROUP BY s.series_id,s.number ORDER BY s.series_id,s.number LIMIT 1001"),selected.clone()).await?;
-        let mut count = 0;
+        let mut rows=c.query(&format!("SELECT s.series_id,s.number,s.monitored,count(e.id),count(e.episode_file_id),coalesce(sum(e.episode_file_id IS NOT NULL OR (e.monitored=1 AND julianday(e.air_date_utc)<=julianday('now'))),0) FROM seasons s LEFT JOIN episodes e ON e.series_id=s.series_id AND e.season=s.number WHERE s.series_id IN ({placeholders}) GROUP BY s.series_id,s.number ORDER BY s.series_id,s.number"),selected.clone()).await?;
         while let Some(r) = rows.next().await? {
-            count += 1;
-            if count > MAX_SEASONS {
+            let seasons = items[positions[&r.get::<i64>(0)?]]
+                .seasons
+                .as_mut()
+                .unwrap();
+            if seasons.len() >= MAX_SEASONS {
                 return Err(Error(
                     StatusCode::CONFLICT,
                     "pagination_required",
@@ -1520,15 +1529,11 @@ pub(crate) async fn fetch(
             statistics.episode_file_count = Some(r.get(4)?);
             statistics.episode_count = Some(r.get(5)?);
             statistics.season_count = None;
-            items[positions[&r.get::<i64>(0)?]]
-                .seasons
-                .as_mut()
-                .unwrap()
-                .push(Season {
-                    number: r.get(1)?,
-                    monitored: r.get::<i64>(2)? != 0,
-                    statistics,
-                });
+            seasons.push(Season {
+                number: r.get(1)?,
+                monitored: r.get::<i64>(2)? != 0,
+                statistics,
+            });
         }
         let mut rows=c.query(&format!("SELECT series_id,season,count(*),count(size),CASE WHEN count(*)=count(size) THEN sum(size) ELSE NULL END FROM (SELECT DISTINCT e.series_id,e.season,f.id,m.size FROM episodes e JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=e.series_id LEFT JOIN file_metadata m ON m.episode_file_id=f.id AND m.media_type='tv' WHERE e.series_id IN ({placeholders})) GROUP BY series_id,season"),selected).await?;
         while let Some(r) = rows.next().await? {
@@ -1837,9 +1842,7 @@ async fn persist_with_season_pass(
         patch_fields(ctx.domain, &i.patch)?;
     }
     let c = ctx.db.connect().await?;
-    let tx = c
-        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
-        .await?;
+    let tx = ctx.db.begin_write(&c).await?;
     let outcome = async {
         season_revision::verify(&tx, ctx.domain, &selected, &items).await?;
         for item in items {
@@ -2666,6 +2669,10 @@ pub(crate) struct CatalogSelection {
     pub year: Option<i64>,
     pub imdb_id: Option<String>,
     pub max_id: i64,
+    /// The submitted path is a root folder; the saved format names the title folder under it.
+    pub under_root: bool,
+    /// Also monitor the movie's collection, when it belongs to one.
+    pub collection: bool,
 }
 
 pub(crate) async fn add_selected(
@@ -2719,7 +2726,7 @@ async fn add_inner(
         path: rawpath,
         settings,
     };
-    let path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
+    let mut path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
     let folder = match destination {
         Some((id, create)) => Some(
             folder::Pending::capture(db, domain, id, &path, create)
@@ -2813,11 +2820,25 @@ async fn add_inner(
             return Err(conflict().into_response());
         }
     }
-    validate_create(domain, &req).map_err(IntoResponse::into_response)?;
     let c = db
         .connect()
         .await
         .map_err(|error| Error::from(error).into_response())?;
+    if selection.as_ref().is_some_and(|s| s.under_root) {
+        let tv = domain == Domain::Tv;
+        let title = req.title.clone().unwrap_or_default();
+        // An unset format falls back to the default both reference applications ship.
+        let fallback = match req.year {
+            Some(year) if !tv => format!("{title} ({year})"),
+            _ => title.clone(),
+        };
+        let name = crate::naming::new_title_folder(&c, tv, title, req.year)
+            .await
+            .map_err(IntoResponse::into_response)?
+            .unwrap_or_else(|| fallback.replace(['/', '\\', '\0'], " "));
+        req.path = format!("{}/{name}", path.trim_end_matches('/'));
+    }
+    path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
     let mut admit = async |tx: &Connection,
                            collection: crate::metadata::CollectionAssociation,
                            episodes: &[crate::metadata::EpisodeDetails]|
@@ -2900,12 +2921,29 @@ async fn add_inner(
                 })?;
         }
         if domain == Domain::Movies {
+            let enable = match &collection {
+                crate::metadata::CollectionAssociation::Present(summary)
+                    if selection.as_ref().is_some_and(|s| s.collection) =>
+                {
+                    let row = tx
+                        .query(
+                            "SELECT s.settings_revision FROM movie_collection_settings s
+                             JOIN movie_collections c ON c.id=s.collection_id WHERE c.tmdb_id=?",
+                            [summary.tmdb_id],
+                        )
+                        .await?
+                        .next()
+                        .await?;
+                    Some(row.map(|row| row.get::<i64>(0)).transpose()?)
+                }
+                _ => collection_enable,
+            };
             crate::collections::repository::adopt(
                 &tx,
                 item.id,
                 item.metadata_id.ok_or_else(conflict)?,
                 collection,
-                collection_enable,
+                enable,
             )
             .await
             .map_err(|error| match error {

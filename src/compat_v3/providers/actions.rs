@@ -9,7 +9,7 @@ use lists::providers::{get_json, join};
 use notify::transport::basic_auth;
 
 fn upstream() -> Failure {
-    Failure(StatusCode::BAD_GATEWAY)
+    Failure::new(StatusCode::BAD_GATEWAY)
 }
 fn label<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v.as_str()
@@ -66,7 +66,7 @@ pub(super) async fn importlist(
     let runtime = store
         .draft_runtime(&draft, old.map(|l| l.id))
         .await
-        .map_err(|e| Failure(e.status))?;
+        .map_err(Failure::native)?;
     let url = runtime.need_text("url").map_err(|_| invalid())?;
     let key = runtime.need_secret("api_key").map_err(|_| invalid())?;
     let data = get_json(&d.transport, join(url, path), &[("x-api-key", key)])
@@ -123,7 +123,7 @@ pub(super) async fn notification(
     input.options.entry("onGrab".into()).or_insert(json!(false));
     let draft = notification::draft(&app, input, None)?;
     let validated =
-        notify::store::validate(&draft, &Default::default()).map_err(|e| Failure(e.status))?;
+        notify::store::validate(&draft, &Default::default()).map_err(Failure::native)?;
     let key = validated
         .secret_changes
         .get("api_key")

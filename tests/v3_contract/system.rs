@@ -10,6 +10,7 @@ mod logs;
 mod parse;
 mod removal;
 mod rescan;
+use super::catalog::write;
 use axum::Router;
 use hrrdarr::{
     api::MediaDomain,
@@ -155,7 +156,13 @@ async fn check(tv: bool) -> Result<(), Error> {
                 .map(|suffix| format!("{verb} /api/v3/{suffix}"))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    let expected = super::manifest_operations(if tv { "TV" } else { "Movie" });
+    let mut expected = super::manifest_operations(if tv { "TV" } else { "Movie" });
+    // Request managers edit titles by the ID in the body (#400). Upstream routes that form
+    // through an optional path ID, which its OpenAPI document only lists with the ID.
+    expected.insert(format!(
+        "PUT /api/v3/{}",
+        if tv { "series" } else { "movie" }
+    ));
     let difference: Vec<_> = reported.symmetric_difference(&expected).collect();
     assert!(
         difference.is_empty(),
@@ -343,7 +350,12 @@ async fn check(tv: bool) -> Result<(), Error> {
             400,
         )
         .await;
-        assert_eq!(failure, json!({"message":"Invalid request"}));
+        // Refused before the handler runs, naming the selector instead of a fixed string (#398).
+        assert_eq!(failure[0]["propertyName"], "media_type");
+        assert_eq!(
+            failure[0]["errorMessage"],
+            "Unsupported query parameter 'media_type'"
+        );
     }
     for endpoint in ["rootfolder", "tag"] {
         response(&client, &format!("{api}/{endpoint}/{foreign}"), 404).await;
@@ -353,17 +365,6 @@ async fn check(tv: bool) -> Result<(), Error> {
         response(&client, &format!("{api}/{endpoint}/999999"), 404).await;
     }
     Ok(())
-}
-
-async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Value {
-    let reply = request
-        .header("content-type", "application/json")
-        .body(body.to_string())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
-    serde_json::from_str(&reply.text().await.unwrap()).unwrap()
 }
 
 async fn filters(
