@@ -1266,7 +1266,8 @@ CREATE TABLE metadata_refresh_commands (
  started_at INTEGER CHECK(started_at IS NULL OR (typeof(started_at)='integer' AND started_at BETWEEN 0 AND 9007199254740991)),
  completed_at INTEGER CHECK(completed_at IS NULL OR (typeof(completed_at)='integer' AND completed_at BETWEEN 0 AND 9007199254740991)),
  error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','storage_error','metadata_not_found','metadata_unavailable','metadata_busy','metadata_rate_limited','invalid_metadata_response','target_changed','metadata_conflict')),
- records_updated INTEGER NOT NULL DEFAULT 0 CHECK(typeof(records_updated)='integer' AND records_updated BETWEEN 0 AND 11001),
+ records_updated INTEGER NOT NULL DEFAULT 0 CHECK(typeof(records_updated)='integer' AND records_updated BETWEEN 0 AND 11001), response_too_large INTEGER NOT NULL DEFAULT 0
+    CHECK(response_too_large = 0 OR (response_too_large = 1 AND status='failed' AND error_code IS 'invalid_metadata_response')),
  CHECK((name='refresh_series' AND media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL AND metadata_id IS NULL) OR (name='refresh_movie' AND media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL AND metadata_id IS NOT NULL)),
  CHECK((status IN ('queued','running','retry_wait') AND completed_at IS NULL) OR (status IN ('succeeded','failed','cancelled') AND completed_at IS NOT NULL)),
  CHECK(status!='queued' OR (attempts=0 AND started_at IS NULL)),
