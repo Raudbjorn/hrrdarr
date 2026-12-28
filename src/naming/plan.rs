@@ -850,7 +850,10 @@ impl TitleFolders {
             colon: super::colon_policy(self.colon, self.custom.as_deref()),
         };
         let name = match self.domain {
-            MediaDomain::Tv => series_folder_name(&self.template, title.to_owned(), &config),
+            MediaDomain::Tv => {
+                let template = self.template.clone().for_new_folder(true);
+                series_folder_name(&template, title.to_owned(), &config)
+            }
             MediaDomain::Movies => {
                 let facts = MovieNamingFacts {
                     movie_title: title.to_owned(),
@@ -860,14 +863,11 @@ impl TitleFolders {
                     revision: None,
                     custom_formats: vec![],
                 };
-                render::render(&self.template, RenderFacts::Movie(&facts), &config)
+                let template = self.template.clone().for_new_folder(year.is_some());
+                render::render(&template, RenderFacts::Movie(&facts), &config)
             }
         };
-        let name = name.ok().and_then(|name| match year {
-            None if self.domain == MediaDomain::Movies => without_empty_brackets(name),
-            _ => Some(name),
-        });
-        name.ok_or_else(|| {
+        name.map_err(|_| {
             err(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "title_folder_unavailable",
@@ -909,25 +909,6 @@ impl TitleFolders {
     }
 }
 
-/// Drops the brackets that a format puts around a year the catalog does not know.
-fn without_empty_brackets(name: String) -> Option<String> {
-    const EMPTY: [&str; 3] = ["()", "[]", "{}"];
-    if !EMPTY.iter().any(|pair| name.contains(pair)) {
-        return Some(name);
-    }
-    let levels: Vec<_> = name
-        .split('/')
-        .map(|level| {
-            let level = EMPTY
-                .iter()
-                .fold(level.to_owned(), |level, pair| level.replace(pair, ""));
-            level.split_whitespace().collect::<Vec<_>>().join(" ")
-        })
-        .filter(|level| !level.is_empty())
-        .collect();
-    (!levels.is_empty()).then(|| levels.join("/"))
-}
-
 /// Preview the saved template with a provider title, without creating a move plan.
 pub(crate) async fn translated_series_folder(
     c: &Connection,
@@ -948,13 +929,34 @@ pub(crate) async fn translated_series_folder(
         })
 }
 
+/// Whether another title uses this folder, a folder above it or one below it. A folder for a new
+/// title (no ID) also avoids names that differ only in ASCII case: its root may ignore case.
 pub(crate) async fn folder_destination_in_use(
     c: &Connection,
     path: &str,
     series_id: Option<i64>,
     movie_id: Option<i64>,
 ) -> libsql::Result<bool> {
-    Ok(c.query("SELECT 1 FROM (SELECT rtrim(path,'/') AS path FROM series WHERE id IS NOT ?2 UNION ALL SELECT rtrim(path,'/') AS path FROM movies WHERE id IS NOT ?3) WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1", libsql::params![path.trim_end_matches('/'), series_id, movie_id]).await?.next().await?.is_some())
+    let fold = series_id.is_none() && movie_id.is_none();
+    let stored = crate::library::STORED_PATH;
+    let stored = if fold {
+        format!("lower({stored})")
+    } else {
+        stored.to_owned()
+    };
+    let mut path = path.trim_end_matches('/').to_owned();
+    if fold {
+        path.make_ascii_lowercase();
+    }
+    let sql = format!(
+        "SELECT 1 FROM (SELECT {stored} AS path FROM (SELECT path FROM series WHERE id IS NOT ?2 UNION ALL SELECT path FROM movies WHERE id IS NOT ?3) r)
+         WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1"
+    );
+    Ok(c.query(&sql, libsql::params![path, series_id, movie_id])
+        .await?
+        .next()
+        .await?
+        .is_some())
 }
 
 pub(crate) async fn render_folder(
@@ -1383,6 +1385,15 @@ mod title_folder_tests {
                 "[{Release Year}]/{Movie Title}",
                 Some("Avengers Infinity War"),
             ),
+            (
+                "{Movie Title} ( {Release Year} )",
+                Some("Avengers Infinity War"),
+            ),
+            (
+                "{Release Year}/{Movie Title}",
+                Some("Avengers Infinity War"),
+            ),
+            ("{Movie Title}\\extra?", Some("Avengers Infinity War-extra")),
             ("Films", Some("Avengers Infinity War")),
         ] {
             c.execute("UPDATE naming_settings SET movie_folder_format=?,revision=revision+1 WHERE domain='movies'", [format]).await.unwrap();
@@ -1392,6 +1403,28 @@ mod title_folder_tests {
                 undated,
                 "{format}"
             );
+        }
+        // Brackets in a title are its own, and no title turns into a parent directory.
+        c.execute("UPDATE naming_settings SET movie_folder_format=NULL,revision=revision+1 WHERE domain='movies'", ()).await.unwrap();
+        let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        assert_eq!(folders.name("()..()", None).unwrap(), "()..()");
+        assert!(folders.name("..", None).is_err());
+        // An older path with repeated slashes, or one that differs in case, is the same folder.
+        for used in ["/films//Arrival (2016)/", "/films/ARRIVAL (2016)"] {
+            c.execute(
+                "INSERT INTO series(id,title,path) VALUES(1,'Used',?)",
+                [used],
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                folders
+                    .path(&c, "/films", "Arrival", Some(2016), 5)
+                    .await
+                    .unwrap(),
+                "/films/Arrival (2016) [tmdb-5]"
+            );
+            c.execute("DELETE FROM series", ()).await.unwrap();
         }
         c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Release Year} - {Movie Title}',colon_replacement='dash',revision=revision+1 WHERE domain='movies';
             INSERT INTO series(id,title,path) VALUES(1,'Clash','/films/2018 - Avengers- Infinity War');").await.unwrap();
