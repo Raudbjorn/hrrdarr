@@ -227,14 +227,13 @@ pub struct TvWantedItem {
     pub file: Option<WantedFile>,
     pub cutoff: Option<WantedCutoff>,
 }
-/// `ungated` means no movie availability policy is persisted, so background decisions apply
-/// no availability veto. User-invoked searches bypass availability in every case.
+/// The movie's minimum availability plus the saved adjustment (zero until one is saved).
+/// User-invoked searches bypass availability in every case.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum WantedMovieAvailability {
     Available,
     Unavailable,
-    Ungated,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct MovieWantedItem {
@@ -799,31 +798,23 @@ fn movie_item(
     row: &libsql::Row,
     kind: WantedKind,
     now: i64,
-    delay: Option<i64>,
+    delay: i64,
 ) -> Result<MovieWantedItem> {
     let minimum = row.get::<Option<String>>(8)?;
     let status = row.get::<Option<String>>(7)?;
     let cinema = row.get::<Option<String>>(9)?;
     let digital = row.get::<Option<String>>(10)?;
     let physical = row.get::<Option<String>>(11)?;
-    let availability = match delay {
-        None => WantedMovieAvailability::Ungated,
-        Some(days) => {
-            if crate::search::movie_available(
-                &crate::search::MovieReleaseFacts {
-                    minimum: minimum.as_deref(),
-                    cinema: cinema.as_deref(),
-                    digital: digital.as_deref(),
-                    physical: physical.as_deref(),
-                },
-                now,
-                days,
-            ) {
-                WantedMovieAvailability::Available
-            } else {
-                WantedMovieAvailability::Unavailable
-            }
-        }
+    let facts = crate::search::MovieReleaseFacts {
+        minimum: minimum.as_deref(),
+        cinema: cinema.as_deref(),
+        digital: digital.as_deref(),
+        physical: physical.as_deref(),
+    };
+    let availability = if crate::search::movie_available(&facts, now, delay) {
+        WantedMovieAvailability::Available
+    } else {
+        WantedMovieAvailability::Unavailable
     };
     let profile = row.get::<Option<i64>>(12)?;
     Ok(MovieWantedItem {
@@ -908,7 +899,7 @@ async fn filtered_movies(
     sql: &str,
     filter: &Filter,
     now: i64,
-    delay: Option<i64>,
+    delay: i64,
 ) -> Result<Vec<MovieWantedItem>> {
     let mut rows = c
         .query(&format!("{sql} LIMIT {}", MAX_AVAILABILITY_SCAN + 1), ())

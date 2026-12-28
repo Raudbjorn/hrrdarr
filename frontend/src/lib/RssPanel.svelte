@@ -50,7 +50,7 @@
   onMount(()=>{alive=true;void loadProviders();void read();const visibility=()=>{clearTimeout(timer);if(!document.hidden)void read();};document.addEventListener('visibilitychange',visibility);return()=>{alive=false;++version;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);};});
 </script>
 <section class="rss-panel" aria-label="RSS automation">
-  <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Choose a quality profile for the title. RSS rejects matches until you save the global fallback in Delay profiles for this media type.</p>
+  <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Titles need a quality profile. Release delays are optional: <a href="#/settings/profiles">Settings → Profiles → Delay profiles</a>.</p>
   <button onclick={()=>openDelay(domain)}>Configure {domain==='tv'?'TV':'movie'} delay profiles</button>
   <label>RSS media<select bind:value={domain} disabled={busy} onchange={scope}><option value="tv">TV</option><option value="movies">Movies</option></select></label>
   <form onsubmit={e=>{e.preventDefault();void mutate('run');}}>

@@ -1079,15 +1079,20 @@ impl RefreshClient {
     }
     // Resolve private locators on the indexer's own lane. Only metainfo bytes cross into
     // client preparation; neither the feed query nor its secret headers are client options.
-    async fn prepare_indexer_torrent(
+    async fn prepare_indexer_source(
         &self,
         transport: &http::HttpClient,
         owner: download::LocatorOwner,
         target: &crate::db::MediaTarget,
-        source: &mut qbittorrent::AddSource,
+        release: &mut download::ReleaseSource,
     ) -> std::result::Result<(), PreparationError> {
-        let qbittorrent::AddSource::Url(locator) = source else {
-            return Ok(());
+        let locator = match release {
+            download::ReleaseSource::Usenet { url, .. } => url,
+            download::ReleaseSource::Torrent {
+                source: qbittorrent::AddSource::Url(url),
+                ..
+            } => url,
+            _ => return Ok(()),
         };
         let lookup = |error| {
             let mut failure = PreparationError::lookup(error);
@@ -1105,6 +1110,14 @@ impl RefreshClient {
         {
             return Err(lookup(conflict()));
         }
+        let invalid = || preparation_error(qbittorrent::QbitError::InvalidRequest);
+        let url = url::Url::parse(locator).map_err(|_| invalid())?;
+        let endpoint = url::Url::parse(indexer.settings.endpoint()).map_err(|_| invalid())?;
+        http::restrict_locator(&endpoint, &url).map_err(|_| invalid())?;
+        // NZB clients retain the validated URL for identity and fetch it at submission.
+        let download::ReleaseSource::Torrent { source, .. } = release else {
+            return Ok(());
+        };
         let headers = match (&indexer.settings, credentials) {
             (
                 ProviderSettings::Torrentrss { .. } | ProviderSettings::Iptorrents { .. },
@@ -1115,14 +1128,8 @@ impl RefreshClient {
                 Some(Credentials::UsernamePassword { username, password }),
             ) => vec![("apiuser".into(), username), ("apikey".into(), password)],
             (ProviderSettings::Passthepopcorn { .. }, _) => return Err(lookup(locked())),
-            _ => return Ok(()),
+            _ => Vec::new(),
         };
-        let invalid = || preparation_error(qbittorrent::QbitError::InvalidRequest);
-        let url = url::Url::parse(locator).map_err(|_| invalid())?;
-        let endpoint = url::Url::parse(indexer.settings.endpoint()).map_err(|_| invalid())?;
-        if url.origin() != endpoint.origin() {
-            return Err(invalid());
-        }
         let mut operation = if matches!(indexer.settings, ProviderSettings::Torrentrss { .. }) {
             transport.operation(indexer.id)
         } else {
@@ -1234,10 +1241,8 @@ impl RefreshClient {
             .map_err(|e| PreparationError::release(refresh_error(http_error(e).0)))?;
         let work = async {
             // Tribler accepts only magnets and must reject a URL before any fetch.
-            if let Some(owner) = owner
-                && let download::ReleaseSource::Torrent { source, .. } = &mut source
-            {
-                self.prepare_indexer_torrent(transport, owner, &target, source)
+            if let Some(owner) = owner {
+                self.prepare_indexer_source(transport, owner, &target, &mut source)
                     .await?;
             }
             let prepared = match source {

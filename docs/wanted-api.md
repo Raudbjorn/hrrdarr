@@ -29,7 +29,7 @@ Monitoring is a partition (`monitored` default): TV `monitored` means episode **
 
 **Quality-only cutoff** (`quality_threshold`): every quality in the profile (allowed or not) gets its outer item position; grouped qualities share one rank. With upgrades allowed, the threshold is the configured cutoff quality's/group's position; with upgrades disabled it is the first allowed item. A file is below cutoff when its rank is lower. Custom-format scores, revisions, size and language never affect membership. Files whose quality is absent from file metadata or from the profile, or whose profile has no resolvable policy, are excluded and counted as `unknown_cutoff` — never reported as met or below.
 
-Movie rows carry `availability`: `available` / `unavailable` from the existing background rule (`movie_available`, minimum availability + release dates + `release_delay_policies.availability_delay_days`), or `ungated` when no movie policy row exists (background decisions then apply no availability veto). User-invoked Wanted searches bypass availability regardless.
+Movie rows carry `availability`: `available` / `unavailable` from the existing background rule (`movie_available`, minimum availability + release dates + `release_delay_policies.availability_delay_days`). The adjustment is zero until one is saved, and an unset minimum counts as `released`. User-invoked Wanted searches bypass availability regardless.
 
 ## Last search
 
@@ -49,7 +49,7 @@ Every row carries `last_search_time` (RFC 3339 UTC, whole seconds) and `last_sea
 | `monitored` | `monitored`, `unmonitored`, `all` | `monitored` |
 | `sort` | TV: `air_date`, `series_title`; movies: `title`, `year`, `in_cinemas`, `digital_release`, `physical_release`; cutoff lists also `quality`; every list `last_search` | TV `air_date`, movies `title` |
 | `direction` | `asc`, `desc` | `asc` (native choice; the reference omitted direction defaults to descending) |
-| `availability` | movies missing only: `all`, `available` (`available` or `ungated`), `unavailable` | `all` |
+| `availability` | movies missing only: `all`, `available`, `unavailable` | `all` |
 
 Unknown, duplicate, empty or domain-inapplicable keys, non-decimal numbers and raw queries over 4096 bytes return 400 `invalid_wanted_query`. Null sort values sort last in either direction; ties are ascending typed IDs (`series_title` ties: series ID, season, number, episode ID). **Exception — `last_search`**: never searched is ordered as older than every instant, so `asc` is oldest-searched-first with never-searched rows first, and `desc` puts them last; equal instants tie by ascending typed ID in both directions. Title sorts are `lower(title)`; no persisted sort-title authority exists yet (no article stripping).
 

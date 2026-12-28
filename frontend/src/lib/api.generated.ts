@@ -416,7 +416,11 @@ export type DateStyle = "short" | "medium" | "long" | "full";
 
 export type DelayProfile = { id: number, media_type: MediaDomain, is_global: boolean, position: number, tag_ids: Array<number>, settings: DelaySettings, };
 
-export type DelayProfileCatalog = { revision: number, configured: boolean, availability_delay_days: number | null, profiles: Array<DelayProfile>, };
+export type DelayProfileCatalog = { revision: number,
+/**
+ * Whether the fallback was ever saved or imported. Until then its defaults are in effect.
+ */
+configured: boolean, availability_delay_days: number | null, profiles: Array<DelayProfile>, };
 
 export type DelayProfileInput = { settings: DelayProfileSettings, tag_ids: Array<number>, };
 
@@ -1983,7 +1987,7 @@ export type WantedLastSearchSource = "native" | "imported";
 
 export type WantedMonitored = "monitored" | "unmonitored" | "all";
 
-export type WantedMovieAvailability = "available" | "unavailable" | "ungated";
+export type WantedMovieAvailability = "available" | "unavailable";
 
 export type WantedPage<T> = { media_type: MediaDomain, kind: WantedKind, items: Array<T>, total: number, limit: number, offset: number, sort: WantedSort, direction: WantedDirection, monitored: WantedMonitored, evaluated_at: number, diagnostics: WantedDiagnostics, };
 
