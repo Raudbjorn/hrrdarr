@@ -28,6 +28,8 @@ Files must be regular, nonempty and no larger than 256 GiB. Streaming uses a 1 M
 
 The journal phases are:
 
+A preview refuses a wrong destination by name: `destination_outside_title`, `destination_in_other_title`, `destination_extension_mismatch` (the source's extension must stay), `title_folder_missing`, `destination_folder_missing` or `destination_exists`. A source that is not a supported video type returns `unsupported_file_type`. `identity_changed` means that something changed after the preview.
+
 1. `preview`: immutable operation, target, mode, paths and identities.
 2. `staging`: a private 0700 operation directory and staging file, followed by recorded identities. A known partial copy can be overwritten only within that owned stage. An artifact created before its identity was journaled is preserved and reported as `unowned_artifact` for inspection. This same narrow gap applies to creation of the source-side quarantine directory.
 3. `staged`: completed bytes, observed identity and SHA-256 are persisted. Copy/move stream the source into staging; hardlink preserves inode identity and refuses cross-device fallback.

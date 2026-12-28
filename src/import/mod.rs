@@ -511,6 +511,85 @@ async fn destination_free(c: &Connection, path: &str) -> Result<()> {
     if c.query("SELECT 1 FROM episode_files WHERE path=?1 UNION ALL SELECT 1 FROM movie_files WHERE path=?1 LIMIT 1",[path]).await?.next().await?.is_some(){return Err(Error::conflict("destination_claimed","Destination is already associated with a library file"));}
     Ok(())
 }
+/// Names what is wrong with a destination the user typed. The plan repeats the path checks with
+/// pinned directories; its errors describe a change after the preview, not a wrong choice.
+async fn destination_usable(c: &Connection, root: &str, req: &ManualImportRequest) -> Result<()> {
+    use std::path::Path;
+    fs::validate_path(&req.destination)?;
+    let destination = Path::new(&req.destination);
+    if !destination.starts_with(root) || destination == Path::new(root) {
+        // Compare path components, like the source check: stored folders can hold extra separators.
+        let mut rows = c
+            .query(
+                "SELECT path FROM series UNION ALL SELECT path FROM movies",
+                (),
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let folder: String = row.get(0)?;
+            if folder != root && destination.starts_with(&folder) {
+                return Err(Error::conflict(
+                    "destination_in_other_title",
+                    "The destination is inside another title's folder; choose a path inside this title's folder",
+                ));
+            }
+        }
+        return Err(Error::conflict(
+            "destination_outside_title",
+            "The destination must be a file inside this title's folder",
+        ));
+    }
+    let extension = |path: &str| {
+        Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+    };
+    let (from, to) = (extension(&req.source), extension(&req.destination));
+    let tv = matches!(req.target, MediaTarget::Episode(_));
+    if !from
+        .as_deref()
+        .is_some_and(|e| crate::search::downloaded::scan_extension_supported(e, tv))
+    {
+        return Err(Error::conflict(
+            "unsupported_file_type",
+            "The source is not a supported video file",
+        ));
+    }
+    if from != to {
+        return Err(Error::conflict(
+            "destination_extension_mismatch",
+            "The destination must keep the source's file extension",
+        ));
+    }
+    let (root, path) = (root.to_owned(), req.destination.clone());
+    blocking(move || {
+        let missing = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        let path = Path::new(&path);
+        if missing(Path::new(&root)) {
+            Err(Error::conflict(
+                "title_folder_missing",
+                "The title's folder does not exist; create it or correct the title's path",
+            ))
+        } else if path.parent().is_some_and(missing) {
+            Err(Error::conflict(
+                "destination_folder_missing",
+                "The destination's folder does not exist; create it first",
+            ))
+        } else if !missing(path) {
+            Err(Error::conflict(
+                "destination_exists",
+                "A file or folder already exists at the destination",
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .await
+}
 async fn source_unmanaged(c: &Connection, path: &str) -> Result<()> {
     fs::validate_path(path)?;
     // Compare path components, including legacy root declarations with redundant separators.
@@ -587,6 +666,7 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     let (owner_id, root, _) = owner(&c, &req.target).await?;
     destination_free(&c, &req.destination).await?;
     source_unmanaged(&c, &req.source).await?;
+    destination_usable(&c, &root, &req).await?;
     let opid = Uuid::new_v4();
     let text = opid.to_string();
     let sid = text.clone();
