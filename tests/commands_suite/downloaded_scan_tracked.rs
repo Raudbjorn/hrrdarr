@@ -2405,6 +2405,47 @@ async fn a_usenet_pack_copies_only_the_files_it_cannot_remove() {
     assert_eq!(kept, [false, false, true]);
 }
 
+/// #434: a pack scan does not read a folder that the client's path no longer leads to.
+#[tokio::test]
+async fn a_changed_path_mapping_stops_an_automatic_pack_scan() {
+    for mapped in [false, true] {
+        let f = Upgrade::new().await;
+        third_episode(&f).await;
+        let c = f.h.db.connect().await.unwrap();
+        let folder = f.h.dir("client-a").to_str().unwrap().to_owned();
+        let add = "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path) VALUES('tv','127.0.0.1',?1,'posix',?1,?1)";
+        if mapped {
+            c.execute(add, [folder.clone()]).await.unwrap();
+        }
+        let title = "Harbor.S01.1080p.WEB-DL";
+        let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+        let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+        let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+        let count = |sql: &'static str| f.h.count(sql, vec![]);
+        tokio::time::timeout(WAIT, async {
+            while count("SELECT count(*) FROM downloaded_scan_commands").await == 0 {
+                f.driver.step().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        if mapped {
+            c.execute("UPDATE remote_path_mappings SET revision=revision+1", ())
+                .await
+                .unwrap();
+        } else {
+            c.execute(add, [folder]).await.unwrap();
+        }
+        let row = until(&f, &candidate, finished).await;
+        assert_eq!(row["status"], "blocked", "{row}");
+        assert_eq!(count("SELECT count(*) FROM import_history").await, 0);
+        assert_eq!(
+            count("SELECT count(*) FROM downloaded_scan_commands WHERE status='cancelled'").await,
+            1
+        );
+    }
+}
+
 /// #434: a pack stops importing once completed-download handling is turned off, between two files
 /// as well as before the first.
 #[tokio::test]

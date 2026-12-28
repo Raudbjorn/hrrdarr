@@ -621,8 +621,12 @@ pub(super) async fn retire(
 // Producer admission: prepare (operation + journal + facts + write-once link) and start.
 // ---------------------------------------------------------------------------------------
 
-/// An automatic scan `p` has the authority of its client's import policy only while that is on.
-pub(crate) const SCAN_REVOKED: &str = "(p.automatic=1 AND NOT EXISTS(SELECT 1 FROM download_processing_policies a WHERE a.provider_id=p.requested_provider_id AND a.media_type=p.media_type AND a.enabled=1))";
+/// An automatic scan `p` has the authority of its client's import policy only while that is on, and
+/// only for the folder that the client's path still leads to: its mapping is unchanged, or there is
+/// still none that covers the path.
+pub(crate) const SCAN_REVOKED: &str = "(p.automatic=1 AND NOT EXISTS(SELECT 1 FROM download_processing_policies a WHERE a.provider_id=p.requested_provider_id AND a.media_type=p.media_type AND a.enabled=1) \
+    OR p.automatic=1 AND json_extract(p.mapping_json,'$.id') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM remote_path_mappings m WHERE m.id=json_extract(p.mapping_json,'$.id') AND m.revision=json_extract(p.mapping_json,'$.revision') AND m.media_type=p.media_type) \
+    OR p.automatic=1 AND json_extract(p.mapping_json,'$.id') IS NULL AND EXISTS(SELECT 1 FROM remote_path_mappings m WHERE m.media_type=p.media_type AND m.remote_kind='posix' AND m.host=lower(json_extract(p.mapping_json,'$.host')) AND substr(p.source_path||'/',1,length(rtrim(m.remote_key,'/'))+1)=rtrim(m.remote_key,'/')||'/'))";
 struct Child {
     prefer_hardlink: bool,
     automatic: bool,
