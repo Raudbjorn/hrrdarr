@@ -19,7 +19,7 @@ try {
     let blocked=true,phase='preview',readCount=0,accepted=false,plans=[];
     const receipt=()=>({id:key,media_type:domain,items:plans.map((owner_id,index)=>({
       owner_id,source:'/current/Title '+owner_id,destination:'/new/Title '+owner_id,recovery:'/current/.hrrdarr-recovery-'+owner_id,
-      bytes:100,file_count:1,phase:blocked&&index===0?'blocked':phase,error_code:blocked&&index===0?'conflict':phase==='attention'?'library_move_conflict':null
+      bytes:100,file_count:1,phase:blocked&&index===0?'blocked':phase,error_code:blocked&&index===0?'already_in_folder':phase==='attention'?'library_move_conflict':null
     }))});
     await page.route('**/api/**',async route=>{
       const request=route.request(),path=new URL(request.url()).pathname;
@@ -31,6 +31,9 @@ try {
       if(path==='/api/v1/'+collection+'/1')return send(titles[0]);
       if(path==='/api/v1/'+domain+'/root-folders')return list(roots);
       if(path===base&&request.method()==='GET')return send(accepted?[key]:[]);
+      if(path==='/api/v1/'+domain+'/rename-folder-preview')return send({
+        folder_format:'{Title}',items:[{existing_path:titles[0].path,new_path:'/current/Formatted'}]
+      });
       if(path===base+'/preview'){
         const input=request.postDataJSON();
         plans=input.owner_ids;
@@ -63,11 +66,18 @@ try {
       await button('Move selected folders').click();
     }else await button('Move folder').click();
     await panel.getByRole('combobox',{name:'Destination root'}).selectOption({label:'/new'});
-    await panel.getByLabel('Use configured folder naming').check();
+    if(detailMove||!tv){
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('input')).some(i=>i.value==='Formatted'));
+      await panel.getByLabel('Destination folder name').fill('Custom name');
+    }else await panel.getByLabel('Use configured folder naming').check();
     await button('Preview move').click();
     await panel.getByText(/No folders queued/).waitFor();
     assert.equal(await button('Confirm folder move').count(),0);
-    assert.deepEqual(writes[0],{owner_ids:tv&&!detailMove?[1,2]:[1],destination_root_id:2,apply_naming:true});
+    await panel.getByText(tv?'The series is already in this folder.':'The movie is already in this folder.').waitFor();
+    // Only single-owner previews can override the suggested folder.
+    assert.deepEqual(writes[0],tv&&!detailMove
+      ? {owner_ids:[1,2],destination_root_id:2,apply_naming:true}
+      : {owner_ids:[1],destination_root_id:2,apply_naming:false,folder_name:'Custom name'});
     blocked=false;
     await button('Preview move').click();
     await panel.getByText('/current/.hrrdarr-recovery-1',{exact:true}).waitFor();

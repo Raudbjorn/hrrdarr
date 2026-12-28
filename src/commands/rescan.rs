@@ -807,6 +807,43 @@ async fn quality_for(c: &Connection, media: &str, name: Option<&str>) -> Result<
     .map(|r| r.get::<i64>(0))
     .transpose()?)
 }
+/// The quality of a file about to be adopted whose name states none, from its picture size. Files
+/// already in the library are not measured again. Any failure leaves the quality unknown.
+async fn measured_quality(
+    c: &Connection,
+    file: &WalkFile,
+    deadline: Instant,
+) -> Result<Option<String>> {
+    let known = c
+        .query(
+            "SELECT 1 FROM episode_files WHERE path=?1 UNION ALL SELECT 1 FROM movie_files WHERE path=?1 LIMIT 1",
+            [file.absolute.clone()],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    if known || Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let path = PathBuf::from(&file.absolute);
+    let measured = tokio::task::spawn_blocking(move || {
+        let folder = crate::import::filesystem_directory(path.parent()?).ok()?;
+        let file: std::fs::File = fs::openat(
+            &folder,
+            path.file_name()?,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Permissions::empty(),
+        )
+        .ok()?
+        .into();
+        crate::import::probe::measure(&file, deadline, &std::sync::atomic::AtomicBool::new(false))
+            .ok()?
+            .assumed_quality()
+    })
+    .await;
+    Ok(measured.ok().flatten().map(str::to_owned))
+}
 fn storage_size(size: u64) -> Result<i64> {
     i64::try_from(size)
         .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))
@@ -1125,6 +1162,7 @@ async fn reconcile_series(
     series_id: i64,
     expected_path: &str,
     mut files: Vec<WalkFile>,
+    deadline: Instant,
 ) -> Result<(i64, i64)> {
     current_target_path(c, "series", series_id, expected_path).await?;
     let present: HashSet<String> = files.iter().map(|f| f.absolute.clone()).collect();
@@ -1155,9 +1193,12 @@ async fn reconcile_series(
         let Some(stem) = stem_of(&file.relative) else {
             continue;
         };
-        let Ok(parsed) = parser::parse(stem, true) else {
+        let Ok(mut parsed) = parser::parse(stem, true) else {
             continue;
         };
+        if parsed.quality_name.is_none() && parsed.numbering.is_some() {
+            parsed.quality_name = measured_quality(c, file, deadline).await?;
+        }
         let (added, ids) = reconcile_episode_candidate(
             c,
             series_id,
@@ -1178,6 +1219,7 @@ async fn reconcile_movie(
     movie_id: i64,
     expected_path: &str,
     mut files: Vec<WalkFile>,
+    deadline: Instant,
 ) -> Result<(i64, i64)> {
     let present: HashSet<String> = files.iter().map(|f| f.absolute.clone()).collect();
     let mut removed = 0i64;
@@ -1208,12 +1250,15 @@ async fn reconcile_movie(
             let Some(stem) = stem_of(&file.relative) else {
                 continue;
             };
-            let Ok(parsed) = parser::parse(stem, false) else {
+            let Ok(mut parsed) = parser::parse(stem, false) else {
                 continue; // includes files without a year token: reported unmatched
             };
             let owned_elsewhere = c.query("SELECT 1 FROM episode_files WHERE path=? UNION ALL SELECT 1 FROM movie_files WHERE path=? AND movie_id!=? LIMIT 1",params![file.absolute.clone(),file.absolute.clone(),movie_id]).await?.next().await?.is_some();
             if owned_elsewhere {
                 continue;
+            }
+            if parsed.quality_name.is_none() {
+                parsed.quality_name = measured_quality(c, file, deadline).await?;
             }
             let quality_id = quality_for(c, "movies", parsed.quality_name.as_deref()).await?;
             let size = storage_size(file.size)?;
@@ -1279,8 +1324,8 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
         Err(_) => return Settlement::Failed("storage_error"),
     };
     let result = match (command.series_id, command.movie_id) {
-        (Some(sid), None) => reconcile_series(&c, sid, &expected_path, files).await,
-        (None, Some(mid)) => reconcile_movie(&c, mid, &expected_path, files).await,
+        (Some(sid), None) => reconcile_series(&c, sid, &expected_path, files, deadline).await,
+        (None, Some(mid)) => reconcile_movie(&c, mid, &expected_path, files, deadline).await,
         _ => return Settlement::Failed("storage_error"),
     };
     match result {

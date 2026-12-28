@@ -1324,3 +1324,56 @@ async fn a_restart_or_a_change_reads_the_file_again() {
     assert!(plan.verify_destination(&stage).is_err());
     assert_eq!(count(), 3);
 }
+
+/// #412: a manual import follows the policy at preview and again when it starts. A refused start
+/// leaves the preview usable.
+#[tokio::test]
+async fn manual_import_follows_the_import_policy() {
+    for (movie, media) in [(false, "tv"), (true, "movies")] {
+        let dir = Scratch::new();
+        let db = dir.database().await;
+        dir.setup(&db).await;
+        let c = db.connect().await.unwrap();
+        let set = async |minimum: i32, folders: &str| {
+            c.execute("UPDATE import_policies SET minimum_free_space_mib=?,download_client_working_folders=?,revision=revision+1 WHERE media_type=?", params![minimum, folders, media]).await.unwrap();
+        };
+        let id = dir.preview(db.clone(), movie, Mode::Copy).await;
+        let destination = dir.path(if movie {
+            "movies/media.mkv"
+        } else {
+            "tv/media.mkv"
+        });
+        for (minimum, folders, code) in [
+            (i32::MAX, "_UNPACK_", "minimum_free_space"),
+            (100, "downl", "working_folder"),
+        ] {
+            set(minimum, folders).await;
+            let refused = execute(db.clone(), &id).await.unwrap_err();
+            assert_eq!(refused.code(), code);
+            let kept = load(&c, &id).await.unwrap();
+            assert_eq!((kept.phase.as_str(), kept.error), ("preview", None));
+            assert!(!std::path::Path::new(&destination).exists());
+            let again = super::preview(
+                db.clone(),
+                ImportInput::Typed(ManualImportRequest {
+                    quality_id: None,
+                    languages: None,
+                    target: if movie {
+                        MediaTarget::Movie(1)
+                    } else {
+                        MediaTarget::Episode(1)
+                    },
+                    source: dir.path("downloads/media.mkv"),
+                    mode: Mode::Copy,
+                    destination: destination.clone(),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(again.code(), code);
+        }
+        set(100, "_UNPACK_").await;
+        assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
+        assert!(std::path::Path::new(&destination).exists());
+    }
+}
