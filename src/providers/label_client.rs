@@ -749,10 +749,13 @@ async fn submit_inner<W: Wire>(
     operation.confirming_add();
     let after = match find(wire, configured, &hash).await {
         Ok(Some(torrent)) => torrent,
-        Ok(None) => return Err(QbitError::MutationUnknown),
         Err(QbitError::ScopeConflict) if reply == AddReply::Duplicate => {
             return Err(QbitError::ScopeConflict);
         }
+        // The client said this add created nothing. An unknown outcome here would let
+        // reconciliation adopt the other torrent later.
+        _ if reply == AddReply::Duplicate => return Ok(AddOutcome::AlreadyPresent { hash }),
+        Ok(None) => return Err(QbitError::MutationUnknown),
         Err(_) => return Err(QbitError::MutationUnknown),
     };
     if reply == AddReply::Duplicate {

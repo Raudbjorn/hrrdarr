@@ -2030,6 +2030,12 @@ CREATE TABLE rqbit_roots (
  AND instr(download_root,char(0))=0 AND substr(download_root,1,1)='/' AND substr(download_root,-1)!='/' AND instr(download_root,'//')=0
  AND instr(download_root||'/','/../')=0 AND instr(download_root||'/','/./')=0 AND instr(download_root,char(92))=0)
 ) WITHOUT ROWID;
+CREATE TABLE rss_add_dispatches (
+ candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
+ client_id TEXT NOT NULL,
+ client_revision INTEGER NOT NULL,
+ dispatched_at INTEGER NOT NULL CHECK(typeof(dispatched_at)='integer' AND dispatched_at BETWEEN 0 AND 9007199254740991)
+);
 CREATE TABLE rss_candidate_episodes (
  candidate_id TEXT NOT NULL,
  series_id INTEGER NOT NULL,
@@ -5059,6 +5065,14 @@ BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rqbit_scope_update BEFORE UPDATE ON provider_scopes
 WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority IS NOT 0 OR NEW.older_priority IS NOT 0 OR NEW.initial_state IS NOT 'started' OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
+CREATE TRIGGER rss_add_dispatch_admit BEFORE INSERT ON rss_add_dispatches
+WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.status='submitting' AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision)
+BEGIN SELECT RAISE(ABORT,'add dispatch requires a submitting receipt'); END;
+CREATE TRIGGER rss_add_dispatch_immutable BEFORE UPDATE ON rss_add_dispatches
+BEGIN SELECT RAISE(ABORT,'add dispatch is immutable'); END;
+CREATE TRIGGER rss_add_dispatch_reset AFTER UPDATE OF status ON rss_candidates
+WHEN NEW.status='submitting' AND OLD.status IS NOT 'submitting'
+BEGIN DELETE FROM rss_add_dispatches WHERE candidate_id=NEW.id; END;
 CREATE TRIGGER rss_candidate_admit BEFORE INSERT ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.status='pending' AND (SELECT count(*) FROM rss_dispatch_slots)>=1024 THEN RAISE(ABORT,'RSS candidate capacity reached') END;
  -- A selected offer is transferred by the mandatory AFTER trigger in this same statement.
@@ -5192,7 +5206,15 @@ CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
    AND (NEW.error_code IS 'provider_changed' OR NEW.error_code IS 'storage_error')
    AND json_array_length(NEW.decision_reasons_json)=1
    AND json_extract(NEW.decision_reasons_json,'$[0]') IS 'not_submitted')
- OR (OLD.status='submitting' AND NEW.status='pending' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='prepared' AND a.error_code='local_storage_retry')) OR (OLD.status='submitting' AND NEW.status IN ('reconciling','observed','needs_attention')) OR (OLD.status='reconciling' AND NEW.status IN ('reconciling','needs_attention'))) THEN RAISE(ABORT,'invalid RSS candidate transition') END;
+ OR (OLD.status='submitting' AND NEW.status='pending' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='prepared' AND a.error_code='local_storage_retry')) OR (OLD.status='submitting' AND NEW.status IN ('reconciling','observed','needs_attention')) OR (OLD.status='reconciling' AND NEW.status IN ('reconciling','needs_attention'))
+ -- A read-only lookup may confirm this receipt's own add, never one that was not sent.
+ OR (OLD.status='reconciling' AND NEW.status='observed' AND NEW.command_id IS OLD.command_id
+   AND NEW.client_id IS OLD.client_id AND NEW.client_revision IS OLD.client_revision
+   AND NEW.active_attempt IS OLD.active_attempt AND NEW.observed_hash IS NOT NULL
+   AND NEW.error_code IS NULL AND NEW.not_before IS NULL
+   AND (EXISTS(SELECT 1 FROM rss_add_dispatches d WHERE d.candidate_id=OLD.id AND d.client_id=OLD.client_id AND d.client_revision=OLD.client_revision)
+    OR EXISTS(SELECT 1 FROM providers p WHERE p.id=OLD.client_id AND p.implementation IN ('torrentblackhole','usenetblackhole','pneumatic'))))
+ ) THEN RAISE(ABORT,'invalid RSS candidate transition') END;
  SELECT CASE WHEN OLD.status!='pending' AND (NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id OR (NEW.submission_identity_json IS NOT OLD.submission_identity_json AND NOT (NEW.status='pending' AND NEW.submission_identity_json IS NULL AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='definitely_not_submitted')))) THEN RAISE(ABORT,'prepared RSS target is immutable') END;
  SELECT CASE WHEN NEW.private_payload IS NOT OLD.private_payload AND NOT (NEW.private_payload IS NULL AND ((OLD.status='prepared' AND NEW.status='submitting') OR NEW.status IN ('rejected','cancelled') OR (OLD.selection_kind!='legacy_fixed' AND NEW.status IN ('observed','reconciling','needs_attention')))) THEN RAISE(ABORT,'RSS payload is immutable until dispatch') END;
  SELECT CASE WHEN NEW.attempts!=OLD.attempts+CASE WHEN NEW.status='reconciling' AND OLD.status IN ('submitting','reconciling') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid reconciliation attempt counter') END;
@@ -5216,7 +5238,8 @@ WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id)
 BEGIN SELECT RAISE(ABORT,'client attempt evidence belongs to retained candidate'); END;
 CREATE TRIGGER rss_client_attempt_transition BEFORE UPDATE ON rss_client_attempts BEGIN
  SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id OR NEW.selection_round IS NOT OLD.selection_round OR NEW.ordinal IS NOT OLD.ordinal OR NEW.client_id IS NOT OLD.client_id OR NEW.client_revision IS NOT OLD.client_revision OR NEW.created_at IS NOT OLD.created_at OR NEW.updated_at<OLD.updated_at THEN RAISE(ABORT,'client attempt identity is immutable') END;
- SELECT CASE WHEN NOT ((OLD.state='selected' AND NEW.state IN ('prepared','definitely_not_submitted')) OR (OLD.state='prepared' AND NEW.state IN ('dispatching','definitely_not_submitted')) OR (OLD.state='dispatching' AND NEW.state IN ('definitely_not_submitted','observed','unknown')) OR (OLD.state='dispatching' AND NEW.state='prepared' AND NEW.error_code IS 'local_storage_retry')) THEN RAISE(ABORT,'invalid client attempt transition') END;
+ SELECT CASE WHEN NOT ((OLD.state='selected' AND NEW.state IN ('prepared','definitely_not_submitted')) OR (OLD.state='prepared' AND NEW.state IN ('dispatching','definitely_not_submitted')) OR (OLD.state='dispatching' AND NEW.state IN ('definitely_not_submitted','observed','unknown')) OR (OLD.state='dispatching' AND NEW.state='prepared' AND NEW.error_code IS 'local_storage_retry')
+  OR (OLD.state='unknown' AND NEW.state='observed')) THEN RAISE(ABORT,'invalid client attempt transition') END;
  -- Only an explicit no-add local-storage result can return the same attempt to preparation.
  SELECT CASE WHEN NEW.state='prepared' AND NEW.error_code IS 'local_storage_retry' AND NOT (
   OLD.state='dispatching' AND EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=OLD.candidate_id
@@ -5226,9 +5249,11 @@ CREATE TRIGGER rss_client_attempt_transition BEFORE UPDATE ON rss_client_attempt
   AND NOT EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.candidate_id AND a.state IN ('unknown','observed'))
  ) THEN RAISE(ABORT,'local retry requires exact safe dispatched attempt') END;
  SELECT CASE WHEN NEW.identity_json IS NOT OLD.identity_json AND NOT (OLD.state='selected' AND NEW.state='prepared' AND OLD.identity_json IS NULL AND NEW.identity_json IS NOT NULL) THEN RAISE(ABORT,'prepared client attempt identity is immutable') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.selection_round=NEW.selection_round AND c.active_attempt=NEW.ordinal AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision AND c.status IN ('pending','prepared','submitting')) THEN RAISE(ABORT,'client attempt requires matching candidate projection') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.selection_round=NEW.selection_round AND c.active_attempt=NEW.ordinal AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision AND (c.status IN ('pending','prepared','submitting')
+  OR (c.status='reconciling' AND OLD.state='unknown' AND NEW.state='observed' AND c.submission_identity_json=OLD.identity_json))) THEN RAISE(ABORT,'client attempt requires matching candidate projection') END;
  SELECT CASE WHEN NEW.state='dispatching' AND NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.status='prepared' AND c.submission_identity_json=NEW.identity_json AND c.payload_expires_at>NEW.updated_at AND NOT EXISTS(SELECT 1 FROM json_each(NEW.identity_json,'$.hashes') j WHERE NOT EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=c.id AND h.client_id=NEW.client_id AND h.hash=j.value))) THEN RAISE(ABORT,'dispatch requires prepared identity and hash ownership') END;
- SELECT CASE WHEN NEW.state IN ('observed','unknown') AND NOT EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND status='submitting') THEN RAISE(ABORT,'client result requires dispatched candidate') END;
+ SELECT CASE WHEN NEW.state IN ('observed','unknown') AND NOT EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id
+  AND (status='submitting' OR (status='reconciling' AND OLD.state='unknown' AND NEW.state='observed'))) THEN RAISE(ABORT,'client result requires dispatched candidate') END;
  SELECT CASE WHEN NEW.state='prepared' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=NEW.candidate_id AND a.identity_json IS NOT NULL AND json_extract(a.identity_json,'$.payload_sha256') IS NOT json_extract(NEW.identity_json,'$.payload_sha256')) THEN RAISE(ABORT,'fallback release bytes changed') END;
 END;
 CREATE TRIGGER rss_commands_admit BEFORE INSERT ON rss_commands BEGIN
