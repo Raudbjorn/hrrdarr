@@ -544,7 +544,7 @@ export type DownloadedScanQuery = { status?: CommandStatus, limit?: number, offs
 
 export type DuplicateRoute = { method: string, path: string, count: number, };
 
-export type Episode = { id: number, series_id: number, season: number, number: number, title: string, monitored: boolean, episode_file_id: number | null, has_file: boolean, file_path: string | null, tvdb_id: number | null, air_date: string | null, air_date_utc: string | null, last_search_time: string | null, runtime: number | null, finale_type: string | null, overview: string | null, absolute_episode_number: number | null, scene_absolute_episode_number: number | null, scene_episode_number: number | null, scene_season_number: number | null, unverified_scene_numbering: boolean | null, series?: EpisodeSeriesProjection, episode_file?: EpisodeFileProjection, images?: Array<EpisodeCover> | null, };
+export type Episode = { id: number, series_id: number, season: number, number: number, title: string, monitored: boolean, episode_file_id: number | null, has_file: boolean, file_path: string | null, quality_name: string | null, tvdb_id: number | null, air_date: string | null, air_date_utc: string | null, last_search_time: string | null, runtime: number | null, finale_type: string | null, overview: string | null, absolute_episode_number: number | null, scene_absolute_episode_number: number | null, scene_episode_number: number | null, scene_season_number: number | null, unverified_scene_numbering: boolean | null, series?: EpisodeSeriesProjection, episode_file?: EpisodeFileProjection, images?: Array<EpisodeCover> | null, };
 
 export type EpisodeCover = { coverType: EpisodeCoverType, url?: string | null, remoteUrl?: string | null, };
 
@@ -1039,7 +1039,7 @@ export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryItem = { series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
 
@@ -1211,7 +1211,7 @@ language: string, overview: string | null,
 /**
  * For the configured certification country.
  */
-certification: string | null, studio: string | null, genres: Array<string>,
+certification: string | null, studio: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, genres: Array<string>,
 /**
  * Sorted by source; empty when the provider supplied none or the movie was never refreshed.
  */
@@ -1794,6 +1794,8 @@ export type SearchResult = { id: string, command_id: string, metadata: ReleaseMe
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
 export type SeriesDetails = { overview: string | null, first_aired: string | null, certification: string | null, rating: number | null, tmdb_id: number | null, runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
+
+export type SeriesFacts = { overview: string | null, first_aired: string | null, next_airing: string | null, network: string | null, status: string | null, genres: Array<string>, };
 
 export type SeriesLookupAdd = { tvdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, };
 

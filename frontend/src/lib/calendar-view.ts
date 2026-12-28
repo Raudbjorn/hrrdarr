@@ -254,6 +254,21 @@ export function calendarClock(display: LibraryDisplay) {
 }
 type CalendarClock = ReturnType<typeof calendarClock>;
 
+/** SQLite timestamps without an offset are UTC. Date-only episodes keep their civil date. */
+export function episodeAirDate(utc: string | null, date: string | null, clock?: CalendarClock, now = Date.now()) {
+	const instant = utc && /[T ]\d{2}:\d{2}/.test(utc)
+		? new Date(utc.replace(" ", "T") + (/(Z|[+-]\d{2}:?\d{2})$/i.test(utc) ? "" : "Z"))
+		: null;
+	if (instant && Number.isFinite(instant.getTime())) {
+		const label = clock ? clock.label(clock.civil(instant)) + " " + clock.time(instant) : instant.toLocaleString();
+		return { label, future: instant.getTime() > now };
+	}
+	const day = date || utc;
+	if (!day || !parseLocalDate(day)) return null;
+	const today = new Date(now);
+	return { label: clock?.label(day) ?? day, future: day > (clock?.civil(today) ?? localDateOf(today)) };
+}
+
 /** The viewer's local civil date for an instant. */
 export function localDateOf(instant: Date): LocalDate {
 	return `${pad(instant.getFullYear(), 4)}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())}`;

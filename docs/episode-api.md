@@ -59,7 +59,7 @@ not a deferred command status.
 Each native episode contains:
 
 - Core: `id`, `series_id`, `season`, `number`, `title`, `monitored`.
-- File relation: nullable `episode_file_id`, `has_file`, nullable `file_path`.
+- File relation: nullable `episode_file_id`, `has_file`, nullable `file_path` and `quality_name` from the TV quality definition when recorded.
 - Catalog: nullable `tvdb_id`, `air_date`, `air_date_utc`, `last_search_time`,
   `runtime` (minutes), `finale_type`, `overview`.
 - Numbering: nullable `absolute_episode_number`, `scene_absolute_episode_number`,

@@ -62,6 +62,11 @@ pub struct MovieFacts {
     /// For the configured certification country.
     pub certification: Option<String>,
     pub studio: Option<String>,
+    pub runtime: Option<i64>,
+    pub status: Option<String>,
+    pub in_cinemas: Option<String>,
+    pub digital_release: Option<String>,
+    pub physical_release: Option<String>,
     pub genres: Vec<String>,
     /// Sorted by source; empty when the provider supplied none or the movie was never refreshed.
     pub ratings: Vec<MovieRating>,
@@ -96,7 +101,7 @@ async fn read(
         .map_err(|_| storage())?;
     let row = tx
         .query(
-            "SELECT d.id,d.tmdb_id,d.title,d.original_title,d.overview,d.certification,d.studio,d.genres_json,d.ratings_json,d.translations_json FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+            "SELECT d.id,d.tmdb_id,d.title,d.original_title,d.overview,d.certification,d.studio,d.genres_json,d.ratings_json,d.translations_json,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
             [id],
         )
         .await?
@@ -130,6 +135,11 @@ async fn read(
         overview: row.get(4)?,
         certification: row.get(5)?,
         studio: row.get(6)?,
+        runtime: row.get(10)?,
+        status: row.get(11)?,
+        in_cinemas: row.get(12)?,
+        digital_release: row.get(13)?,
+        physical_release: row.get(14)?,
         genres,
         ratings: row
             .get::<Option<String>>(8)?
