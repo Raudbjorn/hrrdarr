@@ -438,6 +438,8 @@ async fn publish_deferred(
         let stale = tx.query("SELECT 1 FROM health_command_checks m JOIN health_checks h ON h.scope=m.scope AND h.check_key=m.check_key WHERE m.command_id=? AND (m.captured_generation IS NULL OR m.captured_generation!=h.generation) LIMIT 1", [cmd.id.to_string()]).await?.next().await?.is_some();
         if stale { return fail(&tx,cmd,timestamp,"stale_inputs").await; }
         if results.len() != cmd.members.len() || cooldowns.len() != cmd.members.len() { return Err(invariant()); }
+        // These two read only the database, so they run here for real, against the same snapshot as the
+        // write. That also gives a result to one the deadline did not reach.
         for (member, result) in cmd.members.iter().zip(results.iter_mut()) {
             if member.identity.check_key == "download_client_backoff" {
                 *result = client_backoff::evaluate(&tx, &member.identity, timestamp).await;

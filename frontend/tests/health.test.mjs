@@ -55,11 +55,11 @@ test('manual health tracking reads bounded pages and verifies every requested ge
   }
   assert.equal(healthRequestObserved(admission,result.data,'new'),false);
   // A failed check still waits while its batch retries; afterwards it is the request's outcome.
-  const progress=(patch,observed=epoch)=>{const changed=structuredClone(result.data);Object.assign(changed.checks[17],patch);const {waiting,cancelled,failed}=healthRequestProgress(admission,changed,observed);return [waiting,failed.map(token=>token.identity.check_key),...(cancelled?[cancelled]:[])];};
+  const progress=(patch,observed=epoch)=>{const changed=structuredClone(result.data);Object.assign(changed.checks[17],patch);const {waiting,skipped,failed}=healthRequestProgress(admission,changed,observed);return [waiting,failed.map(token=>token.identity.check_key),...(skipped?[skipped]:[])];};
   assert.deepEqual(progress({}),[0,[]]);
   assert.deepEqual(progress({last_error:'check_failed',evaluation:'failed',pending_reasons:4}),[1,[]]);
   assert.deepEqual(progress({last_error:'check_failed',evaluation:'failed',pending_reasons:0}),[0,['check_17']]);
-  // Cancelling takes the request back: nothing is pending, and the earlier result stays.
+  // A cancelled run, or one that gave up first, leaves nothing pending and keeps the earlier result.
   assert.deepEqual(progress({observed_generation:2,evaluation:'current',pending_reasons:0}),[0,[],1]);
   assert.deepEqual(progress({observed_generation:2,pending_reasons:4}),[1,[]]);
   assert.deepEqual(progress({},'new'),[18,[]]);

@@ -746,11 +746,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0238_naming_defaults.sql"),
     ),
     (
-        "system_health_scope",
-        include_str!("../../migrations/0239_system_health_scope.sql"),
-    ),
-    (
         "rescan_unmatched_files",
         include_str!("../../migrations/0240_rescan_unmatched_files.sql"),
+    ),
+    (
+        "system_health_scope",
+        include_str!("../../migrations/0241_system_health_scope.sql"),
     ),
 ];

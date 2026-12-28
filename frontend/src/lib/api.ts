@@ -902,20 +902,20 @@ export async function getHealthOverview(scope:HealthScope):Promise<Result<Health
 export function healthRequestObserved(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):boolean {
   return !!observation&&observation.epoch===epoch&&admission.selection.every(token=>observation.checks.some(check=>healthIdentity(check.identity)===healthIdentity(token.identity)&&check.observed_generation!==null&&check.observed_generation>=token.generation&&check.observed_epoch===epoch&&check.evaluation==='current'&&!check.last_error));
 }
-/** Counts the checks of a request that still wait or whose run was cancelled, and lists those that ended without a result. */
-export function healthRequestProgress(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):{waiting:number;cancelled:number;failed:HealthSelectionToken[]} {
-  let waiting=0,cancelled=0;
+/** Counts the checks of a request that still wait and those that never ran, and lists those that ended without a result. */
+export function healthRequestProgress(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):{waiting:number;skipped:number;failed:HealthSelectionToken[]} {
+  let waiting=0,skipped=0;
   const failed:HealthSelectionToken[]=[];
   for(const token of admission.selection) {
     if(healthRequestObserved({...admission,selection:[token]},observation,epoch))continue;
     const check=observation?.epoch===epoch?observation.checks.find(item=>healthIdentity(item.identity)===healthIdentity(token.identity)):undefined;
     // A retry keeps the pending bits, so an error without them is final for this request.
     if(check?.last_error&&check.pending_reasons===0)failed.push(token);
-    // Nothing is pending and nothing went wrong, so the request was taken back.
-    else if(check&&check.pending_reasons===0&&(check.observed_generation??-1)<token.generation)cancelled++;
+    // Nothing is pending and nothing went wrong: its run was cancelled, or gave up before this check.
+    else if(check&&check.pending_reasons===0&&(check.observed_generation??-1)<token.generation)skipped++;
     else waiting++;
   }
-  return {waiting,cancelled,failed};
+  return {waiting,skipped,failed};
 }
 export const createHealthCommand = (scope:HealthScope) => healthScope(scope)?request<HealthAdmission>('/api/v1/health/commands',{scope,priority:'normal'},'POST',true):invalidHealth<HealthAdmission>();
 export const listHealthCommands = (scope:HealthScope='all',offset=0,status:CommandStatus|''='') => {

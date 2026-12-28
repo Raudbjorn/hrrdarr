@@ -15,7 +15,7 @@
   let snapshotError=$state(''),historyError=$state(''),detailError=$state(''),transitionError=$state(''),mutationError=$state(''),notice=$state('');
   let reading=$state(false),mutating=$state(false),unknown=$state<'admission'|'cancel'|null>(null),unknownId=$state('');
   // ponytail: eight retained manual requests; explicitly dismiss reviewed tracking before adding more.
-  let requests=$state<{number:number;admission:HealthAdmission}[]>([]),requestNumber=0;
+  let requests=$state<{number:number;admission:HealthAdmission;cancelled?:boolean}[]>([]),requestNumber=0;
   let alive=false,version=0,timer:ReturnType<typeof setTimeout>|undefined;
   const identity=(value:HealthIdentity)=>`${value.scope}:${value.check_key}`;
   const scopeNames:Record<HealthScope,string>={all:'All checks',tv:'TV',movies:'Movies',system:'System'};
@@ -45,15 +45,27 @@
   const orderedChecks=$derived((snapshot?.checks ?? [])
     .filter(check=>!displayedIssuesOnly || priority(check)<=2)
     .sort((a,b)=>priority(a)-priority(b)));
-  function tokenStatus(admission:HealthAdmission){
+  function tokenStatus({admission,cancelled}:{admission:HealthAdmission;cancelled?:boolean}){
     if(!snapshot||snapshotError)return 'Unverified — refresh the requested checks.';
     if(requestReadError)return `Unverified — ${requestReadError}`;
-    const {waiting,cancelled,failed}=healthRequestProgress(admission,requestObservation,snapshot.lifecycle.epoch);
+    const {waiting,skipped,failed}=healthRequestProgress(admission,requestObservation,snapshot.lifecycle.epoch);
     if(waiting)return `Not yet verified — ${waiting} of ${admission.selection.length} requested checks have no result yet.`;
-    const stopped=cancelled?`Cancelled. ${cancelled} of ${admission.selection.length} requested checks didn't run and keep their earlier results.`:'';
+    const stopped=skipped?`${cancelled?'Cancelled':'Finished'}. ${skipped} of ${admission.selection.length} requested checks didn't run and keep their earlier results.`:'';
     if(stopped&&!failed.length)return stopped;
     if(!failed.length)return 'Requested generations observed in the current epoch.';
     return `${stopped||'Finished.'} ${failed.length===1?'1 check':`${failed.length} checks`} couldn't run: ${failed.map(token=>checkName(token.identity)).join(', ')}.`;
+  }
+  // A check that never ran looks the same after a cancellation and after a run that gave up. Only the
+  // run itself knows. A request behind an active run has no run of its own to ask.
+  async function readOutcomes(observed:HealthRequestObservation|null,epoch:string){
+    await Promise.all(requests.map(async request=>{
+      const {admission}=request;
+      if(request.cancelled!==undefined||!('command_id' in admission))return;
+      const {waiting,skipped}=healthRequestProgress(admission,observed,epoch);
+      if(waiting||!skipped)return;
+      const run=await getHealthCommand(admission.command_id);
+      if(run.ok&&terminal(run.data))request.cancelled=run.data.status==='cancelled';
+    }));
   }
   function stopReading(){
     ++version;
@@ -91,6 +103,7 @@
         ? {ok:true as const,data:{epoch:health.data.lifecycle.epoch,checks:health.data.checks}}
         : await getHealthRequestObservation(scope==='all'&&offset===0?health.data:undefined)
       : null;
+    if(observed?.ok&&health.ok)await readOutcomes(observed.data,health.data.lifecycle.epoch);
     reading=false;
     if(!alive)return;
     if(ticket!==version||!active||document.hidden){if(active&&!document.hidden)void refresh();return;}
@@ -163,7 +176,7 @@
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if mutationError}<p role="alert">{mutationError}</p>{/if}
   {#if unknown}<div role="alert"><p>Outcome unknown; inspect recorded work before requesting again. No automatic mutation retry is performed.</p>{#if unknown==='admission'}<p>The lost response had no confirmed generation tokens; later snapshots cannot identify that request.</p>{/if}<button disabled={reading||mutating} onclick={()=>void refresh()}>Inspect recorded work</button><button disabled={reading||mutating} onclick={()=>{unknown=null;unknownId='';notice='A further manual request will be new work, not a retry of the unknown request.';}}>I reviewed recorded work; allow a new request</button></div>{/if}
-  {#if requests.length}<section aria-label="Manual health requests"><h2>Manual requests</h2><p>Tracking survives workspace navigation, but ends when this page is reloaded. Requested checks are read across pages; these observations are not an atomic system snapshot. Batch success alone does not establish that a later request was covered.</p>{#each requests as request (request.number)}<article><h3>Request {request.number}: {scopeNames[request.admission.requested_scope]}</h3><p>{tokenStatus(request.admission)}</p><ul>{#each request.admission.selection as token (identity(token.identity))}<li>{identity(token.identity)}: requested generation {token.generation}</li>{/each}</ul><button onclick={()=>requests=requests.filter(item=>item.number!==request.number)}>Dismiss request {request.number} tracking</button></article>{/each}<p>Dismissing tracking does not cancel any work.</p></section>{/if}
+  {#if requests.length}<section aria-label="Manual health requests"><h2>Manual requests</h2><p>Tracking survives workspace navigation, but ends when this page is reloaded. Requested checks are read across pages; these observations are not an atomic system snapshot. Batch success alone does not establish that a later request was covered.</p>{#each requests as request (request.number)}<article><h3>Request {request.number}: {scopeNames[request.admission.requested_scope]}</h3><p>{tokenStatus(request)}</p><ul>{#each request.admission.selection as token (identity(token.identity))}<li>{identity(token.identity)}: requested generation {token.generation}</li>{/each}</ul><button onclick={()=>requests=requests.filter(item=>item.number!==request.number)}>Dismiss request {request.number} tracking</button></article>{/each}<p>Dismissing tracking does not cancel any work.</p></section>{/if}
   {#if snapshotError}<p role="alert">Health read failed: {snapshotError}. Retained observations may be stale.</p>{/if}
   {#if !snapshot}<p>{reading?'Reading health…':'No health snapshot loaded.'}</p>{:else}
     <section aria-label="Registered check coverage">
