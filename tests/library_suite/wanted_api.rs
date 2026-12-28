@@ -2154,8 +2154,10 @@ async fn title_sorts_ignore_leading_articles_in_both_domains() {
            (11,1,1,1,'One',1,'2020-01-01T00:00:00Z'),
            (12,2,1,1,'One',1,'2020-01-01T00:00:00Z'),
            (13,3,1,1,'One',1,'2020-01-01T00:00:00Z');
-         INSERT INTO movie_metadata(id,tmdb_id,title,status) VALUES
-           (1,1,'The Thing','released'),(2,2,'Sicario','released'),(3,3,'A Hard Day','released');
+         INSERT INTO movie_metadata(id,tmdb_id,title,status,digital_release) VALUES
+           (1,1,'The Thing','released','2018-06-01 00:00:00'),
+           (2,2,'Sicario','released','2018-06-01 00:00:00'),
+           (3,3,'A Hard Day','released','2018-06-01 00:00:00');
          INSERT INTO movies(id,metadata_id,path,monitored) VALUES
            (21,1,'/movies/1',1),(22,2,'/movies/2',1),(23,3,'/movies/3',1);",
     )
