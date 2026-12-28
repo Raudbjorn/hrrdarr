@@ -58,19 +58,31 @@ impl Application {
 #[derive(Debug)]
 enum Failure {
     Failure(StatusCode),
+    Busy,
     Field(&'static str, String, &'static str),
     Detail(StatusCode, &'static str, String),
 }
 use self::Failure::*;
 type Result<T = Json<Value>> = std::result::Result<T, Failure>;
 impl From<libsql::Error> for Failure {
-    fn from(_: libsql::Error) -> Self {
+    fn from(error: libsql::Error) -> Self {
+        if crate::db::is_busy(&error) {
+            return Busy;
+        }
         Failure(StatusCode::SERVICE_UNAVAILABLE)
     }
 }
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let status = match self {
+            Busy => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(axum::http::header::RETRY_AFTER, "1")],
+                    Json(json!({"message":"Database is busy. Try again shortly."})),
+                )
+                    .into_response();
+            }
             Failure(status) => status,
             Self::Detail(status, code, message) => {
                 return (status, Json(json!({"message":message,"errorCode":code}))).into_response();

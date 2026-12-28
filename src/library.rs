@@ -49,7 +49,14 @@ impl IntoResponse for Error {
     }
 }
 impl From<libsql::Error> for Error {
-    fn from(_: libsql::Error) -> Self {
+    fn from(error: libsql::Error) -> Self {
+        if crate::db::is_busy(&error) {
+            return Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_busy",
+                "Database is busy. Try again shortly.",
+            );
+        }
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
             "database_error",
@@ -1829,9 +1836,7 @@ async fn persist_with_season_pass(
         patch_fields(ctx.domain, &i.patch)?;
     }
     let c = ctx.db.connect().await?;
-    let tx = c
-        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
-        .await?;
+    let tx = ctx.db.begin_write(&c).await?;
     let outcome = async {
         season_revision::verify(&tx, ctx.domain, &selected, &items).await?;
         for item in items {
