@@ -244,6 +244,18 @@ async fn check(tv: bool) -> Result<(), Error> {
             plan
         );
         response(&client, &url("rename/bulk?seriesIds=7,7"), 400).await;
+        // A file no episode is linked to cannot be named, and does not hide the others.
+        conn.execute(
+            "INSERT INTO episode_files(id,series_id,path) VALUES(33,7,'/tv/TV/loose.mkv')",
+            (),
+        )
+        .await?;
+        assert_eq!(
+            response(&client, &url("rename?seriesId=7"), 200).await,
+            plan
+        );
+        conn.execute("DELETE FROM episode_files WHERE id=33", ())
+            .await?;
         assert_eq!(
             response(&client, &url("rename?seriesId=7&seasonNumber=0"), 200).await,
             json!([])
