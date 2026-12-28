@@ -66,6 +66,34 @@ fn all_six_modes_encode_complete_contiguous_and_gapped_sets() {
     }
 }
 #[test]
+fn a_title_limit_covers_all_titles_and_bracketed_numbers_keep_every_member() {
+    let mut set = facts(&[7, 8, 9, 10]);
+    for (i, member) in set.members.iter_mut().enumerate() {
+        member.title = Some(format!("{}{i}", "é".repeat(50)));
+    }
+    let name = |template: &str| {
+        render_episode_set(
+            &parse(TemplateField::StandardEpisode, template).unwrap(),
+            &set,
+            Some(MultiEpisodeStyle::Duplicate),
+            &config(),
+        )
+    };
+    let limited = name("S{season:00}E{episode:00} {Episode Title:30} end").unwrap();
+    assert_eq!(
+        limited,
+        format!("S03E07 S03E08 S03E09 S03E10 {}... end", "é".repeat(13))
+    );
+    assert_eq!(
+        name("S{season:00}E{episode:00} {Episode Title}"),
+        Err(RenderError::ComponentTooLong)
+    );
+    assert_eq!(
+        name("{[season:00}x{episode:00]}").unwrap(),
+        "[03x07-08-09-10]"
+    );
+}
+#[test]
 fn token_widths_and_numeric_block_separators_are_preserved() {
     assert_eq!(
         render_set(&[7, 8], 1, "{Series Title}.{season:0}x{episode:000}"),

@@ -575,6 +575,13 @@ async fn formats_that_cannot_identify_an_item_are_refused_and_older_ones_reporte
             "ZZZZ",
             "{Movie Title} ({Release Year})",
         ),
+        (
+            MOVIES_ROUTE,
+            "movie_folder_format",
+            "Movie folder format",
+            "{Movie TitleFirstCharacter}",
+            "{Movie TitleFirstCharacter}/{Movie Title}",
+        ),
     ] {
         let (status, error) = save(route, field, refused).await;
         assert_eq!(status, 400, "{field} {error}");
