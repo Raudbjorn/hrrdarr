@@ -1740,6 +1740,20 @@ async fn process_candidate(
                 .unwrap_or_else(|| p.title.clone()),
         },
     };
+    let season_pack = decision.parsed.as_ref().is_some_and(|parsed| {
+        matches!(
+            parsed.numbering,
+            Some(crate::search::parser::Numbering::Season { .. })
+        )
+    });
+    let limits = crate::providers::SeedCriteria::read(
+        &c,
+        &p.source.indexer_id.to_string(),
+        domain(p.source.media_type),
+    )
+    .await
+    .map_err(|_| bad())?
+    .limits(season_pack);
     // Pushed releases share RSS decision policy, but their URLs are caller-controlled.
     // A deleted RSS command can also leave command_id NULL, so check the durable receipt.
     let owner = if matches!(
@@ -1777,6 +1791,7 @@ async fn process_candidate(
             client_revision,
             media_target,
             source,
+            limits,
             owner,
             recent,
         )

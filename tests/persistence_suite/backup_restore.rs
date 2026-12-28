@@ -1985,7 +1985,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_tracking;
         let previous_push;
         let undo = match name.as_str() {
-            // 0188 only widens one trigger; restore 0111's.
+            // 0189 only widens one trigger; restore 0111's.
             "release_push_packs" => {
                 let source = include_str!("../../migrations/0111_release_push.sql");
                 let start = source.find("CREATE TRIGGER release_push_episode ").unwrap();
@@ -1994,6 +1994,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_push.as_str()
             }
             "collection_movie_refresh" => "DROP TABLE collection_movie_refreshes;",
+            "indexer_seed_criteria" => "DROP TABLE indexer_seed_criteria;",
             "collection_first_refresh" => "DROP INDEX collection_first_refresh;
                 ALTER TABLE movie_collections DROP COLUMN refresh_failed;
                 ALTER TABLE collection_refresh_commands DROP COLUMN collection_id;",

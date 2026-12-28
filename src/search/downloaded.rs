@@ -1649,10 +1649,11 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
         || r.get::<String>(6)? != "observed"
         || r.get::<i64>(13)? != *provider_revision
         || r.get::<i64>(14)? != 1
-        || r.get::<String>(15)? != "qbittorrent"
     {
         return Err(SearchError("release_authority_changed"));
     }
+    let protocol = crate::providers::Protocol::of_implementation(&r.get::<String>(15)?)
+        .ok_or(SearchError("release_authority_changed"))?;
     let owner = match media_type {
         MediaDomain::Tv => ScanOwner::Tv {
             series_id: scan_id(r.get(1)?)?,
@@ -1678,7 +1679,10 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
     let identity_value: serde_json::Value = serde_json::from_str(&identity_raw)
         .map_err(|_| SearchError("release_authority_changed"))?;
     if identity_value.get("version").and_then(|v| v.as_u64()) != Some(1)
-        || !identity.hashes().iter().any(|hash| hash == remote_id)
+        // A torrent is tracked by a hash that was submitted. A Usenet client names its own job,
+        // which the receipt observed; only the submitted token is claimed.
+        || (protocol == crate::providers::Protocol::Torrent
+            && !identity.hashes().iter().any(|hash| hash == remote_id))
         || identity.hashes().iter().any(|hash| {
             !matches!(hash.len(), 40 | 64)
                 || !hash
@@ -1722,9 +1726,13 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
     } {
         return Err(SearchError("release_target_invalid"));
     }
+    let claimed = match protocol {
+        crate::providers::Protocol::Torrent => remote_id,
+        crate::providers::Protocol::Usenet => &identity.hashes()[0],
+    };
     if c.query(
         "SELECT candidate_id FROM rss_hash_claims WHERE client_id=? AND hash=?",
-        params![provider_id.to_string(), remote_id.clone()],
+        params![provider_id.to_string(), claimed.clone()],
     )
     .await?
     .next()

@@ -263,6 +263,20 @@ pub(crate) async fn media_files(
     let p = path(&q.path)?;
     bounded(worker(move |deadline| scan_media(p, q.media_type, Limits::new(deadline))).await?)
 }
+/// Media files for a caller that bounds the count itself instead of sending this response.
+pub(crate) async fn media_listing(
+    folder: &str,
+    domain: MediaDomain,
+) -> Result<FilesystemMediaFiles> {
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    let p = path(folder)?;
+    worker(move |deadline| {
+        let mut limits = Limits::new(deadline);
+        limits.max_bytes = MAX_BYTES;
+        scan_media(p, domain, limits)
+    })
+    .await
+}
 fn classify(p: &Path, trailing: bool) -> Result<FilesystemType> {
     if trailing {
         return Ok(FilesystemType {

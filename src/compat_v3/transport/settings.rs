@@ -70,7 +70,12 @@ fn indexer_selection(value: Value) -> Result<Value> {
     }
 }
 
-async fn project(app: &Application, kind: Kind, body: Resource) -> Result<ProviderDraftInput> {
+/// The provider draft, and the seed limits when the body has any.
+async fn project(
+    app: &Application,
+    kind: Kind,
+    body: Resource,
+) -> Result<(ProviderDraftInput, Option<native::SeedCriteria>)> {
     body.preferences.validate(app.domain, kind).map_err(error)?;
     if body.fields.len() > 64 || body.priority.is_some_and(|p| !(1..=50).contains(&p)) {
         return Err(invalid());
@@ -132,6 +137,7 @@ async fn project(app: &Application, kind: Kind, body: Resource) -> Result<Provid
         json!({})
     };
     let mut source = None;
+    let mut stored_seed = native::SeedCriteria::default();
     let mut has_credentials = false;
     let mut shared_enabled = None;
     if let Some(id) = body.id.filter(|id| *id != 0) {
@@ -152,6 +158,9 @@ async fn project(app: &Application, kind: Kind, body: Resource) -> Result<Provid
         if settings[if app.is_tv() { "movies" } else { "tv" }].is_object() {
             shared_enabled = Some(p.enabled);
         }
+        stored_seed = native::SeedCriteria::read(&c, &p.id.to_string(), app.media())
+            .await
+            .map_err(error)?;
         source = Some(ProviderDraftSource {
             id: p.id,
             revision: p.revision,
@@ -185,6 +194,16 @@ async fn project(app: &Application, kind: Kind, body: Resource) -> Result<Provid
         {
             return Err(invalid());
         }
+    }
+    let seed = providers::seed::read(&mut fields, stored_seed)?;
+    if let Some(languages) = fields.remove("multiLanguages")
+        && indexer_selection(languages)? != json!([])
+    {
+        return Err(Failure::Field(
+            "unsupported_field",
+            "Languages for multi-language releases are not supported; leave the list empty".into(),
+            "multiLanguages",
+        ));
     }
     let credentials = credentials::read(&mut fields, key, app.is_tv(), has_credentials)?;
     connection::apply(&mut settings, kind, key, &mut fields)?;
@@ -415,7 +434,7 @@ async fn project(app: &Application, kind: Kind, body: Resource) -> Result<Provid
         credentials,
         settings: serde_json::from_value(settings).map_err(|_| invalid())?,
     };
-    Ok(ProviderDraftInput { source, config })
+    Ok((ProviderDraftInput { source, config }, seed))
 }
 
 fn validation(property: &str, message: &str, warning: bool) -> Response {
@@ -507,7 +526,7 @@ pub(in crate::v3) async fn save(
     } else {
         body.enable == Some(true)
     };
-    let preferences = body.preferences;
+    let mut preferences = body.preferences;
     let tags = if kind == Kind::Indexer {
         body.tags.take()
     } else {
@@ -520,7 +539,8 @@ pub(in crate::v3) async fn save(
         return Ok(warning);
     }
     let wire_id = body.id;
-    let draft = project(&app, kind, body).await?;
+    let (draft, seed) = project(&app, kind, body).await?;
+    preferences.seed = seed;
     if let (Some(id), Some(source)) = (wire_id, draft.source) {
         if_match(&headers, id, source.id, source.revision)?;
     } else if headers.contains_key(IF_MATCH) {
@@ -593,7 +613,7 @@ pub(in crate::v3) async fn test(
     if !force && let Some(warning) = category_warning(&body) {
         return Ok(warning);
     }
-    let draft = project(&app, kind, body).await?;
+    let (draft, _) = project(&app, kind, body).await?;
     Ok(probe(context(&app, client)?.0, draft, true)
         .await?
         .unwrap_or_else(|| providers::tested(&app)))
@@ -644,7 +664,7 @@ pub(in crate::v3) async fn action(
         standard.clone()
     } else {
         body.enable_rss.get_or_insert(false);
-        let ProviderDraftInput { source, config } = project(&app, kind, body).await?;
+        let (ProviderDraftInput { source, config }, _) = project(&app, kind, body).await?;
         let (implementation, endpoint) = match config.settings {
             native::ProviderSettings::Torznab { endpoint, .. } => {
                 (IndexerImplementation::Torznab, endpoint)

@@ -384,10 +384,15 @@ impl Wire for DelugeWire<'_, '_> {
             options["move_completed"] = json!(true);
             options["move_completed_path"] = json!(dir);
         }
-        let ratio = request
+        let configured = request
             .scope
             .seed_ratio_percent
             .map(|n| f64::from(n) / 100.0);
+        // What the release or its indexer asks for can raise the configured goal, not lower it.
+        let required = request
+            .ratio_limit
+            .filter(|n| *n > 0.0 && configured.is_none_or(|own| *n > own));
+        let ratio = required.or(configured);
         if let Some(ratio) = ratio {
             options["stop_at_ratio"] = json!(true);
             options["stop_ratio"] = json!(ratio);
@@ -436,7 +441,8 @@ impl Wire for DelugeWire<'_, '_> {
         }
         if let Some(ratio) = ratio {
             // The Label plugin can override add options. Never confirm a different stopping
-            // ratio, or conversion of a stop goal into automatic removal.
+            // ratio, or conversion of a stop goal into automatic removal. A release's own
+            // requirement is a minimum, so a label rule that seeds longer also meets it.
             let applied = self
                 .call(
                     "core.get_torrent_status",
@@ -446,12 +452,12 @@ impl Wire for DelugeWire<'_, '_> {
                     ]),
                 )
                 .await?;
-            if applied["stop_at_ratio"] != true
-                || applied["remove_at_ratio"] != false
-                || !applied["stop_ratio"]
-                    .as_f64()
-                    .is_some_and(|actual| (actual - ratio).abs() < 0.001)
-            {
+            let stops = applied["stop_at_ratio"] == true
+                && applied["stop_ratio"].as_f64().is_some_and(|actual| {
+                    (actual - ratio).abs() < 0.001 || required.is_some() && actual > ratio
+                });
+            let endless = required.is_some() && applied["stop_at_ratio"] == false;
+            if applied["remove_at_ratio"] != false || !(stops || endless) {
                 return Err(QbitError::MutationUnknown);
             }
         }
