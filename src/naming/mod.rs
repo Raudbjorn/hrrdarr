@@ -377,6 +377,26 @@ async fn fetch(conn: &Connection, domain: &'static str) -> Result<Row> {
         movie_folder_format: row.get(13)?,
     })
 }
+pub(crate) fn needs_air_date(daily_format: &str) -> bool {
+    daily_format.to_ascii_lowercase().contains("{air")
+}
+/// The format that names an episode. An empty daily or anime format uses the standard one, and so
+/// does a daily episode without the air date its format needs. `daily` is whether the daily format
+/// needs an air date, if there is one; `dated` is whether every episode in the file has one.
+pub(crate) fn episode_field(
+    series_type: Option<&str>,
+    dated: bool,
+    daily: Option<bool>,
+    anime: bool,
+) -> TemplateField {
+    match series_type {
+        Some("daily") if daily.is_some_and(|needs_date| dated || !needs_date) => {
+            TemplateField::DailyEpisode
+        }
+        Some("anime") if anime => TemplateField::AnimeEpisode,
+        _ => TemplateField::StandardEpisode,
+    }
+}
 async fn finish<T>(tx: libsql::Transaction, outcome: Result<T>) -> Result<T> {
     match outcome {
         Ok(value) => {

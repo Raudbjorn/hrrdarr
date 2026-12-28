@@ -1984,6 +1984,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_reconciliation;
         let previous_tracking;
         let undo = match name.as_str() {
+            // naming_defaults only fills in empty settings, which the preceding schema accepts.
+            "naming_defaults" => "SELECT 1;",
             // Restore the same four guards against the original receipt revision.
             "client_tracking" => {
                 let (_, guards) = include_str!("../../migrations/0182_client_tracking.sql")

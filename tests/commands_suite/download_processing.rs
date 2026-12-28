@@ -458,21 +458,21 @@ async fn mixed_client(imported: bool) -> MixedClient {
         .await
         .unwrap();
 
-    // Fresh-install naming defaults must be disabled with every format unset; a naming
+    // Fresh-install naming must be disabled; TV formats have defaults (#447). A naming
     // config that is *configured but disabled* must not perturb any basename assertion
     // below, since `rename_enabled` is the only automated-path gate that matters.
     let (code, tv_defaults) = request(&base, "GET", "/api/v1/tv/config/naming", Value::Null).await;
     assert_eq!(code, 200, "{tv_defaults}");
     assert_eq!(tv_defaults["rename_enabled"], false);
-    assert_eq!(tv_defaults["revision"], 1);
-    assert!(tv_defaults["standard_episode_format"].is_null());
+    assert_eq!(tv_defaults["revision"], 2);
+    assert!(tv_defaults["standard_episode_format"].is_string());
     let (code, movie_defaults) =
         request(&base, "GET", "/api/v1/movies/config/naming", Value::Null).await;
     assert_eq!(code, 200, "{movie_defaults}");
     assert_eq!(movie_defaults["rename_enabled"], false);
     assert_eq!(movie_defaults["revision"], 1);
     assert!(movie_defaults["standard_movie_format"].is_null());
-    let(code,v)=request(&base,"PUT","/api/v1/tv/config/naming",json!({"revision":1,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_episode_format":"DISABLED-{Series Title} S{season:00}E{episode:00}","daily_episode_format":null,"anime_episode_format":null,"series_folder_format":null,"season_folder_format":null,"specials_folder_format":null,"multi_episode_style":null})).await;
+    let(code,v)=request(&base,"PUT","/api/v1/tv/config/naming",json!({"revision":2,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_episode_format":"DISABLED-{Series Title} S{season:00}E{episode:00}","daily_episode_format":null,"anime_episode_format":null,"series_folder_format":null,"season_folder_format":null,"specials_folder_format":null,"multi_episode_style":null})).await;
     assert_eq!(code, 200, "{v}");
     let(code,v)=request(&base,"PUT","/api/v1/movies/config/naming",json!({"revision":1,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_movie_format":"DISABLED-{Movie Title}","movie_folder_format":null})).await;
     assert_eq!(code, 200, "{v}");
@@ -1190,6 +1190,7 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
     daily_series_completed_download_imports_and_renders_http().await;
     anime_series_completed_download_imports_and_renders_http().await;
     cross_type_numbering_completed_downloads_preserve_sources_http().await;
+    default_formats_rename_every_series_type_http().await;
 }
 
 // Runs after the existing HTTP scenario in the same test so the global import lease is serial.
@@ -2100,7 +2101,7 @@ async fn naming_renders_tv_destination_http() {
     install_naming_formats(&ctx).await;
     put_tv_naming(
         &ctx.base,
-        1,
+        2,
         true,
         Some("{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}] {[Custom Formats]}"),
         Some("DAILY-{Series Title}-S{season:00}E{episode:00}"),
@@ -2277,7 +2278,7 @@ async fn naming_null_format_falls_back_to_basename_not_another_column_http() {
     let ctx = naming_ctx(false, "standard", None).await;
     put_tv_naming(
         &ctx.base,
-        1,
+        2,
         true,
         None,
         Some("DAILY-{Series Title}-S{season:00}E{episode:00}"),
@@ -2290,6 +2291,8 @@ async fn naming_null_format_falls_back_to_basename_not_another_column_http() {
     let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
     let done = wait_status(&ctx.base, &path, "imported").await;
     assert_eq!(done["import_phase"], "complete");
+    // The kept name is explained, not silent (#447).
+    assert_eq!(done["reasons"], json!(["original_name_kept_no_format"]));
     let raw = "Harbor.S01E01.1080p.WEB-DL.mkv";
     assert_eq!(
         std::fs::read(ctx.root.join(raw)).unwrap(),
@@ -2340,7 +2343,7 @@ async fn naming_rendered_collision_uses_same_path_replacement_http() {
     assert_eq!(code, 200, "{v}");
     put_tv_naming(
         &ctx.base,
-        1,
+        2,
         true,
         Some("Collide S{season:00}E{episode:00}"),
         None,
@@ -2476,7 +2479,7 @@ async fn naming_resume_uses_captured_destination_not_reconfigured_one_http() {
     install_naming_formats(&ctx).await;
     put_tv_naming(
         &ctx.base,
-        1,
+        2,
         true,
         Some("CONFIG-A-{Series Title}-S{season:00}E{episode:00}-{Custom Formats}"),
         None,
@@ -2537,7 +2540,7 @@ async fn naming_resume_uses_captured_destination_not_reconfigured_one_http() {
     );
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         Some("CONFIG-B-{Series Title}-S{season:00}E{episode:00}"),
         None,
@@ -2594,7 +2597,7 @@ async fn naming_hostile_episode_title_renders_safely_http() {
     let ctx = naming_ctx(false, "standard", None).await;
     put_tv_naming(
         &ctx.base,
-        1,
+        2,
         true,
         Some("{Episode Title} S{season:00}E{episode:00}"),
         None,
@@ -2655,7 +2658,7 @@ async fn daily_series_completed_download_imports_and_renders_http() {
     let ctx = naming_ctx(false, "daily", Some("Harbor.2020.01.01.1080p.WEB-DL")).await;
     put_tv_naming(
         &ctx.base,
-        1,
+        2,
         true,
         None,
         Some("{Series Title} - {Air-Date} [{Quality Title}]"),
@@ -2669,6 +2672,8 @@ async fn daily_series_completed_download_imports_and_renders_http() {
     let done = wait_status(&ctx.base, &path, "imported").await;
     assert_eq!(done["import_phase"], "complete");
     assert_eq!(done["target"]["media_type"], "tv");
+    // Its own format named the file, so the empty standard format is no reason to report.
+    assert_eq!(done["reasons"], json!([]));
     let c = ctx.db.connect().await.unwrap();
     let file_id: Option<i64> = c
         .query("SELECT episode_file_id FROM episodes WHERE id=1", ())
@@ -2720,7 +2725,7 @@ async fn anime_series_completed_download_imports_and_renders_http() {
     let ctx = naming_ctx(false, "anime", Some("Harbor - 001 1080p WEB-DL")).await;
     put_tv_naming(
         &ctx.base,
-        1,
+        2,
         true,
         None,
         None,
@@ -2774,6 +2779,50 @@ async fn anime_series_completed_download_imports_and_renders_http() {
     ctx.shutdown().await;
 }
 
+/// #447: turning renaming on is enough for every series type, and an empty daily or anime format
+/// uses the standard one.
+async fn default_formats_rename_every_series_type_http() {
+    for (kind, stem, own_format) in [
+        ("standard", "Harbor.S01E01.1080p.WEB-DL", true),
+        ("daily", "Harbor.2020.01.01.1080p.WEB-DL", true),
+        ("anime", "Harbor - 001 1080p WEB-DL", true),
+        ("daily", "Harbor.2020.01.01.1080p.WEB-DL", false),
+        ("anime", "Harbor - 001 1080p WEB-DL", false),
+    ] {
+        let ctx = naming_ctx(false, kind, Some(stem)).await;
+        let route = "/api/v1/tv/config/naming";
+        let (_, mut naming) = request(&ctx.base, "GET", route, Value::Null).await;
+        naming["rename_enabled"] = json!(true);
+        if !own_format {
+            naming["daily_episode_format"] = Value::Null;
+            naming["anime_episode_format"] = Value::Null;
+        }
+        let (code, v) = request(&ctx.base, "PUT", route, naming).await;
+        assert_eq!(code, 200, "{v}");
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, v) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{v}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["reasons"], json!([]), "{kind}");
+        let names: Vec<_> = std::fs::read_dir(&ctx.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".mkv"))
+            .collect();
+        let start = if kind == "daily" && own_format {
+            "Harbor - 2020-01-01 - "
+        } else {
+            "Harbor - S01E01 - "
+        };
+        assert!(
+            names.len() == 1 && names[0].starts_with(start) && names[0].contains("[WEBDL-1080p]"),
+            "{kind} {names:?}"
+        );
+        ctx.shutdown().await;
+    }
+}
+
 // Keep these under the existing serial import fixture: native admission, receipt rechecks and
 // the final file association must all agree, without racing the process-wide import lease.
 async fn cross_type_numbering_completed_downloads_preserve_sources_http() {
@@ -2783,7 +2832,7 @@ async fn cross_type_numbering_completed_downloads_preserve_sources_http() {
         ("daily", "Harbor - 001 1080p WEB-DL"),
     ] {
         let ctx = naming_ctx(false, kind, Some(stem)).await;
-        put_tv_naming(&ctx.base, 1, false, None, None, None).await;
+        put_tv_naming(&ctx.base, 2, false, None, None, None).await;
         if kind == "anime" {
             let c = ctx.db.connect().await.unwrap();
             // The same-date special is deliberately unmonitored and lacks runtime/date-UTC;
@@ -2940,7 +2989,7 @@ async fn score_loss_after_rename_preserves_the_linked_file() {
         } else {
             put_tv_naming(
                 &ctx.base,
-                1,
+                2,
                 true,
                 Some("S{season:00}E{episode:00} renamed"),
                 None,
@@ -3007,7 +3056,7 @@ async fn search_revision_import_preserves_durable_origin_http() {
         } else {
             put_tv_naming(
                 &ctx.base,
-                1,
+                2,
                 true,
                 Some("{Series Title} S{season:00}E{episode:00} [{Quality Full}]"),
                 None,

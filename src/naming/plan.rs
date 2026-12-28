@@ -86,6 +86,8 @@ pub enum RenameReason {
     MissingExtension,
     InvalidFileFacts,
     NamingRenderFailed,
+    /// Renaming is on, but no format can name this file.
+    EpisodeFormatMissing,
     MultiEpisodeStyleRequired,
     NoLinkedEpisodes,
     InvalidEpisodeSet,
@@ -528,13 +530,18 @@ fn plan_file(
     }
     let first = &file.members[0];
     let stem = if settings.enabled {
-        let template = match series.kind.as_deref() {
-            Some("daily") => &settings.daily,
-            Some("anime") => &settings.anime,
+        let template = match super::episode_field(
+            series.kind.as_deref(),
+            file.members.iter().all(|m| m.air.is_some()),
+            settings.daily.as_ref().map(Template::uses_air_date),
+            settings.anime.is_some(),
+        ) {
+            TemplateField::DailyEpisode => &settings.daily,
+            TemplateField::AnimeEpisode => &settings.anime,
             _ => &settings.standard,
         }
         .as_ref()
-        .ok_or_else(|| unavailable(RenameReason::NamingRenderFailed))?;
+        .ok_or_else(|| unavailable(RenameReason::EpisodeFormatMissing))?;
         let facts = EpisodeSetNamingFacts {
             series_title: series.title.clone(),
             anime: series.kind.as_deref() == Some("anime"),

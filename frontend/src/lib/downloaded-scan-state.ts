@@ -341,6 +341,7 @@ export function cleanupResumeRequest(parent: DownloadedScanCommand): ScanCleanup
   return { inventory_revision: 1, expected_cleanup_resume_generation: parent.cleanup.resume_generation };
 }
 const REASON_TEXT: Record<string, string> = {
+  original_name_kept_no_format: 'Kept its original name: renaming is on, but no format is set in Settings → Naming',
   directory: 'Folder; its files are listed separately', symlink_not_followed: 'Links are not followed', special_file: 'Not a regular file',
   unsupported_file_type: 'Not a supported media file', excluded_media_path: 'Extras, samples and trailers are not imported',
   filename_target_mismatch: 'The file or its release folder names a different title or year', folder_target_mismatch: 'The release folder names different episodes than the file',

@@ -133,6 +133,7 @@
       <p>Reason: {reasons.join(', ').replaceAll('_', ' ')}</p>
       <details><summary>Diagnostic codes</summary><code>{reasons.join(', ')}</code></details>
     {/if}
+    {#if processing?.reasons.includes('original_name_kept_no_format')}<p>Renaming is on, but no format is set, so the file kept its original name. Set one in <a href={hashFor('naming')}>Naming settings</a>, then rename the title’s files.</p>{/if}
     {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>Remote path mappings in Providers</a>. Saving the mapping retries this import.</p>{/if}
     {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>Retry import</button>{/if}
     {#if receipt.not_before}<p>Next decision after {date(receipt.not_before)}.</p>{/if}

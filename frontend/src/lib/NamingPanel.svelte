@@ -188,12 +188,13 @@
         <fieldset disabled={busy || conflict || uncertain}><legend>TV filename formats</legend>
           <label>Standard episode format<input bind:value={standardEpisode} maxlength="1024" aria-describedby="preview-standard_episode_format" placeholder="{'{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-standard_episode_format">{previewLabel('standard_episode_format')}</p>
+          <p class="muted">If it is empty, episodes that need it keep their original file names.</p>
           <label>Daily episode format<input bind:value={dailyEpisode} maxlength="1024" aria-describedby="preview-daily_episode_format" placeholder="{'{Series Title} - {Air-Date} - {Episode Title} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-daily_episode_format">{previewLabel('daily_episode_format')}</p>
-          <p class="muted">Daily formats use the actual episode air dates.</p>
+          <p class="muted">Used for series of type Daily. If it is empty, or an episode has no air date for it, the standard format is used.</p>
           <label>Anime episode format<input bind:value={animeEpisode} maxlength="1024" aria-describedby="preview-anime_episode_format" placeholder="{'{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-anime_episode_format">{previewLabel('anime_episode_format')}</p>
-          <p class="muted">Anime formats also accept {'{absolute:000}'} when complete absolute numbering is available.</p>
+          <p class="muted">Used for series of type Anime. If it is empty, the standard format is used. Anime formats also accept {'{absolute:000}'} when complete absolute numbering is available.</p>
           <label>Multi-episode style<select bind:value={multiEpisodeStyle}><option value="">Not set</option><option value="0">Extend</option><option value="1">Duplicate</option><option value="2">Repeat</option><option value="3">Scene</option><option value="4">Range</option><option value="5">Prefixed range</option></select></label>
           <p class="muted">Choose how a filename represents several episodes. When renaming needs this setting, an unset style requires a choice before import.</p>
           {#if multiExamples.length && !previewLoading && !previewError && !previewSkipped}
@@ -226,6 +227,7 @@
         <fieldset disabled={busy || conflict || uncertain}><legend>Movie filename format</legend>
           <label>Standard movie format<input bind:value={standardMovie} maxlength="1024" aria-describedby="preview-standard_movie_format" placeholder="{'{Movie Title} ({Release Year}) {Edition Tags} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-standard_movie_format">{previewLabel('standard_movie_format')}</p>
+          <p class="muted">If it is empty, movies keep their original file names.</p>
         </fieldset>
         <fieldset disabled={busy || conflict || uncertain}><legend>Movie folder format</legend>
           <p class="muted">Folder templates are validated and previewed here but not yet used to create directories during automated import; imports still land in the existing library root.</p>

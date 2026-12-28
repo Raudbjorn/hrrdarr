@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import type { FolderRenamePreview, RenameCommand, RenameCommandDetail, TvRenamePreview } from './api.generated';
   import { getFolderRenamePreview, getTvRenamePreview } from './api';
+  import { hashFor } from './routes';
   import { renameFailures, cancelRename, changeIds, isTerminal, reasonText, runRename, summarize, selectedChangeIds } from './rename-state';
   let { seriesId, onrenamed }: { seriesId: number; onrenamed?: () => void } = $props();
   let loading = $state(false), opened = $state(false), error = $state('');
@@ -85,7 +86,7 @@
               <p>File {item.episode_file_id} · {item.status === 'blocked' ? 'Blocked' : 'Unavailable'}</p>
             {/if}
             <dl><dt>Existing path</dt><dd>{item.existing_path ?? 'Unavailable'}</dd><dt>Proposed path</dt><dd>{item.new_path ?? 'Unavailable'}</dd></dl>
-            {#each item.reasons as reason}<p class="reason">{reasonText[reason]}</p>{/each}
+            {#each item.reasons as reason}<p class="reason">{reasonText[reason]}{#if reason === 'episode_format_missing'} <a href={hashFor('naming')}>Open Naming settings</a>{/if}</p>{/each}
           </li>
         {/each}
       </ul>

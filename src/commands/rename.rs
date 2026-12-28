@@ -936,6 +936,7 @@ fn reason_code(r: RenameReason) -> &'static str {
         RenameReason::MissingExtension => "missing_extension",
         RenameReason::InvalidFileFacts => "invalid_file_facts",
         RenameReason::NamingRenderFailed => "naming_render_failed",
+        RenameReason::EpisodeFormatMissing => "episode_format_missing",
         RenameReason::MultiEpisodeStyleRequired => "multi_episode_style_required",
         RenameReason::NoLinkedEpisodes => "no_linked_episodes",
         RenameReason::InvalidEpisodeSet => "invalid_episode_set",

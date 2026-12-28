@@ -1249,7 +1249,9 @@ async fn advance_import(
         let current = read(&tx,item.receipt_id).await?;
         if !same_attempt(&current,&item) || !matches!(current.status,ProcessingStatus::Importing) { return Ok(None); }
         if current.import_phase.as_deref() == Some("complete") {
-            let reasons = path_reasons(&current.reasons,&[],PathReasonChange::Complete)?;
+            let mut reasons = path_reasons(&current.reasons,&[],PathReasonChange::Complete)?;
+            let moved = tx.query("SELECT source,destination FROM operations WHERE id=?",[operation.clone()]).await?.next().await?.ok_or_else(bad)?;
+            if crate::naming::destination::format_missing(&tx,media(&current.target),&moved.get::<String>(0)?,&moved.get::<String>(1)?).await? { reasons.push("original_name_kept_no_format".into()); }
             if tx.execute("UPDATE download_processing SET status='imported',resume_requested=0,error_code=NULL,reasons_json=?,updated_at=? WHERE candidate_id=? AND status='importing' AND total_preflight_attempts=?",params![encoded_reasons(&reasons)?,now()?,item.receipt_id.to_string(),item.total_preflight_attempts]).await? != 1 { return Err(conflict()); }
             changed(&tx,&current,crate::health::PathDiagnosticChange::Completion).await?;
             return Ok(None);

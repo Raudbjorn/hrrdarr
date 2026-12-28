@@ -2466,6 +2466,11 @@ async fn publish_in(
                     reasons = vec!["destination_too_long".into()];
                 }
                 Ok(path) => {
+                    if crate::naming::destination::format_missing(tx, claim.media, basename, &path)
+                        .await?
+                    {
+                        reasons.push("original_name_kept_no_format".into());
+                    }
                     destinations.insert(path.clone());
                     destination = Some(path);
                     selection = Some(k);

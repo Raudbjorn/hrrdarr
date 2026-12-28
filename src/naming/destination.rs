@@ -6,6 +6,7 @@
 use super::render::{
     self, EpisodeNamingFacts, MovieNamingFacts, RenderConfig, RenderFacts, TemplateField,
 };
+use crate::api::MediaDomain;
 use crate::db::MediaTarget;
 use libsql::{Connection, params};
 
@@ -249,20 +250,19 @@ pub(crate) async fn resolve_owned_destination_pin(
                 .await?
                 .ok_or_else(|| internal("target_missing"))?;
             let series_type: Option<String> = row.get(5)?;
-            let (field, template) = match series_type.as_deref() {
-                Some("daily") => (
-                    TemplateField::DailyEpisode,
-                    settings.get::<Option<String>>(5)?,
-                ),
-                Some("anime") => (
-                    TemplateField::AnimeEpisode,
-                    settings.get::<Option<String>>(6)?,
-                ),
-                _ => (
-                    TemplateField::StandardEpisode,
-                    settings.get::<Option<String>>(4)?,
-                ),
-            };
+            let field = super::episode_field(
+                series_type.as_deref(),
+                row.get::<Option<String>>(4)?.is_some(),
+                settings
+                    .get::<Option<String>>(5)?
+                    .map(|t| super::needs_air_date(&t)),
+                settings.get::<Option<String>>(6)?.is_some(),
+            );
+            let template: Option<String> = settings.get(match field {
+                TemplateField::DailyEpisode => 5,
+                TemplateField::AnimeEpisode => 6,
+                _ => 4,
+            })?;
             let Some(template) = template else {
                 *remembered = None;
                 return preserved(root, basename);
@@ -344,6 +344,34 @@ pub(crate) async fn resolve_owned_destination_pin(
             )
         }
     }
+}
+
+/// Whether an import kept its own name although renaming is on, because no format applied to it.
+/// Only the standard format can be the missing one: the other episode formats fall back to it.
+pub(crate) async fn format_missing(
+    c: &Connection,
+    domain: MediaDomain,
+    source: &str,
+    destination: &str,
+) -> libsql::Result<bool> {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+    if name(source) != name(destination) {
+        return Ok(false);
+    }
+    let (domain, column) = match domain {
+        MediaDomain::Tv => ("tv", "standard_episode_format"),
+        MediaDomain::Movies => ("movies", "standard_movie_format"),
+    };
+    Ok(c.query(
+        &format!(
+            "SELECT 1 FROM naming_settings WHERE domain=? AND rename_enabled=1 AND {column} IS NULL"
+        ),
+        [domain],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
 }
 
 /// Destination and policy snapshot for immutable scan inventory. The producer must
@@ -543,12 +571,19 @@ pub(crate) async fn preview_episode_set_destination_pin(
     }
     let settings=c.query("SELECT revision,rename_enabled,replace_illegal_characters,colon_replacement,custom_colon_replacement,standard_episode_format,daily_episode_format,anime_episode_format,multi_episode_style FROM naming_settings WHERE domain='tv'",()).await?.next().await?.ok_or_else(||internal("naming_settings_missing"))?;
     let naming_revision = settings.get(0)?;
-    let (field, column) = match series_type.as_deref() {
-        Some("daily") => (TemplateField::DailyEpisode, 6),
-        Some("anime") => (TemplateField::AnimeEpisode, 7),
-        _ => (TemplateField::StandardEpisode, 5),
-    };
-    let template: Option<String> = settings.get(column)?;
+    let field = super::episode_field(
+        series_type.as_deref(),
+        members.iter().all(|m| m.air_date.is_some()),
+        settings
+            .get::<Option<String>>(6)?
+            .map(|t| super::needs_air_date(&t)),
+        settings.get::<Option<String>>(7)?.is_some(),
+    );
+    let template: Option<String> = settings.get(match field {
+        TemplateField::DailyEpisode => 6,
+        TemplateField::AnimeEpisode => 7,
+        _ => 5,
+    })?;
     if settings.get::<i64>(1)? == 0 || template.is_none() {
         *remembered = None;
         return Ok(EpisodeSetDestination {

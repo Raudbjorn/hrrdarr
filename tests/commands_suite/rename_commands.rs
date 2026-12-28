@@ -242,6 +242,62 @@ fn worker(db: &Arc<Database>, api: &Api) -> impl std::future::Future<Output = co
     async move { commands::start(db, client).await.unwrap() }
 }
 
+/// #447: the default formats name every series type, and a missing one is called missing.
+#[tokio::test]
+async fn preview_uses_default_formats_for_every_series_type_and_names_a_missing_one() -> R {
+    let (_lock, s, _db, c, api) = setup().await?;
+    for (id, kind) in [(1, "standard"), (2, "daily"), (3, "anime")] {
+        let folder = format!("lib/Show {id}");
+        seed_series(&c, id, "Show", &s.s(&folder), None).await;
+        s.write(&format!("{folder}/raw.mkv"));
+        seed_file(&c, id, id, &s.s(&format!("{folder}/raw.mkv"))).await;
+        seed_episode(&c, id, id, 1, 1, "One", Some(id)).await;
+        c.execute("DELETE FROM library_settings WHERE series_id=?", [id])
+            .await?;
+        c.execute(
+            "INSERT INTO library_settings(media_type,series_id,series_type) VALUES('tv',?,?)",
+            params![id, kind],
+        )
+        .await?;
+    }
+    c.execute("UPDATE episodes SET air_date='2024-05-14' WHERE id=2", ())
+        .await?;
+    let first = async |id: i64| {
+        let path = format!("/api/v1/tv/rename-preview?series_id={id}");
+        api.ok("GET", &path, None, 200).await["items"][0].clone()
+    };
+    let set = async |change: &str| {
+        let sql =
+            format!("UPDATE naming_settings SET {change},revision=revision+1 WHERE domain='tv'");
+        c.execute(&sql, ()).await.unwrap();
+    };
+    let shown = async |id: i64| {
+        first(id).await["new_path"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned()
+    };
+    set("rename_enabled=1").await;
+    assert!(shown(1).await.starts_with("Show - S01E01 - One"));
+    assert!(shown(2).await.starts_with("Show - 2024-05-14 - One"));
+    assert!(shown(3).await.starts_with("Show - S01E01 - One"));
+    // A daily episode without an air date cannot use a format that needs one.
+    c.execute("UPDATE episodes SET air_date=NULL WHERE id=2", ())
+        .await?;
+    assert!(shown(2).await.starts_with("Show - S01E01 - One"));
+    set("daily_episode_format=NULL,anime_episode_format=NULL").await;
+    assert!(shown(2).await.starts_with("Show - S01E01 - One"));
+    assert!(shown(3).await.starts_with("Show - S01E01 - One"));
+    set("standard_episode_format=NULL").await;
+    for id in [1, 2, 3] {
+        assert_eq!(
+            first(id).await["reasons"],
+            json!(["episode_format_missing"])
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn tv_preview_groups_files_places_season_folders_and_reports_collisions() -> R {
     let (_lock, s, _db, c, api) = setup().await?;
