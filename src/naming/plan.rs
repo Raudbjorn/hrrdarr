@@ -735,6 +735,29 @@ pub(crate) async fn compute_tv(
             })
             .await
             .map_err(|_| busy())?;
+            // A correct name says nothing about a file that is gone.
+            let named: Vec<(usize, String)> = files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.unchanged)
+                .map(|(i, f)| (i, f.old_abs.clone()))
+                .collect();
+            let missing = tokio::task::spawn_blocking(move || {
+                named
+                    .into_iter()
+                    .filter(|(_, path)| {
+                        std::fs::symlink_metadata(path)
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    })
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(|_| busy())?;
+            for i in missing {
+                files[i].unchanged = false;
+                block(&mut files[i], RenameReason::SourceMissing);
+            }
             for (i, probe) in probes {
                 match probe {
                     fsops::Probe::Ready | fsops::Probe::CaseOnly => {}

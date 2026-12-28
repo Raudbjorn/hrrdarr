@@ -2162,6 +2162,12 @@ CREATE TABLE rss_hash_claims (
  candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  PRIMARY KEY(client_id,hash)
 );
+CREATE TABLE rss_rejected_matches (
+    candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
+    episode_id INTEGER REFERENCES episodes(id) ON DELETE CASCADE,
+    movie_id INTEGER REFERENCES movies(id) ON DELETE CASCADE,
+    CHECK ((episode_id IS NULL) <> (movie_id IS NULL))
+);
 CREATE TABLE rss_schedules (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -2313,7 +2319,10 @@ CREATE TABLE series (
  CHECK(runtime IS NULL OR (typeof(runtime)='integer' AND runtime BETWEEN 0 AND 2147483647)), original_language INTEGER
  CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 53)), imdb_id TEXT CHECK (imdb_id IS NULL OR (
     length(imdb_id) BETWEEN 9 AND 12 AND substr(imdb_id,1,2)='tt'
-    AND substr(imdb_id,3) NOT GLOB '*[^0-9]*' AND substr(imdb_id,3) GLOB '*[1-9]*')));
+    AND substr(imdb_id,3) NOT GLOB '*[^0-9]*' AND substr(imdb_id,3) GLOB '*[1-9]*')), overview TEXT CHECK(overview IS NULL OR
+    (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), first_aired TEXT CHECK(first_aired IS NULL OR
+    (length(first_aired)=10 AND date(first_aired,'+0 days') IS first_aired AND substr(first_aired,1,4)<>'0000')), certification TEXT CHECK(certification IS NULL OR
+    (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 1024 AND instr(certification,char(0))=0)), rating REAL CHECK(rating IS NULL OR (typeof(rating)='real' AND rating BETWEEN 0 AND 10)), tmdb_id INTEGER CHECK(tmdb_id IS NULL OR (typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 9007199254740991)));
 CREATE TABLE series_tags (
  series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
@@ -2766,6 +2775,8 @@ CREATE INDEX rss_movie_claims ON rss_candidates(movie_id,id)
  WHERE status IN ('prepared','submitting','reconciling','observed','needs_attention');
 CREATE UNIQUE INDEX rss_observed_remote_owned ON rss_candidates(client_id,observed_hash) WHERE observed_hash IS NOT NULL;
 CREATE INDEX rss_payload_live ON rss_candidates(length(private_payload)) WHERE private_payload IS NOT NULL;
+CREATE INDEX rss_rejected_by_episode ON rss_rejected_matches(episode_id);
+CREATE INDEX rss_rejected_by_movie ON rss_rejected_matches(movie_id);
 CREATE INDEX rss_retired_episode_file ON rss_candidate_imports(old_episode_file_id,retirement_state);
 CREATE INDEX rss_schedules_due ON rss_schedules(enabled,next_run_at);
 CREATE UNIQUE INDEX rss_schedules_selection ON rss_schedules(indexer_id,selection_kind,coalesce(client_id,''),media_type);
@@ -4943,6 +4954,12 @@ CREATE TRIGGER replaced_episode_file_path BEFORE UPDATE OF path ON episode_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=OLD.id)
  AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.old_episode_file_id=OLD.id AND i.retirement_state='pending' AND NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=OLD.id)
  AND (j.phase='committed' OR (j.phase='published' AND EXISTS(SELECT 1 FROM same_path_replacements x WHERE x.operation_id=j.operation_id AND x.state='installed') AND NEW.path=rtrim(json_extract(i.old_file_json,'$.path'),replace(json_extract(i.old_file_json,'$.path'),'/',''))||json_extract(i.old_file_json,'$.quarantine_name')||'/original')))
+ AND NOT (NEW.series_id=OLD.series_id
+  AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports u JOIN import_journal uj ON uj.operation_id=u.operation_id WHERE u.old_episode_file_id=OLD.id AND uj.phase!='complete')
+  AND EXISTS(SELECT 1 FROM series s WHERE s.id=OLD.series_id
+   AND substr(NEW.path,1,length(s.path)+1)=s.path||'/'
+   AND substr(OLD.path,1,length(s.path)+1)!=s.path||'/'
+   AND substr(OLD.path,length(s.path)-length(NEW.path))=substr(NEW.path,length(s.path)+1)))
 BEGIN SELECT RAISE(ABORT,'replaced episode path requires retirement checkpoint'); END;
 CREATE TRIGGER rescan_admit BEFORE INSERT ON rescan_commands
 BEGIN
@@ -5291,6 +5308,13 @@ BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
 CREATE TRIGGER rss_provider_changed AFTER UPDATE ON providers BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE indexer_id=OLD.id OR client_id=OLD.id;
 END;
+CREATE TRIGGER rss_rejected_match_admit BEFORE INSERT ON rss_rejected_matches BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND status='rejected'
+          AND command_id IS NOT NULL AND series_id IS NULL AND movie_id IS NULL
+          AND media_type=CASE WHEN NEW.movie_id IS NULL THEN 'tv' ELSE 'movies' END
+    ) THEN RAISE(ABORT,'invalid rejected RSS match') END;
+END;
 CREATE TRIGGER rss_schedule_bind AFTER INSERT ON rss_commands
 BEGIN
     INSERT INTO schedule_bindings
@@ -5501,6 +5525,12 @@ BEGIN SELECT RAISE(ABORT,'scan replacement cannot gain associations'); END;
 CREATE TRIGGER scan_old_episode_path BEFORE UPDATE OF path ON episode_files
 WHEN NEW.path IS NOT OLD.path AND EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=OLD.id AND (j.phase!='complete' OR r.retirement_state='quarantined'))
  AND NOT EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=OLD.id AND r.retirement_state='pending' AND NOT EXISTS(SELECT 1 FROM episodes WHERE episode_file_id=OLD.id) AND NEW.path=rtrim(json_extract(r.old_file_json,'$.path'),replace(json_extract(r.old_file_json,'$.path'),'/',''))||json_extract(r.old_file_json,'$.quarantine_name')||'/original' AND (j.phase='committed' OR (j.phase='published' AND EXISTS(SELECT 1 FROM same_path_replacements x WHERE x.operation_id=j.operation_id AND x.state='installed'))))
+ AND NOT (NEW.series_id=OLD.series_id
+  AND NOT EXISTS(SELECT 1 FROM scan_import_replacements u JOIN import_journal uj ON uj.operation_id=u.operation_id WHERE u.old_episode_file_id=OLD.id AND uj.phase!='complete')
+  AND EXISTS(SELECT 1 FROM series s WHERE s.id=OLD.series_id
+   AND substr(NEW.path,1,length(s.path)+1)=s.path||'/'
+   AND substr(OLD.path,1,length(s.path)+1)!=s.path||'/'
+   AND substr(OLD.path,length(s.path)-length(NEW.path))=substr(NEW.path,length(s.path)+1)))
 BEGIN SELECT RAISE(ABORT,'scan old path requires retirement checkpoint'); END;
 CREATE TRIGGER scan_old_episode_reattach BEFORE UPDATE OF episode_file_id ON episodes
 WHEN NEW.episode_file_id IS NOT OLD.episode_file_id AND EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=NEW.episode_file_id AND (j.phase!='complete' OR r.retirement_state='quarantined'))

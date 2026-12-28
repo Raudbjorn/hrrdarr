@@ -75,6 +75,33 @@ async fn execute_owned(db: &Arc<Database>, op: &str) -> Result<Operation> {
         }
     }
 }
+/// The replaced file's row moves with the series folder and in no other way.
+async fn retired_record_follows_only_its_series_folder(c: &libsql::Connection) {
+    let paths = "SELECT s.path||'|'||f.path FROM episode_files f JOIN series s ON s.id=f.series_id WHERE f.id=1";
+    let before = text(c, paths).await.unwrap();
+    let (folder, file) = before.split_once('|').unwrap();
+    let below = &file[folder.len()..];
+    c.execute("BEGIN IMMEDIATE", ()).await.unwrap();
+    let set = |path: String| c.execute("UPDATE episode_files SET path=? WHERE id=1", [path]);
+    let moved = format!("{folder}-renamed");
+    assert!(
+        set(format!("{moved}{below}")).await.is_err(),
+        "series still at its old path"
+    );
+    c.execute(
+        "UPDATE series SET path=?1 WHERE id=(SELECT series_id FROM episode_files WHERE id=1)",
+        [moved.clone()],
+    )
+    .await
+    .unwrap();
+    assert!(
+        set(format!("{moved}/other.mkv")).await.is_err(),
+        "another place below it"
+    );
+    set(format!("{moved}{below}")).await.unwrap();
+    c.execute("ROLLBACK", ()).await.unwrap();
+    assert_eq!(text(c, paths).await.unwrap(), before);
+}
 struct Case {
     dir: Scratch,
     db: Arc<Database>,
@@ -238,6 +265,9 @@ async fn recycled_upgrade_both_domains() {
         );
         assert!(!Path::new(&case.oldpath).exists());
         assert!(!case.artifact().exists(), "no library copy remains");
+        if !movie {
+            retired_record_follows_only_its_series_folder(&case.c().await).await;
+        }
         assert_eq!(
             std::fs::read(&case.destination).unwrap(),
             b"new-media-content"
