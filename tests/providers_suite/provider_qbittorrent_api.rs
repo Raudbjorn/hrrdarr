@@ -381,7 +381,9 @@ async fn shared_client_api_scopes_defaults_tests_reads_and_stale_results() -> Re
         .unwrap();
     assert_eq!(status, 409);
     let (_, current) = request(other, "GET", &route, "").await;
-    assert_eq!(current["test_status"], "never_tested");
+    // A rename preserves the authentication failure and rejects the stale probe.
+    assert_eq!(current["test_status"], "failure");
+    assert_eq!(current["last_test"]["error_code"], "authentication");
     // Config edits rebind existing incident history; the obsolete successful Test cannot recover it.
     for row in &mut history {
         row["revision"] = json!(2);

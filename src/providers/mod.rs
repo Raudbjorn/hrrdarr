@@ -3032,11 +3032,34 @@ pub(crate) async fn update_with_options(
     }
     write_scopes(&tx, &id, &input.config.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
+    if matches!(input.config.credentials, Change::Missing) {
+        keep_test(&tx, &id, &old).await?;
+    }
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
     changes.mark(&tx).await?;
     bounded(read(&tx, &id).await?.0)
     }.await;
     finish(tx, outcome).await
+}
+/// Every edit starts a new revision, and saved tests are bound to one. When the edit left the
+/// settings and credentials as they were tested (a rename, a priority, enabling), the last test
+/// still describes them: move it to the new revision instead of reporting "never tested".
+async fn keep_test(tx: &Connection, id: &str, old: &Provider) -> Result<()> {
+    let Some(test) = &old.last_test else {
+        return Ok(());
+    };
+    let (new, _) = read(tx, id).await?;
+    let text = |settings: &ProviderSettings| serde_json::to_string(settings).map_err(|_| corrupt());
+    if text(&new.settings)? != text(&old.settings)? {
+        return Ok(());
+    }
+    let status = match test.status {
+        TestStatus::Success => "success",
+        TestStatus::Failure => "failure",
+        TestStatus::NeverTested => return Ok(()),
+    };
+    tx.execute("INSERT INTO provider_tests(provider_id,config_revision,tested_at,status,error_code) VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET config_revision=excluded.config_revision,tested_at=excluded.tested_at,status=excluded.status,error_code=excluded.error_code",params![id,new.revision,test.tested_at,status,test.error_code.clone()]).await?;
+    Ok(())
 }
 async fn detail(
     State(context): State<Context>,

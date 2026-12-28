@@ -532,7 +532,9 @@ async fn draft_tests_preserve_state_bind_credentials_and_cover_all_providers() -
     )
     .await;
     assert_eq!(after["revision"], 2);
-    assert_eq!(after["test_status"], "never_tested");
+    // The rename retains the saved success while the bound draft is rejected.
+    assert_eq!(after["test_status"], "success");
+    assert_eq!(after["last_test"]["revision"], 2);
     // A protocol authentication failure cannot hide deletion of its revision-bound source while in flight.
     tokio::time::sleep(Duration::from_millis(110)).await;
     state.blocked.store(true, Ordering::SeqCst);
