@@ -1,6 +1,7 @@
 //! Native history, blocklist and download observations, scoped by the mount.
 //! Unsupported filters fail closed. Array reads never silently truncate.
 use super::*;
+mod history_facts;
 mod pending;
 mod receipts;
 mod removals;
@@ -231,40 +232,6 @@ impl Page {
     }
 }
 
-async fn series_ids(app: &Application, events: &[HistoryEvent]) -> Result<BTreeMap<i64, i32>> {
-    let mut parents = BTreeMap::new();
-    if !app.is_tv() || events.is_empty() {
-        return Ok(parents);
-    }
-    let episodes: Vec<_> = events
-        .iter()
-        .filter_map(|event| {
-            let target = match event {
-                HistoryEvent::NativeImport(e) => &e.target,
-                HistoryEvent::NativeDeletion(e) => &e.target,
-                HistoryEvent::SourceSnapshot(e) => &e.target,
-                HistoryEvent::NativeGrab(e) => &e.target,
-                HistoryEvent::NativeFailure(e) => &e.target,
-            };
-            if let MediaTarget::Episode(id) = target {
-                Some(*id)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let c = app.db.connect().await?;
-    let mut rows = c
-        .query(
-            "SELECT id,series_id FROM episodes WHERE id IN (SELECT value FROM json_each(?))",
-            [json!(episodes).to_string()],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        parents.insert(row.get(0)?, wire_id(row.get(1)?)?);
-    }
-    Ok(parents)
-}
 fn deleted(tv: bool) -> &'static str {
     if tv {
         "episodeFileDeleted"
@@ -286,7 +253,7 @@ fn receipt_key(e: &history::NativeReceiptEvent) -> Result<String> {
         e.policy_revision,
     ))
 }
-fn label(e: Event, tv: bool) -> &'static str {
+fn label(e: &Event, tv: bool) -> &'static str {
     match e {
         Event::Grabbed => "grabbed",
         Event::SeriesFolderImported => "seriesFolderImported",
@@ -329,9 +296,6 @@ fn take_event_types(query: Filters) -> Result<(Filters, Option<Vec<i64>>, usize)
     let event_types = if types.is_empty() { None } else { Some(types) };
     Ok((Ok(Query(rest)), event_types, raw_count))
 }
-fn et_allows(event_types: Option<&[i64]>, origin_type: i64) -> bool {
-    event_types.is_none_or(|types| types.contains(&origin_type))
-}
 async fn events(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
     let (query, event_types, raw_event_type_count) = take_event_types(query)?;
     let mut args = Args::new(query)?;
@@ -344,11 +308,16 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
     if page.asc || page.sort != "date" {
         return Err(bad());
     }
-    if action == "history"
-        && let Some(download) = args.take("downloadId")
+    let download = args.take("downloadId");
+    if let Some(id) = &download
+        && (action != "history"
+            || id.is_empty()
+            || id.len() > 256
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)))
     {
-        args.finish()?;
-        return receipts::by_download(&app, page, download, event_types.as_deref()).await;
+        return Err(bad());
     }
     let mut q = HistoryQuery {
         media_type: Some(app.domain),
@@ -366,6 +335,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
                 .transpose()?;
         }
         "movie" => q.movie_id = Some(args.required_id("movieId")?),
+        "history" if download.is_some() => {}
         "history" if app.is_tv() => {
             q.episode_id = args.id("episodeId")?;
             q.series_id = args.id("seriesIds")?;
@@ -374,31 +344,31 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         _ => return Err(bad()),
     }
     args.finish()?;
-    let data = history::read_page_with_receipts(app.db.clone(), q, event_types)
+    let data = history::read_page_with_receipts(app.db.clone(), q, event_types, download)
         .await
         .map_err(Failure)?;
     let mut items = vec![];
-    let parents = series_ids(&app, &data.items).await?;
-    for event in data.items {
-        let (key, media, mut record) = match event {
+    let facts = history_facts::Facts::load(&app, &data.items).await?;
+    for (index, event) in data.items.into_iter().enumerate() {
+        let (key, media, mut record) = match &event {
             HistoryEvent::NativeImport(e) => (
                 ids::digest(&("import", e.id))?,
-                e.target,
+                &e.target,
                 json!({"date":e.imported_at,"eventType":"downloadFolderImported","data":{"size":e.size_bytes.to_string()}}),
             ),
             HistoryEvent::NativeDeletion(e) => (
                 ids::digest(&("deletion", e.id))?,
-                e.target,
+                &e.target,
                 json!({"date":e.deleted_at,"eventType":deleted(app.is_tv()),"data":{"reason":e.reason}}),
             ),
             HistoryEvent::SourceSnapshot(e) => (
-                ids::digest(&("snapshot", e.id))?,
-                e.target,
-                json!({"date":e.occurred_at,"eventType":label(e.event_type,app.is_tv()),"sourceTitle":e.source_title,"downloadId":e.download_id,"data":{}}),
+                ids::digest(&("snapshot", &e.id))?,
+                &e.target,
+                json!({"date":e.occurred_at,"eventType":label(&e.event_type,app.is_tv()),"sourceTitle":e.source_title,"downloadId":e.download_id,"data":{}}),
             ),
             HistoryEvent::NativeGrab(e) => (
-                receipt_key(&e)?,
-                e.target,
+                receipt_key(e)?,
+                &e.target,
                 json!({"date":e.observed_at,"eventType":"grabbed","sourceTitle":e.title,"downloadId":e.hash,"data":{}}),
             ),
             HistoryEvent::NativeFailure(e) => {
@@ -407,17 +377,18 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
                     .map_err(|_| unavailable())?
                     .timestamp();
                 (
-                    ids::digest(&("failure", &receipt_key(&e)?, seconds))?,
-                    e.target,
+                    ids::digest(&("failure", &receipt_key(e)?, seconds))?,
+                    &e.target,
                     json!({"date":failed,"eventType":"downloadFailed","sourceTitle":e.title,"downloadId":e.hash,"data":{}}),
                 )
             }
         };
+        facts.fill(&app, index, &event, &mut record);
         match media {
-            MediaTarget::Movie(id) if !app.is_tv() => record["movieId"] = json!(wire_id(id)?),
+            MediaTarget::Movie(id) if !app.is_tv() => record["movieId"] = json!(wire_id(*id)?),
             MediaTarget::Episode(id) if app.is_tv() => {
-                record["episodeId"] = json!(wire_id(id)?);
-                record["seriesId"] = json!(parents.get(&id).ok_or_else(unavailable)?);
+                record["episodeId"] = json!(wire_id(*id)?);
+                record["seriesId"] = json!(facts.series(index)?);
             }
             _ => return Err(unavailable()),
         }
