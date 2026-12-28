@@ -331,6 +331,8 @@ mod tests {
             minimum_free_space_mib: 100,
             download_client_working_folders: prefix.into(),
             use_hardlinks: true,
+            import_extra_files: false,
+            extra_file_extensions: "srt".into(),
         }
     }
     #[test]
@@ -402,5 +404,30 @@ mod tests {
         // Prefixes are literal comparisons, never executable paths. Preserve even
         // an inert NUL prefix rather than silently rewriting imported intent.
         assert_eq!(canonical_working_folders("a\n\t\0").unwrap(), "a\n\t\0");
+    }
+
+    #[test]
+    fn extra_extensions_are_normalized_and_never_name_a_video() {
+        for (raw, expected) in [
+            ("srt", Some("srt")),
+            (" SRT, .sub,,srt ", Some("srt,sub")),
+            ("", Some("srt")),
+            (" , ", Some("srt")),
+            ("srt,mkv", None),
+            ("s/rt", None),
+            ("..srt", None),
+            ("averyveryverylongone", None),
+        ] {
+            assert_eq!(
+                canonical_extra_extensions(raw).ok().as_deref(),
+                expected,
+                "{raw:?}"
+            );
+        }
+        let many = (0..=MAX_EXTRA_EXTENSIONS)
+            .map(|n| format!("x{n}"))
+            .collect::<Vec<_>>();
+        assert!(canonical_extra_extensions(&many.join(",")).is_err());
+        assert!(canonical_extra_extensions(&many[1..].join(",")).is_ok());
     }
 }
