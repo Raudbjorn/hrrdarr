@@ -217,6 +217,16 @@ pub(crate) async fn identity(c: &Connection, target: &MediaTarget) -> Result<Str
     };
     serde_json::to_string(&value).map_err(|_| bad())
 }
+async fn require_tags(c: &Connection, indexer: Uuid, target: &MediaTarget) -> Result<()> {
+    let media = target_parts(target).0;
+    let owner = crate::providers::search_owner(c, media, target_id(target))
+        .await?
+        .ok_or(Error(StatusCode::CONFLICT, "target_changed"))?;
+    if !crate::providers::indexer_matches_owner(c, indexer, media, owner).await? {
+        return Err(Error(StatusCode::CONFLICT, "tag_mismatch"));
+    }
+    Ok(())
+}
 async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
     let stored = c
         .query(
@@ -237,6 +247,7 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
         .ok_or_else(bad)?;
     // Policy and Wanted eligibility can stop dispatch, but cannot revoke an observed receipt.
     if command.selected_candidate_status.as_deref() != Some("observed") {
+        require_tags(c, command.source.indexer_id, &command.target).await?;
         if !stored.get::<bool>(1)? {
             return Err(Error(StatusCode::CONFLICT, "provider_changed"));
         }
@@ -505,6 +516,7 @@ pub(crate) async fn admit(
             Err(e) => return Err(e),
         }
         preflight(&tx, &s.client, source, input.mode).await?;
+        require_tags(&tx, source.indexer_id, &input.target).await?;
         let captured = identity(&tx, &input.target).await?;
         // A refresh can land between computing the reuse key and acquiring the writer.
         if expected_identity.is_some_and(|expected| expected != captured) {
@@ -851,6 +863,7 @@ pub(crate) struct WantedAdmission {
     pub replayed: bool,
     pub matched: Option<u32>,
     pub skipped_active: Option<u32>,
+    pub deferred: u32,
     pub children: Vec<WantedChild>,
 }
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -950,7 +963,7 @@ async fn wanted_receipt(
 ) -> Result<Option<WantedAdmission>> {
     let Some(row) = c
         .query(
-            "SELECT media_type,digest,matched,skipped_active FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
+            "SELECT media_type,digest,matched,skipped_active,deferred FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
             params![request_id.to_string(), now],
         )
         .await?
@@ -1007,6 +1020,7 @@ async fn wanted_receipt(
         replayed: true,
         matched: Some(matched as u32),
         skipped_active: Some(skipped as u32),
+        deferred: u32::try_from(row.get::<i64>(4)?).map_err(|_| bad())?,
         children,
     }))
 }
@@ -1040,7 +1054,7 @@ where
         priority,
         skip_active,
         None,
-        select,
+        async move |c: &Connection, now| Ok((select(c, now).await?, None)),
     )
     .await
 }
@@ -1058,7 +1072,7 @@ pub(crate) async fn admit_wanted_scoped<F>(
     select: F,
 ) -> Result<WantedAdmission>
 where
-    F: AsyncFnOnce(&Connection, i64) -> Result<Vec<i64>>,
+    F: AsyncFnOnce(&Connection, i64) -> Result<(Vec<i64>, Option<u32>)>,
 {
     let media = source.media_type;
     let source = source.normalize()?;
@@ -1126,6 +1140,7 @@ where
                 replayed: true,
                 matched: None,
                 skipped_active: None,
+                deferred: 0,
                 children,
             });
         }
@@ -1136,7 +1151,7 @@ where
         )
         .await?;
         preflight(&tx, client, source, mode).await?;
-        let mut ids = select(&*tx, timestamp).await?;
+        let (mut ids, list_total) = select(&*tx, timestamp).await?;
         let mut seen = std::collections::BTreeSet::new();
         ids.retain(|id| seen.insert(*id));
         if ids.len() > MAX_WANTED_TARGETS {
@@ -1163,9 +1178,16 @@ where
             }
             ids.retain(|id| !active.contains(id));
         }
-        if command_capacity(&tx).await? + ids.len() as i64 > MAX_COMMANDS {
-            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+        let skipped = matched - ids.len();
+        let free = (MAX_COMMANDS - command_capacity(&tx).await?).max(0) as usize;
+        if ids.len() > free {
+            if list_total.is_none() || free == 0 {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+            }
+            ids.truncate(free);
         }
+        let matched = skipped + ids.len();
+        let deferred = list_total.unwrap_or(matched as u32) - matched as u32;
         let live = tx
             .query(
                 "SELECT count(*),coalesce(sum(admitted),0) FROM wanted_search_receipts WHERE expires_at>?",
@@ -1200,7 +1222,7 @@ where
         // Same transaction as the children: either the whole admission and its receipt exist, or
         // neither does. An empty result is recorded like any other.
         tx.execute(
-            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at,deferred)VALUES(?,?,?,?,?,?,?,?,?)",
             params![
                 request_id.to_string(),
                 domain(media),
@@ -1209,7 +1231,8 @@ where
                 (matched - ids.len()) as i64,
                 ids.len() as i64,
                 timestamp,
-                timestamp + WANTED_RECEIPT_SECONDS
+                timestamp + WANTED_RECEIPT_SECONDS,
+                i64::from(deferred)
             ],
         )
         .await?;
@@ -1223,7 +1246,8 @@ where
         Ok(WantedAdmission {
             replayed: false,
             matched: Some(matched as u32),
-            skipped_active: Some((matched - ids.len()) as u32),
+            skipped_active: Some(skipped as u32),
+            deferred,
             children,
         })
     }
@@ -1828,6 +1852,8 @@ async fn settle_failure(db: &Database, command: &SearchCommand, code: &str) -> R
     };
     let code = match code {
         "command_storage_error" => "storage_error",
+        // The durable error enum groups changes to target eligibility.
+        "tag_mismatch" => "target_changed",
         "invalid_command_request" => "invalid_release",
         v @ ("interrupted"
         | "storage_error"

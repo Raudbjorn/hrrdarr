@@ -2,7 +2,7 @@
 // import roots and movie Slack URLs. 0129 adds both outage predicates. Both
 // scopes exceed one page. 0136 adds two readiness checks per domain and two
 // movie-only settings checks. 0153 adds eight common, one TV and two movie
-// checks (TV 29, movies 34). Keep this inventory independent of API responses.
+// checks. 0181 adds TV season folders (TV 30, movies 34). Keep this inventory independent of API responses.
 import assert from 'node:assert/strict';
 
 const common = [
@@ -15,7 +15,7 @@ const common = [
 ];
 export const identities = ['movies','tv'].flatMap(domain=>common.map(key=>domain+':'+key))
   .concat('movies:collection_root_folder','movies:movie_folder_naming','movies:ptp_old_settings','movies:slack_url',
-    'movies:release_branch','movies:sqlite_version','tv:password_reset_token').sort();
+    'movies:release_branch','movies:sqlite_version','tv:password_reset_token','tv:season_folder_naming').sort();
 const keyOf = value => value.scope+':'+value.check_key;
 const expected = scope => identities.filter(value=>scope==='all'||value.startsWith(scope+':'));
 export const identity = check => keyOf(check.identity);

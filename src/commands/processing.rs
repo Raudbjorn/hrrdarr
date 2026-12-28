@@ -552,6 +552,48 @@ async fn handoff_only(c: &Connection, provider_id: Uuid) -> Result<bool> {
     .is_some())
 }
 
+async fn requeue(
+    c: &Connection,
+    item: &DownloadProcessing,
+    policy_revision: i64,
+    timestamp: i64,
+) -> Result<()> {
+    let reasons = path_reasons(&item.reasons, &[], PathReasonChange::Preserve)?;
+    c.execute("UPDATE download_processing SET status='queued',policy_revision=?,preflight_attempts=0,error_code=NULL,reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=?",params![policy_revision,encoded_reasons(&reasons)?,timestamp,timestamp,item.receipt_id.to_string()]).await?;
+    changed(c, item, crate::health::PathDiagnosticChange::Progress).await
+}
+/// A saved mapping may be the one these imports were waiting for, so each is checked once more.
+/// One that still has no usable path blocks again. The newest 100 are taken, as in one retry.
+pub(crate) async fn requeue_mapping_blocked(
+    c: &Connection,
+    media: MediaDomain,
+    host: &str,
+) -> Result<()> {
+    let mut rows = c.query("SELECT d.candidate_id,p.revision,v.endpoint FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id WHERE d.status='blocked' AND d.error_code IN ('path_mapping_missing','path_mapping_changed') AND r.media_type=? AND r.status='observed' AND p.enabled=1 AND p.provider_revision=r.client_revision AND v.enabled=1 AND v.revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id) ORDER BY d.created_at DESC,d.candidate_id DESC LIMIT 100",[domain(media)]).await?;
+    let mut waiting = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let endpoint = row.get::<String>(2)?;
+        if !url::Url::parse(&endpoint)
+            .ok()
+            .and_then(|url| crate::remote_paths::host(url.host_str()?).ok())
+            .is_some_and(|value| value == host)
+        {
+            continue;
+        }
+        let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?;
+        waiting.push((id, row.get::<i64>(1)?));
+    }
+    drop(rows);
+    let timestamp = now()?;
+    for (id, revision) in waiting {
+        // A downloaded-folder scan continues its own receipts.
+        if !scan_reserved(c, id).await? {
+            requeue(c, &read(c, id).await?, revision, timestamp).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn process(
     State(db): State<Arc<Database>>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
@@ -604,9 +646,7 @@ async fn process(
                 let revision = policy.revision.ok_or_else(bad)?;
                 if let Some(item) = existing {
                     if matches!(item.status,ProcessingStatus::Blocked|ProcessingStatus::Cancelled) {
-                        let reasons = path_reasons(&item.reasons,&[],PathReasonChange::Preserve)?;
-                        tx.execute("UPDATE download_processing SET status='queued',policy_revision=?,preflight_attempts=0,error_code=NULL,reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=?",params![revision,encoded_reasons(&reasons)?,timestamp,timestamp,id.to_string()]).await?;
-                        changed(&tx,&item,crate::health::PathDiagnosticChange::Progress).await?;
+                        requeue(&tx,&item,revision,timestamp).await?;
                     }
                 } else {
                     tx.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)VALUES(?,?,'queued',?,?,?)",params![id.to_string(),revision,timestamp,timestamp,timestamp]).await?;
@@ -805,8 +845,8 @@ fn same_attempt(current: &DownloadProcessing, captured: &DownloadProcessing) -> 
         && current.operation_id == captured.operation_id
 }
 struct MappingFence {
-    id: i64,
-    revision: i64,
+    mapping: Option<crate::remote_paths::MappingRef>,
+    path: String,
     host: String,
 }
 async fn blocked(
@@ -868,7 +908,15 @@ async fn failure_in(
         Err(error) => return Err(error),
     };
     if authorized && let Some(mapping) = mapping {
-        let matches = c.query("SELECT 1 FROM remote_path_mappings WHERE id=? AND revision=? AND host=? AND media_type=?",params![mapping.id,mapping.revision,mapping.host.clone(),domain(media(&item.target))]).await?.next().await?.is_some();
+        let matches = crate::remote_paths::still_selected(
+            c,
+            media(&item.target),
+            &mapping.host,
+            &mapping.path,
+            mapping.mapping,
+        )
+        .await
+        .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "command_storage_error"))?;
         if !matches {
             code = "path_mapping_changed";
             reasons = vec![code.into()];
@@ -1068,11 +1116,14 @@ async fn preflight(
             )
             .await
             .map_err(|_| Error(StatusCode::CONFLICT, "path_mapping_missing"))?;
-            let (Some(mapping_id), Some(mapping_revision)) =
-                // Watch-folder files already live on this host. Require an explicit
-                // mapping fence, but never let it redirect a verified local file.
-                (mapped.mapping_id.filter(|_| !observed.local_watch || mapped.output==path), mapped.mapping_revision)
-            else {
+            // Watch-folder files already live on this host: a mapping never redirects a verified
+            // local file. Without a mapping, the client's path must exist here as it is.
+            let mapping = mapped.mapping();
+            let usable = match mapping {
+                Some(_) => !observed.local_watch || mapped.output == path,
+                None => crate::remote_paths::exists_unmapped(&observed.host, &mapped.output).await,
+            };
+            if !usable {
                 blocked(
                     &c,
                     item,
@@ -1082,7 +1133,7 @@ async fn preflight(
                 )
                 .await?;
                 return Ok(());
-            };
+            }
             let destination = match crate::naming::destination::resolve_owned_destination(
                 &c,
                 &target,
@@ -1145,8 +1196,7 @@ async fn preflight(
                 edition: facts.edition,
                 policy_revision: item.policy_revision,
                 total_preflight_attempts: item.total_preflight_attempts,
-                mapping_id,
-                mapping_revision,
+                mapping,
                 host: observed.host.clone(),
             });
         } else {
@@ -1166,8 +1216,8 @@ async fn preflight(
     };
     // Recheck captured mapping facts inside failure persistence; old mapped failures cannot replace newer facts.
     let mapping = MappingFence {
-        id: input.mapping_id,
-        revision: input.mapping_revision,
+        mapping: input.mapping,
+        path: input.source.clone(),
         host: input.host.clone(),
     };
     if let Err(error) = crate::import::prepare_owned(db.clone(), input).await {
@@ -1753,8 +1803,8 @@ mod path_diagnostics_tests {
         retry(&db, &item).await?;
         let item = admitted(&c, item.receipt_id).await?;
         let mapping = MappingFence {
-            id: 1,
-            revision: 1,
+            mapping: Some(crate::remote_paths::MappingRef { id: 1, revision: 1 }),
+            path: "/source".into(),
             host: "fixture.invalid".into(),
         };
         c.execute(

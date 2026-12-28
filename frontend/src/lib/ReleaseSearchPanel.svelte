@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import SearchGrabPanel from './SearchGrabPanel.svelte';
   import type { ApiPage, EvaluatedRelease, Provider, MediaTarget, ReleaseSearchPage, ReleaseTarget, IndexerContinuation, MediaDomain } from './api.generated';
-  import { getProvider, listProviders, searchReleases } from './api';
+  import { listProviders, searchReleases } from './api';
   import { formatBytes } from './backup-view';
   import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
   import { releaseReason } from './release-reasons';
@@ -18,17 +18,12 @@
   async function loadProviders(offset=0, reload=false) {
     if(loading || busy)return;
     loading=true; error='';
-    const response=await listProviders(offset);
+    const response=await listProviders(offset,target);
     if(!alive)return;
     if(response.ok) {
       providers=response.data;
       if(chosen) {
-        let current=providers.items.find(item=>item.id===chosen?.id);
-        if(!current && reload) {
-          const detail=await getProvider(chosen.id);
-          if(!alive)return;
-          if(detail.ok)current=detail.data;else error=detail.error;
-        }
+        const current=providers.items.find(item=>item.id===chosen?.id);
         if((current || reload) && (!current || !eligible(current) || current.revision!==chosen.revision)) {
           chosen=null; result=null; error ||= 'The selected indexer changed. Choose an eligible indexer again.';
         }

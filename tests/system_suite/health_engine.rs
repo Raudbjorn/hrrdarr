@@ -27,7 +27,7 @@ async fn request(
     let text = r.text().await.unwrap();
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
-// TV now has 29 checks. Equal-value CDH saves also invalidate the second page.
+// TV now has 30 checks. Equal-value CDH saves also invalidate the second page.
 async fn tv_checks(client: &reqwest::Client, base: &str) -> Value {
     let mut checks = Vec::new();
     for offset in [0, 16] {
@@ -42,7 +42,7 @@ async fn tv_checks(client: &reqwest::Client, base: &str) -> Value {
         assert_eq!(status, 200);
         checks.extend_from_slice(page["checks"].as_array().unwrap());
     }
-    assert_eq!(checks.len(), 29);
+    assert_eq!(checks.len(), 30);
     Value::Array(checks)
 }
 async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
@@ -51,9 +51,9 @@ async fn wait_current(client: &reqwest::Client, base: &str) -> Value {
             let (status, v) =
                 request(client, base, reqwest::Method::GET, "/api/v1/health", None).await;
             assert_eq!(status, 200);
-            // Reasoning: 0153 adds 19 client and deployment checks which must also settle.
-            if v["summary"]["current"] == 63 {
-                // All 63 checks span four pages. Assertions need both complete domains.
+            // Reasoning: 0181 adds the TV season folder check which must also settle.
+            if v["summary"]["current"] == 64 {
+                // All 64 checks span four pages. Assertions need both complete domains.
                 let mut v = v;
                 for offset in [16, 32, 48] {
                     let (status, page) = request(
@@ -102,7 +102,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
     assert_eq!(status, 200);
     // Reasoning: 0051 adds download_client_backoff per domain to the eighteen existing identities.
-    assert_eq!(fresh["summary"]["never_run"], 63); // Reasoning: 0153 adds 19 client and deployment checks.
+    assert_eq!(fresh["summary"]["never_run"], 64); // Reasoning: 0181 adds the TV season folder check.
     let identities = |rows: &Value| {
         rows.as_array()
             .unwrap()
@@ -161,12 +161,13 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
             ("movies".to_owned(), "sqlite_version".to_owned()),
             ("movies".to_owned(), "release_branch".to_owned()),
             ("tv".to_owned(), "password_reset_token".to_owned()),
+            ("tv".to_owned(), "season_folder_naming".to_owned()),
         ])
         .collect::<std::collections::BTreeSet<_>>();
-    // 0153 spans four API pages. Check every exact identity, including domain-only predicates.
+    // 0181 spans four API pages. Check every exact identity, including domain-only predicates.
     assert_eq!(fresh["checks"].as_array().unwrap().len(), 16);
     let mut actual = identities(&fresh["checks"]);
-    for (offset, size) in [(16, 16), (32, 16), (48, 15)] {
+    for (offset, size) in [(16, 16), (32, 16), (48, 16)] {
         let (status, page) = request(
             &client,
             &base,
@@ -249,8 +250,8 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         None,
     )
     .await;
-    // Reasoning: 0153 adds 19 identities. Compare all 63 members exactly.
-    assert_eq!(detail["members"].as_array().unwrap().len(), 63); // Reasoning: 0153 adds 19 client and deployment checks.
+    // Reasoning: 0181 adds the TV season folder check. Compare all 64 members exactly.
+    assert_eq!(detail["members"].as_array().unwrap().len(), 64); // Reasoning: 0181 adds the TV season folder check.
     assert_eq!(identities(&detail["members"]), expected);
     let (_, filtered) = request(
         &client,
