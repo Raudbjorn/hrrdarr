@@ -164,8 +164,8 @@ private. See [host configuration](docs/host-api.md).
 4. Use **Sign out** before leaving a shared browser. Sign back in with the same username
    and password. Sessions expire after eight hours or when the process restarts. If a
    session ends during a save, sign in and check the saved state before trying again.
-   Keep the tab open. The app keeps a second session proof in origin-specific tab
-   storage. A new tab or a reload with tab storage disabled can require sign-in again.
+   The tabs of one browser share the session: signing in or out in one tab applies to
+   all of them. With site storage blocked, each tab and each reload needs its own sign-in.
 
 [HTTP Basic](docs/host-api.md#http-basic-sign-in) and
 [OpenID Connect](docs/host-api.md#openid-connect-sign-in) are optional ways to
