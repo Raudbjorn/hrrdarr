@@ -145,6 +145,17 @@ try{
  assert.equal('imdb_id' in (await lists())[0].settings,false);
  await panel.getByRole('button',{name:'Delete Film feed',exact:true}).click();
  await panel.getByText('Import list "Film feed" deleted.').waitFor();
+ // A record-only sync stores both new movies as pending even though the run succeeded.
+ await addList('Custom list','movies');
+ const record=panel.getByRole('form',{name:'Add Custom list'});
+ await record.getByLabel('Name',{exact:true}).fill('Record movies');
+ await record.getByLabel(/^List URL/).fill(`${fixture.list_origin}/feed/movies`);
+ await record.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await record.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByRole('button',{name:'Sync now Record movies',exact:true}).click();
+ await status('Record movies').getByText(/^Succeeded: fetched 2, .*pending 2\.$/).waitFor();
+ await panel.getByRole('button',{name:'Delete Record movies',exact:true}).click();
+ await panel.getByText('Import list "Record movies" deleted.').waitFor();
  await addList('Plex Watchlist RSS','movies');
  const rss=panel.getByRole('form',{name:'Add Plex Watchlist RSS'});
  assert.equal(await rss.getByLabel(/^Watchlist RSS URL/).getAttribute('type'),'password');

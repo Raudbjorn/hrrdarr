@@ -125,8 +125,13 @@ test('test and run outcomes are summarised without remote content',()=>{
   const run={id:ID,list_id:ID,media_type:'tv',origin:'manual',status:'succeeded',fetched:true,attempts:1,items_fetched:2,added:2,existing:0,excluded:0,unresolved:0,failed:0,pending:0,error_code:null,created_at:1,started_at:1,completed_at:2};
   assert.match(describeRun(run),/Succeeded: fetched 2, added 2/);
   // A retained unresolved item is fetched again without a new outcome. Pending belongs to the live list.
-  const partial={...run,items_fetched:3,added:0,failed:2,pending:4};
+  const partial={...run,items_fetched:3,added:0,failed:2,pending:0};
   assert.equal(describeRun(partial),'Completed with 2 failures: fetched 3, added 0, already in library 0, excluded 0, unresolved 0, failed 2, pending 0, unchanged 1.');
+  // Record-only runs finish without processing new items. Older snapshots have no stored pending count.
+  const recorded={...run,added:0,pending:2};
+  assert.match(describeRun(recorded),/pending 2\.$/);
+  assert.match(describeRun({...recorded,pending:1}),/pending 1, unchanged 1\.$/);
+  assert.match(describeRun({...partial,pending:4},false),/pending or unchanged 1\.$/);
   assert.match(describeRun({...partial,failed:1}),/^Completed with 1 failure:/);
   assert.match(describeRun({...run,status:'queued'}),/Queued/);assert.match(describeRun({...run,status:'running',pending:1}),/Running.*pending 1/);
   assert.match(describeRun({...run,status:'failed',error_code:'invalid_response'}),/Failed: .*not a valid list/);

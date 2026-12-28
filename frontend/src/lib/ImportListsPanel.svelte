@@ -647,9 +647,10 @@
             </div>
           {/if}
           {#if historyFor===l.id}
+            {@const snapshot=history.find(h=>h.fetched)}
             <div role="group" aria-label={`Recent syncs for ${l.name}`} class="sub">
               {#if historyError}<p role="alert">{historyError}</p>{/if}
-              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
+              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h,h===snapshot)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
             </div>
           {/if}
           {#if itemsFor?.id===l.id}
