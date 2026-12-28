@@ -644,7 +644,8 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
             ("release_profile_domains", "release_profile_storage_error"),
             ("delay_profile_domains", "delay_profile_storage_error"),
             ("revision_policies", "revision_policy_storage_error"),
-            ("episodes", "release_storage_error"),
+            // Reading the candidate itself joins its episodes, for the name it is shown under.
+            ("episodes", "command_storage_error"),
             ("quality_profile_items", "release_storage_error"),
             ("custom_formats", "release_storage_error"),
             ("series_tags", "release_profile_storage_error"),
