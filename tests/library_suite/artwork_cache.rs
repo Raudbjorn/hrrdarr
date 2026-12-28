@@ -1134,3 +1134,82 @@ async fn collection_thumbnail_preserves_the_original_and_tracks_content() -> Tes
     assert_eq!(env.status("/api/v1/artwork/movie/10/thumbnail").await, 404);
     Ok(())
 }
+
+/// A photograph-like WebP with the given size and shade.
+fn picture(width: u32, height: u32, shade: u8) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(width, height, |x, y| image::Rgb([x as u8, y as u8, shade]))
+        .write_to(&mut bytes, image::ImageFormat::WebP)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[tokio::test]
+async fn titles_and_people_have_small_copies_and_a_local_poster_comes_first() -> TestResult {
+    let env = Env::new().await?;
+    let webp = |bytes| Reply::Image {
+        mime: "image/webp",
+        bytes,
+        etag: None,
+    };
+    let face = "https://image.tmdb.org/t/p/original/face.webp";
+    let film = ArtworkOwner::movie(101).unwrap();
+    env.fixture.set(POSTER_PATH, webp(picture(900, 1350, 0)));
+    env.fixture.set(
+        "/image.tmdb.org/t/p/original/face.webp",
+        webp(picture(100, 150, 0)),
+    );
+    env.record(film, &[(CoverType::Poster, POSTER)]).await;
+    let person = ArtworkOwner::person(5).unwrap();
+    env.record(person, &[(CoverType::Headshot, face)]).await;
+    let small = async |path: &str| {
+        let reply = env.get(path).await;
+        assert_eq!(reply.status(), 200, "{path}");
+        assert_eq!(reply.headers()["content-type"], "image/jpeg");
+        let private = reply.headers()["cache-control"] == "private, no-store";
+        let decoded = image::load_from_memory(&reply.bytes().await.unwrap()).unwrap();
+        (
+            decoded.width(),
+            decoded.height(),
+            decoded.to_rgb8().get_pixel(0, 0)[2],
+            private,
+        )
+    };
+    let path = "/api/v1/artwork/movie/101/thumbnail";
+    let (width, height, blue, private) = small(path).await;
+    assert_eq!((width, height, private), (192, 288, false));
+    assert!(blue < 40, "{blue}");
+    // An original smaller than the box is not enlarged.
+    let (width, height, ..) = small("/api/v1/artwork/person/5/thumbnail").await;
+    assert_eq!((width, height), (100, 150));
+
+    // Once the library has its own poster, the copy follows it and clients do not keep it.
+    let library = env.root.0.join("movies");
+    let folder = library.join("Movie (2020)");
+    fs::create_dir_all(&folder)?;
+    let mut local = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(600, 900, image::Rgb([0, 0, 255]))
+        .write_to(&mut local, image::ImageFormat::Jpeg)?;
+    fs::write(folder.join("poster.jpg"), local.into_inner())?;
+    let (library, folder) = (library.to_str().unwrap(), folder.to_str().unwrap());
+    for (sql, value) in [
+        (
+            "INSERT INTO root_folders(media_type,path) VALUES('movies',?)",
+            library,
+        ),
+        (
+            "INSERT INTO movie_metadata(id,tmdb_id,title,overview) VALUES(7,101,'Movie',?)",
+            "Plot",
+        ),
+        (
+            "INSERT INTO movies(id,metadata_id,path) VALUES(3,7,?)",
+            folder,
+        ),
+    ] {
+        env.c.execute(sql, [value]).await?;
+    }
+    let (width, height, blue, private) = small(path).await;
+    assert_eq!((width, height, private), (192, 288, true));
+    assert!(blue > 200, "{blue}");
+    Ok(())
+}

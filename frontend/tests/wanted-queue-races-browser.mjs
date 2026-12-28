@@ -75,7 +75,7 @@ try {
       const observation={download,association:null,receipt_id:null,client_actions:[],last_control:null,
         processing:null,failed:false,can_mark_failed:false};
       return route.fulfill({json:{target:{provider_id:clientId,media_type:'tv'},provider_revision:1,
-        items:[3,6].includes(n)?[]:[observation],total:26,limit:25,offset,observed_at:1,command_id:null}});
+        items:[3,6].includes(n)?[]:[observation],total:26,limit:25,offset,observed_at:1,command_id:null,failed_at:n===1?3601:null,refresh_error:n===1?'refresh_failed':null}});
     }
     errors.push(pathname);
     return route.fulfill({status:404,json:{}});
@@ -96,8 +96,14 @@ try {
   assert.deepEqual(wantedOffsets,[0,50,50,0]);
   assert.equal(await check.isChecked(),false);
 
+  // The warning belongs to the dated client scope even when command history is filtered.
+  const warning=page.getByRole('alert').filter({hasText:'Fixture client · TV · Refresh failed'});
+  await warning.waitFor();
+  const times=await page.evaluate(()=>[3601,1].map(n=>new Date(n*1000).toLocaleString()));
+  for(const text of [...times,'authentication and protocol settings','earlier observation']) assert.ok((await warning.innerText()).includes(text));
   await button('Next observations').click();
   await page.getByText('Download 2').waitFor();
+  assert.equal(await warning.count(),0,'A fresh snapshot clears the warning');
   const oldRequest=page.waitForRequest(r=>new URL(r.url()).pathname.endsWith('/queue'));
   await button('Reload client downloads').click();
   const stale=await oldRequest;

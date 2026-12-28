@@ -1590,7 +1590,7 @@ export type QueueObservation = { can_mark_failed: boolean, failed: boolean, asso
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, q?: string, sort?: QueueSort, descending?: boolean, limit?: number, offset?: number, };
 
-export type QueueSnapshot = { target: RefreshTarget, provider_revision: number, observed_at: number, command_id: string | null, items: Array<QueueObservation>, total: number, limit: number, offset: number, };
+export type QueueSnapshot = { failed_at: number | null, refresh_error: string | null, target: RefreshTarget, provider_revision: number, observed_at: number, command_id: string | null, items: Array<QueueObservation>, total: number, limit: number, offset: number, };
 
 export type QueueSort = "name" | "progress" | "status";
 

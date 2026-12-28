@@ -702,8 +702,12 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0186_member_search.sql"),
     ),
     (
+        "queue_refresh_failure",
+        include_str!("../../migrations/0187_queue_refresh_failure.sql"),
+    ),
+    (
         "retired_files_follow_series",
-        include_str!("../../migrations/0187_retired_files_follow_series.sql"),
+        include_str!("../../migrations/0188_retired_files_follow_series.sql"),
     ),
     (
         "system_health_scope",
