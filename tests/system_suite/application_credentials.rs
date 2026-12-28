@@ -58,6 +58,9 @@ impl Fixture {
         Self::with_host(path, HostConfig::from_values(None, None).unwrap()).await
     }
     pub(super) async fn with_host(path: &Path, host: HostConfig) -> Self {
+        Self::launch(path, host.for_installed_ui()).await
+    }
+    async fn launch(path: &Path, host: HostConfig) -> Self {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
@@ -66,7 +69,6 @@ impl Fixture {
             .merge(hrrdarr::commands::router(db.clone()))
             .merge(hrrdarr::health::router(db.clone()));
         let protected = host
-            .for_installed_ui()
             .apply_with_identity(app, bound, db.clone())
             .await
             .unwrap();
@@ -168,6 +170,112 @@ const TARGETS: [(&str, &str); 3] = [
     ("sonarr", "/sonarr/api/v3/system/status"),
     ("radarr", "/radarr/api/v3/system/status"),
 ];
+
+#[tokio::test]
+async fn fresh_api_only_host_answers_instance_ping() {
+    let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-ping-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let host = HostConfig::from_values(None, None).unwrap();
+    let server = Fixture::launch(&root.0.join("library.db"), host).await;
+    let reply = server.get("/ping").send().await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.text().await.unwrap(), r#"{"status":"OK"}"#);
+    assert_eq!(
+        server
+            .get("/api/v1/auth/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn v3_answers_browser_dashboards_and_anonymous_health_checks() {
+    let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-cors-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("library.db");
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(Some(&path)).await;
+    let elsewhere = "http://dashboard.example";
+    for path in ["/ping", "/sonarr/ping", "/radarr/ping"] {
+        let reply = server.get(path).send().await.unwrap();
+        assert_eq!(reply.status(), 200, "{path}");
+        assert_eq!(reply.text().await.unwrap(), r#"{"status":"OK"}"#);
+        let head = server.client.head(format!("{}{path}", server.origin));
+        assert_eq!(head.send().await.unwrap().status(), 200, "{path}");
+    }
+    for (app, version) in [("sonarr", "4.0.16.0"), ("radarr", "6.0.4.0")] {
+        let key = server.issue(&admin, app, 0).await;
+        let status = format!("/{app}/api/v3/system/status");
+        let command = format!("{}/{app}/api/v3/command", server.origin);
+        let preflight = server
+            .client
+            .request(reqwest::Method::OPTIONS, &command)
+            .header(ORIGIN, elsewhere)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "x-api-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), 204);
+        assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
+        assert!(
+            preflight.headers()["access-control-allow-headers"]
+                .to_str()
+                .unwrap()
+                .contains("x-api-key")
+        );
+        let refused = server.get(&status).header(ORIGIN, elsewhere).send();
+        let refused = refused.await.unwrap();
+        assert_eq!(refused.status(), 401);
+        assert_eq!(refused.headers()["access-control-allow-origin"], "*");
+        let reply = server
+            .get(&status)
+            .header(ORIGIN, elsewhere)
+            .header("x-api-key", &key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.headers()["x-application-version"], version);
+        assert!(
+            !reply
+                .headers()
+                .contains_key("access-control-allow-credentials")
+        );
+        let body = value(reply).await;
+        assert_eq!(body["version"], version);
+        assert_eq!(body["packageVersion"], env!("CARGO_PKG_VERSION"));
+        // A cross-origin write works with the key, but a signed-in browser adds nothing to it:
+        // resetting a key still needs the operator on this origin.
+        let write = |name: &str| {
+            server
+                .client
+                .post(&command)
+                .header(ORIGIN, elsewhere)
+                .header("x-api-key", &key)
+                .header(COOKIE, &admin.cookie)
+                .header("x-csrf-token", &admin.csrf)
+                .header("content-type", "application/json")
+                .body(json!({"name": name}).to_string())
+                .send()
+        };
+        // The unknown name is refused by the handler, so the key let this origin in.
+        assert_eq!(write("Unknown").await.unwrap().status(), 400);
+        assert_eq!(write("ResetApiKey").await.unwrap().status(), 403);
+    }
+    // The native API stays same-origin.
+    let native = server.get("/api/v1/auth/status").header(ORIGIN, elsewhere);
+    let native = native.send().await.unwrap();
+    assert!(!native.headers().contains_key("access-control-allow-origin"));
+    assert_eq!(native.headers()["x-content-type-options"], "nosniff");
+    let write = server
+        .client
+        .post(format!("{}/api/v1/auth/logout", server.origin))
+        .header(ORIGIN, elsewhere);
+    assert_eq!(write.send().await.unwrap().status(), 403);
+}
 
 #[tokio::test]
 async fn health_stream_reauthenticates_and_recovers_an_ahead_cursor() {

@@ -81,6 +81,42 @@ try{
  assert.equal(await interval.getAttribute('min'),'720');
  assert.equal(await interval.inputValue(),'720');
  await smart.getByRole('button',{name:'Cancel'}).click();
+ // Fields follow the preset or list type, and values left in hidden fields do not block the save.
+ await addList('Trakt','movies');
+ const trakt=panel.getByRole('form',{name:'Add Trakt'});
+ await trakt.getByLabel('Certifications',{exact:true}).fill('pg');
+ await trakt.getByLabel('List type',{exact:true}).selectOption('user_list');
+ for(const label of ['Certifications','Period','Years','Rating','Genres'])assert.equal(await trakt.getByLabel(label,{exact:true}).count(),0,`${label} is hidden for a movie user list`);
+ await trakt.getByLabel('Username',{exact:true}).fill('someone');
+ await trakt.getByLabel('List slug',{exact:true}).fill('films');
+ await trakt.getByLabel(/^Client ID/).fill('fixture-client-id');
+ await trakt.getByLabel('Name',{exact:true}).fill('User films');
+ await trakt.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await trakt.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByText('Import list "User films" saved.').waitFor();
+ assert.equal('certifications' in (await lists())[0].settings,false);
+ await panel.getByRole('button',{name:'Delete User films',exact:true}).click();
+ await panel.getByText('Import list "User films" deleted.').waitFor();
+ await addList('RSS list','movies');
+ const feed=panel.getByRole('form',{name:'Add RSS list'});
+ assert.equal(await feed.getByLabel('IMDb ID',{exact:true}).count(),0,'the custom preset takes no IMDb ID');
+ // Human-readable labels must preserve the preset values used by the API.
+ const preset=feed.getByLabel('Preset',{exact:true});
+ for(const [value,label] of [['custom','Custom feed'],['imdb_list','IMDb list'],['imdb_watchlist','IMDb watchlist']]){
+   assert.equal(await preset.getByRole('option',{name:label,exact:true}).getAttribute('value'),value);
+ }
+ await preset.selectOption('imdb_list');
+ assert.equal(await feed.getByLabel('Feed URL',{exact:true}).count(),0,'an IMDb preset takes no feed URL');
+ await feed.getByLabel('IMDb ID',{exact:true}).fill('ls123');
+ await feed.getByLabel('Preset',{exact:true}).selectOption('custom');
+ await feed.getByLabel('Feed URL',{exact:true}).fill(`${fixture.list_origin}/feed/rss`);
+ await feed.getByLabel('Name',{exact:true}).fill('Film feed');
+ await feed.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await feed.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByText('Import list "Film feed" saved.').waitFor();
+ assert.equal('imdb_id' in (await lists())[0].settings,false);
+ await panel.getByRole('button',{name:'Delete Film feed',exact:true}).click();
+ await panel.getByText('Import list "Film feed" deleted.').waitFor();
  await addList('Plex Watchlist RSS','movies');
  const rss=panel.getByRole('form',{name:'Add Plex Watchlist RSS'});
  assert.equal(await rss.getByLabel(/^Watchlist RSS URL/).getAttribute('type'),'password');

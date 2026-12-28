@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   import { onMount, tick } from 'svelte';
   import type { MediaDomain, QualityDefinition, QualityDefinitionLimits } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -100,7 +101,7 @@
       <button type="submit" disabled={!drafts.length}>Save quality settings</button><button type="button" disabled={!drafts.length} onclick={requestReset}>Reset quality settings</button>
     </fieldset>
   </form>
-  {#if confirming}<div role="group" aria-label="Confirm quality reset">
+  {#if confirming}<div role="group" aria-label="Confirm quality reset" {@attach confirmation(()=>{if(!busy)confirming=false;})}>
     <p>{domain==='tv'?'TV reset preserves all sizes. Only selected title resets change saved settings.':'Movie reset restores all default size limits.'} Unsaved changes will be discarded.</p>
     <label><input type="checkbox" bind:checked={resetTitles} disabled={loading || busy || uncertain} /> Also reset display titles</label>
     <button disabled={loading || busy || uncertain || relatedWrites[domain]!=='idle'} onclick={reset}>Confirm quality reset</button><button disabled={busy} onclick={()=>confirming=false}>Cancel quality reset</button>

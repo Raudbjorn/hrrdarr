@@ -9,8 +9,20 @@ try {
   page.setDefaultTimeout(10000);
   assert.equal((await page.request.post(origin+'/api/fixture/calendar-seed')).status(),200);
   await page.goto(origin+'/#/settings/ui');
+  const blocksUnload=()=>page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})));
+  const reload=page.getByRole('button',{name:'Reload UI settings',exact:true});
+  await reload.waitFor();
+  let guarded;
+  await page.route('**/api/v1/config/ui',async route=>{
+    guarded=await blocksUnload();
+    await route.continue();
+  },{times:1});
+  await reload.click();
+  await page.getByText('Library preferences reloaded.').waitFor();
+  assert.equal(guarded,false,'a clean preferences read has nothing to lose');
   const movies=page.getByRole('group',{name:'Movies',exact:true});
   await page.getByLabel('Starting library').selectOption('movies');
+  assert.equal(await blocksUnload(),true,'editing preferences still protects the draft');
   await movies.getByLabel('Titles per page').selectOption({label:'10'});
   await movies.getByRole('combobox',{name:'View',exact:true}).selectOption('posters');
   await movies.getByLabel('Sort by').selectOption('year');
@@ -60,7 +72,6 @@ try {
   assert.equal((await stale).status(),409);
   await page.getByText('Library preferences changed. Reload UI settings before saving again.').waitFor();
   assert.ok(await save.isDisabled());
-  const reload=page.getByRole('button',{name:'Reload UI settings'});
   const alert=page.getByRole('alert').filter({hasText:'Library preferences changed'});
   assert.ok(await alert.evaluate(el=>document.activeElement===el));
   for (const element of [alert,reload]) {

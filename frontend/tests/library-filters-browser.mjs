@@ -74,7 +74,7 @@ try {
         if(incomplete && limit===200)items.pop();
         return route.fulfill({json:{items,total,offset,limit}});
       }
-      const items=params.saved_filter?[]:[{id:1,media_type,title:media_type+' title',settings:{},statistics:{file_count:0,size_on_disk:0}}];
+      const items=params.saved_filter?[]:[{id:1,media_type,title:media_type+' title',tag_ids:[8],settings:{},statistics:{file_count:0,size_on_disk:0}}];
       return route.fulfill({json:{items,total:items.length,limit:25,offset:0}});
     }
     return route.fulfill({status:404,json:{}});
@@ -82,6 +82,19 @@ try {
   for(const [domain,hash] of [['tv','tv/series'],['movies','movies']]){
     await page.goto(origin+'/#/'+hash);
     await page.getByLabel('Select '+domain+' title').check();
+    // A failed first read is not an empty catalogue. Reopening loads labels without Reload.
+    const toggleTags=page.getByText('Edit library tags',{exact:true});
+    const panel=page.getByRole('region',{name:'Library tags',exact:true});
+    tagsOffline=true;
+    await toggleTags.click();
+    await panel.getByRole('alert').waitFor();
+    assert.equal(await panel.getByText(/No tags. Create tags/).count(),0);
+    await toggleTags.click();
+    tagsOffline=false;
+    await toggleTags.click();
+    await panel.getByLabel('one',{exact:true}).waitFor();
+    await panel.getByText(domain+' title: one',{exact:true}).waitFor();
+    await toggleTags.click();
     await page.getByText('Saved list filters',{exact:true}).click();
     await page.getByText(/Future .*Unsupported comparison/).waitFor();
     const dropdown=page.getByRole('combobox',{name:'List filter'});

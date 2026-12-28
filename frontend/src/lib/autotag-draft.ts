@@ -1,4 +1,6 @@
 import type { AutoTag, AutoTagCondition, AutoTagInput, AutoTagSchemaEntry, AutoTagSchemaField, Tag } from './api.generated';
+import { choiceLabel, pickerFor, type Choice } from './autotag-choices.ts';
+import { AVAILABILITIES, SERIES_TYPES } from './import-list-draft.ts';
 
 // Bounds mirror src/autotagging.rs; the server stays authoritative.
 export const MAX_NAME_BYTES = 256;
@@ -7,11 +9,20 @@ export const MAX_SPECIFICATIONS = 64;
 export const MAX_VALUES = 64;
 const MAX_ID = Number.MAX_SAFE_INTEGER;
 const MAX_ROOT_BYTES = 4096;
+const COUNTRY_CODE = /^[a-z]{3}$/i;
+const VALUE_LABELS: Readonly<Record<string, string>> = {
+  ...Object.fromEntries([...AVAILABILITIES, ...SERIES_TYPES].map(o => [o.value, o.label])),
+  continuing: 'Continuing', ended: 'Ended', upcoming: 'Upcoming', deleted: 'Deleted',
+};
+/** The words the rest of the app uses for an enum code; an unknown code is shown as sent. */
+export const valueLabel = (value: string): string => VALUE_LABELS[value] ?? value;
 const RANGE_BOUNDS: Record<string, [number, number]> = { year: [1, 9999], runtime: [0, 10080] };
 
 export type SpecDraft = {
   key: number; name: string; implementation: string; required: boolean; negate: boolean;
   text: Record<string, string>; flag: Record<string, boolean>; pick: Record<string, string[]>;
+  /** What the saved rule held in `text`, so a picker keeps offering values that no longer exist. */
+  saved: Record<string, string>;
 };
 export type RuleDraft = { name: string; remove: boolean; tagIds: number[]; specs: SpecDraft[] };
 export type DraftResult = { ok: true; input: AutoTagInput } | { ok: false; error: string };
@@ -40,13 +51,13 @@ export function parseIntList(text: string): number[] | null {
 export function emptyRule(): RuleDraft { return { name: '', remove: false, tagIds: [], specs: [] }; }
 
 export function newSpec(entry: AutoTagSchemaEntry | undefined): SpecDraft {
-  const spec: SpecDraft = { key: nextKey++, name: entry?.label ?? '', implementation: entry?.implementation ?? '', required: false, negate: false, text: {}, flag: {}, pick: {} };
+  const spec: SpecDraft = { key: nextKey++, name: entry?.label ?? '', implementation: entry?.implementation ?? '', required: false, negate: false, text: {}, flag: {}, pick: {}, saved: {} };
   initFields(spec, entry);
   return spec;
 }
 /** Reset the per-field state for an implementation (keeps name/flags). */
 export function initFields(spec: SpecDraft, entry: AutoTagSchemaEntry | undefined): void {
-  spec.text = {}; spec.flag = {}; spec.pick = {};
+  spec.text = {}; spec.flag = {}; spec.pick = {}; spec.saved = {};
   for (const f of entry?.fields ?? []) {
     if (f.kind === 'boolean') spec.flag[f.name] = true;
     else if (f.kind === 'enum_list') spec.pick[f.name] = [];
@@ -70,12 +81,14 @@ export function draftFromRule(rule: AutoTag, schema: AutoTagSchemaEntry[]): Rule
         else if (Array.isArray(v)) spec.text[f.name] = v.join(', ');
         else spec.text[f.name] = v === null || v === undefined ? '' : String(v);
       }
+      spec.saved = { ...spec.text };
       return spec;
     }),
   };
 }
 
 function fieldValue(f: AutoTagSchemaField, spec: SpecDraft, bound: [number, number] | undefined, label: string): { value: unknown } | { error: string } {
+  const picker = pickerFor(spec.implementation);
   switch (f.kind) {
     case 'boolean': return { value: spec.flag[f.name] === true };
     case 'enum_list': {
@@ -87,11 +100,14 @@ function fieldValue(f: AutoTagSchemaField, spec: SpecDraft, bound: [number, numb
       const items = parseTextList(spec.text[f.name] ?? '');
       if (items.length < 1 || items.length > MAX_VALUES) return { error: `${label}: enter 1 to ${MAX_VALUES} values for ${f.label}.` };
       if (items.some(i => bytes(i) > MAX_NAME_BYTES || hasControl(i))) return { error: `${label}: each value must be at most ${MAX_NAME_BYTES} bytes without control characters.` };
+      if (spec.implementation === 'original_country' && items.some(i => !COUNTRY_CODE.test(i)))
+        return { error: `${label}: original countries must be three-letter ISO 3166 codes, for example ISL.` };
       return { value: items };
     }
     case 'integer_list': {
       const items = parseIntList(spec.text[f.name] ?? '');
       if (items === null) return { error: `${label}: ${f.label} must be non-negative whole numbers.` };
+      if (picker && (items.length < 1 || items.length > MAX_VALUES)) return { error: `${label}: choose 1 to ${MAX_VALUES} ${picker.label.toLowerCase()}.` };
       if (items.length < 1 || items.length > MAX_VALUES) return { error: `${label}: enter 1 to ${MAX_VALUES} values for ${f.label}.` };
       return { value: items };
     }
@@ -105,6 +121,7 @@ function fieldValue(f: AutoTagSchemaField, spec: SpecDraft, bound: [number, numb
     }
     default: {
       const raw = (spec.text[f.name] ?? '').trim();
+      if (!raw && picker) return { error: `${label}: choose a ${picker.label.toLowerCase()}.` };
       if (!raw || hasControl(raw)) return { error: `${label}: ${f.label} is required.` };
       if (bytes(raw) > MAX_ROOT_BYTES) return { error: `${label}: ${f.label} is too long.` };
       if (spec.implementation === 'root_folder' && !raw.startsWith('/')) return { error: `${label}: ${f.label} must be an absolute path.` };
@@ -144,19 +161,22 @@ export function toInput(draft: RuleDraft, schema: AutoTagSchemaEntry[], catalog:
   return { ok: true, input: { name, remove_tags_automatically: draft.remove, tag_ids: ids, specifications } };
 }
 
-/** Human summary of a condition, e.g. "genre is Drama, Anime" or "year 2000–2010". */
-export function summarizeCondition(condition: AutoTagCondition): string {
+/** Human summary of a condition, e.g. "genre is Drama, Anime" or "year 2000–2010". `choices` names
+ * the IDs of a picker condition; without it they are shown as IDs. */
+export function summarizeCondition(condition: AutoTagCondition, choices?: readonly Choice[]): string {
   const c = condition as unknown as Record<string, unknown>;
   const kind = condition.implementation.replace(/_/g, ' ');
-  if (Array.isArray(c.values)) return `${kind} is ${c.values.join(', ')}`;
-  if (typeof c.path === 'string') return `${kind} is ${c.path}`;
-  if (typeof c.value === 'boolean') return `${kind} is ${c.value ? 'yes' : 'no'}`;
+  const name = pickerFor(condition.implementation) ? (v: string) => choiceLabel(condition.implementation, v, choices)
+    : ['series_type', 'status', 'minimum_availability'].includes(condition.implementation) ? valueLabel : (v: string) => v;
+  if (Array.isArray(c.values)) return `${kind} is ${c.values.map(v => name(String(v))).join(', ')}`;
+  if (typeof c.path === 'string') return `${kind} is ${name(c.path)}`;
+  if (typeof c.value === 'boolean') return c.value ? kind : `un${kind}`;
   const min = typeof c.min === 'number' ? c.min : null, max = typeof c.max === 'number' ? c.max : null;
   if (min !== null && max !== null) return `${kind} ${min}–${max}`;
   if (min !== null) return `${kind} at least ${min}`;
   if (max !== null) return `${kind} at most ${max}`;
   return kind;
 }
-export function summarizeSpecification(s: { name: string; negate: boolean; required: boolean; condition: AutoTagCondition }): string {
-  return `${s.name}: ${s.negate ? 'not ' : ''}${summarizeCondition(s.condition)}${s.required ? ' (required)' : ''}`;
+export function summarizeSpecification(s: { name: string; negate: boolean; required: boolean; condition: AutoTagCondition }, choices?: readonly Choice[]): string {
+  return `${s.name}: ${s.negate ? 'not ' : ''}${summarizeCondition(s.condition, choices)}${s.required ? ' (required)' : ''}`;
 }
