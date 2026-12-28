@@ -75,6 +75,30 @@
     });
   });
 
+  let pollError = $state('');
+  function checkedPage(captured: Owner, data: ApiPage<FileResource>) {
+    const items = data?.items;
+    if (!Array.isArray(items) || items.length > 25 || data.offset !== offset || data.limit !== 25 || !Number.isSafeInteger(data.total) || data.total < items.length) {
+      return { ok: false as const, error: 'File listing returned an invalid page. Reload before editing.' };
+    }
+    return items.length ? validateFileReadback(captured.domain, captured.id, items.map(item => item.id), items) : { ok: true as const, data: [] as FileResource[] };
+  }
+  // Replace the visible page only. The editor owns its original file snapshot until save or discard.
+  export async function pollFiles() {
+    if (!owner || !page || locked || stale) return false;
+    const captured = { ...owner }, token = epoch;
+    const files = await listMediaFiles(captured.domain, captured.id, offset);
+    if (!current(token, captured) || locked || stale) return false;
+    if (!files.ok) { pollError = files.error; return false; }
+    const checked = checkedPage(captured, files.data);
+    if (!checked.ok) { pollError = checked.error; return false; }
+    pollError = '';
+    const next = { ...files.data, items: checked.data };
+    if (JSON.stringify(page) === JSON.stringify(next)) return false;
+    page = next;
+    selected = selected.filter(id => checked.data.some(file => file.id === id));
+    return true;
+  }
   async function load() {
     if (!owner || loading || busy || uncertain || relatedWrite !== 'idle' || !active) return;
     const captured = { ...owner }, token = ++epoch, revision = refreshVersion; loading = true; error = '';
@@ -85,11 +109,8 @@
       error = [files, definitions, schema].flatMap(result => result.ok ? [] : [result.error]).join(' '); catalogs = null; return;
     }
     const choices = fileMetadataCatalogs(captured.domain, definitions.data, schema.data);
-    const items = files.data?.items;
-    if (!Array.isArray(items) || items.length > 25 || files.data.offset !== offset || files.data.limit !== 25 || !Number.isSafeInteger(files.data.total) || files.data.total < items.length) {
-      error = 'File listing returned an invalid page. Reload before editing.'; catalogs = null; return;
-    }
-    const checked = items.length ? validateFileReadback(captured.domain, captured.id, items.map(item => item.id), items) : { ok: true as const, data: [] as FileResource[] };
+    const checked = checkedPage(captured, files.data);
+    pollError = '';
     if (!choices.ok || !checked.ok) { error = !choices.ok ? choices.error : !checked.ok ? checked.error : ''; catalogs = null; return; }
     catalogs = choices.data; page = { ...files.data, items: checked.data }; seenRefresh = revision;
     selected = selected.filter(id => checked.data.some(file => file.id === id));
@@ -259,6 +280,7 @@
 <svelte:window onbeforeunload={event => { if (dirty || busy || uncertain || deleting) { event.preventDefault(); event.returnValue = ''; } }} />
 
 <section aria-label="File metadata" aria-busy={loading || busy}>
+  {#if pollError}<p role="status">File information may be out of date. {pollError}</p>{/if}
   {#if stale}<p role="status">An import completed. Your retained edit is unchanged; the file listing will refresh when the edit and any pending write are resolved.</p>{/if}
   <h2>Files and metadata</h2>
   {#if owner}

@@ -244,6 +244,18 @@ async fn check(tv: bool) -> Result<(), Error> {
             plan
         );
         response(&client, &url("rename/bulk?seriesIds=7,7"), 400).await;
+        // A file no episode is linked to cannot be named, and does not hide the others.
+        conn.execute(
+            "INSERT INTO episode_files(id,series_id,path) VALUES(33,7,'/tv/TV/loose.mkv')",
+            (),
+        )
+        .await?;
+        assert_eq!(
+            response(&client, &url("rename?seriesId=7"), 200).await,
+            plan
+        );
+        conn.execute("DELETE FROM episode_files WHERE id=33", ())
+            .await?;
         assert_eq!(
             response(&client, &url("rename?seriesId=7&seasonNumber=0"), 200).await,
             json!([])
@@ -433,6 +445,41 @@ async fn check(tv: bool) -> Result<(), Error> {
     added["monitored"] = json!(false);
     let updated = write(client.put(&detail), added, 202).await;
     assert_eq!(updated["monitored"], false);
+    if tv {
+        // An unset season-folder choice is still a boolean on the wire, and writing the resource
+        // back does not turn it into a choice.
+        conn.execute(
+            "UPDATE library_settings SET season_folder=NULL WHERE series_id=?",
+            [new_id],
+        )
+        .await?;
+        let mut unset = response(&client, &detail, 200).await;
+        assert_eq!(unset["seasonFolder"], false);
+        unset["monitored"] = json!(true);
+        write(client.put(&detail), unset, 202).await;
+        let mut rows = conn
+            .query(
+                "SELECT count(*) FROM library_settings WHERE series_id=? AND season_folder IS NULL",
+                [new_id],
+            )
+            .await?;
+        assert_eq!(rows.next().await?.unwrap().get::<i64>(0)?, 1);
+        drop(rows);
+        write(client.put(&detail), json!({"seasonFolder":false}), 202).await;
+        let mut rows = conn
+            .query(
+                "SELECT count(*) FROM library_settings WHERE series_id=? AND season_folder=0",
+                [new_id],
+            )
+            .await?;
+        assert_eq!(
+            rows.next().await?.unwrap().get::<i64>(0)?,
+            1,
+            "an explicit false is saved"
+        );
+        drop(rows);
+        write(client.put(&detail), json!({"monitored":false}), 202).await;
+    }
     write(client.put(&detail), json!({"id":7,"monitored":true}), 400).await;
     write(
         client.put(format!("{detail}?moveFiles=true")),

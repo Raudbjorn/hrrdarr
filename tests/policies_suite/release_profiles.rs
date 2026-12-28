@@ -379,6 +379,107 @@ async fn release_profile_http_domains_cas_references_and_authenticated_provider_
         server.close().await;
     }
 }
+/// #459: a refused term comes back with its list, its position and a reason a person can act on.
+#[tokio::test]
+async fn a_refused_term_is_named_by_list_position_and_reason() {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server) = server(db, "11").await;
+    for domain in ["tv", "movies"] {
+        let path = format!("/api/v1/{domain}/release-profiles");
+        let mut valid = profile(domain);
+        valid["required"] = json!(["WEB"]);
+        valid["ignored"] = json!([]);
+        // Another profile comes first, so positions must count within the submitted one.
+        let (status, saved) = request(
+            &base,
+            "POST",
+            &path,
+            json!({"revision":1,"profile":valid.clone()}),
+        )
+        .await;
+        assert_eq!(status, 201, "{saved}");
+        let revision = saved["revision"].clone();
+        let long = "x".repeat(2049);
+        for (list, index, terms, code, message) in [
+            (
+                "required",
+                1,
+                json!(["WEB", "/[a-/i"]),
+                "release_term_invalid_syntax",
+                "Required term 2 is not a valid regular expression.",
+            ),
+            (
+                "ignored",
+                0,
+                json!(["/(/"]),
+                "release_term_invalid_syntax",
+                "Ignored term 1 is not a valid regular expression.",
+            ),
+            (
+                "ignored",
+                1,
+                json!(["CAM", "/[a-z-[aeiou]]/"]),
+                "release_term_unsupported_dialect",
+                "Ignored term 2 uses a regular expression feature that is not supported",
+            ),
+            (
+                "required",
+                0,
+                json!(["/(a{4096}){4096}/"]),
+                "release_term_limit_exceeded",
+                "Required term 1 is too complex.",
+            ),
+            (
+                "required",
+                1,
+                json!(["WEB", "  "]),
+                "release_term_invalid_syntax",
+                "Required term 2 is empty.",
+            ),
+            (
+                "ignored",
+                0,
+                json!([long]),
+                "release_term_limit_exceeded",
+                "Ignored term 1 is longer than 2048 UTF-8 bytes.",
+            ),
+        ] {
+            let mut bad = valid.clone();
+            bad[list] = terms;
+            for (method, target) in [
+                ("POST", path.clone()),
+                ("PUT", format!("{path}/{}", saved["profiles"][0]["id"])),
+            ] {
+                let (status, value) = request(
+                    &base,
+                    method,
+                    &target,
+                    json!({"revision":revision,"profile":bad}),
+                )
+                .await;
+                assert_eq!(status, 400, "{value}");
+                assert_eq!(value["error"]["code"], code, "{value}");
+                assert_eq!(value["error"]["term"], json!({"list":list,"index":index}));
+                let text = value["error"]["message"].as_str().unwrap();
+                assert!(text.starts_with(message), "{text}");
+            }
+        }
+        // An error about no single term has no position.
+        let (status, value) = request(
+            &base,
+            "POST",
+            &path,
+            json!({"revision":999,"profile":valid}),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert!(value["error"].get("term").is_none(), "{value}");
+        let (_, after) = request(&base, "GET", &path, Value::Null).await;
+        assert_eq!(after["revision"], revision, "refused writes change nothing");
+    }
+    server.close().await;
+}
 async fn server_with_wrong_key(db: Arc<Database>) -> (String, Server) {
     server(db, "22").await
 }

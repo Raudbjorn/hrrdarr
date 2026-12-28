@@ -61,9 +61,10 @@
       <label>New seasons<select bind:value={future}>
         <option value="">Keep current</option><option value="all">Monitor all</option><option value="none">Monitor none</option>
       </select></label>
-      <label>Season folders<select bind:value={folder}>
+      <label>Season folders<select aria-describedby="bulk-season-help" bind:value={folder}>
         <option value="">Keep current</option><option value={true}>Use folders</option><option value={false}>Do not use folders</option>
       </select></label>
+    <small id="bulk-season-help">Season folders apply to Rename with a saved folder format. Automatic imports use the series folder.</small>
     {:else}
       <label>Minimum availability<select bind:value={availability}>
         <option value="">Keep current</option><option value="tba">To be announced</option>

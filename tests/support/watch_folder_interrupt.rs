@@ -102,7 +102,7 @@ async fn killed_mid_write_leaves_only_a_complete_claim_and_never_republishes() {
         .unwrap();
         disk::rename(&mount, &offline).unwrap();
         let error = submit(provider, &settings, retry).await.unwrap_err();
-        assert_eq!(error.error, Error::Unstable);
+        assert!(matches!(error.error, Error::Folder(_)), "{:?}", error.error);
         assert!(!mount.exists());
         disk::rename(&offline, &mount).unwrap();
         assert_eq!(disk::read_dir(root.join("requests/tv")).unwrap().count(), 0);

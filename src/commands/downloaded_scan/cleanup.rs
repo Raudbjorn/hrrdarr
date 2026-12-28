@@ -34,6 +34,7 @@ struct State {
     phase: Option<String>,
     resume_generation: i64,
     resume_requested: bool,
+    tracked: bool,
     applicable: bool,
     unresolved: bool,
     root: DirIdentity,
@@ -52,7 +53,7 @@ async fn state(c: &Connection, key: &str) -> Result<Option<State>> {
             "SELECT p.media_type,p.source_path,p.cancel_requested,p.cleanup_state,json_extract(p.cleanup_json,'$.phase'),p.cleanup_resume_generation,p.cleanup_resume_requested,
              json_extract(p.inventory_json,'$.root.kind')='directory' AND EXISTS(SELECT 1 FROM downloaded_scan_children c WHERE c.command_id=p.id AND c.disposition='imported' AND c.resolved_mode='move'),
              EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN import_journal j ON j.operation_id=c.operation_id WHERE c.command_id=p.id AND c.disposition IN ('failed','ready','importing') AND j.phase!='complete' AND NOT (j.phase='preview' AND j.error_code IS NULL AND j.path_failure_code IS NULL)),
-             p.inventory_json,p.cleanup_json,coalesce(json_extract(p.cleanup_json,'$.removed'),0)
+             p.inventory_json,p.cleanup_json,coalesce(json_extract(p.cleanup_json,'$.removed'),0),p.candidate_id IS NOT NULL
              FROM downloaded_scan_commands p WHERE p.id=? AND p.status='running' AND p.inventory_revision=1",
             [key],
         )
@@ -87,6 +88,7 @@ async fn state(c: &Connection, key: &str) -> Result<Option<State>> {
         phase: r.get(4)?,
         resume_generation: r.get(5)?,
         resume_requested: r.get::<i64>(6)? == 1,
+        tracked: r.get::<i64>(12)? == 1,
         applicable,
         unresolved: r.get::<i64>(8)? == 1,
         root,
@@ -213,6 +215,56 @@ async fn observe(c: &Connection, claim: &ScanClaim, key: &str, s: State) -> Resu
     Ok(())
 }
 
+/// Directories the scan may enter but not remove. When the scanned folder is itself a release (a
+/// tracked download always is), everything it emptied goes. When it only holds releases, just the release folders that were
+/// imported go: the folder itself, categories and unrelated empty folders belong to the user.
+fn kept_directories<'a>(
+    root: Option<&str>,
+    imported: &[(String, Option<String>)],
+    directories: impl Iterator<Item = &'a String>,
+    tracked: bool,
+    tv: bool,
+) -> HashSet<String> {
+    let Some(root) = root else {
+        return HashSet::new();
+    };
+    if tracked {
+        return HashSet::new();
+    }
+    let mut releases = HashSet::new();
+    // A category can carry a quality (`Series.1080p`), so release facts alone do not make the root
+    // a release: it must have identified an imported file, or name the title of one inside it.
+    let mut root_is_release = false;
+    for (path, folder) in imported {
+        let Some(folder) = folder.as_deref() else {
+            continue;
+        };
+        match ancestors(path).find(|dir| dir.rsplit('/').next() == Some(folder)) {
+            Some(dir) => {
+                releases.insert(dir);
+                root_is_release |= parser::same_title(root, folder, tv);
+            }
+            None => root_is_release |= folder == root,
+        }
+    }
+    if root_is_release && !parser::plain_folder(root, tv) {
+        return HashSet::new();
+    }
+    directories
+        .filter(|dir| {
+            !releases.contains(dir.as_str()) && !ancestors(dir).any(|d| releases.contains(d))
+        })
+        .cloned()
+        .chain([String::new()])
+        .collect()
+}
+/// Parent directories of a relative path, nearest first, excluding the scanned folder.
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(path.rsplit_once('/').map(|(dir, _)| dir), |dir| {
+        dir.rsplit_once('/').map(|(parent, _)| parent)
+    })
+}
+
 async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<CleanupPlan> {
     let number = |v: String| v.parse::<u64>().map_err(|_| bad());
     let generation =
@@ -245,6 +297,28 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
         );
     }
     drop(rows);
+    let tv = s.media == MediaDomain::Tv;
+    let mut imported = Vec::new();
+    let mut rows = c
+        .query(
+            "SELECT relative_path,json_extract(decision_json,'$.proof.folder_name') FROM downloaded_scan_children WHERE command_id=? AND disposition='imported' AND resolved_mode='move' LIMIT ?",
+            params![key, MAX_ROWS],
+        )
+        .await?;
+    while let Some(r) = rows.next().await? {
+        imported.push((r.get::<String>(0)?, r.get::<Option<String>>(1)?));
+    }
+    drop(rows);
+    // Private move directories are added below and are always removable.
+    let keep = kept_directories(
+        std::path::Path::new(&s.path)
+            .file_name()
+            .and_then(|n| n.to_str()),
+        &imported,
+        known_dirs.keys(),
+        s.tracked,
+        tv,
+    );
     let mut rows = c
         .query(
             "SELECT c.operation_id,json_extract(j.stage_json,'$.quarantine.dev'),json_extract(j.stage_json,'$.quarantine.ino'),j.stage_json -> '$.quarantine_generation',c.relative_path
@@ -271,7 +345,6 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
         );
     }
     drop(rows);
-    let tv = s.media == MediaDomain::Tv;
     let mut unimported_media = HashSet::new();
     let mut rows = c
         .query(
@@ -294,6 +367,7 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
         root: s.root,
         parent: s.parent,
         known_dirs,
+        keep,
         unimported_media,
         resumed,
         deadline: Instant::now() + CLEANUP_BUDGET,
@@ -531,4 +605,56 @@ async fn resume(
     let result = finish(tx, outcome).await;
     drop(guard);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(root: &str, imported: &[(&str, &str)], directories: &[&str]) -> Vec<String> {
+        let imported: Vec<_> = imported
+            .iter()
+            .map(|(path, folder)| ((*path).to_owned(), Some((*folder).to_owned())))
+            .collect();
+        let directories: Vec<_> = directories.iter().map(|dir| (*dir).to_owned()).collect();
+        let mut kept: Vec<_> =
+            kept_directories(Some(root), &imported, directories.iter(), false, true)
+                .into_iter()
+                .collect();
+        kept.sort();
+        kept
+    }
+
+    #[test]
+    fn only_a_root_that_is_a_release_is_removed_whole() {
+        const EPISODE: &str = "Harbor.S01E01.1080p.WEB-DL";
+        let nested = format!("{EPISODE}/{EPISODE}.mkv");
+        // A category stays, with or without a quality in its name, and so do its other folders.
+        for category in ["downloads", "Series.1080p", "Series 1080p"] {
+            assert_eq!(
+                kept(category, &[(&nested, EPISODE)], &[EPISODE, "empty"]),
+                ["", "empty"],
+                "{category}"
+            );
+        }
+        // A pack of per-episode folders is one release, also when only its nested folders
+        // identified the files.
+        assert!(
+            kept(
+                "Harbor.S01.1080p.WEB-DL",
+                &[(&nested, EPISODE)],
+                &[EPISODE, "Sample"]
+            )
+            .is_empty()
+        );
+        // The root identified the file itself.
+        assert!(
+            kept(
+                "Harbor.1080p.PROPER",
+                &[("Harbor.S01E01.mkv", "Harbor.1080p.PROPER")],
+                &["Sample"]
+            )
+            .is_empty()
+        );
+    }
 }

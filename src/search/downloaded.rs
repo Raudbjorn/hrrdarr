@@ -1238,6 +1238,7 @@ pub(crate) struct ScanFileInput<'a> {
     /// evaluator checks structure/equality; the caller must actually verify the FD.
     pub source_identity_json: &'a str,
     pub folder_name: Option<&'a str>,
+    pub pack_name: Option<&'a str>,
     /// Actual current client name, bound by caller to the matching provider/remote
     /// observation. This is evidence only and can never supply receipt authority.
     pub download_name: Option<&'a str>,
@@ -1363,6 +1364,8 @@ pub(crate) struct ScanDecisionProof {
     pub size: u64,
     pub source_identity_json: String,
     pub folder_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_name: Option<String>,
     pub download_name: Option<String>,
     pub authority_fingerprint: String,
     pub owner_fingerprint: String,
@@ -2044,7 +2047,7 @@ fn scan_file_valid(file: ScanFileInput<'_>) -> super::Result<String> {
     {
         return Err(SearchError("invalid_scan_file"));
     }
-    if file.folder_name.is_some_and(|s| {
+    if file.folder_name.into_iter().chain(file.pack_name).any(|s| {
         s.is_empty() || s.len() > 1024 || s.contains(['/', '\\']) || s.chars().any(char::is_control)
     }) {
         return Err(SearchError("invalid_scan_folder"));
@@ -2194,6 +2197,20 @@ async fn evaluate_scan_inner(
         .map(parse_identity)
         .transpose()
         .map_err(SearchError)?;
+    let pack = file
+        .pack_name
+        .map(parse_identity)
+        .transpose()
+        .map_err(SearchError)?;
+    if let Some(pack) = &pack {
+        use parser::DownloadedNumbering::{Episodes, Season};
+        if !matches!(authority, ScanAuthority::Local { .. })
+            || !matches!((&pack.numbering, folder.as_ref().and_then(|p| p.numbering.as_ref())),
+                (Some(Season { season }), Some(Episodes { season: inner, .. })) if season == inner)
+        {
+            return Ok(scan_rejected("folder_target_mismatch"));
+        }
+    }
     let download = file
         .download_name
         .map(parse_identity)
@@ -2207,6 +2224,7 @@ async fn evaluate_scan_inner(
     let mut identified = false;
     for observed in std::iter::once(&parsed)
         .chain(folder.iter())
+        .chain(pack.iter())
         .chain(download.iter())
         .chain(receipt_parsed.iter())
     {
@@ -2291,7 +2309,13 @@ async fn evaluate_scan_inner(
     };
     let revision = super::revision::scan_revision(
         &parsed.parsed,
-        folder.as_ref().map(|f| &f.parsed),
+        // A pack revision is folder evidence only when the episode folder lacks its own marker.
+        folder
+            .as_ref()
+            .filter(|f| f.parsed.revision_marker)
+            .or(pack.as_ref())
+            .or(folder.as_ref())
+            .map(|f| &f.parsed),
         download.as_ref().map(|f| &f.parsed),
         receipt
             .as_ref()
@@ -2305,6 +2329,7 @@ async fn evaluate_scan_inner(
         parsed.parsed.quality_name = folder
             .as_ref()
             .and_then(|p| p.parsed.quality_name.clone())
+            .or_else(|| pack.as_ref().and_then(|p| p.parsed.quality_name.clone()))
             .or_else(|| {
                 download
                     .as_ref()
@@ -2386,6 +2411,7 @@ async fn evaluate_scan_inner(
         size: file.size,
         source_identity_json: identity,
         folder_name: file.folder_name.map(str::to_owned),
+        pack_name: file.pack_name.map(str::to_owned),
         download_name: file.download_name.map(str::to_owned),
         authority_fingerprint: receipt
             .as_ref()
@@ -2513,6 +2539,7 @@ mod scan_tests {
             size: 1073741824,
             source_identity_json: IDENTITY,
             folder_name: None,
+            pack_name: None,
             download_name: None,
         }
     }
@@ -2625,6 +2652,7 @@ mod scan_tests {
                 size: wav.len() as u64,
                 source_identity_json: &identity,
                 folder_name: None,
+                pack_name: None,
                 download_name: None,
             };
             let p = eligible(assess(&c, &authority, input).await);

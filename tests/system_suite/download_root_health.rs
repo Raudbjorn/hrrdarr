@@ -610,8 +610,10 @@ async fn shared_client_unused_roots_boundaries_and_default_category_paths() {
 #[tokio::test]
 async fn scoped_mappings_failures_mutation_rollback_and_recovery() {
     let mut f = Fixture::new().await;
+    // The mapped folder contains the library, as a shared mount does. That is accepted, and the
+    // client's downloads folder is then the library root itself.
     let collision = f.path("declared");
-    let root = f.root("movies", &collision).await;
+    let root = f.root("movies", &format!("{collision}/downloads")).await;
     f.peer.outputs("/remote/downloads", None, None);
     let tv = f.map("tv", &collision).await;
     let movie = f.map("movies", &f.path("safe-mapped")).await;
@@ -712,7 +714,8 @@ async fn root_mapping_and_provider_mutations_fence_inflight_health_publication()
         let root = f.path("race-root");
         let mut mapping = Value::Null;
         if mutation == "mapping" {
-            f.root("tv", &root).await;
+            // A mapping may contain a library, not be one: downloads then land in this root.
+            f.root("tv", &format!("{root}/downloads")).await;
             mapping = f.map("movies", &f.path("safe")).await;
             f.peer.outputs("/remote/downloads", Some("/safe"), None);
         } else {

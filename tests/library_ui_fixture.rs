@@ -977,7 +977,11 @@ async fn seed_calendar(State(db): State<Arc<Database>>) -> Response {
 async fn seed_season_editor(State(db): State<Arc<Database>>) -> Response {
     let seed = seed_calendar(State(db.clone())).await;
     let sql = format!(
-        "INSERT INTO seasons(series_id,number,monitored) VALUES ({id},0,0),({id},2,0);
+        "UPDATE series SET overview='Harbor story',first_aired='2020-01-01',status='continuing',imdb_id='tt1234567',genres_json='[\"Drama\"]' WHERE id={id};
+         UPDATE episodes SET overview='Pilot story' WHERE id={id};
+         UPDATE movie_metadata SET runtime=98,status='released' WHERE id={id};
+         INSERT INTO file_metadata(media_type,episode_file_id,quality_id) VALUES('tv',{id},4);
+         INSERT INTO seasons(series_id,number,monitored) VALUES ({id},0,0),({id},2,0);
          INSERT INTO episodes(series_id,season,number,title,monitored)
              VALUES ({id},0,1,'Harbor special',0);
          WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<23)

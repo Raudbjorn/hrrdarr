@@ -45,6 +45,7 @@ pub struct Profile {
 #[ts(rename = "DelayProfileCatalog")]
 pub struct Catalog {
     pub revision: i64,
+    /// Whether the fallback was ever saved or imported. Until then its defaults are in effect.
     pub configured: bool,
     pub availability_delay_days: Option<i32>,
     pub profiles: Vec<Profile>,
@@ -73,9 +74,6 @@ pub struct Reorder {
 /// Consumer must reread this selection in its final immediate writer transaction.
 #[derive(Clone, Debug)]
 pub enum EffectiveDelay {
-    Unconfigured {
-        revision: i64,
-    },
     LegacyAgeOnly {
         revision: i64,
         torrent_delay_minutes: u32,
@@ -188,6 +186,10 @@ async fn catalog_inner(c: &Connection, m: MediaDomain) -> Result<Catalog> {
             (r.get::<Option<u32>>(4)?, r.get::<Option<u32>>(5)?)
         };
         let settings = match r.get::<String>(3)?.as_str() {
+            // Never saved: the fallback works with the defaults instead of blocking RSS.
+            "legacy_age_only" if availability.is_none() => {
+                Settings::Profile(Input::default().settings)
+            }
             "legacy_age_only" => Settings::LegacyAgeOnly {
                 torrent_delay_minutes: t,
                 usenet_delay_minutes: u,
@@ -260,11 +262,6 @@ async fn select_inner(c: &Connection, m: MediaDomain, owner_id: i64) -> Result<E
         return Err(Error(StatusCode::NOT_FOUND, "delay_owner_not_found"));
     }
     let all = catalog(c, m).await?;
-    if !all.configured {
-        return Ok(EffectiveDelay::Unconfigured {
-            revision: all.revision,
-        });
-    }
     let tags = crate::tags::assigned(c, m, owner_id)
         .await
         .map_err(|error| {
@@ -373,8 +370,14 @@ pub(crate) async fn store(
         .transpose()?;
     let global = prior.is_some_and(|p| p.is_global);
     validate(input, global)?;
-    if prior.is_none() && (!all.configured || all.profiles.len() >= MAX_PROFILES) {
+    if prior.is_none() && all.profiles.len() >= MAX_PROFILES {
         return Err(conflict());
+    }
+    if prior.is_none() && !all.configured {
+        // Tagged profiles need a stored fallback behind them; keep the defaults already in effect.
+        let fallback = all.profiles.iter().find(|p| p.is_global);
+        let fallback = fallback.ok_or_else(corrupt)?.id;
+        Box::pin(store(c, m, Some(fallback), &Input::default(), availability)).await?;
     }
     let id = match id {
         Some(id) => id,
