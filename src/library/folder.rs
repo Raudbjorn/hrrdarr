@@ -216,7 +216,7 @@ impl Pending {
                 if Instant::now() >= deadline {
                     return Err(timeout());
                 }
-                fs::mkdirat(&self.pinned, name, Mode::from_bits_truncate(0o755)).map_err(|e| {
+                fs::mkdirat(&self.pinned, name, Mode::from_bits_truncate(0o777)).map_err(|e| {
                     if e == rustix::io::Errno::EXIST {
                         changed()
                     } else {

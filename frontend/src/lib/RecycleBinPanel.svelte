@@ -93,5 +93,5 @@
   </section>
 </section>
 <style>
-  section{margin-top:1.5rem}fieldset{display:grid;gap:.8rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}fieldset p{margin:0;font-size:.9rem}input{width:100%;max-width:40rem;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637}button{min-height:2.5rem}
+  section{margin-top:1.5rem}fieldset{display:grid;gap:.8rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}fieldset p{margin:0;font-size:.9rem}input{width:100%;max-width:40rem;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:var(--danger, #a12637)}button{min-height:2.5rem}
 </style>
