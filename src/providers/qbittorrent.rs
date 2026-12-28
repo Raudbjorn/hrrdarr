@@ -31,6 +31,8 @@ pub enum QbitError {
     /// The client's queue kept changing while it was enumerated, so the listing proves neither
     /// presence nor absence. Retryable; never evidence that a download is missing.
     Unstable,
+    /// A folder-based client's own folder cannot be used. Retrying helps only after it is fixed.
+    Folder(super::blackhole::FolderProblem),
 }
 impl From<HttpError> for QbitError {
     fn from(value: HttpError) -> Self {

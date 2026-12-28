@@ -518,6 +518,7 @@ fn communication_error(error: qbittorrent::QbitError) -> CommunicationProbeError
             | H::Timeout
             | H::InvalidResponse,
         )
+        | Q::Folder(_)
         // The item-list probe only yields NotFound from an HTTP 404: a rejected route is remote.
         | Q::NotFound
         | Q::InvalidResponse
@@ -4009,6 +4010,14 @@ fn qbit_error(error: qbittorrent::QbitError) -> (Error, &'static str) {
         ),
         Q::InvalidResponse | Q::Rejected | Q::MutationUnknown => {
             http_error(http::HttpError::InvalidResponse)
+        }
+        // A 502, so a refresh keeps its last snapshot and recovers once the folder is back.
+        Q::Folder(problem) => {
+            let (code, message) = problem.describe();
+            (
+                Error::Plain(StatusCode::BAD_GATEWAY, code, message),
+                "transport_error",
+            )
         }
         // Retryable (a 502 maps to `refresh_failed`) and distinct from every absence outcome.
         Q::Unstable => (
