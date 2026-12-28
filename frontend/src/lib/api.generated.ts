@@ -478,7 +478,12 @@ stale: boolean,
  */
 refresh: DiscoveryRefreshCommand | null, };
 
-export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string, list_count: number,
+export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string,
+/**
+ * False when only a list knows the movie: `folder` then follows the list's title and year, and
+ * adding the movie names it from the catalog.
+ */
+folder_final: boolean, list_count: number,
 /**
  * Remote sources that currently offer this movie, from the feed snapshot.
  */

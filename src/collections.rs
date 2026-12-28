@@ -38,7 +38,6 @@ const DEFAULT_LIMIT: u16 = 50;
 const MAX_LIMIT: u16 = 200;
 const MAX_BULK: usize = 200;
 const MAX_TAGS: usize = crate::tags::MAX_ASSIGNMENTS;
-const MAX_FOLDER_NAME: usize = 200;
 
 #[derive(Debug)]
 pub struct Error(pub StatusCode, pub &'static str, pub &'static str);
@@ -741,45 +740,11 @@ pub(crate) async fn apply_patch(tx: &Connection, id: i64, p: &Patch) -> Result<(
     Ok(())
 }
 
-fn folder_name(title: &str, year: Option<i64>) -> String {
-    let mut cleaned: String = title
-        .chars()
-        .map(|c| {
-            if c.is_control() || "/\\:*?\"<>|".contains(c) {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut cleaned = cleaned;
-    loop {
-        let next = cleaned.trim_matches('.').trim().to_owned();
-        if next == cleaned {
-            break;
-        }
-        cleaned = next;
-    }
-    if cleaned.is_empty() {
-        cleaned = "Untitled".into();
-    }
-    let suffix = year.map(|y| format!(" ({y})")).unwrap_or_default();
-    let mut end = MAX_FOLDER_NAME
-        .saturating_sub(suffix.len())
-        .min(cleaned.len());
-    while !cleaned.is_char_boundary(end) {
-        end -= 1;
-    }
-    cleaned.truncate(end);
-    format!("{}{suffix}", cleaned.trim_end())
-}
-
 /// Adds catalog-only members of a monitored, fully configured collection to the library.
 /// Returns (movies added, search intents committed). With search-on-add, each added movie gets a
 /// durable pending search intent in the caller's transaction, attributed to `refresh_command` when
-/// a RefreshCollections run made the addition. Existing library movies, excluded members and path
-/// collisions are skipped, never replaced, so replaying the addition never creates an intent.
+/// a RefreshCollections run made the addition. Existing library movies and excluded members
+/// are skipped, never replaced, so replaying the addition never creates an intent.
 pub(crate) async fn add_missing(
     c: &Connection,
     id: i64,
@@ -815,7 +780,7 @@ pub(crate) async fn add_missing(
     let mut candidates = vec![];
     let mut rows = c
         .query(
-            "SELECT d.id,d.title,d.year FROM movie_collection_members m
+            "SELECT d.id,d.title,d.year,d.tmdb_id FROM movie_collection_members m
              JOIN movie_metadata d ON d.id=m.metadata_id
              JOIN movie_collections g ON g.id=m.collection_id AND g.metadata_revision=m.metadata_revision
              WHERE m.collection_id=? AND g.graph_complete=1 AND m.origin='graph'
@@ -833,24 +798,30 @@ pub(crate) async fn add_missing(
             r.get::<i64>(0)?,
             r.get::<String>(1)?,
             r.get::<Option<i64>>(2)?,
+            r.get::<i64>(3)?,
         ));
     }
     drop(rows);
+    if candidates.is_empty() {
+        return Ok((0, 0));
+    }
+    let folders = crate::naming::plan::TitleFolders::read(c, MediaDomain::Movies)
+        .await
+        .map_err(|e| Error(e.0, e.1, e.2))?;
     let mut added = 0;
-    for (metadata_id, title, year) in candidates {
-        let path = format!("{root}/{}", folder_name(&title, year));
-        let clash = c
-            .query(
-                "SELECT 1 FROM (SELECT rtrim(path,'/') AS path FROM series UNION ALL SELECT rtrim(path,'/') AS path FROM movies) WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1",
-                [path.clone()],
-            )
-            .await?
-            .next()
-            .await?
-            .is_some();
-        if clash {
-            continue;
-        }
+    for (metadata_id, title, year, tmdb_id) in candidates {
+        let path = match folders.path(c, &root, &title, year, tmdb_id).await {
+            Ok(path) => path,
+            // One title without a usable folder does not hold back the rest of the collection.
+            Err(e) if matches!(e.1, "title_folder_unavailable" | "title_folder_in_use") => {
+                eprintln!(
+                    "event=collection_member_skipped collection_id={id} tmdb_id={tmdb_id} code={}",
+                    e.1
+                );
+                continue;
+            }
+            Err(e) => return Err(Error(e.0, e.1, e.2)),
+        };
         c.execute(
             &crate::db::resource_ids::insert_sql("movies", "metadata_id,path,monitored", "?,?,1"),
             params![metadata_id, path],
@@ -1065,17 +1036,6 @@ pub(crate) async fn refreshable(
 
 #[cfg(test)]
 mod tests {
-    use super::folder_name;
-    #[test]
-    fn folder_names_are_portable_and_bounded() {
-        assert_eq!(
-            folder_name("Alien: Resurrection", Some(1997)),
-            "Alien Resurrection (1997)"
-        );
-        assert_eq!(folder_name("../../etc", None), "etc");
-        assert_eq!(folder_name("???", Some(2000)), "Untitled (2000)");
-        assert!(folder_name(&"é".repeat(500), Some(1999)).len() <= 200 + 7);
-    }
     #[tokio::test]
     async fn collection_policy_health_invalidation_commits_and_rolls_back_with_settings()
     -> Result<(), crate::db::Error> {

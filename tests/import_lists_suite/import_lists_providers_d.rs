@@ -712,7 +712,7 @@ async fn custom_tv_items_with_one_title_and_different_ids_stay_distinct() {
         ]
     );
     assert_eq!(
-        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (901,902)")
+        h.count("SELECT count(DISTINCT path) FROM series WHERE tvdb_id IN (901,902) AND (path LIKE '%/Same Name' OR path LIKE '%/Same Name [tvdb-'||tvdb_id||']')")
             .await,
         2
     );
@@ -778,10 +778,7 @@ async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
     assert_eq!(ids, [801, 802, 803, 806]);
     // A titleless item is named by the catalog, never after its IMDb id.
     let root = h.dir.join("tv");
-    for (tvdb, folder) in [
-        (801, "Mapped By Tmdb (2015)"),
-        (802, "Mapped By Imdb (2016)"),
-    ] {
+    for (tvdb, folder) in [(801, "Mapped By Tmdb"), (802, "Mapped By Imdb")] {
         assert_eq!(
             h.count(&format!(
                 "SELECT count(*) FROM series WHERE tvdb_id={tvdb} AND path='{}/{folder}'",

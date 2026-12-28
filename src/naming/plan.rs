@@ -809,6 +809,113 @@ fn series_folder_name(
     render::render(template, RenderFacts::Episode(&facts), config)
 }
 
+/// The one source of folder names for titles that are not in the library yet.
+pub(crate) struct TitleFolders {
+    domain: MediaDomain,
+    template: Template,
+    colon: super::ColonReplacement,
+    custom: Option<String>,
+}
+impl TitleFolders {
+    /// Reads the saved folder format of a domain. The default replaces a missing format, and one from
+    /// an older version that would name every title the same.
+    pub(crate) async fn read(c: &Connection, domain: MediaDomain) -> Result<Self> {
+        let (scope, column, field, default) = match domain {
+            MediaDomain::Tv => (
+                "tv",
+                "series_folder_format",
+                TemplateField::SeriesFolder,
+                "{Series Title}",
+            ),
+            MediaDomain::Movies => (
+                "movies",
+                "movie_folder_format",
+                TemplateField::MovieFolder,
+                "{Movie Title} ({Release Year})",
+            ),
+        };
+        let row = c.query(&format!("SELECT {column},colon_replacement,custom_colon_replacement FROM naming_settings WHERE domain=?"), [scope]).await?.next().await?.ok_or_else(storage)?;
+        let format = row
+            .get::<Option<String>>(0)?
+            .filter(|format| super::validate_template(field, &Some(format.clone())).is_ok());
+        let colon = super::colon_from_db(&row.get::<String>(1)?).map_err(|_| config_error())?;
+        let custom = row.get::<Option<String>>(2)?;
+        super::validate_common(colon, custom.as_deref()).map_err(|_| config_error())?;
+        let template = render::parse(field, format.as_deref().unwrap_or(default))
+            .map_err(|_| config_error())?;
+        Ok(Self {
+            domain,
+            template,
+            colon,
+            custom,
+        })
+    }
+    pub(crate) fn name(&self, title: &str, year: Option<i64>) -> Result<String> {
+        let config = RenderConfig {
+            // Without replacement, a title such as "Who Framed Roger Rabbit?" could not be added.
+            replace_illegal_characters: true,
+            colon: super::colon_policy(self.colon, self.custom.as_deref()),
+        };
+        let name = match self.domain {
+            MediaDomain::Tv => {
+                let template = self.template.clone().for_new_folder(true);
+                series_folder_name(&template, title.to_owned(), &config)
+            }
+            MediaDomain::Movies => {
+                let facts = MovieNamingFacts {
+                    movie_title: title.to_owned(),
+                    release_year: year,
+                    edition: None,
+                    quality_title: String::new(),
+                    revision: None,
+                    custom_formats: vec![],
+                };
+                let template = self.template.clone().for_new_folder(year.is_some());
+                render::render(&template, RenderFacts::Movie(&facts), &config)
+            }
+        };
+        name.map_err(|_| {
+            err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "title_folder_unavailable",
+                "The saved folder format gives this title no usable folder name. Correct it in Naming settings.",
+            )
+        })
+    }
+    /// A path below `root` that no other title uses. The format may name several levels. If the path
+    /// is taken, the last level gets the catalog identity, so two titles never share a folder.
+    pub(crate) async fn path(
+        &self,
+        c: &Connection,
+        root: &str,
+        title: &str,
+        year: Option<i64>,
+        external: i64,
+    ) -> Result<String> {
+        let root = root.trim_end_matches('/');
+        let name = self.name(title, year)?;
+        let path = format!("{root}/{name}");
+        if !folder_destination_in_use(c, &path, None, None).await? {
+            return Ok(path);
+        }
+        let suffix = match self.domain {
+            MediaDomain::Tv => format!(" [tvdb-{external}]"),
+            MediaDomain::Movies => format!(" [tmdb-{external}]"),
+        };
+        let last = name.rfind('/').map_or(0, |slash| slash + 1);
+        let kept = name.floor_char_boundary(last + render::MAX_COMPONENT_BYTES - suffix.len());
+        let path = format!("{root}/{}{suffix}", name[..kept].trim_end());
+        if folder_destination_in_use(c, &path, None, None).await? {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "title_folder_in_use",
+                "Another title already uses the folder for this title.",
+            ));
+        }
+        Ok(path)
+    }
+}
+
 /// Preview the saved template with a provider title, without creating a move plan.
 pub(crate) async fn translated_series_folder(
     c: &Connection,
@@ -829,13 +936,34 @@ pub(crate) async fn translated_series_folder(
         })
 }
 
+/// Whether another title uses this folder, a folder above it or one below it. A folder for a new
+/// title (no ID) also avoids names that differ only in ASCII case: its root may ignore case.
 pub(crate) async fn folder_destination_in_use(
     c: &Connection,
     path: &str,
     series_id: Option<i64>,
     movie_id: Option<i64>,
 ) -> libsql::Result<bool> {
-    Ok(c.query("SELECT 1 FROM (SELECT rtrim(path,'/') AS path FROM series WHERE id IS NOT ?2 UNION ALL SELECT rtrim(path,'/') AS path FROM movies WHERE id IS NOT ?3) WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1", libsql::params![path.trim_end_matches('/'), series_id, movie_id]).await?.next().await?.is_some())
+    let fold = series_id.is_none() && movie_id.is_none();
+    let stored = crate::library::STORED_PATH;
+    let stored = if fold {
+        format!("lower({stored})")
+    } else {
+        stored.to_owned()
+    };
+    let mut path = path.trim_end_matches('/').to_owned();
+    if fold {
+        path.make_ascii_lowercase();
+    }
+    let sql = format!(
+        "SELECT 1 FROM (SELECT {stored} AS path FROM (SELECT path FROM series WHERE id IS NOT ?2 UNION ALL SELECT path FROM movies WHERE id IS NOT ?3) r)
+         WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1"
+    );
+    Ok(c.query(&sql, libsql::params![path, series_id, movie_id])
+        .await?
+        .next()
+        .await?
+        .is_some())
 }
 
 pub(crate) async fn render_folder(
@@ -1213,4 +1341,131 @@ pub fn router(db: Arc<Database>) -> Router {
             }),
         )
         .with_state(db)
+}
+
+#[cfg(test)]
+mod title_folder_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn added_titles_follow_the_saved_format_and_never_share_a_folder() {
+        let dir =
+            std::env::temp_dir().join(format!("hrrdarr-title-folder-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Database::open_local(dir.join("db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        let title = "Avengers: Infinity War";
+        for (domain, dated, undated) in [
+            (
+                MediaDomain::Tv,
+                "Avengers Infinity War",
+                "Avengers Infinity War",
+            ),
+            (
+                MediaDomain::Movies,
+                "Avengers Infinity War (2018)",
+                "Avengers Infinity War",
+            ),
+        ] {
+            let folders = TitleFolders::read(&c, domain).await.unwrap();
+            assert_eq!(folders.name(title, Some(2018)).unwrap(), dated);
+            assert_eq!(folders.name(title, None).unwrap(), undated);
+            assert_eq!(
+                folders.name("...", None).unwrap_err().1,
+                "title_folder_unavailable"
+            );
+        }
+        c.execute("UPDATE naming_settings SET replace_illegal_characters=0,revision=revision+1 WHERE domain='movies'", ()).await.unwrap();
+        let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        assert_eq!(folders.name("Who?", Some(1988)).unwrap(), "Who (1988)");
+        // A saved format leaves no empty brackets either, and a fixed name is never reused.
+        for (format, undated) in [
+            (
+                "{Movie Title} ({Release Year})",
+                Some("Avengers Infinity War"),
+            ),
+            (
+                "({Release Year}) {Movie Title} [film]",
+                Some("Avengers Infinity War [film]"),
+            ),
+            (
+                "[{Release Year}]/{Movie Title}",
+                Some("Avengers Infinity War"),
+            ),
+            (
+                "{Movie Title} ( {Release Year} )",
+                Some("Avengers Infinity War"),
+            ),
+            (
+                "{Release Year}/{Movie Title}",
+                Some("Avengers Infinity War"),
+            ),
+            ("{Movie Title}\\extra?", Some("Avengers Infinity War-extra")),
+            ("Films", Some("Avengers Infinity War")),
+        ] {
+            c.execute("UPDATE naming_settings SET movie_folder_format=?,revision=revision+1 WHERE domain='movies'", [format]).await.unwrap();
+            let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+            assert_eq!(
+                folders.name(title, None).ok().as_deref(),
+                undated,
+                "{format}"
+            );
+        }
+        // Brackets in a title are its own, and no title turns into a parent directory.
+        c.execute("UPDATE naming_settings SET movie_folder_format=NULL,revision=revision+1 WHERE domain='movies'", ()).await.unwrap();
+        let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        assert_eq!(folders.name("()..()", None).unwrap(), "()..()");
+        assert!(folders.name("..", None).is_err());
+        // An older path with repeated slashes, or one that differs in case, is the same folder.
+        for used in ["/films//Arrival (2016)/", "/films/ARRIVAL (2016)"] {
+            c.execute(
+                "INSERT INTO series(id,title,path) VALUES(1,'Used',?)",
+                [used],
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                folders
+                    .path(&c, "/films", "Arrival", Some(2016), 5)
+                    .await
+                    .unwrap(),
+                "/films/Arrival (2016) [tmdb-5]"
+            );
+            c.execute("DELETE FROM series", ()).await.unwrap();
+        }
+        c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Release Year} - {Movie Title}',colon_replacement='dash',revision=revision+1 WHERE domain='movies';
+            INSERT INTO series(id,title,path) VALUES(1,'Clash','/films/2018 - Avengers- Infinity War');").await.unwrap();
+        let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        let path = async || folders.path(&c, "/films/", title, Some(2018), 299536).await;
+        assert_eq!(
+            path().await.unwrap(),
+            "/films/2018 - Avengers- Infinity War [tmdb-299536]"
+        );
+        c.execute("INSERT INTO series(id,title,path) VALUES(2,'Both','/films/2018 - Avengers- Infinity War [tmdb-299536]')", ()).await.unwrap();
+        assert_eq!(path().await.unwrap_err().1, "title_folder_in_use");
+        c.execute("DELETE FROM series", ()).await.unwrap();
+        assert_eq!(
+            path().await.unwrap(),
+            "/films/2018 - Avengers- Infinity War"
+        );
+        // A format with a separator puts the title below a shared folder.
+        c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Release Year}/{Movie Title}',revision=revision+1 WHERE domain='movies';
+            INSERT INTO series(id,title,path) VALUES(1,'Clash','/films/2018/Avengers- Infinity War'),(2,'Neighbour','/films/2018/Other');").await.unwrap();
+        let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        assert_eq!(
+            folders
+                .path(&c, "/films", title, Some(2018), 299536)
+                .await
+                .unwrap(),
+            "/films/2018/Avengers- Infinity War [tmdb-299536]"
+        );
+        let long = folders
+            .path(&c, "/films", &"é".repeat(100), Some(2018), 1)
+            .await
+            .unwrap();
+        assert_eq!(long, format!("/films/2018/{}", "é".repeat(100)));
+        drop(c);
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

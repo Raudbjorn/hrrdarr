@@ -1277,7 +1277,7 @@ async fn tmdb_tv_list_preserves_ids_and_rejects_incomplete_or_repeated_pages() {
         3
     );
     h.meta.show(901, "Harbor", Some(2017));
-    h.meta.show(902, "Another Harbor", Some(2018));
+    h.meta.show(902, "Harbor", Some(2018));
     // Even an exact title match must not override a missing source ID link.
     h.meta.show(22, "Unmapped", Some(2020));
     for (id, tvdb) in [(17, Some(901)), (21, Some(902)), (22, None)] {
@@ -1289,14 +1289,20 @@ async fn tmdb_tv_list_preserves_ids_and_rejects_incomplete_or_repeated_pages() {
     let id = h.create(source).await;
     let run = h.sync(&id).await;
     assert_eq!(run["added"], 2, "{run}");
-    // Both rows share the same source name and year. Keep the original folder
+    // Both series have the same name in the catalog. Keep the original folder
     // and qualify the conflicting one with its mapped TVDB ID, never its TMDb ID.
     assert_eq!(
-        h.count("SELECT count(*) FROM series WHERE tvdb_id=901 AND path LIKE '%/Harbor (2017)'")
+        h.count("SELECT count(*) FROM series WHERE tvdb_id=901 AND path LIKE '%/Harbor'")
             .await,
         1
     );
-    assert_eq!(h.count("SELECT count(*) FROM series WHERE tvdb_id=902 AND path LIKE '%/Harbor (2017) [tvdb-902]'").await, 1);
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM series WHERE tvdb_id=902 AND path LIKE '%/Harbor [tvdb-902]'"
+        )
+        .await,
+        1
+    );
     assert_eq!(run["unresolved"], 1, "{run}");
     assert_eq!(
         h.count("SELECT count(*) FROM series WHERE tvdb_id IN (901,902)")
@@ -1747,7 +1753,11 @@ async fn hosted_movie_destinations_survive_chart_reordering() {
         assert_eq!(h.sync(&list).await["added"], 0);
         assert_eq!(h.count("SELECT count(*) FROM series").await, 0);
         let db = h.db.connect().await.unwrap();
-        for (id, folder) in [(71, "TMDb 71"), (72, "TMDb 72"), (73, "Third (2023)")] {
+        for (id, folder) in [
+            (71, "First (2023)"),
+            (72, "Second (2023)"),
+            (73, "Third (2023)"),
+        ] {
             let mut rows = db
                 .query(
                     "SELECT m.path FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?",
