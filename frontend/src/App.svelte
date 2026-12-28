@@ -850,7 +850,7 @@
         <form onsubmit={(event) => {event.preventDefault(); void add();}}>
           <h2 class="choice-heading" bind:this={choiceHeading} tabindex="-1">{choice.title}</h2>
           {#if choice.library_id !== null}<p role="note">This title is already in your library. <a href={libraryHash(choice.media_type,choice.library_id)}>Open {choice.title}</a></p>{/if}
-          {#key `${domain}:${choice.external_id}`}
+          {#key choice}
             <LibraryDestination {domain} disabled={saving||creationUncertain}
               title={choice.title} year={choice.year} collectionRoot={memberPolicy?.root_folder_id} memberAdd={!!memberPolicy}
               preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={memberPolicy?.quality_profile_id ?? preferences?.[domain].quality_profile_id}

@@ -12,7 +12,12 @@ const browser=await launchChromium();
 const context=await browser.newContext({viewport:{width:1280,height:1000}});
 const page=await context.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
-page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+let discardDraft=false;
+page.on('dialog',dialog=>{
+ if(discardDraft && dialog.message()==='Discard the current add form?'){
+  discardDraft=false; void dialog.accept(); return;
+ }
+ errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 async function api(method,path,data,status=200){
  const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
  assert.equal(response.status(),status,`${method} ${path}: ${await response.text()}`);return status===204?null:response.json();
@@ -149,6 +154,17 @@ try{
  await add.getByLabel('saga-added').waitFor();
  assert.ok(await add.getByLabel('saga-added').isChecked());
  assert.equal(await add.getByLabel('Minimum availability').inputValue(),'released');
+ // A hidden draft for the same movie must lose both parent and child edits on discard.
+ await add.getByLabel('saga-added').uncheck();
+ await add.getByRole('combobox',{name:'Library root',exact:true}).selectOption('catalog');
+ await page.goto(origin+'/#/collections');
+ await row.getByRole('button',{name:/Details for Fixture Saga/}).click();
+ discardDraft=true;
+ await missingList.getByRole('button',{name:'Add Fixture Saga Three',exact:true}).click();
+ await add.getByLabel('saga-added').waitFor();
+ assert.equal(discardDraft,false);
+ assert.ok(await add.getByLabel('saga-added').isChecked());
+ await until(()=>add.getByRole('combobox',{name:'Library root',exact:true}).inputValue(),v=>v===String(configured.root_folder_id),'restored collection root');
  await add.getByLabel('Minimum availability').selectOption('in_cinemas');
  await add.getByRole('combobox',{name:'Library root',exact:true}).selectOption('catalog');
  await add.getByLabel('Existing library directory').fill(seed.movie_root+'/Three');
