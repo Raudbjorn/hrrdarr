@@ -58,7 +58,8 @@ impl Application {
 #[derive(Debug)]
 enum Failure {
     Failure(StatusCode),
-    WithheldPath(&'static str),
+    Field(&'static str, String, &'static str),
+    Detail(StatusCode, &'static str, String),
 }
 use self::Failure::*;
 type Result<T = Json<Value>> = std::result::Result<T, Failure>;
@@ -69,17 +70,19 @@ impl From<libsql::Error> for Failure {
 }
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        let status =
-            match self {
-                Failure(status) => status,
-                Self::WithheldPath(property) => {
-                    return (StatusCode::BAD_REQUEST, Json(json!([{
-                    "propertyName":property, "errorCode":"endpoint_path_withheld",
-                    "errorMessage":"The endpoint path was withheld. Supply the full address.",
+        let status = match self {
+            Failure(status) => status,
+            Self::Detail(status, code, message) => {
+                return (status, Json(json!({"message":message,"errorCode":code}))).into_response();
+            }
+            Self::Field(code, message, property) => {
+                let body = json!([{
+                    "propertyName":property, "errorCode":code, "errorMessage":message,
                     "isWarning":false, "severity":"error"
-                }]))).into_response();
-                }
-            };
+                }]);
+                return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+            }
+        };
         let message = match status {
             StatusCode::BAD_REQUEST => "Invalid request",
             StatusCode::NOT_FOUND => "Resource not found",
