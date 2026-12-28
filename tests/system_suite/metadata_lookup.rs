@@ -1375,3 +1375,72 @@ async fn a_default_add_leaves_specials_off_until_they_are_chosen() {
         upstream_task.abort();
     }
 }
+
+#[tokio::test]
+async fn lookup_results_identify_titles_and_mark_the_ones_already_in_the_library() {
+    let scratch = Scratch::new();
+    let poster = "https://artworks.thetvdb.com/banners/posters/1.jpg";
+    let shows = json!([
+        {"tvdbId":101,"title":"Same name","firstAired":"2006-01-01","network":"Harbor Net","status":"Ended",
+         "overview":"x".repeat(500),"images":[{"coverType":"Poster","url":poster},{"coverType":"Banner","url":"https://artworks.thetvdb.com/banners/b.jpg"}]},
+        {"tvdbId":102,"title":"Same name","images":"unexpected","overview":7},
+        {"tvdbId":103,"title":"Owned","images":[{"coverType":"Poster","url":poster}]},
+    ]);
+    let upstream = Router::new().route(
+        "/search/en",
+        get(move || async move { Json(shows.clone()) }),
+    );
+    let (origin, upstream_task) = serve(upstream).await;
+    let origin = format!("{origin}/");
+    let metadata = hrrdarr::metadata::MetadataClient::with_origins(&origin, &origin).unwrap();
+    let db = Arc::new(
+        Database::open_local(scratch.0.join("library.db"))
+            .await
+            .unwrap(),
+    );
+    let c = db.connect().await.unwrap();
+    // Refreshed titles own their complete source set; a search must not reduce it to a poster.
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(7,103,'Owned','/tv/Owned');
+         INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at)
+          VALUES('series',103,'fanart','https://artworks.thetvdb.com/f.jpg',0);",
+    )
+    .await
+    .unwrap();
+    let app = library::metadata_router(db.clone(), Arc::new(metadata));
+    let (base, api_task) = serve(app).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let route = "/api/v1/tv/series/lookup?term=Same";
+    let (status, found) = request(&client, &base, "GET", route, None).await;
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(found[0]["studio"], "Harbor Net");
+    assert_eq!(found[0]["status"], "ended");
+    assert_eq!(found[0]["overview"], format!("{}…", "x".repeat(400)));
+    assert_eq!(found[0]["poster"], "/api/v1/artwork/series/101/poster");
+    assert_eq!(found[0]["library_id"], Value::Null);
+    assert!(found[0].get("images").is_none(), "{found}");
+    // An unexpected shape costs the fact, never the result.
+    for field in ["overview", "studio", "status", "poster", "library_id"] {
+        assert_eq!(found[1][field], Value::Null, "{field}");
+    }
+    assert_eq!(found[2]["library_id"], 7);
+    assert_eq!(found[2]["poster"], Value::Null);
+    let mut rows = c
+        .query(
+            "SELECT owner_id,cover_type FROM artwork_sources ORDER BY owner_id",
+            (),
+        )
+        .await
+        .unwrap();
+    let mut sources = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        sources.push((row.get::<i64>(0).unwrap(), row.get::<String>(1).unwrap()));
+    }
+    assert_eq!(sources, [(101, "poster".into()), (103, "fanart".into())]);
+    // Searching again keeps the recorded source as it is.
+    let (_, again) = request(&client, &base, "GET", route, None).await;
+    assert_eq!(again[0]["poster"], found[0]["poster"]);
+    assert_eq!(count(&c, "artwork_sources").await, 2);
+    api_task.abort();
+    upstream_task.abort();
+}

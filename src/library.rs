@@ -2225,7 +2225,95 @@ async fn metadata_search(
         Domain::Tv => ctx.client.lookup_tv_configured(&ctx.db, &query.term).await,
         Domain::Movies => ctx.client.lookup_movie(&query.term).await,
     };
-    result.map(Json).map_err(IntoResponse::into_response)
+    let mut results = result.map_err(IntoResponse::into_response)?;
+    // The catalogue answered. A storage problem here must not hide its results.
+    if let Err(error) = identify_results(&ctx.db, ctx.domain, &mut results).await {
+        eprintln!("event=lookup_enrichment_failed error={error}");
+    }
+    Ok(Json(results))
+}
+/// Marks results that are already in the library and makes posters loadable. Posters of titles
+/// nobody adds are retired by housekeeping like any other unreferenced artwork.
+async fn identify_results(
+    db: &Database,
+    domain: Domain,
+    results: &mut [crate::metadata::LookupResult],
+) -> std::result::Result<(), crate::db::Error> {
+    use crate::artwork::{ArtworkOwner, CoverType, record_sources};
+    let c = db.connect().await?;
+    let mut fresh = Vec::new();
+    for result in results.iter_mut() {
+        let (sql, owner) = match domain {
+            Domain::Tv => (
+                "SELECT id FROM series WHERE tvdb_id=? LIMIT 1",
+                ArtworkOwner::series(result.external_id),
+            ),
+            Domain::Movies => (
+                "SELECT m.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=? LIMIT 1",
+                ArtworkOwner::movie(result.external_id),
+            ),
+        };
+        let mut rows = c.query(sql, [result.external_id]).await?;
+        result.library_id = match rows.next().await? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        };
+        drop(rows);
+        let Some(owner) = owner else { continue };
+        let poster = result
+            .images
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(cover, _)| *cover == CoverType::Poster);
+        let mut rows = c
+            .query(
+                "SELECT max(cover_type='poster') FROM artwork_sources WHERE domain=? AND owner_id=?",
+                params![owner.domain().as_str(), owner.id()],
+            )
+            .await?;
+        let known: Option<i64> = match rows.next().await? {
+            Some(row) => row.get(0)?,
+            None => None,
+        };
+        drop(rows);
+        let route = format!(
+            "/api/v1/artwork/{}/{}/poster",
+            owner.domain().as_str(),
+            owner.id()
+        );
+        match (known, poster) {
+            (Some(1), _) => result.poster = Some(route),
+            // Recorded sources of a refreshed title are complete; a search never replaces them.
+            (None, Some(poster)) => {
+                result.poster = Some(route);
+                fresh.push((owner, poster));
+            }
+            _ => {}
+        }
+    }
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    let saved = async {
+        let tx = c
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
+        for (owner, poster) in &fresh {
+            record_sources(&tx, *owner, std::slice::from_ref(poster)).await?;
+        }
+        tx.commit().await
+    }
+    .await;
+    if saved.is_err() {
+        // Without its source the route could only answer 404.
+        for (owner, _) in &fresh {
+            for result in results.iter_mut().filter(|r| r.external_id == owner.id()) {
+                result.poster = None;
+            }
+        }
+    }
+    Ok(saved?)
 }
 async fn metadata_detail(
     State(ctx): State<MetadataContext>,

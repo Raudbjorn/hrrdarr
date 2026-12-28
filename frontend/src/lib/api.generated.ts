@@ -1073,7 +1073,23 @@ export type LogCatalog = { filename: string, records: number, last_write: number
 
 export type LogClear = { through: number, confirm: boolean, };
 
-export type LookupResult = { media_type: MediaDomain, external_id: number, title: string, year: number | null, imdb_id: string | null, };
+export type LookupResult = { media_type: MediaDomain, external_id: number, title: string, year: number | null, imdb_id: string | null,
+/**
+ * The start of the provider's overview, when the search document carries one.
+ */
+overview: string | null,
+/**
+ * Network for a series, studio for a movie.
+ */
+studio: string | null, status: string | null,
+/**
+ * Artwork route for the poster when the provider listed one; it may answer 404.
+ */
+poster: string | null,
+/**
+ * The library title that already has this identity.
+ */
+library_id: number | null, };
 
 export type ManifestFile = { name: string, size: number, sha256: string, };
 
