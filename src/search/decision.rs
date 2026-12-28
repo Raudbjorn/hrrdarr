@@ -970,6 +970,12 @@ pub(super) async fn assess_downloaded_quality(
     if files.len() > parser::MAX_DOWNLOADED_MEMBERS {
         return Err(SearchError("episode_match_limit"));
     }
+    // The stored file gets the same assumption, so two unnamed languages compare as equal.
+    let mut assumed = evidence.clone();
+    if media == MediaDomain::Movies {
+        crate::custom_formats::assume_original(&mut assumed.languages, original_language);
+    }
+    let evidence = &assumed;
     let quality_name = parsed
         .quality_name
         .as_deref()

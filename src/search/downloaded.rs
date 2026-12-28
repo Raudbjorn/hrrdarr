@@ -2744,6 +2744,30 @@ mod scan_tests {
         }
     }
 
+    /// Neither name states a language, so a language format scores both files the same.
+    #[tokio::test]
+    async fn scan_movie_replacement_without_a_language_ties_the_current_file() {
+        let (_s, _db, c) = fixture().await;
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Movies { movie_id: 1 },
+        };
+        c.execute_batch(
+            r#"UPDATE movie_metadata SET original_language=1;
+            INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'/fictional/movie/current.mkv');
+            INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json)
+            VALUES('movies',1,3,'{"version":1,"real":0,"is_repack":false}');
+            INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)
+            VALUES(1,'movies','English',0,'[{"name":"English","required":false,"negate":false,"condition":{"kind":"language","value":1,"except_language":false}}]');
+            INSERT INTO quality_profile_format_scores VALUES(2,1,'movies',40);"#,
+        )
+        .await
+        .unwrap();
+        let file = input("Harbor.2020.1080p.WEB-DL.mkv");
+        let decided = eligible(assess(&c, &authority, file).await);
+        assert_eq!(decided.quality.score, 40);
+        assert_eq!(decided.quality.originals[0].score, 40);
+    }
+
     #[tokio::test]
     async fn tv_upgrade_checks_renamed_single_and_multi_episode_scores() {
         let (_s, _db, c) = fixture().await;
