@@ -721,9 +721,14 @@ impl Template {
     /// title. A year that is not known takes the brackets around it along, and a level that held
     /// nothing else is left out.
     pub(super) fn for_new_folder(mut self, year_known: bool) -> Self {
-        for text in self.components.iter_mut().flatten() {
-            if let Segment::Literal(text) = text {
-                *text = replace_illegal(text, true).unwrap_or_default();
+        let safe = |text: &mut String| *text = replace_illegal(text, true).unwrap_or_default();
+        for segment in self.components.iter_mut().flatten() {
+            match segment {
+                Segment::Literal(text) => safe(text),
+                Segment::Token(_, style) => {
+                    safe(&mut style.prefix);
+                    safe(&mut style.suffix);
+                }
             }
         }
         if !year_known {
@@ -731,7 +736,7 @@ impl Template {
             self.components.retain(|level| {
                 !level.iter().all(|segment| match segment {
                     Segment::Literal(text) => trim_edges(text).is_empty(),
-                    Segment::Token(token) => *token == Token::ReleaseYear,
+                    Segment::Token(token, _) => *token == Token::ReleaseYear,
                 })
             });
         }
@@ -814,7 +819,7 @@ fn drop_year_brackets(level: &mut Vec<Segment>) {
         let joined = match &level[at - 1..=at + 1] {
             [
                 Segment::Literal(before),
-                Segment::Token(Token::ReleaseYear),
+                Segment::Token(Token::ReleaseYear, _),
                 Segment::Literal(after),
             ] => [('(', ')'), ('[', ']'), ('{', '}')]
                 .into_iter()

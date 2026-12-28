@@ -1495,9 +1495,17 @@ mod title_folder_tests {
         // Brackets in a title are its own, and no title turns into a parent directory.
         c.execute("UPDATE naming_settings SET movie_folder_format=NULL,revision=revision+1 WHERE domain='movies'", ()).await.unwrap();
         let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
-        assert_eq!(folders.name("()..()", None).unwrap(), "()..()");
-        assert!(folders.name("..", None).is_err());
+        assert_eq!(
+            folders.name("()..()", ItemNamingFacts::default()).unwrap(),
+            "()..()"
+        );
+        assert!(folders.name("..", ItemNamingFacts::default()).is_err());
         // An older path with repeated slashes, or one that differs in case, is the same folder.
+        let arrival = ItemNamingFacts {
+            year: Some(2016),
+            tmdb_id: Some(5),
+            ..Default::default()
+        };
         for used in ["/films//Arrival (2016)/", "/films/ARRIVAL (2016)"] {
             c.execute(
                 "INSERT INTO series(id,title,path) VALUES(1,'Used',?)",
@@ -1507,7 +1515,7 @@ mod title_folder_tests {
             .unwrap();
             assert_eq!(
                 folders
-                    .path(&c, "/films", "Arrival", Some(2016), 5)
+                    .path(&c, "/films", "Arrival", arrival.clone())
                     .await
                     .unwrap(),
                 "/films/Arrival (2016) [tmdb-5]"
@@ -1547,6 +1555,11 @@ mod title_folder_tests {
             identified.name(title, dated_item()).unwrap(),
             "Avengers Infinity War (2018) {tmdb-299536}"
         );
+        // Text around a token follows the character rules of a title too.
+        c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Movie Title} {id?-{TmdbId}}',revision=revision+1 WHERE domain='movies';").await.unwrap();
+        let decorated = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        let name = decorated.name(title, dated_item()).unwrap();
+        assert!(!name.contains('?') && name.ends_with("-299536}"), "{name}");
         assert_eq!(
             identified.name(title, ItemNamingFacts::default()).unwrap(),
             "Avengers Infinity War"
