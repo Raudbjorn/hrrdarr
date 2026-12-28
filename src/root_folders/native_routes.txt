@@ -91,6 +91,7 @@
 /api/v1/movies/completed-download-handling
 /api/v1/movies/config/naming
 /api/v1/movies/config/naming/examples
+/api/v1/movies/config/naming/title-folder
 /api/v1/movies/credits
 /api/v1/movies/credits/{id}
 /api/v1/movies/custom-filters
@@ -247,6 +248,7 @@
 /api/v1/tv/completed-download-handling
 /api/v1/tv/config/naming
 /api/v1/tv/config/naming/examples
+/api/v1/tv/config/naming/title-folder
 /api/v1/tv/custom-filters
 /api/v1/tv/custom-filters/{id}
 /api/v1/tv/custom-formats

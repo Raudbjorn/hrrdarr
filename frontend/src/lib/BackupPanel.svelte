@@ -46,9 +46,14 @@
     if(pendingUncertain)notice=result.data.pending?'Pending restore status checked. Review the staged restore below.':'No pending restore was found. Review the archive before trying again.';
     pendingUncertain=false;pendingError='';pending=result.data.pending;
   }
+  const active=(c:BackupCommand|null):c is BackupCommand=>c?.status==='queued'||c?.status==='running';
   async function loadLatestCommand(){
+    const epoch=commandEpoch;
     const result=await listBackupCommands(1);
-    if(alive&&result.ok&&!running)command=result.data.items[0]??null;
+    if(!alive||!result.ok||running||epoch!==commandEpoch)return;
+    command=result.data.items[0]??null;
+    // A backup started before this page opened, or in another tab, blocks a new one as well.
+    if(active(command)){running=true;await follow(command.id,++commandEpoch);}
   }
   function fill(settings:BackupSettings){saved=settings;draft={folder:settings.folder??'',interval_days:settings.interval_days,retention_days:settings.retention_days};dirty=false;stale=false;write='idle';}
   async function loadSettings(){
@@ -69,17 +74,21 @@
     if(!result.ok){write=result.status===undefined||result.status>=500?'uncertain':'idle';stale=result.status===409&&result.code==='backup_settings_conflict';settingsError=result.error;return;}
     fill(result.data);settingsNotice=`Backup settings saved. Backups are written to ${result.data.effective_folder??'the default folder'}.`;
   }
-  async function backupNow(){
-    if(running)return;
+  async function backupNow(event:MouseEvent){
+    // A fast backup can finish between clicks. Keyboard activation has detail zero.
+    if(running||event.detail>1)return;
     running=true;commandError='';notice='';
     const token=++commandEpoch,created=await createBackupCommand();
     if(!alive||token!==commandEpoch)return;
     if(!created.ok){running=false;commandError=`Backup could not be started: ${created.error}`;return;}
     command=created.data;
-    for(let attempt=0;attempt<POLL_LIMIT&&command&&(command.status==='queued'||command.status==='running');attempt++){
+    await follow(created.data.id,token);
+  }
+  async function follow(id:string,token:number){
+    for(let attempt=0;attempt<POLL_LIMIT&&active(command);attempt++){
       await new Promise(resolve=>setTimeout(resolve,POLL_MS));
       if(!alive||token!==commandEpoch)return;
-      const next=await getBackupCommand(created.data.id);
+      const next=await getBackupCommand(id);
       if(!alive||token!==commandEpoch)return;
       if(!next.ok){commandError=`Backup status could not be read: ${next.error}`;break;}
       command=next.data;
@@ -113,7 +122,7 @@
       return;
     }
     confirm=null;pendingUncertain=false;pendingError='';pending=result.data;file=null;if(fileInput)fileInput.value='';
-    notice='Restore validated and staged. Restart hrrdarr to apply it.';
+    notice='Restore validated and staged. Restart hrrdarr to apply it. If Restart service is disabled, restart hrrdarr outside the app.';
   }
   async function cancelRestore(){
     if(acting||pendingLoading)return;

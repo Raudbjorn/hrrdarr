@@ -249,7 +249,11 @@ the candidate over the rolled-back database. Leave the persistent restore lock f
 
 The restored database contains its own policy rows, so a restored `folder` setting points where the
 source instance wrote backups; check it after restoring onto another host. The snapshot also
-captures its own `Backup` command as `running`; worker recovery marks it `failed`/`interrupted`.
+captures its own `Backup` command as `running`. Staging a restore settles that row before the marker
+records the database digest: a listed archive's command becomes `succeeded` with the archive's name,
+ID and size, and an uploaded archive's command is removed because no listed archive can be named. The
+next scheduled backup is then due one interval after the restart if the archive was a scheduled one.
+A `running` row in an `update` archive is a real interruption and is recovered as one.
 
 ## Settings
 

@@ -20,6 +20,7 @@ use std::{
 };
 
 const MAX_RECIPIENTS: usize = 32;
+const MAX_QUOTED_ADDRESS_BYTES: usize = 64;
 const MAX_BODY_BYTES: usize = 32 * 1024;
 const DEADLINE: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(8);
@@ -30,7 +31,7 @@ pub(super) fn implementation() -> Implementation {
     Implementation {
         name: "email",
         label: "Email (SMTP)",
-        description: "Send through a certificate-verified SMTP server. Use bare email addresses separated by commas. Test sends an email to every configured recipient.",
+        description: "Send through a certificate-verified SMTP server. Separate addresses with commas; each is user@example.com or Name <user@example.com>. Test sends an email to every configured recipient.",
         kind: ImplementationKind::Message,
         domains: BOTH,
         fields: || {
@@ -50,28 +51,49 @@ pub(super) fn implementation() -> Implementation {
     }
 }
 
-fn address(raw: &str) -> Result<Mailbox, &'static str> {
-    let parsed = raw
-        .parse::<lettre::Address>()
-        .map_err(|_| "Invalid SMTP email address")?;
-    Ok(Mailbox::new(None, parsed))
+fn address(label: &str, raw: &str) -> Result<Mailbox, String> {
+    raw.parse().map_err(|_| {
+        let shown = clip(raw, MAX_QUOTED_ADDRESS_BYTES);
+        let more = if shown.len() < raw.len() { "…" } else { "" };
+        format!("{label}: \"{shown}{more}\" is not an email address")
+    })
 }
-fn compose(c: &Config<'_>, title: &str, text: &str) -> Result<lettre::Message, &'static str> {
+/// Splits on commas, except inside a quoted display name such as "Doe, Jane".
+fn entries(raw: &str) -> impl Iterator<Item = &str> {
+    let (mut quoted, mut escaped) = (false, false);
+    raw.split(move |ch| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match ch {
+            '\\' => escaped = quoted,
+            '"' => quoted = !quoted,
+            ',' => return !quoted,
+            _ => {}
+        }
+        false
+    })
+    .map(str::trim)
+}
+fn compose(c: &Config<'_>, title: &str, text: &str) -> Result<lettre::Message, String> {
     let mut mail = lettre::Message::builder()
-        .from(address(c.text("from"))?)
+        .from(address("From", c.text("from"))?)
         .subject(clip(title, 256));
     let mut seen = BTreeSet::new();
-    for field in ["to", "cc", "bcc"] {
+    for (field, label) in [("to", "To"), ("cc", "Cc"), ("bcc", "Bcc")] {
         let Some(raw) = c.opt(field) else {
             if field == "to" {
-                return Err("Missing SMTP recipient");
+                return Err("Missing SMTP recipient".into());
             }
             continue;
         };
-        for entry in raw.split(',').map(str::trim) {
-            let mailbox = address(entry)?;
-            if !seen.insert(entry.to_ascii_lowercase()) || seen.len() > MAX_RECIPIENTS {
-                return Err("Provide up to 32 distinct SMTP recipients");
+        for entry in entries(raw) {
+            let mailbox = address(label, entry)?;
+            // The address alone identifies a recipient, whatever name it carries.
+            if !seen.insert(mailbox.email.to_string().to_ascii_lowercase())
+                || seen.len() > MAX_RECIPIENTS
+            {
+                return Err("Provide up to 32 distinct SMTP recipients".into());
             }
             mail = match field {
                 "to" => mail.to(mailbox),
@@ -81,13 +103,13 @@ fn compose(c: &Config<'_>, title: &str, text: &str) -> Result<lettre::Message, &
         }
     }
     mail.body(clip(text, MAX_BODY_BYTES))
-        .map_err(|_| "Invalid SMTP message")
+        .map_err(|_| "Invalid SMTP message".into())
 }
 
 pub(crate) fn validate(
     settings: &BTreeMap<String, SettingValue>,
     has_password: bool,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     let secrets = BTreeMap::new();
     let config = Config {
         settings,
@@ -96,7 +118,7 @@ pub(crate) fn validate(
     let server = config.text("server");
     if let Ok(ip) = server.parse::<IpAddr>() {
         if ip_denied(ip) {
-            return Err("SMTP address is denied");
+            return Err("SMTP address is denied".into());
         }
     } else if server.len() > 253
         || server.split('.').any(|label| {
@@ -109,10 +131,10 @@ pub(crate) fn validate(
                     .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
         })
     {
-        return Err("Invalid SMTP server name");
+        return Err("Invalid SMTP server name".into());
     }
     if has_password != config.opt("username").is_some() {
-        return Err("Set SMTP username and password together");
+        return Err("Set SMTP username and password together".into());
     }
     compose(&config, "Test", "Test")?;
     Ok(())
@@ -231,6 +253,73 @@ mod tests {
         let formatted = String::from_utf8(mail.formatted()).unwrap();
         assert!(formatted.contains("copy@example.com"));
         assert!(!formatted.contains("hidden@example.com"));
+    }
+
+    #[test]
+    fn email_addresses_accept_display_names_and_name_the_invalid_field() {
+        let secrets = BTreeMap::new();
+        let send = |changes: &[(&str, &str)]| {
+            let mut settings = BTreeMap::from([
+                (
+                    "from".into(),
+                    SettingValue::Text("hrrdarr <sender@example.com>".into()),
+                ),
+                ("to".into(), SettingValue::Text("one@example.com".into())),
+            ]);
+            for (field, value) in changes {
+                settings.insert((*field).into(), SettingValue::Text((*value).into()));
+            }
+            compose(
+                &Config {
+                    settings: &settings,
+                    secrets: &secrets,
+                },
+                "Movie Added",
+                "Film",
+            )
+        };
+        let mail = send(&[
+            (
+                "to",
+                r#""Doe, \"J\" Jane" <jane@example.com>, two@example.com"#,
+            ),
+            ("cc", "Copy <copy@example.com>"),
+        ])
+        .unwrap();
+        assert_eq!(
+            mail.envelope().from().map(ToString::to_string).as_deref(),
+            Some("sender@example.com")
+        );
+        let to: Vec<_> = mail
+            .envelope()
+            .to()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            to,
+            ["jane@example.com", "two@example.com", "copy@example.com"]
+        );
+        let formatted = String::from_utf8(mail.formatted()).unwrap();
+        assert!(formatted.contains("hrrdarr"), "{formatted}");
+
+        for (field, label) in [("from", "From"), ("to", "To"), ("cc", "Cc"), ("bcc", "Bcc")] {
+            assert_eq!(
+                send(&[(field, "hrr-test")]).unwrap_err(),
+                format!("{label}: \"hrr-test\" is not an email address")
+            );
+        }
+        assert_eq!(
+            send(&[("cc", "copy@example.com, broken")]).unwrap_err(),
+            "Cc: \"broken\" is not an email address"
+        );
+        // A pasted wall of text must not come back whole.
+        assert!(send(&[("bcc", &"x".repeat(4000))]).unwrap_err().len() < 128);
+        // A display name does not make a repeated recipient distinct.
+        assert_eq!(
+            send(&[("cc", "One <ONE@example.com>")]).unwrap_err(),
+            "Provide up to 32 distinct SMTP recipients"
+        );
     }
 
     #[tokio::test]

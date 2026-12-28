@@ -292,6 +292,20 @@ pub enum ProviderSettings {
     },
 }
 impl ProviderSettings {
+    /// Clients whose API always signs in. The provider form mirrors this list.
+    pub(crate) fn requires_credentials(&self) -> bool {
+        matches!(
+            self,
+            Self::Deluge { .. }
+                | Self::Utorrent { .. }
+                | Self::Downloadstation { .. }
+                | Self::UsenetDownloadStation { .. }
+                | Self::Freebox { .. }
+                | Self::Hadouken { .. }
+                | Self::Tribler { .. }
+                | Self::NzbVortex { .. }
+        )
+    }
     pub(crate) fn is_blackhole(&self) -> bool {
         matches!(
             self,

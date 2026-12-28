@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, sync::Arc};
 use uuid::Uuid;
 
+const MAX_TITLE_BYTES: usize = 1024;
+
 #[derive(Debug)]
 struct Error {
     status: StatusCode,
@@ -173,7 +175,7 @@ fn validate_multi_episode_style(value: Option<i64>) -> Result<()> {
 }
 fn template_error(field: TemplateField, error: render::TemplateError) -> Error {
     use render::TemplateError as E;
-    let name = field.name();
+    let name = field.label();
     match error {
         E::Empty => Error::bad(
             "invalid_naming_template",
@@ -219,9 +221,35 @@ fn template_error(field: TemplateField, error: render::TemplateError) -> Error {
 }
 fn validate_template(field: TemplateField, value: &Option<String>) -> Result<()> {
     if let Some(template) = value {
-        render::parse(field, template).map_err(|e| template_error(field, e))?;
+        let parsed = render::parse(field, template).map_err(|e| template_error(field, e))?;
+        if let Some(needs) = parsed.missing_identity(field) {
+            let name = field.label();
+            return Err(Error::bad(
+                "naming_format_not_identifying",
+                format!("{name} must contain {needs}; otherwise different items get the same name"),
+            ));
+        }
     }
     Ok(())
+}
+/// A saved format that no longer passes validation. Older versions accepted more, and the stored
+/// text is never changed without the user.
+#[derive(Debug, Serialize, ts_rs::TS)]
+pub struct NamingFormatProblem {
+    pub field: &'static str,
+    pub message: String,
+}
+fn format_problems(formats: &[(TemplateField, &Option<String>)]) -> Vec<NamingFormatProblem> {
+    formats
+        .iter()
+        .filter_map(|(field, value)| {
+            let error = validate_template(*field, value).err()?;
+            Some(NamingFormatProblem {
+                field: field.name(),
+                message: error.message.into_owned(),
+            })
+        })
+        .collect()
 }
 fn render_error(error: render::RenderError) -> Error {
     use render::RenderError as E;
@@ -392,6 +420,10 @@ pub struct TvNamingConfig {
     pub season_folder_format: Option<String>,
     pub specials_folder_format: Option<String>,
     pub multi_episode_style: Option<i64>,
+    /// Present only when a saved format needs attention.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<NamingFormatProblem>>", optional)]
+    pub format_problems: Vec<NamingFormatProblem>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -418,7 +450,16 @@ pub struct TvNamingUpdate {
     pub multi_episode_style: Option<i64>,
 }
 fn to_tv_resource(row: Row) -> Result<TvNamingConfig> {
+    let format_problems = format_problems(&[
+        (TemplateField::StandardEpisode, &row.standard_episode_format),
+        (TemplateField::DailyEpisode, &row.daily_episode_format),
+        (TemplateField::AnimeEpisode, &row.anime_episode_format),
+        (TemplateField::SeriesFolder, &row.series_folder_format),
+        (TemplateField::SeasonFolder, &row.season_folder_format),
+        (TemplateField::SpecialsFolder, &row.specials_folder_format),
+    ]);
     Ok(TvNamingConfig {
+        format_problems,
         revision: row.revision,
         rename_enabled: row.rename_enabled,
         replace_illegal_characters: row.replace_illegal_characters,
@@ -461,6 +502,10 @@ pub struct MovieNamingConfig {
     pub custom_colon_replacement: Option<String>,
     pub standard_movie_format: Option<String>,
     pub movie_folder_format: Option<String>,
+    /// Present only when a saved format needs attention.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<NamingFormatProblem>>", optional)]
+    pub format_problems: Vec<NamingFormatProblem>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -477,7 +522,12 @@ pub struct MovieNamingUpdate {
     pub movie_folder_format: Option<String>,
 }
 fn to_movie_resource(row: Row) -> Result<MovieNamingConfig> {
+    let format_problems = format_problems(&[
+        (TemplateField::StandardMovie, &row.standard_movie_format),
+        (TemplateField::MovieFolder, &row.movie_folder_format),
+    ]);
     Ok(MovieNamingConfig {
+        format_problems,
         revision: row.revision,
         rename_enabled: row.rename_enabled,
         replace_illegal_characters: row.replace_illegal_characters,
@@ -626,6 +676,7 @@ pub fn router(db: Arc<Database>) -> Router {
     let tv = Router::new()
         .route("/api/v1/tv/config/naming", get(get_tv).put(put_tv))
         .route("/api/v1/tv/config/naming/examples", get(examples_tv))
+        .route("/api/v1/tv/config/naming/title-folder", get(folder_tv))
         .with_state(Context { db: db.clone() });
     let movies = Router::new()
         .route(
@@ -635,6 +686,10 @@ pub fn router(db: Arc<Database>) -> Router {
         .route(
             "/api/v1/movies/config/naming/examples",
             get(examples_movies),
+        )
+        .route(
+            "/api/v1/movies/config/naming/title-folder",
+            get(folder_movies),
         )
         .with_state(Context { db });
     tv.merge(movies)
@@ -915,6 +970,80 @@ fn multi_examples(
     result
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TitleFolderQuery {
+    title: String,
+    year: Option<i64>,
+}
+/// The folder the saved format gives a title that is about to be added. `None` when no format is
+/// saved, or when it nests folders: adding a title creates one directory, never its parents.
+#[derive(Debug, Serialize, ts_rs::TS)]
+pub struct TitleFolder {
+    pub folder: Option<String>,
+}
+async fn folder_tv(
+    State(ctx): State<Context>,
+    query: std::result::Result<Query<TitleFolderQuery>, QueryRejection>,
+) -> Result<Json<TitleFolder>> {
+    title_folder(&ctx, true, query).await
+}
+async fn folder_movies(
+    State(ctx): State<Context>,
+    query: std::result::Result<Query<TitleFolderQuery>, QueryRejection>,
+) -> Result<Json<TitleFolder>> {
+    title_folder(&ctx, false, query).await
+}
+async fn title_folder(
+    ctx: &Context,
+    tv: bool,
+    query: std::result::Result<Query<TitleFolderQuery>, QueryRejection>,
+) -> Result<Json<TitleFolder>> {
+    let query = query.map_err(|_| bad("Invalid title folder query"))?.0;
+    if query.title.trim().is_empty() || query.title.len() > MAX_TITLE_BYTES {
+        return Err(bad("title must be 1 to 1024 bytes"));
+    }
+    let row = fetch(&ctx.db.connect().await?, if tv { "tv" } else { "movies" }).await?;
+    // A legacy constant would suggest the same directory for every new title.
+    let (field, template) = if tv {
+        (TemplateField::SeriesFolder, &row.series_folder_format)
+    } else {
+        (TemplateField::MovieFolder, &row.movie_folder_format)
+    };
+    if validate_template(field, template).is_err() {
+        return Ok(Json(TitleFolder { folder: None }));
+    }
+    let colon = colon_from_db(&row.colon_replacement)?;
+    validate_common(colon, row.custom_colon_replacement.as_deref())?;
+    let config = RenderConfig {
+        replace_illegal_characters: row.replace_illegal_characters,
+        colon: colon_policy(colon, row.custom_colon_replacement.as_deref()),
+    };
+    let folder = if tv {
+        // Series folders take only title tokens, so the example's episode numbers never show.
+        let facts = render::EpisodeNamingFacts {
+            series_title: query.title,
+            ..example_episode_facts()
+        };
+        let format = row.series_folder_format.as_deref();
+        let facts = RenderFacts::Episode(&facts);
+        render_field(TemplateField::SeriesFolder, format, facts, &config)?
+    } else {
+        let facts = render::MovieNamingFacts {
+            movie_title: query.title,
+            release_year: query.year,
+            edition: None,
+            ..example_movie_facts()
+        };
+        let format = row.movie_folder_format.as_deref();
+        let facts = RenderFacts::Movie(&facts);
+        render_field(TemplateField::MovieFolder, format, facts, &config)?
+    };
+    Ok(Json(TitleFolder {
+        folder: folder.filter(|name| !name.contains('/')),
+    }))
+}
+
 async fn get_movies(State(ctx): State<Context>) -> Result<Json<MovieNamingConfig>> {
     let conn = ctx.db.connect().await?;
     Ok(Json(to_movie_resource(fetch(&conn, "movies").await?)?))
@@ -1038,7 +1167,7 @@ mod tests {
             replace_illegal_characters: true,
             colon_replacement: ColonReplacement::Dash,
             custom_colon_replacement: None,
-            standard_episode_format: Some("{Series Title}".into()),
+            standard_episode_format: Some("{Series Title} S{season:00}E{episode:00}".into()),
             daily_episode_format: None,
             anime_episode_format: None,
             series_folder_format: None,
@@ -1069,7 +1198,8 @@ mod tests {
         assert!(updated.rename_enabled);
         assert_eq!(
             updated.standard_episode_format.as_deref(),
-            Some("{Series Title}")
+            // The saved standard template must distinguish episodes.
+            Some("{Series Title} S{season:00}E{episode:00}")
         );
         let fetched = get_tv(State(ctx.clone())).await.unwrap().0;
         assert_eq!(fetched.revision, 2);
@@ -1283,7 +1413,8 @@ mod tests {
         );
         assert_eq!(unknown.code, "unknown_naming_token");
         assert!(unknown.message.contains("{Foo}"));
-        assert!(unknown.message.contains("standard_episode_format"));
+        // Messages use the label displayed by the form.
+        assert!(unknown.message.contains("Standard episode format"));
         let cross = template_error(
             TemplateField::StandardEpisode,
             render::TemplateError::WrongDomain("{Movie Title}".into()),

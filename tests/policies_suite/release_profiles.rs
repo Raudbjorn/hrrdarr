@@ -129,7 +129,7 @@ fn profile(d: &str) -> Value {
     v
 }
 fn provider() -> Value {
-    json!({"name":"Indexer","enabled":false,"priority":1,"settings":{"implementation":"torznab","endpoint":"http://fixture.invalid/api","tv":{"categories":[5000],"anime_categories":[]},"movies":{"categories":[2000]}},"credentials":{"kind":"api_key","api_key":"SYNTHETIC_RELEASE_PROFILE_KEY"}})
+    json!({"name":format!("Indexer {}",uuid::Uuid::new_v4()),"enabled":false,"priority":1,"settings":{"implementation":"torznab","endpoint":"http://fixture.invalid/api","tv":{"categories":[5000],"anime_categories":[]},"movies":{"categories":[2000]}},"credentials":{"kind":"api_key","api_key":"SYNTHETIC_RELEASE_PROFILE_KEY"}})
 }
 #[tokio::test]
 async fn release_profile_http_domains_cas_references_and_authenticated_provider_guards() {
