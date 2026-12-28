@@ -170,7 +170,7 @@ fn command() -> Command {
         "-protocol_whitelist", "file", "-format_whitelist", FORMATS,
         "-enable_drefs", "0", "-use_absolute_path", "0",
         "-show_entries",
-        "format=format_name,duration:stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
+        "format=format_name,duration:stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,pix_fmt,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
         "-of", "json", "-i", "/proc/self/fd/0",
     ]);
     // Do not let ffprobe's environment-driven report feature write private media facts.

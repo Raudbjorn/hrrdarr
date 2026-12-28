@@ -123,6 +123,19 @@ fn text<'a>(value: &'a Map<String, Value>, name: &str) -> Result<Option<&'a str>
 fn measured_text<'a>(value: &'a Map<String, Value>, name: &str) -> Result<Option<&'a str>> {
     Ok(text(value, name)?.filter(|s| !s.is_empty() && *s != "N/A" && *s != "unknown"))
 }
+/// Bits per sample of the planar formats that video decoders use: 10 for `yuv420p10le`, 8 for
+/// `yuv420p`. Other layouts, such as `nv12`, do not name their depth in the same way.
+fn pixel_depth(format: &str) -> Option<i64> {
+    let planar = format
+        .strip_prefix("yuv")
+        .or_else(|| format.strip_prefix("gbr"))?;
+    let (_, depth) = planar.rsplit_once('p')?;
+    let depth = depth.trim_end_matches("le").trim_end_matches("be");
+    if depth.is_empty() {
+        return Some(8);
+    }
+    depth.parse().ok().filter(|depth| (8..=16).contains(depth))
+}
 fn integer(value: &Map<String, Value>, name: &str, max: i64) -> Result<Option<i64>> {
     let Some(raw) = present(value, name) else {
         return Ok(None);
@@ -349,7 +362,11 @@ pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
                 let width = integer(stream, "width", i32::MAX.into())?;
                 let height = integer(stream, "height", i32::MAX.into())?;
                 let bitrate = integer(stream, "bit_rate", i64::MAX)?;
-                let bit_depth = integer(stream, "bits_per_raw_sample", i32::MAX.into())?;
+                // ffprobe names the sample size for H.264, but not for HEVC and AV1.
+                let bit_depth = match integer(stream, "bits_per_raw_sample", i32::MAX.into())? {
+                    None => measured_text(stream, "pix_fmt")?.and_then(pixel_depth),
+                    depth => depth,
+                };
                 let average = frame_rate(stream, "avg_frame_rate")?;
                 let regular = frame_rate(stream, "r_frame_rate")?;
                 let attached = disposition(stream, "attached_pic")?.unwrap_or(false);
@@ -618,6 +635,32 @@ mod tests {
             json!({"codec_type":"subtitle","disposition":{"forced":2}}),
         ] {
             assert!(parse(&serde_json::to_vec(&json!({"streams":[stream]})).unwrap()).is_err());
+        }
+    }
+    #[test]
+    fn bit_depth_falls_back_to_the_pixel_format() {
+        for (raw, format, expected) in [
+            (None, "yuv420p10le", Some(10)),
+            (None, "yuv420p", Some(8)),
+            (None, "yuvj420p", Some(8)),
+            (None, "yuv444p12be", Some(12)),
+            (None, "gbrp10le", Some(10)),
+            (None, "nv12", None),
+            (None, "yuyv422", None),
+            (None, "unknown", None),
+            (Some("10"), "yuv420p", Some(10)),
+            (Some("N/A"), "yuv420p10le", Some(10)),
+        ] {
+            let mut stream = json!({"codec_type":"video","pix_fmt":format});
+            if let Some(raw) = raw {
+                stream["bits_per_raw_sample"] = raw.into();
+            }
+            let p = probe(json!({"streams":[stream]}));
+            assert_eq!(
+                info(&p, "tv")["video_bit_depth"].as_i64(),
+                expected,
+                "{raw:?} {format}"
+            );
         }
     }
     #[test]

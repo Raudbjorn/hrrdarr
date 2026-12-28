@@ -475,7 +475,7 @@ Movie detail offers an explicit **Preview filenames** control, then reload and c
 
 ### Remaining naming parity
 
-The verified closed-vocabulary foundation and this preview capability do not claim the full upstream grammar. Required remaining families stay under broader naming/config parity: clean/article/first-character/original/translated/certification/collection titles; IMDb/TMDb tokens; original filename/title/release-group tokens; standalone Quality Proper/Real; media-info codec/depth/channels/language/3D/HDR tokens and filters; general token separator/case/optional punctuation/truncation and nested filename-template behavior. Original/translated/certification/collection metadata authority, certification-country selection, 3D normalization and their producers require separate schema/metadata contracts. Current preview never fabricates those facts or silently treats unsupported stored templates as no change. Future accepted grammar must be shared with this preview rather than implemented in a second parser.
+This preview does not claim the full upstream grammar. The unsupported tokens are listed under [Token vocabulary](#token-vocabulary). Original and translated titles, certification and collection tokens need catalog facts that are not stored yet. The preview never invents missing facts, and it reports a stored template that it cannot parse. Every token the settings accept is rendered by the same code here and at import.
 
 No V3 wire compatibility, full source naming equivalence, movie-folder moves, rename execution or filesystem safety is claimed. Parent verification evidence, not this documentation, establishes observed coverage; this feature adds no persistent state or dependency.
 
