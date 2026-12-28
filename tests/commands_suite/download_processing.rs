@@ -1237,7 +1237,7 @@ async fn same_basename_http() {
             source.join(name)
         };
         std::fs::write(&new, vec![9u8; 1048576]).unwrap();
-        let old_source = scratch.0.join(format!("original-{media}"));
+        let old_source = scratch.0.join(format!("original-{media}.mkv"));
         std::fs::write(&old_source, b"original-same-path-media").unwrap();
         let route = if i == 0 {
             "/api/v1/tv/series/lookup"
@@ -2225,7 +2225,7 @@ async fn naming_null_format_falls_back_to_basename_not_another_column_http() {
 async fn naming_rendered_collision_uses_same_path_replacement_http() {
     let ctx = naming_ctx(false, "standard", None).await;
     let existing_name = "Collide S01E01.mkv";
-    let old_source = ctx.scratch.0.join("original-tv");
+    let old_source = ctx.scratch.0.join("original-tv.mkv");
     std::fs::write(&old_source, b"original-collision-media").unwrap();
     let (code, op) = request(
         &ctx.base,
