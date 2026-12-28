@@ -345,13 +345,16 @@ fn accept(input: MappingInput) -> Result<(MappingInput, String, String)> {
 /// folder or recycle bin of either domain or inside one. A folder that merely contains a library is
 /// a normal shared download and media mount.
 async fn protected(c: &Connection, local: &str) -> Result<bool> {
+    use crate::library::STORED_PATH;
     let mut rows = c
         .query(
-            "SELECT 1 FROM (SELECT path p FROM root_folders UNION ALL SELECT path FROM series
-             UNION ALL SELECT path FROM movies
-             UNION ALL SELECT path FROM recycle_bin_settings WHERE path IS NOT NULL)
-             WHERE rtrim(p,'/')!='' AND (rtrim(p,'/')=?1
-             OR substr(?1,1,length(rtrim(p,'/'))+1)=rtrim(p,'/')||'/') LIMIT 1",
+            // Titles saved by older versions can hold repeated separators.
+            &format!(
+                "SELECT 1 FROM (SELECT {STORED_PATH} AS p FROM (SELECT path FROM root_folders
+                 UNION ALL SELECT path FROM series UNION ALL SELECT path FROM movies
+                 UNION ALL SELECT path FROM recycle_bin_settings WHERE path IS NOT NULL) r)
+                 WHERE p!='' AND (p=?1 OR substr(?1,1,length(p)+1)=p||'/') LIMIT 1"
+            ),
             [local],
         )
         .await?;

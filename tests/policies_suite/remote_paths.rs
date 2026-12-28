@@ -507,7 +507,29 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         [shared.join("library").to_str().unwrap()],
     )
     .await?;
+    // A title saved by an older version, outside every library folder, with repeated separators.
+    let legacy = s.0.join("legacy/Old Show");
+    std::fs::create_dir_all(legacy.join("Season 1"))?;
+    c.execute(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(9317,9317,'Old Show',?)",
+        [format!("{}//legacy///Old Show/", s.0.display())],
+    )
+    .await?;
     for (host, remote, local, status, code) in [
+        (
+            "own.example",
+            "/a",
+            legacy.clone(),
+            422,
+            "mapping_local_directory_protected",
+        ),
+        (
+            "own.example",
+            "/a",
+            legacy.join("Season 1"),
+            422,
+            "mapping_local_directory_protected",
+        ),
         (
             "own.example",
             "/a",
