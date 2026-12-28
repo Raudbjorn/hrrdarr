@@ -266,6 +266,12 @@
     if(!input.ok){error=input.error;return null;}
     return input.data;
   }
+  function scriptWarning(n:Notification) {
+    if(n.script_warning==='script_not_allowed')return 'This server holds deliveries until you add the exact script path to HRRDARR_ALLOWED_SCRIPT_PATHS and restart the server.';
+    if(n.script_warning==='script_unavailable')return 'This server cannot verify an executable file at the script path. Check the file and permissions before testing.';
+    return '';
+  }
+
   async function save() {
     if(!draft||writeLocked||draftBlocked)return;
     const input=built();
@@ -287,7 +293,7 @@
       if(uncertainFailure(result)){pending=target;write='uncertain';}else write='idle';
       error=result.error;return;
     }
-    write='idle';notice=`Notification "${result.data.name}" saved.`;draft=null;editing=null;
+    write='idle';notice=`Notification "${result.data.name}" saved. ${scriptWarning(result.data)}`.trim();draft=null;editing=null;
     // A saved application change ends the connection, so an open Authorization panel rereads it.
     const saved=result.data.id;
     await load();
@@ -362,6 +368,10 @@
           <button disabled={writeLocked} onclick={()=>testSaved(n)} aria-label={`Test ${n.name}`}>Test</button>
           {#if authSupported(n)}<button type="button" aria-expanded={authFor===n.id} onclick={()=>toggleAuth(n)} aria-label={`Authorization ${n.name}`}>Authorization</button>{/if}
           <button disabled={writeLocked} onclick={()=>remove(n)} aria-label={`Delete ${n.name}`}>Delete</button>
+          {#if n.script_warning}<p role="alert">{n.name}: {scriptWarning(n)}</p>{/if}
+          {#if n.held_count!=null}
+            <p>Held deliveries: {n.held_count}{#if n.oldest_held_at!=null} (oldest {new Date(n.oldest_held_at*1000).toLocaleString()}){/if}</p>
+          {/if}
           {#if n.authorization==='reconnect_required'}<p role="alert">{n.name}: the {notificationGrantLabel(n.implementation)} connection must be renewed; deliveries fail until it is connected again.</p>{/if}
           {#if authFor===n.id}
             <div role="group" aria-label={`Authorization for ${n.name}`} class="sub" aria-busy={authBusy}>
