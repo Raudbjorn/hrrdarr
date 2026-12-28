@@ -17,6 +17,7 @@
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
   import ArtworkImage from './ArtworkImage.svelte';
+  import { thumbnailPath } from './artwork';
   import type { CollectionMovie } from './api.generated';
 
   // A collection another workspace asked to open; taken once, so a later visit starts normally.
@@ -271,7 +272,7 @@
         {#each items as c (c.id)}
           <li>
             <input type="checkbox" aria-label={`Select ${c.title}`} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
-            {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={artworkSrc(c.poster)?.replace(/\/poster$/, '/thumbnail') ?? null} attempt={artworkAttempt} alt="" fallback="" /></span>{/if}
+            {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={thumbnailPath(artworkSrc(c.poster))} attempt={artworkAttempt} alt="" fallback="" /></span>{/if}
             <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
             <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
             <span>{countsLabel(c)}</span> · <span>{progressLabel(c.progress)}</span>{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
@@ -340,7 +341,7 @@
         {#snippet memberFacts(m: CollectionMovie)}
           {@const lines = titleLines(m)}
           {@const action = exclusionAction(m)}
-          <span class="member-poster"><ArtworkImage path={artworkSrc(m.poster)} attempt={artworkAttempt} alt="" fallback="No poster" /></span>
+          <span class="member-poster"><ArtworkImage path={thumbnailPath(artworkSrc(m.poster))} attempt={artworkAttempt} alt="" fallback="No poster" /></span>
           <div class="member-body">
             <span><strong>{lines.primary}</strong>{m.year ? ` (${m.year})` : ''}</span>
             {#each lines.secondary as line}<span class="secondary"> · {line}</span>{/each}

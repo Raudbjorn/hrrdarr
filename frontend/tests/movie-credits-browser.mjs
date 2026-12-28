@@ -25,7 +25,7 @@ await page.route('**/*', route => {
     external.push(url.href);
     return route.abort();
   }
-  if (/^\/api\/v1\/artwork\/person\/[1-9][0-9]*\/headshot$/.test(url.pathname) && route.request().resourceType() === 'image') {
+  if (/^\/api\/v1\/artwork\/person\/[1-9][0-9]*\/thumbnail$/.test(url.pathname) && route.request().resourceType() === 'image') {
     blockedImages.push(url.pathname);
     return route.abort();
   }
@@ -211,7 +211,7 @@ try {
   assert.ok(writes.slice(beforeViewing).every(([method, path]) => method === 'POST' && path === '/api/v1/metadata-refresh/commands'));
   assert.ok(blockedImages.length > 0, 'Failed-image path must actually be exercised');
   // Only credits whose provider listed a headshot request one, and only through the artwork route.
-  assert.ok(blockedImages.every(path => path === '/api/v1/artwork/person/1000/headshot'), JSON.stringify(blockedImages));
+  assert.ok(blockedImages.every(path => path === '/api/v1/artwork/person/1000/thumbnail'), JSON.stringify(blockedImages));
   assert.deepEqual(external, []); assert.deepEqual(errors, []);
   console.log('PASS actual grouped credits add/read (105 rows), namesakes/multiple roles, artwork-route headshot fallback, escaped text/safe links/mobile; actual refresh replacement with stable ID, absent preserves, malformed atomic rejection and empty clears; settings/files preserved and viewing read-only. Image failure, read-error, incomplete-page and delayed-response lifecycle cases use explicit interception; no external network.');
 } finally {try {await mode(0);} finally {await browser.close();}}

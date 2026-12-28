@@ -90,7 +90,12 @@ library row: `movie` (TMDb), `series` (TVDB), `collection` (TMDb) or `person`
 canonical positive decimal. Equal movie and series numbers are separate owners.
 The route takes no query parameters and uses the same authentication as other
 `/api/v1` routes.
-For collection rows, `/api/v1/artwork/collection/{id}/thumbnail` returns a PNG fitted within 64 by 96 pixels. The service keeps up to 256 thumbnails in memory keyed by original content. Detail views and metadata writers keep the original.
+`/api/v1/artwork/{kind}/{id}/thumbnail` returns a small copy of the poster, or of
+a person's headshot, for lists and pages: at most 192 by 288 pixels for a movie or
+series and 128 by 192 for a person, as JPEG, and 64 by 96 for a collection, as PNG.
+Smaller originals keep their size. A title folder's own poster comes first here
+too. The service keeps up to 256 thumbnails in memory, keyed by original content.
+Metadata writers keep the original.
 
 
 For a library movie or series, a local companion in the title folder (as above)
