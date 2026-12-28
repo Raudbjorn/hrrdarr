@@ -93,6 +93,9 @@ async fn episode_http_selectors_projections_atomic_monitoring_and_budgets() -> R
     assert!(page["items"][0].get("images").is_none());
     assert!(page["items"][0].get("episode_file").is_none());
     for (selector, expected) in [
+        // Reverse the whole series before pagination, including the order within specials.
+        ("series_id=1&descending=true&limit=2", vec![3, 2]),
+        ("series_id=1&descending=true&limit=2&offset=2", vec![1]),
         ("series_id=1&season=0", vec![1, 2]),
         ("series_id=1&season=1", vec![3]),
         ("episode_file_id=7", vec![1, 2]),

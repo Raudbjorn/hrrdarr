@@ -41,7 +41,7 @@
   import { parseHash, hashFor, importRootHash, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
   import type { QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
-  import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
+  import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, EPISODE_PAGE_SIZE, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
   import RssPanel from './lib/RssPanel.svelte';
   import ReleaseSearchPanel from './lib/ReleaseSearchPanel.svelte';
   import ImportPanel from './lib/ImportPanel.svelte';
@@ -157,7 +157,7 @@
       if (changesOwner && seasonDirty && !window.confirm('Discard unsaved season changes?')) return false;
       if (changesOwner && !admitFileOwner(next.domain,nextId)) return false;
       if (changesOwner) {
-        settingsDirty=false; seasonChoices={};
+        settingsDirty=false; seasonChoices={}; episodeDescending=false;
         selectionOwner=null; selected=null; fileTarget=null; searchTarget=null;
         ++detailVersion; detailLoading=false; episodes=[]; episodeId=null;
         notice=''; error='';
@@ -313,6 +313,7 @@
     newPreset='';newAvailability='released';
     openSearch=false;creationIds=[];creationReady=true;conflictingItem=null;
   }
+  let episodeDescending = $state(false);
   let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeOffset = $state(0), episodeId: number | null = $state(null);
   let loading = $state(false), detailLoading = $state(false), saving = $state(false), error = $state(''), notice = $state('');
   let fileTarget = $state<{domain:MediaDomain;id:number;title:string}|null>(null);
@@ -510,7 +511,7 @@
     ++searchVersion; page=null; adding=false; results=[]; choice=null;
     searching=false; searched=false; resetDestination(); void load();
   }
-  async function select(id: number, offset = 0) {
+  async function select(id: number, offset = 0, descending = episodeDescending) {
     if(libraryLocked || !admitFileOwner(domain,id))return;
     selectedEpisodes=[];selectionOwner={domain,id};searchTarget = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
     pendingDetailFlag=undefined;
@@ -522,9 +523,9 @@
       return;
     }
     settingsDirty=false;
-    selected = {...result.data,monitored:pendingDetailFlag??result.data.monitored}; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeOffset = offset;
+    selected = {...result.data,monitored:pendingDetailFlag??result.data.monitored}; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeOffset = offset; episodeTotal = 0; episodeDescending = descending;
     if (scope === 'tv') {
-      const rows = await listEpisodes(id, offset);
+      const rows = await listEpisodes(id, offset, descending);
       if (!alive || version !== detailVersion) return;
       if (rows.ok) {episodes = rows.data.items; episodeTotal = rows.data.total;} else error = rows.error;
     }
@@ -664,7 +665,7 @@
     const offset=episodeOffset; importRefreshing=true; importRefreshError='';
     const [collection,item,rows]=await Promise.all([
       listLibrary(scope,page?.offset??0,libraryQuery()), owner===null?null:getLibrary(scope,owner),
-      owner===null || scope!=='tv'?null:listEpisodes(owner,offset),
+      owner===null || scope!=='tv'?null:listEpisodes(owner,offset,episodeDescending),
     ]);
     if(!alive)return;
     importRefreshing=false;
@@ -861,6 +862,20 @@
             {/key}
           {/if}
           <h2>Episodes</h2>
+          {#if episodeTotal > 0}
+            {@const locked = libraryLocked || settingsDirty || detailLoading}
+            {@const last = Math.floor((episodeTotal - 1) / EPISODE_PAGE_SIZE) * EPISODE_PAGE_SIZE}
+            <div class="pagination" role="group" aria-label="Episode navigation">
+              <button disabled={locked} aria-pressed={episodeDescending} onclick={() => select(selected!.id, 0, !episodeDescending)}>Highest season and episode first</button>
+              <span aria-live="polite">Episodes {episodeOffset + 1}–{episodeOffset + episodes.length} of {episodeTotal}</span>
+              {#if last > 0}
+                <button disabled={locked || !episodeOffset} onclick={() => select(selected!.id)}>First episodes</button>
+                <button disabled={locked || !episodeOffset} onclick={() => select(selected!.id, episodeOffset - EPISODE_PAGE_SIZE)}>Previous episodes</button>
+                <button disabled={locked || episodeOffset >= last} onclick={() => select(selected!.id, episodeOffset + EPISODE_PAGE_SIZE)}>Next episodes</button>
+                <button disabled={locked || episodeOffset >= last} onclick={() => select(selected!.id, last)}>Last episodes</button>
+              {/if}
+            </div>
+          {/if}
           {#if episodes.length}
             <div class="actions" role="group" aria-label="Episode selection">
               <button disabled={libraryLocked} onclick={()=>selectedEpisodes=episodes.map(e=>e.id)}>Select episodes on this page</button>
@@ -873,7 +888,6 @@
             </div>
           {/if}
           <div class="table-scroll" role="region" aria-label="Episode list" use:scrollable><table><thead><tr><th scope="col">Episode</th><th scope="col">Monitoring</th><th scope="col">File / import</th></tr></thead><tbody>{#each episodes as episode (episode.id)}<tr><td><input type="checkbox" aria-label={`Select S${episode.season} E${episode.number} ${episode.title}`} bind:group={selectedEpisodes} value={episode.id} disabled={libraryLocked}/> <strong>S{episode.season} E{episode.number}</strong><br />{episode.title}</td><td><button disabled={libraryLocked} aria-pressed={episode.monitored} onclick={() => monitor(episode)}>{episode.monitored ? 'Unmonitor' : 'Monitor'} {episode.title}</button></td><td><button onclick={() => searchTarget = {media_type:'episode',id:episode.id}}>Search releases for {episode.title}</button>{#if episode.has_file}<span class="path">{episode.file_path ?? 'File associated'}</span>{:else}<button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>Import {episode.title}</button>{/if}</td></tr>{:else}<tr><td colspan="3">No episodes in this catalogue.</td></tr>{/each}</tbody></table></div>
-          {#if episodeTotal > 25}<div class="pagination"><button disabled={libraryLocked || settingsDirty || episodeOffset === 0} onclick={() => select(selected!.id, Math.max(0, episodeOffset - 25))}>Previous episodes</button><span>{episodeTotal} episodes</span><button disabled={libraryLocked || settingsDirty || episodeOffset + 25 >= episodeTotal} onclick={() => select(selected!.id, episodeOffset + 25)}>Next episodes</button></div>{/if}
           {@render releaseSearch()}
         {/if}
       {:else if !detailLoading}<div class="empty">{#if route.kind==='detail'}<h2>Title unavailable</h2><a href={libraryHash(domain)}>Return to Library</a>{:else}<h2>Select a title</h2><p>Review monitoring, inspect episodes and import an existing media file.</p>{/if}</div>{/if}
@@ -926,7 +940,7 @@
   .account span{overflow-wrap:anywhere}
   .account button{white-space:nowrap}
   @media(max-width:800px){.shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}}
-  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.lookup-results{list-style:none;margin:0;padding:0}small{display:block;font-size:.8rem}.pagination{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}.lookup-results{max-width:620px}.lookup-results button{width:100%;text-align:left;margin-bottom:.4rem}.seasons{display:flex;flex-wrap:wrap;gap:.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:.8rem .5rem;border-bottom:1px solid #dce3e9;vertical-align:top}th{font-size:.85rem}td button{font-size:.85rem}
+  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.lookup-results{list-style:none;margin:0;padding:0}small{display:block;font-size:.8rem}.pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}.lookup-results{max-width:620px}.lookup-results button{width:100%;text-align:left;margin-bottom:.4rem}.seasons{display:flex;flex-wrap:wrap;gap:.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:.8rem .5rem;border-bottom:1px solid #dce3e9;vertical-align:top}th{font-size:.85rem}td button{font-size:.85rem}
   @media(max-width:380px){.masthead > span{display:none}.masthead{gap:.5rem}}
   @media(max-width:800px){.workspace{grid-template-columns:1fr}main{padding:1rem}article{padding:1rem}.masthead{padding:1rem}.toolbar{align-items:center}:global(dl){grid-template-columns:1fr}:global(dd){margin-bottom:.5rem}.pagination{flex-wrap:wrap}}
 </style>

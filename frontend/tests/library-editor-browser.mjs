@@ -69,6 +69,25 @@ try {
   assert.equal(series.harbor,movies.triple);
   assert.equal(episodes.pilot,movies.triple);
   await page.goto(origin+'/#/tv/series/'+series.harbor);
+  // The last page is short. Reversing only its two rows would miss most of the latest season.
+  const order = button(detail,'Highest season and episode first');
+  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
+  await button(detail,'Last episodes').click();
+  await detail.getByText('Episodes 26–27 of 27',{exact:true}).waitFor();
+  await button(detail,'Select episodes on this page').click();
+  await order.click();
+  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
+  assert.equal(await order.getAttribute('aria-pressed'),'true');
+  assert.equal(await button(detail,'Monitor selected episodes').count(),0);
+  const boxes=detail.getByRole('region',{name:'Episode list'}).getByRole('checkbox');
+  assert.equal(await boxes.count(),25);
+  assert.match(await boxes.first().getAttribute('aria-label'),/^Select S2 E23 /);
+  await button(detail,'Last episodes').click();
+  await detail.getByText('Episodes 26–27 of 27',{exact:true}).waitFor();
+  await button(detail,'First episodes').click();
+  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
+  await order.click();
+  await detail.getByRole('checkbox',{name:'Select S1 E1 Calendar pilot'}).waitFor();
   const settings=detail.getByText('Library settings',{exact:true});
   await settings.click();
   await detail.getByLabel('Series type',{exact:true}).selectOption('anime');

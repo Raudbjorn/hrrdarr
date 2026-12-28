@@ -564,7 +564,7 @@ export type EpisodeMonitoringPreset = "all" | "none" | "future" | "recent" | "mi
 
 export type EpisodeName = { season: number, number: number, title: string | null, };
 
-export type EpisodeQuery = { series_id?: number, season?: number, episode_ids?: string, episode_file_id?: number, offset?: number, limit?: number, include_series?: boolean, include_episode_file?: boolean, include_images?: boolean, };
+export type EpisodeQuery = { series_id?: number, season?: number, descending?: boolean, episode_ids?: string, episode_file_id?: number, offset?: number, limit?: number, include_series?: boolean, include_episode_file?: boolean, include_images?: boolean, };
 
 export type EpisodeSeriesProjection = { runtime: number | null, id: number, tvdb_id: number | null, title: string, year: number | null, path: string, poster: string | null, monitored: boolean, };
 
