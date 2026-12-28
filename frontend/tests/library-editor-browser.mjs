@@ -281,6 +281,8 @@ try {
     const patch={quality_profile_id:profile.id};
     if(isTv) {
       await editor.getByLabel(/^New seasons/).selectOption('none');
+      // The preference controls Rename only, even with a format saved.
+      await editor.getByText(/Automatic imports use the series folder/).waitFor();
       await editor.getByLabel(/^Season folders/).selectOption({label:'Do not use folders'});
       Object.assign(patch,{monitor_new_items:'none',season_folder:false});
     } else {

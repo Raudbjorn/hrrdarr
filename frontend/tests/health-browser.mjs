@@ -98,7 +98,7 @@ try{
  const diagnostics=communication.locator('summary');
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor();
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor({state:'hidden'});
- // With 63 registered checks the combined registry spans four API pages. Tracking requires every requested generation.
+ // With 64 registered checks the combined registry spans four API pages. Tracking requires every requested generation.
  await run('movies');await current();await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();
  // First lazy Activity mount, both domains, equal-true explicit save and observed issue/restore.
  for(const domain of ['movies','tv']){
