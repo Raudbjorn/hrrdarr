@@ -1999,6 +1999,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             }
             "scan_client_files" => {
                 "ALTER TABLE downloaded_scan_commands DROP COLUMN client_files_json;
+                 ALTER TABLE downloaded_scan_commands DROP COLUMN mapping_json;
                  ALTER TABLE downloaded_scan_commands DROP COLUMN automatic;"
             }
             // This only widens two triggers; restore 0028's and 0054's.

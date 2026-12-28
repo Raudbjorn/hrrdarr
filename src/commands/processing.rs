@@ -1140,6 +1140,9 @@ async fn hand_to_scan(
         .await;
     }
     let path = mapped.output.trim_end_matches('/').to_owned();
+    let mapping_fence =
+        serde_json::json!({"host":host,"id":mapped.mapping_id,"revision":mapped.mapping_revision})
+            .to_string();
     let files = files
         .map(|files| serde_json::to_string(&files).map_err(|_| bad()))
         .transpose()?;
@@ -1182,7 +1185,7 @@ async fn hand_to_scan(
                 return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"));
             }
             tx.execute(
-                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,client_files_json,automatic) VALUES(?,?,?,'copy',?,?,0,?,?,?,?,1)",
+                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,client_files_json,mapping_json,automatic) VALUES(?,?,?,'copy',?,?,0,?,?,?,?,?,1)",
                 params![
                     handoff_scan(item.receipt_id, attempt).to_string(),
                     domain(media(&item.target)),
@@ -1192,7 +1195,8 @@ async fn hand_to_scan(
                     timestamp,
                     timestamp,
                     timestamp,
-                    files
+                    files,
+                    mapping_fence
                 ],
             )
             .await?;

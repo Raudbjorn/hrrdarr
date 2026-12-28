@@ -5,3 +5,7 @@ ALTER TABLE downloaded_scan_commands ADD COLUMN client_files_json TEXT CHECK(cli
 -- The scan was started for a completed download, not by a user. It stops when imports are turned off.
 ALTER TABLE downloaded_scan_commands ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0
     CHECK(typeof(automatic)='integer' AND automatic IN (0,1));
+-- The client's host and the path mapping that led to the scanned folder. The scan stops when the
+-- mapping changes, or when a new one covers a path that had none.
+ALTER TABLE downloaded_scan_commands ADD COLUMN mapping_json TEXT CHECK(mapping_json IS NULL OR
+    (typeof(mapping_json)='text' AND length(CAST(mapping_json AS BLOB))<=1024 AND json_valid(mapping_json) AND json_type(mapping_json)='object'));
