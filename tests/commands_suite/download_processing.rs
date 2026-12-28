@@ -1837,6 +1837,32 @@ async fn preparation_blocks_stale_policy_provider_and_mapping_before_link() {
     }
 }
 
+// Titles added by import lists, collections or the V3 API have no folder until a file arrives.
+#[tokio::test]
+async fn completed_download_creates_the_missing_title_folder_below_its_root_folder() {
+    for movie in [false, true] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        let media = if movie { "movies" } else { "tv" };
+        c.execute(
+            "INSERT INTO root_folders(media_type,path) VALUES(?,?)",
+            [media, ctx.scratch.0.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        std::fs::remove_dir(&ctx.root).unwrap();
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{done}");
+        assert_import_count(&c, movie, 1).await;
+        assert!(ctx.root.is_dir());
+        ctx.shutdown().await;
+    }
+}
+
 async fn fallback_import_uses_winning_client_http() {
     let mut ctx = naming_ctx(false, "standard", None).await;
     let (code, updated) = request(&ctx.base, "PUT", &format!("/api/v1/providers/{}", ctx.download["id"].as_str().unwrap()), json!({"revision":ctx.download["revision"],"name":"winning client","enabled":true,"priority":2,"settings":ctx.download["settings"]})).await;
@@ -2499,13 +2525,10 @@ async fn naming_hostile_episode_title_renders_safely_http() {
     let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
     let done = wait_status(&ctx.base, &path, "imported").await;
     assert_eq!(done["import_phase"], "complete");
-    // `fs.rs::cleanup` intentionally retains the emptied `.hrrdarr-import-<opid>` staging
-    // directory as a durable ownership receipt after every completed import; filter it out
-    // rather than asserting an exact directory entry count.
+    // A completed import removes its stage, so the file is the only entry, hidden ones included.
     let entries: Vec<_> = std::fs::read_dir(&ctx.root)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| !n.starts_with(".hrrdarr-"))
         .collect();
     assert_eq!(entries.len(), 1, "{entries:?}");
     let name = &entries[0];
@@ -2517,6 +2540,13 @@ async fn naming_hostile_episode_title_renders_safely_http() {
     assert_eq!(name.len(), 255, "{name}");
     assert!(!name.contains('/'), "{name}");
     assert!(!name.contains(':'), "{name}");
+    // A plain new file shows what this process's umask allows; the import must match it.
+    let plain = ctx.scratch.0.join("plain");
+    std::fs::write(&plain, b"").unwrap();
+    let mode = |path: &std::path::Path| {
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(path).unwrap().permissions())
+    };
+    assert_eq!(mode(&ctx.root.join(name)), mode(&plain));
     ctx.shutdown().await;
 }
 
