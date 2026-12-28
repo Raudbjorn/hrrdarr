@@ -273,6 +273,48 @@ async fn lookup_bodies_are_added_under_a_root_folder() -> Result<(), Error> {
             !folder.exists(),
             "adding a title does not create its folder"
         );
+
+        // The next lookup finds it in the library, and an update needs no id in the path (#400).
+        let (kind, other) = if list == "series" {
+            ("tvdb", "tvdbId")
+        } else {
+            ("tmdb", "tmdbId")
+        };
+        // Facts the library lacks are filled in by the catalog and must not block the update.
+        db.connect()
+            .await?
+            .execute_batch(
+                "UPDATE series SET imdb_id=NULL,year=NULL;
+                 UPDATE movie_metadata SET imdb_id=NULL,year=NULL;",
+            )
+            .await?;
+        let lookup = format!("{titles}/lookup?term={kind}:101");
+        let mut found = response(&client, &lookup, 200).await[0].clone();
+        for key in [
+            "id",
+            "path",
+            "monitored",
+            "seasons",
+            "hasFile",
+            "qualityProfileId",
+            other,
+        ] {
+            assert_eq!(found[key], added[key], "{key}");
+        }
+        assert!(found["year"].is_i64() && found["imdbId"].is_string());
+        found["monitored"] = json!(false);
+        found["overview"] = json!("Changed by the client");
+        found["rootFolderPath"] = json!(folder.parent());
+        found["addOptions"] = json!({});
+        let saved = write(client.put(&titles), found.clone(), 202).await;
+        assert_eq!(saved["id"], added["id"]);
+        assert_eq!(saved["monitored"], false);
+        assert_eq!(saved["overview"], added["overview"]);
+        for (key, value) in [("title", json!("Other")), ("id", json!(null))] {
+            let mut bad = found.clone();
+            bad[key] = value;
+            write(client.put(&titles), bad, 400).await;
+        }
     }
     let collections = format!("{host}/radarr/api/v3/collection");
     let collections = response(&client, &collections, 200).await;

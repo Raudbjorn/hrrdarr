@@ -74,7 +74,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
             ("/api/v3/rename/bulk", get(rename::bulk)),
             ("/api/v3/series/{id}/folder", get(rename::folder)),
             ("/api/v3/series/lookup", get(lookup::search)),
-            ("/api/v3/series", get(library).post(add)),
+            ("/api/v3/series", get(library).post(add).put(edit)),
             (
                 "/api/v3/series/import",
                 axum::routing::post(import_memberships),
@@ -123,7 +123,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
             ("/api/v3/movie/lookup", get(lookup::search)),
             ("/api/v3/movie/lookup/tmdb", get(lookup::tmdb)),
             ("/api/v3/movie/lookup/imdb", get(lookup::imdb)),
-            ("/api/v3/movie", get(library).post(add)),
+            ("/api/v3/movie", get(library).post(add).put(edit)),
             (
                 "/api/v3/movie/import",
                 axum::routing::post(import_memberships),
@@ -755,6 +755,7 @@ pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
             ("POST", "/api/v3/seasonpass"),
             ("POST", "/api/v3/series"),
             ("POST", "/api/v3/series/import"),
+            ("PUT", "/api/v3/series"),
             ("PUT", "/api/v3/series/{id}"),
             ("PUT", "/api/v3/series/editor"),
             ("DELETE", "/api/v3/series/editor"),
@@ -772,6 +773,7 @@ pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
             ("PUT", "/api/v3/collection/{id}"),
             ("POST", "/api/v3/movie"),
             ("POST", "/api/v3/movie/import"),
+            ("PUT", "/api/v3/movie"),
             ("PUT", "/api/v3/movie/{id}"),
             ("PUT", "/api/v3/moviefile/{id}"),
             ("DELETE", "/api/v3/moviefile/{id}"),
@@ -895,6 +897,7 @@ fn settings(mut fields: Fields, editor: bool) -> Result<native::Patch> {
             let number = item.remove("seasonNumber").ok_or_else(invalid)?;
             let monitored = item.remove("monitored").ok_or_else(invalid)?;
             item.remove("statistics");
+            item.remove("images");
             if !item.is_empty() {
                 return Err(invalid());
             }
@@ -975,6 +978,17 @@ const MOVIE_READ_ONLY: [&str; 16] = [
     "youTubeTrailerId",
 ];
 
+fn drop_read_only(app: &Application, fields: &mut Fields) {
+    let own: &[&str] = if app.is_tv() {
+        &TV_READ_ONLY
+    } else {
+        &MOVIE_READ_ONLY
+    };
+    for key in READ_ONLY.iter().chain(own) {
+        fields.remove(*key);
+    }
+}
+
 /// A title to add. `under_root` marks a path that is only the root folder.
 struct Addition {
     request: native::Create,
@@ -992,21 +1006,7 @@ fn create_input(app: &Application, mut fields: Fields, provider: bool) -> Result
             Some(property),
         )
     };
-    let own: &[&str] = if app.is_tv() {
-        &TV_READ_ONLY
-    } else {
-        &MOVIE_READ_ONLY
-    };
-    for key in READ_ONLY.iter().chain(own) {
-        fields.remove(*key);
-    }
-    if app.is_tv()
-        && let Some(seasons) = fields.get_mut("seasons").and_then(Value::as_array_mut)
-    {
-        for season in seasons.iter_mut().filter_map(Value::as_object_mut) {
-            season.remove("images");
-        }
-    }
+    drop_read_only(app, &mut fields);
     if fields.remove("id").is_some_and(|value| value != 0) {
         return Err(refuse("id", "A new title cannot have an id"));
     }
@@ -1209,11 +1209,11 @@ async fn add(
 
 async fn edit(
     State(app): State<Application>,
-    Path(key): Path<String>,
+    path: Option<Path<String>>,
     raw: RawQuery,
     input: Body,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let id = positive(&key)?;
+    let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
     if q.boolean("moveFiles")? {
         return Err(invalid());
@@ -1223,12 +1223,28 @@ async fn edit(
     if fields.is_empty() {
         return Err(invalid());
     }
+    // Request managers update a title without naming it in the path.
+    let id = match id {
+        Some(id) => id,
+        None => wire_id(id_field(fields.get("id").cloned().unwrap_or_default())?)?,
+    };
     let current = membership_output(&app, select("r.id", vec![id.into()]), Some(id))
         .await?
         .0;
     // Permit a client to PUT a retrieved resource, without treating changes to
-    // read-only metadata, identities, paths or unknown fields as successful.
+    // identities, titles, paths or unknown fields as successful.
     fields.retain(|key, value| current.get(key) != Some(value));
+    // A lookup fills in facts the library does not have. They are not an attempt to change one.
+    for key in ["imdbId", "year"] {
+        if current.get(key).is_none() {
+            fields.remove(key);
+        }
+    }
+    // Clients also send a lookup or an addition back as the update, and airing times move between
+    // a read and a write. Catalog facts in the body are therefore ignored, as they are upstream.
+    drop_read_only(&app, &mut fields);
+    fields.remove("rootFolderPath");
+    fields.remove("addOptions");
     if !fields.is_empty() {
         let patch = settings(fields, false)?;
         native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
@@ -1387,6 +1403,12 @@ async fn monitor(
             .await?
             .0;
             fields.retain(|key, value| current.get(key) != Some(value));
+            // A lookup fills in facts the library does not have. They are not an attempt to change one.
+            for key in ["imdbId", "year"] {
+                if current.get(key).is_none() {
+                    fields.remove(key);
+                }
+            }
         }
         vec![id.into()]
     } else {

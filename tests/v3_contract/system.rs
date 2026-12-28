@@ -155,7 +155,13 @@ async fn check(tv: bool) -> Result<(), Error> {
                 .map(|suffix| format!("{verb} /api/v3/{suffix}"))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    let expected = super::manifest_operations(if tv { "TV" } else { "Movie" });
+    let mut expected = super::manifest_operations(if tv { "TV" } else { "Movie" });
+    // Request managers edit titles by the ID in the body (#400). Upstream routes that form
+    // through an optional path ID, which its OpenAPI document only lists with the ID.
+    expected.insert(format!(
+        "PUT /api/v3/{}",
+        if tv { "series" } else { "movie" }
+    ));
     let difference: Vec<_> = reported.symmetric_difference(&expected).collect();
     assert!(
         difference.is_empty(),
