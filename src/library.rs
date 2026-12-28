@@ -1871,19 +1871,65 @@ pub(crate) async fn add_membership(
     req: Create,
     max_id: i64,
 ) -> Result<LibraryItem> {
-    add_memberships(db, d, vec![req], max_id)
+    store_memberships(db, d, vec![req], max_id, false)
         .await?
         .pop()
         .ok_or_else(missing)
 }
 
-/// Admit a bounded set of declared library memberships in one transaction.
-/// No source files are transferred or provider requests made.
-pub(crate) async fn add_memberships(
+/// Admit titles that already have a folder and queue the metadata refresh of each one. A movie
+/// the catalog knows keeps its stored facts; the declared ones only name a new entry.
+pub(crate) async fn import_memberships(
     db: &Database,
     d: Domain,
     requests: Vec<Create>,
     max_id: i64,
+) -> Result<Vec<LibraryItem>> {
+    store_memberships(db, d, requests, max_id, true).await
+}
+
+/// Point an imported movie at its catalog entry when there is one.
+async fn reuse_catalog(c: &Connection, req: &mut Create) -> Result<()> {
+    let Some(tmdb) = req.tmdb_id else {
+        return Ok(());
+    };
+    let known = c
+        .query("SELECT id FROM movie_metadata WHERE tmdb_id=?", [tmdb])
+        .await?
+        .next()
+        .await?;
+    if let Some(row) = known {
+        req.metadata_id = Some(row.get(0)?);
+        (req.title, req.year, req.tmdb_id, req.imdb_id) = (None, None, None, None);
+    }
+    Ok(())
+}
+
+async fn queue_refresh(c: &Connection, d: Domain, id: i64) -> Result<()> {
+    use crate::commands::{self, CommandPriority, metadata};
+    let target = match d {
+        Domain::Tv => metadata::MetadataRefreshTarget::Tv { series_id: id },
+        Domain::Movies => metadata::MetadataRefreshTarget::Movies { movie_id: id },
+    };
+    let queued =
+        async { metadata::enqueue(c, target, CommandPriority::Normal, commands::now()?).await };
+    queued.await.map(|_| ()).map_err(|error: commands::Error| {
+        Error(
+            error.0,
+            error.1,
+            "The metadata refresh of an imported title could not be queued",
+        )
+    })
+}
+
+/// Admit a bounded set of declared library memberships in one transaction.
+/// No source files are transferred or provider requests made.
+async fn store_memberships(
+    db: &Database,
+    d: Domain,
+    requests: Vec<Create>,
+    max_id: i64,
+    import: bool,
 ) -> Result<Vec<LibraryItem>> {
     if requests.is_empty() || requests.len() > MAX_IDS {
         return Err(bad("Invalid membership batch size"));
@@ -1899,9 +1945,15 @@ pub(crate) async fn add_memberships(
     let outcome: Result<Vec<LibraryItem>> = async {
         let mut items = Vec::with_capacity(requests.len());
         for (mut req, path) in requests.into_iter().zip(paths) {
+            if import {
+                reuse_catalog(&tx, &mut req).await?;
+            }
             let item = create_record(&tx, d, &mut req, &path).await?;
             if item.id > max_id {
                 return Err(conflict());
+            }
+            if import {
+                queue_refresh(&tx, d, item.id).await?;
             }
             items.push(item);
         }

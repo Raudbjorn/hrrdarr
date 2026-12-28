@@ -1140,7 +1140,7 @@ async fn import_memberships(
         .into_iter()
         .map(|row| create_input(&app, row, false).map(|added| added.request))
         .collect::<Result<Vec<_>>>()?;
-    let items = native::add_memberships(&app.db, app.domain, requests, i64::from(i32::MAX))
+    let items = native::import_memberships(&app.db, app.domain, requests, i64::from(i32::MAX))
         .await
         .map_err(Failure::native)?;
     membership_output(
