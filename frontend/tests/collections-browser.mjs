@@ -12,7 +12,12 @@ const browser=await launchChromium();
 const context=await browser.newContext({viewport:{width:1280,height:1000}});
 const page=await context.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
-page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+let discardDraft=false;
+page.on('dialog',dialog=>{
+ if(discardDraft && dialog.message()==='Discard the current add form?'){
+  discardDraft=false; void dialog.accept(); return;
+ }
+ errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 async function api(method,path,data,status=200){
  const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
  assert.equal(response.status(),status,`${method} ${path}: ${await response.text()}`);return status===204?null:response.json();
@@ -139,7 +144,47 @@ try{
  assert.equal((await inCollection()).length,1,'exclusion edits add nothing to the library');
  await page.screenshot({path:join(artifacts,'collections-refreshed.png'),fullPage:true});
 
- // Monitoring the configured collection adopts the missing members with the collection policy.
+ // Add just one member. The fixture root is virtual, so override it with a catalog-only path.
+ await missingList.getByRole('button',{name:'Add Fixture Saga Three',exact:true}).click();
+ const add=page.locator('.add-section');
+ await add.getByRole('heading',{name:'Fixture Saga Three'}).waitFor();
+ await until(()=>add.getByRole('combobox',{name:'Library root',exact:true}).inputValue(),v=>v===String(configured.root_folder_id),'collection root');
+ assert.ok(await add.getByLabel('Create folder if missing').isChecked());
+ assert.ok(await add.getByLabel('Search on add',{exact:false}).isChecked());
+ await add.getByLabel('saga-added').waitFor();
+ assert.ok(await add.getByLabel('saga-added').isChecked());
+ assert.equal(await add.getByLabel('Minimum availability').inputValue(),'released');
+ // A hidden draft for the same movie must lose both parent and child edits on discard.
+ await add.getByLabel('saga-added').uncheck();
+ await add.getByRole('combobox',{name:'Library root',exact:true}).selectOption('catalog');
+ await page.goto(origin+'/#/collections');
+ await row.getByRole('button',{name:/Details for Fixture Saga/}).click();
+ discardDraft=true;
+ await missingList.getByRole('button',{name:'Add Fixture Saga Three',exact:true}).click();
+ await add.getByLabel('saga-added').waitFor();
+ assert.equal(discardDraft,false);
+ assert.ok(await add.getByLabel('saga-added').isChecked());
+ await until(()=>add.getByRole('combobox',{name:'Library root',exact:true}).inputValue(),v=>v===String(configured.root_folder_id),'restored collection root');
+ await add.getByLabel('Minimum availability').selectOption('in_cinemas');
+ await add.getByRole('combobox',{name:'Library root',exact:true}).selectOption('catalog');
+ await add.getByLabel('Existing library directory').fill(seed.movie_root+'/Three');
+ await add.getByLabel('Monitor new title').check();
+ await add.getByLabel('Search on add',{exact:false}).uncheck();
+ const submitted=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/movies/lookup'));
+ await add.getByRole('button',{name:'Add to library'}).click();
+ const response=await submitted;
+ assert.equal(response.status(),201,await response.text());
+ const single=await collection();
+ assert.equal(single.monitored,false);
+ assert.equal(single.library_movie_count,2);
+ assert.equal(single.movies.find(m=>m.tmdb_id===7003).search_request,null);
+ assert.equal(single.movies.find(m=>m.tmdb_id===7002).movie_id,null);
+ assert.equal((await response.json()).settings.minimum_availability,'in_cinemas');
+ await page.goto(origin+'/#/collections');
+ await row.getByRole('button',{name:/Details for Fixture Saga/}).click();
+ await form.waitFor();
+
+ // Monitoring still adopts the other missing member with the collection policy.
  await row.getByRole('checkbox',{name:'Monitor Fixture Saga',exact:true}).check();
  await region.getByRole('status').filter({hasText:'Fixture Saga monitored.'}).waitFor();
  const monitored=await until(collection,c=>c.monitored&&c.library_movie_count===3,'collection monitored with 3 library movies');

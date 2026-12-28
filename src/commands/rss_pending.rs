@@ -1,9 +1,23 @@
 //! Bounded cross-command pending cohorts. External-action ownership is never reassigned.
 use super::*;
+use std::collections::HashMap;
 
 pub(super) struct Pending {
     pub work: CandidateWork,
     pub release: indexer::Release,
+    /// Oldest publication among the releases that overlap this one, itself included. It belongs
+    /// to the candidate, not to the cohort it is compared in, so its delay is the same everywhere.
+    pub oldest: Option<i64>,
+}
+/// The episodes or the movie of a target. Comparable only between targets of one title.
+fn members(target: &ReleaseTarget) -> &[i64] {
+    match target {
+        ReleaseTarget::Tv { episode_ids, .. } => episode_ids,
+        ReleaseTarget::Movies { movie_id } => std::slice::from_ref(movie_id),
+    }
+}
+fn item_members(item: &Pending) -> &[i64] {
+    item.work.public.target.as_ref().map_or(&[], members)
 }
 fn overlaps(a: &ReleaseTarget, b: &ReleaseTarget) -> bool {
     match (a, b) {
@@ -74,6 +88,46 @@ pub(super) async fn cohort(
     client: &RefreshClient,
     target: &ReleaseTarget,
 ) -> Result<Vec<Pending>> {
+    let mut items = title_items(c, client, target).await?;
+    items.retain(|item| {
+        item.work
+            .public
+            .target
+            .as_ref()
+            .is_some_and(|other| overlaps(target, other))
+    });
+    Ok(items)
+}
+/// Every release that following winners from `target` can reach.
+fn reachable(items: Vec<Pending>, target: &ReleaseTarget) -> Vec<Pending> {
+    let mut holders: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        for member in item_members(item) {
+            holders.entry(*member).or_default().push(index);
+        }
+    }
+    let mut found = vec![false; items.len()];
+    let mut open = members(target).to_vec();
+    while let Some(member) = open.pop() {
+        // Removing the entry visits each member once.
+        for index in holders.remove(&member).unwrap_or_default() {
+            if !std::mem::replace(&mut found[index], true) {
+                open.extend(item_members(&items[index]));
+            }
+        }
+    }
+    items
+        .into_iter()
+        .zip(found)
+        .filter_map(|(item, found)| found.then_some(item))
+        .collect()
+}
+/// All pending RSS releases of the target's series or movie.
+async fn title_items(
+    c: &Connection,
+    client: &RefreshClient,
+    target: &ReleaseTarget,
+) -> Result<Vec<Pending>> {
     let (column, owner, media) = match target {
         ReleaseTarget::Tv { series_id, .. } => ("series_id", *series_id, "tv"),
         ReleaseTarget::Movies { movie_id } => ("movie_id", *movie_id, "movies"),
@@ -107,14 +161,6 @@ pub(super) async fn cohort(
                 continue;
             }
         };
-        if !work
-            .public
-            .target
-            .as_ref()
-            .is_some_and(|other| overlaps(target, other))
-        {
-            continue;
-        }
         // Explicit search has already selected its offer; it is not an RSS delay candidate.
         if !matches!(
             work.public.origin,
@@ -123,7 +169,11 @@ pub(super) async fn cohort(
             continue;
         }
         match decode(client, &work) {
-            Ok(release) => output.push(Pending { work, release }),
+            Ok(release) => output.push(Pending {
+                work,
+                release,
+                oldest: None,
+            }),
             Err(error) => {
                 // Do not discard an unrelated valid receipt because a sibling cannot
                 // be decoded. Settle that exact row only under the current writer.
@@ -136,6 +186,23 @@ pub(super) async fn cohort(
                 }
             }
         }
+    }
+    let mut ages: HashMap<i64, i64> = HashMap::new();
+    for item in &output {
+        if let Some(age) = crate::search::timestamp(&item.release.metadata.published_at) {
+            for member in item_members(item) {
+                ages.entry(*member)
+                    .and_modify(|oldest| *oldest = age.min(*oldest))
+                    .or_insert(age);
+            }
+        }
+    }
+    for item in &mut output {
+        item.oldest = item_members(item)
+            .iter()
+            .filter_map(|member| ages.get(member))
+            .min()
+            .copied();
     }
     Ok(output)
 }
@@ -196,7 +263,6 @@ pub(super) async fn best(
     if c.is_autocommit() {
         return Err(bad());
     }
-    let oldest = oldest(items);
     let mut best: Option<((bool, crate::search::revision::ReleasePreference), Uuid)> = None;
     for item in items {
         let p = &item.work.public;
@@ -217,7 +283,7 @@ pub(super) async fn best(
             &item.release,
             SearchContext::Rss,
             timestamp,
-            oldest,
+            item.oldest,
             operation,
         )
         .await
@@ -278,8 +344,9 @@ pub(super) async fn select_work(
         return Ok(work);
     };
     let c = connection(db).await?;
-    // Compile only outside the writer; the same complete cohort is read afresh below.
-    for item in cohort(&c, client, target).await? {
+    // Compile only outside the writer. Following a pack leads to releases that do not overlap the
+    // first target, so everything reachable is warmed; it is all read afresh below.
+    for item in reachable(title_items(&c, client, target).await?, target) {
         if let Err(error) = crate::search::evaluate_with_evidence(
             &c,
             item.work.public.source.media_type,
@@ -311,8 +378,10 @@ pub(super) async fn select_work(
             return Ok(current);
         }
         // A pack competes with releases for each of its episodes, so the winner here can lose
-        // elsewhere. Follow it to the release that nothing overlapping beats; every step ranks
-        // higher, so this ends. Stopping early would select the same losing pack forever.
+        // elsewhere. Follow it to the release that nothing overlapping beats. Eligibility and
+        // rank belong to each candidate and the time is fixed, so every step from a winner ranks
+        // higher and this ends. Stopping early would select the same losing pack forever.
+        let timestamp = now()?;
         let mut current = current;
         loop {
             let Some(target) = current.public.target.clone() else {
@@ -322,7 +391,7 @@ pub(super) async fn select_work(
                 return Ok(owner);
             }
             let items = cohort(&tx, client, &target).await?;
-            match best(&tx, &items, now()?, operation).await? {
+            match best(&tx, &items, timestamp, operation).await? {
                 Some(winner) if winner != current.public.id => {
                     current = candidate(&tx, winner).await?;
                 }
