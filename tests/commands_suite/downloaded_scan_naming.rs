@@ -80,9 +80,10 @@ fn a_title_limit_covers_all_titles_and_bracketed_numbers_keep_every_member() {
         )
     };
     let limited = name("S{season:00}E{episode:00} {Episode Title:30} end").unwrap();
+    // Repeated numbers take the separator before them, or `-` when they start the name.
     assert_eq!(
         limited,
-        format!("S03E07 S03E08 S03E09 S03E10 {}... end", "é".repeat(13))
+        format!("S03E07-S03E08-S03E09-S03E10 {}... end", "é".repeat(13))
     );
     assert_eq!(
         name("S{season:00}E{episode:00} {Episode Title}"),
