@@ -176,6 +176,7 @@ async fn jobs_inner(
             item,
             storage,
             own_folder: true,
+            single_file: false,
         };
         results.push((job, id.to_owned()));
         if results.len() > MAX_ITEMS {

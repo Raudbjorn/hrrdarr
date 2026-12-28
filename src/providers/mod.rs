@@ -1846,7 +1846,11 @@ impl RefreshClient {
             progress: 1.0,
             priority: 1,
         };
-        let own_folder = job.own_folder && matches!(listing, download::LocalListing::Directory(_));
+        let folder = matches!(listing, download::LocalListing::Directory(_));
+        if job.single_file && folder {
+            return Err(RefreshError::new("download_unavailable", false));
+        }
+        let own_folder = job.own_folder && folder;
         let (save_path, files) = match listing {
             download::LocalListing::Directory(entries) => (
                 storage,
