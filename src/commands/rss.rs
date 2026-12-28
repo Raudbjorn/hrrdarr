@@ -193,7 +193,10 @@ pub struct RssSchedule {
     pub error_code: Option<String>,
     pub created_at: i64,
 }
-const COLUMNS: &str = "id,media_type,indexer_id,indexer_revision,client_id,client_revision,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,fetched,evaluated,(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('rejected','cancelled')),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='pending'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='observed'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('submitting','reconciling','needs_attention')),fetch_complete,selection_kind";
+// Candidates keep changing after their command settles, so outcomes are counted live. Only rejected
+// and cancelled candidates can be pruned; what the settled totals have beyond the remaining rows is
+// therefore still counted as rejected.
+const COLUMNS: &str = "id,media_type,indexer_id,indexer_revision,client_id,client_revision,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,fetched,evaluated,(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('rejected','cancelled'))+max(0,rejected+pending+observed+uncertain-(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id)),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='pending'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='observed'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('submitting','reconciling','needs_attention')),fetch_complete,selection_kind";
 fn target_row(r: &libsql::Row, start: i32, kind: i32) -> Result<RssTarget> {
     Ok(RssTarget {
         media_type: MediaDomain::parse(&r.get::<String>(start)?).map_err(|_| bad())?,
@@ -2095,6 +2098,13 @@ async fn delete_candidate(
         ) {
             return Err(conflict());
         }
+        // A running command may not have counted this candidate yet.
+        tx.execute(
+            "UPDATE rss_commands SET rejected=rejected+max(0,(SELECT count(*) FROM rss_candidates r WHERE r.command_id=rss_commands.id)-rejected-pending-observed-uncertain)
+             WHERE status='running' AND id=(SELECT command_id FROM rss_candidates WHERE id=?)",
+            [id.to_string()],
+        )
+        .await?;
         tx.execute("DELETE FROM rss_candidates WHERE id=?", [id.to_string()])
             .await?;
         Ok(StatusCode::NO_CONTENT)
@@ -2270,9 +2280,10 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, command: RssComma
         .await?;
     let outcome=async{
         if !matches!(read(&tx,command.id).await?.status,CommandStatus::Running){return Ok(())}
-        let counts=tx.query("SELECT sum(status IN ('rejected','cancelled')),sum(status='pending'),sum(status='observed'),sum(status IN ('submitting','reconciling','needs_attention')),sum(status='prepared' OR (status='pending' AND (not_before IS NULL OR not_before<=?))) FROM rss_candidates WHERE command_id=?",params![now()?,command.id.to_string()]).await?.next().await?.ok_or_else(bad)?;
+        let counts=tx.query("SELECT sum(status IN ('rejected','cancelled')),sum(status IN ('pending','prepared')),sum(status='observed'),sum(status IN ('submitting','reconciling','needs_attention')),sum(status='prepared' OR (status='pending' AND (not_before IS NULL OR not_before<=?))) FROM rss_candidates WHERE command_id=?",params![now()?,command.id.to_string()]).await?.next().await?.ok_or_else(bad)?;
         let rejected=counts.get::<Option<i64>>(0)?.unwrap_or(0);let pending=counts.get::<Option<i64>>(1)?.unwrap_or(0);let observed=counts.get::<Option<i64>>(2)?.unwrap_or(0);let uncertain=counts.get::<Option<i64>>(3)?.unwrap_or(0);let immediate=counts.get::<Option<i64>>(4)?.unwrap_or(0);
-        tx.execute("UPDATE rss_commands SET rejected=?,pending=?,observed=?,uncertain=?,next_attempt_at=? WHERE id=?",params![rejected,pending,observed,uncertain,now()?+1,command.id.to_string()]).await?;
+        // The stored totals cover every candidate, including removed ones, which stay rejected.
+        tx.execute("UPDATE rss_commands SET rejected=?1+max(0,rejected+pending+observed+uncertain-?1-?2-?3-?4),pending=?2,observed=?3,uncertain=?4,next_attempt_at=?5 WHERE id=?6",params![rejected,pending,observed,uncertain,now()?+1,command.id.to_string()]).await?;
         if immediate==0 {
             tx.execute("UPDATE rss_commands SET status=?,completed_at=?,error_code=? WHERE id=?",params![if uncertain>0{"failed"}else{"succeeded"},now()?,if uncertain>0{Some("submission_unknown")}else{None},command.id.to_string()]).await?;
         }
