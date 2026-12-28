@@ -181,7 +181,7 @@ async fn import_policy_strict_http_bounds_and_canonical_empty() {
     }
     assert_eq!(raw_request(&base, "PUT", path, "{".into()).await.0, 400);
     assert_eq!(
-        raw_request(&base, "PUT", path, " ".repeat(32 * 1024 + 1))
+        raw_request(&base, "PUT", path, " ".repeat(64 * 1024 + 1))
             .await
             .0,
         400
@@ -200,8 +200,9 @@ async fn import_policy_strict_http_bounds_and_canonical_empty() {
     );
     // Legal maximum decoded text must remain accepted when escaped at six bytes per character.
     let escaped = format!(
-        "{{\"revision\":2,\"skip_free_space_check_when_importing\":false,\"minimum_free_space_mib\":100,\"download_client_working_folders\":\"{}\",\"use_hardlinks\":true,\"import_extra_files\":false,\"extra_file_extensions\":\"srt\"}}",
-        "\\u0061".repeat(4096)
+        "{{\"revision\":2,\"skip_free_space_check_when_importing\":false,\"minimum_free_space_mib\":100,\"download_client_working_folders\":\"{}\",\"use_hardlinks\":true,\"import_extra_files\":false,\"extra_file_extensions\":\"{}srt\"}}",
+        "\\u0061".repeat(4096),
+        "\\u0020".repeat(4093)
     );
     assert_eq!(raw_request(&base, "PUT", path, escaped).await.0, 200);
     let mut empty = input(3);

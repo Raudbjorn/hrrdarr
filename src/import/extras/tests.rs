@@ -48,7 +48,7 @@ impl Folder {
             destination: path("library/Film (2008).mkv"),
             mode,
             extensions: vec!["srt".into(), "sub".into()],
-            shared_folder: false,
+            siblings: Vec::new(),
             reserve: None,
             operation: "test".into(),
         }
@@ -155,8 +155,7 @@ fn a_video_in_a_shared_folder_only_takes_files_with_its_name() {
     assert_eq!(f.names("library"), expected);
     // The other episodes of a pack may have been moved away already.
     std::fs::remove_file(f.0.join("pack/Show.S01E01.Extended.mkv")).unwrap();
-    std::fs::remove_file(f.0.join("pack/Show.S01E01.Extended.en.srt")).unwrap();
-    request.shared_folder = true;
+    request.siblings = vec!["Show.S01E01.Extended.mkv".into()];
     follow(&request);
     assert_eq!(f.names("library"), expected);
 }

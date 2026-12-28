@@ -50,7 +50,8 @@ A file belongs to a video in these cases:
 
 - Its name starts with the video's name: `Film.en.forced.srt` beside `Film.mkv`.
 - It is in a `Subs`, `Subtitles` or `Sub` folder beside the video, and either has the video's name, is
-  in a folder with the video's name, or there is no other video in that folder.
+  in a folder with the video's name, or there is no other video in that folder. A video that the same
+  scan or manual batch found there counts, even after it was moved away.
 
 It takes the video's name in the library and keeps its language and flag tags. In a subtitle folder,
 `2_English (SDH).srt` becomes `.en.sdh.srt`. If that name is taken by different contents, the file gets
@@ -60,7 +61,9 @@ that has a matching name is imported as well. A copy is skipped when it would le
 
 The files follow after the video is committed. A failure is logged as `import_extra_file_failed` and
 does not fail the import. A folder scan lists extra files as `extra_file`, or as `extra_files_off`
-while the setting is off.
+while the setting is off. After a restart they are only
+looked for while the imported video is still at its original path.
+
 ## Where it applies
 
 Every import checks the policy of its media type before it touches the library. A file is refused

@@ -606,10 +606,19 @@ async fn restart_recovery() {
     plan.cleanup(&stage).unwrap();
     assert!(!std::path::Path::new(&staged).exists());
     std::fs::write(dir.path("downloads/media.mkv"), b"new download at old path").unwrap();
+    // Its subtitle belongs to that download, not to the imported video (#372).
+    std::fs::write(dir.path("downloads/media.srt"), b"new subtitle").unwrap();
+    c.execute(
+        "UPDATE import_policies SET import_extra_files=1,revision=revision+1",
+        (),
+    )
+    .await
+    .unwrap();
     drop(c);
     drop(db);
     let db = dir.database().await;
     assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
+    assert!(std::path::Path::new(&dir.path("downloads/media.srt")).is_file());
     assert_eq!(
         std::fs::read(dir.path("downloads/media.mkv")).unwrap(),
         b"new download at old path"

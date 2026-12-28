@@ -514,6 +514,24 @@ async fn restart_mid_batch_preserves_completed_and_resumes_rest() {
         )
         .await
         .unwrap();
+    // #372: the batch took two other videos from this folder. They are gone now, but a subtitle
+    // without a name still does not belong to the third.
+    db2.connect()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE import_policies SET import_extra_files=1,revision=revision+1",
+            (),
+        )
+        .await
+        .unwrap();
+    for name in ["r1.mkv", "r2.mkv"] {
+        std::fs::remove_file(scratch.0.join(name)).unwrap();
+    }
+    std::fs::create_dir(scratch.0.join("Subs")).unwrap();
+    for name in ["Subs/English.srt", "r3.en.srt"] {
+        std::fs::write(scratch.0.join(name), name).unwrap();
+    }
     let (base2, api2) = serve(manual_import_router(db2.clone(), metadata.clone())).await;
     let (_, client2) = providers::router_with_refresh(db2.clone(), Some(credential_key()));
     let runtime2 = commands::start_with_metadata(db2.clone(), client2, metadata.clone())
@@ -556,6 +574,11 @@ async fn restart_mid_batch_preserves_completed_and_resumes_rest() {
         Duration::from_secs(15),
     )
     .await;
+    assert_eq!(
+        std::fs::read_to_string(mroot.join("m.en.srt")).unwrap(),
+        "r3.en.srt"
+    );
+    assert!(!mroot.join("m.2.en.srt").exists());
     let (_, final_list) =
         request(&base2, "GET", "/api/v1/manual-import/commands", Value::Null).await;
     assert!(

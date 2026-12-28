@@ -34,8 +34,9 @@ pub(super) struct Request {
     pub destination: String,
     pub mode: super::Mode,
     pub extensions: Vec<String>,
-    /// Whether the scan listed other videos in the same folder. They may be gone by now.
-    pub shared_folder: bool,
+    /// Names of the other videos that the same scan or batch found in this folder. They may be gone
+    /// by now, but what carries their name is still theirs.
+    pub siblings: Vec<String>,
     /// The space that a copy must leave free in the library, unless the policy skips the check.
     pub reserve: Option<u64>,
     pub operation: String,
@@ -132,12 +133,16 @@ fn code(media: MediaDomain, name: &str) -> Option<String> {
 fn find(request: &Request) -> Result<Vec<Extra>> {
     let (folder, video, stem) = split(&request.source)?;
     let files = list(folder, false)?;
-    let sole = !request.shared_folder && !files.iter().any(|name| name != video && is_video(name));
+    let others: Vec<_> = files
+        .iter()
+        .chain(&request.siblings)
+        .filter(|name| *name != video && is_video(name))
+        .collect();
+    let sole = others.is_empty();
     // A longer name of another video owns its own files, e.g. Film.Part2.en.srt.
     let prefix = format!("{stem}.");
-    let longer: Vec<_> = files
+    let longer: Vec<_> = others
         .iter()
-        .filter(|name| *name != video && is_video(name))
         .filter_map(|name| name.rsplit_once('.').map(|(other, _)| format!("{other}.")))
         .filter(|other| other.starts_with(&prefix))
         .collect();

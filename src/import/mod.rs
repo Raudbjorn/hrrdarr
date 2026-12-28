@@ -809,6 +809,7 @@ async fn import_extras(
     opid: &str,
     target: &MediaTarget,
     plan: &Plan,
+    stage: &Stage,
     lease: &Arc<Permit>,
 ) -> Result<()> {
     let media = media(target);
@@ -821,15 +822,20 @@ async fn import_extras(
     let folder = std::path::Path::new(&plan.source).parent();
     let mut rows = c
         .query(
-            "SELECT o.source_path FROM downloaded_scan_children c JOIN downloaded_scan_children o ON o.command_id=c.command_id AND o.id!=c.id WHERE c.operation_id=? AND json_extract(o.decision_json,'$.entry_kind')='file'",
+            "SELECT o.source_path FROM downloaded_scan_children c JOIN downloaded_scan_children o ON o.command_id=c.command_id AND o.id!=c.id WHERE c.operation_id=?1 AND json_extract(o.decision_json,'$.entry_kind')='file'
+             UNION SELECT p.source FROM manual_import_commands m JOIN manual_import_commands n ON n.batch_id=m.batch_id AND n.id!=m.id JOIN operations p ON p.id=n.operation_id WHERE m.operation_id=?1",
             [opid],
         )
         .await?;
-    let mut shared_folder = false;
+    let mut siblings = Vec::new();
     while let Some(row) = rows.next().await? {
         let other = row.get::<String>(0)?;
-        shared_folder |=
-            extras::is_video(&other) && std::path::Path::new(&other).parent() == folder;
+        let other = std::path::Path::new(&other);
+        if other.parent() == folder
+            && let Some(name) = other.file_name().and_then(|name| name.to_str())
+        {
+            siblings.push(name.to_owned());
+        }
     }
     drop(rows);
     let request = extras::Request {
@@ -838,7 +844,7 @@ async fn import_extras(
         destination: plan.destination.clone(),
         mode: plan.mode,
         extensions: policy.extra_extensions().map(str::to_owned).collect(),
-        shared_folder,
+        siblings,
         reserve: (!policy.skip_free_space_check_when_importing)
             .then(|| policy.minimum_bytes())
             .transpose()
@@ -846,8 +852,12 @@ async fn import_extras(
             .and_then(|bytes| bytes.try_into().ok()),
         operation: opid.to_owned(),
     };
+    let (p, s) = (plan.clone(), stage.clone());
     leased(lease, move || {
-        extras::follow(&request);
+        // After a restart the video may be gone, and another download may have its place.
+        if p.source_in_place(&s) {
+            extras::follow(&request);
+        }
         Ok(())
     })
     .await
@@ -1445,7 +1455,7 @@ async fn run_inner(
     }
     if rec.phase == "committed" {
         committed_owner(&c, opid, &rec.target, &plan).await?;
-        import_extras(&c, opid, &rec.target, &plan, lease).await?;
+        import_extras(&c, opid, &rec.target, &plan, &stage, lease).await?;
         let p = plan.clone();
         stage = leased(lease, move || p.prepare_cleanup(stage))
             .await

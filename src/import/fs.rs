@@ -698,6 +698,16 @@ impl Plan {
         })()
         .map_err(|e: Error| e.at(PathRole::Source))
     }
+    /// Whether the imported file is still at its original path.
+    pub fn source_in_place(&self, stage: &Stage) -> bool {
+        !stage.source_retired
+            && (|| {
+                let (folder, name) = parts(&self.source)?;
+                let file = child(&directory(folder)?, name, OFlags::RDONLY)?;
+                check(self.source_identity.content(&Identity::read(&file)?))
+            })()
+            .is_ok()
+    }
     pub fn retire_source(&self, mut stage: Stage) -> Result<Stage> {
         (|| {
             if self.mode != Mode::Move || stage.source_retired {

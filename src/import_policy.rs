@@ -265,8 +265,8 @@ pub fn router(db: Arc<Database>) -> Router {
                     get(fetch).put(update),
                 )
                 .layer(Extension(media))
-                // A legal 4096-byte string can expand sixfold when JSON escaped.
-                .layer(DefaultBodyLimit::max(32 * 1024))
+                // Two legal 4096-byte strings can each expand sixfold when JSON escaped.
+                .layer(DefaultBodyLimit::max(64 * 1024))
                 .with_state(db.clone()),
         );
     }

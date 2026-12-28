@@ -79,7 +79,8 @@ pub(super) fn read(source: &Source, issues: &mut Vec<Unsupported>) -> Result<Opt
                     );
                     let usable: Vec<_> = value
                         .split(',')
-                        .filter(|e| !e.trim().is_empty())
+                        // An empty entry alone would stand for the default list.
+                        .filter(|e| !e.trim().trim_start_matches('.').is_empty())
                         .filter_map(|e| native::canonical_extra_extensions(e).ok())
                         .collect();
                     match native::canonical_extra_extensions(&usable.join(",")) {
