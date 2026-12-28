@@ -342,6 +342,7 @@ export function cleanupResumeRequest(parent: DownloadedScanCommand): ScanCleanup
 }
 const REASON_TEXT: Record<string, string> = {
   download_without_folder: 'The files of this download lie loose in a folder it shares with others. Scan them yourself with Scan downloaded files',
+  not_in_download: 'Not one of the files the download client listed for this download',
   download_partly_selected: 'Some video files of this download were not selected in the client and are unfinished',
   directory: 'Folder; its files are listed separately', symlink_not_followed: 'Links are not followed', special_file: 'Not a regular file',
   unsupported_file_type: 'Not a supported media file', excluded_media_path: 'Extras, samples and trailers are not imported',
