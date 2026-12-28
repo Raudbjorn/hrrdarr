@@ -12,7 +12,7 @@ const REFERENCES: &str = "
  UNION ALL SELECT tag_id,'movieIds',movie_id FROM movie_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
  UNION ALL SELECT tag_id,'delayProfileIds',profile_id FROM delay_profile_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
  UNION ALL SELECT tag_id,CASE WHEN kind='exclude' THEN 'excludedReleaseProfileIds' WHEN media_type='tv' THEN 'restrictionIds' ELSE 'releaseProfileIds' END,profile_id FROM release_profile_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
- UNION ALL SELECT tag_id,'autoTagIds',rule_id FROM autotagging_rule_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
+ UNION ALL SELECT tag_id,'autoTagIds',rule_id FROM (SELECT tag_id,rule_id,media_type FROM autotagging_rule_tags UNION SELECT tag_id,rule_id,media_type FROM autotagging_tested_tags) WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
  UNION ALL SELECT tag_id,'downloadClientIds',provider_id FROM download_client_tags WHERE media_type=?1 AND (?2 IS NULL OR tag_id=?2)
  UNION ALL SELECT t.tag_id,CASE k.kind WHEN 'indexer' THEN 'indexerIds' ELSE 'downloadClientIds' END,t.provider_id
  FROM provider_scope_tags t JOIN providers p ON p.id=t.provider_id JOIN provider_implementations k ON k.implementation=p.implementation

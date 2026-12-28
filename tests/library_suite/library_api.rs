@@ -1452,3 +1452,77 @@ async fn selected_series_guard_independent_season_overrides_and_episode_exceptio
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn title_sort_ignores_leading_articles_across_pages() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    let conn = db.connect().await?;
+    let titles = [
+        "The Walking Dead",
+        "Severance",
+        "the expanse",
+        "An Education",
+        "The IT Crowd",
+        "A Quiet Place",
+        "Expanse",
+        "The 100",
+        "Дом",
+        "Theodora",
+    ];
+    for (id, title) in (1_i64..).zip(titles) {
+        conn.execute(
+            "INSERT INTO series(id,title,path) VALUES(?1,?2,'/tv/'||?1)",
+            libsql::params![id, title],
+        )
+        .await?;
+        conn.execute(
+            "INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(?1,?1,?2)",
+            libsql::params![id, title],
+        )
+        .await?;
+        conn.execute(
+            "INSERT INTO movies(id,metadata_id,path) VALUES(?1,?1,'/movies/'||?1)",
+            [id],
+        )
+        .await?;
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = library::router(db);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // "the expanse" and "Expanse" share a sort title, so their IDs decide.
+    let ascending = [
+        "The 100",
+        "An Education",
+        "the expanse",
+        "Expanse",
+        "The IT Crowd",
+        "A Quiet Place",
+        "Severance",
+        "Theodora",
+        "The Walking Dead",
+        "Дом",
+    ];
+    let mut descending = ascending;
+    descending.reverse();
+    descending.swap(6, 7);
+    for route in ["tv/series", "movies"] {
+        for (direction, expected) in [("false", ascending), ("true", descending)] {
+            let mut seen = Vec::new();
+            for offset in (0..titles.len()).step_by(3) {
+                let path = format!(
+                    "/api/v1/{route}?sort=title&descending={direction}&limit=3&offset={offset}"
+                );
+                let (status, page) = request(addr, "GET", &path, "").await;
+                assert_eq!(status, 200, "{path}: {page}");
+                for item in page["items"].as_array().unwrap() {
+                    seen.push(item["title"].as_str().unwrap().to_owned());
+                }
+            }
+            assert_eq!(seen, expected, "{route} descending={direction}");
+        }
+    }
+    server.abort();
+    Ok(())
+}

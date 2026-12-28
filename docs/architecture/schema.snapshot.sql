@@ -77,6 +77,14 @@ CREATE TABLE autotagging_specifications (
  condition_json TEXT NOT NULL CHECK(typeof(condition_json)='text' AND json_valid(condition_json) AND json_type(condition_json)='object' AND json_type(condition_json,'$.implementation')='text' AND length(CAST(condition_json AS BLOB))<=16384),
  UNIQUE(rule_id,position)
 );
+CREATE TABLE autotagging_tested_tags (
+ rule_id INTEGER NOT NULL,
+ media_type TEXT NOT NULL,
+ tag_id INTEGER NOT NULL,
+ PRIMARY KEY(rule_id,tag_id),
+ FOREIGN KEY(rule_id,media_type) REFERENCES autotagging_rules(id,media_type) ON DELETE CASCADE,
+ FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE RESTRICT
+) STRICT, WITHOUT ROWID;
 CREATE TABLE backup_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='backup'),
@@ -2683,6 +2691,7 @@ CREATE UNIQUE INDEX artwork_cache_live ON artwork_cache(domain,owner_id,cover_ty
 CREATE INDEX artwork_cache_retired ON artwork_cache(id) WHERE retired=1;
 CREATE INDEX artwork_sources_observed ON artwork_sources(observed_at,id);
 CREATE INDEX autotagging_rule_tags_tag ON autotagging_rule_tags(tag_id,rule_id);
+CREATE INDEX autotagging_tested_tags_tag ON autotagging_tested_tags(tag_id,rule_id);
 CREATE UNIQUE INDEX backup_commands_active ON backup_commands((1)) WHERE status IN ('queued','running');
 CREATE INDEX backup_commands_history ON backup_commands(created_at,id);
 CREATE UNIQUE INDEX blocklist_clear_active ON blocklist_clear_commands(media_type) WHERE status IN ('queued','running','retry_wait');

@@ -156,7 +156,7 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         // overview, first air date, rating and TMDb ID.
         // 0189 adds the movie's regional certifications and localized plots.
         // The scan of a pack adds the client files, automatic mark and path mappings.
-        // 0214 adds the link preference, and the hardlink setting with its snapshot marker.
+        // 0236 adds the link preference, and the hardlink setting with its snapshot marker.
         // Compare all schema 56 fields by name.
         let columns = if matches!(
             table,

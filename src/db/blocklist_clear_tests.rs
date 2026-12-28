@@ -157,7 +157,7 @@ async fn blocklist_clear_schema22_upgrade_rollback_reopen_scopes_and_shared_capa
                     libsql::Value::Integer(0),
                     libsql::Value::Integer(0),
                     libsql::Value::Integer(0),
-                    // 0214 did not decide the hardlink setting of earlier snapshots.
+                    // 0236 did not decide the hardlink setting of earlier snapshots.
                     libsql::Value::Integer(0),
                 ]);
             }

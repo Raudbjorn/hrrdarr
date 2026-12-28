@@ -87,6 +87,8 @@ pub enum Condition {
     MinimumAvailability(TextValues),
     Monitored(Flag),
     Collection(IntegerValues),
+    /// Tags the item already has when the rules run.
+    Tag(IntegerValues),
 }
 impl Condition {
     fn allowed(&self, d: MediaDomain) -> bool {
@@ -292,6 +294,11 @@ pub fn schema(d: MediaDomain) -> Vec<SchemaEntry> {
             "Collection",
             vec![field("values", "Collection TMDB IDs", IntegerList, &[])],
         ),
+        (
+            "tag",
+            "Tag",
+            vec![field("values", "Tag IDs", IntegerList, &[])],
+        ),
     ];
     all.retain(|(implementation, _, _)| {
         sample(implementation).is_some_and(|condition| condition.allowed(d))
@@ -330,6 +337,7 @@ fn sample(implementation: &str) -> Option<Condition> {
         "minimum_availability" => Condition::MinimumAvailability(text()),
         "monitored" => Condition::Monitored(Flag { value: true }),
         "collection" => Condition::Collection(ints()),
+        "tag" => Condition::Tag(ints()),
         _ => return None,
     })
 }
@@ -458,6 +466,9 @@ fn normalize_condition(
         Condition::Collection(v) => Condition::Collection(IntegerValues {
             values: clean_ints(&v.values)?,
         }),
+        Condition::Tag(v) => Condition::Tag(IntegerValues {
+            values: clean_ints(&v.values)?,
+        }),
         Condition::SeriesType(v) => Condition::SeriesType(TextValues {
             values: clean_values(&v.values, Some(&SERIES_TYPES))?,
         }),
@@ -525,6 +536,7 @@ pub struct Facts {
     pub minimum_availability: Option<String>,
     pub monitored: Option<bool>,
     pub collection_ids: Option<Vec<i64>>,
+    pub tag_ids: Option<Vec<i64>>,
 }
 fn any_text(values: &[String], fact: &Option<Vec<String>>) -> Option<bool> {
     let fact = fact.as_ref()?;
@@ -564,6 +576,10 @@ fn raw(condition: &Condition, facts: &Facts) -> Option<bool> {
             .map(|profile| v.values.contains(&profile)),
         Condition::Collection(v) => facts
             .collection_ids
+            .as_ref()
+            .map(|ids| ids.iter().any(|id| v.values.contains(id))),
+        Condition::Tag(v) => facts
+            .tag_ids
             .as_ref()
             .map(|ids| ids.iter().any(|id| v.values.contains(id))),
         Condition::Monitored(v) => facts.monitored.map(|m| m == v.value),
@@ -748,13 +764,14 @@ async fn apply_rules(c: &Connection, d: MediaDomain, id: i64, rules: &[Rule]) ->
     if rules.is_empty() {
         return Ok(false);
     }
-    let Some(facts) = load_facts(c, d, id).await? else {
+    let Some(mut facts) = load_facts(c, d, id).await? else {
         return Ok(false);
     };
     let existing = crate::tags::assigned(c, d, id)
         .await?
         .into_iter()
         .collect::<BTreeSet<_>>();
+    facts.tag_ids = Some(existing.iter().copied().collect());
     let next = plan(rules, &facts, &existing);
     if next == existing {
         return Ok(false);
@@ -973,24 +990,39 @@ async fn read(
         .ok_or_else(missing)
 }
 async fn write_rule(tx: &Connection, d: MediaDomain, id: i64, input: &Input) -> Result<()> {
-    for tag in &input.tag_ids {
-        if tx
-            .query(
-                "SELECT 1 FROM tags WHERE id=? AND media_type=?",
-                params![*tag, names(d)],
+    let assigned = input.tag_ids.iter().copied().collect::<BTreeSet<_>>();
+    let tested = input
+        .specifications
+        .iter()
+        .filter_map(|spec| match &spec.condition {
+            Condition::Tag(tested) => Some(tested.values.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect::<BTreeSet<_>>();
+    for (table, tags) in [
+        ("autotagging_rule_tags", assigned),
+        ("autotagging_tested_tags", tested),
+    ] {
+        for tag in tags {
+            if tx
+                .query(
+                    "SELECT 1 FROM tags WHERE id=? AND media_type=?",
+                    params![tag, names(d)],
+                )
+                .await?
+                .next()
+                .await?
+                .is_none()
+            {
+                return Err(invalid("Tag does not exist in this media domain"));
+            }
+            tx.execute(
+                &format!("INSERT INTO {table}(rule_id,media_type,tag_id)VALUES(?,?,?)"),
+                params![id, names(d), tag],
             )
-            .await?
-            .next()
-            .await?
-            .is_none()
-        {
-            return Err(invalid("Tag does not exist in this media domain"));
+            .await?;
         }
-        tx.execute(
-            "INSERT INTO autotagging_rule_tags(rule_id,media_type,tag_id)VALUES(?,?,?)",
-            params![id, names(d), *tag],
-        )
-        .await?;
     }
     for (position, spec) in input.specifications.iter().enumerate() {
         let json = serde_json::to_string(&spec.condition).map_err(|_| storage_invariant())?;
@@ -1127,8 +1159,10 @@ pub(crate) async fn replace_rule(
             ],
         )
         .await?;
-        tx.execute("DELETE FROM autotagging_rule_tags WHERE rule_id=?", [id])
-            .await?;
+        for table in ["autotagging_rule_tags", "autotagging_tested_tags"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE rule_id=?"), [id])
+                .await?;
+        }
         tx.execute(
             "DELETE FROM autotagging_specifications WHERE rule_id=?",
             [id],
@@ -1202,6 +1236,23 @@ mod tests {
         Condition::Genre(TextValues {
             values: v.iter().map(|s| s.to_string()).collect(),
         })
+    }
+
+    #[test]
+    fn tag_conditions_read_the_tags_an_item_had_before_the_rules_ran() {
+        let has = |id| Condition::Tag(IntegerValues { values: vec![id] });
+        let facts = Facts {
+            tag_ids: Some(vec![7]),
+            ..Facts::default()
+        };
+        let rules = [
+            rule(false, &[8], vec![(false, false, has(7))]),
+            // The tag added by the rule above is not seen in the same run.
+            rule(false, &[9], vec![(false, false, has(8))]),
+            rule(false, &[10], vec![(true, false, has(8))]),
+        ];
+        let next = plan(&rules, &facts, &BTreeSet::from([7]));
+        assert_eq!(next, BTreeSet::from([7, 8, 10]));
     }
 
     #[test]

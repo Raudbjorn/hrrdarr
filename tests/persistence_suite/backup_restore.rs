@@ -1988,6 +1988,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_transfer;
         let previous_owners;
         let undo = match name.as_str() {
+            // 0221 owns only this table and its index.
+            "autotagging_tested_tags" => "DROP TABLE autotagging_tested_tags;",
             // This only narrows two triggers; restore 0102's.
             "failed_downloads_free_targets" => {
                 let source = include_str!("../../migrations/0102_download_failures.sql");
