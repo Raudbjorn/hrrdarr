@@ -715,6 +715,6 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "failed_downloads_free_targets",
-        include_str!("../../migrations/0192_failed_downloads_free_targets.sql"),
+        include_str!("../../migrations/0193_failed_downloads_free_targets.sql"),
     ),
 ];
