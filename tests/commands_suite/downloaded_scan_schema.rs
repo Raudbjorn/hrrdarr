@@ -226,6 +226,10 @@ async fn schema54_actual53_upgrade_backup_reopen_and_exact_admission_sql() -> Re
     // is checked on a row, rather than inferred from an empty table.
     before.execute("INSERT INTO snapshot_imports(application,fingerprint,schema_version) VALUES('sonarr','scan-schema-runtime',233)", ()).await?;
     before.execute("UPDATE import_journal SET path_failure_code='source_missing_precommit' WHERE operation_id='tv'",()).await?;
+    // Saved naming settings are kept; naming_defaults fills in only an unsaved TV row.
+    before
+        .execute("UPDATE naming_settings SET revision=revision+1", ())
+        .await?;
     let queries = witness_queries(&before).await?;
     let data = witness(&before, &queries).await?;
     let original = schema(&before).await?;

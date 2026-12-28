@@ -1781,7 +1781,7 @@ export type RenameName = "rename_files" | "rename_series" | "rename_movie" | "re
 
 export type RenameOwner = { "media_type": "tv", "id": number } | { "media_type": "movies", "id": number };
 
-export type RenameReason = "invalid_path" | "outside_owner_folder" | "missing_extension" | "invalid_file_facts" | "naming_render_failed" | "multi_episode_style_required" | "no_linked_episodes" | "invalid_episode_set" | "folder_format_unavailable" | "destination_in_use" | "duplicate_destination" | "destination_exists" | "source_missing" | "path_unsafe";
+export type RenameReason = "invalid_path" | "outside_owner_folder" | "missing_extension" | "invalid_file_facts" | "naming_render_failed" | "episode_format_missing" | "multi_episode_style_required" | "no_linked_episodes" | "invalid_episode_set" | "folder_format_unavailable" | "destination_in_use" | "duplicate_destination" | "destination_exists" | "source_missing" | "path_unsafe";
 
 export type RenameStatus = "change" | "unavailable" | "blocked";
 

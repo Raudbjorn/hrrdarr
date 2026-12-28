@@ -2158,19 +2158,19 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
         1
     );
     assert_eq!(
-        scalar(&c,"SELECT count(*) FROM naming_settings WHERE rename_enabled=0 AND replace_illegal_characters=1 AND colon_replacement='smart' AND custom_colon_replacement IS NULL AND revision=1 AND standard_episode_format IS NULL AND daily_episode_format IS NULL AND anime_episode_format IS NULL AND series_folder_format IS NULL AND season_folder_format IS NULL AND specials_folder_format IS NULL AND multi_episode_style IS NULL AND standard_movie_format IS NULL AND movie_folder_format IS NULL").await,
+        scalar(&c,"SELECT count(*) FROM naming_settings WHERE rename_enabled=0 AND replace_illegal_characters=1 AND colon_replacement='smart' AND custom_colon_replacement IS NULL AND revision=CASE domain WHEN 'tv' THEN 2 ELSE 1 END AND (standard_episode_format IS NULL)=(domain='movies') AND (daily_episode_format IS NULL)=(domain='movies') AND (anime_episode_format IS NULL)=(domain='movies') AND series_folder_format IS NULL AND season_folder_format IS NULL AND specials_folder_format IS NULL AND (multi_episode_style IS NULL)=(domain='movies') AND standard_movie_format IS NULL AND movie_folder_format IS NULL").await,
         2
     );
     for sql in [
-        "UPDATE naming_settings SET revision=2,standard_movie_format='{Movie Title}' WHERE domain='tv'",
-        "UPDATE naming_settings SET revision=2,movie_folder_format='{Movie Title}' WHERE domain='tv'",
+        "UPDATE naming_settings SET revision=3,standard_movie_format='{Movie Title}' WHERE domain='tv'",
+        "UPDATE naming_settings SET revision=3,movie_folder_format='{Movie Title}' WHERE domain='tv'",
         "UPDATE naming_settings SET revision=2,standard_episode_format='{Episode Title}' WHERE domain='movies'",
         "UPDATE naming_settings SET revision=2,series_folder_format='{Series Title}' WHERE domain='movies'",
         "UPDATE naming_settings SET revision=2,multi_episode_style=0 WHERE domain='movies'",
-        "UPDATE naming_settings SET revision=2,colon_replacement='custom' WHERE domain='tv'",
-        "UPDATE naming_settings SET revision=2,custom_colon_replacement=':' WHERE domain='tv'",
-        "UPDATE naming_settings SET revision=2,colon_replacement='unsupported' WHERE domain='tv'",
-        "UPDATE naming_settings SET revision=2,multi_episode_style=6 WHERE domain='tv'",
+        "UPDATE naming_settings SET revision=3,colon_replacement='custom' WHERE domain='tv'",
+        "UPDATE naming_settings SET revision=3,custom_colon_replacement=':' WHERE domain='tv'",
+        "UPDATE naming_settings SET revision=3,colon_replacement='unsupported' WHERE domain='tv'",
+        "UPDATE naming_settings SET revision=3,multi_episode_style=6 WHERE domain='tv'",
         "UPDATE naming_settings SET revision=5 WHERE domain='movies'",
         "UPDATE naming_settings SET revision=1 WHERE domain='movies'",
         "INSERT INTO naming_settings(domain,rename_enabled,replace_illegal_characters,colon_replacement,revision) VALUES('anime',0,1,'smart',1)",
@@ -2179,9 +2179,9 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     }
     assert_eq!(
         scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
-        1
+        2
     );
-    c.execute("UPDATE naming_settings SET revision=2,colon_replacement='custom',custom_colon_replacement=':' WHERE domain='tv'",()).await?;
+    c.execute("UPDATE naming_settings SET revision=3,colon_replacement='custom',custom_colon_replacement=':' WHERE domain='tv'",()).await?;
     c.execute(
         "UPDATE naming_settings SET revision=2 WHERE domain='movies'",
         (),
@@ -2189,7 +2189,7 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     .await?;
     assert_eq!(
         scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
-        2
+        3
     );
     assert_eq!(
         scalar(&c,"SELECT count(*) FROM naming_settings WHERE domain='tv' AND colon_replacement='custom' AND custom_colon_replacement=':'").await,

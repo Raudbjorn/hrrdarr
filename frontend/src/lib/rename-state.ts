@@ -8,6 +8,7 @@ export const reasonText: Record<RenameReason, string> = {
   missing_extension: 'The stored file has no usable extension.',
   invalid_file_facts: 'Stored file facts required by the naming pattern are invalid.',
   naming_render_failed: 'The naming pattern cannot produce a safe name for this file.',
+  episode_format_missing: 'Renaming is on, but the standard episode format isn’t set.',
   multi_episode_style_required: 'Choose a multi-episode style in naming settings.',
   no_linked_episodes: 'No episode is linked to this file.',
   invalid_episode_set: 'The linked episodes cannot share one file name.',

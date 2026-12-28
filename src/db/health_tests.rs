@@ -947,6 +947,12 @@ async fn health_readiness_upgrade_rollback_keeps_pending_membership_and_settings
     tx.commit().await?;
     c.execute("PRAGMA foreign_keys=ON", ()).await?;
     c.execute("UPDATE naming_settings SET movie_folder_format='{Original Title}',revision=revision+1 WHERE domain='movies'",()).await?;
+    // A saved TV row keeps its empty formats; naming_defaults fills in only an unsaved one.
+    c.execute(
+        "UPDATE naming_settings SET revision=revision+1 WHERE domain='tv'",
+        (),
+    )
+    .await?;
     let command = enqueue(&c).await?;
     member(&c, &command, "movies").await?;
     let members = rows(&c, "health_command_checks").await?;

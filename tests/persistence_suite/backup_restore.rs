@@ -1988,6 +1988,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_transfer;
         let previous_owners;
         let undo = match name.as_str() {
+            // naming_defaults only fills in empty settings, which the preceding schema accepts.
+            "naming_defaults" => "SELECT 1;",
             // This only narrows two triggers; restore 0102's.
             "failed_downloads_free_targets" => {
                 let source = include_str!("../../migrations/0102_download_failures.sql");

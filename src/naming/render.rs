@@ -380,6 +380,12 @@ impl Template {
             .flatten()
             .any(|s| matches!(s, Segment::Token(Token::QualityFull)))
     }
+    pub(super) fn uses_air_date(&self) -> bool {
+        self.components
+            .iter()
+            .flatten()
+            .any(|s| matches!(s, Segment::Token(Token::AirDate)))
+    }
     pub(super) fn uses_custom_formats(&self) -> bool {
         self.components
             .iter()

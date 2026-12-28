@@ -151,6 +151,37 @@ pub(super) async fn step(db: &Arc<Database>, claim: ScanClaim) -> Result<()> {
     settle(&c, &claim).await
 }
 
+/// Whether the finished import kept its original name because no format is set. Decided from the
+/// settings at completion, so a cancelled child or a changed setting never leaves a false reason.
+async fn kept_original_name(c: &Connection, child: &str) -> Result<bool> {
+    let r = c
+        .query(
+            "SELECT series_id,movie_id,source_path,destination,(SELECT json_group_array(e.episode_id) FROM downloaded_scan_child_episodes e WHERE e.child_id=k.id) FROM downloaded_scan_children k WHERE k.id=?",
+            [child],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?;
+    let target = match (r.get::<Option<i64>>(0)?, r.get::<Option<i64>>(1)?) {
+        (Some(series_id), None) => ReleaseTarget::Tv {
+            series_id,
+            episode_ids: serde_json::from_str(&r.get::<String>(4)?).map_err(|_| bad())?,
+        },
+        (None, Some(movie_id)) => ReleaseTarget::Movies { movie_id },
+        _ => return Err(bad()),
+    };
+    let destination = r.get::<Option<String>>(3)?.ok_or_else(bad)?;
+    crate::naming::destination::format_missing(c, &target, &r.get::<String>(2)?, &destination)
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "downloaded_scan_naming_unavailable",
+            )
+        })
+}
+
 /// The single in-flight child. A detached engine task keeps running across worker restarts;
 /// it is observed, never re-executed, and its completion is settled exactly once.
 async fn importing(
@@ -173,10 +204,11 @@ async fn importing(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
         let outcome = async {
+            let kept = kept_original_name(&tx, &child.id).await?;
             let rows = tx
                 .execute(
-                    &format!("UPDATE downloaded_scan_children SET disposition='imported',error_code=NULL WHERE id=? AND disposition='importing' AND operation_id=? AND {FENCE}"),
-                    params![child.id.clone(), operation, claim.run_generation],
+                    &format!("UPDATE downloaded_scan_children SET disposition='imported',error_code=NULL,reasons_json=CASE WHEN ? THEN json_insert(reasons_json,'$[#]','original_name_kept_no_format') ELSE reasons_json END WHERE id=? AND disposition='importing' AND operation_id=? AND {FENCE}"),
+                    params![kept, child.id.clone(), operation, claim.run_generation],
                 )
                 .await?;
             if rows == 1 {
