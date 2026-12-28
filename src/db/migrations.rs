@@ -666,15 +666,19 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0177_download_refresh_events.sql"),
     ),
     (
+        "reconciled_downloads",
+        include_str!("../../migrations/0178_reconciled_downloads.sql"),
+    ),
+    (
         "scan_multiple_owners",
-        include_str!("../../migrations/0178_scan_multiple_owners.sql"),
+        include_str!("../../migrations/0179_scan_multiple_owners.sql"),
     ),
     (
         "retired_files_follow_series",
-        include_str!("../../migrations/0179_retired_files_follow_series.sql"),
+        include_str!("../../migrations/0180_retired_files_follow_series.sql"),
     ),
     (
         "system_health_scope",
-        include_str!("../../migrations/0180_system_health_scope.sql"),
+        include_str!("../../migrations/0181_system_health_scope.sql"),
     ),
 ];

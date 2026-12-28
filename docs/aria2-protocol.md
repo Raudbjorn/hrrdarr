@@ -42,7 +42,7 @@ What this establishes, and what it does not: two consecutive internally consiste
 
 ## Submission
 
-After a lookup by info hash, `addUri` (magnet) or `addTorrent` (base64 `.torrent`) sends `dir=<default>/<label>`, `pause=true` if configured, and position `0` in the same request for `first` priority. Confirmation requires the returned GID or the unique `followedBy` child of its matching metadata stub. A lost reply is reconciled by the receipt's hash and scope. Rediscovery alone leaves the receipt `needs_attention` / `presence_unconfirmed`; it authorizes neither import nor another add.
+After a lookup by info hash, `addUri` (magnet) or `addTorrent` (base64 `.torrent`) sends `dir=<default>/<label>`, `pause=true` if configured, and position `0` in the same request for `first` priority. Confirmation requires the returned GID or the unique `followedBy` child of its matching metadata stub. A lost reply is reconciled by the receipt's hash and scope. Finding it there makes the receipt `observed`, so it is imported (see [receipt recovery](rss.md)). It never authorizes another add.
 
 ## Controls
 
