@@ -2139,3 +2139,83 @@ async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
     assert_ne!(specials["id"], row["id"]);
     assert_eq!(search_rows(&c).await, 5);
 }
+
+/// Both applications search a title right after a client adds it that way.
+#[tokio::test]
+async fn v3_additions_queue_the_requested_search() {
+    use axum::{Json, routing::get as route};
+    use hrrdarr::{api::MediaDomain, metadata::MetadataClient, v3};
+    let app = app().await;
+    let profiles = [
+        profile(
+            &app.base,
+            "tv",
+            "Shows",
+            false,
+            json!({"kind":"quality","quality_id":7}),
+        )
+        .await,
+        profile(
+            &app.base,
+            "movies",
+            "Films",
+            false,
+            json!({"kind":"quality","quality_id":7}),
+        )
+        .await,
+    ];
+    let (catalog, _catalog) = serve(
+        axum::Router::new()
+            .route("/shows/en/101", route(async || {
+                Json(json!({"tvdbId":101,"title":"Signal","firstAired":"2020-01-01","runtime":30,"seasons":[{"seasonNumber":1}],
+                    "episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Aired","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"},
+                        {"tvdbId":502,"seasonNumber":1,"episodeNumber":2,"title":"Later","airDate":"2099-01-01","airDateUtc":"2099-01-01T12:00:00Z"}]}))
+            }))
+            .route("/movie/{id}", route(async |axum::extract::Path(id): axum::extract::Path<i64>| {
+                // The second film is not out yet, so an unattended search must leave it alone.
+                let digital = if id == 101 { "2020-01-01T00:00:00Z" } else { "2099-01-01T00:00:00Z" };
+                Json(json!({"tmdbId":id,"title":format!("Film {id}"),"year":2020,"digitalRelease":digital}))
+            })),
+    )
+    .await;
+    let catalog = format!("{catalog}/");
+    let metadata = std::sync::Arc::new(MetadataClient::with_origins(&catalog, &catalog).unwrap());
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies))
+            .layer(axum::Extension(metadata))
+            .layer(axum::Extension(app.client.clone())),
+    )
+    .await;
+    let c = app.db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0)",
+        (),
+    )
+    .await
+    .unwrap();
+    let film = |id: i64| {
+        json!({"tmdbId":id,"qualityProfileId":profiles[1],"path":format!("/films/{id}"),"monitored":true,
+            "minimumAvailability":"released","addOptions":{"searchForMovie":true}})
+    };
+    // Without an indexer the title is still added; there is only nothing to search with.
+    let (status, row) = request(&wire, "POST", "/radarr/api/v3/movie", Some(film(103))).await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(search_rows(&c).await, 0);
+    providers(&app).await;
+    let series = json!({"tvdbId":101,"qualityProfileId":profiles[0],"path":"/tv/Signal","monitored":true,
+        "seriesType":"standard","addOptions":{"monitor":"all","searchForMissingEpisodes":true}});
+    let (status, row) = request(&wire, "POST", "/sonarr/api/v3/series", Some(series)).await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(
+        search_rows(&c).await,
+        1,
+        "only the aired episode is searched"
+    );
+    for (id, total) in [(101, 2), (102, 2)] {
+        let (status, row) = request(&wire, "POST", "/radarr/api/v3/movie", Some(film(id))).await;
+        assert_eq!(status, 201, "{row}");
+        assert_eq!(search_rows(&c).await, total, "film {id}");
+    }
+}

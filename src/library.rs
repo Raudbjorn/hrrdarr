@@ -2661,6 +2661,10 @@ pub(crate) struct CatalogSelection {
     pub year: Option<i64>,
     pub imdb_id: Option<String>,
     pub max_id: i64,
+    /// The submitted path is a root folder; the saved format names the title folder under it.
+    pub under_root: bool,
+    /// Also monitor the movie's collection, when it belongs to one.
+    pub collection: bool,
 }
 
 pub(crate) async fn add_selected(
@@ -2714,7 +2718,7 @@ async fn add_inner(
         path: rawpath,
         settings,
     };
-    let path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
+    let mut path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
     let folder = match destination {
         Some((id, create)) => Some(
             folder::Pending::capture(db, domain, id, &path, create)
@@ -2808,11 +2812,25 @@ async fn add_inner(
             return Err(conflict().into_response());
         }
     }
-    validate_create(domain, &req).map_err(IntoResponse::into_response)?;
     let c = db
         .connect()
         .await
         .map_err(|error| Error::from(error).into_response())?;
+    if selection.as_ref().is_some_and(|s| s.under_root) {
+        let tv = domain == Domain::Tv;
+        let title = req.title.clone().unwrap_or_default();
+        // An unset format falls back to the default both reference applications ship.
+        let fallback = match req.year {
+            Some(year) if !tv => format!("{title} ({year})"),
+            _ => title.clone(),
+        };
+        let name = crate::naming::new_title_folder(&c, tv, title, req.year)
+            .await
+            .map_err(IntoResponse::into_response)?
+            .unwrap_or_else(|| fallback.replace(['/', '\\', '\0'], " "));
+        req.path = format!("{}/{name}", path.trim_end_matches('/'));
+    }
+    path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
     let mut admit = async |tx: &Connection,
                            collection: crate::metadata::CollectionAssociation,
                            episodes: &[crate::metadata::EpisodeDetails]|
@@ -2895,12 +2913,29 @@ async fn add_inner(
                 })?;
         }
         if domain == Domain::Movies {
+            let enable = match &collection {
+                crate::metadata::CollectionAssociation::Present(summary)
+                    if selection.as_ref().is_some_and(|s| s.collection) =>
+                {
+                    let row = tx
+                        .query(
+                            "SELECT s.settings_revision FROM movie_collection_settings s
+                             JOIN movie_collections c ON c.id=s.collection_id WHERE c.tmdb_id=?",
+                            [summary.tmdb_id],
+                        )
+                        .await?
+                        .next()
+                        .await?;
+                    Some(row.map(|row| row.get::<i64>(0)).transpose()?)
+                }
+                _ => collection_enable,
+            };
             crate::collections::repository::adopt(
                 &tx,
                 item.id,
                 item.metadata_id.ok_or_else(conflict)?,
                 collection,
-                collection_enable,
+                enable,
             )
             .await
             .map_err(|error| match error {
