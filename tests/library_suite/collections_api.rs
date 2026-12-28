@@ -1366,7 +1366,14 @@ async fn disabled_search_on_add_commits_no_intent_on_either_path() -> Result<(),
         ),
         (Some(1), Some(0), Some(0))
     );
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    // Monitoring and later graph additions both load facts without any search intent.
+    assert_eq!(h.wait("SELECT count(*) FROM movie_metadata d JOIN movies m ON m.metadata_id=d.id WHERE d.runtime=100 AND ((d.tmdb_id=202 AND d.digital_release LIKE '2998-%') OR (d.tmdb_id=204 AND d.digital_release LIKE '2010-%'))",2).await,2);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_movie_refreshes")
+            .await,
+        0
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM metadata_refresh_commands WHERE external_id IN (202,204) AND status='succeeded'").await,2);
     assert_eq!(
         h.scalar("SELECT count(*) FROM collection_search_requests")
             .await,
@@ -1403,6 +1410,11 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
         "pending"
     );
     let beta = h.movie_id(202).await;
+    let detail = h
+        .call("GET", &format!("/api/v1/movies/{beta}"), None)
+        .await
+        .1;
+    assert_eq!(detail["collection_metadata_pending"], true);
     let alpha = h.movie_id(201).await;
     let ours = format!("SELECT count(*) FROM search_commands WHERE requested_movie_id={beta}");
     let reset =
@@ -1426,6 +1438,16 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
     assert_eq!(detail["searches_pending"], 1);
     assert_eq!(h.scalar(&ours).await, 0);
 
+    // First refresh no longer waits for an indexer. Its result is reused when admission resumes.
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests r JOIN metadata_refresh_commands m ON m.id=r.metadata_command_id WHERE r.movie_id={beta} AND r.status='pending' AND r.error_code='no_search_indexer'")).await, 1);
+    for _ in 0..4 {
+        if h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await == 1 {
+            break;
+        }
+        driver.step().await.unwrap();
+    }
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await, 1);
+
     // Queue pressure: collection searches may use only three quarters of the shared 1024-command
     // pool. With 768 active commands the whole intent is deferred and nothing is admitted, although
     // the pool itself still has 256 free slots for scheduled download refreshes, RSS syncs and user
@@ -1445,20 +1467,6 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
         "the reserved quarter of the pool stays free"
     );
     c.execute_batch(&format!("UPDATE search_commands SET status='cancelled',completed_at=unixepoch(),error_code=NULL WHERE status IN ('queued','retry_wait'); {reset};")).await?;
-
-    // Before any search, the intent refreshes the movie's metadata and waits for it; the same
-    // step's claim runs that refresh. No search exists yet.
-    driver.step().await.unwrap();
-    assert_eq!(h.scalar(&ours).await, 0);
-    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests r JOIN metadata_refresh_commands m ON m.id=r.metadata_command_id WHERE r.movie_id={beta} AND r.status='pending' AND r.error_code='metadata_pending'")).await, 1);
-    for _ in 0..4 {
-        if h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await == 1 {
-            break;
-        }
-        driver.step().await.unwrap();
-    }
-    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await, 1);
-    c.execute_batch(&reset).await?;
 
     // An admission interrupted before its commit leaves no partial commands or markers behind.
     c.execute_batch(&format!("CREATE TRIGGER interrupt_admission BEFORE UPDATE ON collection_search_requests WHEN NEW.status='admitted' BEGIN SELECT RAISE(ABORT,'simulated interruption'); END; {reset};")).await?;
