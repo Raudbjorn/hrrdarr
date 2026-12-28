@@ -29,6 +29,7 @@ use crate::{
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    os::unix::fs::MetadataExt,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -1944,6 +1945,19 @@ async fn discover(
                 let mut digest = None;
                 let mut hashing = Duration::ZERO;
                 for import in imports.iter().filter(|i| u64::try_from(i.size) == Ok(size)) {
+                    // A hardlink was not read. It is covered while the library file is this inode.
+                    if import.digest == crate::import::UNREAD_DIGEST {
+                        match std::fs::symlink_metadata(&import.destination) {
+                            Ok(meta)
+                                if meta.is_file() && (meta.dev(), meta.ino()) == (dev, ino) =>
+                            {
+                                return Ok((true, hashing));
+                            }
+                            Ok(_) => continue,
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(_) => return Err(Failure::Retry("scan_source_io")),
+                        }
+                    }
                     // Reuse the recorded hash only for unchanged device, inode, size and ns timestamps.
                     if !import
                         .identity

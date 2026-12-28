@@ -1677,6 +1677,31 @@ async fn a_source_imports_again_once_its_library_file_is_gone_or_its_content_cha
     h.stop_worker().await;
 }
 
+/// #453: a hardlink has no recorded digest, so the shared inode shows that it was imported.
+#[tokio::test]
+async fn a_hardlinked_source_is_already_imported_while_the_library_shares_its_inode() {
+    let mut h = Harness::new().await;
+    let (_, movie_root) = h.library().await;
+    let name = "Harbor.2020.1080p.WEB-DL";
+    let folder = h.dir("linked").join(name);
+    let source = folder.join(format!("{name}.flv"));
+    let destination = movie_root.join(format!("{name}.flv"));
+    write(&source, &payload(61));
+    h.start_worker().await;
+    let scan = async |h: &Harness| {
+        let id = Uuid::new_v4();
+        assert_eq!(h.admit("movies", id, &folder, "hardlink").await.0, 202);
+        h.settled("movies", id).await["counts"].clone()
+    };
+    assert_eq!(scan(&h).await["imported"], 1);
+    assert_eq!(scan(&h).await["already_imported"], 1);
+    // The library now holds another file at that path.
+    std::fs::remove_file(&destination).unwrap();
+    write(&destination, &payload(61));
+    assert_eq!(scan(&h).await["already_imported"], 0);
+    h.stop_worker().await;
+}
+
 #[tokio::test]
 async fn an_uncertain_cleanup_after_intent_stays_pending_until_a_generation_fenced_resume() {
     let mut h = Harness::new().await;

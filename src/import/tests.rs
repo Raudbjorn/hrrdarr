@@ -1215,3 +1215,112 @@ async fn manual_probe_keeps_measured_audio_and_video() {
     assert_eq!(r.get::<String>(1).unwrap(), "[1]");
     assert_eq!(r.get::<String>(2).unwrap(), "1280x720");
 }
+
+/// An open file, so that its inode stays its own after a move or a delete, and its read count.
+struct Watched(std::fs::File);
+impl Watched {
+    /// Starts counting again.
+    fn new(path: &str) -> Self {
+        let file = std::fs::File::open(path).unwrap();
+        let meta = file.metadata().unwrap();
+        let mut read = fs::BYTES_READ.lock().unwrap();
+        read.remove(&(meta.dev(), meta.ino()));
+        Self(file)
+    }
+    fn passes(&self) -> u64 {
+        passes(&self.0.metadata().unwrap())
+    }
+}
+/// How many times a file was read from start to end.
+fn passes(meta: &std::fs::Metadata) -> u64 {
+    let read = fs::BYTES_READ.lock().unwrap();
+    let bytes = read.get(&(meta.dev(), meta.ino())).copied();
+    bytes.unwrap_or_default() / meta.len()
+}
+
+/// #453: an import reads its source once and what it wrote once. A hardlink reads nothing.
+#[test]
+fn an_import_reads_each_file_at_most_once() {
+    run_bounded("import_reads", async {
+        for movie in [false, true] {
+            for (mode, expected) in [(Mode::Copy, 1), (Mode::Move, 1), (Mode::Hardlink, 0)] {
+                let dir = Scratch::new();
+                let db = dir.database().await;
+                dir.setup(&db).await;
+                let id = dir.preview(db.clone(), movie, mode).await;
+                let source = Watched::new(&dir.path("downloads/media.mkv"));
+                assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
+                assert_eq!(source.passes(), expected, "{movie} {mode:?} source");
+                let destination = dir.path(if movie {
+                    "movies/media.mkv"
+                } else {
+                    "tv/media.mkv"
+                });
+                let written = std::fs::metadata(&destination).unwrap();
+                assert_eq!(passes(&written), expected, "{movie} {mode:?} destination");
+                let c = db.connect().await.unwrap();
+                let sql = "SELECT sha256 FROM import_history WHERE operation_id=?";
+                let row = c.query(sql, [id]).await.unwrap().next().await.unwrap();
+                let digest: String = row.unwrap().get(0).unwrap();
+                assert_eq!(digest == fs::UNREAD_DIGEST, mode == Mode::Hardlink);
+            }
+        }
+    });
+}
+
+/// #453: a replaced file is read once, whether or not the new file takes its path.
+#[test]
+fn a_replacement_reads_each_file_once() {
+    run_bounded("replacement_reads", async {
+        for movie in [false, true] {
+            for same_path in [false, true] {
+                let dir = Scratch::new();
+                let db = dir.database().await;
+                let input = if same_path {
+                    same_path_cases::fixture(&dir, &db, movie, Mode::Copy, false).await
+                } else {
+                    owned_cases::fixture(&dir, &db, movie, false).await
+                };
+                let c = db.connect().await.unwrap();
+                let table = if movie {
+                    "movie_files"
+                } else {
+                    "episode_files"
+                };
+                let sql = format!("SELECT path FROM {table}");
+                let row = c.query(&sql, ()).await.unwrap().next().await.unwrap();
+                let old: String = row.unwrap().get(0).unwrap();
+                let (source, old) = (Watched::new(&input.source), Watched::new(&old));
+                let destination = input.destination.clone();
+                let operation = prepare_owned(db.clone(), input).await.unwrap();
+                let id = operation.id.to_string();
+                assert_eq!(execute(db.clone(), &id).await.unwrap().status, "complete");
+                let written = std::fs::metadata(&destination).unwrap();
+                let read = (source.passes(), passes(&written), old.passes());
+                assert_eq!(read, (1, 1, 1), "{movie} same_path={same_path}");
+            }
+        }
+    });
+}
+
+/// #453: what this process read is not evidence after a restart, or once the file changed.
+#[tokio::test]
+async fn a_restart_or_a_change_reads_the_file_again() {
+    let dir = Scratch::new();
+    let db = dir.database().await;
+    dir.setup(&db).await;
+    let id = dir.preview(db.clone(), false, Mode::Copy).await;
+    let (plan, stage) = stage_and_publish(&db, &id, true).await;
+    let path = dir.path("tv/media.mkv");
+    let count = || passes(&std::fs::metadata(&path).unwrap());
+    plan.verify_destination(&stage).unwrap();
+    assert_eq!(count(), 1);
+    let written = std::fs::metadata(&path).unwrap();
+    fs::forget_digest(written.dev(), written.ino());
+    plan.verify_destination(&stage).unwrap();
+    assert_eq!(count(), 2);
+    // Same inode, size and modification time: only the change time tells.
+    owned_cases::rewrite_original(std::path::Path::new(&path), b"impostor-media-content");
+    assert!(plan.verify_destination(&stage).is_err());
+    assert_eq!(count(), 3);
+}
