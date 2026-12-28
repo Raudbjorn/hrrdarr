@@ -2617,6 +2617,51 @@ async fn library_moves_recheck_bulk_consent_and_recover_publication() -> R {
 }
 
 #[tokio::test]
+async fn library_moves_same_root_confirmed_movie_name() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    s.write("old/Film/Film.mkv");
+    seed_movie(
+        &c,
+        1,
+        "Film",
+        &s.s("old/Film"),
+        Some((1, &s.s("old/Film/Film.mkv"))),
+    )
+    .await;
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(1,'movies',?)",
+        [s.s("old")],
+    )
+    .await?;
+    let base = "/api/v1/movies/library-moves";
+    let input = json!({"owner_ids":[1],"destination_root_id":1,"apply_naming":false,"folder_name":"Film (2020)"});
+    let plan = api
+        .ok("POST", &format!("{base}/preview"), Some(input), 200)
+        .await;
+    assert!(s.exists("old/Film/Film.mkv"));
+    api.ok(
+        "POST",
+        base,
+        Some(json!({"confirm":true,"preview_id":plan["id"]})),
+        202,
+    )
+    .await;
+    let driver = commands::start_driven(db, api.client.clone()).await?;
+    driver.step().await.unwrap();
+    assert!(s.exists("old/Film (2020)/Film.mkv"));
+    assert_eq!(
+        c.query("SELECT path FROM movie_files WHERE id=1", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<String>(0)?,
+        s.s("old/Film (2020)/Film.mkv")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn library_moves_block_links_and_revalidate_the_exact_tree() -> R {
     let (_lock, s, db, c, api) = setup().await?;
     s.write("old/show/sample.mkv");
@@ -2629,6 +2674,25 @@ async fn library_moves_block_links_and_revalidate_the_exact_tree() -> R {
     .await?;
     let input = json!({"owner_ids":[1],"destination_root_id":1,"apply_naming":false});
     let preview = "/api/v1/tv/library-moves/preview";
+    let mut same = input.clone();
+    same["destination_root_id"] = json!(2);
+    let blocked = api.ok("POST", preview, Some(same.clone()), 200).await;
+    let item = &blocked["items"][0];
+    assert_eq!(item["source"], s.s("old/show"));
+    assert_eq!(item["destination"], item["source"]);
+    assert_eq!(item["error_code"], "already_in_folder");
+    same["apply_naming"] = json!(true);
+    let fallback = api.ok("POST", preview, Some(same.clone()), 200).await;
+    assert_eq!(fallback["items"][0]["error_code"], "already_in_folder");
+    same["apply_naming"] = json!(false);
+    for invalid in ["../outside", "nested/name", ".hidden", ""] {
+        same["folder_name"] = json!(invalid);
+        api.ok("POST", preview, Some(same.clone()), 400).await;
+    }
+    same["folder_name"] = json!("Show (2020)");
+    let renamed = api.ok("POST", preview, Some(same), 200).await;
+    assert_eq!(renamed["items"][0]["destination"], s.s("old/Show (2020)"));
+    assert_eq!(renamed["items"][0]["phase"], "preview");
     let link = s.s("old/show/link");
     std::os::unix::fs::symlink(s.s("db"), &link)?;
     let blocked = api.ok("POST", preview, Some(input.clone()), 200).await;
