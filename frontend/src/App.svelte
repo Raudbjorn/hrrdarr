@@ -56,6 +56,8 @@
   import BlocklistPanel from './lib/BlocklistPanel.svelte';
   import FolderScan from './lib/FolderScan.svelte';
   import MetadataRefreshPanel from './lib/MetadataRefreshPanel.svelte';
+  import MovieFactsPanel from './lib/MovieFactsPanel.svelte';
+  import MovieFileStatus from './lib/MovieFileStatus.svelte';
   import MovieCreditsPanel from './lib/MovieCreditsPanel.svelte';
   import QualityDefinitionsPanel from './lib/QualityDefinitionsPanel.svelte';
   import QualityProfilesPanel from './lib/QualityProfilesPanel.svelte';
@@ -792,6 +794,12 @@
   {#if tagsOpen || assignmentWrites[domain]!=='idle'}
   <LibraryTagsPanel bind:this={tagEditor} {domain} items={page?.items??[]} {selected} catalogVersion={tagVersions[domain]} relatedWrite={manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:tagWrites[domain]!=='idle'?tagWrites[domain]:saving?'busy':creationUncertain?'uncertain':'idle'} onwrite={(scope,state)=>{if(state!=='idle')++importReadEpoch;assignmentWrites={...assignmentWrites,[scope]:state};}} onsaved={tagsSaved} />
   {/if}</details>
+  {#snippet releaseSearch()}
+    {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} onsettings={openDelay} />{/key}{/if}
+  {/snippet}
+  {#snippet metadataRefresh(item:LibraryItem)}
+    {#if view === 'library'}{#key `${item.media_type}:${item.id}`}<MetadataRefreshPanel target={item.media_type === 'tv' ? {media_type:'tv',series_id:item.id} : {media_type:'movies',movie_id:item.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
+  {/snippet}
   <div class="workspace" class:overview={!selectionOwner}>
     <article aria-label="Library detail" hidden={!selectionOwner}>
       {#if detailLoading}<p role="status">Loading details…</p>{/if}
@@ -802,9 +810,14 @@
         <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated files · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
-        {#if view === 'library'}
-        {#key `${selected.media_type}:${selected.id}`}<MetadataRefreshPanel target={selected.media_type === 'tv' ? {media_type:'tv',series_id:selected.id} : {media_type:'movies',movie_id:selected.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
-        {#if view === 'library' && selected.media_type === 'movies'}{#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}{/if}
+        {#if domain === 'movies'}
+          <!-- What a movie page is opened for comes first; facts, credits and maintenance follow. -->
+          <MovieFileStatus movieId={selected.id} count={selected.statistics.file_count} refreshVersion={movieFileVersion.id===selected.id?movieFileVersion.version:0} />
+          <button class="primary" onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>Search movie releases</button>
+          {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{/if}
+          {@render releaseSearch()}
+          {#if view === 'library'}{#key `movies:${selected.id}`}<MovieFactsPanel movieId={selected.id} />{/key}{/if}
+        {:else}{@render metadataRefresh(selected)}{/if}
         <details><summary>Library settings</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
           <fieldset disabled={saving||seasonDirty}>
           {#if domain === 'tv'}<label>Series type<select aria-label="Series type" bind:value={seriesType}><option value="">Unknown</option><option value="standard">Standard</option><option value="daily">Daily</option><option value="anime">Anime</option></select></label><label>Season folders<select aria-label="Season folders" bind:value={seasonFolder}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Scene numbering<select aria-label="Scene numbering" bind:value={sceneNumbering}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Monitor new seasons<select aria-label="Monitor new seasons" bind:value={newItems}><option value="">Unknown</option><option value="all">All</option><option value="none">None</option></select></label>
@@ -847,15 +860,17 @@
           {/if}
           <div class="table-scroll" role="region" aria-label="Episode list" use:scrollable><table><thead><tr><th scope="col">Episode</th><th scope="col">Monitoring</th><th scope="col">File / import</th></tr></thead><tbody>{#each episodes as episode (episode.id)}<tr><td><input type="checkbox" aria-label={`Select S${episode.season} E${episode.number} ${episode.title}`} bind:group={selectedEpisodes} value={episode.id} disabled={libraryLocked}/> <strong>S{episode.season} E{episode.number}</strong><br />{episode.title}</td><td><button disabled={libraryLocked} aria-pressed={episode.monitored} onclick={() => monitor(episode)}>{episode.monitored ? 'Unmonitor' : 'Monitor'} {episode.title}</button></td><td><button onclick={() => searchTarget = {media_type:'episode',id:episode.id}}>Search releases for {episode.title}</button>{#if episode.has_file}<span class="path">{episode.file_path ?? 'File associated'}</span>{:else}<button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>Import {episode.title}</button>{/if}</td></tr>{:else}<tr><td colspan="3">No episodes in this catalogue.</td></tr>{/each}</tbody></table></div>
           {#if episodeTotal > 25}<div class="pagination"><button disabled={libraryLocked || settingsDirty || episodeOffset === 0} onclick={() => select(selected!.id, Math.max(0, episodeOffset - 25))}>Previous episodes</button><span>{episodeTotal} episodes</span><button disabled={libraryLocked || settingsDirty || episodeOffset + 25 >= episodeTotal} onclick={() => select(selected!.id, episodeOffset + 25)}>Next episodes</button></div>{/if}
-        {:else if selected.statistics.file_count > 0}<p>This movie already has a file association. Initial import will not replace it.</p>
-        {:else}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{/if}
-        {#if domain === 'movies'}<button onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>Search movie releases</button>{/if}
-        {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} onsettings={openDelay} />{/key}{/if}
+          {@render releaseSearch()}
+        {/if}
       {:else if !detailLoading}<div class="empty">{#if route.kind==='detail'}<h2>Title unavailable</h2><a href={libraryHash(domain)}>Return to Library</a>{:else}<h2>Select a title</h2><p>Review monitoring, inspect episodes and import an existing media file.</p>{/if}</div>{/if}
       {#if fileTarget}<div hidden={view!=='library' || detailLoading || !selected || selected.id!==fileTarget.id || domain!==fileTarget.domain}>
         <MediaFilesPanel target={fileTarget} active={view==='library' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain}
           relatedWrite={fileRelatedWrite} discardVersion={fileDiscardVersion} refreshVersion={fileRefresh.domain===fileTarget.domain && fileRefresh.id===fileTarget.id?fileRefresh.version:0} onwrite={state=>{if(state!=='idle')++importReadEpoch;fileWrite=state;}} ondirty={dirty=>fileDirty=dirty} onsaved={filesSaved} ondeleted={filesDeleted} />
       </div>{/if}
+      {#if selected && !detailLoading && view === 'library' && domain === 'movies'}
+        {@render metadataRefresh(selected)}
+        {#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}
+      {/if}
     </article>
     {#key domain}
       <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
