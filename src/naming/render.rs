@@ -2231,6 +2231,17 @@ mod tests {
         ] {
             assert_eq!(name.as_deref(), Ok("S03E07....And.Found"));
         }
+        // Several episodes take the other path, which must agree.
+        let mut set = set;
+        let mut second = set.members[0].clone();
+        second.episode_id += 1;
+        second.episode += 1;
+        set.members.push(second);
+        let style = Some(MultiEpisodeStyle::Extend);
+        assert_eq!(
+            render_episode_set(&template, &set, style, &config).as_deref(),
+            Ok("S03E07-08....And.Found")
+        );
     }
 
     #[test]
