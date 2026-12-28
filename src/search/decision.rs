@@ -1277,9 +1277,48 @@ fn blocklist_query(column: &str) -> String {
          UNION ALL SELECT 1 FROM rss_candidates r JOIN download_failures f ON f.candidate_id=r.id
          LEFT JOIN search_release_identities i ON i.candidate_id=r.id
          WHERE r.{column}=?1 AND r.media_type=?3 AND
-           ((f.blocklisted=1 AND r.title=?2) OR
+           ((f.blocklisted=1 AND r.title=?2 AND (f.policy_revision IS NOT NULL OR r.indexer_id=?4)) OR
             (r.indexer_id=?4 AND coalesce(i.digest,r.fingerprint)=?5)) LIMIT 1"
     )
+}
+
+// One indexer could otherwise suppress a title everywhere with a corrupt copy. Only a saved failure
+// policy, recorded as its revision, opts in to blocking the title at every indexer.
+#[tokio::test]
+async fn a_default_title_block_applies_only_to_its_own_indexer() {
+    let db = libsql::Builder::new_local(":memory:")
+        .build()
+        .await
+        .unwrap();
+    let c = db.connect().unwrap();
+    c.execute_batch(
+        "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
+         CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
+         CREATE TABLE search_release_identities(candidate_id,digest);
+         CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision);
+         INSERT INTO rss_candidates VALUES('c',NULL,1,'movies','hostile','failed','Film.2004.1080p');
+         INSERT INTO download_failures VALUES('c',1,NULL);",
+    )
+    .await
+    .unwrap();
+    for (revision, indexer, blocked) in [
+        (None, "hostile", true),
+        (None, "trusted", false),
+        (Some(1), "trusted", true),
+    ] {
+        c.execute("UPDATE download_failures SET policy_revision=?", [revision])
+            .await
+            .unwrap();
+        let mut rows = c
+            .query(
+                &blocklist_query("movie_id"),
+                params![1, "Film.2004.1080p", "movies", indexer, "another"],
+            )
+            .await
+            .unwrap();
+        let found = rows.next().await.unwrap().is_some();
+        assert_eq!(found, blocked, "{revision:?} {indexer}");
+    }
 }
 
 // A search receipt's candidate fingerprint is namespaced by its request UUID; only the separate
@@ -1296,7 +1335,7 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
         "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
          CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
          CREATE TABLE search_release_identities(candidate_id,digest);
-         CREATE TABLE download_failures(candidate_id,blocklisted);",
+         CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision);",
     )
     .await
     .unwrap();
@@ -1306,7 +1345,7 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
     c.execute_batch(&format!(
         "INSERT INTO rss_candidates VALUES('c',NULL,1,'movies','indexer','{namespaced}','The.Final.Cut.2004.1080p.WEB-DL');
          INSERT INTO search_release_identities VALUES('c','{stable}');
-         INSERT INTO download_failures VALUES('c',0);"
+         INSERT INTO download_failures VALUES('c',0,NULL);"
     ))
     .await
     .unwrap();
