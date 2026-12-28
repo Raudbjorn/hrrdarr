@@ -2408,13 +2408,17 @@ async fn a_usenet_pack_copies_only_the_files_it_cannot_remove() {
 /// #434: a pack scan does not read a folder that the client's path no longer leads to.
 #[tokio::test]
 async fn a_changed_path_mapping_stops_an_automatic_pack_scan() {
-    for mapped in [false, true] {
+    // No mapping at first, an edit of the one in use, and an earlier one that takes over.
+    for case in ["new", "edited", "earlier"] {
         let f = Upgrade::new().await;
         third_episode(&f).await;
         let c = f.h.db.connect().await.unwrap();
         let folder = f.h.dir("client-a").to_str().unwrap().to_owned();
         let add = "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path) VALUES('tv','127.0.0.1',?1,'posix',?1,?1)";
-        if mapped {
+        if case == "earlier" {
+            c.execute(add, ["/elsewhere"]).await.unwrap();
+        }
+        if case != "new" {
             c.execute(add, [folder.clone()]).await.unwrap();
         }
         let title = "Harbor.S01.1080p.WEB-DL";
@@ -2429,12 +2433,17 @@ async fn a_changed_path_mapping_stops_an_automatic_pack_scan() {
         })
         .await
         .unwrap();
-        if mapped {
-            c.execute("UPDATE remote_path_mappings SET revision=revision+1", ())
-                .await
-                .unwrap();
-        } else {
+        if case == "new" {
             c.execute(add, [folder]).await.unwrap();
+        } else {
+            let parent = Path::new(&folder).parent().unwrap().to_str().unwrap();
+            let covers = if case == "edited" { &folder } else { parent };
+            c.execute(
+                "UPDATE remote_path_mappings SET remote_path=?1,remote_key=?1,revision=revision+1 WHERE id=(SELECT min(id) FROM remote_path_mappings)",
+                [covers],
+            )
+            .await
+            .unwrap();
         }
         let row = until(&f, &candidate, finished).await;
         assert_eq!(row["status"], "blocked", "{row}");

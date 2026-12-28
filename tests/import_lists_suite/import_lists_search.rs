@@ -817,3 +817,22 @@ async fn exhausted_chunked_capture_completes_without_search_prerequisites() {
     assert_eq!(items[0]["search_targets_admitted"], 256);
     assert_eq!(h.count("SELECT count(*) FROM search_commands").await, 256);
 }
+
+#[tokio::test]
+async fn background_ticks_wait_for_the_writer_without_blocking_its_release() {
+    let h = Harness::new().await;
+    let (_, client) = providers::router_with_refresh(h.db.clone(), None);
+    let worker = commands::start_driven(h.db.clone(), client).await.unwrap();
+    let c = h.db.connect().await.unwrap();
+    let held = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await
+        .unwrap();
+    // Poll both ticks before releasing on the same executor. A synchronous busy
+    // wait would prevent the third future from releasing the lock.
+    let (lists, commands, release) = tokio::join!(biased;
+        h.engine.tick(1),worker.step(),held.rollback());
+    release.unwrap();
+    assert_eq!(lists.unwrap(), 0);
+    commands.unwrap();
+}

@@ -199,9 +199,7 @@ impl Engine {
             _ => return Err(ApiError::invalid("Invalid import list origin")),
         };
         let c = self.store.db.connect().await?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+        let tx = self.store.db.begin_write(&c).await?;
         let at = now();
         // Check the durable deadline after taking the writer lock so two
         // competing workers cannot both dispatch an overdue cycle.
@@ -333,9 +331,7 @@ impl Engine {
     /// so other lists keep their pass.
     async fn claim(&self) -> Result<Option<(String, String, bool)>> {
         let c = self.store.db.connect().await?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
+        let tx = self.store.db.begin_write(&c).await?;
         let t = now();
         let mut found = None;
         let mut reclaimed = None;
