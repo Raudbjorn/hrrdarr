@@ -2676,7 +2676,7 @@ pub(super) async fn run(db: &Arc<Database>, claim: ScanClaim) -> Result<()> {
     if claim.continuation {
         return continuation::step(db, claim).await;
     }
-    let found = discovery_timeout(discover(db, &claim)).await;
+    let found = discovery_timeout(Box::pin(discover(db, &claim))).await;
     let outcome = match found {
         Ok(discovery) => publish(db, &claim, discovery).await,
         Err(failure) => Err(failure),
