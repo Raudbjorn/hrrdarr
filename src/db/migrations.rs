@@ -677,4 +677,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "autotagging_tested_tags",
         include_str!("../../migrations/0180_autotagging_tested_tags.sql"),
     ),
+    (
+        "indexer_seed_criteria",
+        include_str!("../../migrations/0181_indexer_seed_criteria.sql"),
+    ),
 ];

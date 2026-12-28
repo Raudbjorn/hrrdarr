@@ -32,7 +32,7 @@ fn check_schema(template: &Value, tv: bool) {
             );
             if tv {
                 assert_eq!(field(template, "categories"), &json!([5030, 5040]));
-                "baseUrl apiPath apiKey categories animeCategories animeStandardFormatSearch additionalParameters"
+                "baseUrl apiPath apiKey categories animeCategories animeStandardFormatSearch additionalParameters multiLanguages"
             } else {
                 assert_eq!(
                     field(template, "categories"),
@@ -47,7 +47,7 @@ fn check_schema(template: &Value, tv: bool) {
                         "http://localhost:9117/api/v2.0/indexers/YOURINDEXER/results/torznab/"
                     );
                 }
-                "baseUrl apiPath apiKey categories additionalParameters removeYear"
+                "baseUrl apiPath apiKey categories additionalParameters multiLanguages removeYear"
             }
         }
         "FileList" => {
@@ -75,7 +75,15 @@ fn check_schema(template: &Value, tv: bool) {
     if protocol == "torrent" {
         expected.push("minimumSeeders");
         assert_eq!(field(template, "minimumSeeders"), 1);
-        if !tv {
+        // Prowlarr copies these from the schema and fails without them (#401).
+        expected.extend(["seedCriteria.seedRatio", "seedCriteria.seedTime"]);
+        if tv {
+            expected.extend([
+                "seedCriteria.seasonPackSeedGoal",
+                "seedCriteria.seasonPackSeedRatio",
+                "seedCriteria.seasonPackSeedTime",
+            ]);
+        } else {
             expected.push("requiredFlags");
             let flags = template["fields"].as_array().unwrap().last().unwrap();
             let ids: Vec<_> = flags["selectOptions"]
@@ -314,4 +322,110 @@ pub(super) async fn addresses(client: &reqwest::Client, base: &str, api: &str, t
         }
         assert_eq!(client.delete(&detail).send().await.unwrap().status(), 200);
     }
+}
+
+/// The bodies Prowlarr builds from the schema, first without and then with an id (#401).
+pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv: bool) {
+    let url = format!("{api}/indexer");
+    let schema = response(client, &format!("{url}/schema"), 200).await;
+    let torznab = schema
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["implementation"] == "Torznab")
+        .unwrap();
+    let mut wanted = vec![
+        "baseUrl",
+        "apiPath",
+        "apiKey",
+        "categories",
+        "minimumSeeders",
+        "seedCriteria.seedRatio",
+        "seedCriteria.seedTime",
+        "multiLanguages",
+        "additionalParameters",
+    ];
+    wanted.extend(if tv {
+        vec![
+            "animeCategories",
+            "animeStandardFormatSearch",
+            "seedCriteria.seasonPackSeedTime",
+        ]
+    } else {
+        vec!["removeYear", "requiredFlags"]
+    });
+    let address = format!("{base}/27/");
+    let build = |id: i64, ratio: Value, minutes: Value| {
+        let fields = torznab["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| wanted.contains(&f["name"].as_str().unwrap()))
+            .cloned()
+            .map(|mut f| {
+                let value = match f["name"].as_str().unwrap() {
+                    "baseUrl" => json!(address),
+                    "apiPath" => json!("/api"),
+                    "apiKey" => json!("fixture-value"),
+                    "categories" => json!([if tv { 5030 } else { 2000 }]),
+                    "minimumSeeders" => json!(2),
+                    "seedCriteria.seedRatio" => ratio.clone(),
+                    "seedCriteria.seedTime" | "seedCriteria.seasonPackSeedTime" => minutes.clone(),
+                    _ => return f,
+                };
+                f["value"] = value;
+                f
+            })
+            .collect::<Vec<_>>();
+        json!({"id":id,"name":"Tracker (Prowlarr)","enableRss":false,"enableAutomaticSearch":false,
+            "enableInteractiveSearch":false,"priority":25,"implementation":"Torznab",
+            "implementationName":null,"infoLink":null,"configContract":"TorznabSettings",
+            "tags":[],"fields":fields})
+    };
+    let created = write(client.post(&url), build(0, json!(1.5), json!(90)), 201).await;
+    let id = created["id"].as_i64().unwrap();
+    let detail = format!("{url}/{id}");
+    // Prowlarr leaves an indexer alone only when it reads back what it wrote.
+    for (name, value) in [
+        ("baseUrl", json!(address)),
+        ("apiPath", json!("/api")),
+        ("apiKey", json!("********")),
+        ("minimumSeeders", json!(2)),
+        ("seedCriteria.seedRatio", json!(1.5)),
+        ("seedCriteria.seedTime", json!(90)),
+    ] {
+        assert_eq!(field(&created, name), &value, "{name}");
+    }
+    // An edit that does not mention the limits keeps them; null clears them.
+    let mut partial = created.clone();
+    partial["priority"] = json!(30);
+    partial["fields"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| !f["name"].as_str().unwrap().starts_with("seedCriteria."));
+    let kept = write(client.put(&detail), partial, 202).await;
+    assert_eq!(field(&kept, "seedCriteria.seedRatio"), 1.5);
+    let cleared = write(
+        client.put(&detail),
+        build(id, json!(null), json!(null)),
+        202,
+    )
+    .await;
+    assert!(field(&cleared, "seedCriteria.seedRatio").is_null());
+    assert!(field(&cleared, "seedCriteria.seedTime").is_null());
+    for (name, value) in [
+        ("seedCriteria.seedRatio", json!(0)),
+        ("seedCriteria.seedTime", json!(1.5)),
+        ("multiLanguages", json!([1])),
+    ] {
+        let mut bad = build(id, json!(null), json!(null));
+        for f in bad["fields"].as_array_mut().unwrap() {
+            if f["name"] == name {
+                f["value"] = value.clone();
+            }
+        }
+        let refused = write(client.put(&detail), bad, 400).await;
+        assert_eq!(refused[0]["propertyName"], name);
+    }
+    assert_eq!(client.delete(&detail).send().await.unwrap().status(), 200);
 }

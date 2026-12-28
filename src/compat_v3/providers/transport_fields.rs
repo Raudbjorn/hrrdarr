@@ -482,6 +482,10 @@ pub(in crate::v3) fn indexer_defaults(tv: bool, key: &str, scope: &mut Value) {
 
 fn indexer_choices(tv: bool, key: &str, field: &str) -> &'static [(i32, &'static str)] {
     match (key, field) {
+        (_, "seedCriteria.seasonPackSeedGoal") => &[
+            (0, "Use the indexer's seed limits"),
+            (1, "Use the season pack seed limits"),
+        ],
         (_, "requiredFlags") => crate::v3::decision::flag_names(false),
         ("filelist", _) if tv => &[
             (24, "Anime"),
@@ -682,6 +686,10 @@ fn indexer_fields(
             &json!(defaults),
         );
     }
+    if znab {
+        // Languages of releases that only say "multi" are not configurable yet.
+        fields.push("multiLanguages", "Multi Languages", "select", &json!([]));
+    }
     if !tv && znab {
         fields.push(
             "removeYear",
@@ -702,7 +710,26 @@ fn indexer_fields(
             kind,
             &scope["minimum_seeders"],
         );
-        if !tv {
+        for (name, label) in [
+            ("seedCriteria.seedRatio", "Seed Ratio"),
+            ("seedCriteria.seedTime", "Seed Time"),
+        ] {
+            fields.push(name, label, "number", &Value::Null);
+        }
+        if tv {
+            fields.push(
+                "seedCriteria.seasonPackSeedGoal",
+                "Season Pack Seed Limits",
+                "select",
+                &json!(0),
+            );
+            for (name, label) in [
+                ("seedCriteria.seasonPackSeedRatio", "Season Pack Seed Ratio"),
+                ("seedCriteria.seasonPackSeedTime", "Season Pack Seed Time"),
+            ] {
+                fields.push(name, label, "number", &Value::Null);
+            }
+        } else {
             fields.push(
                 "requiredFlags",
                 "Required Flags",

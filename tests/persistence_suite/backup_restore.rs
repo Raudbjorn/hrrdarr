@@ -1982,9 +1982,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_download_events;
         let previous_reconciliation;
         let undo = match name.as_str() {
+            // 0181 owns only this table and its admission trigger.
+            "indexer_seed_criteria" => "DROP TABLE indexer_seed_criteria;",
             // 0180 owns only this table and its index.
             "autotagging_tested_tags" => "DROP TABLE autotagging_tested_tags;",
-            // 0178 owns only these two tables, an index and an admission trigger.
             // 0179 owns only these two tables, an index and an admission trigger.
             "v3_command_batches" => "DROP TABLE v3_command_batch_members; DROP TABLE v3_command_batches;",
             // 0178 adds the dispatch journal and widens two transition guards; drop the journal
