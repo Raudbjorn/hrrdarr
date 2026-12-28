@@ -264,12 +264,12 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
     let stored = c
         .query(
             "SELECT captured_target_json,
-                 NOT EXISTS (SELECT 1 FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
+                 NOT EXISTS (SELECT 1 FROM download_failure_searches x JOIN download_failures f ON f.candidate_id=x.candidate_id JOIN tracked_downloads r ON r.id=f.candidate_id
                    LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
-                   WHERE f.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
+                   WHERE x.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
                      THEN p.revision IS NOT f.recovery_policy_revision
                      ELSE (p.revision IS f.policy_revision AND coalesce(p.retry,1)=1) IS NOT TRUE END),
-                 EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id),
+                 EXISTS (SELECT 1 FROM download_failure_searches WHERE command_id=search_commands.id),
                  EXISTS (SELECT 1 FROM wanted_tv_scopes WHERE command_id=search_commands.id)
                FROM search_commands WHERE id=?",
             [command.id.to_string()],
@@ -354,7 +354,7 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
 async fn decision_context(c: &Connection, id: Uuid) -> Result<SearchContext> {
     Ok(
         if c.query(
-            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM download_failures WHERE command_id=?1",
+            "SELECT 1 FROM import_list_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM collection_search_commands WHERE command_id=?1 UNION ALL SELECT 1 FROM download_failure_searches WHERE command_id=?1",
             [id.to_string()],
         )
         .await?

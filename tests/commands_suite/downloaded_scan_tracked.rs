@@ -2332,9 +2332,9 @@ async fn usenet(c: &libsql::Connection) {
     c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation IN ('qbittorrent','torznab');").await.unwrap();
 }
 
-/// The folder a Usenet client makes for a job that hrrdarr submitted.
+/// The folder a Usenet client makes for the job of the receipt tagged `a`.
 fn job_folder(title: &str) -> String {
-    format!("{title}.hrrdarr-{}", "0a".repeat(20))
+    format!("{title}.hrrdarr-{}", "a".repeat(40))
 }
 
 /// #454: the client reports its folder, so a pack outside a job folder hrrdarr named is copied.
@@ -2345,7 +2345,9 @@ async fn a_usenet_pack_in_an_unknown_folder_is_copied() {
     let c = f.h.db.connect().await.unwrap();
     usenet(&c).await;
     let title = "Harbor.S01.1080p.WEB-DL";
-    let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    // The token of another job in the path does not make it this one's folder.
+    let folder = format!("Other.hrrdarr-{}/{title}", "b".repeat(40));
+    let files = [1, 2, 3].map(|n| format!("{folder}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
     let listed: Vec<&str> = files.iter().map(String::as_str).collect();
     let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
     let row = until(&f, &candidate, finished).await;

@@ -794,7 +794,8 @@ async fn a_failed_pack_gets_a_replacement_search_for_each_monitored_episode() {
         }
         case.driver.step().await.unwrap();
     }
-    let searched = "SELECT count(*) FROM search_commands s JOIN episodes e ON e.id=s.requested_episode_id WHERE e.title='More' AND s.mode='automatic'";
+    // Each one once, and each tied to the failure, so that its policy can still stop it.
+    let searched = "SELECT count(DISTINCT s.requested_episode_id) FROM search_commands s JOIN episodes e ON e.id=s.requested_episode_id JOIN download_failure_searches x ON x.command_id=s.id WHERE e.title='More' AND s.mode='automatic'";
     assert_eq!(scalar(&case.c, searched).await, 2);
     assert_eq!(
         scalar(&case.c, "SELECT count(*) FROM search_commands").await,
