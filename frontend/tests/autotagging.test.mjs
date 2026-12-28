@@ -113,6 +113,7 @@ test('picker lists are read completely from the existing endpoints',async()=>{
  assert.deepEqual((await run(()=>answer([{value:-2,label:'Original'},{value:0,label:'Unknown'},{value:1,label:'English'}]),'tv','original_language')).data.map(c=>c.value),['0','1']);
  assert.deepEqual((await run(()=>answer({items:[{id:1,tmdb_id:7000,title:'Saga'},{id:2,tmdb_id:null,title:'Local'}],total:2}),'movies','collection')).data,[{value:'7000',label:'Saga'}]);
  assert.deepEqual((await run(()=>answer({items:[{id:4,path:'/tv'}],total:1}),'tv','root_folder')).data,[{value:'/tv',label:'/tv'}]);
+ assert.deepEqual((await run(()=>answer([{id:3,label:'hd',media_type:'tv'}]),'tv','tag')).data,[{value:'3',label:'hd'}]);
  for(const body of [{items:[],total:3},{items:null,total:0},{items:[{id:1,name:'a'},{id:1,name:'b'}],total:2}])assert.equal((await run(()=>answer(body),'tv','quality_profile')).ok,false,JSON.stringify(body));
  assert.equal((await run(()=>new Response('{}',{status:500}),'tv','quality_profile')).ok,false);
 });
