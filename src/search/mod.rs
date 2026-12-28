@@ -55,6 +55,9 @@ pub enum Disposition {
 }
 #[derive(Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct ReleaseDecision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub indexer_flags: Option<i64>,
     pub target: Option<ReleaseTarget>,
     pub disposition: Disposition,
     pub reasons: Vec<String>,
@@ -73,6 +76,7 @@ impl ReleaseDecision {
             not_before: None,
             quality_id: None,
             parsed: None,
+            indexer_flags: None,
             custom_formats: None,
         }
     }
