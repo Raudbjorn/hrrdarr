@@ -71,6 +71,8 @@ pub(crate) struct DownloadDetails {
     pub item: qbittorrent::DownloadItem,
     pub save_path: String,
     pub files: Vec<qbittorrent::TorrentFile>,
+    /// `save_path` is this download's own folder, never one it shares with other downloads.
+    pub own_folder: bool,
 }
 impl From<qbittorrent::TorrentDetails> for DownloadDetails {
     fn from(value: qbittorrent::TorrentDetails) -> Self {
@@ -78,6 +80,7 @@ impl From<qbittorrent::TorrentDetails> for DownloadDetails {
             item: value.item,
             save_path: value.save_path,
             files: value.files,
+            own_folder: false,
         }
     }
 }
@@ -87,6 +90,7 @@ impl From<transmission::TransmissionDetails> for DownloadDetails {
             item: value.item,
             save_path: value.save_path,
             files: value.files,
+            own_folder: false,
         }
     }
 }

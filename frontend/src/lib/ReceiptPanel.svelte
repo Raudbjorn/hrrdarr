@@ -1,16 +1,19 @@
 <script lang="ts">
-  import { getDownloadProcessing, getHistory, getRssCandidate, processDownloads } from './api';
-  import type { DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate } from './api.generated';
+  import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, processDownloads } from './api';
+  import type { DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild } from './api.generated';
   import { formatBytes } from './backup-view';
   import { HISTORY_DEFAULT_LIMIT } from './history-view';
   import { canResumeProcessing, processingDiagnostic } from './pathDiagnostics';
   import { clientAttemptLabel } from './provider-draft';
-  import { hashFor, libraryHash } from './routes';
+  import { describeCoverage, scanReasonText } from './downloaded-scan-state';
+  import { hashFor, libraryHash, scanHash } from './routes';
   import { providerLabel, targetLabel } from './target-label';
 
   let { id }: { id: string } = $props();
   let receipt = $state<RssCandidate | null>(null), processing = $state<DownloadProcessing | null>(null);
   let imported = $state<NativeHistoryEvent | null>(null);
+  // A pack is imported by a scan, one file at a time.
+  let scan = $state<DownloadedScanCommand | null>(null), scanFiles = $state<ScanChild[]>([]);
   let loading = $state(true), error = $state(''), refresh = $state(0);
   let retrying = $state(false), retryError = $state('');
   const retryable = $derived(processing && !processing.scan_reserved && ['blocked', 'cancelled'].includes(processing.status) ? processing : null);
@@ -26,6 +29,11 @@
   const target = $derived(receipt?.target);
   const diagnostic = $derived(processing && processingDiagnostic(processing));
   const reasons = $derived([...new Set([processing?.error_code, receipt?.error_code, ...(processing?.reasons ?? []), ...(receipt?.reasons ?? [])].filter(Boolean))]);
+  const SCAN_FILES = 100;
+  const fileState = (file: ScanChild) => file.disposition === 'imported' ? 'Imported'
+    : file.disposition === 'already_imported' ? 'Already imported'
+    : file.disposition === 'ready' ? 'Waiting' : file.disposition === 'importing' ? 'Importing'
+    : file.disposition === 'failed' ? 'Failed' : 'Not imported';
   const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
   function matches(candidate: RssCandidate, row: DownloadProcessing) {
@@ -52,7 +60,7 @@
     const key = id.toLowerCase();
     refresh;
     let stopped = false, reading = false, timer: ReturnType<typeof setTimeout> | undefined;
-    receipt = null; processing = null; imported = null; error = '';
+    receipt = null; processing = null; imported = null; scan = null; scanFiles = []; error = '';
 
     function finish(poll: boolean, message = '') {
       reading = false; loading = false; stopped = !poll; error = message;
@@ -80,6 +88,15 @@
       const row = record.data;
       if (!matches(candidate, row)) return finish(false, 'Import details do not match this receipt, client revision or library target.');
       processing = row;
+      if (row.scan_command_id) {
+        const media = row.target.media_type;
+        const [parent, files] = await Promise.all([getDownloadedScanCommand(media, row.scan_command_id),
+          listDownloadedScanChildren(media, row.scan_command_id, { limit: SCAN_FILES })]);
+        if (stopped) return;
+        if (!parent.ok || !files.ok) return finish(false, `Could not read the files of this download: ${parent.ok ? files.ok ? '' : files.error : parent.error}`);
+        scan = parent.data;
+        scanFiles = files.data.items.filter(file => file.kind === 'file');
+      }
       if (row.status === 'imported' && row.operation_id) {
         if (document.hidden) return finish(true);
         const history = await historyFor(row.target, row.operation_id);
@@ -87,7 +104,7 @@
         if (!history.ok) return finish(false, `Could not read import history: ${history.error}`);
         imported = history.data;
       }
-      finish(['queued', 'checking', 'importing'].includes(row.status) && !canResumeProcessing(row));
+      finish(['queued', 'checking', 'importing'].includes(row.status) && !canResumeProcessing(row) || scan?.completed_at === null);
     }
     function visibility() { clearTimeout(timer); if (!document.hidden) void read(); }
     document.addEventListener('visibilitychange', visibility);
@@ -109,6 +126,7 @@
     <div role="status">
       {#if processing}
         {#if canResumeProcessing(processing)}<strong>{processing.error_code === 'import_failed' ? 'Import failed.' : 'Import needs attention.'}</strong> Review the existing operation in Queue before resuming it.
+        {:else if processing.status === 'blocked' && scan && scan.counts.imported > 0}<strong>Partly imported.</strong> Some episodes are still missing. See the files below.
         {:else if processing.status === 'blocked'}<strong>Import blocked.</strong> Correct the reason below, then retry the import.
         {:else if processing.status === 'cancelled'}<strong>Import cancelled.</strong> This did not cancel the download.
         {:else if processing.status === 'imported'}<strong>Imported.</strong> The import is recorded in the library.
@@ -133,8 +151,23 @@
       <p>Reason: {reasons.join(', ').replaceAll('_', ' ')}</p>
       <details><summary>Diagnostic codes</summary><code>{reasons.join(', ')}</code></details>
     {/if}
+    {#each (processing?.reasons ?? []).filter(reason => reason === 'download_without_folder' || reason === 'download_partly_selected') as reason}<p>{scanReasonText(reason)}.</p>{/each}
     {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>Remote path mappings in Providers</a>. Saving the mapping retries this import.</p>{/if}
     {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>Retry import</button>{/if}
+    {#if scan}
+      {@const coverage = describeCoverage(scan.coverage)}
+      <section aria-label="Files in this download">
+        <h3>Files in this download</h3>
+        {#if coverage}<p>{coverage}</p>{/if}
+        <ul>
+          {#each scanFiles as file (file.id)}
+            <li><strong>{fileState(file)}</strong> · {file.relative_path || file.source_path.split('/').pop()}{#if file.reasons.length || file.error_code}<small>{[...file.reasons, ...(file.error_code ? [file.error_code] : [])].map(scanReasonText).join('. ')}</small>{/if}</li>
+          {/each}
+        </ul>
+        {#if scan.counts.entries > SCAN_FILES}<p>Only the first {SCAN_FILES} entries are listed here.</p>{/if}
+        <p><a href={scanHash(scan.media_type, scan.id)}>Open the scan</a>{#if scan.completed_at !== null && scan.coverage.missing > 0} to import what is missing once its files are in place{/if}.</p>
+      </section>
+    {/if}
     {#if receipt.not_before}<p>Next decision after {date(receipt.not_before)}.</p>{/if}
     {#if target}
       <p>{targetLabel(target, receipt.target_name)}</p>

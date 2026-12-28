@@ -96,6 +96,7 @@ impl OpenFolders {
             },
             save_path: format!("{}/{id}.strm", self.paths.watch),
             files: Vec::new(),
+            own_folder: false,
         })
     }
 }

@@ -6,8 +6,22 @@ const PATH_MARKER: &str = "hc021_unresolved_attempt";
 /// a handed-back receipt stays scan-owned). Only an exact captured predecessor operation may
 /// continue through the singleton path. Mirrors the 0054 `scan_processing_legacy_guard`.
 pub(crate) const SCAN_RESERVED: &str = "(download_processing.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=download_processing.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=s.candidate_id AND i.operation_id=s.predecessor_operation_id)))";
+/// A scan was started for this receipt and has not captured it yet.
+pub(crate) const SCAN_PENDING: &str = "EXISTS(SELECT 1 FROM tracked_downloads t JOIN downloaded_scan_commands s ON s.requested_provider_id=t.client_id AND s.requested_remote_id=t.observed_hash WHERE t.id=download_processing.candidate_id AND s.candidate_id IS NULL AND s.status IN ('queued','running','retry_wait'))";
+/// How long a receipt rests after a scan was started for it. The scan normally owns it by then.
+const SCAN_HANDOFF_SECONDS: i64 = 5;
 fn reserved_by_scan() -> Error {
     Error(StatusCode::CONFLICT, "processing_reserved_by_scan")
+}
+async fn scan_pending(c: &Connection, id: Uuid) -> Result<bool> {
+    Ok(c.query(
+        &format!("SELECT 1 FROM download_processing WHERE candidate_id=? AND {SCAN_PENDING}"),
+        [id.to_string()],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
 }
 async fn scan_reserved(c: &Connection, id: Uuid) -> Result<bool> {
     Ok(c.query(
@@ -710,7 +724,7 @@ async fn cancel(
     let outcome = async {
         let item = read(&tx,id).await?;
         if item.operation_id.is_some() { return Err(conflict()); }
-        if scan_reserved(&tx,id).await? { return Err(reserved_by_scan()); }
+        if scan_reserved(&tx,id).await? || scan_pending(&tx,id).await? { return Err(reserved_by_scan()); }
         let reasons = path_reasons(&item.reasons,&[],PathReasonChange::Preserve)?;
         tx.execute("UPDATE download_processing SET status='cancelled',error_code=NULL,reasons_json=?,updated_at=? WHERE candidate_id=?",params![encoded_reasons(&reasons)?,now()?,id.to_string()]).await?;
         changed(&tx,&item,crate::health::PathDiagnosticChange::Progress).await?;
@@ -1000,6 +1014,193 @@ pub(super) async fn run(
     }
     Ok(())
 }
+/// The file or folder that holds this download and nothing else, or why there is none.
+fn download_root(
+    details: &crate::providers::download::DownloadDetails,
+) -> std::result::Result<String, Refusal> {
+    let conflict = |code| Refusal::Error(Error(StatusCode::CONFLICT, code));
+    let mut roots = std::collections::BTreeSet::new();
+    for file in &details.files {
+        let parts: Vec<_> = file.name.split(['/', '\\']).collect();
+        if parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(':'))
+        {
+            return Err(conflict("invalid_download_files"));
+        }
+        if file.progress < 1.0 {
+            if file.priority != 0 {
+                return Err(conflict("download_not_complete"));
+            }
+            // The scan reads the folder, so it would take an unfinished file for a whole one.
+            let video = parts[parts.len() - 1]
+                .rsplit_once('.')
+                .is_some_and(|(_, e)| crate::search::downloaded::scan_extension_supported(e, true));
+            if video {
+                return Err(Refusal::Reason("download_partly_selected"));
+            }
+        }
+        roots.insert(parts[0]);
+    }
+    let folder = details.save_path.trim_end_matches(['/', '\\']);
+    if details.files.is_empty() || folder.is_empty() {
+        return Err(conflict("invalid_download_files"));
+    }
+    if details.own_folder {
+        return Ok(folder.to_owned());
+    }
+    let separator = if details.save_path.contains('\\') {
+        '\\'
+    } else {
+        '/'
+    };
+    match roots.first() {
+        Some(root) if roots.len() == 1 => Ok(format!("{folder}{separator}{root}")),
+        // Loose files share their folder with other downloads, which a scan would import too.
+        _ => Err(Refusal::Reason("download_without_folder")),
+    }
+}
+enum Refusal {
+    Error(Error),
+    Reason(&'static str),
+}
+/// The scan one preflight attempt starts. A repeated attempt finds its predecessor's by this ID.
+fn handoff_scan(receipt: Uuid, attempt: i64) -> Uuid {
+    let digest = crate::db::sha256_hex(format!("pack-scan:{receipt}:{attempt}").as_bytes());
+    let mut bytes = [0u8; 16];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap_or_default();
+    }
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+/// Starts a tracked scan of a completed download that covers several episodes. The scan imports
+/// each file on its own, resumes after a restart, and settles this receipt: imported once every
+/// episode is, otherwise blocked with what is missing.
+async fn hand_to_scan(
+    c: &Connection,
+    item: &DownloadProcessing,
+    host: &str,
+    local_watch: bool,
+    details: &crate::providers::download::DownloadDetails,
+) -> Result<()> {
+    let root = match download_root(details) {
+        Ok(root) => root,
+        Err(Refusal::Error(error)) => return Err(error),
+        Err(Refusal::Reason(reason)) => {
+            return blocked(c, item, "unsupported_download", vec![reason.into()], None).await;
+        }
+    };
+    let mapped = crate::remote_paths::resolve(
+        c,
+        media(&item.target),
+        crate::remote_paths::ResolveInput {
+            host: host.to_owned(),
+            path: root.clone(),
+            direction: crate::remote_paths::Direction::RemoteToLocal,
+        },
+    )
+    .await
+    .map_err(|_| Error(StatusCode::CONFLICT, "path_mapping_missing"))?;
+    let usable = match mapped.mapping() {
+        Some(_) => !local_watch || mapped.output == root,
+        None => crate::remote_paths::exists_unmapped(host, &mapped.output).await,
+    };
+    if !usable {
+        return blocked(
+            c,
+            item,
+            "path_mapping_missing",
+            vec!["path_mapping_missing".into()],
+            Some("hc021_mapping_missing"),
+        )
+        .await;
+    }
+    let path = mapped.output.trim_end_matches('/').to_owned();
+    let attempt = item.total_preflight_attempts;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        let current = read(&tx, item.receipt_id).await?;
+        if !same_attempt(&current, item) || !matches!(current.status, ProcessingStatus::Checking) {
+            return Ok(());
+        }
+        authorization(&tx, &current).await?;
+        // The previous attempt's scan ended without taking the receipt: another would end the same.
+        let failed = if current.preflight_attempts > 1 {
+            tx.query(
+                "SELECT coalesce(error_code,'scan_cancelled') FROM downloaded_scan_commands WHERE id=? AND candidate_id IS NULL AND status IN ('failed','cancelled')",
+                [handoff_scan(item.receipt_id, attempt - 1).to_string()],
+            )
+            .await?
+            .next()
+            .await?
+            .map(|r| r.get::<String>(0))
+            .transpose()?
+        } else {
+            None
+        };
+        if let Some(code) = failed {
+            return failure_in(&tx, item, "import_failed", vec![code], None, false, None).await;
+        }
+        let timestamp = now()?;
+        if !scan_pending(&tx, item.receipt_id).await? {
+            if command_capacity(&tx).await? >= MAX_COMMANDS {
+                return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"));
+            }
+            tx.execute(
+                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at) VALUES(?,?,?,'copy',?,?,0,?,?,?)",
+                params![
+                    handoff_scan(item.receipt_id, attempt).to_string(),
+                    domain(media(&item.target)),
+                    path,
+                    item.provider_id.to_string(),
+                    item.remote_id.clone(),
+                    timestamp,
+                    timestamp,
+                    timestamp
+                ],
+            )
+            .await?;
+        }
+        let reasons = path_reasons(&current.reasons, &[], PathReasonChange::Preserve)?;
+        // The last attempt cannot be queued again; the scan settles a blocked receipt as well.
+        let (status, error, reasons) = if current.preflight_attempts < 3 {
+            ("queued", None, reasons)
+        } else {
+            (
+                "blocked",
+                Some("import_failed"),
+                path_reasons(
+                    &current.reasons,
+                    &["downloaded_scan_started".into()],
+                    PathReasonChange::Preserve,
+                )?,
+            )
+        };
+        if tx
+            .execute(
+                "UPDATE download_processing SET status=?,error_code=?,reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=? AND status='checking' AND total_preflight_attempts=?",
+                params![
+                    status,
+                    error,
+                    encoded_reasons(&reasons)?,
+                    timestamp + SCAN_HANDOFF_SECONDS,
+                    timestamp,
+                    item.receipt_id.to_string(),
+                    attempt
+                ],
+            )
+            .await?
+            != 1
+        {
+            return Err(conflict());
+        }
+        changed(&tx, &current, crate::health::PathDiagnosticChange::Progress).await
+    }
+    .await;
+    finish(tx, outcome).await
+}
 async fn preflight(
     db: &Arc<Database>,
     client: &crate::providers::RefreshClient,
@@ -1007,7 +1208,13 @@ async fn preflight(
 ) -> Result<()> {
     let c = connection(db).await?;
     let mode = authorization(&c, item).await?;
-    let target = target(&item.target)?;
+    // A pack or a double episode is imported by a scan, which proves every episode it covers.
+    let (target, several) = match &item.target {
+        ReleaseTarget::Tv { episode_ids, .. } if episode_ids.len() > 1 => {
+            (crate::db::MediaTarget::Episode(episode_ids[0]), true)
+        }
+        single => (target(single)?, false),
+    };
     let observed = match client
         .inspect_download(
             &item.provider_id.to_string(),
@@ -1050,6 +1257,9 @@ async fn preflight(
     }
     if !details.item.completed {
         return Err(Error(StatusCode::CONFLICT, "download_not_complete"));
+    }
+    if several {
+        return hand_to_scan(&c, item, &observed.host, observed.local_watch, &details).await;
     }
     let mut accepted = None;
     let mut reasons = Vec::new();
@@ -1322,6 +1532,63 @@ async fn import_failed(c: &Connection, item: &DownloadProcessing) -> Result<()> 
     changed(c, item, crate::health::PathDiagnosticChange::Failure).await
 }
 
+#[cfg(test)]
+mod download_root_tests {
+    use super::*;
+    fn root(save: &str, own_folder: bool, files: &[(&str, f64, u8)]) -> String {
+        let file = |(name, progress, priority): &(&str, f64, u8)| {
+            crate::providers::qbittorrent::TorrentFile {
+                index: 0,
+                name: (*name).into(),
+                size_bytes: 1,
+                progress: *progress,
+                priority: *priority,
+            }
+        };
+        let item = serde_json::from_value(serde_json::json!({
+            "domain":"tv","category":"tv","name":"n","hash":"a","status":"completed","progress":1.0,
+            "size_bytes":1,"remaining_bytes":0,"download_bytes_per_second":0,
+            "upload_bytes_per_second":0,"eta_seconds":0,"ratio":0.0,"completed":true
+        }))
+        .unwrap();
+        match download_root(&crate::providers::download::DownloadDetails {
+            item,
+            save_path: save.into(),
+            files: files.iter().map(file).collect(),
+            own_folder,
+        }) {
+            Ok(path) => path,
+            Err(Refusal::Error(error)) => error.1.into(),
+            Err(Refusal::Reason(reason)) => reason.into(),
+        }
+    }
+    #[test]
+    fn only_the_downloads_own_files_are_scanned() {
+        let (one, two) = (("P/a.mkv", 1.0, 1), ("P/s/b.mkv", 1.0, 1));
+        let (a, b) = (("a.mkv", 1.0, 1), ("b.mkv", 1.0, 1));
+        assert_eq!(root("/dl/tv/", false, &[one, two]), "/dl/tv/P");
+        assert_eq!(root("C:\\dl", false, &[("P\\a.mkv", 1.0, 1)]), "C:\\dl\\P");
+        assert_eq!(root("/dl/tv", false, &[a]), "/dl/tv/a.mkv");
+        // A Usenet job or a watch folder holds nothing else; a torrent's category folder does.
+        assert_eq!(root("/dl/job", true, &[a, b]), "/dl/job");
+        assert_eq!(root("/dl/tv", false, &[a, b]), "download_without_folder");
+        // An unfinished file the user did not select looks whole to a scan.
+        let skipped = |name| root("/dl", false, &[one, (name, 0.4, 0)]);
+        assert_eq!(skipped("P/b.mkv"), "download_partly_selected");
+        assert_eq!(skipped("P/b.nfo"), "/dl/P");
+        assert_eq!(
+            root("/dl", false, &[("P/a.mkv", 0.9, 1)]),
+            "download_not_complete"
+        );
+        for bad in ["../a.mkv", "P//a.mkv", "C:/a.mkv"] {
+            assert_eq!(
+                root("/dl", false, &[(bad, 1.0, 1)]),
+                "invalid_download_files"
+            );
+        }
+        assert_eq!(root("/dl", true, &[]), "invalid_download_files");
+    }
+}
 #[cfg(test)]
 mod path_diagnostics_tests {
     use super::*;

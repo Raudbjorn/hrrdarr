@@ -1790,6 +1790,7 @@ impl RefreshClient {
                 item: job.item,
                 save_path: String::new(),
                 files: Vec::new(),
+                own_folder: false,
             });
         };
         let domain = match target {
@@ -1839,6 +1840,7 @@ impl RefreshClient {
             progress: 1.0,
             priority: 1,
         };
+        let own_folder = matches!(listing, download::LocalListing::Directory(_));
         let (save_path, files) = match listing {
             download::LocalListing::Directory(entries) => (
                 storage,
@@ -1863,6 +1865,7 @@ impl RefreshClient {
             item: job.item,
             save_path,
             files,
+            own_folder,
         })
     }
 }

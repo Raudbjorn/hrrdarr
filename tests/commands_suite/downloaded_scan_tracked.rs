@@ -847,6 +847,8 @@ async fn partial_coverage_hands_back_blocked_and_preserves_the_hc021_marker() {
 struct UpgradeRemote {
     feed: String,
     adds: Vec<(String, String)>,
+    /// A completed download: its save path and the file names below it.
+    done: Option<(PathBuf, Vec<String>)>,
 }
 
 async fn upgrade_remote(
@@ -875,11 +877,28 @@ async fn upgrade_remote(
             remote.adds.push((form["category"].to_string(), hash));
             "Ok.".into_response()
         }
+        "/api/v2/torrents/files" => {
+            let (_, files) = remote.done.as_ref().unwrap();
+            axum::Json(files.iter().enumerate().map(|(index, name)| json!({"index":index,"name":name,"size":20140,"progress":1.0,"priority":1})).collect::<Vec<_>>()).into_response()
+        }
+        "/api/v2/torrents/properties" => {
+            let (path, _) = remote.done.as_ref().unwrap();
+            axum::Json(json!({"save_path":path,"total_size":20140,"addition_date":1,"completion_date":2,"seeding_time":0})).into_response()
+        }
         "/api/v2/torrents/info" => {
             let items = remote.adds.iter().filter(|(category, hash)| {
                 query.get("category").is_none_or(|c| c == category.as_str())
                     && query.get("hashes").is_none_or(|q| q.split('|').any(|v| v == hash.as_str()))
-            }).map(|(category, hash)| json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"Harbor","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"priority":5,"force_start":false,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""})).collect::<Vec<_>>();
+            }).map(|(category, hash)| json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"Harbor","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"priority":5,"force_start":false,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""})).map(|mut item| {
+                if let Some((path, files)) = &remote.done {
+                    item["state"] = json!("pausedUP");
+                    item["progress"] = json!(1.0);
+                    item["amount_left"] = json!(0);
+                    item["save_path"] = json!(path);
+                    item["content_path"] = json!(path.join(files[0].split('/').next().unwrap()));
+                }
+                item
+            }).collect::<Vec<_>>();
             axum::Json(items).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -892,8 +911,17 @@ struct Upgrade {
     _server: Server,
     p: Providers,
     h: Harness,
+    endpoint: String,
 }
 impl Upgrade {
+    async fn driver(db: &Arc<Database>, endpoint: &str) -> commands::Driver {
+        let key = Arc::new(providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
+        let (_, client) = providers::router_with_refresh(db.clone(), Some(key));
+        let metadata = Arc::new(MetadataClient::with_origins(endpoint, endpoint).unwrap());
+        commands::start_driven_with_metadata(db.clone(), client, metadata)
+            .await
+            .unwrap()
+    }
     async fn new() -> Self {
         let h = Harness::new().await;
         h.library().await;
@@ -924,18 +952,14 @@ impl Upgrade {
             axum::serve(listener, app).await.unwrap()
         }));
         let p = providers_at(&h, &endpoint).await;
-        let key = Arc::new(providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
-        let (_, client) = providers::router_with_refresh(h.db.clone(), Some(key));
-        let metadata = Arc::new(MetadataClient::with_origins(&endpoint, &endpoint).unwrap());
-        let driver = commands::start_driven_with_metadata(h.db.clone(), client, metadata)
-            .await
-            .unwrap();
+        let driver = Self::driver(&h.db, &endpoint).await;
         Self {
             driver,
             remote,
             _server: server,
             p,
             h,
+            endpoint,
         }
     }
 
@@ -2131,4 +2155,236 @@ async fn a_measured_prepare_refusal_is_health_evidence_until_the_source_is_resca
     assert_eq!(done["outcome"], "success", "{done}");
     assert!(recheck(&h, "tv").await["issue"].is_null());
     h.stop_worker().await;
+}
+
+/// A completed download of several episodes, asked to import. Returns the receipt.
+async fn completed_pack(
+    f: &Upgrade,
+    title: &str,
+    episodes: &[i64],
+    tag: char,
+    files: &[&str],
+) -> String {
+    let folder = f.h.dir(&format!("client-{tag}"));
+    for (i, name) in files.iter().enumerate() {
+        write(&folder.join(name), &payload(i as u8 + 1));
+    }
+    let (candidate, hash) = receipt(&f.h, &f.p, "tv", title, episodes, tag).await;
+    {
+        let mut remote = f.remote.lock().unwrap();
+        remote.adds = vec![("tv".into(), hash)];
+        remote.done = Some((folder, files.iter().map(|n| (*n).to_owned()).collect()));
+    }
+    let (status, queued) = f
+        .h
+        .call(
+            "POST",
+            "/api/v1/download-processing",
+            json!({"provider_id":f.p.client,"provider_revision":1,"media_type":"tv","receipt_ids":[candidate]}),
+        )
+        .await;
+    assert_eq!(status, 202, "{queued}");
+    candidate
+}
+async fn until(f: &Upgrade, candidate: &str, done: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let row = processing(&f.h, candidate).await;
+            if done(&row) {
+                return row;
+            }
+            if !f.driver.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("import of {candidate} did not settle"))
+}
+fn finished(row: &Value) -> bool {
+    matches!(row["status"].as_str(), Some("imported" | "blocked"))
+}
+async fn episode_paths(f: &Upgrade) -> Vec<Option<String>> {
+    let c = f.h.db.connect().await.unwrap();
+    let mut rows = c.query("SELECT p.path FROM episodes e LEFT JOIN episode_files p ON p.id=e.episode_file_id ORDER BY e.id", ()).await.unwrap();
+    let mut paths = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        paths.push(
+            row.get::<Option<String>>(0)
+                .unwrap()
+                .map(|p| p.rsplit('/').next().unwrap().to_owned()),
+        );
+    }
+    paths
+}
+async fn third_episode(f: &Upgrade) {
+    f.h.db.connect().await.unwrap().execute_batch(
+        "INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(3,1,1,3,'Last',45);
+         UPDATE episodes SET air_date_utc='2020-01-01 00:00:00';",
+    ).await.unwrap();
+}
+
+/// #434: every episode of a pack is imported from its own file, also across a restart.
+#[tokio::test]
+async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
+    let mut f = Upgrade::new().await;
+    third_episode(&f).await;
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let names: Vec<String> = (1..=3)
+        .map(|n| format!("Harbor.S01E0{n}.1080p.WEB-DL.flv"))
+        .collect();
+    let sample = format!("{title}/Sample/harbor.s01e01.sample.flv");
+    let files: Vec<String> = names.iter().map(|n| format!("{title}/{n}")).collect();
+    let mut all: Vec<&str> = files.iter().map(String::as_str).collect();
+    all.push(&sample);
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &all).await;
+
+    // Stop after the first file. The receipt is not imported while episodes are missing.
+    let partial = tokio::time::timeout(WAIT, async {
+        while f
+            .h
+            .count("SELECT count(*) FROM episode_files", vec![])
+            .await
+            == 0
+        {
+            f.driver.step().await.unwrap();
+        }
+        processing(&f.h, &candidate).await
+    })
+    .await
+    .unwrap();
+    assert_ne!(partial["status"], "imported", "{partial}");
+    let (db, endpoint) = (f.h.db.clone(), f.endpoint.clone());
+    drop(f.driver);
+    f.driver = Upgrade::driver(&db, &endpoint).await;
+
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    assert_eq!(row["reasons"], json!([]), "{row}");
+    let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", id).await;
+    assert_eq!(
+        scan["coverage"],
+        json!({"state":"complete","expected":3,"covered":3,"missing":0}),
+        "{scan}"
+    );
+    let expected: Vec<_> = names.into_iter().map(Some).collect();
+    assert_eq!(episode_paths(&f).await, expected);
+    // One history event for each file, and the client's own files stay where they are.
+    assert_eq!(
+        f.h.count("SELECT count(*) FROM import_history", vec![])
+            .await,
+        3
+    );
+    let folder = f.h.dir("client-a");
+    assert!(files.iter().all(|n| folder.join(n).is_file()));
+}
+
+/// #434: what cannot be imported is named, and does not stop the other episodes.
+#[tokio::test]
+async fn a_pack_with_a_bad_file_and_an_owned_episode_imports_the_rest_and_stays_blocked() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let owned = f.h.dir("lib/tv").join("Harbor.S01E01.1080p.Bluray.flv");
+    write(&owned, &payload(9));
+    let c = f.h.db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO episode_files(id,series_id,path) VALUES(1,1,?)",
+        [owned.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    c.execute_batch("UPDATE episodes SET episode_file_id=1 WHERE id=1; INSERT INTO file_metadata(media_type,episode_file_id,quality_id) VALUES('tv',1,7);").await.unwrap();
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let bad = format!("{title}/Harbor.S01E02.480p.HDTV.flv");
+    let candidate = completed_pack(
+        &f,
+        title,
+        &[1, 2, 3],
+        'b',
+        &[
+            &format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+            &bad,
+            &format!("{title}/Harbor.S01E03.1080p.WEB-DL.flv"),
+        ],
+    )
+    .await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "blocked", "{row}");
+    assert_eq!(row["error_code"], "import_failed", "{row}");
+    assert!(
+        row["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("downloaded_scan_incomplete")),
+        "{row}"
+    );
+    assert_eq!(
+        episode_paths(&f).await,
+        [
+            Some("Harbor.S01E01.1080p.Bluray.flv".into()),
+            None,
+            Some("Harbor.S01E03.1080p.WEB-DL.flv".into())
+        ]
+    );
+    let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", id).await;
+    assert_eq!(scan["coverage"]["missing"], 2, "{scan}");
+    for (name, child) in by_path(&f.h.children("tv", id, "?limit=100").await) {
+        assert_eq!(
+            child["disposition"] == "imported",
+            name.contains("S01E03"),
+            "{child}"
+        );
+        assert!(
+            child["disposition"] == "imported" || !child["reasons"].as_array().unwrap().is_empty(),
+            "{child}"
+        );
+    }
+}
+
+/// #434: one file with two episodes is imported once, for both, even without a folder.
+#[tokio::test]
+async fn a_double_episode_is_one_file_for_both_episodes_and_loose_files_are_not_scanned() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    // Loose files share the client's folder, where another download also lies.
+    let loose = completed_pack(
+        &f,
+        "Harbor.S01.1080p.WEB-DL",
+        &[1, 2, 3],
+        'c',
+        &[
+            "Harbor.S01E01.1080p.WEB-DL.flv",
+            "Harbor.S01E02.1080p.WEB-DL.flv",
+        ],
+    )
+    .await;
+    let row = until(&f, &loose, finished).await;
+    assert_eq!(row["error_code"], "unsupported_download", "{row}");
+    assert!(
+        row["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("download_without_folder")),
+        "{row}"
+    );
+    assert_eq!(episode_paths(&f).await, [None, None, None]);
+    drop(f);
+
+    let f = Upgrade::new().await;
+    let name = "Harbor.S01E01E02.1080p.WEB-DL.flv";
+    let candidate =
+        completed_pack(&f, "Harbor.S01E01E02.1080p.WEB-DL", &[1, 2], 'd', &[name]).await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    assert_eq!(
+        episode_paths(&f).await,
+        [Some(name.to_owned()), Some(name.to_owned())]
+    );
+    assert_eq!(
+        f.h.count("SELECT count(*) FROM episode_files", vec![])
+            .await,
+        1
+    );
 }

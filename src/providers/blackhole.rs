@@ -864,6 +864,7 @@ impl OpenFolders {
             item,
             save_path: target,
             files,
+            own_folder: true,
         })
     }
 }
