@@ -411,11 +411,11 @@ export async function lookupLibrary(domain: MediaDomain, term: string, signal?: 
     return {ok: false, error: 'Invalid catalogue response.'};
   return result;
 }
-export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}) {
+export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}, member: Pick<MovieLookupAdd,'member_of'|'search_on_add'> = {}) {
   if (!validId(id)) return invalid<LibraryItem>();
   const body: SeriesLookupAdd | MovieLookupAdd = domain === 'tv'
     ? {tvdb_id:id,path,settings,...destination}
-    : {tmdb_id:id,path,settings,...destination};
+    : {tmdb_id:id,path,settings,...destination,...member};
   return request<LibraryItem>(`${collection(domain)}/lookup`, body, 'POST', true, 35_000);
 }
 export const findLibraryByExternalId = (domain: MediaDomain, externalId: number) => validId(externalId) ? request<LibraryPage>(`${collection(domain)}?limit=1&${domain === 'tv' ? 'tvdb_id' : 'tmdb_id'}=${externalId}`, undefined, undefined, true) : invalid<LibraryPage>();

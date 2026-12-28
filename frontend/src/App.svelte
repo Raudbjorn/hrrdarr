@@ -44,7 +44,7 @@
   import NotFound from './lib/NotFound.svelte';
   import { targetLabel as namedTarget } from './lib/target-label';
   import { parseHash, hashFor, importRootHash, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
-  import type { QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
+  import type { CollectionMovie, MovieCollection, QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
   import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, EPISODE_PAGE_SIZE, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
   import RssPanel from './lib/RssPanel.svelte';
@@ -325,7 +325,18 @@
   }
   let selectedEpisodes = $state<number[]>([]);
   let manualOpen=$state(false), scanOpen=$state(false), tagsOpen=$state(false);
+  let memberPolicy = $state<MovieCollection|null>(null), memberSearch = $state(false);
+  function addMember(policy: MovieCollection, movie: CollectionMovie) {
+    if (!movie.tmdb_id || libraryLocked || (adding && (choice || term) && !window.confirm('Discard the current add form?')) || !transition('#/add/movies')) return;
+    ++searchVersion; searching=false; results=[]; term=''; searched=false; error=''; notice='';
+    void choose({media_type:'movies',external_id:movie.tmdb_id,title:movie.title,year:movie.year,
+      imdb_id:null,overview:movie.overview,studio:null,status:movie.release_status,poster:movie.poster,library_id:null});
+    memberPolicy=policy; memberSearch=policy.search_on_add;
+    newAvailability=AVAILABILITIES.find(a=>a.value===policy.minimum_availability)?.value ?? 'released';
+    creationIds=[...policy.tag_ids];
+  }
   function resetDestination() {
+    memberPolicy=null; memberSearch=false;
     path='';rootId=null;newProfileId=null;newMonitored=true;createFolder=false;
     newPreset='';newAvailability='released';
     openSearch=false;creationIds=[];creationReady=true;conflictingItem=null;
@@ -582,6 +593,11 @@
     choiceHeading?.scrollIntoView({block: 'start', behavior: 'instant'});
   }
   async function backToResults() {
+    if (memberPolicy) {
+      const id=memberPolicy.id;
+      choice=null; adding=false; resetDestination(); openCollection(id);
+      return;
+    }
     const id = choice?.external_id;
     choice = null; conflictingItem = null;
     await tick();
@@ -596,7 +612,8 @@
     if(scope==='movies')settings.minimum_availability=newAvailability;
     if(scope==='tv'&&newPreset)settings.episode_monitor=newPreset;
     const result=await addLibrary(scope, externalId, path, settings,
-      rootId===null?{}:{root_folder_id:rootId,create_folder:createFolder});
+      rootId===null?{}:{root_folder_id:rootId,create_folder:createFolder},
+      memberPolicy ? {member_of:memberPolicy.id,search_on_add:memberSearch && newMonitored} : {});
     saving = false;
     if (!alive || scope !== domain || version !== searchVersion) return;
     if (result.ok) {
@@ -787,7 +804,7 @@
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
   {#if view === 'discover'}<MovieDiscovery />{/if}
   {#if visited.metadatasource}<div hidden={view!=='metadatasource'}><TvMetadataSource /></div>{/if}
-  {#if view === 'collections'}<CollectionsPanel target={collectionTarget} ontaken={()=>collectionTarget=null} />{/if}
+  {#if view === 'collections'}<CollectionsPanel onadd={addMember} target={collectionTarget} ontaken={()=>collectionTarget=null} />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel target={autoTagTarget} ontaken={()=>autoTagTarget=null} />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}
   {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
@@ -828,15 +845,16 @@
     <section class="add-section" aria-labelledby="add-heading"><h1 id="add-heading">{domain === 'tv' ? 'Add series' : 'Add movie'}</h1>
       <form onsubmit={(event) => {event.preventDefault(); void search();}}><label>Search catalogue<input bind:value={term} required maxlength="256" placeholder={domain === 'tv' ? 'Title or tvdb:123' : 'Title, tmdb:123 or imdb:tt1234567'} /></label><button disabled={searching||libraryLocked}>Search</button></form>
       {#if searching}<p role="status">Searching catalogue…</p>{:else if searched && !results.length}<p>No matches. Try a different title or catalogue ID.</p>{/if}
-      {#if choice}<button type="button" disabled={libraryLocked} onclick={backToResults}>Back to results</button>
+      {#if choice}<button type="button" disabled={libraryLocked} onclick={backToResults}>{memberPolicy ? 'Back to collection' : 'Back to results'}</button>
       {:else}<LookupResults {results} disabled={libraryLocked} onchoose={choose} />{/if}
       {#if choice}
         <form onsubmit={(event) => {event.preventDefault(); void add();}}>
           <h2 class="choice-heading" bind:this={choiceHeading} tabindex="-1">{choice.title}</h2>
           {#if choice.library_id !== null}<p role="note">This title is already in your library. <a href={libraryHash(choice.media_type,choice.library_id)}>Open {choice.title}</a></p>{/if}
-          {#key `${domain}:${choice.external_id}`}
+          {#key choice}
             <LibraryDestination {domain} disabled={saving||creationUncertain}
-              title={choice.title} year={choice.year} preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={preferences?.[domain].quality_profile_id}
+              title={choice.title} year={choice.year} collectionRoot={memberPolicy?.root_folder_id} memberAdd={!!memberPolicy}
+              preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={memberPolicy?.quality_profile_id ?? preferences?.[domain].quality_profile_id}
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
             {#if domain==='tv'}
@@ -847,7 +865,11 @@
                 {#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}
               </select></label>
             {/if}
-            <CreateTags {domain} catalogVersion={tagVersions[domain]} disabled={libraryLocked||tagWrites[domain]!=='idle'} onchange={(ids,ready)=>{creationIds=ids;creationReady=ready;}} />
+            {#if memberPolicy}
+              <p>Adding only this movie leaves monitoring for {memberPolicy.title} unchanged.</p>
+              <label><input type="checkbox" checked={memberSearch && newMonitored} disabled={libraryLocked || !newMonitored} onchange={e=>memberSearch=e.currentTarget.checked} />Search on add (may download automatically)</label>
+            {/if}
+            <CreateTags initialIds={memberPolicy?.tag_ids} {domain} catalogVersion={tagVersions[domain]} disabled={libraryLocked||tagWrites[domain]!=='idle'} onchange={(ids,ready)=>{creationIds=ids;creationReady=ready;}} />
           {/key}
           <button class="primary" disabled={libraryLocked||!creationReady||tagWrites[domain]!=='idle'}>Add to library</button>
           {#if conflictingItem}<a href={libraryHash(conflictingItem.media_type,conflictingItem.id)}>Open existing {conflictingItem.title}</a>{/if}

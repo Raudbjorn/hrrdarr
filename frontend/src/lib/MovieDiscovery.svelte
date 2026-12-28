@@ -4,6 +4,7 @@
   import {discoverMovies,applyDiscovery,listRootFolders,listQualityProfiles,listTags,startDiscoveryRefresh,getDiscoveryRefresh} from './api';
   import {hashFor,libraryHash} from './routes';
   import ArtworkImage from './ArtworkImage.svelte';
+  import { thumbnailPath } from './artwork';
   import {ALL_SOURCES,AVAILABILITY_LABELS,MAX_BATCH,PAGE_SIZE,REFRESH_POLL_MAX_MS,REFRESH_POLL_MS,SOURCES,batchFor,canSearch,defaultsPreview,freshnessLabel,posterPath,refreshActive,sourceBadges,type AddDefaults,type SourceFilter} from './discovery-view';
 
   let page=$state<DiscoveryPage|null>(null);
@@ -174,7 +175,7 @@
       <ul>
         {#each page.items as movie (movie.tmdb_id)}
           <li><label><input type="checkbox" disabled={busy} value={movie.tmdb_id} bind:group={checked}/>
-            <span class="poster"><ArtworkImage path={posterPath(movie.tmdb_id)} attempt={artworkAttempt} alt="" fallback="No poster" /></span>
+            <span class="poster"><ArtworkImage path={thumbnailPath(posterPath(movie.tmdb_id))} attempt={artworkAttempt} alt="" fallback="No poster" /></span>
             <span>{movie.title}{movie.year?' ('+movie.year+')':''}</span>
             <small>TMDB {movie.tmdb_id}{#each sourceBadges(movie) as badge} · <span class="badge">{badge}</span>{/each}</small>
           </label></li>

@@ -49,6 +49,9 @@ fn message(code: &'static str) -> &'static str {
         "invalid_root_request" => {
             "Enter an absolute path such as /library/tv. The top-level folder /, relative paths and \"..\" are not allowed."
         }
+        "root_registration_busy" => {
+            "A library file operation is in progress. Try adding the root folder again when it finishes."
+        }
         "root_exists" => "This path is already registered as a root folder.",
         "root_not_found" => "This root folder no longer exists.",
         "root_unavailable_or_not_writable" => {
@@ -628,7 +631,7 @@ async fn create(
     insert(&db, media, input, i64::MAX).await
 }
 async fn insert(
-    db: &Database,
+    db: &Arc<Database>,
     media: MediaDomain,
     input: RootInput,
     maximum_id: i64,
@@ -656,6 +659,9 @@ async fn insert(
         .connect()
         .await
         .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "root_storage_error"))?;
+    // A sidecar writer relies on sole folder ownership from planning through publication.
+    let _guard = crate::import::acquire_resume_guard(db)
+        .map_err(|_| Error(StatusCode::CONFLICT, "root_registration_busy"))?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
@@ -682,7 +688,7 @@ async fn insert(
     Ok((StatusCode::CREATED, response))
 }
 pub(crate) async fn add_for_client(
-    db: &Database,
+    db: &Arc<Database>,
     media: MediaDomain,
     input: RootInput,
 ) -> std::result::Result<RootFolder, StatusCode> {
@@ -747,18 +753,52 @@ async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn registration_respects_sidecar_permit() {
+        let _test_guard = OBSERVER_TEST_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!("hrrdarr-root-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let db = Arc::new(Database::open_local(dir.join("library.db")).await.unwrap());
+        let input = || RootInput {
+            path: dir.to_str().unwrap().into(),
+        };
+        let permit = crate::import::acquire_resume_guard(&db).unwrap();
+        assert!(matches!(
+            insert(&db, MediaDomain::Tv, input(), i64::MAX).await,
+            Err(Error(StatusCode::CONFLICT, "root_registration_busy"))
+        ));
+        assert!(matches!(
+            add_for_client(&db, MediaDomain::Movies, input()).await,
+            Err(StatusCode::CONFLICT)
+        ));
+        drop(permit);
+        // Both retries must create a new root, proving neither busy request committed.
+        assert!(
+            insert(&db, MediaDomain::Tv, input(), i64::MAX)
+                .await
+                .is_ok()
+        );
+        assert!(
+            add_for_client(&db, MediaDomain::Movies, input())
+                .await
+                .is_ok()
+        );
+    }
+
     #[tokio::test]
     async fn observation_limits_and_busy_are_not_empty_successes() {
         let _test_guard = OBSERVER_TEST_LOCK.lock().await;
         let path =
             std::env::temp_dir().join(format!("hrrdarr-root-bounds-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                std::fs::remove_dir_all(&self.0).unwrap()
-            }
-        }
         let _cleanup = Cleanup(path.clone());
         let root = RootFolder::unknown(
             1,
