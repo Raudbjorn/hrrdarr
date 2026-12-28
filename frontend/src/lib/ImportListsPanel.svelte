@@ -587,7 +587,7 @@
             <span class="badge">{l.enable_automatic_add?'Automatic add':'Record only'}</span>
           </div>
           <p class="meta">Every {l.interval_minutes} min{l.tag_ids.length?`, ${l.tag_ids.length} tag${l.tag_ids.length===1?'':'s'}`:''}. {listStatus(l)}.</p>
-          {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run)}</p>{/if}
+          {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run,true,!l.enable_automatic_add)}</p>{/if}
           {#if runErrors[l.id]}<p role="alert">{runErrors[l.id]}</p>{/if}
           <div class="actions">
             <button type="button" disabled={writeLocked||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={`Sync now ${l.name}`}>Sync now</button>
@@ -650,7 +650,7 @@
             {@const snapshot=history.find(h=>h.fetched)}
             <div role="group" aria-label={`Recent syncs for ${l.name}`} class="sub">
               {#if historyError}<p role="alert">{historyError}</p>{/if}
-              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h,h===snapshot)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
+              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h,h===snapshot,!l.enable_automatic_add)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
             </div>
           {/if}
           {#if itemsFor?.id===l.id}
