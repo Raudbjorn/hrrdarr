@@ -1,5 +1,5 @@
 // Pure helpers for the Activity "Search commands" list. No DOM or network access.
-import type { CommandStatus, MediaTarget, SearchCommand } from './api.generated';
+import type { CommandStatus, SearchCommand } from './api.generated';
 
 export const SEARCH_ACTIVITY_PAGE_SIZE = 25;
 /** Idle cadence matches the other Activity lists. */
@@ -22,11 +22,6 @@ export function searchActivityQuery(status: '' | CommandStatus, offset: number):
 
 export function nextPollMs(items: readonly Pick<SearchCommand, 'status'>[]): number {
   return items.some(isActiveSearch) ? SEARCH_ACTIVITY_ACTIVE_POLL_MS : SEARCH_ACTIVITY_IDLE_POLL_MS;
-}
-
-/** Typed target text: an episode and a movie with the same numeric ID never read alike. */
-export function targetLabel(target: MediaTarget): string {
-  return `${target.media_type === 'episode' ? 'Episode' : 'Movie'} ${target.id}`;
 }
 
 export const STATUS_TEXT: Readonly<Record<CommandStatus, string>> = {

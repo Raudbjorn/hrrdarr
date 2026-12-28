@@ -377,7 +377,7 @@ pub(crate) fn probe(root: &str, old: &str, new: &str, kind: Kind) -> Probe {
     }
 }
 fn open_or_create_dir(parent: &File, name: &str) -> R<File> {
-    match fs::mkdirat(parent, name, Mode::from_bits_truncate(0o755)) {
+    match fs::mkdirat(parent, name, Mode::from_bits_truncate(0o777)) {
         Ok(()) => parent.sync_all().map_err(|_| MoveError::Io)?,
         Err(rustix::io::Errno::EXIST) => {}
         Err(e) => return Err(errno(e)),

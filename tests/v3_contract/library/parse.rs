@@ -35,6 +35,34 @@ async fn diagnostic_parse_preserves_media_and_rejects_ambiguous_queries() -> Res
         response(&http, &format!("{tv}?path=/absent/{title}.mkv"), 200).await,
         show
     );
+    // A separated episode token names one episode, not the season (#393).
+    let apart = response(
+        &http,
+        &format!("{tv}?title=Harbor.S01.E02.1080p.WEB.h264-GRP"),
+        200,
+    )
+    .await;
+    assert_eq!(apart["parsedEpisodeInfo"]["fullSeason"], false);
+    assert_eq!(apart["episodes"], show["episodes"]);
+    assert_eq!(apart["parsedEpisodeInfo"]["releaseGroup"], "GRP");
+    assert_eq!(
+        apart["parsedEpisodeInfo"]["quality"]["quality"]["name"],
+        "WEBDL-1080p"
+    );
+    // A leading fansub tag is the group, not part of the title (#369).
+    let fansub = response(
+        &http,
+        &format!("{tv}?title=%5BTeam%5D%20Harbor%20-%201150%20(1080p)%20%5BABCD1234%5D"),
+        200,
+    )
+    .await;
+    assert_eq!(fansub["parsedEpisodeInfo"]["seriesTitle"], "Harbor");
+    assert_eq!(fansub["parsedEpisodeInfo"]["releaseGroup"], "Team");
+    assert_eq!(fansub["parsedEpisodeInfo"]["releaseHash"], "ABCD1234");
+    assert_eq!(
+        fansub["parsedEpisodeInfo"]["quality"]["quality"]["name"],
+        "HDTV-1080p"
+    );
     let pack = response(&http, &format!("{tv}?title=Harbor.S01.1080p.WEB-DL"), 200).await;
     assert_eq!(pack["parsedEpisodeInfo"]["releaseType"], "seasonPack");
     assert_eq!(pack["parsedEpisodeInfo"]["fullSeason"], true);

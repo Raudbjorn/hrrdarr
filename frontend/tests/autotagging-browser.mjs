@@ -51,6 +51,7 @@ try{
  const tvTag=await json('post','/api/v1/tv/tags',{label:'auto-tv'},[200,201]);
  const movieTag=await json('post','/api/v1/movies/tags',{label:'auto-movie'},[200,201]);
  await json('post','/api/v1/movies/tags',{label:'unused-movie'},[200,201]);
+ await json('post','/api/v1/tv/tags',{label:'gone-tv'},[200,201]);
  await page.goto(origin);
 
  // Empty state and schema-driven domain differences.
@@ -73,9 +74,10 @@ try{
  await open('tv');
  await panel.getByText('No auto tagging rules in this media type.',{exact:true}).waitFor();
  assert.equal(await panel.getByText('Movie drama').count(),0);
+ // The checkbox was labelled with the raw code 'anime'; #298 gives codes readable labels. The saved value is unchanged.
  await createRule({name:'TV anime',tag:'auto-tv',remove:true,specs:[
   {impl:'Network',fields:{Networks:'Fixture Net'},required:true},
-  {impl:'Series type',picks:['anime'],required:true}]});
+  {impl:'Series type',picks:['Anime'],required:true}]});
  await panel.getByText('Rule created.',{exact:true}).waitFor();
  const tvRule=(await json('get','/api/v1/tv/autotagging')).find(r=>r.name==='TV anime');
  assert.ok(tvRule&&tvRule.remove_tags_automatically);
@@ -85,13 +87,20 @@ try{
  assert.ok(!tvSchema.includes('studio')&&tvSchema.includes('network'));
  await shot('autotagging-tv.png');
 
- // Server-side rejection message is surfaced (client does not check country code length).
+ // Country codes are checked before the request, naming the specification (#298).
  await panel.getByRole('button',{name:'New rule',exact:true}).click();
  const bad=panel.getByRole('form',{name:'Create rule'});
  await bad.getByLabel('Rule name',{exact:true}).fill('Bad country');await bad.getByLabel('auto-tv',{exact:true}).check();
  await fillSpec(0,{impl:'Original country',fields:{'ISO 3166':'ISLA'}});
  await bad.getByRole('button',{name:'Create rule',exact:true}).click();
- await panel.getByRole('alert').filter({hasText:/three-letter|ISO/i}).waitFor();
+ await panel.getByRole('alert').filter({hasText:/^Specification 1: .*three-letter/}).waitFor();
+ // A server-side rejection is still surfaced: the chosen tag is deleted behind the open form.
+ const gone=await json('get','/api/v1/tv/tags').then(t=>t.find(x=>x.label==='gone-tv'));
+ await bad.getByLabel('gone-tv',{exact:true}).check();
+ await bad.getByLabel('ISO 3166').fill('isl');
+ await api('delete',`/api/v1/tv/tags/${gone.id}`,undefined,[200,204]);
+ await bad.getByRole('button',{name:'Create rule',exact:true}).click();
+ await panel.getByRole('alert').filter({hasText:/Tag does not exist in this media domain/}).waitFor();
  await shot('autotagging-rejection.png');
  // Client-side validation also reported without a request.
  await bad.getByLabel('Rule name',{exact:true}).fill('');await bad.getByLabel('Rule name',{exact:true}).evaluate(el=>el.removeAttribute('required'));
@@ -111,6 +120,44 @@ try{
  const row=panel.getByRole('list',{name:'Auto tagging rules'}).getByRole('listitem').filter({hasText:'TV anime renamed'}).first();
  await row.waitFor();assert.equal(await row.getByText('removes tags automatically').count(),0);
  const tvAfter=(await json('get','/api/v1/tv/autotagging'))[0];assert.equal(tvAfter.name,'TV anime renamed');assert.equal(tvAfter.remove_tags_automatically,false);
+
+ // Pickers: names instead of IDs, a retry after a failed read, and a deleted profile that stays selectable.
+ await open('movies');
+ const doomed=await json('post','/api/v1/movies/quality-profiles',{name:'Doomed profile',items:[{kind:'quality',quality_id:4,allowed:true}]},201);
+ await page.route('**/api/v1/movies/collections?*',route=>route.fulfill({status:503,contentType:'application/json',body:'{}'}));
+ await panel.getByRole('button',{name:'New rule',exact:true}).click();
+ const picks=panel.getByRole('form',{name:'Create rule'});
+ await picks.getByLabel('Rule name',{exact:true}).fill('Picked');await picks.getByLabel('auto-movie',{exact:true}).check();
+ await fillSpec(0,{impl:'Quality profile',picks:['Collection profile','Doomed profile']});
+ await fillSpec(1,{impl:'Original language',picks:['English']});
+ await fillSpec(2,{impl:'Collection'});
+ await picks.getByRole('alert').filter({hasText:'Collections could not be loaded'}).waitFor();
+ await page.unroute('**/api/v1/movies/collections?*');
+ await picks.getByRole('button',{name:'Retry collections',exact:true}).click();
+ await picks.getByLabel('Fixture Saga',{exact:true}).check();
+ await fillSpec(3,{impl:'Root folder'});
+ await picks.getByLabel('Root folder',{exact:true}).selectOption('/owned-collections/movies');
+ await fillSpec(4,{impl:'Status',picks:['In cinemas']});
+ await shot('autotagging-pickers.png');
+ await picks.getByRole('button',{name:'Create rule',exact:true}).click();
+ await panel.getByText('Rule created.',{exact:true}).waitFor();
+ const picked=async()=>(await json('get','/api/v1/movies/autotagging')).find(r=>r.name==='Picked');
+ assert.deepEqual((await picked()).specifications.map(s=>s.condition),[
+  {implementation:'quality_profile',values:[7801,doomed.id].sort((a,b)=>a-b)},{implementation:'original_language',values:[1]},
+  {implementation:'collection',values:[7000]},{implementation:'root_folder',path:'/owned-collections/movies'},{implementation:'status',values:['in_cinemas']}]);
+ const pickedRow=panel.getByRole('list',{name:'Auto tagging rules'}).getByRole('listitem').filter({hasText:'Picked'}).first();
+ await pickedRow.getByText('collection is Fixture Saga').waitFor();await pickedRow.getByText('status is In cinemas').waitFor();
+ await api('delete',`/api/v1/movies/quality-profiles/${doomed.id}`,undefined,[200,204]);
+ await panel.getByRole('button',{name:'Reload rules',exact:true}).click();await ready();
+ await pickedRow.getByText(`Unavailable: ID ${doomed.id}`).waitFor();
+ await panel.getByRole('button',{name:'Edit Picked',exact:true}).click();
+ const repick=panel.getByRole('form',{name:'Edit rule'}),stale=repick.getByLabel(`Unavailable: ID ${doomed.id}`,{exact:true});
+ assert.ok(await stale.isChecked());await stale.uncheck();await stale.check();
+ await repick.getByRole('button',{name:'Save rule',exact:true}).click();
+ await panel.getByText('Rule saved.',{exact:true}).waitFor();
+ assert.ok((await picked()).specifications[0].condition.values.includes(doomed.id),'an unavailable value survives an edit');
+ await api('delete',`/api/v1/movies/autotagging/${(await picked()).id}`,undefined,[200,204]);
+ await panel.getByRole('button',{name:'Reload rules',exact:true}).click();await ready();
 
  // Tag in use cannot be deleted; deleting the rule through the UI confirm step releases it.
  await api('delete',`/api/v1/movies/tags/${movieTag.id}`,undefined,409);
@@ -137,5 +184,5 @@ try{
  await api('delete',`/api/v1/movies/tags/${movieTag.id}`,undefined,[409,200,204]);
  await shot('autotagging-after-delete.png');
  assert.deepEqual(errors,[]);
- console.log('AutoTagging browser passed: schema-driven create/edit/delete for both domains, server rejection, persistence, tag-in-use protection and rule application.');
+ console.log('AutoTagging browser passed: schema-driven create/edit/delete for both domains, pickers with retry and unavailable values, server rejection, persistence, tag-in-use protection and rule application.');
 }finally{await browser.close();}

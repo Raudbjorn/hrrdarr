@@ -114,7 +114,8 @@ fn stage(dir: &File, content: &[u8]) -> std::result::Result<File, &'static str> 
         dir,
         ".",
         OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
+        // As for imported media, the umask decides who can read it.
+        Mode::from_raw_mode(0o666),
     )
     .map_err(|_| "metadata_consumer_filesystem_unavailable")?
     .into();

@@ -14,7 +14,26 @@ Qualities use the existing domain catalog and ordered profile groups, not catalo
 
 [Release profiles](release-profiles.md) apply every matching enabled profile using the real source indexer and current owner tags. Required alternatives are OR within a profile and AND across profiles; any ignored match vetoes both RSS and user search. TV publication/grace and restrictive full-season 24-hour rules use precise UTC metadata, replacing the former blanket RSS aired-by-now veto. These are admission rules; they are not retroactively applied to an already observed completed-download receipt.
 
-The parser recognizes S/E and 1x02 numbering, explicit repeated episodes, inclusive ranges of up to 32 episodes, season packs, named Season and Episode coordinates, dotted and ISO daily dates, and simple absolute anime numbering. A range must resolve every requested member. RSS and explicit search score the parsed release type even if a season contains only one episode. RSS rejects a pack with an unmonitored member. Either context can reject an upgrade when a member is already at cutoff. The decision keeps the complete episode set for these policy rejections. The command worker still requires a single episode for submission.
+The parser recognizes S/E and 1x02 numbering, explicit repeated episodes, inclusive ranges of up to 32 episodes, season packs, named Season and Episode coordinates, dotted and ISO daily dates, and simple absolute anime numbering. An episode written apart from its season (`S01 E07`, `S01.E07`, `S01 - E07`) is that episode. `S01.Part.1` is refused as `unsupported_numbering`, because it names an unknown share of the season. A leading `[Group]` tag on a television name is the release group, not part of the title. A range must resolve every requested member. RSS and explicit search score the parsed release type even if a season contains only one episode. RSS rejects a pack with an unmonitored member. Either context can reject an upgrade when a member is already at cutoff. The decision keeps the complete episode set for these policy rejections. The command worker still requires a single episode for submission.
+
+Quality comes from the source and resolution words in the name (`src/search/quality.rs`), and is always one of the domain's defined qualities:
+
+| Name | Quality |
+| --- | --- |
+| `WEB-DL`, `WEB` | WEBDL at the named resolution; 480p when it is below 720p or absent |
+| `WEBRip` | WEBRip, with the same resolution rule |
+| `HDTV`, or a resolution without a source | HDTV at 720p and above, otherwise SDTV |
+| `HDTV` with `MPEG2`, `Raw-HD` | Raw-HD |
+| `SDTV`, `PDTV`, `DSR`, `TVRip` | SDTV below 720p, otherwise HDTV |
+| `BluRay`; `BDRip`, `BRRip` | Bluray; without a resolution 720p and 480p respectively |
+| `BluRay` with `REMUX` at 1080p and above | Remux |
+| `COMPLETE.BLURAY`, `BR-DISK` | BR-DISK for movies, no quality for television |
+| `DVDRip`, `DVD` | DVD; `DVD-R`, `DVD5` and `DVD9` are DVD-R for movies |
+| `DVDSCR`, `R5`, `CAM`, `TS`, `TC`, `WORKPRINT` and their long forms | The matching movie quality; ignored for television |
+
+`WEB`, `DVD`, `CAM`, `TS`, `TC`, `SCR`, `R5` and `WP` can also be title words, so they count only after the numbering or year and only when no other source is named. Two different resolutions or sources are refused as `ambiguous_quality`. A name with neither has no quality and is denied with `quality_unknown`.
+
+Indexer and pushed titles are untrusted. Characters that change text direction (such as U+202E) are stored and shown as `⟨U+202E⟩`, so a name cannot be displayed with a different ending. Rendered file names omit them, and an import whose own file name contains one is refused as `invalid_source_basename`.
 
 Scene numbering uses stored library data. A unique scene absolute match takes precedence over an ordinary absolute match. An unverified override returns `scene_mapping_unverified` in both release and single-file decisions, even when the ordinary number identifies a different episode. An absent or non-unique scene absolute match still uses the ordinary absolute number. Explicit scene season and episode coordinates require a unique verified match for each requested number. A duplicate returns `ambiguous_scene_number` when all requested numbers are present. A scene season pack returns `scene_mapping_incomplete` when a member lacks its scene episode number. If two members share a number in a fully numbered scene season, the pack returns `ambiguous_scene_number`. A matching TVDb ID can identify an alternate title. Movie aliases are scoped to movies.
 

@@ -1327,3 +1327,51 @@ async fn tv_original_language_survives_lookup_add_refresh_failure_and_reopen() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_default_add_leaves_specials_off_until_they_are_chosen() {
+    for (settings, specials) in [
+        (json!({}), false),
+        (json!({"episode_monitor":"monitor_specials"}), true),
+        (json!({"seasons":[{"number":0,"monitored":true}]}), true),
+    ] {
+        let scratch = Scratch::new();
+        let upstream = Router::new()
+            .route("/shows/en/{id}", get(tv_detail))
+            .with_state(Arc::new(Mock::default()));
+        let (origin, upstream_task) = serve(upstream).await;
+        let origin = format!("{origin}/");
+        let metadata = hrrdarr::metadata::MetadataClient::with_origins(&origin, &origin).unwrap();
+        let path = scratch.0.join("library.db");
+        let db = Arc::new(Database::open_local(&path).await.unwrap());
+        let app = library::router(db.clone())
+            .merge(library::metadata_router(db.clone(), Arc::new(metadata)));
+        let (base, api_task) = serve(app).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let body = json!({"tvdb_id":101,"path":scratch.0.join("tv"),"settings":settings});
+        let route = "/api/v1/tv/series/lookup";
+        let (status, added) = request(&client, &base, "POST", route, Some(body)).await;
+        assert_eq!(status, 201, "{added}");
+        assert_eq!(added["monitored"], true);
+        let c = db.connect().await.unwrap();
+        let mut rows = c
+            .query(
+                "SELECT s.number,s.monitored,e.monitored FROM seasons s JOIN episodes e ON e.series_id=s.series_id AND e.season=s.number ORDER BY s.number",
+                (),
+            )
+            .await
+            .unwrap();
+        let mut flags = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            let flag = |column| row.get::<i64>(column).unwrap() == 1;
+            flags.push((row.get::<i64>(0).unwrap(), flag(1), flag(2)));
+        }
+        assert_eq!(
+            flags,
+            [(0, specials, specials), (1, true, true)],
+            "{settings}"
+        );
+        api_task.abort();
+        upstream_task.abort();
+    }
+}

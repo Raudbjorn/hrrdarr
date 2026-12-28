@@ -153,8 +153,8 @@
 <style>
   .key-row,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}
   .key-row{justify-content:space-between;border-top:1px solid #cbd5de;padding:.8rem 0}
-  small{display:block;color:#455f72}
-  [role="alert"]{color:#9b271e}
+  small{display:block;color:var(--muted, #455f72)}
+  [role="alert"]{color:var(--danger, #9b271e)}
   .confirm{border-left:4px solid #245ba8;background:#f3f6f8;padding:1rem;overflow-wrap:anywhere}
   .confirm p:first-child{margin-top:0}
   label,input{display:block;width:100%}

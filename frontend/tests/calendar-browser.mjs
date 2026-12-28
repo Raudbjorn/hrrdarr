@@ -117,6 +117,9 @@ try{
  assert.ok(await releasePanel.getByRole('button',{name:'Find releases'}).isDisabled());
  await cal.getByRole('button',{name:'Close release search'}).click();
  assert.ok(await releases.evaluate(button=>button===document.activeElement));
+ await page.keyboard.press('Escape');
+ await details.waitFor({state:'hidden'});
+ await page.keyboard.press('Enter');
  await details.getByRole('button',{name:'Close day details',exact:true}).click();
  await until(()=>page.evaluate(()=>document.activeElement?.getAttribute('data-date')),d=>d===dates.d2,'Focus returns to the day');
  await page.keyboard.press('ArrowLeft');await page.keyboard.press('ArrowLeft');

@@ -70,12 +70,12 @@ try {
     };
     const [, , , domain, kind, implementation, action] = path.split('/');
     const tv = domain === 'tv';
-    const pageOf = (row) => ({ items: [row], total: 1, offset: 0, limit: 25 });
+    const pageOf = (...items) => ({ items, total: items.length, offset: 0, limit: 25 });
     const root = '/storage/' + domain;
     if (domain === 'episodes')
       return json(pageOf({ id: 17, series_id: 8, season: 1, number: 1, title: 'Pilot', has_file: true }));
     if (!saved.has(domain)) return json({}, 404);
-    if (kind === 'root-folders') return json(pageOf({ media_type: domain, id: 11, path: root }));
+    if (kind === 'root-folders') return json(pageOf({ media_type: domain, id: 11, path: root }, { media_type: domain, id: 12, path: root + "2" }));
     if (kind === 'series' || !kind)
       return json(
         pageOf({
@@ -87,8 +87,9 @@ try {
           tag_ids: [],
           settings: {},
           seasons: [],
-          statistics: { file_count: 0, known_size_file_count: 0, size_on_disk: 0 },
-        }),
+          // The successful companion exports below need a media file.
+          statistics: { file_count: 1, known_size_file_count: 0, size_on_disk: 0 },
+        }, { media_type: domain, id: 9, path: root + '/Empty', title: 'Empty', year: 2021, settings: {}, tag_ids: [], seasons: [], statistics: { file_count: 0 } }),
       );
     if (kind !== 'metadata-consumers') return json({}, 404);
     const consumers = saved.get(domain);
@@ -160,9 +161,16 @@ try {
   await once(local, 'listening');
   try {
     const site = 'http://127.0.0.1:' + local.address().port;
-    await page.route('**/*', (route) => {
+    const guards = new Map();
+    await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== site) return route.abort();
+      if (url.pathname.includes('/metadata-consumers')) {
+        // Observe the guard before the response can clear the in-flight state.
+        const action = url.pathname.split('/').at(-1);
+        if (!guards.has(action)) guards.set(action, await page.evaluate(() =>
+          !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+      }
       if (url.pathname.startsWith('/api/')) return route.continue();
       if (url.pathname === '/' || /^\/assets\/[A-Za-z0-9_.-]+$/.test(url.pathname)) {
         return route.fulfill({
@@ -224,6 +232,30 @@ try {
         ]);
       }
     }
+    // Only companion documents require the movie file. A similarly named root is not its parent.
+    {
+      const panel = page.getByRole('region', { name: 'Metadata files' });
+      const label = (name) => panel.getByLabel(name, { exact: true });
+      const preview = panel.getByRole('button', { name: 'Preview metadata file', exact: true });
+      for (const writer of ['Roksbox', 'WDTV', 'Kodi']) {
+        await panel.getByRole('button', { name: writer, exact: true }).click();
+        await panel.getByRole('heading', { name: writer + ' for movies' }).waitFor();
+        await panel.getByRole('combobox', { name: 'Library title', exact: true }).selectOption('9');
+        await panel.getByRole('combobox', { name: 'Parent library root', exact: true }).selectOption('11');
+        if (writer === 'Kodi') {
+          assert.equal(await preview.isEnabled(), true);
+          await label('Use movie filename for the NFO').check();
+        }
+        await panel.getByText(writer + ' names this document after the movie file. Empty (2021) has no file yet. Import one first.').waitFor();
+        assert.equal(await preview.isDisabled(), true);
+        await panel.getByRole('combobox', { name: 'Library title', exact: true }).selectOption('8');
+        await panel.getByRole('combobox', { name: 'Parent library root', exact: true }).selectOption('12');
+        await panel.getByText("The title's folder is not directly inside /storage/movies2. Choose /storage/movies.").waitFor();
+        assert.equal(await preview.isDisabled(), true);
+        await panel.getByRole('combobox', { name: 'Parent library root', exact: true }).selectOption('11');
+        assert.equal(await preview.isEnabled(), true);
+      }
+    }
     // Writer options: only the selected writer's are listed, a change marks the form unsaved, the
     // saved revision carries it, and a preview of a document the options turn off says so.
     {
@@ -260,9 +292,15 @@ try {
       await panel.getByRole('combobox', { name: 'Parent library root', exact: true }).selectOption({ label: '/storage/movies' });
       await panel.getByRole('button', { name: 'Preview metadata file', exact: true }).click();
       await panel.getByText("This writer's options turn that file off.").waitFor();
+      assert.doesNotMatch(await panel.getByRole('alert').innerText(), /metadata_option_disabled/);
+      await panel.getByText('Technical details').click();
+      await panel.getByText('metadata_option_disabled', { exact: true }).waitFor();
       writes.splice(0);
     }
     assert.deepEqual(errors, []);
+    assert.equal(guards.get('metadata-consumers'), false, 'initial read');
+    assert.equal(guards.get('preview'), false, 'read-only preview');
+    assert.equal(guards.get('retry'), true, 'requeue write');
     console.log(
       'PASS mobile metadata settings, writer options, failed automatic writes and retry, escaped preview, lost acknowledgements and unchanged file readback',
     );

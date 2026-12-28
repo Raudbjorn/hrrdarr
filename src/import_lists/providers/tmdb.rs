@@ -31,7 +31,14 @@ const MIN_INTERVAL_MINUTES: i64 = 12 * 60;
 const CHARTS: &[&str] = &["popular", "top_rated", "upcoming", "now_playing"];
 /// Release window of the filtered now-playing and upcoming lists.
 const RELEASE_WINDOW_MONTHS: u32 = 3;
-const CERTIFICATIONS: &[&str] = &["NR", "G", "PG", "PG-13", "R", "NC-17"];
+const CERTIFICATIONS: &[(&str, &str)] = &[
+    ("NR", "Not rated"),
+    ("G", "G"),
+    ("PG", "PG"),
+    ("PG-13", "PG-13"),
+    ("R", "R"),
+    ("NC-17", "NC-17"),
+];
 const GENRE_IDS_MAX: usize = 50;
 const VOTE_COUNT_MAX: i64 = 1_000_000_000;
 /// Settings that turn a chart list into a filtered discover query.
@@ -66,14 +73,14 @@ fn fields() -> Vec<Field> {
             "Which TMDb collection to import.",
         )
         .options(&[
-            "popular",
-            "top_rated",
-            "upcoming",
-            "now_playing",
-            "list",
-            "person",
-            "company",
-            "keyword",
+            ("popular", "Popular"),
+            ("top_rated", "Top rated"),
+            ("upcoming", "Upcoming"),
+            ("now_playing", "Now playing"),
+            ("list", "Custom list"),
+            ("person", "Person"),
+            ("company", "Company"),
+            ("keyword", "Keyword"),
         ])
         .with_default(text_default("popular")),
         field(

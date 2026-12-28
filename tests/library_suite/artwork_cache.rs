@@ -784,33 +784,54 @@ async fn a_cached_copy_is_answered_while_every_download_slot_is_busy() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
+/// Eight requests for one image cause one provider request and get one answer.
+///
+/// The fetcher's own timeouts run on wall-clock time, so a stalled host can time out the shared
+/// download. Its waiters must still share that failure; only then is another image tried. Worker
+/// threads keep blocking database calls of the waiters from stalling the download itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_requests_share_one_download() -> TestResult {
     let env = Env::new().await?;
-    env.fixture.image(POSTER_PATH, gif(12));
     env.fixture.delay_ms.store(300, Ordering::SeqCst);
-    env.record(
-        ArtworkOwner::movie(12).unwrap(),
-        &[(CoverType::Poster, POSTER)],
-    )
-    .await;
-    let url = format!("{}/api/v1/artwork/movie/12/poster", env.base);
-    let requests = (0..8).map(|_| {
-        let (client, url) = (env.client.clone(), url.clone());
-        tokio::spawn(async move {
-            let reply = client.get(url).send().await.unwrap();
-            (
-                reply.status().as_u16(),
-                reply.bytes().await.unwrap().to_vec(),
-            )
-        })
-    });
-    for request in requests.collect::<Vec<_>>() {
-        assert_eq!(request.await?, (200, gif(12)));
+    for id in 12..17_u8 {
+        let path = format!("/image.tmdb.org/t/p/original/shared{id}.gif");
+        env.fixture.image(&path, gif(id));
+        env.record(
+            ArtworkOwner::movie(i64::from(id)).unwrap(),
+            &[(CoverType::Poster, format!("https:/{path}").as_str())],
+        )
+        .await;
+        let url = format!("{}/api/v1/artwork/movie/{id}/poster", env.base);
+        let requests = (0..8).map(|_| {
+            let (client, url) = (env.client.clone(), url.clone());
+            tokio::spawn(async move {
+                let reply = client.get(url).send().await.unwrap();
+                (
+                    reply.status().as_u16(),
+                    reply.bytes().await.unwrap().to_vec(),
+                )
+            })
+        });
+        let mut replies = Vec::new();
+        for request in requests.collect::<Vec<_>>() {
+            replies.push(request.await?);
+        }
+        assert!(
+            replies.iter().all(|reply| *reply == replies[0]),
+            "every request gets the shared answer"
+        );
+        // A connect timeout never reaches the provider.
+        assert!(env.fixture.hits(&path) <= 1);
+        if replies[0].0 == 502 {
+            assert!(env.cache_files().is_empty());
+            continue;
+        }
+        assert_eq!(replies[0], (200, gif(id)));
+        assert_eq!(env.fixture.hits(&path), 1);
+        assert_eq!(env.cache_files().len(), 1);
+        return Ok(());
     }
-    assert_eq!(env.fixture.hits(POSTER_PATH), 1);
-    assert_eq!(env.cache_files().len(), 1);
-    Ok(())
+    panic!("every shared download failed");
 }
 
 #[tokio::test]

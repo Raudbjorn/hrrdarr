@@ -27,19 +27,25 @@ fn supported(m: &Message) -> bool {
         )
     )
 }
-fn kodi_receipt(_: &Config, _: &Message, request: &Outgoing, body: &Value) -> bool {
+fn kodi_receipt(
+    _: &Config,
+    _: &Message,
+    request: &Outgoing,
+    body: &Value,
+) -> Result<(), &'static str> {
     let Body::Json(rpc) = &request.body else {
-        return false;
+        return Err("invalid_receipt");
     };
     let expected = if rpc["method"] == "JSONRPC.Ping" {
         "pong"
     } else {
         "OK"
     };
-    body["jsonrpc"] == "2.0"
+    let accepted = body["jsonrpc"] == "2.0"
         && body["id"] == rpc["id"]
         && body.get("error").is_none()
-        && body["result"] == expected
+        && body["result"] == expected;
+    accepted.then_some(()).ok_or("invalid_receipt")
 }
 fn kodi(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     if !supported(m) {
