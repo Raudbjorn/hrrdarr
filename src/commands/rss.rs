@@ -991,6 +991,34 @@ async fn candidate_state_in_transaction(
     Ok(())
 }
 
+/// Adopt a download found by this receipt's own identity, if its add was really sent. The
+/// adapter saw the identity absent just before that send. Client backoff stays untouched: only
+/// `accept_observed` has fresh evidence that the client accepts work.
+async fn confirm_reconciled(c: &Connection, p: &RssCandidate, hash: String) -> Result<bool> {
+    let (client_id, client_revision) = p.source.resolved()?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        // A blackhole sends no request; its claim file binds the exact published inode instead.
+        let sent = tx.query("SELECT 1 FROM rss_candidates c WHERE c.id=?1 AND c.status='reconciling' AND c.client_id=?2 AND c.client_revision=?3
+            AND (EXISTS(SELECT 1 FROM rss_add_dispatches d WHERE d.candidate_id=c.id AND d.client_id=c.client_id AND d.client_revision=c.client_revision)
+             OR EXISTS(SELECT 1 FROM providers v WHERE v.id=c.client_id AND v.implementation IN ('torrentblackhole','usenetblackhole','pneumatic')))",
+            params![p.id.to_string(), client_id.to_string(), client_revision]).await?.next().await?.is_some();
+        if !sent {
+            return Ok(false);
+        }
+        let timestamp = now()?;
+        if !matches!(p.source.selection_kind, SelectionKind::LegacyFixed) {
+            tx.execute("UPDATE rss_client_attempts SET state='observed',error_code=NULL,updated_at=max(updated_at,?) WHERE candidate_id=? AND ordinal=(SELECT active_attempt FROM rss_candidates WHERE id=?) AND state='unknown'",params![timestamp,p.id.to_string(),p.id.to_string()]).await?;
+        }
+        tx.execute("UPDATE rss_candidates SET status='observed',observed_hash=?,error_code=NULL,not_before=NULL,updated_at=? WHERE id=? AND status='reconciling'",params![hash,timestamp,p.id.to_string()]).await?;
+        Ok(true)
+    }
+    .await;
+    finish(tx, outcome).await
+}
+
 async fn reconcile(db: &Database, client: &RefreshClient, work: CandidateWork) -> Result<()> {
     let p = work.public;
     let c = connection(db).await?;
@@ -1000,7 +1028,11 @@ async fn reconcile(db: &Database, client: &RefreshClient, work: CandidateWork) -
         .reconcile_download(&client_id.to_string(), client_revision, &identity)
         .await;
     match result {
-        Ok(qbittorrent::Reconciliation::Observed { .. }) => {
+        Ok(qbittorrent::Reconciliation::Observed { hash }) => {
+            if confirm_reconciled(&c, &p, hash).await? {
+                return Ok(());
+            }
+            // Nothing shows that our add was sent, so this may be someone else's download.
             candidate_state(
                 &c,
                 p.id,
@@ -1854,6 +1886,7 @@ async fn process_candidate(
             &client_id.to_string(),
             client_revision,
             (p.source.indexer_id, p.source.indexer_revision),
+            p.id,
             prepared,
         )
         .await

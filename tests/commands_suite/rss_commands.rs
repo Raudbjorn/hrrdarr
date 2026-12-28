@@ -430,7 +430,7 @@ async fn bind_client(base: &str, indexer: &Value, media: &str, client: &Value) -
     settings[media]["download_client_id"] = client["id"].clone();
     let (code, updated) = request(
         base, "PUT", &format!("/api/v1/providers/{}", indexer["id"].as_str().unwrap()),
-        json!({"revision":indexer["revision"],"name":"bound indexer","enabled":true,"priority":1,"settings":settings}),
+        json!({"revision":indexer["revision"],"name":indexer["name"],"enabled":true,"priority":1,"settings":settings}),
     ).await;
     assert_eq!(code, 200, "{updated}");
     updated
@@ -1271,7 +1271,7 @@ async fn interrupted_submission_reopens_with_typed_identity_and_only_reconciles(
         );
         assert_eq!(done["status"], "failed");
         let receipt = if mode == 1 {
-            receipt_until(&base, "needs_attention").await
+            receipt_until(&base, "observed").await
         } else {
             tokio::time::timeout(hang(10), async {
                 loop {
@@ -1290,14 +1290,19 @@ async fn interrupted_submission_reopens_with_typed_identity_and_only_reconciles(
         assert_eq!(receipt["source"]["client_id"], download["id"]);
         if default_selection {
             assert_eq!(receipt["client_attempts"].as_array().unwrap().len(), 1);
-            assert_eq!(receipt["client_attempts"][0]["state"], "unknown");
+            assert_eq!(
+                receipt["client_attempts"][0]["state"],
+                if mode == 1 { "observed" } else { "unknown" }
+            );
         }
         assert!(
             alternative_state.adds.lock().unwrap().is_empty(),
             "an uncertain add must retain its original client after restart"
         );
         if mode == 1 {
-            assert_eq!(receipt["error_code"], "presence_unconfirmed");
+            // Reasoning: was presence_unconfirmed. The add was journaled as sent and its exact
+            // hash is in the configured category, so the receipt recovers.
+            assert!(receipt["error_code"].is_null(), "{receipt}");
         } else {
             let final_receipt = tokio::time::timeout(hang(75), async {
                 loop {
@@ -1467,12 +1472,15 @@ async fn local_policy_rechecked_after_preparation_and_postsubmit_failure_recover
             );
         } else {
             assert_eq!(done["status"], "failed");
-            let receipt = receipt_until(&base, "needs_attention").await;
-            assert_eq!(receipt["error_code"], "presence_unconfirmed");
+            // Storage works again. Reasoning: reconciliation used to settle this sent add as
+            // presence_unconfirmed; it now records the same observation that failed to commit.
+            c.execute("DROP TRIGGER reject_observed", ()).await.unwrap();
+            let receipt = receipt_until(&base, "observed").await;
+            assert!(receipt["error_code"].is_null(), "{receipt}");
             if default_selection {
                 assert_eq!(receipt["source"]["client_id"], download["id"]);
                 assert_eq!(receipt["client_attempts"].as_array().unwrap().len(), 1);
-                assert_eq!(receipt["client_attempts"][0]["state"], "unknown");
+                assert_eq!(receipt["client_attempts"][0]["state"], "observed");
                 assert!(
                     alternative.adds.lock().unwrap().is_empty(),
                     "a failed observed-receipt transaction never permits an alternate POST"
@@ -3211,6 +3219,10 @@ async fn tv_fallback_stops_on_invalid_or_changed_release_bytes() {
 
 #[tokio::test]
 async fn default_tv_post_add_read_failure_retains_original_client_without_alternate_post() {
+    // The second torrent is moved out of the configured category before it is found again.
+    tokio::join!(post_add_read_failure(false), post_add_read_failure(true));
+}
+async fn post_add_read_failure(moved: bool) {
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "hrrdarr-selection-read-failure-{}",
         uuid::Uuid::new_v4()
@@ -3260,6 +3272,12 @@ async fn default_tv_post_add_read_failure_retains_original_client_without_altern
     assert_eq!(receipt["client_attempts"][0]["state"], "unknown");
     assert_eq!(first.adds.lock().unwrap().len(), 1);
     assert!(alternative.adds.lock().unwrap().is_empty());
+    if moved {
+        first.items.lock().unwrap()[0]["category"] = json!("movies");
+    }
+    let c = db.connect().await.unwrap();
+    c.execute("INSERT INTO download_client_status(provider_id,media_type,config_revision,escalation_level,initial_failure_at,last_failure_at,disabled_until,next_health_at) VALUES(?,'tv',?,2,unixepoch()-60,unixepoch()-60,NULL,NULL)",
+        libsql::params![download["id"].as_str().unwrap(), download["revision"].as_i64().unwrap()]).await.unwrap();
     first.mode.store(0, Ordering::SeqCst);
     // Reconciliation owns its attempt/deadline transition. Wait for the real
     // thirty-second retry instead of editing that invariant in the fixture.
@@ -3272,16 +3290,39 @@ async fn default_tv_post_add_read_failure_retains_original_client_without_altern
                 .iter()
                 .find(|v| v["id"] == receipt["id"])
                 .unwrap();
-            if current["status"] == "needs_attention" {
+            if current["status"] != "reconciling" {
                 break current.clone();
             }
-            assert_eq!(current["status"], "reconciling", "{current}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
     .expect("real reconciliation retry deadline");
-    assert_eq!(settled["error_code"], "presence_unconfirmed");
+    // Reasoning: the in-category case was presence_unconfirmed. This receipt's sent hash is now
+    // adopted there, but never from another category.
+    let (status, attempt) = if moved {
+        ("needs_attention", "unknown")
+    } else {
+        ("observed", "observed")
+    };
+    assert_eq!(settled["status"], status, "{settled}");
+    assert_eq!(settled["error_code"].is_null(), !moved, "{settled}");
+    assert_eq!(settled["client_attempts"][0]["state"], attempt);
+    let mut rows = c
+        .query(
+            "SELECT observed_hash,(SELECT escalation_level FROM download_client_status) FROM rss_candidates",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    let hash: Option<String> = row.get(0).unwrap();
+    assert_eq!(hash.as_deref(), (!moved).then_some(TV));
+    assert_eq!(
+        row.get::<i64>(1).unwrap(),
+        2,
+        "only a fresh accepted add eases client backoff, never a later sighting"
+    );
     assert_eq!(settled["source"]["client_id"], download["id"]);
     assert_eq!(settled["client_attempts"].as_array().unwrap().len(), 1);
     assert_eq!(first.adds.lock().unwrap().len(), 1);

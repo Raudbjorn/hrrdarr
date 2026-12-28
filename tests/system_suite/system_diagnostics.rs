@@ -298,3 +298,49 @@ async fn scoped_diagnostics_redact_fields_and_clear_only_reviewed_streams() -> R
     assert_eq!(get(&client, &updater).await["records"], 64);
     Ok(())
 }
+
+#[tokio::test]
+async fn routine_download_polls_leave_room_for_failures_and_recovery() -> Result<(), Error> {
+    let tmp = Temp(std::env::temp_dir().join(format!("events-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&tmp.0)?;
+    let db = Database::open_local(tmp.0.join("instance.db")).await?;
+    let c = db.connect().await?;
+    let provider = uuid::Uuid::new_v4().to_string();
+    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent','Client',1,1,1,1,'http://fixture.invalid')",[provider.clone()]).await?;
+    for media in ["tv", "movies"] {
+        c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES (?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",libsql::params![provider.clone(),media,media]).await?;
+    }
+    for (media, origin, outcome) in [
+        ("tv", "automatic", "succeeded"),
+        ("tv", "automatic", "failed"),
+        ("movies", "automatic", "succeeded"),
+        ("tv", "automatic", "succeeded"),
+        ("tv", "automatic", "succeeded"),
+        ("movies", "manual", "succeeded"),
+    ] {
+        let id = uuid::Uuid::new_v4().to_string();
+        c.execute("INSERT INTO commands(id,provider_id,media_type,provider_revision,next_attempt_at,created_at,origin) VALUES(?,?,?,1,1,1,?)",libsql::params![id.clone(),provider.clone(),media,origin]).await?;
+        c.execute(
+            "UPDATE commands SET status='running',attempts=1,started_at=1 WHERE id=?",
+            [id.clone()],
+        )
+        .await?;
+        c.execute("UPDATE commands SET status=?1,completed_at=2,error_code=CASE WHEN ?1='failed' THEN 'refresh_failed' END WHERE id=?2",libsql::params![outcome,id]).await?;
+    }
+    // The movie poll cannot consume the TV recovery. Only the first success after failure matters.
+    let mut rows = c.query("SELECT scope||':'||state||':'||level FROM system_events WHERE source='download' ORDER BY id",()).await?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next().await? {
+        events.push(row.get::<String>(0)?);
+    }
+    assert_eq!(
+        events,
+        [
+            "tv:failed:error",
+            "tv:succeeded:info",
+            "movies:running:info",
+            "movies:succeeded:info"
+        ]
+    );
+    Ok(())
+}
