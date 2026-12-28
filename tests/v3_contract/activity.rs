@@ -555,3 +555,88 @@ async fn wire_ids_and_scoped_removal_survive_a_local_restart() -> Result<(), Err
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 24)]
+async fn mixed_v3_reads_and_monitoring_writes() -> Result<(), Error> {
+    let dir = Temp(std::env::temp_dir().join(format!("v3-contention-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&dir.0)?;
+    let db = Arc::new(Database::open_local(dir.0.join("instance.db")).await?);
+    seed(&db, "qbittorrent").await?;
+    let router = Router::new()
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", socket.local_addr()?);
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(socket, router).await.unwrap()
+    }));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let episode = || {
+        client
+            .put(format!("{base}/sonarr/api/v3/episode/monitor"))
+            .header("content-type", "application/json")
+            .body(json!({"episodeIds":[1],"monitored":true}).to_string())
+    };
+    let movie = || {
+        client
+            .put(format!("{base}/radarr/api/v3/movie/editor"))
+            .header("content-type", "application/json")
+            .body(json!({"movieIds":[1],"monitored":true}).to_string())
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut failures = vec![];
+    let start = std::time::Instant::now();
+    for n in 0..200 {
+        let req = match n % 8 {
+            0 => episode(),
+            1 => client.get(format!("{base}/sonarr/api/v3/series")),
+            2 => client.get(format!("{base}/radarr/api/v3/movie")),
+            3 => client.get(format!("{base}/sonarr/api/v3/episode?seriesId=2")),
+            4 => movie(),
+            5 => client.get(format!("{base}/radarr/api/v3/queue")),
+            6 => client.get(format!("{base}/sonarr/api/v3/history")),
+            _ => client.get(format!("{base}/sonarr/api/v3/wanted/missing")),
+        };
+        tasks.spawn(async move {
+            let res = req.send().await.unwrap();
+            let status = res.status();
+            let body = res.bytes().await.unwrap();
+            (!status.is_success())
+                .then(|| (n % 8, status, String::from_utf8_lossy(&body).into_owned()))
+        });
+        if tasks.len() == 64
+            && let Some(failure) = tasks.join_next().await.unwrap().unwrap()
+        {
+            failures.push(failure);
+        }
+    }
+    while let Some(task) = tasks.join_next().await {
+        if let Some(failure) = task.unwrap() {
+            failures.push(failure);
+        }
+    }
+    eprintln!(
+        "200 mixed requests in {:?}, {} failures",
+        start.elapsed(),
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{:?}",
+        &failures[..failures.len().min(10)]
+    );
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let (tv, film) = tokio::join!(episode().send(), movie().send());
+    tx.rollback().await?;
+    for response in [tv?, film?] {
+        assert_eq!(response.status(), 503);
+        assert_eq!(response.headers()["retry-after"], "1");
+    }
+    Ok(())
+}

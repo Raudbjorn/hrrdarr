@@ -66,15 +66,7 @@ fn unavailable() -> Error {
 }
 impl From<libsql::Error> for Error {
     fn from(error: libsql::Error) -> Self {
-        // SQLite primary result codes also cover extended BUSY/LOCKED variants.
-        const SQLITE_BUSY: i32 = 5;
-        const SQLITE_LOCKED: i32 = 6;
-        let code = match error {
-            libsql::Error::SqliteFailure(code, _)
-            | libsql::Error::RemoteSqliteFailure(code, _, _) => Some(code & 0xff),
-            _ => None,
-        };
-        if matches!(code, Some(SQLITE_BUSY | SQLITE_LOCKED)) {
+        if crate::db::is_busy(&error) {
             unavailable()
         } else {
             storage()

@@ -11,7 +11,7 @@ pub(crate) use fs::scan as scan_fs;
 pub(crate) use fs::{directory_io, validate_path};
 pub(crate) use owned::{OwnedImport, prepare_owned};
 pub(crate) use scan_owned::{
-    SCAN_REVOKED, ScanChildAdmission, ScanChildStart, prepare_scan, start_scan,
+    MAPPING_RULES, SCAN_REVOKED, ScanChildAdmission, ScanChildStart, prepare_scan, start_scan,
 };
 
 // Share the existing descriptor-relative, no-symlink directory walk with root observations.
