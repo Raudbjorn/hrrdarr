@@ -383,7 +383,8 @@ export type EpisodeOutcome = { episode: EpisodeName; state: string; reason: stri
 const OUTCOME_ORDER: readonly ScanChild['disposition'][] = ['imported', 'already_imported', 'importing', 'ready', 'failed', 'cancelled', 'rejected'];
 /** The outcome of each episode of a download, from the best file that covers it. */
 export function episodeOutcomes(episodes: readonly EpisodeName[], files: readonly ScanChild[],
-  members: ReadonlyMap<string, readonly ScanChildMember[]>, scan: Pick<DownloadedScanCommand, 'inventory_revision' | 'completed_at'>): EpisodeOutcome[] {
+  members: ReadonlyMap<string, readonly ScanChildMember[]>, scan: Pick<DownloadedScanCommand, 'inventory_revision' | 'completed_at'>,
+  complete = true): EpisodeOutcome[] {
   return episodes.map(episode => {
     const [file] = files.filter(item => {
       const known = members.get(item.id);
@@ -392,6 +393,7 @@ export function episodeOutcomes(episodes: readonly EpisodeName[], files: readonl
     }).sort((a, b) => OUTCOME_ORDER.indexOf(a.disposition) - OUTCOME_ORDER.indexOf(b.disposition));
     if (file) return { episode, state: scanFileState(file), reason: scanFileReason(file) };
     if (scan.inventory_revision === 0 && scan.completed_at === null) return { episode, state: 'Waiting', reason: '' };
+    if (!complete) return { episode, state: 'Unknown', reason: 'This scan has more files than this page reads. Open the scan to see them all' };
     return { episode, state: 'Missing', reason: 'No file in this download was recognized as this episode' };
   });
 }

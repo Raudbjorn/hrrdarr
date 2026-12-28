@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, listDownloadedScanMembers, processDownloads } from './api';
-  import type { DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild, ScanChildMember } from './api.generated';
+  import type { Result } from './api';
+  import type { ApiPage, DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild, ScanChildMember } from './api.generated';
   import { formatInstant, formatSeconds } from './instant';
   import { formatBytes } from './backup-view';
   import { HISTORY_DEFAULT_LIMIT } from './history-view';
@@ -17,6 +18,7 @@
   // A pack is imported by a scan, one file at a time.
   let scan = $state<DownloadedScanCommand | null>(null), scanFiles = $state<ScanChild[]>([]);
   // The episodes of a selected file never change, so they are read once.
+  let allFiles = $state(true);
   let members = $state.raw(new Map<string, ScanChildMember[]>());
   let loading = $state(true), error = $state(''), refresh = $state(0);
   let retrying = $state(false), retryError = $state('');
@@ -33,8 +35,19 @@
   const target = $derived(receipt?.target);
   const diagnostic = $derived(processing && processingDiagnostic(processing));
   const reasons = $derived([...new Set([processing?.error_code, receipt?.error_code, ...(processing?.reasons ?? []), ...(receipt?.reasons ?? [])].filter(Boolean))]);
-  const SCAN_FILES = 100;
-  const episodes = $derived(scan && receipt?.target_name ? episodeOutcomes(receipt.target_name.episodes, scanFiles, members, scan) : []);
+  const SCAN_FILES = 100, SCAN_PAGES = 20;
+  // Every page of a list, up to a limit; `complete` is false when some rows were left out.
+  async function allPages<T>(read: (page: { limit: number; offset: number }) => Promise<Result<ApiPage<T>>>) {
+    const items: T[] = [];
+    for (let page = 0; page < SCAN_PAGES; page++) {
+      const result = await read({ limit: SCAN_FILES, offset: items.length });
+      if (!result.ok) return result;
+      items.push(...result.data.items);
+      if (items.length >= result.data.total || !result.data.items.length) return { ok: true, data: { items, complete: items.length >= result.data.total } } as const;
+    }
+    return { ok: true, data: { items, complete: false } } as const;
+  }
+  const episodes = $derived(scan && receipt?.target_name ? episodeOutcomes(receipt.target_name.episodes, scanFiles, members, scan, allFiles) : []);
   const date = (seconds: number) => formatSeconds(seconds);
 
   function matches(candidate: RssCandidate, row: DownloadProcessing) {
@@ -90,22 +103,25 @@
       if (!matches(candidate, row)) return finish(false, 'Import details do not match this receipt, client revision or library target.');
       processing = row;
       if (row.scan_command_id) {
-        const media = row.target.media_type;
+        const media = row.target.media_type, scanId = row.scan_command_id;
         const [parent, files] = await Promise.all([getDownloadedScanCommand(media, row.scan_command_id),
-          listDownloadedScanChildren(media, row.scan_command_id, { limit: SCAN_FILES })]);
+          allPages(page => listDownloadedScanChildren(media, scanId, page))]);
         if (stopped) return;
         if (!parent.ok || !files.ok) return finish(false, `Could not read the files of this download: ${parent.ok ? files.ok ? '' : files.error : parent.error}`);
         const listed = files.data.items.filter(file => file.kind === 'file');
+        let complete = files.data.complete;
         const known = new Map(members), unread = media === 'tv' ? listed.filter(file => file.selected && !known.has(file.id)) : [];
         for (const file of unread) {
-          const covered = await listDownloadedScanMembers(media, row.scan_command_id, file.id, { limit: 100 });
+          const covered = await allPages(page => listDownloadedScanMembers(media, scanId, file.id, page));
           if (stopped) return;
           if (!covered.ok) return finish(false, `Could not read the episodes of this download: ${covered.error}`);
           known.set(file.id, covered.data.items);
+          complete &&= covered.data.complete;
         }
         members = known;
         scan = parent.data;
         scanFiles = listed;
+        allFiles = complete;
       }
       if (row.status === 'imported' && row.operation_id) {
         if (document.hidden) return finish(true);
@@ -181,12 +197,12 @@
         <h3>Files in this download</h3>
         {#if coverage}<p>{coverage}</p>{/if}
         <ul>
-          {#each scanFiles as file (file.id)}
+          {#each scanFiles.slice(0, SCAN_FILES) as file (file.id)}
             {@const reason = scanFileReason(file)}
             <li><strong>{scanFileState(file)}</strong> · {file.relative_path || file.source_path.split('/').pop()}{#if reason}<small>{reason}</small>{/if}</li>
           {/each}
         </ul>
-        {#if scan.counts.entries > SCAN_FILES}<p>Only the first {SCAN_FILES} entries are listed here.</p>{/if}
+        {#if scanFiles.length > SCAN_FILES || !allFiles}<p>Only the first {Math.min(SCAN_FILES, scanFiles.length)} files are listed here.</p>{/if}
         <p><a href={scanHash(scan.media_type, scan.id)}>Open the scan</a>{#if scan.completed_at !== null && scan.coverage.missing > 0} to import what is missing once its files are in place{/if}.</p>
       </section>
     {/if}

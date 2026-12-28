@@ -50,9 +50,9 @@ INSERT INTO file_metadata(media_type,movie_file_id,quality_id) VALUES('movies',2
 INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);
 INSERT INTO snapshot_imports(application,fingerprint,schema_version) VALUES
 ('sonarr',lower(hex(zeroblob(32))),1),('radarr',lower(hex(zeroblob(32))),1);
-INSERT INTO snapshot_history_events(application,fingerprint,source_id,media_type,episode_id,movie_id,occurred_at,event_type,source_event_type,source_title,download_id)
-VALUES ('sonarr',lower(hex(zeroblob(32))),1,'episode',1,NULL,'2026-10-10 10:00:00','file_renamed',6,'tv','shared'),
-('radarr',lower(hex(zeroblob(32))),1,'movie',NULL,1,'2026-10-10 10:00:00','file_renamed',8,'movies','shared');
+INSERT INTO snapshot_history_events(application,fingerprint,source_id,media_type,episode_id,movie_id,occurred_at,event_type,source_event_type,source_title,download_id,quality_id,quality_revision_json,languages_json)
+VALUES ('sonarr',lower(hex(zeroblob(32))),1,'episode',1,NULL,'2026-10-10 10:00:00','file_renamed',6,'tv','shared',3,'{"version":2,"real":1,"is_repack":true}','[1]'),
+('radarr',lower(hex(zeroblob(32))),1,'movie',NULL,1,'2026-10-10 10:00:00','file_renamed',8,'movies','shared',3,'{"version":2,"real":1,"is_repack":true}','[1]');
 INSERT INTO snapshot_blocklist(application,fingerprint,source_id,facts_digest)
 SELECT application,fingerprint,source_id,fingerprint FROM snapshot_history_events;
 INSERT INTO blocklist_entries(application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol)
@@ -181,6 +181,14 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(events["totalRecords"], 1);
     let item = &events["records"][0];
     assert_eq!(item["sourceTitle"], media);
+    // The imported quality is below this owner's cutoff, even without a current file.
+    assert_eq!(item["quality"]["quality"]["id"], 3);
+    assert_eq!(
+        item["quality"]["revision"],
+        json!({"version":2,"real":1,"isRepack":true})
+    );
+    assert_eq!(item["languages"][0]["name"], "English");
+    assert_eq!(item["qualityCutoffNotMet"], true);
     assert_eq!(
         item["eventType"],
         if tv {
