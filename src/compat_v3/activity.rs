@@ -84,7 +84,18 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
         routes.push(("/api/v3/history/movie", get(events)));
         routes.push(("/api/v3/blocklist/movie", get(blocked)));
     }
+    // Large pages with nested titles share the memory budget of the complete lists.
     routes
+        .into_iter()
+        .map(|(path, route)| {
+            if library::budget::applies(path) {
+                let limit = axum::middleware::from_fn(library::budget::limit);
+                (path, route.layer(limit))
+            } else {
+                (path, route)
+            }
+        })
+        .collect()
 }
 
 fn bad() -> Failure {
@@ -135,17 +146,26 @@ impl Args {
     fn required_id(&mut self, key: &str) -> Result<i64> {
         self.id(key)?.ok_or_else(bad)
     }
-    fn flags(&mut self, app: &Application) -> Result<()> {
-        for key in if app.is_tv() {
-            &["includeSeries", "includeEpisode"][..]
-        } else {
-            &["includeMovie"][..]
-        } {
-            if self.take(key).is_some_and(|v| v != "false") {
-                return Err(bad());
-            }
+    fn flag(&mut self, key: &str) -> Result<bool> {
+        match self.take(key) {
+            None => Ok(false),
+            Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
+            Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
+            Some(_) => Err(bad()),
         }
-        Ok(())
+    }
+    fn embeds(&mut self, app: &Application) -> Result<Embeds> {
+        Ok(if app.is_tv() {
+            Embeds {
+                parent: self.flag("includeSeries")?,
+                episode: self.flag("includeEpisode")?,
+            }
+        } else {
+            Embeds {
+                parent: self.flag("includeMovie")?,
+                episode: false,
+            }
+        })
     }
     fn finish(self) -> Result<()> {
         if self.0.is_empty() {
@@ -155,6 +175,77 @@ impl Args {
         }
     }
 }
+fn weight(value: &Value) -> Result<usize> {
+    Ok(serde_json::to_vec(value).map_err(|_| unavailable())?.len())
+}
+/// Library resources a client asked to have nested in each record.
+#[derive(Clone, Copy, Default)]
+struct Embeds {
+    parent: bool,
+    episode: bool,
+}
+impl Embeds {
+    /// Nested titles are copied into every record, so the copies count towards the response limit.
+    async fn apply(self, app: &Application, records: &mut [Value]) -> Result<()> {
+        let mut bytes = 0;
+        for record in records.iter() {
+            bytes += weight(record)?;
+        }
+        let (owner, name) = if app.is_tv() {
+            ("seriesId", "series")
+        } else {
+            ("movieId", "movie")
+        };
+        for (wanted, key, name) in [
+            (self.parent, owner, name),
+            (self.episode, "episodeId", "episode"),
+        ] {
+            if !wanted {
+                continue;
+            }
+            let ids = records
+                .iter()
+                .filter_map(|r| r[key].as_i64())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let mut found = BTreeMap::new();
+            for ids in ids.chunks(NATIVE_PAGE) {
+                let rows = if name == "episode" {
+                    library::schedule::selected_episodes(app, ids.to_vec(), Default::default())
+                        .await?
+                } else {
+                    library::schedule::members(app, ids.to_vec()).await?
+                };
+                for row in rows {
+                    let id = row["id"].as_i64().ok_or_else(unavailable)?;
+                    found.insert(id, (weight(&row)?, row));
+                }
+            }
+            for record in records.iter_mut() {
+                // A title removed since the record was read stays absent.
+                if let Some((size, row)) = record[key].as_i64().and_then(|id| found.get(&id)) {
+                    bytes += size;
+                    if bytes > library::MAX_BYTES {
+                        return Err(library::too_large());
+                    }
+                    record[name] = row.clone();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Clients that read a whole list in one call ask for large pages. Serve what fits and report
+/// the page size that was used, as upstream does for out-of-range values.
+const MAX_PAGE: u32 = 1000;
+/// Titles one native library read returns.
+const NATIVE_PAGE: usize = 100;
+const MAX_OFFSET: u32 = 100_000;
+/// Records one unpaged array may hold.
+const MAX_ARRAY: usize = 10_000;
+
 struct Page {
     array: bool,
     number: u32,
@@ -166,7 +257,7 @@ struct Page {
 impl Page {
     fn new(q: &mut Args, array: bool, sort: &str) -> Result<Self> {
         let (number, limit, key, direction) = if array {
-            (1, 100, sort.into(), "descending".into())
+            (1, 1000, sort.into(), "descending".into())
         } else {
             (
                 q.take("page")
@@ -175,24 +266,25 @@ impl Page {
                     .map_err(|_| bad())?,
                 q.take("pageSize")
                     .unwrap_or_else(|| "10".into())
-                    .parse::<u16>()
-                    .map_err(|_| bad())?,
+                    .parse::<u32>()
+                    .map_err(|_| bad())?
+                    .min(MAX_PAGE) as u16,
                 q.take("sortKey").unwrap_or_else(|| sort.into()),
                 q.take("sortDirection")
                     .unwrap_or_else(|| "descending".into()),
             )
         };
-        if !(1..=100).contains(&limit) {
+        if limit == 0 {
             return Err(bad());
         }
         let offset = number
             .checked_sub(1)
             .and_then(|v| v.checked_mul(u32::from(limit)))
-            .filter(|v| *v <= 10000)
+            .filter(|v| *v <= MAX_OFFSET)
             .ok_or_else(bad)?;
         let asc = match direction.as_str() {
             "ascending" => true,
-            "descending" => false,
+            "descending" | "default" => false,
             _ => return Err(bad()),
         };
         Ok(Self {
@@ -204,23 +296,42 @@ impl Page {
             asc,
         })
     }
+    /// Keep a key this list can sort by, or fall back to its default like upstream.
+    fn sort_or(&mut self, supported: &[&str], default: &str) {
+        self.sort = supported
+            .iter()
+            .find(|key| key.eq_ignore_ascii_case(&self.sort))
+            .unwrap_or(&default)
+            .to_string();
+    }
+    /// Rows this response may hold.
+    fn wanted(&self) -> usize {
+        if self.array {
+            MAX_ARRAY
+        } else {
+            usize::from(self.limit)
+        }
+    }
     async fn render(
         self,
         app: &Application,
         resource: Resource,
         total: i64,
         items: Vec<(String, Value)>,
+        embeds: Embeds,
     ) -> Result {
         if self.array && total != items.len() as i64 {
             return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let (keys, mut records): (Vec<_>, Vec<_>) = items.into_iter().unzip();
-        for (record, id) in records
-            .iter_mut()
-            .zip(ids::resolve(app, resource, &keys).await?)
-        {
+        let mut issued = Vec::with_capacity(keys.len());
+        for keys in keys.chunks(1000) {
+            issued.extend(ids::resolve(app, resource, keys).await?);
+        }
+        for (record, id) in records.iter_mut().zip(issued) {
             record["id"] = json!(id);
         }
+        embeds.apply(app, &mut records).await?;
         if self.array {
             return Ok(Json(Value::Array(records)));
         }
@@ -335,25 +446,22 @@ fn et_allows(event_types: Option<&[i64]>, origin_type: i64) -> bool {
 async fn events(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
     let (query, event_types, raw_event_type_count) = take_event_types(query)?;
     let mut args = Args::new(query)?;
-    args.flags(&app)?;
+    let embeds = args.embeds(&app)?;
     let action = path.as_str().rsplit('/').next().ok_or_else(bad)?;
     if action != "history" && raw_event_type_count > 1 {
         return Err(bad());
     }
-    let page = Page::new(&mut args, action != "history", "date")?;
-    if page.asc || page.sort != "date" {
-        return Err(bad());
-    }
+    let mut page = Page::new(&mut args, action != "history", "date")?;
+    page.sort_or(&["date"], "date");
     if action == "history"
         && let Some(download) = args.take("downloadId")
     {
         args.finish()?;
-        return receipts::by_download(&app, page, download, event_types.as_deref()).await;
+        return receipts::by_download(&app, page, download, event_types.as_deref(), embeds).await;
     }
     let mut q = HistoryQuery {
         media_type: Some(app.domain),
-        limit: page.limit,
-        offset: page.offset,
+        oldest_first: Some(page.asc),
         ..HistoryQuery::default()
     };
     match action {
@@ -374,12 +482,15 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         _ => return Err(bad()),
     }
     args.finish()?;
+    q.limit = page.wanted() as u16;
+    q.offset = page.offset;
     let data = history::read_page_with_receipts(app.db.clone(), q, event_types)
         .await
         .map_err(Failure::native)?;
+    let (total, found) = (data.total, data.items);
     let mut items = vec![];
-    let parents = series_ids(&app, &data.items).await?;
-    for event in data.items {
+    let parents = series_ids(&app, &found).await?;
+    for event in found {
         let (key, media, mut record) = match event {
             HistoryEvent::NativeImport(e) => (
                 ids::digest(&("import", e.id))?,
@@ -423,12 +534,13 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         }
         items.push((key, record));
     }
-    page.render(&app, Resource::History, data.total, items)
+    page.render(&app, Resource::History, total, items, embeds)
         .await
 }
 async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
     let mut args = Args::new(query)?;
-    let page = Page::new(&mut args, path.as_str().ends_with("/movie"), "date")?;
+    let mut page = Page::new(&mut args, path.as_str().ends_with("/movie"), "date")?;
+    page.sort_or(&["date", "sourceTitle"], "date");
     let mut q = BlocklistQuery {
         media_type: Some(app.domain),
         series_ids: None,
@@ -436,16 +548,15 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
         protocols: None,
         sort: match page.sort.as_str() {
             "date" => BlocklistSort::Date,
-            "sourceTitle" => BlocklistSort::SourceTitle,
-            _ => return Err(bad()),
+            _ => BlocklistSort::SourceTitle,
         },
         sort_direction: if page.asc {
             BlocklistSortDirection::Asc
         } else {
             BlocklistSortDirection::Desc
         },
-        limit: page.limit,
-        offset: page.offset,
+        limit: 0,
+        offset: 0,
     };
     if page.array {
         q.movie_ids = Some(args.required_id("movieId")?.to_string())
@@ -458,11 +569,14 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
         }
     }
     args.finish()?;
+    q.limit = page.wanted() as u16;
+    q.offset = page.offset;
     let data = blocklist::read_page(app.db.clone(), q)
         .await
         .map_err(Failure::native)?;
+    let (total, found) = (data.total, data.items);
     let mut items = vec![];
-    for entry in data.items {
+    for entry in found {
         let mut row = json!({"date":entry.occurred_at,"sourceTitle":entry.source_title,"protocol":entry.protocol.unwrap_or(blocklist::BlocklistProtocol::Unknown)});
         match entry.target {
             BlocklistTarget::Tv {
@@ -484,7 +598,7 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
         }
         items.push((ids::digest(&entry.id)?, row));
     }
-    page.render(&app, Resource::Blocklist, data.total, items)
+    page.render(&app, Resource::Blocklist, total, items, Embeds::default())
         .await
 }
 
@@ -535,20 +649,28 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     let status_only = path.as_str().ends_with("/status");
     let details = path.as_str().ends_with("/details");
     let mut args = Args::new(query)?;
-    let page = Page::new(&mut args, details || status_only, "timeleft")?;
-    if !matches!(
-        page.sort.as_str(),
-        "timeleft" | "title" | "size" | "sizeleft" | "downloadClient" | "protocol" | "status"
-    ) {
-        return Err(bad());
-    }
+    let mut page = Page::new(&mut args, details || status_only, "timeleft")?;
+    page.sort_or(
+        &[
+            "timeleft",
+            "title",
+            "size",
+            "sizeleft",
+            "downloadClient",
+            "protocol",
+            "status",
+            "progress",
+        ],
+        "timeleft",
+    );
+    let mut embeds = Embeds::default();
     let mut include_unknown = details;
     let mut parent_id = None;
     let mut episode_id = None;
     let mut status_filter = None;
     let mut protocol_filter = None;
     if !status_only {
-        args.flags(&app)?;
+        embeds = args.embeds(&app)?;
         if details {
             parent_id = args.id(if app.is_tv() { "seriesId" } else { "movieId" })?;
             if app.is_tv() {
@@ -696,11 +818,16 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     if status_only {
         return Ok(counts.status());
     }
+    let done = |item: &Value| match (item["size"].as_f64(), item["sizeleft"].as_f64()) {
+        (Some(size), Some(left)) if size > 0.0 => 1.0 - left / size,
+        _ => 0.0,
+    };
     items.sort_by(|(a, x, t), (b, y, u)| {
         let k = page.sort.as_str();
         let cmp = match k {
             "timeleft" => t.cmp(u),
             "size" | "sizeleft" => x[k].as_u64().cmp(&y[k].as_u64()),
+            "progress" => done(x).total_cmp(&done(y)),
             _ => x[k].as_str().cmp(&y[k].as_str()),
         };
         (if page.asc { cmp } else { cmp.reverse() }).then_with(|| a.cmp(b))
@@ -716,6 +843,6 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         })
         .map(|(k, v, _)| (k, v))
         .collect();
-    page.render(&app, Resource::Queue, total as i64, selected)
+    page.render(&app, Resource::Queue, total as i64, selected, embeds)
         .await
 }

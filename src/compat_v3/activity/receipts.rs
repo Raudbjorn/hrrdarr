@@ -148,6 +148,7 @@ pub(super) async fn by_download(
     page: Page,
     download: String,
     event_types: Option<&[i64]>,
+    embeds: Embeds,
 ) -> Result {
     if download.is_empty()
         || download.len() > 256
@@ -194,7 +195,10 @@ pub(super) async fn by_download(
     }
     drop(rows);
     tx.commit().await?;
-    events.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    events.sort_by(|a, b| {
+        let newest = b.0.cmp(&a.0);
+        (if page.asc { newest.reverse() } else { newest }).then_with(|| a.1.cmp(&b.1))
+    });
     let total = events.len() as i64;
     let items = events
         .into_iter()
@@ -205,7 +209,8 @@ pub(super) async fn by_download(
             (key, record)
         })
         .collect();
-    page.render(app, Resource::History, total, items).await
+    page.render(app, Resource::History, total, items, embeds)
+        .await
 }
 
 async fn snapshots(

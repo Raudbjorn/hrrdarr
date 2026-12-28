@@ -229,6 +229,8 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
         .unwrap()
         .request(method.parse().unwrap(), format!("{base}{path}"))
         .header("content-type", "application/json")
+        // Only V3 interactive search reads this: poll it instead of holding the request open.
+        .header("prefer", "respond-async")
         .body(body.to_string())
         .send()
         .await

@@ -243,6 +243,9 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
         .unwrap()
         .request(method.parse().unwrap(), format!("{base}{path}"))
         .header("content-type", "application/json")
+        // V3 interactive searches wait for their results by default (#334); these tests step
+        // through the pending answers themselves.
+        .header("prefer", "respond-async")
         .body(body.to_string())
         .send()
         .await

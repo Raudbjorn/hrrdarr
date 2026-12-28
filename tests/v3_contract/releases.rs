@@ -38,8 +38,22 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
                 .0,
             400
         );
+        // Without a polling preference the first answer already holds the results.
+        let waited = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(50))
+            .build()
+            .unwrap()
+            .get(format!("{wire}{path}?{query}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(waited.status(), 200);
+        let waited = waited.text().await.unwrap();
+        let waited: Vec<Value> = serde_json::from_str(&waited).unwrap();
+        assert_eq!(waited.len(), 2);
         let offers = listed(&wire, &path, query).await;
-        assert_eq!(offers.len(), 2);
+        assert_eq!(offers, waited);
         assert_eq!(state.adds.lock().unwrap().len(), before);
         let chosen = offers
             .iter()

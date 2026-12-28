@@ -1019,18 +1019,21 @@ async fn read_page(c: &Connection, query: &ListQuery, now: i64) -> Result<Respon
         .into_response())
 }
 /// Reuse the native membership, monitoring and rank predicates when the
-/// consumer needs library resources in Wanted order rather than diagnostics.
+/// consumer needs library resources in Wanted order rather than diagnostics. `limit` is the
+/// caller's own bound, so one page comes from one snapshot.
 pub(crate) async fn ordered_targets(
     db: &Database,
     media: MediaDomain,
     kind: WantedKind,
     raw: &str,
+    limit: usize,
 ) -> std::result::Result<(i64, Vec<i64>), axum::response::Response> {
     async fn select(
         db: &Database,
         media: MediaDomain,
         kind: WantedKind,
         raw: &str,
+        limit: usize,
     ) -> Result<(i64, Vec<i64>)> {
         let query = parse_query(Some(raw), media, kind)?;
         let now = clock()?;
@@ -1055,7 +1058,7 @@ pub(crate) async fn ordered_targets(
         let mut rows = tx
             .query(
                 &format!("{cte} SELECT {id}{predicate}{order} LIMIT ? OFFSET ?"),
-                libsql::params![i64::from(query.limit), i64::from(query.offset)],
+                libsql::params![limit as i64, i64::from(query.offset)],
             )
             .await?;
         let mut ids = Vec::new();
@@ -1066,7 +1069,7 @@ pub(crate) async fn ordered_targets(
         tx.rollback().await?;
         Ok((total, ids))
     }
-    select(db, media, kind, raw)
+    select(db, media, kind, raw, limit)
         .await
         .map_err(axum::response::IntoResponse::into_response)
 }

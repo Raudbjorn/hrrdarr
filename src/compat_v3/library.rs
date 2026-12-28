@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod alttitle;
 mod browse;
-mod budget;
+pub(super) mod budget;
 mod collections;
 pub(super) mod command;
 mod covers;
@@ -176,14 +176,14 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
 const PAGE: usize = 200;
 const MAX_ITEMS: usize = 50_000;
 const MAX_SELECTORS: usize = 200;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 fn invalid() -> Failure {
     Failure::new(StatusCode::BAD_REQUEST)
 }
 fn unavailable() -> Failure {
     Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
-fn too_large() -> Failure {
+pub(super) fn too_large() -> Failure {
     Failure::new(StatusCode::PAYLOAD_TOO_LARGE)
 }
 fn positive(raw: &str) -> Result<i32> {
@@ -365,9 +365,8 @@ async fn library(
     let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
     if app.is_tv() {
-        if q.boolean("includeSeasonImages")? {
-            return Err(invalid());
-        }
+        // Season artwork is not stored, so either mode returns seasons without images.
+        q.boolean("includeSeasonImages")?;
     } else if id.is_none() {
         // Local cover caching is absent. Neither mode exposes a local cover URL.
         q.boolean("excludeLocalCovers")?;
