@@ -1546,7 +1546,7 @@ export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, strin
 
 export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
-export type PushRelease = { guid: string, title: string, published_at: string, size_bytes: number, category: number, download_url: string, seeders?: number, languages?: Array<string>, };
+export type PushRelease = { guid: string, title: string, published_at: string, size_bytes?: number, category: number, download_url: string, seeders?: number, languages?: Array<string>, };
 
 export type Quality = { id: number, name: string, source: string, resolution: number, modifier?: string, };
 
