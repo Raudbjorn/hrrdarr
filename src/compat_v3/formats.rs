@@ -64,9 +64,9 @@ fn take<T: serde::de::DeserializeOwned>(
     fields: &mut BTreeMap<String, Value>,
     key: &str,
 ) -> Result<T> {
-    let value = fields.remove(key).ok_or_else(|| {
-        refuse(key, format!("The field '{key}' is required"))
-    })?;
+    let value = fields
+        .remove(key)
+        .ok_or_else(|| refuse(key, format!("The field '{key}' is required")))?;
     serde_json::from_value(value).map_err(|e| Failure::value(e).on(key))
 }
 /// Guides and sync tools leave out fields that keep their upstream default.
@@ -90,7 +90,12 @@ fn refuse(property: &str, message: String) -> Failure {
 }
 impl Spec {
     fn convert(self) -> Result<Specification> {
-        let name: String = self.name.chars().filter(|c| !c.is_control()).take(64).collect();
+        let name: String = self
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
         self.condition()
             .map_err(|failure| failure.within(&format!("Condition '{name}'")))
     }
@@ -138,7 +143,12 @@ impl Spec {
             "ReleaseTypeSpecification" => C::ReleaseType {
                 value: take(&mut fields, "value")?,
             },
-            _ => return Err(refuse("implementation", "Unsupported condition type".into())),
+            _ => {
+                return Err(refuse(
+                    "implementation",
+                    "Unsupported condition type".into(),
+                ));
+            }
         };
         if !fields.is_empty() {
             return Err(Failure::unknown("field", fields.keys()));

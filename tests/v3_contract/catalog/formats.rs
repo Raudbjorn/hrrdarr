@@ -101,7 +101,11 @@ pub(super) async fn check(
     assert_eq!(client.delete(sparse).send().await?.status(), 200);
     // Upstream defaults a missing maximum to 0 and then refuses it, so name it instead.
     for (fields, property, message) in [
-        (json!([{"name":"min","value":2}]), "max", "Condition 'Odd': The field 'max' is required"),
+        (
+            json!([{"name":"min","value":2}]),
+            "max",
+            "Condition 'Odd': The field 'max' is required",
+        ),
         (
             json!([{"name":"max","value":2},{"name":"extra","value":1}]),
             "extra",

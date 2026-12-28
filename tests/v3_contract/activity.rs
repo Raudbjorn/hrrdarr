@@ -462,9 +462,9 @@ async fn check(tv: bool) -> Result<(), Error> {
 // write cannot stand in for a rejected create on the same mount.
 async fn preference_scope(client: &reqwest::Client, api: &str, tv: bool) {
     let (foreign, local_impl, other_impl) = if tv {
-        ("movies", "network", "studio")
+        ("movies", "NetworkSpecification", "StudioSpecification")
     } else {
-        ("tv", "studio", "network")
+        ("tv", "StudioSpecification", "NetworkSpecification")
     };
     for endpoint in ["autotagging", "autotagging/schema", "customfilter"] {
         let rejected = get(
