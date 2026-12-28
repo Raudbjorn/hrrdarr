@@ -2,7 +2,7 @@
 use super::*;
 use std::path::Path as FsPath;
 
-const MAX_EPISODES: i64 = 10_000;
+pub(super) const MAX_EPISODES: i64 = 10_000;
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize, PartialEq)]
@@ -236,7 +236,7 @@ pub(super) async fn plan(
         }
         (KodiTv, None) => formats::show(&tx, target.library_id, settings.options).await?,
         (KodiTv | WdtvTv | RoksboxTv, Some(id)) => {
-            formats::episode(&tx, consumer, target.library_id, id).await?
+            formats::episode(&tx, consumer, target.library_id, id, settings.options).await?
         }
         (KodiMovie | WdtvMovie | RoksboxMovie, None) => {
             formats::film(&tx, consumer, &target, settings.options).await?

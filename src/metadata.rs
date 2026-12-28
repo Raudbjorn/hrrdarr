@@ -188,6 +188,13 @@ pub struct SeriesDetails {
     pub imdb_id: Option<String>,
     pub seasons: Vec<i64>,
     pub episodes: Vec<EpisodeDetails>,
+    /// Keyed by season number and provider episode ID. Missing keys preserve sparse facts.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub season_posters: BTreeMap<i64, Option<String>>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub episode_stills: BTreeMap<i64, Option<String>>,
     /// Provider artwork for the artwork registry; never part of an API document. `None` is
     /// absent from the source document and preserves recorded sources.
     #[serde(skip)]
@@ -953,10 +960,13 @@ struct Show {
 #[serde(rename_all = "camelCase")]
 struct Season {
     season_number: i64,
+    images: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Episode {
+    #[serde(default, deserialize_with = "lenient")]
+    image: Option<String>,
     tvdb_id: i64,
     season_number: i64,
     episode_number: i64,
@@ -1017,6 +1027,32 @@ impl Show {
     fn details(mut self) -> Result<SeriesDetails> {
         let seasons = self.seasons.take().ok_or(MetadataError::InvalidResponse)?;
         let episodes = self.episodes.take().ok_or(MetadataError::InvalidResponse)?;
+        let season_posters = seasons
+            .iter()
+            .filter_map(|s| {
+                let images = s.images.as_ref()?.as_array()?;
+                let poster = images.iter().take(MAX_TITLE_IMAGES).find_map(|image| {
+                    if !image
+                        .get("coverType")?
+                        .as_str()?
+                        .eq_ignore_ascii_case("poster")
+                    {
+                        return None;
+                    }
+                    crate::artwork::raster_source(image.get("url")?.as_str()?)
+                });
+                Some((s.season_number, poster))
+            })
+            .collect();
+        let episode_stills = episodes
+            .iter()
+            .filter_map(|e| {
+                Some((
+                    e.tvdb_id,
+                    crate::artwork::raster_source(e.image.as_deref()?),
+                ))
+            })
+            .collect();
         // Wire timestamps normalize once; the complete DTO validator owns graph bounds.
         let season_ids = seasons
             .into_iter()
@@ -1074,6 +1110,8 @@ impl Show {
             year: summary.year,
             imdb_id: summary.imdb_id,
             seasons: season_ids,
+            season_posters,
+            episode_stills,
             episodes: details,
             images,
         }
@@ -1220,6 +1258,27 @@ impl Movie {
     fn details_for(mut self, country: &str) -> Result<MovieDetails> {
         // Older sources published one US certification. Never relabel that value
         // as a selected foreign region when the array is absent.
+        let regional_certifications_json = match self.certifications.as_deref() {
+            Some(values) if values.len() <= 256 => {
+                let mut ratings = BTreeMap::new();
+                for item in values {
+                    if item.country.len() == 2
+                        && item.country.bytes().all(|b| b.is_ascii_alphabetic())
+                        && let Ok(Some(value)) = canonical_scalar(item.certification.clone())
+                    {
+                        ratings
+                            .entry(item.country.to_ascii_lowercase())
+                            .or_insert(value);
+                    }
+                }
+                description::writer_facts(ratings)
+            }
+            None => canonical_scalar(self.certification.clone())
+                .ok()
+                .flatten()
+                .and_then(|v| description::writer_facts(BTreeMap::from([("us".into(), v)]))),
+            _ => None,
+        };
         let selected = match self.certifications {
             Some(values) if values.len() > 256 => return Err(MetadataError::InvalidResponse),
             Some(values) => values
@@ -1231,7 +1290,7 @@ impl Movie {
         };
         let collection = self.collection.normalize()?;
         let original_code = self.original_language.clone();
-        let description = movie_description(
+        let mut description = movie_description(
             original_code.as_deref(),
             self.original_title.take(),
             self.overview.take(),
@@ -1239,6 +1298,7 @@ impl Movie {
             self.ratings.take(),
             self.translations.take(),
         )?;
+        description.regional_certifications_json = regional_certifications_json;
         identity(self.tmdb_id)?;
         text(&self.title, 1024, false)?;
         let year = self.year.filter(|year| *year != 0);
@@ -1371,6 +1431,8 @@ fn movie_description(
     let original_title =
         blank_is_none(original_title, MAX_ORIGINAL_TITLE_BYTES, false).unwrap_or_default();
     MovieDescription {
+        regional_certifications_json: None,
+        localized_plots_json: description::localized_plots(translations.as_deref()),
         translations: description::with_original(
             description::translations(translations).unwrap_or_default(),
             original_language,
@@ -1464,6 +1526,18 @@ impl SeriesDetails {
             {
                 text(value, 128, false)?;
             }
+        }
+        if self.season_posters.keys().any(|key| !seasons.contains(key))
+            || self.episode_stills.keys().any(|key| !ids.contains(key))
+        {
+            return Err(MetadataError::InvalidResponse);
+        }
+        for source in self
+            .season_posters
+            .values_mut()
+            .chain(self.episode_stills.values_mut())
+        {
+            *source = source.as_deref().and_then(crate::artwork::raster_source);
         }
         Ok(self)
     }

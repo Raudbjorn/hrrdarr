@@ -138,73 +138,113 @@ pub(super) async fn episode(
     consumer: Consumer,
     id: i64,
     episode_id: i64,
+    options: ConsumerOptions,
 ) -> Result<Document> {
     if episode_id <= 0 {
         return Err(invalid());
     }
-    let sql=format!("SELECT s.path,s.title,e.title,e.season,e.number,e.air_date,e.overview,e.tvdb_id,
-            coalesce(e.runtime,s.runtime),s.genres_json,f.path,
+    let sql=format!("SELECT s.path,s.title,s.genres_json,f.path,f.id,
             (SELECT count(*) FROM episodes other WHERE other.episode_file_id=f.id)
         FROM series s JOIN episodes e ON e.series_id=s.id JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=s.id
         WHERE s.id=? AND e.id=? AND length(CAST(f.path AS BLOB))<=4096 AND length(CAST(s.path AS BLOB))<=4096
-        AND length(CAST(s.title AS BLOB))<=4096 AND length(CAST(e.title AS BLOB))<=4096
-        AND length(CAST(coalesce(e.overview,'') AS BLOB))<=65536 AND length(CAST(coalesce(e.air_date,'') AS BLOB))<=64
-        AND {}",crate::media_files::active_file_sql("tv"));
-    let r = c
+        AND length(CAST(s.title AS BLOB))<=4096 AND {}",crate::media_files::active_file_sql("tv"));
+    let file = c
         .query(&sql, params![id, episode_id])
         .await?
         .next()
         .await?
         .ok_or_else(missing)?;
-    // One document per episode file: a file shared by several episodes needs a multi-episode
-    // document this format does not write yet.
-    if r.get::<i64>(11)? != 1 {
-        return Err(Error(StatusCode::CONFLICT, "metadata_shared_episode_file"));
+    let series = xml(&file.get::<String>(1)?)?;
+    let count: i64 = file.get(5)?;
+    if !(1..=render::MAX_EPISODES).contains(&count) {
+        return Err(invalid());
     }
-    let series = xml(&r.get::<String>(1)?)?;
-    let title = xml(&r.get::<String>(2)?)?;
-    let season: i64 = r.get(3)?;
-    let episode: i64 = r.get(4)?;
-    let date: Option<String> = r.get(5)?;
-    let summary: Option<String> = r.get(6)?;
-    let (ext, content) = match consumer {
-        KodiTv => {
-            let aired = optional("aired", date)?;
-            let plot = optional("plot", summary)?;
-            let unique = identifier("tvdb", r.get(7)?);
-            (
-                "nfo",
+    let mut rows=c.query("SELECT e.title,e.season,e.number,e.air_date,e.overview,e.tvdb_id,
+            coalesce(e.runtime,s.runtime),i.url
+        FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN episode_stills i ON i.episode_id=e.id
+        WHERE e.series_id=? AND e.episode_file_id=? AND length(CAST(e.title AS BLOB))<=4096
+        AND length(CAST(coalesce(e.overview,'') AS BLOB))<=65536 AND length(CAST(coalesce(e.air_date,'') AS BLOB))<=64
+        ORDER BY e.season,e.number,e.id LIMIT ?",params![id,file.get::<i64>(4)?,count]).await?;
+    // One XML fragment per occupant. Reject a filtered or oversized row instead of writing a partial file.
+    let mut content = String::new();
+    let ext = if matches!(consumer, KodiTv) {
+        "nfo"
+    } else {
+        "xml"
+    };
+    let genre = if matches!(consumer, KodiTv) {
+        String::new()
+    } else {
+        genres(file.get(2)?, false)?
+    };
+    for _ in 0..count {
+        let r = rows.next().await?.ok_or_else(invalid)?;
+        let title = xml(&r.get::<String>(0)?)?;
+        let season: i64 = r.get(1)?;
+        let episode: i64 = r.get(2)?;
+        let date: Option<String> = r.get(3)?;
+        let summary: Option<String> = r.get(4)?;
+        let fragment = match consumer {
+            KodiTv => {
+                let aired = optional("aired", date)?;
+                let plot = optional("plot", summary)?;
+                let unique = identifier("tvdb", r.get(5)?);
+                let thumb = if options.on(Opt::EpisodeImageThumb) {
+                    // Even an admitted artwork URL may contain private query parameters.
+                    let url = r
+                        .get::<Option<String>>(7)?
+                        .as_deref()
+                        .and_then(crate::artwork::admit)
+                        .filter(|u| u.query().is_none())
+                        .map(|u| u.to_string());
+                    optional("thumb", url)?
+                } else {
+                    String::new()
+                };
                 format!(
-                    "<episodedetails><title>{title}</title><season>{season}</season><episode>{episode}</episode>{aired}{plot}{unique}</episodedetails>\n"
-                ),
-            )
-        }
-        WdtvTv => {
-            let aired = optional("firstaired", date)?;
-            let overview = optional("overview", summary)?;
-            let genre = genres(r.get(9)?, false)?;
-            (
-                "xml",
+                    "<episodedetails><title>{title}</title><season>{season}</season><episode>{episode}</episode>{aired}{plot}{unique}{thumb}</episodedetails>\n"
+                )
+            }
+            WdtvTv => {
+                let aired = optional("firstaired", date)?;
+                let overview = optional("overview", summary)?;
                 format!(
                     "<details><id>{id}</id><title>{series} - {season}x{episode:02} - {title}</title><series_name>{series}</series_name><episode_name>{title}</episode_name><season_number>{season:02}</season_number><episode_number>{episode:02}</episode_number>{aired}{genre}{overview}</details>\n"
-                ),
-            )
-        }
-        RoksboxTv => {
-            let aired = optional("year", date)?;
-            let plot = optional("description", summary)?;
-            let duration = number("length", r.get(8)?);
-            let genre = genres(r.get(9)?, false)?;
-            (
-                "xml",
+                )
+            }
+            RoksboxTv => {
+                let aired = optional("year", date)?;
+                let plot = optional("description", summary)?;
+                let duration = number("length", r.get(6)?);
                 format!(
                     "<video><title>{series} - {season}x{episode} - {title}</title>{aired}{genre}{plot}{duration}</video>\n"
-                ),
-            )
+                )
+            }
+            _ => return Err(invalid()),
+        };
+        if content.len() + fragment.len() > render::MAX_BYTES {
+            return Err(invalid());
         }
-        _ => return Err(invalid()),
-    };
-    Document::companion(r.get(0)?, r.get(10)?, ext, content)
+        content.push_str(&fragment);
+    }
+    Document::companion(file.get(0)?, file.get(3)?, ext, content)
+}
+
+fn localized(language: i32, entries: impl Iterator<Item = (String, String)>) -> Option<String> {
+    entries
+        .filter(|(code, _)| {
+            crate::languages::iso_language_id(crate::api::MediaDomain::Movies, code)
+                == Some(language)
+        })
+        .min_by_key(|(code, _)| code.len())
+        .map(|(_, text)| text)
+}
+
+fn labels(json: Option<String>) -> Result<std::collections::BTreeMap<String, String>> {
+    match json {
+        Some(json) => serde_json::from_str(&json).map_err(|_| invalid()),
+        None => Ok(Default::default()),
+    }
 }
 
 pub(super) async fn film(
@@ -215,11 +255,46 @@ pub(super) async fn film(
 ) -> Result<Document> {
     let id = target.library_id;
     let r=c.query("SELECT m.path,d.title,d.tmdb_id,d.year,d.imdb_id,d.runtime,d.genres_json,f.path,d.studio,d.certification,
-         (SELECT CASE WHEN count(*)=1 THEN min(k.title) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id AND length(CAST(k.title AS BLOB))<=4096),d.overview
+         (SELECT CASE WHEN count(*)=1 THEN min(k.title) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id AND length(CAST(k.title AS BLOB))<=4096),d.overview, d.translations_json, d.localized_plots_json, d.regional_certifications_json, d.original_title,d.original_language
         FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id WHERE m.id=?
         AND length(CAST(m.path AS BLOB))<=4096 AND length(CAST(coalesce(f.path,'') AS BLOB))<=4096
         AND length(CAST(d.title AS BLOB))<=4096 AND length(CAST(coalesce(d.imdb_id,'') AS BLOB))<=128",[id]).await?.next().await?.ok_or_else(missing)?;
-    let title = xml(&r.get::<String>(1)?)?;
+    let mut title: String = r.get(1)?;
+    let mut overview: Option<String> = r.get(11)?;
+    if let Some(language) = options
+        .movie_metadata_language
+        .filter(|_| matches!(consumer, KodiMovie))
+    {
+        let selected = if language == -2 {
+            r.get::<Option<i32>>(16)?
+        } else {
+            Some(language)
+        };
+        if let Some(language) = selected {
+            if let Some(data) = r.get::<Option<String>>(12)? {
+                let translations =
+                    crate::metadata::description::parse_translations(&data).ok_or_else(invalid)?;
+                if let Some(text) = localized(
+                    language,
+                    translations.into_iter().map(|t| (t.language, t.title)),
+                ) {
+                    title = text;
+                }
+            }
+            overview = localized(language, labels(r.get(13)?)?.into_iter()).or(overview);
+        }
+        if language == -2
+            && let Some(original) = r.get::<Option<String>>(15)?
+        {
+            title = original;
+        }
+    }
+    let title = xml(&title)?;
+    let certification = match options.certification_country() {
+        Some(country) => labels(r.get(14)?)?.remove(country),
+        None => r.get(9)?,
+    };
+    let mpaa = optional("mpaa", certification)?;
     let genre = genres(r.get(6)?, matches!(consumer, KodiMovie))?;
     let (ext, out) = match consumer {
         KodiMovie => {
@@ -238,9 +313,9 @@ pub(super) async fn film(
                 }
                 out.push_str(&number("year", r.get(3)?));
                 out.push_str(&number("runtime", r.get(5)?));
-                out.push_str(&optional("plot", r.get(11)?)?);
+                out.push_str(&optional("plot", overview)?);
                 out.push_str(&optional("studio", r.get(8)?)?);
-                out.push_str(&optional("mpaa", r.get(9)?)?);
+                out.push_str(&mpaa);
                 if let Some(set) = r.get::<Option<String>>(10)?
                     && options.on(Opt::CollectionName)
                 {
@@ -268,17 +343,16 @@ pub(super) async fn film(
             ("nfo", out)
         }
         WdtvMovie => {
-            let overview = optional("overview", r.get(11)?)?;
+            let overview = optional("overview", overview)?;
             (
                 "xml",
                 format!(
-                    "<details><id>{id}</id><title>{title}</title>{genre}{overview}</details>\n"
+                    "<details><id>{id}</id><title>{title}</title>{genre}{mpaa}{overview}</details>\n"
                 ),
             )
         }
         RoksboxMovie => {
             let year = number("year", r.get(3)?);
-            let mpaa = optional("mpaa", r.get(9)?)?;
             let description = optional("description", r.get(11)?)?;
             let duration = number("length", r.get(5)?);
             (

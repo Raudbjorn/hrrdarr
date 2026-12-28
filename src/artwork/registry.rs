@@ -11,6 +11,42 @@ pub const ORPHAN_RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// A served entry older than this is revalidated with the provider even without a refresh.
 pub(super) const REVALIDATE_AFTER_SECONDS: i64 = 30 * 24 * 60 * 60;
 
+/// The series graph is already reconciled and validated. Only explicitly supplied keys
+/// replace or clear artwork. Resolve the provider episode ID inside this same write transaction.
+pub(crate) async fn record_tv_sources(
+    c: &Connection,
+    series_id: i64,
+    posters: &BTreeMap<i64, Option<String>>,
+    stills: &BTreeMap<i64, Option<String>>,
+) -> libsql::Result<()> {
+    if !posters.is_empty() {
+        let sources = serde_json::json!(posters).to_string();
+        c.execute("DELETE FROM season_posters WHERE series_id=? AND season IN (SELECT CAST(key AS INTEGER) FROM json_each(?) WHERE value IS NULL)", params![series_id,sources.as_str()]).await?;
+        c.execute(
+            "INSERT INTO season_posters(series_id,season,url)
+            SELECT ?,CAST(key AS INTEGER),value FROM json_each(?) WHERE value IS NOT NULL
+            ON CONFLICT(series_id,season) DO UPDATE SET url=excluded.url WHERE url<>excluded.url",
+            params![series_id, sources],
+        )
+        .await?;
+    }
+    if !stills.is_empty() {
+        let sources = serde_json::json!(stills).to_string();
+        c.execute(
+            "DELETE FROM episode_stills WHERE episode_id IN (
+            SELECT e.id FROM json_each(?) j CROSS JOIN episodes e ON e.tvdb_id=CAST(j.key AS INTEGER)
+            WHERE e.series_id=? AND j.value IS NULL)",
+            params![sources.as_str(), series_id],
+        )
+        .await?;
+        c.execute("INSERT INTO episode_stills(episode_id,url)
+            SELECT e.id,j.value FROM json_each(?) j CROSS JOIN episodes e ON e.tvdb_id=CAST(j.key AS INTEGER)
+            WHERE e.series_id=? AND j.value IS NOT NULL
+            ON CONFLICT(episode_id) DO UPDATE SET url=excluded.url WHERE url<>excluded.url",params![sources,series_id]).await?;
+    }
+    Ok(())
+}
+
 /// Replaces `owner`'s complete source set inside the caller's transaction.
 ///
 /// Each `(cover, url)` must name a cover the owner's domain supports and an admitted URL
