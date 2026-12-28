@@ -1987,7 +1987,7 @@ export type WantedSearchCommand = { target: MediaTarget, command_id: string, };
 
 export type WantedSearchInput = { request_id: string, kind: WantedKind, selection: WantedSelection, indexer_id: string, indexer_revision: number, client_selection: ClientSelection, priority: CommandPriority, };
 
-export type WantedSearchReceipt = { request_id: string, media_type: MediaDomain, kind: WantedKind, replayed: boolean, matched: number | null, skipped_active: number | null, admitted: number, commands: Array<WantedSearchCommand>, };
+export type WantedSearchReceipt = { request_id: string, media_type: MediaDomain, kind: WantedKind, replayed: boolean, matched: number | null, skipped_active: number | null, deferred: number, admitted: number, commands: Array<WantedSearchCommand>, };
 
 export type WantedSelection = { "kind": "ids", ids: Array<number>, } | { "kind": "series", series_id: number, } | { "kind": "season", series_id: number, season: number, } | { "kind": "all", monitored: WantedMonitored, availability?: WantedAvailability, };
 

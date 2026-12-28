@@ -851,6 +851,7 @@ pub(crate) struct WantedAdmission {
     pub replayed: bool,
     pub matched: Option<u32>,
     pub skipped_active: Option<u32>,
+    pub deferred: u32,
     pub children: Vec<WantedChild>,
 }
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -950,7 +951,7 @@ async fn wanted_receipt(
 ) -> Result<Option<WantedAdmission>> {
     let Some(row) = c
         .query(
-            "SELECT media_type,digest,matched,skipped_active FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
+            "SELECT media_type,digest,matched,skipped_active,deferred FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
             params![request_id.to_string(), now],
         )
         .await?
@@ -1007,6 +1008,7 @@ async fn wanted_receipt(
         replayed: true,
         matched: Some(matched as u32),
         skipped_active: Some(skipped as u32),
+        deferred: u32::try_from(row.get::<i64>(4)?).map_err(|_| bad())?,
         children,
     }))
 }
@@ -1040,7 +1042,7 @@ where
         priority,
         skip_active,
         None,
-        select,
+        async move |c: &Connection, now| Ok((select(c, now).await?, None)),
     )
     .await
 }
@@ -1058,7 +1060,7 @@ pub(crate) async fn admit_wanted_scoped<F>(
     select: F,
 ) -> Result<WantedAdmission>
 where
-    F: AsyncFnOnce(&Connection, i64) -> Result<Vec<i64>>,
+    F: AsyncFnOnce(&Connection, i64) -> Result<(Vec<i64>, Option<u32>)>,
 {
     let media = source.media_type;
     let source = source.normalize()?;
@@ -1126,6 +1128,7 @@ where
                 replayed: true,
                 matched: None,
                 skipped_active: None,
+                deferred: 0,
                 children,
             });
         }
@@ -1136,7 +1139,7 @@ where
         )
         .await?;
         preflight(&tx, client, source, mode).await?;
-        let mut ids = select(&*tx, timestamp).await?;
+        let (mut ids, list_total) = select(&*tx, timestamp).await?;
         let mut seen = std::collections::BTreeSet::new();
         ids.retain(|id| seen.insert(*id));
         if ids.len() > MAX_WANTED_TARGETS {
@@ -1163,9 +1166,16 @@ where
             }
             ids.retain(|id| !active.contains(id));
         }
-        if command_capacity(&tx).await? + ids.len() as i64 > MAX_COMMANDS {
-            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+        let skipped = matched - ids.len();
+        let free = (MAX_COMMANDS - command_capacity(&tx).await?).max(0) as usize;
+        if ids.len() > free {
+            if list_total.is_none() || free == 0 {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+            }
+            ids.truncate(free);
         }
+        let matched = skipped + ids.len();
+        let deferred = list_total.unwrap_or(matched as u32) - matched as u32;
         let live = tx
             .query(
                 "SELECT count(*),coalesce(sum(admitted),0) FROM wanted_search_receipts WHERE expires_at>?",
@@ -1200,7 +1210,7 @@ where
         // Same transaction as the children: either the whole admission and its receipt exist, or
         // neither does. An empty result is recorded like any other.
         tx.execute(
-            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at,deferred)VALUES(?,?,?,?,?,?,?,?,?)",
             params![
                 request_id.to_string(),
                 domain(media),
@@ -1209,7 +1219,8 @@ where
                 (matched - ids.len()) as i64,
                 ids.len() as i64,
                 timestamp,
-                timestamp + WANTED_RECEIPT_SECONDS
+                timestamp + WANTED_RECEIPT_SECONDS,
+                i64::from(deferred)
             ],
         )
         .await?;
@@ -1223,7 +1234,8 @@ where
         Ok(WantedAdmission {
             replayed: false,
             matched: Some(matched as u32),
-            skipped_active: Some((matched - ids.len()) as u32),
+            skipped_active: Some(skipped as u32),
+            deferred,
             children,
         })
     }
