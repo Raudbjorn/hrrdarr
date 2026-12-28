@@ -453,6 +453,19 @@ async fn check(tv: bool) -> Result<(), Error> {
             .await?;
         assert_eq!(rows.next().await?.unwrap().get::<i64>(0)?, 1);
         drop(rows);
+        write(client.put(&detail), json!({"seasonFolder":false}), 202).await;
+        let mut rows = conn
+            .query(
+                "SELECT count(*) FROM library_settings WHERE series_id=? AND season_folder=0",
+                [new_id],
+            )
+            .await?;
+        assert_eq!(
+            rows.next().await?.unwrap().get::<i64>(0)?,
+            1,
+            "an explicit false is saved"
+        );
+        drop(rows);
         write(client.put(&detail), json!({"monitored":false}), 202).await;
     }
     write(client.put(&detail), json!({"id":7,"monitored":true}), 400).await;

@@ -906,7 +906,12 @@ async fn edit(
         .0;
     // Permit a client to PUT a retrieved resource, without treating changes to
     // read-only metadata, identities, paths or unknown fields as successful.
-    fields.retain(|key, value| current.get(key) != Some(value));
+    // An unset season-folder choice reads as false. A whole resource written back leaves it unset;
+    // a partial body names only what it changes, so false there is a choice.
+    let partial = !fields.contains_key("title");
+    fields.retain(|key, value| {
+        current.get(key) != Some(value) || (partial && key == "seasonFolder")
+    });
     if !fields.is_empty() {
         let patch = settings(fields, false)?;
         native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
