@@ -729,6 +729,7 @@ mod covers;
 mod credits;
 mod failures;
 mod file_deletion;
+mod instants;
 mod long_lists;
 mod lookup;
 mod manual;

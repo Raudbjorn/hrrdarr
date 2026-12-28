@@ -355,6 +355,7 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 - `api.081–084` separate movie and catalog identities for aliases, [collection policy and exclusions](../../tests/v3_contract/library/collections.rs), [credits](../../tests/v3_contract/library/credits.rs) and [local companion files](../../tests/v3_contract/system/extras.rs). No external client or complete provider equivalence is established.
 - `api.071–072`, `api.080` and `api.088–089` return complete lists without paging, as the pinned clients expect ([#367][i367]). The [adapter](../../src/compat_v3/library.rs) reads pages of 200 inside one transaction and answers 413 above 50,000 items or 64 MiB. [Large libraries](../../tests/v3_contract/library/long_lists.rs) cover 1,205 titles per application and 1,200 episodes with files.
 - Two [slots](../../src/compat_v3/library/budget.rs) bound how many complete lists are in memory together across both applications ([#367][i367]). A list that finds none within the request timeout answers 503.
+- Air, release, file and membership times are returned as RFC 3339 UTC, while `airDate` stays a plain date ([#362][i362]). [Every timed library and calendar route](../../tests/v3_contract/library/instants.rs) is checked with zoneless stored values.
 
 **Release decisions and profiles ([#136][i136]).** The [route checks](../../tests/v3_contract/system.rs) compare 35 decision operations per mount with this manifest. At `88dea48d73b679b2a77feba25d8d3e02401efd10`, `cargo test --locked --test v3_contract` passed all 44 tests with both pinned schemas, including api.104–106 and api.112–114. [Parsing](../../tests/v3_contract/library/parse.rs) distinguishes TV packs, multiple episodes, ambiguous matches and movie remakes with editions. [Profile and size writes](../../tests/v3_contract/activity/edits.rs), [quality profiles](../../tests/v3_contract/catalog.rs) and [format edits](../../tests/v3_contract/catalog/formats.rs) exercise independent catalog edits, bulk validation, delay ordering, TV pack rules and movie languages. Sonarr returns 202 on bulk quality updates despite the inventory's 200. Radarr returns 200. Both mounts preserve the native indexer restriction on a release profile. A write cannot drop it, replace it or flatten an unresolved or multi-indexer rule. The movie adapter also refuses to erase hidden size settings.
 
@@ -1097,6 +1098,7 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i370]: https://github.com/Raudbjorn/hrrdarr/issues/370
 [i387]: https://github.com/Raudbjorn/hrrdarr/issues/387
 [i393]: https://github.com/Raudbjorn/hrrdarr/issues/393
+[i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
 
@@ -1159,5 +1161,6 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i370]: https://github.com/Raudbjorn/hrrdarr/issues/370
 [i387]: https://github.com/Raudbjorn/hrrdarr/issues/387
 [i393]: https://github.com/Raudbjorn/hrrdarr/issues/393
+[i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398

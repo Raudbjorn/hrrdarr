@@ -80,7 +80,7 @@ pub(in crate::v3) async fn add(
             "id":item.id, "title":item.title, "tmdbId":item.tmdb_id, "year":item.year,
             "imdbId":item.imdb_id, "path":item.path, "monitored":item.monitored,
             "qualityProfileId":item.settings.quality_profile_id, "tags":item.tag_ids,
-            "minimumAvailability":minimum, "added":item.settings.added,
+            "minimumAvailability":minimum, "added":instant(item.settings.added),
             "runtime":item.runtime, "isAvailable":item.is_available,
             "hasFile":false, "movieFileId":0, "sizeOnDisk":0
         }))?;
