@@ -242,6 +242,21 @@ pub(super) fn requires_client_key(path: &str) -> bool {
     matches!(path.split('/').nth(1), Some("sonarr" | "radarr"))
 }
 
+/// `/sonarr` or `/radarr` when the path is under that application's V3 API.
+pub(super) fn v3_domain(path: &str) -> Option<crate::api::MediaDomain> {
+    let (app, rest) = path.strip_prefix('/')?.split_once('/')?;
+    let domain = match app {
+        "sonarr" => crate::api::MediaDomain::Tv,
+        "radarr" => crate::api::MediaDomain::Movies,
+        _ => return None,
+    };
+    (rest == "api/v3" || rest.starts_with("api/v3/")).then_some(domain)
+}
+/// Liveness for container health checks and monitors, which should not have to hold a key.
+pub(super) fn is_ping(path: &str) -> bool {
+    matches!(path, "/ping" | "/sonarr/ping" | "/radarr/ping")
+}
+
 fn application_for(path: &str) -> Option<KeyApplication> {
     if let Some(rest) = path.strip_prefix("/api/v1/") {
         return (rest != "auth" && !rest.starts_with("auth/")).then_some(KeyApplication::Native);
@@ -253,7 +268,7 @@ fn application_for(path: &str) -> Option<KeyApplication> {
         if let Some(rest) = path
             .strip_prefix('/')
             .and_then(|p| p.strip_prefix(app.name()))
-            && (matches!(rest, "/ping" | "/api" | "/api/v3")
+            && (matches!(rest, "/api" | "/api/v3")
                 || rest.starts_with("/api/v3/")
                 || crate::v3::calendar_paths(domain).contains(&rest))
         {

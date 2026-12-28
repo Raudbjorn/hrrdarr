@@ -456,8 +456,26 @@ General, or when you select **Hide key**. Keep it out of URLs, shell history and
 | Application | Accepted routes |
 | --- | --- |
 | Native | `/api/v1/` excluding the `auth` subtree |
-| Sonarr | `/sonarr/api`, `/sonarr/ping`, `/sonarr/api/v3` and its descendants |
-| Radarr | `/radarr/api`, `/radarr/ping`, `/radarr/api/v3` and its descendants |
+| Sonarr | `/sonarr/api`, `/sonarr/api/v3` and its descendants |
+| Radarr | `/radarr/api`, `/radarr/api/v3` and its descendants |
+
+`GET` and `HEAD` on `/ping`, `/sonarr/ping` and `/radarr/ping` need no key. They answer
+`{"status":"OK"}`, or 503 when the database cannot be read, and nothing else. Use them for
+container health checks and uptime monitors.
+
+Browser dashboards on another origin can call both V3 APIs with a key. Preflight requests need no
+key, and every V3 reply, refusals included, sends `Access-Control-Allow-Origin: *` without
+`Allow-Credentials`. The session cookie is dropped from cross-origin V3 writes, so operator-only
+actions stay on hrrdarr's own origin. The native API has no CORS headers.
+
+V3 replies carry `X-Application-Version`. It and `version` in `system/status` name the application
+release whose contract is offered (Sonarr 4.0.16.0, Radarr 6.0.4.0), because clients refuse or
+downgrade below their minimum. `packageVersion` is hrrdarr's own version. `urlBase` is the mount
+including any configured base, for example `/media/sonarr`.
+
+Every reply sends `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`. Pages also
+send a `Content-Security-Policy` limited to hrrdarr's own files, and cannot be framed. Bundle files
+are gzip-compressed on request; API replies are not.
 
 Prefer a single `X-Api-Key` header. Sonarr and Radarr also accept the `apikey` query
 parameter and raw or Bearer `Authorization`. The first carrier present wins in query,
