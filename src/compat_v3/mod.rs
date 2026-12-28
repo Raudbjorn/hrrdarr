@@ -26,6 +26,7 @@ mod library;
 mod mappings;
 mod preferences;
 mod providers;
+mod release_facts;
 mod releases;
 mod system;
 mod tag_details;

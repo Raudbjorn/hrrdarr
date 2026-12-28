@@ -45,6 +45,7 @@ use axum::{
     routing::MethodRouter,
 };
 use ids::Resource;
+use release_facts::ReleaseFacts;
 use std::collections::BTreeMap;
 
 pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<Application>)> {
@@ -577,7 +578,10 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
 // Keep one row per episode for TV packs and one row per movie for films.
 const QUEUE_SQL:&str="
  SELECT p.id,p.implementation,p.name,j.value,r.movie_id,e.series_id,e.episode_id,
-        EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
+        EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id),
+        s.observed_at,r.title,r.created_at,i.name,d.status,d.error_code,x.season,
+        CASE WHEN s.media_type='tv' THEN x.episode_file_id IS NOT NULL
+             ELSE EXISTS(SELECT 1 FROM movie_files m WHERE m.movie_id=r.movie_id) END
  FROM download_refresh_snapshots s
  JOIN providers p ON p.id=s.provider_id AND p.enabled=1 AND p.revision=s.provider_revision
  JOIN provider_scopes sc ON sc.provider_id=p.id AND sc.media_type=s.media_type
@@ -586,7 +590,40 @@ const QUEUE_SQL:&str="
      AND r.media_type=s.media_type AND r.status='observed' AND r.observed_hash=json_extract(j.value,'$.hash')
      AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+ LEFT JOIN episodes x ON x.id=e.episode_id
+ LEFT JOIN providers i ON i.id=r.indexer_id
+ LEFT JOIN download_processing d ON d.candidate_id=r.id
  WHERE s.media_type=? LIMIT 1001";
+/// Upstream `TrackedDownloadState` for one client item and its import progress.
+/// An import that stopped with an error keeps its `importing` status until someone resumes it.
+fn tracked_state(
+    status: &str,
+    completed: bool,
+    processing: Option<&str>,
+    error: Option<&str>,
+) -> &'static str {
+    match (status, processing) {
+        ("failed", _) => "failed",
+        (_, Some("importing")) if error.is_some() => "importBlocked",
+        (_, Some("imported")) => "imported",
+        (_, Some("importing")) => "importing",
+        (_, Some("blocked")) => "importBlocked",
+        _ if completed => "importPending",
+        _ => "downloading",
+    }
+}
+/// Diagnostic codes are fixed snake-case words; clients show this text to people.
+fn sentence(code: &str) -> String {
+    let mut text = code.replace('_', " ");
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+fn time(seconds: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
 #[derive(Default)]
 struct Counts {
     known: usize,
@@ -631,6 +668,9 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
             "protocol",
             "status",
             "progress",
+            "added",
+            "indexer",
+            "estimatedCompletionTime",
         ],
         "timeleft",
     );
@@ -735,13 +775,42 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         let key = ids::digest(&(row.get::<String>(0)?, &item.hash, episode))?;
         let mut record = json!({"title":item.name,"size":item.size_bytes,"sizeleft":item.remaining_bytes,"downloadClient":row.get::<String>(2)?,
             "status":status,"protocol":protocol,"downloadId":item.hash,"statusMessages":[],
-            "trackedDownloadStatus":match status{"warning"=>"warning","failed"=>"error",_=>"ok"}});
+            "trackedDownloadStatus":match status{"warning"=>"warning","failed"=>"error",_=>"ok"},
+            "downloadClientHasPostImportCategory":false});
+        let processing: Option<String> = row.get(12)?;
+        let error: Option<String> = row.get(13)?;
+        let state = tracked_state(
+            status,
+            item.completed,
+            processing.as_deref(),
+            error.as_deref(),
+        );
+        record["trackedDownloadState"] = json!(state);
+        let blocked = error
+            .filter(|_| state == "importBlocked")
+            .map(|code| sentence(&code));
+        if let Some(reason) = blocked {
+            record["trackedDownloadStatus"] = json!("warning");
+            record["statusMessages"] = json!([{"title":item.name,"messages":[reason]}]);
+            record["errorMessage"] = json!(reason);
+        } else if matches!(status, "warning" | "failed")
+            && let Some(code) = item
+                .diagnostic
+                .and_then(|d| json!(d).as_str().map(sentence))
+        {
+            record["errorMessage"] = json!(code);
+        }
+        record["indexer"] = json!(row.get::<Option<String>>(11)?);
+        record["added"] = json!(row.get::<Option<i64>>(10)?.and_then(time));
         if let Some(id) = movie {
             record["movieId"] = json!(wire_id(id)?);
+            record["movieHasFile"] = json!(row.get::<Option<bool>>(15)?.unwrap_or(false));
         }
         if let (Some(series), Some(episode)) = (series, episode) {
             record["seriesId"] = json!(wire_id(series)?);
             record["episodeId"] = json!(wire_id(episode)?);
+            record["seasonNumber"] = json!(row.get::<Option<i64>>(14)?);
+            record["episodeHasFile"] = json!(row.get::<Option<bool>>(15)?.unwrap_or(false));
         }
         if let Some(s) = item.eta_seconds {
             let days = if s >= 86400 {
@@ -755,8 +824,16 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
                 s / 60 % 60,
                 s % 60
             ));
+            // The remaining time was measured when the client was last read.
+            record["estimatedCompletionTime"] = json!(
+                i64::try_from(s)
+                    .ok()
+                    .and_then(|s| row.get::<i64>(8).ok()?.checked_add(s))
+                    .and_then(time)
+            );
         }
-        items.push((key, record, item.eta_seconds));
+        let release = row.get::<Option<String>>(9)?.unwrap_or(item.name);
+        items.push((key, record, item.eta_seconds, release));
     }
     drop(rows);
     for pending in pending::load(&tx, &app, None).await? {
@@ -776,24 +853,26 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         {
             continue;
         }
-        let mut record = json!({"title":pending.title,"protocol":pending.protocol,"status":pending.status,"statusMessages":[],"trackedDownloadStatus":"ok"});
+        let mut record = json!({"title":pending.title,"protocol":pending.protocol,"status":pending.status,"statusMessages":[],"trackedDownloadStatus":"ok",
+            "indexer":pending.indexer,"added":time(pending.created)});
         if let Some(id) = pending.episode {
             record["episodeId"] = json!(wire_id(id)?);
+            record["seasonNumber"] = json!(pending.season);
             record["seriesId"] = json!(wire_id(pending.owner)?);
         } else {
             record["movieId"] = json!(wire_id(pending.owner)?);
         }
-        items.push((pending.key, record, None));
+        items.push((pending.key, record, None, pending.title));
     }
-    tx.commit().await?;
     if status_only {
+        tx.commit().await?;
         return Ok(counts.status());
     }
     let done = |item: &Value| match (item["size"].as_f64(), item["sizeleft"].as_f64()) {
         (Some(size), Some(left)) if size > 0.0 => 1.0 - left / size,
         _ => 0.0,
     };
-    items.sort_by(|(a, x, t), (b, y, u)| {
+    items.sort_by(|(a, x, t, _), (b, y, u, _)| {
         let k = page.sort.as_str();
         let cmp = match k {
             "timeleft" => t.cmp(u),
@@ -804,7 +883,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         (if page.asc { cmp } else { cmp.reverse() }).then_with(|| a.cmp(b))
     });
     let total = items.len();
-    let selected = items
+    let mut selected = items
         .into_iter()
         .skip(page.offset as usize)
         .take(if details {
@@ -812,8 +891,57 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         } else {
             usize::from(page.limit)
         })
-        .map(|(k, v, _)| (k, v))
-        .collect();
+        .map(|(key, record, _, release)| (key, record, release))
+        .collect::<Vec<_>>();
+    let owner = |record: &Value| record[if app.is_tv() { "seriesId" } else { "movieId" }].as_i64();
+    let owners = selected.iter().filter_map(|(_, r, _)| owner(r)).collect();
+    let facts = ReleaseFacts::load(&tx, &app, owners).await?;
+    tx.commit().await?;
+    for (_, record, release) in &mut selected {
+        let (size, owner) = (record["size"].as_u64(), owner(record));
+        facts.describe(record, release, size, owner).await;
+        // Upstream has no release group on queue records.
+        record.as_object_mut().map(|r| r.remove("releaseGroup"));
+        record
+            .as_object_mut()
+            .ok_or_else(unavailable)?
+            .retain(|_, value| !value.is_null());
+    }
+    let selected = selected.into_iter().map(|(k, r, _)| (k, r)).collect();
     page.render(&app, Resource::Queue, total as i64, selected, embeds)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sentence, tracked_state};
+
+    #[test]
+    fn import_progress_maps_to_upstream_states() {
+        for (status, completed, processing, error, state) in [
+            ("downloading", false, None, None, "downloading"),
+            ("completed", true, None, None, "importPending"),
+            ("completed", true, Some("checking"), None, "importPending"),
+            ("completed", true, Some("importing"), None, "importing"),
+            (
+                "completed",
+                true,
+                Some("importing"),
+                Some("import_failed"),
+                "importBlocked",
+            ),
+            (
+                "completed",
+                true,
+                Some("blocked"),
+                Some("path_mapping_missing"),
+                "importBlocked",
+            ),
+            ("completed", true, Some("imported"), None, "imported"),
+            ("failed", true, Some("blocked"), None, "failed"),
+        ] {
+            assert_eq!(tracked_state(status, completed, processing, error), state);
+        }
+        assert_eq!(sentence("path_mapping_missing"), "Path mapping missing");
+    }
 }

@@ -12,6 +12,9 @@ pub(super) struct Pending {
     pub title: String,
     pub owner: i64,
     pub episode: Option<i64>,
+    pub season: Option<i64>,
+    pub indexer: Option<String>,
+    pub created: i64,
     pub status: &'static str,
     pub protocol: &'static str,
     cancelled: bool,
@@ -39,9 +42,10 @@ pub(super) async fn load(
         None => ("r.status='pending'", String::new()),
     };
     let sql = format!("SELECT r.id,r.title,r.series_id,e.episode_id,r.movie_id,p.implementation,
-      EXISTS(SELECT 1 FROM json_each(r.decision_reasons_json) WHERE value='configured_delay'),r.status
+      EXISTS(SELECT 1 FROM json_each(r.decision_reasons_json) WHERE value='configured_delay'),r.status,x.season,p.name,r.created_at
       FROM rss_candidates r
       LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+      LEFT JOIN episodes x ON x.id=e.episode_id
       LEFT JOIN providers p ON p.id=r.indexer_id AND p.revision=r.indexer_revision
       WHERE r.media_type=?1 AND {selection}
       AND r.search_result_id IS NULL AND r.attempts=0 AND r.submission_identity_json IS NULL
@@ -49,7 +53,7 @@ pub(super) async fn load(
       AND NOT EXISTS(SELECT 1 FROM rss_hash_claims WHERE candidate_id=r.id)
       AND ((r.media_type='movies' AND r.movie_id IS NOT NULL) OR
            (r.media_type='tv' AND e.episode_id IS NOT NULL AND NOT EXISTS
-                (SELECT 1 FROM rss_candidate_episodes x WHERE x.candidate_id=r.id AND x.episode_id!=e.episode_id)))
+                (SELECT 1 FROM rss_candidate_episodes o WHERE o.candidate_id=r.id AND o.episode_id!=e.episode_id)))
       ORDER BY r.id LIMIT 1025");
     let mut rows = if requested.is_some() {
         c.query(&sql, params![app.media(), ids]).await?
@@ -84,6 +88,9 @@ pub(super) async fn load(
             ),
             owner,
             episode,
+            season: row.get(8)?,
+            indexer: row.get(9)?,
+            created: row.get(10)?,
             protocol,
             status: if row.get::<bool>(6)? {
                 "delay"
