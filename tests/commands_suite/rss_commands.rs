@@ -948,6 +948,45 @@ fn assert_candidate_limit(command: &Value) {
 }
 
 #[tokio::test]
+async fn rejected_feed_matches_are_display_only() {
+    let case = CapacityCase::new().await;
+    case.c
+        .execute("DELETE FROM release_delay_policies", ())
+        .await
+        .unwrap();
+    for media in ["tv", "movies"] {
+        let command = case.run(media).await;
+        assert_eq!(command["rejected"], 1, "{command}");
+        let (_, page) = request(
+            &case.base,
+            "GET",
+            &format!("/api/v1/rss/candidates?media_type={media}"),
+            Value::Null,
+        )
+        .await;
+        let row = &page["items"][0];
+        assert_eq!(row["target"]["media_type"], media, "{row}");
+        assert_eq!(row["target_name"]["title"], "Harbor");
+        if media == "tv" {
+            assert_eq!(row["target"]["episode_ids"], json!([1]));
+            assert_eq!(row["target_name"]["episodes"][0]["number"], 1);
+        } else {
+            assert_eq!(row["target"]["movie_id"], 1);
+        }
+    }
+    assert!(case.remote.adds.lock().unwrap().is_empty());
+    assert_eq!(scalar(&case.c,"SELECT count(*) FROM rss_candidates WHERE private_payload IS NOT NULL OR series_id IS NOT NULL OR movie_id IS NOT NULL").await,0);
+    case.c
+        .execute("DELETE FROM rss_candidates", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM rss_rejected_matches").await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn concurrent_rss_commands_compete_for_the_last_live_slot() {
     let case = CapacityCase::new().await;
     for media in ["tv", "movies"] {

@@ -144,7 +144,7 @@ Everything below runs on the worker, never in an HTTP request, with a 30-second 
 4. Ranking is deterministic: hardlink aliases of one inode keep only the best candidate
    (`duplicate_source_identity`); `select_scan_files` then picks a non-overlapping set
    (`superseded_by_better_file` for the rest). An untracked folder may select files of several
-   library owners (migration 0174). A tracked receipt authorizes one owner, so more than one fails
+   library owners (migration 0175). A tracked receipt authorizes one owner, so more than one fails
    with `scan_multiple_owners`.
 5. The anchored inventory is re-verified (`verify_before_publish`) before the transaction.
 6. One `IMMEDIATE` transaction: re-checks the parent fence (`running`, same `run_generation`,
