@@ -26,6 +26,7 @@ pub enum IndexerError {
     Authentication,
     RateLimited { retry_after_seconds: Option<u32> },
     InvalidResponse,
+    TooManyItems,
     Transport(HttpError),
 }
 type Result<T> = std::result::Result<T, IndexerError>;
@@ -1902,8 +1903,9 @@ pub fn parse_page(
     let mut warnings = Vec::new();
     let mut raw_count = 0;
     for item in channel.children().filter(|n| n.has_tag_name("item")) {
-        if raw_count >= limit {
-            return Err(IndexerError::InvalidResponse);
+        // `limit` is only a hint to many servers. Only the absolute cap is enforced.
+        if raw_count >= MAX_ITEMS {
+            return Err(IndexerError::TooManyItems);
         }
         let index = offset
             .checked_add(raw_count)
@@ -1937,7 +1939,9 @@ pub fn parse_page(
     }
     let next_offset = if raw_count == 0
         || total.is_some_and(|t| end >= t)
-        || (total.is_none() && raw_count < limit)
+        // Without a total only an exactly full page suggests more. A longer one shows the server
+        // does not page by our limit, and it may repeat the same items for any offset.
+        || (total.is_none() && raw_count != limit)
     {
         None
     } else {
