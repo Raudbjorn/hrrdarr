@@ -145,6 +145,18 @@ try{
  assert.equal('imdb_id' in (await lists())[0].settings,false);
  await panel.getByRole('button',{name:'Delete Film feed',exact:true}).click();
  await panel.getByText('Import list "Film feed" deleted.').waitFor();
+ // A record-only sync stores both new movies as pending even though the run succeeded.
+ await addList('Custom list','movies');
+ const record=panel.getByRole('form',{name:'Add Custom list'});
+ await record.getByLabel('Name',{exact:true}).fill('Record movies');
+ await record.getByLabel(/^List URL/).fill(`${fixture.list_origin}/feed/movies`);
+ await record.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await record.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByRole('button',{name:'Sync now Record movies',exact:true}).click();
+ // A record-only sync previews eligible titles without adding them.
+ await status('Record movies').getByText(/^Record only: 2 found · 0 already in library · 2 would be added\.$/).waitFor();
+ await panel.getByRole('button',{name:'Delete Record movies',exact:true}).click();
+ await panel.getByText('Import list "Record movies" deleted.').waitFor();
  await addList('Plex Watchlist RSS','movies');
  const rss=panel.getByRole('form',{name:'Add Plex Watchlist RSS'});
  assert.equal(await rss.getByLabel(/^Watchlist RSS URL/).getAttribute('type'),'password');
@@ -217,7 +229,7 @@ try{
 
  // --- Second sync: finished items keep their state, so nothing is added again and no duplicates appear.
  await panel.getByRole('button',{name:'Sync now TV feed',exact:true}).click();
- await status('TV feed').getByText(/^Succeeded: fetched 2, added 0, already in library 0, excluded 0, unresolved 0, failed 0, pending 0/).waitFor();
+ await status('TV feed').getByText(/^Succeeded: fetched 2, added 0, already in library 0, excluded 0, unresolved 0, failed 0, pending 0, unchanged 2/).waitFor();
  assert.equal((await library('tv')).filter(s=>[202,203].includes(s.tvdb_id)).length,2);
  assert.deepEqual((await items(tvList.id)).map(i=>i.state),['added','added'],'finished items keep their state');
 

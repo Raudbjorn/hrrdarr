@@ -76,7 +76,9 @@ try {
     }, 202);
     const receipt = await until(() => get(`/search/commands/${search.id}`),
       row => row.selected_candidate_status === 'observed', `${domain} grab was not observed`);
-    return { domain, association, path, receipt: receipt.selected_candidate_id, hash: (tv ? '6' : '8').repeat(40), media: tv ? 'TV' : 'Movies' };
+    // The confirmation shows the episode's number too, so the two libraries cannot be mixed up.
+    const label = tv ? `${owner.title} · S01E01` : owner.title;
+    return { domain, association, label, path, receipt: receipt.selected_candidate_id, hash: (tv ? '6' : '8').repeat(40), media: tv ? 'TV' : 'Movies' };
   }
   const tv = await add('tv'), movie = await add('movies');
   assert.equal(tv.association.id, movie.association.id);
@@ -113,7 +115,9 @@ try {
     const trigger = button(row(item), label);
     await until(() => trigger.isEnabled(), Boolean, 'Client control stayed disabled');
     await trigger.press('Enter');
-    for (const detail of [client.name, item.name, item.hash, `${item.association.media_type} #${item.association.id}`]) {
+    // Names replace the internal IDs here (#326); the queue row links to the receipt that has them.
+    assert.ok(!message.includes(item.receipt) && !message.includes(item.hash));
+    for (const detail of [client.name, item.name, item.label]) {
       assert.ok(message.includes(detail), `Confirmation missing ${detail}`);
     }
     return message;

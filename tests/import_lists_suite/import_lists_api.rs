@@ -342,6 +342,46 @@ async fn tags_profile_and_root_deletion_follow_the_collection_default_policy() {
 }
 
 #[tokio::test]
+async fn record_only_rechecks_membership_without_adding() {
+    let h = Harness::new().await;
+    h.meta.show(2001, "Alpha", Some(2019));
+    h.meta.movie(2001, "Film", Some(2020), None);
+    for (media, field, title) in [("tv", "tvdb_id", "Alpha"), ("movies", "tmdb_id", "Film")] {
+        let path = format!("/{media}.json");
+        let settings = json!({"url":format!("{}{path}", h.feed_base)});
+        let mut preview = h.input(
+            &format!("Preview {media}"),
+            "custom",
+            media,
+            settings.clone(),
+        );
+        preview["enable_automatic_add"] = json!(false);
+        let id = h.create(preview).await;
+        h.feed.json(&path, json!([{(field):2001,"title":title}]));
+        assert_eq!(h.sync(&id).await["pending"], 1);
+        let seed = h
+            .create(h.input(&format!("Seed {media}"), "custom", media, settings))
+            .await;
+        assert_eq!(h.sync(&seed).await["added"], 1);
+        h.call(
+            "POST",
+            "/api/v1/importlist/exclusions",
+            json!({"media_type":media,"external_id":2002,"title":"Excluded"}),
+        )
+        .await;
+        h.feed.json(&path,json!([{(field):2001,"title":title},{(field):2002,"title":"Excluded"},{(field):2003,"title":"New"}]));
+        for _ in 0..2 {
+            let run = h.sync(&id).await;
+            assert_eq!(run["existing"], 1, "{run}");
+            assert_eq!(run["excluded"], 1);
+            assert_eq!(run["pending"], 1);
+            assert_eq!(run["added"], 0);
+            assert_eq!(h.items(&id, "existing").await[0][field], 2001);
+        }
+    }
+}
+
+#[tokio::test]
 async fn custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitoring() {
     let h = Harness::new().await;
     h.meta.show(2001, "Alpha", Some(2019));

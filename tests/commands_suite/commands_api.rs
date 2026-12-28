@@ -698,6 +698,7 @@ async fn durable_refresh_preserves_domains_retries_cancellation_schedules_and_re
     assert_eq!(code, 200, "{schedules}");
     assert_eq!(schedules.as_array().unwrap().len(), 2);
     for schedule in schedules.as_array().unwrap() {
+        assert_eq!(schedule["provider_name"], provider["name"]);
         assert!(!schedule["last_run_at"].is_null(), "{schedules}");
     }
     let (_, history) = request(&base, "GET", "/api/v1/commands", Value::Null).await;

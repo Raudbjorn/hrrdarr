@@ -17,6 +17,7 @@
 <script lang="ts">
   import type { ClientControlInput, ClientControlResult, QueueObservation, QueueSnapshot } from './api.generated';
   import { clientControlActions, validControlSource, type Result } from './api';
+  import { targetLabel } from './target-label';
 
   let { snapshot, item, client, disabled, attempt, oncontrol }: {
     snapshot: QueueSnapshot;
@@ -42,7 +43,7 @@
     const { receipt_id, association, download } = item;
     if (disabled || attempt !== undefined || pending || !owned || !valid || !actions.includes(action)
         || !receipt_id || !association || !command_id) return;
-    const identity = `${client} · ${association.media_type} #${association.id}\n${download.name}\nClient ID: ${download.hash}\nReceipt: ${receipt_id}`;
+    const identity = `${client} · ${targetLabel(association, item.association_name)}\n${download.name}`;
     if (!window.confirm(`${labels[action]}? ${effects[action]}\n\n${identity}`)) return;
     oncontrol(receipt_id, { target, provider_revision, command_id, action });
   }
@@ -93,8 +94,8 @@
 
 <style>
   small,span{display:block;max-width:42ch;overflow-wrap:anywhere}
-  small{color:#485f72;font-size:.875rem}
-  [role="alert"],.destructive{color:#86232e}
+  small{color:var(--muted, #485f72);font-size:.875rem}
+  [role="alert"],.destructive{color:var(--danger, #86232e)}
   .destructive{border-color:#a12637}
   .actions{gap:.45rem}
   span + .actions{margin-top:.45rem}

@@ -69,7 +69,8 @@ async function add(media, search, title, directory, availability = 'released') {
 }
 async function choose(media, title) {
   await domain.getByRole('button', {name: media === 'tv' ? 'TV' : 'Movies', exact: true}).click();
-  await page.getByRole('complementary', {name: 'Library collection'}).getByRole('button', {name: new RegExp(`^${title}`)}).click();
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  await page.getByRole('complementary', {name: 'Library collection'}).getByRole('link', {name: new RegExp(`^${title}`)}).click();
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
 }
 async function reloadCredits() {const button = panel.getByRole('button', {name: 'Reload movie credits', exact: true}); await ready(button); await button.click(); await until(() => panel.getAttribute('aria-busy'), value => value === 'false', 'Credits reload did not settle');}

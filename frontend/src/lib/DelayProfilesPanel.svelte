@@ -1,5 +1,5 @@
 <script lang="ts">
- import { confirmation } from './confirmation';
+ import { confirmUnload, confirmation } from './confirmation';
  import {untrack} from 'svelte';
  import type {MediaDomain,DelayProfileCatalog,DelayProfileInput,Tag,DelayProfile} from './api.generated';
  import type {SettingsWriteState,Result} from './api';
@@ -54,6 +54,7 @@
  }
  const label=(profile:DelayProfile)=>profile.is_global?'Global fallback':`Profile ${profile.id}: ${profile.tag_ids.map(id=>tags.find(t=>t.id===id)?.label??`Unknown tag ${id}`).join(', ')}`;
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || orderDirty || compatDirty || busy || uncertain)} />
 <section aria-label="Delay profiles"><h2>Delay profiles</h2><nav aria-label="Delay profile media"><button disabled={busy||loading||uncertain||relatedWrites[domain]!=='idle'} aria-pressed={domain==='tv'} onclick={()=>open('tv')}>TV</button><button disabled={busy||loading||uncertain||relatedWrites[domain]!=='idle'} aria-pressed={domain==='movies'} onclick={()=>open('movies')}>Movies</button></nav>
 <p>The first matching tagged profile applies; the global fallback is last. Protocol enablement and preferred protocol are separate settings.</p>
 {#if loading}<p role="status">Loading delay profiles…</p>{/if}{#if busy}<p role="status">Saving delay settings…</p>{/if}{#if error}<p role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}

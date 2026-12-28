@@ -288,6 +288,11 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
 
 /** Plain-language text for the stable error classes the server reports. Unknown codes stay generic. */
 export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  metadata_unavailable: 'Title details could not be retrieved. A later sync can retry this item.',
+  library_conflict: 'This item conflicts with an existing library entry. Check the title and destination folder.',
+  storage_unavailable: 'Storage was unavailable. A later sync can retry this item.',
+  source_series_missing: 'The series is no longer available on the source server.',
+  add_rejected: 'The library rejected this item. Check the list settings and destination folder.',
   authentication: 'The list service rejected the credentials. Check the token or API key.',
   rate_limited: 'The list service is rate limiting requests. It will be retried later.',
   timeout: 'The list service took too long to answer.',
@@ -346,12 +351,27 @@ export const isRunTerminal = (run: Pick<ImportListRun, 'status'> | null | undefi
 /** A run that the server stopped after repeated interruptions; only the list's newest such run can be resumed. */
 export const isRunResumable = (run: Pick<ImportListRun, 'status' | 'error_code'> | null | undefined): boolean => !!run && run.status === 'failed' && run.error_code === 'interrupted';
 
-export function describeRun(run: ImportListRun): string {
-  const counts = `fetched ${run.items_fetched}, added ${run.added}, already in library ${run.existing}, excluded ${run.excluded}, unresolved ${run.unresolved}, failed ${run.failed}, pending ${run.pending}`;
+export function describeRun(run: ImportListRun, currentSnapshot = true, recordOnly = false): string {
+  // The server counts pending items from live membership, including record-only lists.
+  const remaining = run.items_fetched - run.added - run.existing - run.excluded - run.unresolved - run.failed;
+  if (recordOnly && currentSnapshot && run.fetched && run.status === 'succeeded' &&
+      !run.added && !run.failed && !run.unresolved && remaining === run.pending) {
+    const excluded = run.excluded ? ` · ${run.excluded} excluded` : '';
+    return `Record only: ${run.items_fetched} found · ${run.existing} already in library${excluded} · ${run.pending} would be added.`;
+  }
+  let counts = `fetched ${run.items_fetched}, added ${run.added}, already in library ${run.existing}, excluded ${run.excluded}, unresolved ${run.unresolved}, failed ${run.failed}`;
+  if (currentSnapshot && run.fetched) {
+    counts += `, pending ${run.pending}`;
+    if (remaining > run.pending) counts += `, unchanged ${remaining - run.pending}`;
+  } else if (remaining > 0) {
+    counts += `, pending or unchanged ${remaining}`;
+  }
   switch (run.status) {
     case 'queued': return 'Queued: waiting for a worker.';
     case 'running': return `Running: ${counts}.`;
-    case 'succeeded': return `Succeeded: ${counts}.`;
+    case 'succeeded': return run.failed > 0
+      ? `Completed with ${run.failed} ${run.failed === 1 ? 'failure' : 'failures'}: ${counts}.`
+      : `Succeeded: ${counts}.`;
     default: return `Failed: ${describeError(run.error_code ?? 'unknown')} (${counts}).`;
   }
 }

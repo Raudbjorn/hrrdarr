@@ -1,7 +1,7 @@
 //! Read-only native parser diagnostics, without filesystem access or remote lookup.
 use super::*;
 use crate::qualities;
-use crate::search::parser::{Numbering, ParsedRelease};
+use crate::search::parser::{self, Numbering, ParsedRelease};
 
 pub(in crate::v3) async fn read(State(app): State<Application>, raw: RawQuery) -> Result {
     let mut query = Selectors::new(raw)?;
@@ -38,6 +38,12 @@ pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value
             .map_err(Failure)?;
         if let Some(parsed) = matched.parsed {
             let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
+            if let Some(group) = parser::release_group(&title, true) {
+                info["releaseGroup"] = json!(group);
+            }
+            if let Some(hash) = parser::release_hash(&title) {
+                info["releaseHash"] = json!(hash);
+            }
             quality_info(app, &parsed, &mut info).await?;
             episode_numbers(&mut info, parsed.numbering)?;
             result["parsedEpisodeInfo"] = info;
@@ -57,6 +63,9 @@ pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value
             .map_err(Failure)?;
         if let Some(parsed) = matched.parsed {
             let mut info = json!({"releaseTitle":title,"movieTitle":parsed.title,"movieTitles":[parsed.title],"primaryMovieTitle":parsed.title,"year":parsed.year,"edition":parsed.edition});
+            if let Some(group) = parser::release_group(&title, false) {
+                info["releaseGroup"] = json!(group);
+            }
             quality_info(app, &parsed, &mut info).await?;
             result["parsedMovieInfo"] = info;
         }
