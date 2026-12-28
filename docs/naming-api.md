@@ -52,8 +52,8 @@ transaction (`src/import/owned.rs`) as a preflight re-check that the
 destination a stale `Plan` was built from still matches what the current
 facts would produce. When `rename_enabled=0` for the target's domain, or the
 applicable format field (below) is `NULL`, it returns exactly
-`root.join(basename)` -- byte-identical to the pre-wiring behavior; no
-default template is ever invented. When enabled and configured, it fetches
+`root.join(basename)` -- byte-identical to the pre-wiring behavior. If
+renaming is on, the finished import then records `original_name_kept_no_format`. When enabled and configured, it fetches
 the series/episode or movie/quality facts from the database, renders the
 applicable **filename** format through the same parser/renderer described
 above, takes the extension from the downloaded file's own basename (the
@@ -61,7 +61,8 @@ renderer returns a stem only), and caps the stem so `stem.ext` never exceeds
 255 bytes (NAME_MAX) even though the renderer's own cap only accounts for the
 stem. TV picks `standard_episode_format`, `daily_episode_format` or
 `anime_episode_format` by the series' `library_settings.series_type`
-(`NULL`/`standard` uses `standard_episode_format`); movies always use
+(`NULL`/`standard` uses `standard_episode_format`). An empty daily or anime format uses
+the standard one, and so does a daily episode without the air date its format needs. Movies always use
 `standard_movie_format`. **The `daily`/`anime` selection was unreachable from
 the automated pipeline before iteration49 (`scn.002`, `f7cb8f8`)**:
 `src/search/downloaded.rs::evaluate` rejected any target whose
@@ -157,8 +158,8 @@ is one of `delete`, `dash`, `space_dash`, `space_dash_space`, `smart`,
 `custom`. `custom_colon_replacement` must be present iff `colon_replacement`
 is `custom`, 1–16 bytes, and free of control characters, `/`, `\`, and `:`.
 `multi_episode_style` (TV only) is nullable: `0` Extend, `1` Duplicate,
-`2` Repeat, `3` Scene, `4` Range, `5` Prefixed range. Historical NULL remains
-unknown; no migration supplies a default. See multi-episode previews below.
+`2` Repeat, `3` Scene, `4` Range, `5` Prefixed range. NULL in saved settings stays
+unknown; only settings that were never saved get a default. See multi-episode previews below.
 
 A saved format must tell apart what it names, or the write fails with `400
 naming_format_not_identifying`: the standard format needs `{season:…}` and `{episode:…}`; the daily
@@ -170,8 +171,10 @@ there is nothing to report. The next `PUT` has to correct them. Previews still r
 
 On a fresh install `GET` returns `rename_enabled: false`,
 `replace_illegal_characters: true`, `colon_replacement: "smart"`,
-`revision: 1`, and every format field `null`, matching migration 0029's seed
-rows exactly. No default template is ever invented.
+and no folder formats. TV starts at `revision: 2` with default standard, daily and anime
+episode formats and multi-episode style 5 (prefixed range), from migration `naming_defaults`.
+An upgrade sets them only where TV naming was never saved. Movies start at `revision: 1` with
+`standard_movie_format: null`. Settings somebody saved are never filled in.
 
 ### Examples query semantics
 
@@ -468,7 +471,8 @@ TV `GET .../examples` additionally accepts `multi_episode_style` and
 required, and omitted style/filename templates mean NULL for the multi-episode
 specimens. Without draft mode, omitted fields use saved settings. The six
 `multi_episode_examples` cover standard/daily/anime formats with consecutive
-and nonconsecutive episodes. Each contains `field`, `contiguous`, `episodes`,
+and nonconsecutive episodes. As for imports, an empty daily or anime format uses the
+standard one. Each contains `field`, `contiguous`, `episodes`,
 `status`, `filename`, and `reason`; statuses are `rendered`, `preserved`,
 `needs_policy`, or `invalid`.
 

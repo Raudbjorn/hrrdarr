@@ -179,6 +179,7 @@
       <p>Reason: {reasons.join(', ').replaceAll('_', ' ')}</p>
       <details><summary>Diagnostic codes</summary><code>{reasons.join(', ')}</code></details>
     {/if}
+    {#if processing?.reasons.includes('original_name_kept_no_format')}<p>Renaming is on, but no format is set, so the file kept its original name. Set one in <a href={hashFor('naming')}>Naming settings</a>, then rename the title’s files.</p>{/if}
     {#each (processing?.reasons ?? []).filter(reason => reason === 'download_without_folder' || reason === 'download_partly_selected') as reason}<p>{scanReasonText(reason)}.</p>{/each}
     {#if receipt.held_by}<p>Another download already covers this target: <a href={receiptHash(receipt.held_by.receipt_id)}>{receipt.held_by.title}</a>. It is released when that download is imported or fails.</p>{/if}
     {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>Remote path mappings in Providers</a>. Saving the mapping retries this import.</p>{/if}

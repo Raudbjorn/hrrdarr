@@ -1988,8 +1988,6 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_transfer;
         let previous_owners;
         let undo = match name.as_str() {
-            // 0221 owns only this table and its index.
-            "autotagging_tested_tags" => "DROP TABLE autotagging_tested_tags;",
             // This only narrows two triggers; restore 0102's.
             "failed_downloads_free_targets" => {
                 let source = include_str!("../../migrations/0102_download_failures.sql");
@@ -2001,9 +1999,6 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 previous_owners.as_str()
             }
-            "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
-                ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
-                ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",
             "import_extra_files" => {
                 "ALTER TABLE import_policies DROP COLUMN import_extra_files;
                  ALTER TABLE import_policies DROP COLUMN extra_file_extensions;
@@ -2037,6 +2032,13 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE downloaded_scan_commands DROP COLUMN mapping_json;
                  ALTER TABLE downloaded_scan_commands DROP COLUMN automatic;"
             }
+            // 0221 owns only this table and its index.
+            "autotagging_tested_tags" => "DROP TABLE autotagging_tested_tags;",
+            "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
+                ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
+                ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",
+            // naming_defaults only fills in empty settings, which the preceding schema accepts.
+            "naming_defaults" => "SELECT 1;",
             // This only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {

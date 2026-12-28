@@ -6,6 +6,7 @@
 use super::render::{
     self, EpisodeNamingFacts, MovieNamingFacts, RenderConfig, RenderFacts, TemplateField,
 };
+use crate::api::MediaDomain;
 use crate::db::MediaTarget;
 use libsql::{Connection, params};
 
@@ -249,20 +250,19 @@ pub(crate) async fn resolve_owned_destination_pin(
                 .await?
                 .ok_or_else(|| internal("target_missing"))?;
             let series_type: Option<String> = row.get(5)?;
-            let (field, template) = match series_type.as_deref() {
-                Some("daily") => (
-                    TemplateField::DailyEpisode,
-                    settings.get::<Option<String>>(5)?,
-                ),
-                Some("anime") => (
-                    TemplateField::AnimeEpisode,
-                    settings.get::<Option<String>>(6)?,
-                ),
-                _ => (
-                    TemplateField::StandardEpisode,
-                    settings.get::<Option<String>>(4)?,
-                ),
-            };
+            let field = super::episode_field(
+                series_type.as_deref(),
+                row.get::<Option<String>>(4)?.is_some(),
+                settings
+                    .get::<Option<String>>(5)?
+                    .map(|t| super::needs_air_date(&t)),
+                settings.get::<Option<String>>(6)?.is_some(),
+            );
+            let template: Option<String> = settings.get(match field {
+                TemplateField::DailyEpisode => 5,
+                TemplateField::AnimeEpisode => 6,
+                _ => 4,
+            })?;
             let Some(template) = template else {
                 *remembered = None;
                 return preserved(root, basename);
@@ -344,6 +344,67 @@ pub(crate) async fn resolve_owned_destination_pin(
             )
         }
     }
+}
+
+/// Whether an import kept its own name although renaming is on, because no format applied to it.
+/// The format is chosen as the resolvers above choose it.
+pub(crate) async fn format_missing(
+    c: &Connection,
+    target: &crate::search::ReleaseTarget,
+    source: &str,
+    destination: &str,
+) -> Result<bool, DestinationError> {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+    if name(source) != name(destination) {
+        return Ok(false);
+    }
+    let domain = match target {
+        crate::search::ReleaseTarget::Tv { .. } => "tv",
+        crate::search::ReleaseTarget::Movies { .. } => "movies",
+    };
+    let settings = c
+        .query(
+            "SELECT rename_enabled,standard_movie_format,standard_episode_format,daily_episode_format,anime_episode_format FROM naming_settings WHERE domain=?",
+            [domain],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(|| internal("naming_settings_missing"))?;
+    if settings.get::<i64>(0)? == 0 {
+        return Ok(false);
+    }
+    let column = match target {
+        crate::search::ReleaseTarget::Movies { .. } => 1,
+        crate::search::ReleaseTarget::Tv {
+            series_id,
+            episode_ids,
+        } => {
+            let ids = serde_json::to_string(episode_ids).map_err(|_| internal("target_missing"))?;
+            let row = c
+                .query(
+                    "SELECT (SELECT series_type FROM library_settings WHERE series_id=?1),NOT EXISTS(SELECT 1 FROM episodes WHERE id IN (SELECT value FROM json_each(?2)) AND air_date IS NULL)",
+                    params![*series_id, ids],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(|| internal("target_missing"))?;
+            match super::episode_field(
+                row.get::<Option<String>>(0)?.as_deref(),
+                row.get(1)?,
+                settings
+                    .get::<Option<String>>(3)?
+                    .map(|t| super::needs_air_date(&t)),
+                settings.get::<Option<String>>(4)?.is_some(),
+            ) {
+                TemplateField::DailyEpisode => 3,
+                TemplateField::AnimeEpisode => 4,
+                _ => 2,
+            }
+        }
+    };
+    Ok(settings.get::<Option<String>>(column)?.is_none())
 }
 
 /// Destination and policy snapshot for immutable scan inventory. The producer must
@@ -543,12 +604,19 @@ pub(crate) async fn preview_episode_set_destination_pin(
     }
     let settings=c.query("SELECT revision,rename_enabled,replace_illegal_characters,colon_replacement,custom_colon_replacement,standard_episode_format,daily_episode_format,anime_episode_format,multi_episode_style FROM naming_settings WHERE domain='tv'",()).await?.next().await?.ok_or_else(||internal("naming_settings_missing"))?;
     let naming_revision = settings.get(0)?;
-    let (field, column) = match series_type.as_deref() {
-        Some("daily") => (TemplateField::DailyEpisode, 6),
-        Some("anime") => (TemplateField::AnimeEpisode, 7),
-        _ => (TemplateField::StandardEpisode, 5),
-    };
-    let template: Option<String> = settings.get(column)?;
+    let field = super::episode_field(
+        series_type.as_deref(),
+        members.iter().all(|m| m.air_date.is_some()),
+        settings
+            .get::<Option<String>>(6)?
+            .map(|t| super::needs_air_date(&t)),
+        settings.get::<Option<String>>(7)?.is_some(),
+    );
+    let template: Option<String> = settings.get(match field {
+        TemplateField::DailyEpisode => 6,
+        TemplateField::AnimeEpisode => 7,
+        _ => 5,
+    })?;
     if settings.get::<i64>(1)? == 0 || template.is_none() {
         *remembered = None;
         return Ok(EpisodeSetDestination {
@@ -642,6 +710,46 @@ mod tests {
         }
     }
 
+    /// #447: a file that already had the right name was named by its format, not left alone.
+    #[tokio::test]
+    async fn a_format_is_missing_only_when_none_applies_to_the_series_type() {
+        let folder =
+            std::env::temp_dir().join(format!("hrrdarr-format-missing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let db = crate::db::Database::open_local(folder.join("db"))
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'Show','/library/Show'); INSERT INTO seasons(series_id,number) VALUES(1,1);
+            INSERT INTO episodes(id,series_id,season,number,title,air_date) VALUES(1,1,1,1,'One','2020-01-01'),(2,1,1,2,'Two',NULL);
+            INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering) VALUES('tv',1,'standard',0);").await.unwrap();
+        let daily = "'{Series Title} {Air-Date}'";
+        let anime = "'{Series Title} {absolute:000}'";
+        for (kind, episode, standard, daily, anime, missing) in [
+            ("standard", 1, "NULL", daily, anime, true),
+            ("standard", 1, "'{Series Title}'", "NULL", "NULL", false),
+            ("daily", 1, "NULL", daily, "NULL", false),
+            ("daily", 2, "NULL", daily, "NULL", true),
+            ("anime", 1, "NULL", "NULL", anime, false),
+            ("anime", 1, "NULL", daily, "NULL", true),
+        ] {
+            c.execute_batch(&format!("UPDATE library_settings SET series_type='{kind}'; UPDATE naming_settings SET rename_enabled=1,standard_episode_format={standard},daily_episode_format={daily},anime_episode_format={anime},revision=revision+1 WHERE domain='tv'")).await.unwrap();
+            let target = crate::search::ReleaseTarget::Tv {
+                series_id: 1,
+                episode_ids: vec![episode],
+            };
+            let check = async |to| format_missing(&c, &target, "/dl/a.mkv", to).await.unwrap();
+            assert_eq!(
+                check("/library/Show/a.mkv").await,
+                missing,
+                "{kind} {episode}"
+            );
+            assert!(!check("/library/Show/b.mkv").await);
+        }
+        drop((c, db));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[tokio::test]
     async fn complete_set_destination_reads_real_members_and_preserves_unconfigured_basename() {
         struct Scratch(std::path::PathBuf);
@@ -713,7 +821,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(original.destination, "/library/Show/complete.mkv");
-        assert_eq!(original.naming_revision, 1);
+        assert_eq!(original.naming_revision, 2);
         assert!(
             resolve_episode_set_destination(
                 &tx,
@@ -754,7 +862,7 @@ mod tests {
             .is_err()
         );
         tx.rollback().await.unwrap();
-        c.execute("UPDATE naming_settings SET rename_enabled=1,standard_episode_format='S{season:00}E{episode:00}',revision=revision+1 WHERE domain='tv'",()).await.unwrap();
+        c.execute("UPDATE naming_settings SET rename_enabled=1,standard_episode_format='S{season:00}E{episode:00}',multi_episode_style=NULL,revision=revision+1 WHERE domain='tv'",()).await.unwrap();
         let tx = c.transaction().await.unwrap();
         let error = resolve_episode_set_destination(
             &tx,
@@ -789,7 +897,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(named.destination, "/library/Show/S03E07-E08+E10.mkv");
-        assert_eq!(named.naming_revision, 3);
+        assert_eq!(named.naming_revision, 4);
         tx.rollback().await.unwrap();
         c.execute("UPDATE naming_settings SET standard_episode_format=NULL,revision=revision+1 WHERE domain='tv'",()).await.unwrap();
         let tx = c.transaction().await.unwrap();
@@ -805,7 +913,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(original.destination, "/library/Show/complete.mkv");
-        assert_eq!(original.naming_revision, 4);
+        assert_eq!(original.naming_revision, 5);
         tx.rollback().await.unwrap();
     }
     #[test]
