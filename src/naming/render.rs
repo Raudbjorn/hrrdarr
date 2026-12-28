@@ -6,6 +6,7 @@
 //! time, facts required). The token vocabulary, grammar and sanitization rules here
 //! are an independent design; they intentionally do not reproduce any upstream
 //! filename-builder algorithm.
+use super::media::{LanguageFilter, MediaNamingFacts, MediaToken};
 use crate::api::MediaDomain;
 use std::fmt;
 
@@ -68,6 +69,7 @@ impl TemplateField {
                 | Token::ReleaseGroup
                 | Token::ReleaseHash
                 | Token::OriginalTitle
+                | Token::Media(_)
                 | Token::CustomFormats { .. }
         );
         let series = matches!(
@@ -288,6 +290,7 @@ enum Token {
     MovieInitial,
     ReleaseYear,
     EditionTags,
+    Media(MediaToken),
     CustomFormats {
         singular: bool,
         filter: String,
@@ -320,6 +323,48 @@ const NAMES: &[(&str, Token)] = &[
     ("Original Title", Token::OriginalTitle),
     // Only the release name outlives an import, so both names mean the same.
     ("Original Filename", Token::OriginalTitle),
+    ("MediaInfo Simple", Token::Media(MediaToken::Simple)),
+    (
+        "MediaInfo Full",
+        Token::Media(MediaToken::Full(LanguageFilter::ANY)),
+    ),
+    ("MediaInfo VideoCodec", Token::Media(MediaToken::VideoCodec)),
+    ("MediaInfo Video", Token::Media(MediaToken::VideoCodec)),
+    (
+        "MediaInfo VideoBitDepth",
+        Token::Media(MediaToken::VideoBitDepth),
+    ),
+    (
+        "MediaInfo VideoDynamicRange",
+        Token::Media(MediaToken::VideoDynamicRange),
+    ),
+    (
+        "MediaInfo VideoDynamicRangeType",
+        Token::Media(MediaToken::VideoDynamicRangeType),
+    ),
+    ("MediaInfo AudioCodec", Token::Media(MediaToken::AudioCodec)),
+    ("MediaInfo Audio", Token::Media(MediaToken::AudioCodec)),
+    (
+        "MediaInfo AudioChannels",
+        Token::Media(MediaToken::AudioChannels),
+    ),
+    (
+        "MediaInfo AudioLanguages",
+        Token::Media(MediaToken::AudioLanguages(LanguageFilter::ANY)),
+    ),
+    (
+        "MediaInfo AudioLanguagesAll",
+        Token::Media(MediaToken::AudioLanguagesAll(LanguageFilter::ANY)),
+    ),
+    (
+        "MediaInfo SubtitleLanguages",
+        Token::Media(MediaToken::SubtitleLanguages(LanguageFilter::ANY)),
+    ),
+    (
+        "MediaInfo SubtitleLanguagesAll",
+        Token::Media(MediaToken::SubtitleLanguages(LanguageFilter::ANY)),
+    ),
+    ("MediaInfo 3D", Token::Media(MediaToken::ThreeD)),
 ];
 impl Token {
     /// `None` means the token is shared by both domains.
@@ -338,6 +383,7 @@ impl Token {
             | Token::MovieInitial
             | Token::TmdbId
             | Token::ReleaseYear
+            | Token::Media(MediaToken::ThreeD)
             | Token::EditionTags => Some(MediaDomain::Movies),
             _ => None,
         }
@@ -359,6 +405,7 @@ impl Token {
         matches!(
             self,
             Token::CustomFormats { .. }
+                | Token::Media(_)
                 | Token::QualityProper
                 | Token::QualityReal
                 | Token::ReleaseGroup
@@ -513,7 +560,7 @@ fn parse_token(text: &str) -> Result<(Token, Style), TemplateError> {
         "absolute" => number(Token::Absolute)?,
         name => {
             let form = |prefix| name.strip_prefix(prefix).and_then(TitleForm::read);
-            let token = form("series")
+            let mut token = form("series")
                 .map(Token::SeriesTitle)
                 .or_else(|| form("movie").map(Token::MovieTitle))
                 .or_else(|| {
@@ -529,7 +576,18 @@ fn parse_token(text: &str) -> Result<(Token, Style), TemplateError> {
                         .map(|(_, token)| token.clone())
                 })
                 .ok_or_else(|| TemplateError::UnknownToken(named()))?;
-            if let Some(limit) = modifier {
+            let languages = match &mut token {
+                Token::Media(media) => media.filter_mut(),
+                _ => None,
+            };
+            if let Some(filter) = languages {
+                if let Some(text) = modifier {
+                    *filter = LanguageFilter::read(text)
+                        .ok_or_else(|| TemplateError::InvalidLanguages(named()))?;
+                }
+                // `{[MediaInfo AudioLanguages]}` brings the bracket that the list has by default.
+                filter.plain = style.prefix.ends_with('[') && name != "mediainfofull";
+            } else if let Some(limit) = modifier {
                 if !token.shortens() {
                     return Err(TemplateError::UnknownToken(named()));
                 }
@@ -560,6 +618,7 @@ pub enum TemplateError {
     NotAllowedInField(String),
     InvalidPadding(String),
     InvalidLength(String),
+    InvalidLanguages(String),
     PathSeparatorInFilename,
     EmptyPathComponent,
     IllegalLiteralCharacter,
@@ -581,6 +640,10 @@ impl fmt::Display for TemplateError {
             Self::InvalidLength(t) => write!(
                 f,
                 "invalid length in {t}; use {MIN_SHORTENED_BYTES} to {MAX_COMPONENT_BYTES}"
+            ),
+            Self::InvalidLanguages(t) => write!(
+                f,
+                "invalid language filter in {t}; use codes such as EN+DE, -DE or EN+"
             ),
             Self::PathSeparatorInFilename => write!(f, "filename templates must not contain '/'"),
             Self::EmptyPathComponent => write!(f, "template produces an empty path component"),
@@ -728,6 +791,13 @@ impl Template {
             .iter()
             .flatten()
             .any(|s| matches!(s, Segment::Token(Token::AirDate, _)))
+    }
+    /// Whether a name needs facts that only the file itself can tell.
+    pub(super) fn uses_media(&self) -> bool {
+        self.components
+            .iter()
+            .flatten()
+            .any(|s| matches!(s, Segment::Token(Token::Media(media), _) if media.measured()))
     }
     pub(super) fn uses_custom_formats(&self) -> bool {
         self.components
@@ -895,10 +965,16 @@ pub struct ReleaseNamingFacts {
     pub group: Option<String>,
     /// The release name, or the name the file had when no release is known.
     pub title: Option<String>,
+    /// What the file contains, as far as it was measured.
+    pub media: MediaNamingFacts,
 }
 impl ReleaseNamingFacts {
     /// `title` may still be a file name.
-    pub fn new(title: Option<String>, group: Option<String>) -> Self {
+    pub fn new(
+        title: Option<String>,
+        group: Option<String>,
+        media: Option<MediaNamingFacts>,
+    ) -> Self {
         let stem = |title: String| match title.rsplit_once('.') {
             Some((stem, extension))
                 if !stem.is_empty()
@@ -911,6 +987,7 @@ impl ReleaseNamingFacts {
         Self {
             group,
             title: title.map(stem),
+            media: media.unwrap_or_default(),
         }
     }
 }
@@ -1178,6 +1255,9 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
         (Token::QualityReal, _) => quality_real(facts.revision().0).to_owned(),
         (Token::ReleaseGroup, _) => facts.release().group.clone().unwrap_or_default(),
         (Token::OriginalTitle, _) => facts.release().title.clone().unwrap_or_default(),
+        (Token::Media(media), _) => {
+            media.value(&facts.release().media, facts.release().title.as_deref())
+        }
         (Token::ReleaseHash, _) => facts
             .release()
             .title
@@ -1770,6 +1850,7 @@ mod tests {
         episode.release = ReleaseNamingFacts::new(
             Some("[HRBR] Vale - 07 [1A2B3C4D].mkv".into()),
             Some("HRBR".into()),
+            None,
         );
         let mut movie = movie_facts();
         movie.item = ItemNamingFacts {
@@ -1896,6 +1977,128 @@ mod tests {
                 Ok(expected),
                 "{input}"
             );
+        }
+    }
+
+    /// The naming schemes of the TRaSH guides, as people paste them (#361).
+    #[test]
+    fn community_schemes_render_with_and_without_media_facts() {
+        use TemplateField::*;
+        let mut episode = episode_facts();
+        episode.item.year = Some(2022);
+        episode.custom_formats = vec!["AMZN".into()];
+        episode.release = ReleaseNamingFacts::new(
+            Some("Halcyon.Vale.S03E07.1080p.WEB-DL.x264-HRBR".into()),
+            Some("HRBR".into()),
+            Some(MediaNamingFacts::example()),
+        );
+        let mut movie = movie_facts();
+        movie.item.imdb_id = Some("tt0054321".into());
+        movie.release = ReleaseNamingFacts::new(
+            Some("The.Wandering.Harbor.2023.3D.1080p.BluRay-HRBR".into()),
+            Some("HRBR".into()),
+            Some(MediaNamingFacts::example()),
+        );
+        let config = cfg(true, ColonPolicy::Dash);
+        let standard = "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle:90} [{Custom Formats }{Quality Full}]{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[MediaInfo VideoCodec]}{-Release Group}";
+        let daily = "{Series TitleYear} - {Air-Date} - {Episode CleanTitle:90} [{Custom Formats }{Quality Full}]{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[MediaInfo VideoCodec]}{-Release Group}";
+        let anime = "{Series TitleYear} - S{season:00}E{episode:00} - {absolute:000} - {Episode CleanTitle:90} [{Custom Formats }{Quality Full}]{[MediaInfo VideoDynamicRangeType]}[{MediaInfo VideoBitDepth}bit]{[MediaInfo VideoCodec]}[{Mediainfo AudioCodec} { Mediainfo AudioChannels}]{MediaInfo AudioLanguages}{-Release Group}";
+        let film = "{Movie CleanTitle} {(Release Year)} {imdb-{ImdbId}} - {edition-{Edition Tags}} {[Custom Formats]}{[Quality Full]}{[MediaInfo 3D]}{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[Mediainfo VideoCodec]}{-Release Group}";
+        for (field, input, measured, unmeasured) in [
+            (
+                StandardEpisode,
+                standard,
+                "Halcyon Vale (2022) - S03E07 - The Long Dark [AMZN WEBDL-1080p][DV HDR10][DTS 5.1][x264]-HRBR",
+                "Halcyon Vale (2022) - S03E07 - The Long Dark [AMZN WEBDL-1080p]-HRBR",
+            ),
+            (
+                DailyEpisode,
+                daily,
+                "Halcyon Vale (2022) - 2024-05-14 - The Long Dark [AMZN WEBDL-1080p][DV HDR10][DTS 5.1][x264]-HRBR",
+                "Halcyon Vale (2022) - 2024-05-14 - The Long Dark [AMZN WEBDL-1080p]-HRBR",
+            ),
+            (
+                AnimeEpisode,
+                anime,
+                "Halcyon Vale (2022) - S03E07 - 043 - The Long Dark [AMZN WEBDL-1080p][DV HDR10][10bit][x264][DTS 5.1][EN+DE]-HRBR",
+                // Text outside the token braces is always written, as upstream does.
+                "Halcyon Vale (2022) - S03E07 - 043 - The Long Dark [AMZN WEBDL-1080p][bit][ ]-HRBR",
+            ),
+            (
+                StandardMovie,
+                film,
+                "The Wandering Harbor (2023) {imdb-tt0054321} - {edition-Director's Cut} [Bluray-1080p][3D][DV HDR10][DTS 5.1][h264]-HRBR",
+                "The Wandering Harbor (2023) {imdb-tt0054321} - {edition-Director's Cut} [Bluray-1080p][3D]-HRBR",
+            ),
+        ] {
+            let template = parse(field, input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert!(template.uses_media());
+            let mut names = Vec::new();
+            for media in [MediaNamingFacts::example(), MediaNamingFacts::default()] {
+                episode.release.media = media.clone();
+                movie.release.media = media;
+                names.push(if field == StandardMovie {
+                    render(&template, RenderFacts::Movie(&movie), &config)
+                } else {
+                    let set = EpisodeSetNamingFacts::from_single(&episode, Some(43));
+                    render_episode_set(&template, &set, None, &config)
+                });
+            }
+            assert_eq!(names[0].as_deref(), Ok(measured), "{input}");
+            assert_eq!(names[1].as_deref(), Ok(unmeasured), "{input}");
+        }
+    }
+
+    #[test]
+    fn media_tokens_keep_one_bracket_and_check_their_filter() {
+        use TemplateField::*;
+        let mut movie = movie_facts();
+        movie.release.media = MediaNamingFacts::example();
+        let config = cfg(true, ColonPolicy::Dash);
+        for (input, expected) in [
+            ("{MediaInfo AudioLanguages}", "[EN+DE]"),
+            ("{[MediaInfo AudioLanguages]}", "[EN+DE]"),
+            ("{MediaInfo SubtitleLanguages:-DE}x", "x"),
+            ("{MediaInfo AudioLanguages:EN+}", "[EN+--]"),
+            ("{MediaInfo Full}", "h264 DTS [EN+DE]"),
+            ("{MediaInfo Full:DE}", "h264 DTS [DE]"),
+            ("{MediaInfo.Simple}", "h264.DTS"),
+            ("{MediaInfo VideoBitDepth}bit", "10bit"),
+        ] {
+            assert_eq!(
+                render(
+                    &parse(StandardMovie, input).unwrap(),
+                    RenderFacts::Movie(&movie),
+                    &config
+                )
+                .as_deref(),
+                Ok(expected),
+                "{input}"
+            );
+        }
+        for (field, input, expected) in [
+            (
+                StandardMovie,
+                "{MediaInfo Full:english}",
+                TemplateError::InvalidLanguages("{MediaInfo Full:english}".into()),
+            ),
+            (
+                StandardMovie,
+                "{MediaInfo VideoCodec:9}",
+                TemplateError::UnknownToken("{MediaInfo VideoCodec:9}".into()),
+            ),
+            (
+                MovieFolder,
+                "{MediaInfo VideoCodec}",
+                TemplateError::NotAllowedInField("{MediaInfo VideoCodec}".into()),
+            ),
+            (
+                StandardEpisode,
+                "{MediaInfo 3D}",
+                TemplateError::WrongDomain("{MediaInfo 3D}".into()),
+            ),
+        ] {
+            assert_eq!(parse(field, input).unwrap_err(), expected, "{input}");
         }
     }
 

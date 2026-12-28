@@ -203,7 +203,8 @@ hardcoded example and returned under its own key; a field that resolves to
 `src/naming/mod.rs::example_episode_facts`/`example_movie_facts`): TV is
 series "Halcyon Vale", season 3, episode 7, episode title "The Long Dark",
 quality "WEBDL-1080p", air date "2024-05-14"; movie is "The Wandering Harbor"
-(2023), edition "Director's Cut", quality "Bluray-1080p".
+(2023), edition "Director's Cut", quality "Bluray-1080p". Both have the same media information:
+10-bit H.264 in DV HDR10, DTS 5.1, English and German audio and German subtitles.
 
 ## Token vocabulary
 
@@ -225,9 +226,24 @@ the other domain is a distinct, separately coded error
 | `{Edition Tags}` | The movie's edition |
 | `{Quality Full}`, `{Quality Title}`, `{Quality Proper}`, `{Quality Real}` | Quality with and without its revision, and the revision on its own |
 | `{Release Group}`, `{Release Hash}`, `{Original Title}` | Facts of the release the file came from. `{Original Filename}` means the same as `{Original Title}`: a renamed file's earlier name is not kept |
+| `{MediaInfo VideoCodec}`, `{MediaInfo VideoBitDepth}`, `{MediaInfo VideoDynamicRange}`, `{MediaInfo VideoDynamicRangeType}` | `x264`, `10`, `HDR`, `DV HDR10`. The encoder names `x264` and `x265` are used when the release name contains them, otherwise `h264` and `h265` |
+| `{MediaInfo AudioCodec}`, `{MediaInfo AudioChannels}` | `DTS-HD MA`, `5.1`, from the first audio stream |
+| `{MediaInfo AudioLanguages}`, `{MediaInfo AudioLanguagesAll}`, `{MediaInfo SubtitleLanguages}` | `[EN+DE]`. The first leaves out English when it is the only language |
+| `{MediaInfo Simple}`, `{MediaInfo Full}` | `x264 DTS`, and `x264 DTS [EN+DE]` |
+| `{MediaInfo 3D}` (movies) | `3D` when the release name says so |
 | `{Custom Formats}`, `{Custom Format:A}` | See below |
 
-`{MediaInfo …}` tokens are not supported yet.
+These upstream tokens are not supported: `{TmdbId}` and `{TvMazeId}` for series, and
+`{Movie OriginalTitle}`, `{Movie Certification}` and `{Movie Collection}` with their variants.
+
+`MediaInfo` tokens describe the file itself. An import measures the file with `ffprobe` before it is
+named, and stores the result, so a later rename gives the same name. Without a measurement the
+tokens are empty: `ffprobe` is missing, the file cannot be read, or the file was imported before its
+media information was stored. The import still completes. Custom formats that match a filename see
+the name without these tokens.
+
+The language tokens and `{MediaInfo Full}` take a filter: `:EN+DE` keeps only these languages, `:-DE`
+leaves one out, and a final `+`, as in `:EN+`, writes `--` for the languages that are not shown.
 
 How a token is written shapes its value:
 
@@ -248,10 +264,10 @@ for `unknown_naming_token` lists what the field accepts.
 
 | Field | Allowed tokens |
 | --- | --- |
-| `standard_episode_format`, `daily_episode_format`, `anime_episode_format` | Series, episode, quality, release and custom-format tokens. `{absolute:000}` only in the anime format |
+| `standard_episode_format`, `daily_episode_format`, `anime_episode_format` | Series, episode, quality, release, `MediaInfo` and custom-format tokens. `{absolute:000}` only in the anime format |
 | `series_folder_format` | Series title, year and ID tokens |
 | `season_folder_format`, `specials_folder_format` | The same, and `{season:00}` |
-| `standard_movie_format` | Movie, edition, quality, release and custom-format tokens |
+| `standard_movie_format` | Movie, edition, quality, release, `MediaInfo` and custom-format tokens |
 | `movie_folder_format` | Movie title, year, ID and edition tokens |
 
 Rationale: a series/season folder is not per-episode, so episode/quality

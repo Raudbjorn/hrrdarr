@@ -2,6 +2,7 @@
 //! endpoint. Persists to the `naming_settings` table (migration 0029). Not wired
 //! into any automated import path yet; see docs/naming-api.md.
 pub(crate) mod destination;
+pub(crate) mod media;
 pub mod movie_preview;
 pub mod plan;
 pub mod render;
@@ -226,6 +227,12 @@ fn template_error(field: TemplateField, error: render::TemplateError) -> Error {
                 render::MAX_COMPONENT_BYTES
             ),
         ),
+        E::InvalidLanguages(token) => Error::bad(
+            "invalid_naming_template",
+            format!(
+                "{name} has an invalid language filter in {token}; use codes such as EN+DE, -DE or EN+"
+            ),
+        ),
         E::PathSeparatorInFilename => Error::bad(
             "invalid_naming_template",
             format!("{name} is a filename format and must not contain '/'"),
@@ -343,6 +350,7 @@ fn example_episode_facts() -> render::EpisodeNamingFacts {
         release: render::ReleaseNamingFacts {
             group: Some("HRBR".into()),
             title: Some("Halcyon.Vale.S03E07.The.Long.Dark.1080p.WEB-DL.H.264-HRBR".into()),
+            media: media::MediaNamingFacts::example(),
         },
     }
 }
@@ -363,7 +371,8 @@ fn example_movie_facts() -> render::MovieNamingFacts {
         },
         release: render::ReleaseNamingFacts {
             group: Some("HRBR".into()),
-            title: Some("The.Wandering.Harbor.2023.1080p.BluRay.x264-HRBR".into()),
+            title: Some("The.Wandering.Harbor.2023.3D.1080p.BluRay.x264-HRBR".into()),
+            media: media::MediaNamingFacts::example(),
         },
     }
 }

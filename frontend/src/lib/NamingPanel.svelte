@@ -249,6 +249,9 @@
     <p><code>{'{Movie Title}'}</code>, <code>{'{Release Year}'}</code>, <code>{'{Movie TitleFirstCharacter}'}</code>, <code>{'{TmdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{Edition Tags}'}</code>.</p>
     <h2>File tokens, for filenames of both</h2>
     <p><code>{'{Quality Full}'}</code>, <code>{'{Quality Title}'}</code>, <code>{'{Quality Proper}'}</code>, <code>{'{Quality Real}'}</code>, <code>{'{Release Group}'}</code>, <code>{'{Release Hash}'}</code>, <code>{'{Original Title}'}</code>, <code>{'{Custom Formats}'}</code>, <code>{'{Custom Format:A}'}</code>.</p>
+    <h2>Media tokens, for filenames of both</h2>
+    <p><code>{'{MediaInfo VideoCodec}'}</code>, <code>{'{MediaInfo VideoBitDepth}'}</code>, <code>{'{MediaInfo VideoDynamicRange}'}</code>, <code>{'{MediaInfo VideoDynamicRangeType}'}</code>, <code>{'{MediaInfo AudioCodec}'}</code>, <code>{'{MediaInfo AudioChannels}'}</code>, <code>{'{MediaInfo AudioLanguages}'}</code>, <code>{'{MediaInfo AudioLanguagesAll}'}</code>, <code>{'{MediaInfo SubtitleLanguages}'}</code>, <code>{'{MediaInfo Simple}'}</code>, <code>{'{MediaInfo Full}'}</code>. Movies also accept <code>{'{MediaInfo 3D}'}</code>. They are empty for files that were never measured.</p>
+    <p><code>{'{MediaInfo AudioLanguages:EN+DE}'}</code> writes only these languages, <code>{'{MediaInfo AudioLanguages:-DE}'}</code> leaves one out, and <code>{'{MediaInfo AudioLanguages:EN+}'}</code> writes <code>--</code> for the rest. English is left out when it is the only audio language; <code>{'{MediaInfo AudioLanguagesAll}'}</code> always writes it.</p>
     <h2>Variants</h2>
     <p>Titles can be written as <code>{'{Movie CleanTitle}'}</code> (no punctuation), <code>{'{Movie TitleThe}'}</code> (<code>Title, The</code>), <code>{'{Movie TitleYear}'}</code> and <code>{'{Movie TitleWithoutYear}'}</code>, or combined as <code>{'{Movie CleanTitleTheYear}'}</code>. The same works for series.</p>
     <p><code>{'{Series.Title}'}</code> writes dots for spaces, <code>{'{series_title}'}</code> lowercase and <code>{'{SERIES TITLE}'}</code> uppercase. <code>{'{Episode Title:30}'}</code> keeps at most 30 bytes; <code>{'{Episode Title:-30}'}</code> keeps the end.</p>
@@ -258,10 +261,10 @@
     <table>
       <thead><tr><th scope="col">Field</th><th scope="col">Allowed tokens</th></tr></thead>
       <tbody>
-        <tr><td>Standard / daily / anime episode format</td><td>TV and file tokens</td></tr>
+        <tr><td>Standard / daily / anime episode format</td><td>TV, file and media tokens</td></tr>
         <tr><td>Series folder format</td><td>Series title, year and ID tokens</td></tr>
         <tr><td>Season / specials folder format</td><td>The same, and <code>{'{season:00}'}</code></td></tr>
-        <tr><td>Standard movie format</td><td>Movie and file tokens</td></tr>
+        <tr><td>Standard movie format</td><td>Movie, file and media tokens</td></tr>
         <tr><td>Movie folder format</td><td>Movie tokens</td></tr>
       </tbody>
     </table>

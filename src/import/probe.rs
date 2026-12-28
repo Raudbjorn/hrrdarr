@@ -45,6 +45,29 @@ pub(super) fn manual(file: &File, domain: &str) -> Option<String> {
         .ok()
 }
 
+/// The media info that an import of this file will store. Blocking.
+pub(crate) fn stored_info(
+    path: &std::path::Path,
+    domain: crate::api::MediaDomain,
+) -> std::result::Result<String, &'static str> {
+    let folder = super::filesystem_directory(path.parent().ok_or("probe_media_invalid")?)
+        .map_err(|_| "probe_descriptor_failed")?;
+    let file: File = rustix::fs::openat(
+        &folder,
+        path.file_name().ok_or("probe_media_invalid")?,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| "probe_descriptor_failed")?
+    .into();
+    measure(
+        &file,
+        Instant::now() + MAX_WALL_TIME,
+        &AtomicBool::new(false),
+    )?
+    .normalized_info(crate::import_policy::domain(domain))
+}
+
 pub(crate) fn observe(
     inventory: &Inventory,
     index: usize,

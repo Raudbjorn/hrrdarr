@@ -2542,6 +2542,7 @@ async fn publish_in(
             }
             let e = &chosen.eligible;
             let mut naming_pin = e.quality.naming_pin.clone();
+            let measured = item.observed.as_ref().and_then(|o| o.naming_facts());
             let resolved = if tv {
                 let ids: Vec<i64> = e.members.iter().map(|m| m.episode_id).collect();
                 crate::naming::destination::resolve_episode_set_destination_pin(
@@ -2552,6 +2553,7 @@ async fn publish_in(
                     e.quality.quality_id,
                     &e.revision.effective,
                     &e.evidence,
+                    measured.as_ref(),
                     &mut naming_pin,
                 )
                 .await
@@ -2569,6 +2571,7 @@ async fn publish_in(
                     &e.revision.effective,
                     e.evidence.edition.as_deref(),
                     &e.evidence,
+                    measured.as_ref(),
                     &mut naming_pin,
                 )
                 .await

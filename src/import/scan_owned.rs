@@ -9,6 +9,7 @@
 //! initial start or an explicit resume generation) may launch one. No database transaction is
 //! held across a filesystem effect.
 use super::*;
+use crate::naming::media::MediaNamingFacts;
 use crate::{
     api::MediaDomain,
     search::{
@@ -316,13 +317,7 @@ pub(super) async fn commit(
             .find(|r| r.old.path == plan.destination)
             .map(|r| r.old.clone());
         let e = &f.evidence;
-        let observation = tx.query("SELECT command_id,json_extract(decision_json,'$.observation') FROM downloaded_scan_children WHERE id=?", [f.child_id.clone()]).await?.next().await?.ok_or_else(Error::internal)?;
-        let info = if let Some(raw)=observation.get::<Option<String>>(1)? {
-            let expected=serde_json::from_str(&raw).map_err(|_|Error::internal())?;
-            let child=Uuid::parse_str(&f.child_id).map_err(|_|Error::internal())?;
-            let command=Uuid::parse_str(&observation.get::<String>(0)?).map_err(|_|Error::internal())?;
-            scan::retained_media(&tx,child,command,&expected).await?
-        } else {None};
+        let info = child_media(&tx, &f.child_id).await?;
         let measured = audio_languages(info.as_deref(),matches!(t,MediaTarget::Episode(_)));
         let languages = measured.as_ref().or(e.languages.as_ref()).map(json).transpose()?;
         match t {
@@ -732,10 +727,30 @@ fn cancelled() -> Error {
         "The scan was cancelled; no further child may start",
     )
 }
+/// The media info measured when the scan was published.
+async fn child_media(c: &Connection, child_id: &str) -> Result<Option<String>> {
+    let row = c
+        .query(
+            "SELECT command_id,json_extract(decision_json,'$.observation') FROM downloaded_scan_children WHERE id=?",
+            [child_id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(Error::internal)?;
+    let Some(raw) = row.get::<Option<String>>(1)? else {
+        return Ok(None);
+    };
+    let expected = serde_json::from_str(&raw).map_err(|_| Error::internal())?;
+    let child = Uuid::parse_str(child_id).map_err(|_| Error::internal())?;
+    let command = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| Error::internal())?;
+    scan::retained_media(c, child, command, &expected).await
+}
 async fn destination_for(
     c: &Connection,
     e: &ScanPolicyEligible,
     basename: &str,
+    media: Option<&MediaNamingFacts>,
 ) -> Result<Option<String>> {
     use crate::naming::destination::{
         DestinationError, resolve_episode_set_destination_pin, resolve_owned_destination_pin,
@@ -752,6 +767,7 @@ async fn destination_for(
                 e.quality.quality_id,
                 &e.revision.effective,
                 &e.evidence,
+                media,
                 &mut naming_pin,
             )
             .await
@@ -767,6 +783,7 @@ async fn destination_for(
                 &e.revision.effective,
                 e.evidence.edition.as_deref(),
                 &e.evidence,
+                media,
                 &mut naming_pin,
             )
             .await
@@ -1023,7 +1040,11 @@ pub(crate) async fn prepare_scan(
         {
             return Err(decision_changed());
         }
-        if destination_for(&tx, &eligible, &s.proof.basename).await?.as_deref()
+        let measured = child_media(&tx, &child_id).await?;
+        let measured = measured.as_deref().and_then(MediaNamingFacts::read);
+        if destination_for(&tx, &eligible, &s.proof.basename, measured.as_ref())
+            .await?
+            .as_deref()
             != Some(s.destination.as_str())
         {
             return Err(Error::conflict(

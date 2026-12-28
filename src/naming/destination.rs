@@ -3,6 +3,7 @@
 //! byte-identical basename preservation. Renders the filename component only; the parent
 //! directory stays `root` unchanged (no folder-format rendering, no directory creation --
 //! see docs/naming-api.md).
+use super::media::MediaNamingFacts;
 use super::render::{
     self, EpisodeNamingFacts, ItemNamingFacts, MovieNamingFacts, ReleaseNamingFacts, RenderConfig,
     RenderFacts, TemplateField,
@@ -113,8 +114,60 @@ fn finish_render(
 }
 
 /// The stored facts of an imported file come from the same evidence, so a later rename agrees.
-fn released(evidence: &crate::custom_formats::Evidence) -> ReleaseNamingFacts {
-    ReleaseNamingFacts::new(Some(evidence.title.clone()), evidence.release_group.clone())
+fn released(
+    evidence: &crate::custom_formats::Evidence,
+    media: Option<&MediaNamingFacts>,
+) -> ReleaseNamingFacts {
+    ReleaseNamingFacts::new(
+        Some(evidence.title.clone()),
+        evidence.release_group.clone(),
+        media.cloned(),
+    )
+}
+
+/// Whether a filename format of this domain names what a file contains. Only then is a download
+/// measured before its name is decided.
+pub(crate) async fn needs_media(
+    c: &Connection,
+    domain: MediaDomain,
+) -> Result<bool, DestinationError> {
+    let (scope, fields): (_, &[TemplateField]) = match domain {
+        MediaDomain::Tv => (
+            "tv",
+            &[
+                TemplateField::StandardEpisode,
+                TemplateField::DailyEpisode,
+                TemplateField::AnimeEpisode,
+            ],
+        ),
+        MediaDomain::Movies => ("movies", &[TemplateField::StandardMovie]),
+    };
+    let columns = fields
+        .iter()
+        .map(|field| field.name())
+        .collect::<Vec<_>>()
+        .join(",");
+    let row = c
+        .query(
+            &format!("SELECT rename_enabled,{columns} FROM naming_settings WHERE domain=?"),
+            [scope],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(|| internal("naming_settings_missing"))?;
+    if row.get::<i64>(0)? == 0 {
+        return Ok(false);
+    }
+    for (index, field) in (1..).zip(fields) {
+        // A format that does not parse is reported when the name is rendered.
+        if let Some(text) = row.get::<Option<String>>(index)?
+            && render::parse(*field, &text).is_ok_and(|template| template.uses_media())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // The same exact-input score cache guards the transaction without compiling regexes
@@ -192,6 +245,7 @@ pub(crate) async fn resolve_owned_destination(
     revision: &crate::media_files::FileRevision,
     edition: Option<&str>,
     evidence: &crate::custom_formats::Evidence,
+    media: Option<&MediaNamingFacts>,
 ) -> Result<String, DestinationError> {
     let mut remembered = None;
     resolve_owned_destination_pin(
@@ -203,6 +257,7 @@ pub(crate) async fn resolve_owned_destination(
         revision,
         edition,
         evidence,
+        media,
         &mut remembered,
     )
     .await
@@ -216,6 +271,7 @@ pub(crate) async fn resolve_owned_destination_pin(
     revision: &crate::media_files::FileRevision,
     edition: Option<&str>,
     evidence: &crate::custom_formats::Evidence,
+    media: Option<&MediaNamingFacts>,
     remembered: &mut Option<crate::custom_formats::PinnedScore>,
 ) -> Result<String, DestinationError> {
     let domain = match target {
@@ -291,7 +347,7 @@ pub(crate) async fn resolve_owned_destination_pin(
                     tmdb_id: None,
                     imdb_id: row.get(9)?,
                 },
-                release: released(evidence),
+                release: released(evidence, media),
             };
             let parsed = render::parse(field, &template)
                 .map_err(|_| scan_failure(field, "invalid_template"))?;
@@ -352,7 +408,7 @@ pub(crate) async fn resolve_owned_destination_pin(
                     tmdb_id: row.get(2)?,
                     imdb_id: row.get(3)?,
                 },
-                release: released(evidence),
+                release: released(evidence, media),
             };
             finish_render(
                 TemplateField::StandardMovie,
@@ -499,6 +555,7 @@ pub(crate) async fn resolve_episode_set_destination(
         quality_id,
         revision,
         evidence,
+        None,
         &mut remembered,
     )
     .await
@@ -511,6 +568,7 @@ pub(crate) async fn resolve_episode_set_destination_pin(
     quality_id: i64,
     revision: &crate::media_files::FileRevision,
     evidence: &crate::custom_formats::Evidence,
+    media: Option<&MediaNamingFacts>,
     remembered: &mut Option<crate::custom_formats::PinnedScore>,
 ) -> Result<EpisodeSetDestination, DestinationError> {
     if c.is_autocommit() {
@@ -524,6 +582,7 @@ pub(crate) async fn resolve_episode_set_destination_pin(
         quality_id,
         revision,
         evidence,
+        media,
         remembered,
     )
     .await
@@ -549,6 +608,7 @@ pub(crate) async fn preview_episode_set_destination(
         quality_id,
         revision,
         evidence,
+        None,
         &mut remembered,
     )
     .await
@@ -561,6 +621,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
     quality_id: i64,
     revision: &crate::media_files::FileRevision,
     evidence: &crate::custom_formats::Evidence,
+    media: Option<&MediaNamingFacts>,
     remembered: &mut Option<crate::custom_formats::PinnedScore>,
 ) -> Result<EpisodeSetDestination, DestinationError> {
     use render::{EpisodeMemberNamingFacts, EpisodeSetNamingFacts, MultiEpisodeStyle};
@@ -686,7 +747,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
         revision: Some(revision.clone()),
         custom_formats,
         item,
-        release: released(evidence),
+        release: released(evidence, media),
     };
     let parsed =
         render::parse(field, &template).map_err(|_| scan_failure(field, "invalid_template"))?;

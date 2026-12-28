@@ -18,6 +18,8 @@ pub(crate) struct OwnedImport {
     /// None when the client's own path is used unchanged.
     pub mapping: Option<crate::remote_paths::MappingRef>,
     pub host: String,
+    /// What the source contains, when the filename format asks for it.
+    pub media: Option<crate::naming::media::MediaNamingFacts>,
 }
 pub(super) struct Facts {
     pub quality_id: i64,
@@ -330,6 +332,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         &preflight.revision_binding.effective,
         preflight.edition.as_deref(),
         &preflight.evidence,
+        input.media.as_ref(),
     )
     .await
     {
@@ -415,6 +418,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         &accepted.revision_binding.effective,
         accepted.edition.as_deref(),
         &accepted.evidence,
+        input.media.as_ref(),
     )
     .await
     {

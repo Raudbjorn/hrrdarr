@@ -3751,6 +3751,7 @@ mod scan_tests {
             current.quality.quality_id,
             &current.revision.effective,
             &current.evidence,
+            None,
             &mut naming_pin,
         )
         .await

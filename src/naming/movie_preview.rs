@@ -1,5 +1,6 @@
 //! Stored-file previews, deliberately separate from import destination selection.
 //! Reads a coherent snapshot, then evaluates current custom formats outside the transaction.
+use super::media::MediaNamingFacts;
 use super::render::{
     self, ItemNamingFacts, MovieNamingFacts, ReleaseNamingFacts, RenderConfig, RenderFacts,
     Template, TemplateField,
@@ -164,6 +165,9 @@ impl Settings {
     fn quality(&self) -> bool {
         self.template.as_ref().is_some_and(Template::uses_quality)
     }
+    fn media(&self) -> bool {
+        self.template.as_ref().is_some_and(Template::uses_media)
+    }
     fn revision(&self) -> bool {
         self.template.as_ref().is_some_and(Template::uses_revision)
     }
@@ -258,7 +262,7 @@ async fn capture(c: &Connection, ids: &[i64]) -> Result<Snapshot> {
     }
     let mut files = vec![];
     for &movie in ids {
-        let mut rows=c.query("SELECT m.id,m.path,d.title,d.year,d.original_language,f.id,f.path,f.edition,fm.quality_id,fm.revision_json,fm.original_release_title,q.title,fm.release_group,d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id LEFT JOIN file_metadata fm ON fm.movie_file_id=f.id AND fm.media_type='movies' LEFT JOIN quality_definitions q ON q.media_type='movies' AND q.quality_id=fm.quality_id WHERE m.id=? ORDER BY f.id",[movie]).await?;
+        let mut rows=c.query("SELECT m.id,m.path,d.title,d.year,d.original_language,f.id,f.path,f.edition,fm.quality_id,fm.revision_json,fm.original_release_title,q.title,fm.release_group,d.tmdb_id,d.imdb_id,CASE WHEN ?2 THEN fm.media_info_json END FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id LEFT JOIN file_metadata fm ON fm.movie_file_id=f.id AND fm.media_type='movies' LEFT JOIN quality_definitions q ON q.media_type='movies' AND q.quality_id=fm.quality_id WHERE m.id=?1 ORDER BY f.id",libsql::params![movie,settings.media()]).await?;
         let mut found = false;
         while let Some(row) = rows.next().await? {
             found = true;
@@ -320,7 +324,11 @@ fn read_file(row: &Row, movie: i64, id: i64, settings: &Settings) -> Result<File
     let root = row.get::<String>(1)?;
     let path = row.get::<String>(6)?;
     let original = row.get::<Option<String>>(10)?;
-    let release = ReleaseNamingFacts::new(original.clone(), row.get(12)?);
+    // Bounded to 64 KiB by its column.
+    let info = row.get::<Option<String>>(15)?;
+    let media = info.as_deref().and_then(MediaNamingFacts::read);
+    let unreadable = info.is_some() && media.is_none();
+    let release = ReleaseNamingFacts::new(original.clone(), row.get(12)?, media);
     let title = if settings
         .template
         .as_ref()
@@ -345,7 +353,8 @@ fn read_file(row: &Row, movie: i64, id: i64, settings: &Settings) -> Result<File
         None
     };
     let mut invalid = settings.enabled
-        && (!valid_text(&title)
+        && (unreadable
+            || !valid_text(&title)
             || edition.as_ref().is_some_and(|v| !valid_text(v))
             || year.is_some_and(|v| !(1..=9999).contains(&v)));
     let mut quality_title = String::new();

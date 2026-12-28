@@ -780,7 +780,7 @@ pub(crate) async fn add_missing(
     let mut candidates = vec![];
     let mut rows = c
         .query(
-            "SELECT d.id,d.title,d.year,d.tmdb_id FROM movie_collection_members m
+            "SELECT d.id,d.title,d.year,d.tmdb_id,d.imdb_id FROM movie_collection_members m
              JOIN movie_metadata d ON d.id=m.metadata_id
              JOIN movie_collections g ON g.id=m.collection_id AND g.metadata_revision=m.metadata_revision
              WHERE m.collection_id=? AND g.graph_complete=1 AND m.origin='graph'
@@ -799,6 +799,7 @@ pub(crate) async fn add_missing(
             r.get::<String>(1)?,
             r.get::<Option<i64>>(2)?,
             r.get::<i64>(3)?,
+            r.get::<Option<String>>(4)?,
         ));
     }
     drop(rows);
@@ -809,8 +810,14 @@ pub(crate) async fn add_missing(
         .await
         .map_err(|e| Error(e.0, e.1, e.2))?;
     let mut added = 0;
-    for (metadata_id, title, year, tmdb_id) in candidates {
-        let path = match folders.path(c, &root, &title, year, tmdb_id).await {
+    for (metadata_id, title, year, tmdb_id, imdb_id) in candidates {
+        let facts = crate::naming::render::ItemNamingFacts {
+            year,
+            tvdb_id: None,
+            tmdb_id: Some(tmdb_id),
+            imdb_id,
+        };
+        let path = match folders.path(c, &root, &title, facts).await {
             Ok(path) => path,
             // One title without a usable folder does not hold back the rest of the collection.
             Err(e) if matches!(e.1, "title_folder_unavailable" | "title_folder_in_use") => {

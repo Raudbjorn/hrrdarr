@@ -1474,6 +1474,7 @@ async fn preflight(
                 .await?;
                 return Ok(());
             }
+            let measured = named_media(&c, media(&item.target), &mapped.output).await?;
             let destination = match crate::naming::destination::resolve_owned_destination(
                 &c,
                 &target,
@@ -1483,6 +1484,7 @@ async fn preflight(
                 &facts.revision_binding.effective,
                 facts.edition.as_deref(),
                 &facts.evidence,
+                measured.as_ref(),
             )
             .await
             {
@@ -1551,6 +1553,7 @@ async fn preflight(
                 total_preflight_attempts: item.total_preflight_attempts,
                 mapping,
                 host: observed.host.clone(),
+                media: measured,
             });
         } else {
             for reason in result.reasons {
@@ -1592,6 +1595,38 @@ async fn preflight(
         .await?;
     }
     Ok(())
+}
+/// Measures a finished download when the filename format names what a file contains. A file that
+/// cannot be measured is still imported; its name leaves those facts out.
+async fn named_media(
+    c: &Connection,
+    domain: MediaDomain,
+    source: &str,
+) -> Result<Option<crate::naming::media::MediaNamingFacts>> {
+    use crate::naming::destination::{DestinationError, needs_media};
+    match needs_media(c, domain).await {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(DestinationError::Db(error)) => return Err(Error::from(error)),
+        Err(_) => {
+            return Err(Error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "command_storage_error",
+            ));
+        }
+    }
+    let path = std::path::PathBuf::from(source);
+    let info =
+        tokio::task::spawn_blocking(move || crate::import::probe::stored_info(&path, domain))
+            .await
+            .unwrap_or(Err("probe_failed"));
+    match info {
+        Ok(info) => Ok(crate::naming::media::MediaNamingFacts::read(&info)),
+        Err(reason) => {
+            eprintln!("event=naming_media_unavailable reason={reason}");
+            Ok(None)
+        }
+    }
 }
 async fn advance_import(
     db: &Arc<Database>,
