@@ -423,18 +423,28 @@ fn drop_year_brackets(level: &mut Vec<Segment>) {
                 Segment::Literal(before),
                 Segment::Token(Token::ReleaseYear),
                 Segment::Literal(after),
-            ] => [('(', ')'), ('[', ']'), ('{', '}')]
-                .into_iter()
-                .find_map(|(open, close)| {
-                    let before = before.trim_end().strip_suffix(open)?;
-                    let after = after.trim_start().strip_prefix(close)?;
-                    let after = if before.is_empty() || before.ends_with(' ') {
-                        after.trim_start()
-                    } else {
-                        after
-                    };
-                    Some(format!("{before}{after}"))
-                }),
+            ] => {
+                let (mut left, mut right) = (before.as_str(), after.as_str());
+                // Brackets can be nested, as in `([YEAR])`.
+                while let Some(outer) =
+                    [('(', ')'), ('[', ']'), ('{', '}')]
+                        .into_iter()
+                        .find_map(|(open, close)| {
+                            Some((
+                                left.trim_end().strip_suffix(open)?,
+                                right.trim_start().strip_prefix(close)?,
+                            ))
+                        })
+                {
+                    (left, right) = outer;
+                }
+                (left.len() < before.len()).then(|| {
+                    if left.is_empty() || left.ends_with(' ') {
+                        right = right.trim_start();
+                    }
+                    format!("{left}{right}")
+                })
+            }
             _ => None,
         };
         match joined {

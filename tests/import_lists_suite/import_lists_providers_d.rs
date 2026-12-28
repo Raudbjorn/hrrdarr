@@ -712,7 +712,7 @@ async fn custom_tv_items_with_one_title_and_different_ids_stay_distinct() {
         ]
     );
     assert_eq!(
-        h.count("SELECT count(DISTINCT path) FROM series WHERE tvdb_id IN (901,902) AND (path LIKE '%/Same Name' OR path LIKE '%/Same Name [tvdb-'||tvdb_id||']')")
+        h.count("SELECT count(*) FROM series WHERE (tvdb_id=901 AND path LIKE '%/Same Name') OR (tvdb_id=902 AND path LIKE '%/Same Name [tvdb-902]')")
             .await,
         2
     );

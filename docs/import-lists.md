@@ -168,7 +168,7 @@ requested). Deleting a list keeps the library records and nulls only the link (t
 The folder below the root follows the movie or series folder format of Settings → Naming, filled in
 with the catalog's title and year, never the list's. Without a saved format it is `Title (Year)` for
 movies and `Title` for series. Brackets around an unknown year are left out, also with a saved format. If another title already uses
-that folder, ` [tmdb-ID]` or ` [tvdb-ID]` is added, so two titles never share one. A format that gives
+that folder, ` [tmdb-ID]` or ` [tvdb-ID]` is added, so two titles never share one. Names that differ only in the case of ASCII letters count as the same folder. A format that gives
 no usable name fails the item with `title_folder_unavailable`. No directory is created (library paths
 are declarations), and existing titles keep their folders. The TV season monitor mode is applied to the seasons the catalog
 reports (specials are never monitored by `first_season` / `last_season`).
