@@ -885,8 +885,16 @@ fn drop_year_brackets(level: &mut Vec<Segment>) {
                     (left, right) = outer;
                 }
                 (left.len() < before.len()).then(|| {
-                    if left.is_empty() || left.ends_with(' ') {
-                        right = right.trim_start();
+                    const SEPARATORS: [char; 4] = [' ', '.', '-', '_'];
+                    if at == 1 && left.trim().is_empty() {
+                        right = right.trim_start_matches(SEPARATORS);
+                    } else {
+                        // `A - (YEAR) - B` keeps one of the two separators.
+                        let end = left.trim_end_matches(SEPARATORS).len();
+                        right = right.strip_prefix(&left[end..]).unwrap_or(right);
+                        if left.ends_with(' ') {
+                            right = right.trim_start();
+                        }
                     }
                     format!("{left}{right}")
                 })
@@ -1459,6 +1467,9 @@ pub fn render(
         RenderFacts::Movie(_) => None,
     };
     let template = undated.as_ref().unwrap_or(template);
+    if template.components.is_empty() {
+        return Err(RenderError::EmptyComponent);
+    }
     let mut parts = Vec::with_capacity(template.components.len());
     for component in &template.components {
         let mut buf = String::new();
@@ -1484,7 +1495,11 @@ pub fn render(
                     }
                     if collapse {
                         buf.push_str(joined(&buf, &style.prefix, true));
-                        buf.push_str(joined(&buf, value.trim(), !token.writes_marks(style)));
+                        buf.push_str(joined(
+                            &buf,
+                            value.trim(),
+                            squeeze && !token.writes_marks(style),
+                        ));
                     } else {
                         buf.push_str(&value);
                     }
@@ -1888,7 +1903,7 @@ pub fn render_episode_set(
                 let prefix = joined(&out, &style.prefix, collapse);
                 bounded_push(&mut out, prefix)?;
                 let value = if collapse { value.trim() } else { &value };
-                let value = joined(&out, value, collapse && !marks);
+                let value = joined(&out, value, squeeze && !marks);
                 bounded_push(&mut out, value)?;
                 bounded_push(&mut out, &style.suffix)?;
             }
@@ -2201,6 +2216,23 @@ mod tests {
         }
     }
 
+    /// Only custom formats shorten separators inside a value; other optional tokens do not.
+    #[test]
+    fn a_title_keeps_its_leading_dots_next_to_an_optional_token() {
+        let mut facts = episode_facts();
+        facts.episode_title = Some("...And Found".into());
+        let config = cfg(true, ColonPolicy::Dash);
+        let input = "S{season:00}E{episode:00}.{Episode.Title}{-Release Group}";
+        let template = parse(TemplateField::StandardEpisode, input).unwrap();
+        let set = EpisodeSetNamingFacts::from_single(&facts, None);
+        for name in [
+            render(&template, RenderFacts::Episode(&facts), &config),
+            render_episode_set(&template, &set, None, &config),
+        ] {
+            assert_eq!(name.as_deref(), Ok("S03E07....And.Found"));
+        }
+    }
+
     #[test]
     fn an_unknown_series_year_leaves_no_brackets() {
         let mut facts = episode_facts();
@@ -2220,6 +2252,24 @@ mod tests {
             ),
             (
                 TemplateField::StandardEpisode,
+                "{Series Title} - ({Series Year}) - {season}x{episode:00}",
+                "Halcyon Vale - (2022) - 3x07",
+                "Halcyon Vale - 3x07",
+            ),
+            (
+                TemplateField::StandardEpisode,
+                "{Series Title}({Series Year}) - {season}x{episode:00}",
+                "Halcyon Vale(2022) - 3x07",
+                "Halcyon Vale - 3x07",
+            ),
+            (
+                TemplateField::StandardEpisode,
+                "({Series Year}) - {Series Title}",
+                "(2022) - Halcyon Vale",
+                "Halcyon Vale",
+            ),
+            (
+                TemplateField::StandardEpisode,
                 "{Series Title} ({Series Year}) - {season}x{episode:00}",
                 "Halcyon Vale (2022) - 3x07",
                 "Halcyon Vale - 3x07",
@@ -2235,6 +2285,13 @@ mod tests {
                 );
             }
         }
+        // A folder that would only hold the year has no name, rather than the folder above it.
+        let only = parse(TemplateField::SpecialsFolder, "{Series Year}").unwrap();
+        facts.item.year = None;
+        assert_eq!(
+            render(&only, RenderFacts::Episode(&facts), &config),
+            Err(RenderError::EmptyComponent)
+        );
     }
 
     #[test]
