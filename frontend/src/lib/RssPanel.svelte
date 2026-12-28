@@ -3,6 +3,9 @@
   import {clientAttemptLabel,eligibleDownloadClient,indexerScope,isDownloadClient,isIndexer} from './provider-draft';
   import type { ApiPage, Provider, MediaDomain, RssTargetInput, RssCommand, RssCandidate, RssSchedule } from './api.generated';
   import { getProvider, listProviders, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule } from './api';
+  import { targetLabel } from './target-label';
+  import { releaseReason } from './release-reasons';
+  let {openDelay}:{openDelay:(domain:MediaDomain)=>void}=$props();
   let domain:MediaDomain=$state('tv'), providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
   let indexerId=$state(''),clientId=$state(''),interval=$state(900),enabled=$state(false),busy=$state(false),loadingProviders=$state(false),ready=$state(false),uncertain=$state(false),error=$state(''),notice=$state('');
   let commands:ApiPage<RssCommand>|null=$state(null),candidates:ApiPage<RssCandidate>|null=$state(null),schedules:RssSchedule[]=$state([]),commandOffset=$state(0),candidateOffset=$state(0);
@@ -47,7 +50,8 @@
   onMount(()=>{alive=true;void loadProviders();void read();const visibility=()=>{clearTimeout(timer);if(!document.hidden)void read();};document.addEventListener('visibilitychange',visibility);return()=>{alive=false;++version;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);};});
 </script>
 <section class="rss-panel" aria-label="RSS automation">
-  <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Configure a quality profile and background release delays in Library first.</p>
+  <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Choose a quality profile for the title. RSS rejects matches until you save the global fallback in Delay profiles for this media type.</p>
+  <button onclick={()=>openDelay(domain)}>Configure {domain==='tv'?'TV':'movie'} delay profiles</button>
   <label>RSS media<select bind:value={domain} disabled={busy} onchange={scope}><option value="tv">TV</option><option value="movies">Movies</option></select></label>
   <form onsubmit={e=>{e.preventDefault();void mutate('run');}}>
     <label>RSS indexer<select bind:value={indexerId} disabled={busy||loadingProviders} onchange={chooseIndexer}><option value="">Choose an indexer</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'indexer'))??[] as p(p.id)}<option value={p.id}>{p.name} · revision {p.revision}</option>{/each}</select></label>
@@ -64,6 +68,23 @@
   <h2>Schedules</h2><ul>{#each schedules.filter(s=>s.target.media_type===domain) as s(s.id)}<li>{s.enabled?'Enabled':'Disabled'} · every {s.interval_seconds}s · indexer {s.target.indexer_id} → {s.target.selection_kind==='default'?'Default client selection':`Client ${s.target.client_id} (${s.target.selection_kind==='legacy_fixed'?'saved fixed selection':'explicit choice'})`} · {s.error_code??'No recorded error'}</li>{:else}<li>No schedules for this media type.</li>{/each}</ul>
   <h2>RSS commands</h2><p>Succeeded means the feed and decision pass ended. Check release receipts for later delays, failures and submission outcomes.</p>{#if commands}<p>{commands.total} commands for {domain}.</p><ul>{#each commands.items as c(c.id)}<li><strong>{c.status}</strong> · {c.id}<p>Fetched {c.fetched}, evaluated {c.evaluated}, rejected {c.rejected}, pending {c.pending}, observed {c.observed}, uncertain {c.uncertain}. {c.error_code??''}</p>{#if active(c)}<button disabled={busy||uncertain||!ready} onclick={()=>mutate('cancel',c.id)}>Cancel RSS {c.id}</button>{/if}</li>{/each}</ul><div class="actions"><button disabled={busy||commandOffset===0} onclick={()=>{commandOffset=Math.max(0,commandOffset-25);void read();}}>Previous RSS commands</button><button disabled={busy||commandOffset+25>=commands.total} onclick={()=>{commandOffset+=25;void read();}}>Next RSS commands</button></div>{/if}
   <h2>Release receipts</h2><p>Needs attention means submission could not be confirmed. It will not be submitted again automatically. Observed means present in the client; client options, download completion and import are not confirmed.</p>
-  {#if candidates}<p>{candidates.total} receipts for {domain}.</p><ul>{#each candidates.items as c(c.id)}<li><strong>{c.title}</strong> · {c.status}<p>{c.origin.kind==='search'?`${c.origin.mode} search · ${c.origin.command_id}`:'RSS feed'}</p><p>{c.reasons.join(', ')} {c.error_code??''}</p><p>{c.source.client_id?`Selected client ${c.source.client_id}`:'Awaiting an eligible download client'}</p>{#if c.client_attempts.length}<ol aria-label={`Client attempts for ${c.id}`}>{#each c.client_attempts as attempt(attempt.ordinal)}<li>Client {attempt.client_id}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}<p>{c.target?c.target.media_type==='tv'?`TV series ${c.target.series_id}, episodes ${c.target.episode_ids.join(', ')}`:`Movie ${c.target.movie_id}`:'No matched target'} · {c.id}</p>{#if c.not_before}<p>Next check {new Date(c.not_before*1000).toLocaleString()}</p>{/if}</li>{/each}</ul><div class="actions"><button disabled={busy||candidateOffset===0} onclick={()=>{candidateOffset=Math.max(0,candidateOffset-25);void read();}}>Previous RSS receipts</button><button disabled={busy||candidateOffset+25>=candidates.total} onclick={()=>{candidateOffset+=25;void read();}}>Next RSS receipts</button></div>{/if}
+  {#if candidates}<p>{candidates.total} receipts for {domain}.</p><ul>{#each candidates.items as c(c.id)}
+    {@const codes = c.error_code ? [...new Set([...c.reasons,c.error_code])] : c.reasons}
+    <li>
+      <strong>{c.title}</strong> · {c.status}
+      <p>{c.origin.kind==='search'?`${c.origin.mode} search · ${c.origin.command_id}`:'RSS feed'}</p>
+      <p>{c.target?targetLabel(c.target,c.target_name):'No target recorded'} · {c.id}</p>
+      {#if codes.length}
+        <p>{codes.map(releaseReason).join('. ')}.</p>
+        <details><summary>Decision codes</summary><code>{codes.join(', ')}</code></details>
+      {/if}
+      {#if c.status!=='rejected'&&c.status!=='cancelled'}
+        {#if c.source.client_id}<p>Selected client {c.source.client_id}</p>
+        {:else if c.status==='pending'}<p>Awaiting an eligible download client</p>{/if}
+        {#if c.not_before}<p>Next check {new Date(c.not_before*1000).toLocaleString()}</p>{/if}
+      {/if}
+      {#if c.client_attempts.length}<ol aria-label={`Client attempts for ${c.id}`}>{#each c.client_attempts as attempt(attempt.ordinal)}<li>Client {attempt.client_id}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
+    </li>
+  {/each}</ul><div class="actions"><button disabled={busy||candidateOffset===0} onclick={()=>{candidateOffset=Math.max(0,candidateOffset-25);void read();}}>Previous RSS receipts</button><button disabled={busy||candidateOffset+25>=candidates.total} onclick={()=>{candidateOffset+=25;void read();}}>Next RSS receipts</button></div>{/if}
 </section>
 <style>.rss-panel{background:white;border:1px solid #cbd5de;padding:1.5rem}li{padding:.6rem 0;overflow-wrap:anywhere}ul{padding-left:1.25rem}.actions{margin:.75rem 0}</style>

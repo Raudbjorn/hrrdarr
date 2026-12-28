@@ -649,4 +649,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "metadata_consumer_options",
         include_str!("../../migrations/0173_metadata_consumer_options.sql"),
     ),
+    (
+        "rss_rejected_matches",
+        include_str!("../../migrations/0174_rss_rejected_matches.sql"),
+    ),
 ];

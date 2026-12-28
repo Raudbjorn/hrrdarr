@@ -727,7 +727,7 @@
   {/if}
   {#if view === 'settings-index'}<SettingsIndex />{/if}
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
-  {#if view === 'rss'}<RssPanel />{/if}
+  {#if view === 'rss'}<RssPanel {openDelay} />{/if}
   {#if view === 'calendar'}<CalendarPanel {colorImpairedDomains} {preferences} onsettings={openDelay} />{/if}
   {#if visited.ui}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
