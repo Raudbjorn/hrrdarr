@@ -1846,7 +1846,7 @@ impl RefreshClient {
             progress: 1.0,
             priority: 1,
         };
-        let own_folder = matches!(listing, download::LocalListing::Directory(_));
+        let own_folder = job.own_folder && matches!(listing, download::LocalListing::Directory(_));
         let (save_path, files) = match listing {
             download::LocalListing::Directory(entries) => (
                 storage,

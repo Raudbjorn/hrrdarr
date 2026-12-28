@@ -10,7 +10,9 @@ pub(crate) use fs::scan as scan_fs;
 pub(crate) use fs::{UNREAD_DIGEST, can_remove_from, digest_of, hash as hash_file};
 pub(crate) use fs::{directory_io, validate_path};
 pub(crate) use owned::{OwnedImport, prepare_owned};
-pub(crate) use scan_owned::{ScanChildAdmission, ScanChildStart, prepare_scan, start_scan};
+pub(crate) use scan_owned::{
+    SCAN_REVOKED, ScanChildAdmission, ScanChildStart, prepare_scan, start_scan,
+};
 
 // Share the existing descriptor-relative, no-symlink directory walk with root observations.
 pub(crate) fn root_directory(path: &std::path::Path) -> Option<std::fs::File> {

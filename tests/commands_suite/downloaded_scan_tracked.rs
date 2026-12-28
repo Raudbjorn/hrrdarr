@@ -2341,6 +2341,45 @@ async fn a_completed_usenet_pack_is_moved() {
     assert!(foreign.is_file());
 }
 
+/// #434: a pack stops importing once completed-download handling is turned off, between two files
+/// as well as before the first.
+#[tokio::test]
+async fn turning_imports_off_stops_an_automatic_pack_scan() {
+    for imported in [0, 1] {
+        let f = Upgrade::new().await;
+        third_episode(&f).await;
+        let title = "Harbor.S01.1080p.WEB-DL";
+        let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+        let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+        let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+        let ready = if imported == 0 {
+            "SELECT count(*) FROM downloaded_scan_commands"
+        } else {
+            "SELECT count(*) FROM import_history"
+        };
+        tokio::time::timeout(WAIT, async {
+            while f.h.count(ready, vec![]).await == 0 {
+                f.driver.step().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let path = "/api/v1/tv/completed-download-handling";
+        let (_, setting) = f.h.call("GET", path, Value::Null).await;
+        let input = json!({"enabled":false,"revision":setting["revision"]});
+        let (code, saved) = f.h.call("PUT", path, input).await;
+        assert_eq!(code, 200, "{saved}");
+        let row = until(&f, &candidate, finished).await;
+        assert_eq!(row["status"], "blocked", "{row}");
+        let count = |sql: &'static str| f.h.count(sql, vec![]);
+        assert_eq!(count("SELECT count(*) FROM import_history").await, imported);
+        assert_eq!(
+            count("SELECT count(*) FROM downloaded_scan_commands WHERE status='cancelled'").await,
+            1
+        );
+    }
+}
+
 /// #434: scanning the remaining files keeps to the files of this download too.
 #[tokio::test]
 async fn a_successor_scan_does_not_import_a_file_of_another_download() {

@@ -462,7 +462,12 @@ pub async fn job(
     } else {
         None
     };
-    Ok(UsenetJob { item, storage })
+    // `output` accepts only a folder named after the job, or the job's one file.
+    Ok(UsenetJob {
+        item,
+        storage,
+        own_folder: true,
+    })
 }
 
 pub async fn reconcile(

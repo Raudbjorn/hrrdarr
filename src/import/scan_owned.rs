@@ -620,6 +620,8 @@ pub(super) async fn retire(
 // Producer admission: prepare (operation + journal + facts + write-once link) and start.
 // ---------------------------------------------------------------------------------------
 
+/// An automatic scan `p` has the authority of its client's import policy only while that is on.
+pub(crate) const SCAN_REVOKED: &str = "(p.automatic=1 AND NOT EXISTS(SELECT 1 FROM download_processing_policies a WHERE a.provider_id=p.requested_provider_id AND a.media_type=p.media_type AND a.enabled=1))";
 struct Child {
     prefer_hardlink: bool,
     status: String,
@@ -648,7 +650,7 @@ struct Child {
 async fn child(c: &Connection, claim: &ScanChildAdmission) -> Result<Child> {
     let r = c
         .query(
-            "SELECT p.status,p.inventory_revision,p.run_generation,p.cancel_requested,c.selected,c.disposition,c.operation_id,c.source_path,c.destination,c.resolved_mode,c.series_id,c.movie_id,c.expected_old_movie_file_id,c.quality_id,c.revision_json,c.edition,c.source_identity_json,CASE WHEN length(CAST(json_extract(c.decision_json,'$.proof') AS BLOB))<=? THEN json_extract(c.decision_json,'$.proof') END,c.resume_generation,c.resume_requested,p.candidate_id,p.media_type,json_extract(p.tracked_json,'$.provider_id'),json_extract(p.tracked_json,'$.provider_revision'),json_extract(p.tracked_json,'$.remote_id'),p.prefer_hardlink FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.id=? AND c.command_id=?",
+            &format!("SELECT p.status,p.inventory_revision,p.run_generation,p.cancel_requested=1 OR {SCAN_REVOKED},c.selected,c.disposition,c.operation_id,c.source_path,c.destination,c.resolved_mode,c.series_id,c.movie_id,c.expected_old_movie_file_id,c.quality_id,c.revision_json,c.edition,c.source_identity_json,CASE WHEN length(CAST(json_extract(c.decision_json,'$.proof') AS BLOB))<=? THEN json_extract(c.decision_json,'$.proof') END,c.resume_generation,c.resume_requested,p.candidate_id,p.media_type,json_extract(p.tracked_json,'$.provider_id'),json_extract(p.tracked_json,'$.provider_revision'),json_extract(p.tracked_json,'$.remote_id'),p.prefer_hardlink FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.id=? AND c.command_id=?"),
             params![
                 MAX_PROOF_BYTES as i64,
                 claim.child_id.hyphenated().to_string(),
