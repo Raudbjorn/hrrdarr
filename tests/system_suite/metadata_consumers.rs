@@ -1660,14 +1660,23 @@ fn red_png() -> Vec<u8> {
         0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ]
 }
-/// A loopback image provider: `Some(bytes)` serves a GIF (or a PNG), `None` answers 503.
+/// Mimic a CDN that prefers WebP whenever advertised, even for PNG sources.
 async fn provider(
     axum::extract::State(images): axum::extract::State<Images>,
     uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    use base64::Engine as _;
     match images.lock().unwrap().get(uri.path()).cloned() {
         Some(Some(bytes)) => {
+            if headers["accept"].to_str().unwrap().contains("image/webp") {
+                let webp = base64::engine::general_purpose::STANDARD
+                    .decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAdQhSJXof+BiOh/AAA=")
+                    .unwrap();
+                return ([("content-type", "image/webp")], webp).into_response();
+            }
+            assert_eq!(headers["accept"], "image/jpeg, image/png, image/gif");
             let mime = if bytes.starts_with(b"\x89PNG") {
                 "image/png"
             } else {
