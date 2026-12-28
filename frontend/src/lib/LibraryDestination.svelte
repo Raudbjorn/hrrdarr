@@ -6,8 +6,8 @@
   import {chooseRoot, lastRoot, rootContaining} from './library-root';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
-  let {domain, disabled, title, year=null, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
-    domain:MediaDomain; disabled:boolean; title:string; year?:number|null; preferredRoot?:number; preferredProfile?:number; path:string; rootId:number|null; profileId:number|null;
+  let {domain, collectionRoot, memberAdd=false, disabled, title, year=null, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
+    domain:MediaDomain; collectionRoot?:number|null; memberAdd?:boolean; disabled:boolean; title:string; year?:number|null; preferredRoot?:number; preferredProfile?:number; path:string; rootId:number|null; profileId:number|null;
     monitored:boolean; createFolder:boolean; openSearch:boolean; rootLocked:boolean;
   }=$props();
   let roots=$state<ApiPage<RootFolder>|null>(null), chosen=$state<RootFolder|null>(null);
@@ -120,6 +120,9 @@
   // The last root used here, then the saved default, then the first one that works.
   async function applyRoot() {
     if (!roots || !undecided()) return;
+    // A collection policy is explicit. Show its root even if the user must fix access.
+    const policyRoot=await savedRoot(collectionRoot);
+    if (policyRoot && undecided()) {selectRoot(policyRoot);return;}
     const wanted=(await Promise.all([savedRoot(lastRoot(domain)),savedRoot(preferredRoot)])).filter(root=>root!==null);
     const root=chooseRoot(roots.items,wanted);
     if (!root || !undecided()) return;
@@ -215,7 +218,7 @@
   {#if monitored && catalogOnly}<p role="note">Automatic searches can download this title, but nothing can be imported until its folder exists.</p>{/if}
   <label><input type="checkbox" bind:checked={monitored} onchange={()=>monitorTouched=true} />Monitor new title</label>
   <label><input type="checkbox" bind:checked={openSearch} />Open release search after adding{domain==='tv'?' for the first missing episode':''}</label>
-  <p class="muted">Adding never submits a download. Choose how to search and grab after reviewing the title.</p>
+  {#if !memberAdd}<p class="muted">Adding never submits a download. Choose how to search and grab after reviewing the title.</p>{/if}
 </fieldset>
 <style>
   fieldset{min-width:0;display:grid;gap:.75rem;padding:1rem;border:1px solid #cbd5de;margin:0}

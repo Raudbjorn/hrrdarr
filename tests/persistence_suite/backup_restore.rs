@@ -2009,7 +2009,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 &previous_health_scope
             }
             // 0185 only widens two triggers; restore 0028's and 0054's.
-            // 0187 only widens two triggers; restore 0028's and 0054's.
+            // 0188 only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
                     let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
@@ -2024,6 +2024,13 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     "scan_old_episode_path",
                 );
                 previous_retired_paths.as_str()
+            "member_search" => {
+                let (_, original) = include_str!("../../migrations/0164_movie_discovery_feed.sql")
+                    .split_once("DROP TRIGGER collection_search_requests_insert;").unwrap();
+                previous_tracking = format!("DROP TRIGGER collection_search_requests_insert;
+                    DROP TRIGGER collection_member_search_origin;
+                    ALTER TABLE collection_search_requests DROP COLUMN single_member; {original}");
+                &previous_tracking
             }
             "collection_movie_refresh" => "DROP TABLE collection_movie_refreshes;",
             "indexer_seed_criteria" => "DROP TABLE indexer_seed_criteria;",

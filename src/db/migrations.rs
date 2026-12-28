@@ -698,11 +698,15 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0185_indexer_seed_criteria.sql"),
     ),
     (
+        "member_search",
+        include_str!("../../migrations/0186_member_search.sql"),
+    ),
+    (
         "retired_files_follow_series",
-        include_str!("../../migrations/0186_retired_files_follow_series.sql"),
+        include_str!("../../migrations/0187_retired_files_follow_series.sql"),
     ),
     (
         "system_health_scope",
-        include_str!("../../migrations/0187_system_health_scope.sql"),
+        include_str!("../../migrations/0188_system_health_scope.sql"),
     ),
 ];

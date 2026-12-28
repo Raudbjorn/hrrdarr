@@ -219,7 +219,8 @@ CREATE TABLE collection_search_requests (
  next_attempt_at INTEGER NOT NULL CHECK(typeof(next_attempt_at)='integer' AND next_attempt_at>=0),
  error_code TEXT CHECK(error_code IS NULL OR (typeof(error_code)='text' AND length(error_code) BETWEEN 1 AND 64)),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0),
- settled_at INTEGER CHECK(settled_at IS NULL OR (typeof(settled_at)='integer' AND settled_at>=0)),
+ settled_at INTEGER CHECK(settled_at IS NULL OR (typeof(settled_at)='integer' AND settled_at>=0)), single_member INTEGER NOT NULL DEFAULT 0
+ CHECK(single_member IN (0,1)),
  CHECK((status='pending' AND settled_at IS NULL AND skip_reason IS NULL)
   OR (status='admitted' AND settled_at IS NOT NULL AND error_code IS NULL AND skip_reason IS NULL)
   OR (status='skipped' AND settled_at IS NOT NULL AND error_code IS NULL AND skip_reason IS NOT NULL))
@@ -3020,6 +3021,8 @@ CREATE TRIGGER collection_member_ratings_update BEFORE UPDATE OF ratings_json ON
   OR (SELECT count(DISTINCT json_extract(value,'$.source')) FROM json_each(NEW.ratings_json))!=json_array_length(NEW.ratings_json)
  THEN RAISE(ABORT,'movie_ratings') END;
 END;
+CREATE TRIGGER collection_member_search_origin BEFORE UPDATE OF single_member ON collection_search_requests
+ WHEN NEW.single_member!=OLD.single_member BEGIN SELECT RAISE(ABORT,'immutable search origin'); END;
 CREATE TRIGGER collection_member_translations_insert BEFORE INSERT ON movie_collection_members WHEN NEW.translations_json IS NOT NULL BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.translations_json) e WHERE e.type!='object'
   OR (SELECT count(*) FROM json_each(e.value))!=2
@@ -3073,10 +3076,14 @@ CREATE TRIGGER collection_search_commands_update BEFORE UPDATE ON collection_sea
  WHEN NEW.command_id IS NOT OLD.command_id OR (NEW.movie_id IS NOT OLD.movie_id AND NEW.movie_id IS NOT NULL)
  BEGIN SELECT RAISE(ABORT,'background search authority is immutable'); END;
 CREATE TRIGGER collection_search_requests_insert BEFORE INSERT ON collection_search_requests BEGIN
- SELECT CASE WHEN NEW.status!='pending' OR (NEW.collection_id IS NOT NULL AND NOT EXISTS(
+ SELECT CASE WHEN NEW.single_member=1 AND (NEW.collection_id IS NULL OR NEW.refresh_command_id IS NOT NULL)
+ THEN RAISE(ABORT,'explicit member search requires a collection')
+ WHEN NEW.status!='pending' OR (NEW.collection_id IS NOT NULL AND NOT EXISTS(
   SELECT 1 FROM movies m JOIN movie_collection_members cm ON cm.metadata_id=m.metadata_id
-   JOIN movie_collection_settings s ON s.collection_id=cm.collection_id
-  WHERE m.id=NEW.movie_id AND cm.collection_id=NEW.collection_id AND s.monitored=1 AND s.search_on_add=1))
+   LEFT JOIN movie_collection_settings s ON s.collection_id=cm.collection_id
+  WHERE m.id=NEW.movie_id AND cm.collection_id=NEW.collection_id AND
+    ((NEW.single_member=0 AND s.monitored=1 AND s.search_on_add=1)
+     OR (NEW.single_member=1 AND m.monitored=1))))
  THEN RAISE(ABORT,'collection search intent requires a search-on-add collection member')
  WHEN NEW.collection_id IS NULL AND (NEW.refresh_command_id IS NOT NULL OR NOT EXISTS(
   SELECT 1 FROM movie_discovery_additions a JOIN movies m ON m.id=a.movie_id
