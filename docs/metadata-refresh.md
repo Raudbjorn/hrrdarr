@@ -45,6 +45,8 @@ Validation fails with 400; missing command UUIDs with 404; active deletion, chan
 
 ## Execution and reconciliation
 
+An oversized series document fails once with `metadata_response_too_large` and leaves the library intact. Migration 0176 records this distinction on the failed command.
+
 One shared worker chooses across the command tables by priority descending, then creation time and UUID ascending. Claims increment attempts exactly once. It fetches validated catalog detail through the same metadata client used by lookup, sharing service admission lanes and cooldowns. No database transaction spans HTTP. The worker has a 45-second step deadline; the existing HTTP transport bounds its own operation and response. Cancellation is checked every 250 milliseconds while the read is pending.
 
 The final immediate transaction rechecks running status and the captured identity, reconciles metadata, and marks the command succeeded together. The writer preserves existing local IDs, monitoring, paths, profiles, settings and file associations. It updates supported catalog and episode facts and adds unambiguous new seasons/episodes. Ambiguous renumbering, removed existing episodes or identity conflicts fail the whole reconciliation instead of deleting or reassigning existing library records. Current graph state is read after HTTP, so concurrent local policy edits are preserved.
