@@ -306,6 +306,7 @@ impl WireCollection {
                     original_language.as_deref(),
                     original_title.as_deref(),
                 ),
+                ..movie.description
             }
             .validated()?;
             members.push(CollectionMember {

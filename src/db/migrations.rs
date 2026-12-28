@@ -710,6 +710,10 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0188_retired_files_follow_series.sql"),
     ),
     (
+        "metadata_writer_sources",
+        include_str!("../../migrations/0189_metadata_writer_sources.sql"),
+    ),
+    (
         "system_health_scope",
         include_str!("../../migrations/0194_system_health_scope.sql"),
     ),

@@ -1986,6 +1986,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_reconciliation;
         let previous_tracking;
         let undo = match name.as_str() {
+            "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
+                ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
+                ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",
             // Merge per-library registrations; restore 0136's and 0153's rows and triggers.
             "system_health_scope" => {
                 let source = include_str!("../../migrations/0153_domain_health.sql");

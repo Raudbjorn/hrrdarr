@@ -362,6 +362,9 @@ async fn rename_files_moves_media_and_sidecars_commits_db_and_event_then_is_idem
     s.write("lib/Show/old one.mkv");
     s.write("lib/Show/old one.en.srt");
     s.write("lib/Show/old one.nfo");
+    s.write("lib/Show/old one-thumb.jpg");
+    s.write("lib/Show/old one.metathumb");
+    s.write("lib/Show/old one-other.jpg");
     s.write("lib/Show/old one2.srt");
     s.write("lib/Show/two.mkv");
     seed_file(&c, 1, 1, &s.s("lib/Show/old one.mkv")).await;
@@ -385,7 +388,13 @@ async fn rename_files_moves_media_and_sidecars_commits_db_and_event_then_is_idem
     assert_eq!(done["status"], "succeeded", "{done}");
     assert_eq!(done["items_renamed"], 1);
     assert_eq!(done["items"][0]["state"], "committed");
-    assert_eq!(done["items"][0]["sidecar_count"], 2);
+    // Both thumbnail conventions travel with the subtitle and NFO.
+    assert_eq!(done["items"][0]["sidecar_count"], 4);
+    for suffix in ["-thumb.jpg", ".metathumb"] {
+        assert!(s.exists(&format!("lib/Show/Season 01/Show - S01E01{suffix}")));
+        assert!(!s.exists(&format!("lib/Show/old one{suffix}")));
+    }
+    assert!(s.exists("lib/Show/old one-other.jpg"));
     assert!(s.exists("lib/Show/Season 01/Show - S01E01.mkv"));
     assert!(s.exists("lib/Show/Season 01/Show - S01E01.en.srt"));
     assert!(s.exists("lib/Show/Season 01/Show - S01E01.nfo"));
@@ -406,7 +415,7 @@ async fn rename_files_moves_media_and_sidecars_commits_db_and_event_then_is_idem
     assert_eq!(ev["total"], 1);
     assert_eq!(ev["items"][0]["event_type"], "rename");
     assert_eq!(ev["items"][0]["owner"], json!({"media_type":"tv","id":1}));
-    assert_eq!(ev["items"][0]["sidecar_count"], 2);
+    assert_eq!(ev["items"][0]["sidecar_count"], 4);
     let pending = events::pending(&c, 10).await?;
     assert_eq!(pending.len(), 1);
     assert_eq!(

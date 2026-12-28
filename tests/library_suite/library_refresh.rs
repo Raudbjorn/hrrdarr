@@ -65,6 +65,8 @@ fn series() -> SeriesDetails {
         year: None,
         imdb_id: Some("tt1234567".into()),
         seasons: vec![0, 1, 2],
+        season_posters: Default::default(),
+        episode_stills: Default::default(),
         episodes: vec![
             episode(501, 1, 1, "Updated"),
             episode(502, 1, 2, "Two"),

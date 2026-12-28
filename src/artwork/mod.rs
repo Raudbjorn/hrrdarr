@@ -10,9 +10,16 @@ mod registry;
 mod store;
 
 pub use fetch::{ALLOWED_HOSTS, admit};
+pub(crate) use registry::record_tv_sources;
 #[doc(hidden)]
 pub use registry::retire_orphans;
 pub use registry::{ORPHAN_RETENTION_SECONDS, record_sources};
+
+pub(crate) fn raster_source(raw: &str) -> Option<String> {
+    admit(raw)
+        .filter(|url| !fetch::is_svg(url))
+        .map(String::from)
+}
 
 use crate::{api::MediaDomain, db::Database, library::covers};
 use axum::{
@@ -664,6 +671,64 @@ impl Service {
             }
         }
         Err(Failure::Missing)
+    }
+
+    /// Season and episode sidecars use the same bounded transport as title covers. The
+    /// sidecar itself is the on-disk copy, so no title-cache key is reused for a child.
+    pub(crate) async fn remote_tv_by(
+        &self,
+        series_id: i64,
+        season: i64,
+        episode_id: Option<i64>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Image, Failure> {
+        let c = self.db.connect().await?;
+        let source =
+            || async {
+                let mut rows = match episode_id {
+                Some(id) => c.query(
+                    "SELECT s.url FROM episode_stills s JOIN episodes e ON e.id=s.episode_id
+                     WHERE e.series_id=? AND e.season=? AND e.id=?",
+                    [series_id, season, id],
+                ).await?,
+                None => c.query(
+                    "SELECT url FROM season_posters WHERE series_id=? AND season=?",
+                    [series_id, season],
+                ).await?,
+            };
+                rows.next()
+                    .await?
+                    .ok_or(Failure::Missing)?
+                    .get::<String>(0)
+                    .map_err(Failure::from)
+            };
+        let raw = source().await?;
+        let url = admit(&raw)
+            .filter(|url| !fetch::is_svg(url))
+            .ok_or(Failure::Upstream)?;
+        let queue = tokio::time::Instant::now() + FETCH_QUEUE_WAIT;
+        let slot = tokio::time::timeout_at(
+            deadline.map_or(queue, |at| at.min(queue)),
+            self.fetches.acquire(),
+        )
+        .await
+        .map_err(|_| Failure::Unavailable)?
+        .map_err(|_| Failure::Unavailable)?;
+        let result = by(deadline, self.fetcher.fetch(&url, None)).await;
+        drop(slot);
+        let Some(Ok(fetch::Fetched::Body(body))) = result else {
+            return Err(Failure::Upstream);
+        };
+        if source().await? != raw {
+            return Err(Failure::Changed);
+        }
+        Ok(Image {
+            mime: body.mime,
+            origin: Origin::Remote {
+                sha256: crate::db::sha256_hex(&body.bytes),
+            },
+            bytes: body.bytes,
+        })
     }
 
     /// The cached copy of the recorded source, downloading or revalidating it when needed.
