@@ -316,7 +316,11 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             // The file list and the automatic mark of a download's scan are recorded only by new scans.
             "downloaded_scan_commands" => &["automatic", "client_files_json", "prefer_hardlink"],
-            "import_policies" => &["use_hardlinks"],
+            "import_policies" => &[
+                "use_hardlinks",
+                "import_extra_files",
+                "extra_file_extensions",
+            ],
             // Filled in after the copy.
             "download_processing_policies" => &["mode_override"],
             // 0176 marks only refusals recorded after it.
