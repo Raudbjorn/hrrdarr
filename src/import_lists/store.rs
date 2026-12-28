@@ -174,6 +174,22 @@ pub(crate) fn minimum_interval(
         .fold(base, i64::max)
 }
 
+/// A list cannot start reading a service that closed. One that already did can still be edited.
+fn refuse_discontinued(
+    input: &ImportListInput,
+    previous: Option<&BTreeMap<String, SettingValue>>,
+) -> Result<()> {
+    let closed = |settings| catalog::discontinued(&input.implementation, settings);
+    match closed(&input.settings) {
+        Some(reason) if previous.is_none_or(|p| closed(p).is_none()) => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "import_list_discontinued",
+            reason,
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `stored_secrets` are the secret names already configured (empty on create).
 pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> Result<Validated> {
     let name = input.name.as_str();
@@ -441,6 +457,7 @@ impl Store {
 
     pub(crate) async fn create_in(&self, tx: &Connection, input: &ImportListInput) -> Result<Uuid> {
         let v = validate(input, &BTreeSet::new())?;
+        refuse_discontinued(input, None)?;
         let uuid = Uuid::new_v4();
         let id = uuid.to_string();
         let sealed = self.seal(&id, &v, &BTreeMap::new())?;
@@ -547,6 +564,7 @@ impl Store {
         let mut v = validate(input, &stored)?;
         let previous = serde_json::from_str(&previous_settings)
             .map_err(|_| ApiError::invalid("Invalid stored list settings"))?;
+        refuse_discontinued(input, Some(&previous))?;
         check_credential_binding(&v, &previous)?;
         keep_legacy_settings(&mut v, &input.settings, &previous);
         let existing = match (&blob, v.secret_changes.is_empty()) {
@@ -912,7 +930,7 @@ mod tests {
             default_interval_minutes: 15,
             min_interval_minutes: 15,
             fields: synthetic_fields,
-            available: true,
+            discontinued: None,
         };
         let fields = synthetic_fields();
         let with = |mode: Option<&str>| {

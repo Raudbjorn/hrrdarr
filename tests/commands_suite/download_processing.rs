@@ -2135,6 +2135,26 @@ async fn prepared_download_waits_when_the_import_policy_no_longer_allows_it() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        // The prepared import exists once, and nothing has reached the library.
+        let files = if movie {
+            "movie_files"
+        } else {
+            "episode_files"
+        };
+        for (table, expected) in [
+            ("operations", 1),
+            ("import_journal", 1),
+            ("rss_candidate_imports", 1),
+            (files, 0),
+        ] {
+            let mut rows = c
+                .query(&format!("SELECT count(*) FROM {table}"), ())
+                .await
+                .unwrap();
+            let count = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+            assert_eq!(count, expected, "{table}");
+        }
+        assert_eq!(std::fs::read_dir(&ctx.root).unwrap().count(), 0);
         assert!(reported(&waiting), "{waiting}");
         assert_eq!(waiting["import_phase"], "preview", "{waiting}");
         assert_eq!(waiting["error_code"], Value::Null, "{waiting}");

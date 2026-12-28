@@ -6,7 +6,7 @@ import {blankDraft,draftFromList,buildInput,legacyAiringNote} from '../src/lib/i
 // Settings a saved list lacks are filled from schema defaults when it is opened. An edit must not
 // submit them while they still hold those defaults: the server then keeps its own behaviour, which
 // for an AniList list saved before the airing filters existed is "import every airing status".
-const field=(over)=>({name:'x',label:'X',kind:'text',required:false,secret:false,help:'',default:null,options:[],min:null,max:null,max_length:512,...over});
+const field=(over)=>({name:'x',label:'X',kind:'text',required:false,secret:false,help:'',default:null,options:[],discontinued_options:[],min:null,max:null,max_length:512,...over});
 const AIRING=[['airing_finished',true],['airing_releasing',true],['airing_not_yet_released',false],['airing_cancelled',false],['airing_hiatus',false]];
 const anilist={implementation:'anilist',label:'AniList',description:'',domains:['tv'],default_interval_minutes:720,min_interval_minutes:720,fields:[
   field({name:'username',label:'Username',required:true,max_length:64}),

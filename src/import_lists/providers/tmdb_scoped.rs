@@ -56,7 +56,7 @@ pub fn implementations() -> [Implementation; 6] {
         default_interval_minutes: TV_MINUTES,
         min_interval_minutes: TV_MINUTES,
         fields,
-        available: true,
+        discontinued: None,
     };
     [
         tv(
@@ -73,7 +73,7 @@ pub fn implementations() -> [Implementation; 6] {
             default_interval_minutes: MOVIE_MINUTES,
             min_interval_minutes: MOVIE_MINUTES,
             fields: || account_fields(false),
-            available: true,
+            discontinued: None,
         },
         tv(
             TV_LIST,
@@ -101,7 +101,7 @@ pub fn implementations() -> [Implementation; 6] {
             default_interval_minutes: MOVIE_MINUTES,
             min_interval_minutes: MOVIE_MINUTES,
             fields: person_fields,
-            available: true,
+            discontinued: None,
         },
     ]
 }

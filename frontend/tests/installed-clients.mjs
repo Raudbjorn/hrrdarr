@@ -118,7 +118,7 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
           headers: {
             Origin: origin,
             'X-Api-Key': keys.get(app.name),
-            'X-CSRF-Token': await page.evaluate(() => sessionStorage.getItem('hrrdarr.session-proof')),
+            'X-CSRF-Token': await page.evaluate(() => localStorage.getItem('hrrdarr.session-proof')),
           },
         });
         inspect(await confirmed.text());
