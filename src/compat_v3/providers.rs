@@ -1072,6 +1072,9 @@ pub(super) fn metadata_field(option: Opt) -> (&'static str, &'static str) {
         Opt::SeriesUrl => ("seriesMetadataUrl", "Series metadata URL"),
         Opt::EpisodeMetadata => ("episodeMetadata", "Episode metadata"),
         Opt::SeriesImages => ("seriesImages", "Series images"),
+        Opt::SeasonImages => ("seasonImages", "Season images"),
+        Opt::EpisodeImages => ("episodeImages", "Episode images"),
+        Opt::EpisodeImageThumb => ("episodeImageThumb", "Episode image URL in NFO"),
         Opt::MovieMetadata => ("movieMetadata", "Movie metadata"),
         Opt::MovieNfo => ("useMovieNfo", "Use movie.nfo"),
         Opt::MovieUrl => ("movieMetadataURL", "Movie metadata URL"),
@@ -1094,6 +1097,23 @@ fn metadata_item(
     for (option, _) in consumer.offered() {
         let (name, label) = metadata_field(*option);
         fields.push(name, label, "checkbox", &json!(options.on(*option)));
+        if *option == Opt::MovieNfo
+            && let Some(language) = options.movie_metadata_language
+        {
+            let choices = crate::languages::language_choices(MediaDomain::Movies)
+                .into_iter()
+                .filter(|(id, _)| ConsumerOptions::valid_language(*id))
+                .enumerate()
+                .map(|(order, (value, name))| {
+                    json!({"order":order,"name":name,"value":value,"dividerAfter":value == -2})
+                })
+                .collect::<Vec<_>>();
+            fields.0.push(json!({
+                "order":fields.0.len(), "name":"movieMetadataLanguage",
+                "label":"Movie metadata language", "type":"select",
+                "advanced":false, "value":language, "selectOptions":choices,
+            }));
+        }
         if *option == Opt::PlexMatchFile {
             fields.push(
                 "episodeMappings",

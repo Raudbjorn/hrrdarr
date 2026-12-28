@@ -346,7 +346,11 @@ episode_metadata?: boolean,
 /**
  * Kodi, WDTV, Roksbox TV: copy the series artwork.
  */
-series_images?: boolean,
+series_images?: boolean, season_images?: boolean, episode_images?: boolean,
+/**
+ * Kodi: include the remote still URL in the NFO independently of local image copies.
+ */
+episode_image_thumb?: boolean, movie_metadata_language?: number, certification_country?: string,
 /**
  * Movie writers: write the movie document.
  */
