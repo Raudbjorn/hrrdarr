@@ -1998,7 +1998,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 previous_retired_paths.as_str()
             }
-            // 0176 only redefines the scan transition trigger; restore 0057's.
+            // 0177 only redefines the scan transition trigger; restore 0057's.
             "scan_multiple_owners" => {
                 let source = include_str!("../../migrations/0057_scan_media.sql");
                 let start = source
@@ -2008,6 +2008,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_scan_transition = &source[start..end];
                 previous_scan_transition
             }
+            // 0176 adds only the terminal size diagnostic.
+            "metadata_response_size" => "ALTER TABLE metadata_refresh_commands DROP COLUMN response_too_large;",
             // 0175 adds only sparse catalog fields.
             "series_document_facts" => "ALTER TABLE series DROP COLUMN tmdb_id; ALTER TABLE series DROP COLUMN rating; ALTER TABLE series DROP COLUMN certification; ALTER TABLE series DROP COLUMN first_aired; ALTER TABLE series DROP COLUMN overview;",
             // 0174 owns only this table, its indexes and its admission trigger.

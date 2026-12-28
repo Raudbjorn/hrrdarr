@@ -69,7 +69,7 @@
     stale = false;
     source = result.data;
     language = source.series_id === null ? source.default_language : source.override_language ?? 'inherit';
-    if (save) notice = 'Language saved. Changes apply on the next lookup or refresh.';
+    if (save) notice = 'Language preference saved. SkyHook may return English.';
   }
 
   function changeSeries() {
@@ -103,7 +103,7 @@
 <section aria-label="TV metadata source">
   <h1>TV metadata source</h1>
   <h2>TV metadata language</h2>
-  <p>Choose a default for TV searches and refreshes. Individual series can use another language. This leaves the original language and media files unchanged.</p>
+  <p>SkyHook may offer English only. If it rejects your preferred language, searches and refreshes retry in English. Your preference, the original language and media files stay unchanged.</p>
   <fieldset disabled={busy}>
     <legend>Find a series</legend>
     <form onsubmit={event => { event.preventDefault(); void search(0, draft.trim()); }}>
@@ -131,7 +131,7 @@
   {#if busy}<p role="status">Updating TV settings…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if source && source.series_id === selected}
-    <p>Source: {source.source}. Current language: {source.languages.find(item => item.code === source?.effective_language)?.name ?? source.effective_language}.</p>
+    <p>Source: {source.source}. Preferred language: {source.languages.find(item => item.code === source?.effective_language)?.name ?? source.effective_language}.</p>
     <label>Metadata language
       <select bind:value={language} disabled={busy || stale} onchange={() => { clearPreview(); notice = ''; }}>
         {#if selected !== null}<option value="inherit">Use TV default ({source.default_language})</option>{/if}
@@ -154,7 +154,7 @@
       {#if previewError}<p role="alert">{previewError}</p>{/if}
       {#if preview}
         <div role="status" class="preview">
-          <p>Title ({preview.language}) <bdi>{preview.title}</bdi></p>
+          <p>Title (requested {preview.language}) <bdi>{preview.title}</bdi></p>
           {#if preview.folder}
             <p>Folder <code><bdi>{preview.folder}</bdi></code></p>
           {:else}

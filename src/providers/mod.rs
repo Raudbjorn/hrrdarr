@@ -3356,6 +3356,14 @@ fn indexer_error(
         I::RateLimited {
             retry_after_seconds,
         } => http_error(operation.rate_limit(retry_after_seconds)),
+        I::TooManyItems => (
+            Error::Plain(
+                StatusCode::BAD_GATEWAY,
+                "response_too_large",
+                "Indexer response exceeds the 500-item limit",
+            ),
+            "response_too_large",
+        ),
         I::InvalidResponse => http_error(http::HttpError::InvalidResponse),
         I::Transport(error) => http_error(error),
     }
