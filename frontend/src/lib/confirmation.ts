@@ -19,8 +19,8 @@ export const onEscape = (close: () => void): Attachment<HTMLElement> => node => 
  * opens, Escape runs `cancel`, and when it closes focus returns to the control that opened it.
  * `cancel` must do nothing while the confirmed action is running.
  */
-export const confirmation = (cancel: () => void): Attachment<HTMLElement> => node => {
-  const trigger = document.activeElement as HTMLElement | null;
+export const confirmation = (cancel: () => void, opener?: HTMLElement): Attachment<HTMLElement> => node => {
+  const trigger = opener ?? (document.activeElement as HTMLElement | null);
   const section = node.parentElement?.closest('section');
   const removeEscape = onEscape(cancel)(node);
   const first = node.querySelector<HTMLElement>('button:enabled');

@@ -146,15 +146,17 @@ try {
   // TV: configure a bin through the UI, then recycle the shared multi-episode file once.
   await saveBin('tv', tvBin, 7);
   await choose('tv', 'Fixture series');
-  await files.getByRole('button', {name: `Delete file ${shared.id}`, exact: true}).click();
+  const singleDelete = files.getByRole('button', {name: `Delete file ${shared.id}`, exact: true});
+  await singleDelete.press('Enter');
   await dialog.getByRole('heading', {name: `Move file ${shared.id} to the recycle bin?`, exact: true}).waitFor();
   await dialog.getByText(new RegExp(`moved to ${tvBin.replaceAll('/', '\\/')}, inside a folder named after the series or movie`)).waitFor();
   // A pending confirmation locks the library owner. The colliding movie ID must remain untouched.
   const moviesTab = domains.getByRole('button', {name: 'Movies', exact: true});
   assert.equal(await moviesTab.isDisabled(), true, 'Pending deletion blocks a media-domain switch');
   assert.ok(await exists(movieFile.path), 'The colliding movie file remains before confirmation');
-  // Escape and Cancel both leave everything untouched.
+  // Recycle-bin lookup temporarily disables the opener. Escape must restore focus after it becomes available again.
   await page.keyboard.press('Escape'); await files.getByText('Deletion cancelled; nothing was changed.', {exact: true}).waitFor();
+  assert.ok(await singleDelete.evaluate(node => node === document.activeElement));
   assert.ok(await exists(shared.path));
   await files.getByRole('button', {name: `Delete file ${shared.id}`, exact: true}).click();
   await dialog.getByRole('button', {name: 'Cancel deletion', exact: true}).click(); assert.ok(await exists(shared.path));
@@ -176,7 +178,13 @@ try {
   await idle(files);
   const pair = (await get(`/api/v1/tv/files?series_id=${tv.id}&limit=2`)).items;
   for (const file of pair) await files.getByLabel(`Select file ${file.id}`, {exact: true}).check();
-  await files.getByRole('button', {name: 'Delete selected files (2)', exact: true}).click();
+  const bulkDelete = files.getByRole('button', {name: 'Delete selected files (2)', exact: true});
+  await bulkDelete.press('Enter');
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.ok(await bulkDelete.evaluate(node => node === document.activeElement));
+  await bulkDelete.press('Enter');
   await dialog.getByRole('heading', {name: 'Move 2 files to the recycle bin?', exact: true}).waitFor();
   const bulk = await confirmDeletion(pair.map(file => file.id), 'Move 2 files to recycle bin');
   assert.equal(bulk.path, '/api/v1/tv/files/bulk'); assert.deepEqual(JSON.parse(bulk.body), {file_ids: pair.map(file => file.id), mode: 'recycle'});

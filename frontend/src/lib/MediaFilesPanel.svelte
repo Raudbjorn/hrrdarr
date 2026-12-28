@@ -28,7 +28,7 @@
   let attempted = $state<{ ids: number[]; patch: FilePatch } | null>(null), reconciled = $state(false);
   let seenRefresh = $state(0);
   // Deletion: confirmation is bound to the owner whose files were prepared.
-  let confirming = $state<{ owner: Owner; ids: number[]; paths: string[]; plan: DeletionPlan } | null>(null), deleting = $state(false), preparing = $state(false);
+  let confirming = $state<{ owner: Owner; ids: number[]; paths: string[]; opener: HTMLButtonElement; plan: DeletionPlan } | null>(null), deleting = $state(false), preparing = $state(false);
   const stale = $derived(refreshVersion !== seenRefresh);
   let alive = true, epoch = 0, seenDiscard = -1, wasActive = false;
   const dirty = $derived(Object.values(actions).some(action => action !== 'keep'));
@@ -187,7 +187,7 @@
     clearDraft(); notice = 'Current metadata retained. Select files to start a new edit.';
   }
   function closeEdit() { if (!locked && discard()) { clearDraft(); error = ''; } }
-  async function askDelete(files: FileResource[]) {
+  async function askDelete(opener: HTMLButtonElement, files: FileResource[]) {
     if (!owner || locked || editing.length || !files.length || files.length > MAX_DELETE_FILES) return;
     const captured = { ...owner }, token = ++epoch; preparing = true; error = ''; notice = '';
     const settings = await getRecycleBin(captured.domain);
@@ -196,7 +196,7 @@
     if (!settings.ok) { error = `Recycle bin settings could not be read, so nothing will be deleted. ${settings.error}`; return; }
     if (settings.data.media_type !== captured.domain) { error = 'Recycle bin settings did not match this media type; nothing will be deleted.'; return; }
     const ids = files.map(file => file.id);
-    confirming = { owner: captured, ids, paths: files.map(file => file.path), plan: deletionPlan(settings.data, ids) };
+    confirming = { opener, owner: captured, ids, paths: files.map(file => file.path), plan: deletionPlan(settings.data, ids) };
   }
   function cancelDelete() { if (!deleting) { confirming = null; notice = 'Deletion cancelled; nothing was changed.'; } }
   async function confirmDelete() {
@@ -285,11 +285,11 @@
           <td>{qualityLabel(file)}<br />{languageLabel(file.languages)}
             {#if file.quality_cutoff_not_met !== null}<br />{file.quality_cutoff_not_met ? 'Below quality cutoff' : 'Quality cutoff met'}{/if}
           </td>
-          <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={() => askDelete([file])}>Delete file {file.id}</button></td>
+          <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDelete(event.currentTarget, [file])}>Delete file {file.id}</button></td>
         </tr>{:else}<tr><td colspan="4">No file records for this library item.</td></tr>{/each}
       </tbody></table></div>
       <div class="actions"><button type="button" disabled={locked || !catalogs || !selected.length} onclick={() => begin(page!.items.filter(file => selected.includes(file.id)))}>Edit selected files ({selected.length})</button>
-        <button type="button" class="danger" disabled={locked || editing.length > 0 || !selected.length || selected.length > MAX_DELETE_FILES} onclick={() => askDelete(page!.items.filter(file => selected.includes(file.id)))}>Delete selected files ({selected.length})</button>
+        <button type="button" class="danger" disabled={locked || editing.length > 0 || !selected.length || selected.length > MAX_DELETE_FILES} onclick={event => askDelete(event.currentTarget, page!.items.filter(file => selected.includes(file.id)))}>Delete selected files ({selected.length})</button>
         <button type="button" disabled={locked || offset === 0} onclick={() => changePage(Math.max(0, offset - 25))}>Previous files</button>
         <button type="button" disabled={locked || offset + 25 >= page.total} onclick={() => changePage(offset + 25)}>Next files</button></div>
     {/if}
@@ -297,7 +297,7 @@
     {#if deleting}<p role="status">Deleting files… Cross-device recycling copies and verifies each file and can take a while.</p>{/if}
     {#if confirming}
       <div class="confirm" role="alertdialog" aria-modal="false" aria-labelledby="file-delete-title" aria-describedby="file-delete-detail" tabindex="-1"
-        {@attach confirmation(cancelDelete)}>
+        {@attach confirmation(cancelDelete, confirming.opener)}>
         <h3 id="file-delete-title">{confirming.plan.title}</h3>
         <p id="file-delete-detail">{confirming.plan.detail}</p>
         <ul aria-label="Files to delete">{#each confirming.paths as path, index (confirming.ids[index])}<li>File {confirming.ids[index]}: <span class="path">{path}</span></li>{/each}</ul>
