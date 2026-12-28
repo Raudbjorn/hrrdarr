@@ -6,6 +6,7 @@
   import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
+  import { targetLabel } from './target-label';
 
   type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'>;
   type Scope = RefreshScope & { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
@@ -34,7 +35,7 @@
         policy.data.blocklist ? 'Block this title.' : 'Leave the title unblocked.',
         policy.data.retry ? 'Request an automatic replacement search.' : 'Keep the target reserved without searching.'
       ];
-      if (!window.confirm(`Mark ${item.download.name} (${item.association.media_type} #${item.association.id}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`)) return;
+      if (!window.confirm(`Mark ${item.download.name} (${targetLabel(item.association, item.association_name)}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`)) return;
       const result = await markQueueFailed({
         receipt_id: item.receipt_id, target: item.association, command_id: snapshot.command_id,
         provider_id, media_type, provider_revision: snapshot.provider_revision,
@@ -163,7 +164,7 @@
               <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
-                  <a href={receiptHash(item.receipt_id)}>{item.association.media_type} {item.association.id} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
+                  <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.can_mark_failed}
                     <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
                   {/if}

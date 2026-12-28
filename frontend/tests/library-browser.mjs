@@ -483,9 +483,11 @@ async function verifyDownloadProcessing() {
       await page.route('**/api/v1/download-processing',async route=>{if(route.request().method()!=='POST')return route.continue();retryWrites++;const response=await route.fetch();assert.equal(response.status(),202);retryAccepted=true;await route.fulfill({response});});
       await page.route('**/api/v1/download-processing?*',route=>retryAccepted?route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'processing_storage_error',message:'Owned accepted retry readback failure'}})}):route.continue());
     }
-    await panel.getByRole('button',{name:`Retry processing ${receipt.id}`,exact:true}).click();
+    // Import buttons name the title instead of a receipt or operation ID (#326).
+    const retryImport=panel.getByRole('listitem').filter({hasText:`Receipt ${receipt.id}`}).getByRole('button',{name:/^Retry import of /});
+    await retryImport.click();
     if(domain==='tv'){
-      await panel.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();assert.equal(await panel.getByRole('button',{name:`Retry processing ${receipt.id}`,exact:true}).isDisabled(),true,'An old blocked row cannot retry after accepted write with failed status readback');
+      await panel.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();assert.equal(await retryImport.isDisabled(),true,'An old blocked row cannot retry after accepted write with failed status readback');
       await navigate(page, 'Providers');assert.equal(await page.getByRole('button',{name:'New provider',exact:true}).isDisabled(),true);await navigate(page, 'Queue');
       await page.unroute('**/api/v1/download-processing?*');await page.unroute('**/api/v1/download-processing');await panel.getByRole('button',{name:'Check processing status',exact:true}).click();await panel.getByText('Saved policy and related settings checked. Review before another action.',{exact:true}).waitFor();assert.equal(retryWrites,1);
     }
@@ -501,7 +503,7 @@ async function verifyDownloadProcessing() {
       await panel.getByRole('button',{name:'Check processing status',exact:true}).click();
       let retries=0;
       await page.route('**/api/v1/download-processing',async route=>{if(route.request().method()!=='POST')return route.continue();retries++;const result=await route.fetch();assert.equal(result.status(),202);await route.abort('failed');});
-      await panel.getByRole('button',{name:`Resume import ${failed.operation_id}`,exact:true}).click();
+      await panel.getByRole('listitem').filter({hasText:`Import ${failed.operation_id}`}).getByRole('button',{name:/^Resume import of /}).click();
       await panel.getByText('The request may have committed. Check processing status before another action.',{exact:true}).waitFor();assert.equal(retries,1);
       await page.unroute('**/api/v1/download-processing');
       await panel.getByRole('button',{name:'Check processing status',exact:true}).click();
@@ -591,7 +593,7 @@ async function verifySearchGrab(setup) {
       const digit=domain==='tv'?(mode==='interactive'?'1':'6'):(mode==='interactive'?'3':'8');
       const added=await (await page.request.get(`${providerOrigin}/fixture-completed`)).json();expectedAdds++;assert.equal(added.length,expectedAdds);assert.equal(added.at(-1).hash,digit.repeat(40));assert.equal(added.at(-1).category,domain);
       await page.reload();await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();await page.getByRole('button',{name:new RegExp(`${title}.*0 files`)}).click();await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
-      panel=page.getByRole('region',{name:'Search and download',exact:true});await panel.getByText(new RegExp(`Download ${last.selected_candidate_id}: observed`)).waitFor();
+      panel=page.getByRole('region',{name:'Search and download',exact:true});await panel.getByText(/^Download: observed/).waitFor();
       await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Search receipt and rejected offers must fit mobile');await page.setViewportSize({width:1280,height:720});
       await panel.getByRole('link',{name:'View receipt',exact:true}).click();
       const download=page.getByRole('region',{name:'Download receipt',exact:true});
@@ -726,7 +728,8 @@ async function verifyActivity() {
   await page.unroute('**/api/v1/commands');
   await waitCommand(lostId,'succeeded');
   await page.getByRole('button',{name:'Reload activity',exact:true}).click();
-  await page.getByRole('button',{name:`Inspect command ${lostId}`,exact:true}).waitFor();
+  // The button names the client (#326); the command ID stays beside it.
+  await page.getByRole('row').filter({hasText:lostId}).getByRole('button',{name:/^Inspect refresh of /}).waitFor();
   assert.equal(posted,1,'Unknown request outcome must not automatically replay');
   // Fresh provider scopes already inherit automatic observation. This explicit save changes only the selected movie schedule; the TV default remains independent.
   await page.getByLabel('Interval seconds',{exact:true}).fill('86400');
@@ -810,7 +813,7 @@ async function verifyMetadataRefresh() {
   await page.getByRole('article').getByRole('heading',{name:'Refreshed movie',exact:true}).waitFor();
   await page.getByRole('button',{name:'Monitor movie',exact:true}).waitFor();
   await panel.getByText('Movie library refresh every 24 hours',{exact:true}).waitFor();
-  assert.match(await page.getByRole('article').innerText(),/1 associated files/);
+  assert.match(await page.getByRole('article').innerText(),/1 associated file /);
   await mode(3);
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).click();
   await panel.getByRole('button',{name:'Cancel metadata refresh',exact:true}).click();
@@ -1118,7 +1121,7 @@ try {
   await libraryType.getByRole('button',{name:'Movies',exact:true}).click();
   await page.getByRole('button', {name:/Fixture movie.*\b1 file\b/}).click();
   await page.getByRole('button', {name:'Monitor movie', exact:true}).waitFor();
-  assert.match(await page.getByRole('article').innerText(), /1 associated files/);
+  assert.match(await page.getByRole('article').innerText(), /1 associated file /);
   await libraryType.getByRole('button',{name:'TV',exact:true}).click();
   await page.getByRole('button', {name:/Fixture series.*\b1 file\b/}).click();
   await page.getByRole('button', {name:'Monitor series', exact:true}).waitFor();

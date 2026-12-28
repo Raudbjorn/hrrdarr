@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import SearchGrabPanel from './SearchGrabPanel.svelte';
-  import type { ApiPage, EvaluatedRelease, Provider, MediaTarget, ReleaseSearchPage, IndexerContinuation, MediaDomain } from './api.generated';
+  import type { ApiPage, EvaluatedRelease, Provider, MediaTarget, ReleaseSearchPage, ReleaseTarget, IndexerContinuation, MediaDomain } from './api.generated';
   import { getProvider, listProviders, searchReleases } from './api';
   import { formatBytes } from './backup-view';
   import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
   import { hashFor } from './routes';
-  let {target,onsettings}: {target:MediaTarget;onsettings:(domain:MediaDomain)=>void} = $props();
+  let {target,label,onsettings}: {target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void} = $props();
   const domain = $derived(target.media_type === 'episode' ? 'tv' : 'movies');
   let providers: ApiPage<Provider> | null = $state(null), chosen: Provider | null = $state(null);
   let result: ReleaseSearchPage | null = $state(null), busy = $state(false), loading = $state(false), error = $state('');
@@ -53,6 +53,12 @@
     if(minutes<1440)return `${Math.floor(minutes/60)} h ago`;
     return `${Math.floor(minutes/1440)} d ago`;
   }
+  function matched(found:ReleaseTarget|null) {
+    if(!found)return 'no library target';
+    if(found.media_type==='movies')return target.media_type==='movie'&&target.id===found.movie_id?label:`a different movie (ID ${found.movie_id})`;
+    if(target.media_type!=='episode'||!found.episode_ids.includes(target.id))return `different episodes (IDs ${found.episode_ids.join(', ')})`;
+    return found.episode_ids.length===1?label:`${label}, in a pack of ${found.episode_ids.length} episodes`;
+  }
   function choose(id:string) { chosen=available.find(provider=>provider.id===id)??null;result=null; }
   async function search(next:IndexerContinuation|null=null) {
     if(!chosen||busy||loading)return;
@@ -82,7 +88,7 @@
 {/snippet}
 <section aria-label="Release search" class="release-search">
   <h2>Release search</h2>
-  <p>Direct searches for {target.media_type} {target.id} bypass background availability and delay rules.</p>
+  <p>Direct searches for {label} bypass background availability and delay rules.</p>
   <h3>Review only</h3>
   <p>Use Find releases to review matches without sending anything to a download client. To choose a download, use Search and download below.</p>
   <label>Search indexer<select value={chosen?.id??''} disabled={busy||loading} onchange={(event)=>choose(event.currentTarget.value)}>
@@ -107,7 +113,7 @@
     <p role="status">{result.items.length?`${result.items.length} releases on this page.`:'No matching releases on this page.'}</p>
     <ul>{#each result.items as item}<li>
       {@render releaseSummary(item,chosen.name)}
-      <p>Matched {item.decision.target ? item.decision.target.media_type==='tv' ? `series ${item.decision.target.series_id}, episodes ${item.decision.target.episode_ids.join(', ')}` : `movie ${item.decision.target.movie_id}` : 'no library target'}</p>
+      <p>Matched {matched(item.decision.target)}</p>
     </li>{/each}</ul>
     {#if result.next_query}<button disabled={busy||loading} onclick={()=>search(result!.next_query)}>Next release results</button>{/if}
   {/if}

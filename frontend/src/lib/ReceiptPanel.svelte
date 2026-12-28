@@ -6,6 +6,7 @@
   import { canResumeProcessing, processingDiagnostic } from './pathDiagnostics';
   import { clientAttemptLabel } from './provider-draft';
   import { hashFor, libraryHash } from './routes';
+  import { providerLabel, targetLabel } from './target-label';
 
   let { id }: { id: string } = $props();
   let receipt = $state<RssCandidate | null>(null), processing = $state<DownloadProcessing | null>(null);
@@ -122,7 +123,7 @@
     {/if}
     {#if receipt.not_before}<p>Next decision after {date(receipt.not_before)}.</p>{/if}
     {#if target}
-      <p>{#if target.media_type === 'tv'}TV series {target.series_id} · Episodes {target.episode_ids.join(', ')}{:else}Movie {target.movie_id}{/if}</p>
+      <p>{targetLabel(target, receipt.target_name)}</p>
       {#if imported}
         <p>Import history: {imported.file.media_type === 'tv' ? 'Episode' : 'Movie'} file {imported.file.id} · {imported.destination.split('/').pop()} · {formatBytes(imported.size_bytes)} · {new Date(imported.imported_at).toLocaleString()}</p>
       {:else if processing?.status === 'imported' && processing.operation_id && !loading && !error}
@@ -143,12 +144,12 @@
       <dt>Updated</dt><dd>{date(processing?.updated_at ?? receipt.updated_at)}</dd>
       <dt>Receipt</dt><dd>{receipt.id}</dd>
       {#if receipt.origin.kind === 'search'}<dt>Search</dt><dd>{receipt.origin.mode} · {receipt.origin.command_id}</dd>{:else}<dt>Source</dt><dd>RSS</dd>{/if}
-      <dt>Indexer</dt><dd>{receipt.source.indexer_id} · revision {receipt.source.indexer_revision}</dd>
-      {#if receipt.source.client_id}<dt>Client</dt><dd>{receipt.source.client_id} · revision {receipt.source.client_revision}</dd>{/if}
+      <dt>Indexer</dt><dd>{providerLabel(receipt.indexer_name, 'indexer')}<small>{receipt.source.indexer_id} · revision {receipt.source.indexer_revision}</small></dd>
+      {#if receipt.source.client_id}<dt>Client</dt><dd>{providerLabel(receipt.client_name, 'client')}<small>{receipt.source.client_id} · revision {receipt.source.client_revision}</small></dd>{/if}
     </dl>
     {#if receipt.client_attempts.length}
       <details><summary>Download client attempts</summary>
-        <ol>{#each receipt.client_attempts as attempt (attempt.ordinal)}<li>{clientAttemptLabel(attempt.state)} · {attempt.client_id} · revision {attempt.client_revision}{attempt.error_code ? ` · ${attempt.error_code}` : ''}</li>{/each}</ol>
+        <ol>{#each receipt.client_attempts as attempt (attempt.ordinal)}<li>{clientAttemptLabel(attempt.state)} · {providerLabel(attempt.client_name, 'client')}{attempt.error_code ? ` · ${attempt.error_code}` : ''}<small>{attempt.client_id} · revision {attempt.client_revision}</small></li>{/each}</ol>
       </details>
     {/if}
   {/if}
@@ -158,6 +159,6 @@
   .receipt{background:white;border:1px solid #cbd5de;padding:1.25rem;max-width:76ch;overflow-wrap:anywhere}
   .actions{align-items:center;gap:1rem}a{color:var(--link, #194a8e);text-underline-offset:.15em}
   dl{border-top:1px solid #dce3e9;padding-top:1rem;grid-template-columns:8rem minmax(0,1fr)}
-  summary{cursor:pointer;font-weight:600}
+  summary{cursor:pointer;font-weight:600}small{display:block;color:var(--muted, #485f72)}
   @media(max-width:520px){.receipt{padding:1rem}dl{display:block}dd{margin-bottom:.7rem}}
 </style>

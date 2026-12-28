@@ -74,12 +74,14 @@ async function automaticSearch(domain,indexer,clientId='',external=202,accept=va
  assert.equal(command.source.selection_kind,clientId?'explicit':'default');assert.equal(command.source.client_id,clientId||null);assert.equal(command.source.media_type,domain);
  return until(()=>api('get',`/api/v1/search/commands/${command.id}`),accept,`Search ${command.id} download did not settle`);
 }
+let clientNames=new Map();
 async function showAttempts(command,expected){
  await search.getByRole('button',{name:'Check search status',exact:true}).click();
  const attempts=search.getByRole('list',{name:'Selected download client attempts'});
  for(const [id,state,label] of expected){
   const attempt=command.selected_client_attempts.find(value=>value.client_id===id);assert.ok(attempt);assert.equal(attempt.state,state);
-  await attempts.getByText(new RegExp(`^Client ${id}: ${label} · Round ${attempt.selection_round}`)).waitFor();
+  // Attempts name the client instead of its ID (#326).
+  await attempts.getByText(new RegExp(`^${clientNames.get(id)}: ${label} · Round ${attempt.selection_round}`)).waitFor();
  }
  assert.equal(command.selected_client_attempts.length,expected.length);assert.equal(await attempts.getByRole('listitem').count(),expected.length);
 }
@@ -88,6 +90,7 @@ try{
  const download=category=>({category,imported_category:null,recent_priority:0,older_priority:0,tags:[]});
  const createClient=(name,endpoint,priority)=>api('post','/api/v1/providers',{name,enabled:true,priority,settings:{implementation:'qbittorrent',endpoint,tv:download('tv'),movies:download('movies')},credentials:{kind:'username_password',username:'fixture-user',password:'fixture-good'}},201);
  const primary=await createClient('Selection primary',primaryOrigin,1),alternate=await createClient('Selection alternate',alternateOrigin,2);
+ clientNames=new Map([primary,alternate].map(client=>[client.id,client.name]));
  const setEnabled=async(provider,enabled)=>{const saved=await api('get',`/api/v1/providers/${provider.id}`);return api('put',`/api/v1/providers/${provider.id}`,{revision:saved.revision,name:saved.name,enabled,priority:saved.priority,settings:saved.settings});};
  const indexer=await api('post','/api/v1/providers',{name:'Selection indexer',enabled:true,priority:1,settings:{implementation:'torznab',endpoint:`${primaryOrigin}/torznab`,tv:{categories:[5030],anime_categories:[5070]},movies:{categories:[2000]}},credentials:{kind:'api_key',api_key:'fixture-good'}},201);
  const tags={};for(const domain of ['tv','movies'])tags[domain]=await api('post',`/api/v1/${domain}/tags`,{label:`selection-${domain}`},201);
@@ -143,7 +146,7 @@ try{
  const tv=await automaticSearch('tv',indexer);assert.equal(tv.selected_candidate_status,'observed');assert.equal(tv.selected_client_id,alternate.id);
  assert.deepEqual(tv.selected_client_attempts.map(attempt=>attempt.client_id),[primary.id,alternate.id]);
  await showAttempts(tv,[[primary.id,'definitely_not_submitted','Not submitted'],[alternate.id,'observed','Confirmed in client']]);
- await search.getByText(`Selected client ${alternate.id}`,{exact:true}).waitFor();
+ await search.getByText(`Selected client ${alternate.name}`,{exact:true}).waitFor();
  const alternateAfterTv=await observations(alternateOrigin);assert.equal(addCount(alternateAfterTv),addCount(alternateAfterMovie)+1);
  let downloads=await request(alternateOrigin,'get','/fixture-completed');assert.equal(downloads.length,1);assert.equal(downloads[0].category,'tv');
  // Explicit user choice overrides a saved preference, including a currently failing client.
@@ -151,7 +154,7 @@ try{
  assert.equal((await api('get',`/api/v1/providers/${indexer.id}`)).settings.movies.download_client_id,primary.id);
  const beforeExplicit=await observations(primaryOrigin);
  const movie=await automaticSearch('movies',indexer,alternate.id);assert.equal(movie.selected_candidate_status,'observed');assert.equal(movie.selected_client_id,alternate.id);
- await showAttempts(movie,[[alternate.id,'observed','Confirmed in client']]);await search.getByText(`Selected client ${alternate.id}`,{exact:true}).waitFor();
+ await showAttempts(movie,[[alternate.id,'observed','Confirmed in client']]);await search.getByText(`Selected client ${alternate.name}`,{exact:true}).waitFor();
  assert.equal(addCount(await observations(primaryOrigin)),addCount(beforeExplicit));
  assert.equal(addCount(await observations(alternateOrigin)),addCount(alternateAfterTv)+1);
  downloads=await request(alternateOrigin,'get','/fixture-completed');assert.deepEqual(downloads.map(value=>value.category).sort(),['movies','tv']);
