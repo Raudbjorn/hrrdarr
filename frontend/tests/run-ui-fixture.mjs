@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const journey = process.argv[2];
-assert.ok(process.argv.length === 3 && ['scn007', 'system-status', 'system-diagnostics', 'calendar', 'display', 'statistics', 'ui-settings', 'library-preferences', 'tv-source', 'library-editor', 'library-removal', 'library-filters', 'workspace-filters',
+assert.ok(process.argv.length === 3 && ['scn007', 'manual-import', 'system-status', 'system-diagnostics', 'calendar', 'display', 'statistics', 'ui-settings', 'library-preferences', 'tv-source', 'library-editor', 'library-removal', 'library-filters', 'workspace-filters',
   'health', 'indexer-backoff', 'client-backoff', 'path-diagnostics', 'removed-metadata-health'].includes(journey),
   'Expected a supported UI fixture journey');
 process.umask(0o077);
@@ -57,7 +57,8 @@ async function runJourney(fixture) {
 const root = await mkdtemp(join(tmpdir(), 'hrrdarr-ui-'));
 const child = spawn(targets[0].executable, ['--ignored', '--nocapture', '--exact', 'library_ui_fixture'], {
   cwd: dirname(frontend), stdio: ['ignore', 'pipe', 'inherit'],
-  env: { HOME: root, TMPDIR: root, PATH: process.env.PATH },
+  env: { HOME: root, TMPDIR: root, PATH: process.env.PATH,
+    ...(journey === 'manual-import' ? {HRRDARR_UI_PAUSE_COMMANDS:'1'} : {}) },
 });
 const exited = new Promise(resolve => child.once('close', resolve));
 const startup = setTimeout(() => child.kill('SIGKILL'), 60_000);

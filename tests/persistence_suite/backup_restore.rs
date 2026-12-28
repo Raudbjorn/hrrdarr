@@ -2008,7 +2008,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_health_scope
             }
-            // 0184 only widens two triggers; restore 0028's and 0054's.
+            // 0185 only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
                     let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
@@ -2024,6 +2024,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 previous_retired_paths.as_str()
             }
+            "collection_movie_refresh" => "DROP TABLE collection_movie_refreshes;",
             "collection_first_refresh" => "DROP INDEX collection_first_refresh;
                 ALTER TABLE movie_collections DROP COLUMN refresh_failed;
                 ALTER TABLE collection_refresh_commands DROP COLUMN collection_id;",

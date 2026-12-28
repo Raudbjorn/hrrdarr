@@ -121,7 +121,14 @@ pub async fn apply(c: &Connection, captured: &CapturedTarget, details: Details) 
     // Refreshed facts may newly satisfy (or stop satisfying) AutoTagging rules; same transaction.
     let (domain, id) = match captured.target {
         Target::Tv { series_id } => (crate::api::MediaDomain::Tv, series_id),
-        Target::Movies { movie_id } => (crate::api::MediaDomain::Movies, movie_id),
+        Target::Movies { movie_id } => {
+            c.execute(
+                "DELETE FROM collection_movie_refreshes WHERE movie_id=?",
+                [movie_id],
+            )
+            .await?;
+            (crate::api::MediaDomain::Movies, movie_id)
+        }
     };
     crate::autotagging::apply_item(c, domain, id)
         .await

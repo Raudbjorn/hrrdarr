@@ -178,6 +178,10 @@ CREATE TABLE client_tag_revisions (
  candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL CHECK(revision BETWEEN 2 AND 9007199254740991)
 ) STRICT;
+CREATE TABLE collection_movie_refreshes (
+ movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
+ admitted INTEGER NOT NULL DEFAULT 0 CHECK(admitted IN (0,1))
+) STRICT;
 CREATE TABLE collection_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
  name TEXT NOT NULL CHECK(name='refresh_collections'),
@@ -2635,6 +2639,7 @@ CREATE INDEX blocklist_title_order ON blocklist_entries(source_title,application
 CREATE UNIQUE INDEX candidate_search_result ON rss_candidates(search_result_id) WHERE search_result_id IS NOT NULL;
 CREATE INDEX client_controls_ready ON client_controls(status,id);
 CREATE INDEX collection_first_refresh ON movie_collections(id) WHERE tmdb_id IS NOT NULL AND graph_complete=0 AND refresh_failed=0;
+CREATE INDEX collection_movie_refresh_due ON collection_movie_refreshes(movie_id) WHERE admitted=0;
 CREATE UNIQUE INDEX collection_refresh_active ON collection_refresh_commands((1)) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX collection_refresh_history ON collection_refresh_commands(created_at,id);
 CREATE INDEX collection_search_commands_movie ON collection_search_commands(movie_id);

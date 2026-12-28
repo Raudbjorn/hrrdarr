@@ -81,7 +81,24 @@ impl ProbedMedia {
         if unsupported {
             return Err("probe_normalization_invalid");
         }
-        normalized.ok_or("probe_normalization_invalid")
+        let normalized = normalized.ok_or("probe_normalization_invalid")?;
+        // Keep incomplete track evidence separate from the all-track display summary.
+        let known: Vec<_> = self
+            .audio
+            .iter()
+            .filter_map(|s| s.get("language")?.as_str().map(str::to_owned))
+            .collect();
+        if known.is_empty() || known.len() == self.audio.len() {
+            return Ok(normalized);
+        }
+        let mut info: super::media_info::MediaInfo =
+            serde_json::from_str(&normalized).map_err(|_| "probe_normalization_invalid")?;
+        info.known_audio_languages = Some(known);
+        let encoded = serde_json::to_string(&info).map_err(|_| "probe_normalization_invalid")?;
+        if encoded.len() > MAX_NORMALIZED_BYTES {
+            return Err("probe_normalization_limit");
+        }
+        Ok(encoded)
     }
 }
 fn object(value: &Value) -> Result<&Map<String, Value>> {

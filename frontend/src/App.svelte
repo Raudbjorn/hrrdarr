@@ -870,7 +870,7 @@
     {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} label={searchLabel} onsettings={openDelay} />{/key}{/if}
   {/snippet}
   {#snippet metadataRefresh(item:LibraryItem)}
-    {#if view === 'library'}{#key `${item.media_type}:${item.id}`}<MetadataRefreshPanel target={item.media_type === 'tv' ? {media_type:'tv',series_id:item.id} : {media_type:'movies',movie_id:item.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
+    {#if view === 'library'}{#key `${item.media_type}:${item.id}`}<MetadataRefreshPanel collectionPending={item.collection_metadata_pending} target={item.media_type === 'tv' ? {media_type:'tv',series_id:item.id} : {media_type:'movies',movie_id:item.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
   {/snippet}
   <div class="workspace" class:overview={!selectionOwner}>
     <article aria-label="Library detail" hidden={!selectionOwner}>
