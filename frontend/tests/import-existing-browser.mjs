@@ -33,6 +33,14 @@ const seeded = await fetch(`${origin}/api/v1/tv/quality-profiles`, {
 });
 assert.equal(seeded.status, 201, await seeded.text());
 
+// A name without an episode number cannot be used, and the report must say so.
+writeFileSync(`${tvPath}/Fixture Import Show/Behind the desk.mkv`, Buffer.alloc(65536));
+const madeTag = await fetch(`${origin}/api/v1/tv/tags`, {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: 'imported' }),
+});
+assert.equal(madeTag.status, 201);
+const tag = await madeTag.json();
+
 const browser = await launchChromium();
 const page = await browser.newPage();
 page.setDefaultTimeout(15000);
@@ -81,17 +89,34 @@ await panel.getByRole('button', { name: /^Review 2 selected folder/ }).click();
 await panel.getByText('2 folder(s) will be created', { exact: false }).waitFor();
 await panel.getByText('Another selected folder matches the same title', { exact: false }).first().waitFor();
 // Imported titles need a quality profile to ever download anything, so one is preselected.
-await panel.getByLabel('Quality profile for imported titles').locator('option:checked')
+await panel.getByLabel('Quality profile for Fixture Import Show', { exact: true }).locator('option:checked')
   .filter({ hasText: 'HD - 720p/1080p' }).waitFor({ state: 'attached' });
+// A shared choice reaches the selected rows only; a row's own choice stands on its own.
+await panel.getByLabel('Select Second Fixture Show', { exact: true }).uncheck();
+await panel.getByLabel('Series type for selected folders', { exact: true }).selectOption({ label: 'Daily' });
+await panel.getByRole('button', { name: 'Apply to selected', exact: true }).click();
+assert.equal(await panel.getByLabel('Series type for Fixture Import Show', { exact: true }).inputValue(), 'daily');
+assert.equal(await panel.getByLabel('Series type for Second Fixture Show', { exact: true }).inputValue(), 'standard');
+await panel.getByLabel('Season folders for Fixture Import Show', { exact: true }).selectOption({ label: 'No folders' });
+await panel.getByLabel('Monitoring for Fixture Import Show', { exact: true }).selectOption({ label: 'Series not monitored' });
+const tagCell = panel.getByRole('row').filter({ hasText: '/Fixture Import Show' }).locator('details');
+await tagCell.locator('summary').click();
+await tagCell.getByLabel('imported', { exact: true }).check();
 await panel.getByRole('button', { name: 'Start import', exact: true }).click();
 
 // First row must actually adopt its on-disk episode file.
 const successRow = panel.locator('li.row').filter({ hasText: 'Fixture Import Show' });
 await successRow.getByText('Done', { exact: true }).waitFor({ timeout: 20000 });
-await successRow.getByText(/file\(s\) adopted/).waitFor();
-assert.match(await successRow.innerText(), /1 file\(s\) adopted, 0 removed/);
+await successRow.getByText('Scan finished. 1 file added to the library.', { exact: true }).waitFor();
+await successRow.getByText('1 video file was found but not used', { exact: true }).waitFor();
+assert.match(await successRow.innerText(), /Behind the desk\.mkv: the name has no episode number/);
 const imported = (await (await page.request.get(`${origin}/api/v1/tv/series`)).json()).items.find(i => i.path.endsWith('/Fixture Import Show'));
 assert.equal(imported.settings.profile_name, 'HD - 720p/1080p');
+assert.equal(imported.settings.series_type, 'daily');
+assert.equal(imported.settings.season_folder, false);
+assert.equal(imported.monitored, false);
+const owners = await (await page.request.get(`${origin}/api/v1/tv/tags/${tag.id}/owners?limit=25&offset=0`)).json();
+assert.deepEqual(owners.ids, [imported.id]);
 
 // Second row (same tvdb id, different path) must fail as a definite conflict, not silently, and
 // must not have blocked the first row above from completing.
@@ -137,7 +162,7 @@ await panel.getByRole('button', { name: /^Review 1 selected folder/ }).click();
 await panel.getByRole('button', { name: 'Start import', exact: true }).click();
 const movieRow = panel.locator('li.row').filter({ hasText: 'Fixture movie (2021)' });
 await movieRow.getByText('Done', { exact: true }).waitFor({ timeout: 20000 });
-assert.match(await movieRow.innerText(), /1 file\(s\) adopted, 0 removed/);
+await movieRow.getByText('Scan finished. 1 file added to the library.', { exact: true }).waitFor();
 
 assert.deepEqual(errors, [], `Uncaught page errors: ${errors.join('; ')}`);
 console.log('import-existing-browser.mjs: all assertions passed');

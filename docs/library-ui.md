@@ -167,7 +167,7 @@ In **Providers**, open **Remote path mappings**. Select TV or movies, enter the 
 
 ## Matching existing folders
 
-**Import existing** looks up every unmapped folder of the selected root, three at a time, and shows its progress. It selects a match only when the folder carries a catalogue ID tag (`{tvdb-…}` for TV, `{tmdb-…}` or `{imdb-…}` for movies) or when exactly one result has the folder's title and year. All other folders list their results and stay unselected. **Stop matching** ends the run, and three failed lookups in a row end it too. A folder you have searched, matched or skipped yourself is never changed. The review step sets one quality profile for every imported title, preselected the same way as when adding a title. Nothing is added until you review the selection and start the import.
+**Import existing** looks up every unmapped folder of the selected root, three at a time, and shows its progress. It selects a match only when the folder carries a catalogue ID tag (`{tvdb-…}` for TV, `{tmdb-…}` or `{imdb-…}` for movies) or when exactly one result has the folder's title and year. All other folders list their results and stay unselected. **Stop matching** ends the run, and three failed lookups in a row end it too. A folder you have searched, matched or skipped yourself is never changed. The review step sets the quality profile, monitoring, tags and other options of each title, in its row or for all selected rows at once. The quality profile is preselected the same way as when adding a title. Titles that were created already are left out of a second review. Nothing is added until you review the selection and start the import.
 
 ## Runnable isolated browser verification
 

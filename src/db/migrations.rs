@@ -717,4 +717,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "v3_command_batches",
         include_str!("../../migrations/0207_v3_command_batches.sql"),
     ),
+    (
+        "rescan_unmatched_files",
+        include_str!("../../migrations/0220_rescan_unmatched_files.sql"),
+    ),
 ];

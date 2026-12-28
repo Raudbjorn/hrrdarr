@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { createRescanCommand, getRescanCommand } from './api';
   import { rescanSettled, rescanText } from './rescan-state';
+  import UnmatchedFiles from './UnmatchedFiles.svelte';
   import type { MediaDomain, RescanCommand } from './api.generated';
 
   // Scan once on arrival, for a title that was just added with its folder.
@@ -50,7 +51,7 @@
 <div class="folder-scan">
   <button disabled={disabled || running} onclick={scan}>Scan folder for files</button>
   {#if requesting}<span role="status">Requesting a scan…</span>
-  {:else if command}<span role="status">{rescanText(command)}</span>{/if}
+  {:else if command}<span role="status">{rescanText(command)}</span><UnmatchedFiles {command} />{/if}
   {#if error}<p role="alert" class="error">{error}</p>{/if}
 </div>
 
