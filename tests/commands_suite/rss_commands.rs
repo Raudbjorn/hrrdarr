@@ -430,7 +430,7 @@ async fn bind_client(base: &str, indexer: &Value, media: &str, client: &Value) -
     settings[media]["download_client_id"] = client["id"].clone();
     let (code, updated) = request(
         base, "PUT", &format!("/api/v1/providers/{}", indexer["id"].as_str().unwrap()),
-        json!({"revision":indexer["revision"],"name":"bound indexer","enabled":true,"priority":1,"settings":settings}),
+        json!({"revision":indexer["revision"],"name":indexer["name"],"enabled":true,"priority":1,"settings":settings}),
     ).await;
     assert_eq!(code, 200, "{updated}");
     updated
