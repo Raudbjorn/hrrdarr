@@ -188,7 +188,8 @@ Every inventory entry is a child so the anchored inventory can be restored later
 directories, symlinks (not followed) and special files as `rejected` children (`kind` tells them
 apart). `counts.rejected` therefore includes non-file entries; filter by `kind` client-side or
 count `ScanChild` pages. Dispositions at publication: `ready` (selected), `rejected` and
-`already_imported` (the exact source path is in completed import history); the import phase moves
+`already_imported` (a completed import read this exact path, its title still has that file, and the
+source has the same size and was not modified after the import); the import phase moves
 selected children through `importing` to `imported`, `failed` or `cancelled`. Each child also
 projects its linked `operation_id`, `operation_phase`, `path_failure_code`, `resume_generation`,
 `resume_requested` and a derived `recovery_required` (failed, unresolved journal, not active).
