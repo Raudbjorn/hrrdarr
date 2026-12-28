@@ -663,7 +663,7 @@ impl CapacityCase {
         tx.execute_batch(
             "UPDATE rss_candidates SET status='prepared',not_before=NULL,
                submission_identity_json=json_object('version',1,'target',json_object('media_type','movie','id',movie_id),
-                 'hashes',json_array(printf('%040x',movie_id)),'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
+                 'hashes',json_array(substr(fingerprint,-40)),'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint)
              WHERE status='pending';
              INSERT INTO rss_hash_claims(client_id,hash,candidate_id)
                SELECT client_id,json_extract(submission_identity_json,'$.hashes[0]'),id FROM rss_candidates WHERE status='prepared';

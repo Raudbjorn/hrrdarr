@@ -753,7 +753,7 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
             "INSERT INTO tags VALUES(91,'tv','again'); INSERT INTO series_tags(series_id,tag_id) VALUES(1,91);"
         }).await.unwrap();
         let fresh = listed(&wire, other, other_query).await;
-        let held = |r: &&Value| r["rejections"] == json!(["target_conflict"]);
+        let held = |r: &&Value| r["rejectionCodes"] == json!(["target_conflict"]);
         let offer = fresh.iter().find(held).unwrap();
         assert_eq!(offer["downloadAllowed"], false);
         for _ in 0..2 {
