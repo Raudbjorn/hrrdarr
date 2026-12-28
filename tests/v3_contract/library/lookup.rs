@@ -3,7 +3,7 @@ use axum::{Json, routing::get};
 use hrrdarr::metadata::MetadataClient;
 
 fn show() -> Value {
-    json!({"tvdbId":101,"title":"Signal","firstAired":"2020-01-01","imdbId":"tt1234567","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"}]})
+    json!({"tvdbId":101,"title":"Signal","status":"Ended","network":"Net","overview":"Text","genres":["Drama"],"firstAired":"2020-01-01","imdbId":"tt1234567","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"}]})
 }
 fn film() -> Value {
     json!({"tmdbId":101,"title":"Beacon","year":2021,"imdbId":"tt7654321","runtime":117})
@@ -61,6 +61,23 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     assert_eq!(films[0]["tmdbId"], 101);
     assert_eq!(shows[0]["id"], 0);
     assert_eq!(films[0]["id"], 0);
+    // Request managers build the season picker and status badge from the lookup (#363).
+    let exact = response(&client, &format!("{tv}/lookup?term=tvdb:101"), 200).await;
+    assert_eq!(exact, shows);
+    for (key, value) in [
+        ("seasons", json!([{"seasonNumber":1,"monitored":true}])),
+        ("status", json!("ended")),
+        ("ended", json!(true)),
+        ("network", json!("Net")),
+        ("overview", json!("Text")),
+        ("genres", json!(["Drama"])),
+        ("firstAired", json!("2020-01-01T00:00:00Z")),
+        ("titleSlug", json!("signal")),
+    ] {
+        assert_eq!(shows[0][key], value, "{key}");
+    }
+    assert_eq!(films[0]["titleSlug"], "101");
+    assert_eq!(films[0]["runtime"], 117);
     assert_eq!(
         response(&client, &format!("{movies}/lookup/tmdb?tmdbId=101"), 200).await,
         films[0]

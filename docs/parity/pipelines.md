@@ -149,6 +149,7 @@ A scenario is Verified only when automated tests exercise it for both domains.
 [i405]: https://github.com/Raudbjorn/hrrdarr/issues/405
 [i420]: https://github.com/Raudbjorn/hrrdarr/issues/420
 [i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
+[i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
 [i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398

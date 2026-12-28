@@ -773,6 +773,7 @@ async fn check(tv: bool) -> Result<(), Error> {
 mod collections;
 mod covers;
 mod credits;
+mod facts;
 mod failures;
 mod file_deletion;
 mod imports;
