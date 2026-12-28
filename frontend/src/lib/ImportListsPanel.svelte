@@ -684,7 +684,7 @@
     <form class="add" onsubmit={e=>{e.preventDefault();startAdd();}} aria-label="Add import list">
       <label>Implementation
         <select aria-label="Implementation" disabled={writeLocked} value={pickImpl} onchange={e=>choosePick(e.currentTarget.value)}>
-          {#each schema as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
+          {#each schema.filter(s=>!s.discontinued) as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
         </select>
       </label>
       <label>Media type
@@ -742,7 +742,7 @@
                 if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=f.kind==='number'?Number(value):value;
                 const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
-              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each fieldOptions(impl,f,draft.media) as o (o)}<option value={o}>{f.option_labels?.[o]??o}</option>{/each}</select></label>
+              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each fieldOptions(impl,f,draft.media,draft.settings[f.name]) as o (o)}<option value={o}>{f.option_labels?.[o]??o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
             {@const target=targetIdLabel(draft,f.name)}
             <label>{target??f.label}{f.required||target?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>

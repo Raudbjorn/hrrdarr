@@ -1,16 +1,16 @@
 //! Registry of implementations and the single fetch dispatch.
 use super::{
-    model::{DomainMinimum, ImplementationSchema, MAX_ITEMS},
+    model::{DomainMinimum, ImplementationSchema, MAX_ITEMS, SettingValue},
     providers::{self, FetchError, Fetched, Implementation, ListRuntime},
 };
 use crate::{api::MediaDomain, notifications::transport::Transport};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 /// Wall-clock bound on one whole fetch (all pages), on top of the transport's per-request limits.
 pub const FETCH_DEADLINE: Duration = Duration::from_secs(90);
 
-/// Every implementation, available or not.
-fn registry() -> Vec<Implementation> {
+/// Every implementation, including discontinued ones that saved lists may still use.
+pub fn all() -> Vec<Implementation> {
     let mut implementations = vec![
         providers::custom::implementation(),
         providers::couchpotato::implementation(),
@@ -46,9 +46,6 @@ pub(crate) fn domain_minimum(name: &str, media: MediaDomain) -> Option<i64> {
         .map(|(_, _, minutes)| *minutes)
 }
 
-pub fn all() -> Vec<Implementation> {
-    registry().into_iter().filter(|i| i.available).collect()
-}
 pub fn find(name: &str) -> Option<Implementation> {
     all().into_iter().find(|i| i.name == name)
 }
@@ -72,8 +69,24 @@ pub fn schemas() -> Vec<ImplementationSchema> {
                 .collect(),
             fields: (i.fields)(),
             authorization: super::authorization::method(i.name),
+            discontinued: i.discontinued,
         })
         .collect()
+}
+
+/// Why a list with these settings can no longer be fetched, because its service closed.
+pub fn discontinued(name: &str, settings: &BTreeMap<String, SettingValue>) -> Option<&'static str> {
+    let implementation = find(name)?;
+    let closed_option = || {
+        (implementation.fields)().iter().any(|field| {
+            matches!(settings.get(field.name), Some(SettingValue::Text(chosen))
+                if field.discontinued_options.contains(&chosen.as_str()))
+        })
+    };
+    // Every closed option so far is one of IMDb's.
+    implementation
+        .discontinued
+        .or_else(|| closed_option().then_some(providers::imdb::CLOSED))
 }
 
 /// Fetches the complete list. The result is never longer than [`MAX_ITEMS`] and never partial.
@@ -81,6 +94,9 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let supported = find(&list.implementation).is_some_and(|i| i.domains.contains(&list.media));
     if !supported {
         return Err(FetchError::Unsupported);
+    }
+    if discontinued(&list.implementation, &list.settings).is_some() {
+        return Err(FetchError::Discontinued);
     }
     let work = async {
         match list.implementation.as_str() {
@@ -99,7 +115,6 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
             "tmdb" => providers::tmdb::fetch(transport, list).await,
             "couchpotato" => providers::couchpotato::fetch(transport, list).await,
             "imdb_hosted" | "stevenlu_hosted" => providers::hosted::fetch(transport, list).await,
-            "imdb" => providers::imdb::fetch(transport, list).await,
             "stevenlu" => providers::stevenlu::fetch(transport, list).await,
             "plex" => providers::plex::fetch(transport, list).await,
             "mal" => providers::mal::fetch(transport, list).await,
@@ -124,7 +139,7 @@ pub fn supports(name: &str, media: MediaDomain) -> bool {
 
 #[test]
 fn every_list_choice_has_a_label() {
-    for implementation in registry() {
+    for implementation in all() {
         for field in (implementation.fields)() {
             if field.kind == super::model::FieldKind::Select {
                 assert!(!field.options.is_empty());

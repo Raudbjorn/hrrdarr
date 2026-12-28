@@ -9,7 +9,7 @@ pub fn implementation() -> Implementation {
         domains: &[MediaDomain::Movies],
         default_interval_minutes: 30,
         min_interval_minutes: 30,
-        available: true,
+        discontinued: None,
         fields: || {
             vec![
                 field(

@@ -6,16 +6,13 @@
 //! The document is bounded in size and nesting; a document that is not RSS or Atom fails the fetch.
 //!
 //! Movie feeds follow the movie RSS import: entries titled as a TV series, mini-series or TV
-//! episode are skipped. The `imdb_list` and `imdb_watchlist` presets (movies only) build the IMDb
-//! RSS URL from a list (`ls…`) or user (`ur…`) id instead of a configured URL; their entries are
-//! RSS 2.0 `channel/item`s whose IMDb id comes only from the title or the `link` (`tt` + 7 or 8
-//! digits). An entry without such an id keeps its title and is resolved by it.
+//! episode are skipped. The `imdb_list` and `imdb_watchlist` presets read `rss.imdb.com`, which IMDb
+//! closed; a saved list may still have one, but it is never fetched.
 use super::*;
 use crate::import_lists::model::ListItem;
 use roxmltree::{Document, Node};
 
 const MAX_DEPTH: usize = 24;
-const IMDB_RSS: &str = "https://rss.imdb.com";
 const PRESETS: &[(&str, &str)] = &[
     ("custom", "Custom feed"),
     ("imdb_list", "IMDb list"),
@@ -31,12 +28,12 @@ pub fn implementation() -> Implementation {
     Implementation {
         name: "rss",
         label: "RSS list",
-        description: "Titles from an RSS or Atom feed, or (movies) an IMDb list or watchlist RSS preset; release-style titles are parsed to a name and year.",
+        description: "Titles from an RSS or Atom feed; release-style titles are parsed to a name and year.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
         default_interval_minutes: TV_MINIMUM_MINUTES,
         min_interval_minutes: TV_MINIMUM_MINUTES,
         fields: fields,
-        available: true,
+        discontinued: None,
     }
 }
 fn fields() -> Vec<Field> {
@@ -45,9 +42,10 @@ fn fields() -> Vec<Field> {
             "preset",
             "Preset",
             FieldKind::Select,
-            "custom reads the feed URL; imdb_list and imdb_watchlist (movies) read IMDb's RSS for the IMDb ID below.",
+            "custom reads the feed URL. IMDb closed the feeds that the other presets read.",
         )
         .options(PRESETS)
+        .discontinued_options(&["imdb_list", "imdb_watchlist"])
         .option_minimum("imdb_list", MOVIE_MINIMUM_MINUTES)
         .option_minimum("imdb_watchlist", MOVIE_MINIMUM_MINUTES)
         .with_default(text_default("custom")),
@@ -96,27 +94,6 @@ pub fn validate(
         "imdb_watchlist" if text("imdb_id").is_some_and(|id| imdb_scoped_id(id, "ur")) => Ok(()),
         "imdb_watchlist" => Err("IMDb watchlist preset requires a user id (ur followed by digits)"),
         _ => Err("Unknown preset"),
-    }
-}
-
-/// The feed URL a list reads, and whether it is an IMDb preset.
-pub fn feed_url(list: &ListRuntime) -> Result<(String, bool), FetchError> {
-    let id = || {
-        list.text("imdb_id")
-            .filter(|_| list.media == MediaDomain::Movies && list.text("url").is_none())
-            .ok_or(FetchError::InvalidSettings)
-    };
-    match list.text("preset").unwrap_or("custom") {
-        "custom" => Ok((list.need_text("url")?.to_owned(), false)),
-        "imdb_list" => match id()? {
-            id if imdb_scoped_id(id, "ls") => Ok((format!("{IMDB_RSS}/list/{id}"), true)),
-            _ => Err(FetchError::InvalidSettings),
-        },
-        "imdb_watchlist" => match id()? {
-            id if imdb_scoped_id(id, "ur") => Ok((format!("{IMDB_RSS}/user/{id}/watchlist"), true)),
-            _ => Err(FetchError::InvalidSettings),
-        },
-        _ => Err(FetchError::InvalidSettings),
     }
 }
 
@@ -183,12 +160,6 @@ fn find_imdb(text: &str) -> Option<String> {
     None
 }
 
-/// An IMDb title id the way the movie RSS import reads one: `tt` and 7 or 8 digits, not part of a
-/// longer word or number.
-fn find_strict_imdb(text: &str) -> Option<String> {
-    find_imdb(text).filter(|id| (9..=10).contains(&id.len()))
-}
-
 /// Titles the movie RSS import treats as television rather than a movie.
 fn is_tv_title(title: &str) -> bool {
     let lower = title.to_lowercase();
@@ -236,37 +207,6 @@ fn document(input: &str) -> Result<Document<'_>, FetchError> {
         ..roxmltree::ParsingOptions::default()
     };
     Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)
-}
-
-/// An IMDb list or watchlist feed: RSS 2.0 `channel/item` entries, IMDb ids from the title or link.
-pub fn parse_imdb(input: &str) -> Fetched {
-    let doc = document(input)?;
-    let root = doc.root_element();
-    if !root.has_tag_name("rss") {
-        return Err(FetchError::InvalidResponse);
-    }
-    let channel = root
-        .children()
-        .find(|n| n.has_tag_name("channel"))
-        .ok_or(FetchError::InvalidResponse)?;
-    let mut items = Vec::new();
-    for entry in channel.children().filter(|n| n.has_tag_name("item")) {
-        let title = child_text(entry, "title").unwrap_or_default();
-        if is_tv_title(&title) {
-            continue;
-        }
-        let imdb = find_strict_imdb(&title)
-            .or_else(|| child_text(entry, "link").and_then(|link| find_strict_imdb(&link)));
-        let (name, year) = name_and_year(MediaDomain::Movies, &title);
-        items.push(ListItem {
-            tvdb_id: None,
-            tmdb_id: None,
-            imdb_id: imdb,
-            title: name,
-            year,
-        });
-    }
-    finish(MediaDomain::Movies, items)
 }
 
 pub fn parse(media: MediaDomain, input: &str) -> Fetched {
@@ -321,14 +261,9 @@ pub fn parse(media: MediaDomain, input: &str) -> Fetched {
 }
 
 pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
-    let (url, imdb) = feed_url(list)?;
-    let body = get(transport, url, &[]).await?;
+    let body = get(transport, list.need_text("url")?.to_owned(), &[]).await?;
     let text = std::str::from_utf8(&body).map_err(|_| FetchError::InvalidResponse)?;
-    if imdb {
-        parse_imdb(text)
-    } else {
-        parse(list.media, text)
-    }
+    parse(list.media, text)
 }
 
 /// Unlike ordinary RSS, the URL itself is a bearer capability. Keep it sealed.
@@ -353,7 +288,7 @@ pub fn plex_watchlist() -> Implementation {
                 .max_length(2048),
             ]
         },
-        available: true,
+        discontinued: None,
     }
 }
 
