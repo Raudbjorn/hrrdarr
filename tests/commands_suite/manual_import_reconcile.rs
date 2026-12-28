@@ -81,6 +81,8 @@ async fn preview(
     import::preview(
         db,
         import::ImportInput::Typed(import::ManualImportRequest {
+            quality_id: None,
+            languages: None,
             target: if movie {
                 hrrdarr::db::MediaTarget::Movie(id)
             } else {

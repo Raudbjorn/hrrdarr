@@ -22,6 +22,13 @@ const { launchChromium } = await import('./playwright.mjs');
 const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(20000);
+// Isolate completion-driven invalidations from the independent ten-second library poll.
+await page.addInitScript(() => {
+  const schedule = window.setInterval.bind(window);
+  window.setInterval = (fn, ms, ...args) => ms === 10_000
+    ? schedule(() => { if (!window.pauseLibraryPoll) fn(...args); }, ms)
+    : schedule(fn, ms, ...args);
+});
 const errors=[],external=[],requests=[],overlays=[],retainedParents=new Map(),heldResponses=new Set();
 let expectedConfirm=false, mismatch;
 page.on('pageerror',error=>errors.push(error.message));
@@ -99,7 +106,7 @@ async function useCurrentTarget(label){
   if(await change.count())await change.click();
   await manual.locator('form').getByText(new RegExp(`^Selected target: ${label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')} \\(`)).waitFor();
 }
-async function preview(source,destination,target){
+async function preview(source,destination,target,overrides={}){
   await manual.getByLabel('Source file',{exact:true}).fill(source);
   await manual.getByLabel('Destination file',{exact:true}).fill(destination);
   const reply=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/imports'&&r.request().method()==='POST');
@@ -108,7 +115,7 @@ async function preview(source,destination,target){
   const response=await reply;assert.equal(response.status(),202,await response.text());const operation=await response.json();
   assert.deepEqual(operation.target,target);
   const entry=await until(receipt,value=>value?.entries.some(e=>e.operationId===operation.id),'Preview identity was not persisted').then(value=>value.entries.find(e=>e.operationId===operation.id));
-  assert.deepEqual(entry.request,{target,source,destination,mode:'copy'});assert.equal(entry.authorized,false);
+  assert.deepEqual(entry.request,{target,source,destination,mode:'copy',...overrides});assert.equal(entry.authorized,false);
   await ready(row(operation.id).getByRole('button',{name:'Execute import',exact:true}));
   return entry;
 }
@@ -237,7 +244,10 @@ try{
   assert.ok(await previewButton.isDisabled());
   await keep.click();
   assert.equal(await manual.getByLabel('Source file',{exact:true}).inputValue(),tvSource);
-  const tvEntry=await preview(tvSource,tvDestination,{media_type:'episode',id:episodes[0].id});
+  // A queued transfer must retain the reviewed overrides even after changing domains.
+  await manual.getByLabel('Import quality').selectOption('4');
+  await manual.getByLabel('Audio languages').selectOption(['1','2']);
+  const tvEntry=await preview(tvSource,tvDestination,{media_type:'episode',id:episodes[0].id},{quality_id:4,languages:[1,2]});
   assert.deepEqual(tvEntry.owner,{domain:'tv',id:tv.id});
   await useCurrentTarget('Fixture movie (2021)');
   await choose('tv','Fixture series','Pilot');
@@ -314,6 +324,8 @@ try{
     overlays.push('Actual pre-import TV detail GET held across real completion and then delivered; refreshed owner statistics required');
   }finally{await selectionGate.close();}
   const tvFile=await assertMedia(tvEntry,originalTv);await assertMedia(movieEntry,originalMovie);
+  assert.equal(tvFile.quality.quality_id,4);
+  assert.deepEqual(tvFile.languages,[1,2]);
   await ready(row(tvEntry.operationId).getByRole('button',{name:'Dismiss receipt',exact:true}));
   await ready(row(movieEntry.operationId).getByRole('button',{name:'Dismiss receipt',exact:true}));
   assert.equal(countWrites(`/api/v1/imports/${tvEntry.operationId}/execute`),0,'Worker execution is not a browser direct Execute');
@@ -363,11 +375,14 @@ try{
   assert.equal(movieFailure.entry.request.target.id,tvFailure.entry.request.target.id,'Failed operation targets also collide across typed domains');
   await restoreFailure(movieFailure);
   await choose('tv','Fixture series');await beginMetadata(tvFile.id,'retained unrelated-owner draft');
+  await page.evaluate(()=>{window.pauseLibraryPoll=true;});
+  overlays.push('Ten-second background polling paused for the cross-domain request-count assertion');
   const tvReads=requests.filter(r=>r.method==='GET'&&r.path==='/api/v1/tv/files').length;
   await check();await resumeFailure(movieFailure);
   await detail.getByRole('heading',{name:'Fixture series',exact:true}).waitFor();
   assert.equal(await fileForm.getByLabel('Release group',{exact:true}).inputValue(),'retained unrelated-owner draft');
   assert.equal(requests.filter(r=>r.method==='GET'&&r.path==='/api/v1/tv/files').length,tvReads,'Movie completion must not invalidate unrelated TV file listing');
+  await page.evaluate(()=>{window.pauseLibraryPoll=false;});
   assert.equal((await get(`/api/v1/tv/files/${tvFile.id}`)).release_group,originalGroup);
   assert.equal(requests.filter(r=>r.method==='PUT'&&/^\/api\/v1\/(tv|movies)\/files\//.test(r.path)).length,0,'Import completion cannot save an unsaved file draft');
   if(artifacts)await page.screenshot({path:join(artifacts,'manual-import-desktop.png'),fullPage:true});

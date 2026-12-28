@@ -80,6 +80,19 @@ read reflects the change. Exclusions imported from a Radarr snapshot (`movie_imp
 with `imported: true` and have no edit API. Reading detail or editing exclusions adds no movies, queues no
 searches or refreshes, and never changes membership.
 
+## First movie metadata refresh
+
+When monitoring or a graph refresh adds a movie, migration 0184 lets the same transaction
+record that the movie still needs full details. The worker queues one initial lookup per step
+without requiring a release key or indexer. It reserves a quarter of the command pool for other
+work. The durable row survives a restart. Successful movie reconciliation or removal clears it.
+Existing titles are left to their scheduled or manual refresh because older rows lack provenance.
+
+While the lookup is outstanding, native library items carry `collection_metadata_pending: true`.
+Movie detail explains why release dates, runtime or credits can be missing and offers **Refresh
+metadata**. Failed or cancelled lookups leave the flag set until a later successful refresh.
+With search disabled, the initial lookup creates no search intent.
+
 ## Search on add
 
 When a monitored collection with `search_on_add=true` adds a movie, through `PUT` monitoring or a
@@ -96,7 +109,7 @@ makes no network requests itself.
 
 Before its first search, an intent waits for one successful metadata refresh of its movie. A graph
 addition stores only the movie's identity, title and year, and background availability and size
-rules would otherwise reject every release for unknown release dates or runtime. Admission queues an
+rules would otherwise reject every release for unknown release dates or runtime. Admission reuses the first lookup or queues an
 ordinary `refresh_movie` command, records it on the intent as `metadata_command_id` and stays
 pending with `metadata_pending`, rechecking every 5 seconds. Each failed or cancelled refresh
 counts against the intent (`metadata_attempts`). The intent then shows `metadata_refresh_failed` and

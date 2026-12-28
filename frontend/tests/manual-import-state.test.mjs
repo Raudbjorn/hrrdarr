@@ -217,3 +217,13 @@ test('manual import warns about conflicting episode, series and movie names but 
   assert.equal(state.importNameMismatch('/movies/Heat.1995.mkv',movie,'Other (1995)'),true);
   assert.equal(state.importNameMismatch('/downloads/Other.S01E01/file.mkv',movie,'Heat (1995)'),false);
 });
+
+test('manual quality and language choices survive receipt recovery without sharing draft arrays', () => {
+  const languages = [1,2];
+  const e = entry(1,'episode',{quality_id:4,languages});
+  languages.pop();
+  const decoded = ok(state.decodeManualImportReceipt(ok(state.encodeManualImportReceipt(receipt([e])))));
+  assert.deepEqual(decoded.entries[0].request.languages, [1,2]);
+  assert.equal(decoded.entries[0].request.quality_id,4);
+  bad(state.decodeManualImportReceipt(JSON.stringify(receipt([{...e,request:{...e.request,languages:[1,1]}}]))));
+});

@@ -32,6 +32,8 @@ impl Scratch {
         super::preview(
             db,
             ImportInput::Typed(ManualImportRequest {
+                quality_id: None,
+                languages: None,
                 target: if movie {
                     MediaTarget::Movie(1)
                 } else {
@@ -520,6 +522,7 @@ async fn restart_recovery() {
         &MediaTarget::Movie(1),
         &plan,
         &stage,
+        None,
     )
     .await
     .unwrap();
@@ -555,7 +558,7 @@ async fn restart_recovery() {
     let id = dir.preview(db.clone(), true, Mode::Move).await;
     let (plan, stage) = stage_and_publish(&db, &id, true).await;
     let c = db.connect().await.unwrap();
-    commit(&c, &id, &MediaTarget::Movie(1), &plan, &stage)
+    commit(&c, &id, &MediaTarget::Movie(1), &plan, &stage, None)
         .await
         .unwrap();
     let stage = plan.prepare_cleanup(stage).unwrap();
@@ -587,7 +590,7 @@ async fn restart_recovery() {
     let id = dir.preview(db.clone(), false, Mode::Move).await;
     let (plan, stage) = stage_and_publish(&db, &id, true).await;
     let c = db.connect().await.unwrap();
-    commit(&c, &id, &MediaTarget::Episode(1), &plan, &stage)
+    commit(&c, &id, &MediaTarget::Episode(1), &plan, &stage, None)
         .await
         .unwrap();
     let stage = plan.prepare_cleanup(stage).unwrap();
@@ -783,6 +786,8 @@ async fn manual_hidden_extension_filename_preserves_explicit_mapping() {
         let source = dir.path("downloads/.mkv");
         std::fs::write(&source, b"explicit-media").unwrap();
         let input = ImportInput::Typed(ManualImportRequest {
+            quality_id: None,
+            languages: None,
             target: if movie {
                 MediaTarget::Movie(1)
             } else {
@@ -919,6 +924,8 @@ async fn durable_path_diagnostics() {
             let op = preview(
                 db.clone(),
                 ImportInput::Typed(ManualImportRequest {
+                    quality_id: None,
+                    languages: None,
                     target: if movie {
                         MediaTarget::Movie(1)
                     } else {
@@ -961,7 +968,7 @@ async fn durable_path_diagnostics() {
                 }
                 "source_cleanup" => {
                     let (plan, stage) = stage_and_publish(&db, &op, true).await;
-                    commit(&c, &op, &target, &plan, &stage).await.unwrap();
+                    commit(&c, &op, &target, &plan, &stage, None).await.unwrap();
                     std::fs::remove_file(dir.path("downloads/media.mkv")).unwrap();
                     "source_missing_cleanup"
                 }
@@ -1020,7 +1027,7 @@ async fn durable_path_diagnostics() {
             } else {
                 let (plan, stage) = stage_and_publish(&db, &op, phase != "staged").await;
                 if phase == "committed" {
-                    commit(&c, &op, &MediaTarget::Episode(1), &plan, &stage)
+                    commit(&c, &op, &MediaTarget::Episode(1), &plan, &stage, None)
                         .await
                         .unwrap();
                 }
@@ -1105,4 +1112,106 @@ async fn replacement_admission_reports_progress_for_owned_and_scan_originals() {
             "original-file digest did not renew the worker deadline (scan={scan})"
         );
     }
+}
+
+#[tokio::test]
+async fn manual_metadata_survives_reopen_and_rejects_invalid_choices() {
+    for movie in [false, true] {
+        let dir = Scratch::new();
+        let db = dir.database().await;
+        dir.setup(&db).await;
+        let source = dir.path("downloads/no identification.mkv");
+        std::fs::write(&source, b"unprobeable").unwrap();
+        let input = |quality_id, languages| {
+            ImportInput::Typed(ManualImportRequest {
+                target: if movie {
+                    MediaTarget::Movie(1)
+                } else {
+                    MediaTarget::Episode(1)
+                },
+                source: source.clone(),
+                destination: dir.path(if movie {
+                    "movies/file.mkv"
+                } else {
+                    "tv/file.mkv"
+                }),
+                mode: Mode::Copy,
+                quality_id: Some(quality_id),
+                languages: Some(languages),
+            })
+        };
+        assert!(preview(db.clone(), input(9999, vec![1])).await.is_err());
+        assert!(preview(db.clone(), input(3, vec![1, 1])).await.is_err());
+        let operation = preview(db.clone(), input(3, vec![1, 2]))
+            .await
+            .unwrap()
+            .id
+            .to_string();
+        drop(db);
+        let db = dir.database().await;
+        execute(db.clone(), &operation).await.unwrap();
+        let r=db.connect().await.unwrap().query("SELECT quality_id,json_extract(revision_json,'$.version'),languages_json,media_info_json FROM file_metadata",()).await.unwrap().next().await.unwrap().unwrap();
+        assert_eq!(r.get::<i64>(0).unwrap(), 3);
+        assert_eq!(r.get::<i64>(1).unwrap(), 1);
+        assert_eq!(r.get::<String>(2).unwrap(), "[1,2]");
+        assert_eq!(r.get::<Option<String>>(3).unwrap(), None);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and ffprobe"]
+async fn manual_probe_keeps_measured_audio_and_video() {
+    let dir = Scratch::new();
+    let db = dir.database().await;
+    dir.setup(&db).await;
+    let source = dir.path("downloads/Harbor.S01E01.720p.HDTV.mkv");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=1280x720:rate=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc",
+                "-t",
+                "1",
+                "-threads",
+                "1",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+                "-metadata:s:a:0",
+                "language=eng",
+                &source
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let operation = preview(
+        db.clone(),
+        ImportInput::Typed(ManualImportRequest {
+            target: MediaTarget::Episode(1),
+            source,
+            destination: dir.path("tv/file.mkv"),
+            mode: Mode::Copy,
+            quality_id: None,
+            languages: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .id
+    .to_string();
+    execute(db.clone(), &operation).await.unwrap();
+    let r=db.connect().await.unwrap().query("SELECT quality_id,languages_json,json_extract(media_info_json,'$.resolution') FROM file_metadata",()).await.unwrap().next().await.unwrap().unwrap();
+    assert_eq!(r.get::<i64>(0).unwrap(), 4);
+    assert_eq!(r.get::<String>(1).unwrap(), "[1]");
+    assert_eq!(r.get::<String>(2).unwrap(), "1280x720");
 }
