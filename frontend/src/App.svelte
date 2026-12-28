@@ -28,6 +28,7 @@
   import { landsNotificationAnswer } from './lib/notification-draft';
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import type { EpisodeMonitoringPreset } from './lib/api.generated';
+  import {changedSettings, type TitleSettings} from './lib/title-settings';
   import LibraryDestination from './lib/LibraryDestination.svelte';
   import { editLibrary, findLibraryByExternalId, saveSelectedSeasons } from './lib/api';
   import { unknownTagWrite } from './lib/tag-draft';
@@ -386,7 +387,8 @@
     await tick();
     importEditor?.focusTarget();
   }
-  function fields(item: LibraryItem) { profileId = item.settings.quality_profile_id; seriesType = item.settings.series_type ?? ''; seasonFolder = item.settings.season_folder === null ? '' : String(item.settings.season_folder); sceneNumbering = item.settings.use_scene_numbering === null ? '' : String(item.settings.use_scene_numbering); newItems = item.settings.monitor_new_items ?? ''; availability = item.settings.minimum_availability ?? ''; }
+  let loadedSettings: TitleSettings = {};
+  function fields(item: LibraryItem) { profileId = item.settings.quality_profile_id; seriesType = item.settings.series_type ?? ''; seasonFolder = item.settings.season_folder === null ? '' : String(item.settings.season_folder); sceneNumbering = item.settings.use_scene_numbering === null ? '' : String(item.settings.use_scene_numbering); newItems = item.settings.monitor_new_items ?? ''; availability = item.settings.minimum_availability ?? ''; loadedSettings = titleSettings(); }
   // Track only writes that land during the current reads. A fresh read starts
   // with no overrides, so later changes from other clients remain observable.
   const pendingListEdits = new Map<number, {monitored:boolean; settings?:LibraryItem['settings']}>();
@@ -633,8 +635,13 @@
     if (result.ok) { episodes = episodes.map(item => item.id === episode.id ? result.data : item); notice = 'Episode monitoring saved.'; }
     else error = result.error;
   }
+  const titleSettings = (): TitleSettings => domain === 'tv'
+    ? {quality_profile_id: profileId, series_type: (seriesType || null) as SeriesType | null, season_folder: seasonFolder === '' ? null : seasonFolder === 'true', use_scene_numbering: sceneNumbering === '' ? null : sceneNumbering === 'true', monitor_new_items: (newItems || null) as 'all' | 'none' | null}
+    : {quality_profile_id: profileId, minimum_availability: (availability || null) as MinimumAvailability | null};
   function saveSettings() {
-    void patch(domain === 'tv' ? {quality_profile_id: profileId, series_type: (seriesType || null) as SeriesType | null, season_folder: seasonFolder === '' ? null : seasonFolder === 'true', use_scene_numbering: sceneNumbering === '' ? null : sceneNumbering === 'true', monitor_new_items: (newItems || null) as 'all' | 'none' | null} : {quality_profile_id: profileId, minimum_availability: (availability || null) as MinimumAvailability | null});
+    const change = changedSettings(loadedSettings, titleSettings());
+    if (Object.keys(change).length) void patch(change);
+    else {settingsDirty = false; notice = 'No settings changed.';}
   }
   function refreshAfterImport(event:{operationId:string;target:MediaTarget;owner:{domain:MediaDomain;id:number}|null}) {
     const scope=event.target.media_type==='movie'?'movies':'tv';
