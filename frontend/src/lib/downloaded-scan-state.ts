@@ -365,15 +365,20 @@ export const scanReasonText = (code: string): string => REASON_TEXT[code] ?? cod
 export const scanFileState = (file: ScanChild): string => file.disposition === 'imported' ? 'Imported'
   : file.disposition === 'already_imported' ? 'Already imported'
   : file.disposition === 'ready' ? 'Waiting' : file.disposition === 'importing' ? 'Importing'
-  : file.disposition === 'failed' ? 'Failed' : 'Not imported';
+  : file.disposition === 'failed' ? 'Failed'
+  : file.reasons.includes('coverage_already_credited') ? 'Already imported' : 'Not imported';
 export const scanFileReason = (file: ScanChild): string =>
   [...file.reasons, ...(file.error_code ? [file.error_code] : [])].map(scanReasonText).join('. ');
 
 const EPISODE_NUMBERS = /s(\d{1,4})[ ._]?((?:[ ._]?-?[ex]?\d{1,4}(?!\d|p\b))+)/i;
+// `1x02`. The server takes at most two season digits, so that 1920x1080 is not an episode.
+const CROSS_NUMBERS = /(?<![\da-z])(\d{1,2})(x\d{1,4}(?!\d|p\b)(?:-?[ex]?\d{1,4}(?!\d|p\b))*)/i;
 /** A refused file has no confirmed episodes, only the numbers in its name. */
 function namesEpisode(path: string, season: number, number: number): boolean {
-  const found = EPISODE_NUMBERS.exec(path.split('/').pop() ?? '');
-  if (!found || Number(found[1]) !== season || !/^[ ._]?e/i.test(found[2]!)) return false;
+  const name = path.split('/').pop() ?? '';
+  const standard = EPISODE_NUMBERS.exec(name);
+  const found = standard && /^[ ._]?e/i.test(standard[2]!) ? standard : CROSS_NUMBERS.exec(name);
+  if (!found || Number(found[1]) !== season) return false;
   const numbers = [...found[2]!.matchAll(/\d+/g)].map(match => Number(match[0]));
   if (numbers.length === 2 && found[2]!.includes('-')) return numbers[0]! <= number && number <= numbers[1]!;
   return numbers.includes(number);

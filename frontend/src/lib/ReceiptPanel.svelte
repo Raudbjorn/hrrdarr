@@ -20,6 +20,8 @@
   // The episodes of a selected file never change, so they are read once.
   let allFiles = $state(true);
   let members = $state.raw(new Map<string, ScanChildMember[]>());
+  // Selected files whose episodes were too many to read in full.
+  let cutShort = $state.raw(new Set<string>());
   let loading = $state(true), error = $state(''), refresh = $state(0);
   let retrying = $state(false), retryError = $state('');
   const retryable = $derived(processing && !processing.scan_reserved && ['blocked', 'cancelled'].includes(processing.status) ? processing : null);
@@ -74,7 +76,7 @@
     const key = id.toLowerCase();
     refresh;
     let stopped = false, reading = false, timer: ReturnType<typeof setTimeout> | undefined;
-    receipt = null; processing = null; imported = null; scan = null; scanFiles = []; members = new Map(); error = '';
+    receipt = null; processing = null; imported = null; scan = null; scanFiles = []; members = new Map(); cutShort = new Set(); error = '';
 
     function finish(poll: boolean, message = '') {
       reading = false; loading = false; stopped = !poll; error = message;
@@ -109,19 +111,19 @@
         if (stopped) return;
         if (!parent.ok || !files.ok) return finish(false, `Could not read the files of this download: ${parent.ok ? files.ok ? '' : files.error : parent.error}`);
         const listed = files.data.items.filter(file => file.kind === 'file');
-        let complete = files.data.complete;
-        const known = new Map(members), unread = media === 'tv' ? listed.filter(file => file.selected && !known.has(file.id)) : [];
+        const known = new Map(members), partial = new Set(cutShort), unread = media === 'tv' ? listed.filter(file => file.selected && !known.has(file.id)) : [];
         for (const file of unread) {
           const covered = await allPages(page => listDownloadedScanMembers(media, scanId, file.id, page));
           if (stopped) return;
           if (!covered.ok) return finish(false, `Could not read the episodes of this download: ${covered.error}`);
           known.set(file.id, covered.data.items);
-          complete &&= covered.data.complete;
+          if (!covered.data.complete) partial.add(file.id);
         }
         members = known;
+        cutShort = partial;
         scan = parent.data;
         scanFiles = listed;
-        allFiles = complete;
+        allFiles = files.data.complete && !listed.some(file => partial.has(file.id));
       }
       if (row.status === 'imported' && row.operation_id) {
         if (document.hidden) return finish(true);
@@ -152,7 +154,7 @@
     <div role="status">
       {#if processing}
         {#if canResumeProcessing(processing)}<strong>{processing.error_code === 'import_failed' ? 'Import failed.' : 'Import needs attention.'}</strong> Review the existing operation in Queue before resuming it.
-        {:else if processing.status === 'blocked' && scan && scan.counts.imported > 0}<strong>Partly imported.</strong> Some episodes are still missing. See the episodes below.
+        {:else if processing.status === 'blocked' && scan && scan.coverage.covered > 0 && scan.coverage.missing > 0}<strong>Partly imported.</strong> Some episodes are still missing. See the episodes below.
         {:else if processing.status === 'blocked'}<strong>Import blocked.</strong> Correct the reason below, then retry the import.
         {:else if processing.status === 'cancelled'}<strong>Import cancelled.</strong> This did not cancel the download.
         {:else if processing.status === 'imported'}<strong>Imported.</strong> The import is recorded in the library.
