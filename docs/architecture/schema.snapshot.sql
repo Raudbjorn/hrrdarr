@@ -536,7 +536,8 @@ CREATE TABLE downloaded_scan_commands (
  cleanup_resume_generation INTEGER NOT NULL DEFAULT 0 CHECK(typeof(cleanup_resume_generation)='integer' AND cleanup_resume_generation BETWEEN 0 AND 9007199254740991),
  cleanup_resume_requested INTEGER NOT NULL DEFAULT 0 CHECK(typeof(cleanup_resume_requested)='integer' AND cleanup_resume_requested BETWEEN 0 AND 1), client_files_json TEXT CHECK(client_files_json IS NULL OR
     (typeof(client_files_json)='text' AND length(CAST(client_files_json AS BLOB))<=1048576 AND json_valid(client_files_json) AND json_type(client_files_json)='array')), automatic INTEGER NOT NULL DEFAULT 0
-    CHECK(typeof(automatic)='integer' AND automatic IN (0,1)),
+    CHECK(typeof(automatic)='integer' AND automatic IN (0,1)), mapping_json TEXT CHECK(mapping_json IS NULL OR
+    (typeof(mapping_json)='text' AND length(CAST(mapping_json AS BLOB))<=1024 AND json_valid(mapping_json) AND json_type(mapping_json)='object')),
  CHECK((requested_provider_id IS NULL)=(requested_remote_id IS NULL)),
  CHECK(requested_provider_id IS NULL OR (length(requested_provider_id)=36 AND substr(requested_provider_id,9,1)='-' AND substr(requested_provider_id,14,1)='-' AND substr(requested_provider_id,19,1)='-' AND substr(requested_provider_id,24,1)='-' AND length(replace(requested_provider_id,'-',''))=32 AND replace(requested_provider_id,'-','') NOT GLOB '*[^0-9a-f]*')),
  CHECK(substr(source_path,1,1)='/'),

@@ -315,7 +315,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "tmdb_id",
             ],
             // The file list and the automatic mark of a download's scan are recorded only by new scans.
-            "downloaded_scan_commands" => &["automatic", "client_files_json"],
+            "downloaded_scan_commands" => &["automatic", "client_files_json", "mapping_json"],
             // 0176 marks only refusals recorded after it.
             "metadata_refresh_commands" => &["response_too_large"],
             // 0179 historical Wanted batches were admitted without deferrals.
