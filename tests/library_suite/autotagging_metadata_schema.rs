@@ -358,6 +358,17 @@ async fn upgrade_witness(
             .replace("NEW.private_payload IS NOT NULL AND (SELECT count(*) FROM search_offer_slots)>=1024", "(SELECT count(*) FROM search_results)>=1024")
             .replace("(SELECT bytes FROM release_payload_usage)", "(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)+(SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)");
     }
+    // 0176 appends one column to this table. Strip exactly that text.
+    for object in result
+        .iter_mut()
+        .flatten()
+        .filter(|s| s.contains("CREATE TABLE metadata_refresh_commands"))
+    {
+        *object = object.replace(
+            ", response_too_large INTEGER NOT NULL DEFAULT 0\\n    CHECK(response_too_large = 0 OR (response_too_large = 1 AND status='failed' AND error_code IS 'invalid_metadata_response'))",
+            "",
+        );
+    }
     // 0054 adds new producer objects (outside the actual44 object set), extends only
     // the exact capacity term above, and rebuilds processing / ownership guards.
     // Its dedicated migration tests exercise those changed guards; retain every
@@ -577,6 +588,10 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     let predecessor_names = predecessor_names.join(",");
     drop(names);
     let mut upgrade_before = upgrade_witness(&c, &predecessor_names).await?;
+    // 0176 marks retained commands as not refused for their size.
+    for row in &mut upgrade_before[15] {
+        row.push_str("|Integer(0)");
+    }
     // sqlite_sequence is ordered by name. Migration 0124 rebuilds an empty V3 map,
     // and 0134 allocates one move identity for each of the two seeded owners.
     let sequences = &mut upgrade_before[17];
