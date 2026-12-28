@@ -226,7 +226,9 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         let mut invalid = body.clone();
         invalid.as_object_mut().unwrap().remove("magnetUrl");
         invalid["downloadUrl"] = json!("http://other.invalid/PRIVATE_RSS_LOCATOR");
-        assert_eq!(request(&wire, "POST", &path, invalid).await.0, 400);
+        // A refused push is answered as a rejected release, which is all that pushers read (#389).
+        let (code, refused) = request(&wire, "POST", &path, invalid).await;
+        assert_eq!((code, &refused[0]["rejected"]), (200, &json!(true)));
         let (first, replay) = tokio::join!(
             request(&wire, "POST", &path, body.clone()),
             request(&wire, "POST", &path, body.clone())
@@ -305,6 +307,98 @@ async fn release_push_replays_one_background_receipt_per_domain() {
     );
     // No scheduler is running. The committed receipt owns the pending effect.
     assert_eq!(c.query("SELECT count(*) FROM release_push_receipts p JOIN rss_candidates c ON c.id=p.candidate_id WHERE c.status='pending' AND c.selection_kind='explicit'",()).await.unwrap().next().await.unwrap().unwrap().get::<i64>(0).unwrap(),2);
+    wire_server.stop().await;
+    server.stop().await;
+}
+
+/// The body autobrr sends: no GUID or library ID, several fields of its own and a tracker magnet.
+#[tokio::test]
+async fn pushers_without_ids_are_matched_by_title() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-wire-autobrr-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let c = db.connect().await.unwrap();
+    // Without a runtime the size check has nothing to compare with and refuses every release.
+    c.execute_batch("UPDATE episodes SET air_date_utc='2020-01-01 00:00:00',runtime=60; UPDATE movie_metadata SET digital_release='2020-01-01 00:00:00',runtime=100").await.unwrap();
+    let (base, server, client) = app(db.clone()).await;
+    let (provider, _) = providers(&base, &base).await;
+    // Both applications come with several categories per indexer.
+    c.execute_batch("
+        UPDATE provider_scopes SET categories='[5030,5040]' WHERE media_type='tv' AND categories<>'[]';
+        UPDATE provider_scopes SET categories='[2030,2040]' WHERE media_type='movies' AND categories<>'[]';
+    ").await.unwrap();
+    let (wire, wire_server) = mount(db.clone(), client).await;
+    for (app, tv) in [("sonarr", true), ("radarr", false)] {
+        let path = format!("/{app}/api/v3/release/push");
+        let title = if tv {
+            "Harbor.S01E01.720p.WEB-DL"
+        } else {
+            "Harbor.2020.720p.WEB-DL"
+        };
+        let magnet = format!(
+            "magnet:?xt=urn:btih:{}&dn={title}&tr=http%3A%2F%2Ftracker.invalid%2Fannounce",
+            hash(tv, false)
+        );
+        let at = |seconds| (chrono::Utc::now() + chrono::Duration::seconds(seconds)).to_rfc3339();
+        let body = json!({"title":title,"infoUrl":"http://tracker.invalid/1","downloadUrl":"",
+            "magnetUrl":magnet,"size":1073741824,"indexer":provider["name"],"downloadProtocol":"torrent",
+            "protocol":"torrent","publishDate":at(-60),"downloadClientId":0,"downloadClient":"",
+            "indexerFlags":0,"imdbId":"","tvdbId":0,"tmdbId":0});
+        let (code, first) = request(&wire, "POST", &path, body.clone()).await;
+        assert_eq!(code, 200, "{first}");
+        assert_eq!(first[0]["approved"], true, "{first}");
+        assert_eq!(first[0]["rejected"], false);
+        // The same announcement a moment later is the same push, even from a clock that is ahead.
+        let mut again = body.clone();
+        again["publishDate"] = json!(at(30));
+        assert_eq!(request(&wire, "POST", &path, again).await, (200, first));
+        for (field, value, reason) in [
+            (
+                "title",
+                json!(title.replace("Harbor", "Lagoon")),
+                if tv {
+                    "Unknown series"
+                } else {
+                    "Unknown movie"
+                },
+            ),
+            (
+                "indexer",
+                json!("Elsewhere"),
+                "No indexer with this name or download address is configured",
+            ),
+        ] {
+            let mut other = body.clone();
+            other[field] = value;
+            let (code, row) = request(&wire, "POST", &path, other).await;
+            assert_eq!(code, 200, "{row}");
+            assert_eq!(row[0]["rejected"], true);
+            assert_eq!(row[0]["rejections"], json!([reason]));
+        }
+        let mut foreign = body.clone();
+        foreign["magnetUrl"] = json!("");
+        foreign["downloadUrl"] = json!("http://tracker.invalid/PRIVATE_RSS_LOCATOR");
+        let (code, row) = request(&wire, "POST", &path, foreign.clone()).await;
+        assert_eq!(code, 200, "{row}");
+        assert!(
+            row[0]["rejections"][0]
+                .as_str()
+                .unwrap()
+                .contains("not on the server")
+        );
+        // An unknown name still finds the indexer that serves the address. The title is taken by now.
+        foreign["indexer"] = json!("Elsewhere");
+        foreign["downloadUrl"] = json!(format!("{base}/file.torrent"));
+        let (code, row) = request(&wire, "POST", &path, foreign).await;
+        assert_eq!(code, 200, "{row}");
+        assert_eq!(
+            row[0]["rejections"],
+            json!(["A download of this title is already active"])
+        );
+    }
     wire_server.stop().await;
     server.stop().await;
 }

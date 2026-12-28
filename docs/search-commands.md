@@ -15,13 +15,15 @@ Identity, requested target, media category, current quality/profile, size, cutof
 | tv | `{"media_type":"tv","series_id":1,"episode_ids":[1]}` | 5030 |
 | movies | `{"media_type":"movies","movie_id":1}` | 2030 |
 
-The expected target constrains the parser's independent title match. A movie and an episode may share numeric IDs. The configured indexer must allow RSS for that domain and include the submitted category. The indexer selects the protocol. Supply a public `title`, private `guid`, positive `size_bytes`, past or current RFC 3339 `published_at`, integer `category` and private `download_url`. Optional facts include `languages` and torrent `seeders`. Use an HTTP(S) locator on the configured indexer's origin or a torrent magnet containing only exact-topic parameters. Keep secrets out of titles.
+The expected target constrains the parser's independent title match. A movie and an episode may share numeric IDs. The configured indexer must allow RSS for that domain and include the submitted category. The indexer selects the protocol. Supply a public `title`, private `guid`, positive `size_bytes` (left out when unknown), past or current RFC 3339 `published_at`, integer `category` and private `download_url`. Optional facts include `languages` and torrent `seeders`. Use an HTTP(S) locator on the configured indexer's origin or a torrent magnet containing only exact-topic parameters. Keep secrets out of titles.
 
 A 202 response contains the RSS candidate. Inspect its status and reasons, then follow `GET /api/v1/rss/candidates/{id}`. A pending candidate is eligible for the worker's current-policy checks. A rejected one cannot dispatch. The worker evaluates pushes alongside RSS candidates without fetching an indexer feed. Changed target identity, an incompatible source, and conflicting ownership block submission.
 
 TV and movies share a limit of 4,096 stored push receipts, including rejected releases. At capacity a new push returns 429 with `release_push_receipt_capacity`. Identical retries still work. To free a slot, explicitly delete a rejected or cancelled push using `DELETE /api/v1/rss/candidates/{id}`. Other states remain protected. There is no automatic eviction.
 
-Retry the same body with the same UUID after an uncertain response. Identical replay returns 200 with the retained candidate's current state. Reusing the UUID for changed facts returns 409. The receipt expires with the candidate, including removal of a terminal rejected or cancelled candidate. The native input supports one episode or movie and does not supply forced overrides, packs or V3 wire compatibility.
+Retry the same body with the same UUID after an uncertain response. Identical replay returns 200 with the retained candidate's current state. Reusing the UUID for changed facts returns 409. The receipt expires with the candidate, including removal of a terminal rejected or cancelled candidate. The native input supports one episode or movie and does not supply forced overrides or packs.
+
+The V3 route `POST release/push` builds this request from what pushers such as autobrr send. It ignores fields it does not use, derives a GUID from the download address when there is none, finds the title in the library when no ID is given, and uses only the hash of a magnet. The indexer is found by name or by the server of the download address. An address on another server is never fetched. Every refused release is answered with status 200, `rejected: true` and one sentence in `rejections`; other statuses mean that the request itself is wrong.
 
 ## API
 
