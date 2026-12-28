@@ -1044,7 +1044,17 @@ pub(crate) async fn update_selected(
             preferences.store(&tx,&id,filter.media()).await?;
             keep_test(&tx,&id,&provider).await?;
             backoff::reconcile(&tx,&id).await?;
-            if context.mounted_domain.is_some() {
+            if provider.settings.is_download_client() && input.changes.tags.is_some()
+                && input.changes.enabled.is_none() && input.changes.priority.is_none()
+                && flags.is_empty() && preferences == TransportPreferences::default() {
+                // Preserve optimistic edit revisions without changing the original submission.
+                tx.execute("INSERT INTO client_tag_revisions(candidate_id,revision)
+                    SELECT id,?2+1 FROM tracked_downloads WHERE client_id=?1 AND observed_hash IS NOT NULL
+                        AND status='observed' AND tracking_revision=?2
+                    ON CONFLICT(candidate_id) DO UPDATE SET revision=excluded.revision",
+                    params![id.as_str(),provider.revision]).await?;
+            }
+            if provider.settings.is_download_client() {
                 crate::completed_download_handling::reconcile(&tx,Some(&id),None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
             }
             items.push(read(&tx,&id).await?.0);

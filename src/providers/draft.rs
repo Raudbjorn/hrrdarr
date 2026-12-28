@@ -23,6 +23,7 @@ pub struct ProviderDraftInput {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct ProviderDraftResult {
+    pub unresolved_folders: Vec<(MediaDomain, Option<String>)>,
     pub source: Option<ProviderDraftSource>,
     pub tested_at: i64,
     pub result: ProviderTestOutcome,
@@ -179,6 +180,8 @@ async fn execute_inner(
             .try_into()
             .map_err(|_| corrupt())?;
         bounded(ProviderDraftResult {
+            unresolved_folders: unresolved_folders(&context.db, &input.config.settings, &result)
+                .await?,
             source: input.source,
             tested_at,
             result,

@@ -370,7 +370,9 @@ pub(super) async fn membership_output(
         let mut row = json!({"id":wire_id(item.id)?,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":s.added,"runtime":item.runtime});
         let fields = if app.is_tv() {
             let seasons=item.seasons.unwrap_or_default().into_iter().map(|season|json!({"seasonNumber":season.number,"monitored":season.monitored,"statistics":stats(&season.statistics)})).collect::<Vec<_>>();
-            json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"seriesType":s.series_type,"seasonFolder":s.season_folder,"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
+            // Sonarr always reports a boolean. An unset choice puts nothing in season folders.
+            // Writing the reported value back is no change, so it stays unset.
+            json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"seriesType":s.series_type,"seasonFolder":s.season_folder.unwrap_or(false),"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
         } else {
             let file = movies.remove(&item.id);
             let [
@@ -474,7 +476,7 @@ async fn episode_records(
 ) -> Result {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let episodes = episodes::fetch(&tx, &filter, values, MAX_ITEMS + 1, 0, &includes)
+    let episodes = episodes::fetch(&tx, &filter, values, MAX_ITEMS + 1, 0, false, &includes)
         .await
         .map_err(|_| unavailable())?;
     let mut by_id = BTreeMap::new();
@@ -904,7 +906,11 @@ async fn edit(
         .0;
     // Permit a client to PUT a retrieved resource, without treating changes to
     // read-only metadata, identities, paths or unknown fields as successful.
-    fields.retain(|key, value| current.get(key) != Some(value));
+    // An unset season-folder choice reads as false. A whole resource written back leaves it unset;
+    // a partial body names only what it changes, so false there is a choice.
+    let partial = !fields.contains_key("title");
+    fields
+        .retain(|key, value| current.get(key) != Some(value) || (partial && key == "seasonFolder"));
     if !fields.is_empty() {
         let patch = settings(fields, false)?;
         native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)

@@ -41,12 +41,6 @@ pub(super) fn apply(
 ) {
     let torrent = protocol(release) == Protocol::Torrent;
     let (minutes, bypass, full) = match policy {
-        EffectiveDelay::Unconfigured { .. } => {
-            if context == SearchContext::Rss {
-                decision.deny("release_policy_unconfigured");
-            }
-            return;
-        }
         EffectiveDelay::LegacyAgeOnly {
             torrent_delay_minutes,
             usenet_delay_minutes,

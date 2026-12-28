@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount,untrack,tick} from 'svelte';
-  import {getHealth,getHealthOverview,getHealthRequestObservation,healthRequestObserved,listHealthCommands,getHealthCommand,createHealthCommand,cancelHealthCommand,getHealthTransitions} from './api';
+  import {getHealth,getHealthOverview,getHealthRequestObservation,healthRequestProgress,listHealthCommands,getHealthCommand,createHealthCommand,cancelHealthCommand,getHealthTransitions} from './api';
   import type {HealthRequestObservation} from './api';
   import {distinctTransitions,watchHealthEvents,type HealthStreamStatus} from './health-stream.ts';
   import type {ApiPage,HealthSnapshot,HealthCommand,HealthAdmission,HealthTransitions,HealthScope,HealthIdentity,CommandStatus,MediaDomain} from './api.generated';
@@ -47,8 +47,10 @@
   function tokenStatus(admission:HealthAdmission){
     if(!snapshot||snapshotError)return 'Unverified — refresh the requested checks.';
     if(requestReadError)return `Unverified — ${requestReadError}`;
-    return healthRequestObserved(admission,requestObservation,snapshot.lifecycle.epoch)
-      ? 'Requested generations observed in the current epoch.' : 'Not yet verified — requested checks are pending, stale, failed, or not yet observed.';
+    const {waiting,failed}=healthRequestProgress(admission,requestObservation,snapshot.lifecycle.epoch);
+    if(waiting)return `Not yet verified — ${waiting} of ${admission.selection.length} requested checks have no result yet.`;
+    if(!failed.length)return 'Requested generations observed in the current epoch.';
+    return `Finished. ${failed.length===1?'1 check':`${failed.length} checks`} couldn't run: ${failed.map(token=>checkName(token.identity)).join(', ')}.`;
   }
   function stopReading(){
     ++version;
@@ -158,7 +160,7 @@
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if mutationError}<p role="alert">{mutationError}</p>{/if}
   {#if unknown}<div role="alert"><p>Outcome unknown; inspect recorded work before requesting again. No automatic mutation retry is performed.</p>{#if unknown==='admission'}<p>The lost response had no confirmed generation tokens; later snapshots cannot identify that request.</p>{/if}<button disabled={reading||mutating} onclick={()=>void refresh()}>Inspect recorded work</button><button disabled={reading||mutating} onclick={()=>{unknown=null;unknownId='';notice='A further manual request will be new work, not a retry of the unknown request.';}}>I reviewed recorded work; allow a new request</button></div>{/if}
-  {#if requests.length}<section aria-label="Manual health requests"><h2>Manual requests</h2><p>Tracking survives workspace navigation, but ends when this page is reloaded. Requested checks are read across pages; these observations are not an atomic system snapshot. Batch success alone does not establish that a later request was covered.</p>{#each requests as request (request.number)}<article><h3>Request {request.number}: {request.admission.requested_scope} — {request.admission.outcome.replaceAll('_',' ')}</h3><p>{tokenStatus(request.admission)}</p><ul>{#each request.admission.selection as token (identity(token.identity))}<li>{identity(token.identity)}: requested generation {token.generation}</li>{/each}</ul><button onclick={()=>requests=requests.filter(item=>item.number!==request.number)}>Dismiss request {request.number} tracking</button></article>{/each}<p>Dismissing tracking does not cancel any work.</p></section>{/if}
+  {#if requests.length}<section aria-label="Manual health requests"><h2>Manual requests</h2><p>Tracking survives workspace navigation, but ends when this page is reloaded. Requested checks are read across pages; these observations are not an atomic system snapshot. Batch success alone does not establish that a later request was covered.</p>{#each requests as request (request.number)}<article><h3>Request {request.number}: {scopeNames[request.admission.requested_scope]}</h3><p>{tokenStatus(request.admission)}</p><ul>{#each request.admission.selection as token (identity(token.identity))}<li>{identity(token.identity)}: requested generation {token.generation}</li>{/each}</ul><button onclick={()=>requests=requests.filter(item=>item.number!==request.number)}>Dismiss request {request.number} tracking</button></article>{/each}<p>Dismissing tracking does not cancel any work.</p></section>{/if}
   {#if snapshotError}<p role="alert">Health read failed: {snapshotError}. Retained observations may be stale.</p>{/if}
   {#if !snapshot}<p>{reading?'Reading health…':'No health snapshot loaded.'}</p>{:else}
     <section aria-label="Registered check coverage">
@@ -193,7 +195,8 @@
           {#if check.last_error}<p role="alert">Evaluation error: {check.last_error}. Any previous observation is retained.</p>{/if}
           {#if issue}
             <p>{issue.severity}: {issue.message}</p>
-            {#if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">Check help</a>{/if}
+            {#if issue.reason==="season_folder_naming"}<a href="#/settings/naming">Open Naming</a>
+            {:else if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">Check help</a>{/if}
           {:else}
             <p class="quiet">No cached issue.</p>
           {/if}

@@ -248,9 +248,10 @@ pub fn validate_url(raw: &str) -> Result<url::Url, SendError> {
     Ok(url)
 }
 
-struct PolicyResolver;
+pub(crate) struct PolicyResolver(pub(crate) fn(IpAddr) -> bool);
 impl reqwest::dns::Resolve for PolicyResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let denied = self.0;
         Box::pin(async move {
             let host = name.as_str().to_owned();
             let found = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host, 0)))
@@ -258,7 +259,7 @@ impl reqwest::dns::Resolve for PolicyResolver {
                 .map_err(|_| -> Box<dyn std::error::Error + Send + Sync> {
                     "resolution timed out".into()
                 })??;
-            let allowed: Vec<SocketAddr> = found.filter(|a| !ip_denied(a.ip())).collect();
+            let allowed: Vec<SocketAddr> = found.filter(|a| !denied(a.ip())).collect();
             if allowed.is_empty() {
                 return Err("no permitted address".into());
             }
@@ -282,7 +283,7 @@ impl Transport {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)
-            .dns_resolver(Arc::new(PolicyResolver))
+            .dns_resolver(Arc::new(PolicyResolver(ip_denied)))
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(Duration::from_secs(5))

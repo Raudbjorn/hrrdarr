@@ -1021,7 +1021,7 @@ async fn successor_admission(tx: &Connection, request: &Request, previous: &str)
     let current = tx
         .query(
             "WITH RECURSIVE ancestry(id,previous,depth) AS (SELECT id,supersedes_command_id,1 FROM downloaded_scan_commands WHERE id=?5 UNION ALL SELECT a.id,a.supersedes_command_id,x.depth+1 FROM downloaded_scan_commands a JOIN ancestry x ON a.id=x.previous WHERE x.depth<1024)
-             SELECT EXISTS(SELECT 1 FROM rss_candidates r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=?1 AND r.status='observed' AND r.media_type=?2 AND r.client_id=?3 AND r.observed_hash=?4 AND v.enabled=1 AND v.revision=r.client_revision),
+             SELECT EXISTS(SELECT 1 FROM tracked_downloads r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=?1 AND r.status='observed' AND r.media_type=?2 AND r.client_id=?3 AND r.observed_hash=?4 AND v.enabled=1 AND v.revision=r.tracking_revision),
              coalesce((SELECT d.status='checking' OR (d.scan_command_id IS NOT NULL AND d.scan_command_id NOT IN (SELECT id FROM ancestry)) FROM download_processing d WHERE d.candidate_id=?1),0),
              EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=?1 AND s.status IN ('queued','running','retry_wait'))",
             params![
@@ -1635,6 +1635,9 @@ struct Item {
     dev: u64,
     ino: u64,
     size: u64,
+    /// The folder whose name was this file's release identity, if any.
+    folder: Option<String>,
+    pack: Option<String>,
     state: Verdict,
     observed: Option<Observed>,
 }
@@ -1649,7 +1652,6 @@ struct Discovery {
     envelope: Option<String>,
     /// The exact tracked receipt this parent captures at publication (or already captured).
     receipt: Option<receipt::Receipt>,
-    folder: Option<String>,
     items: Vec<Item>,
     chosen: Vec<Chosen>,
 }
@@ -1732,6 +1734,55 @@ fn owner_key(raw: &str, tv: bool) -> (String, Option<i64>) {
         Err(_) => (parser::normalize(stripped), None),
     }
 }
+/// The folder name that identifies the release of one nested file.
+///
+/// A tracked scan names one download, so its scanned folder speaks for every file. Otherwise the
+/// nearest folder naming a release, or adding a quality or revision to the file's own title, does,
+/// up to and including the scanned folder. A scanned folder
+/// that is only a container (`downloads`) identifies nothing, except as the last resort for a
+/// file whose own name has no title.
+fn release_folder(
+    relative_path: &str,
+    root: Option<&str>,
+    tracked: bool,
+    file_title: Option<&str>,
+    tv: bool,
+) -> Option<String> {
+    let strip = |name: &str| {
+        name.strip_prefix("_UNPACK_")
+            .or_else(|| name.strip_prefix("_FAILED_"))
+            .unwrap_or(name)
+            .to_owned()
+    };
+    if !tracked
+        && let Some(nearest) = relative_path.rsplit('/').skip(1).find(|name| {
+            let name = strip(name);
+            parser::names_release(&name, tv) || parser::adds_release_facts(&name, file_title, tv)
+        })
+    {
+        return Some(nearest.to_owned());
+    }
+    root.filter(|root| tracked || file_title.is_none() || !parser::plain_folder(&strip(root), tv))
+        .map(str::to_owned)
+}
+// Keep the episode folder as identity. Only a matching season pack may supply missing facts.
+fn enclosing_pack(relative: &str, root: Option<&str>, folder: &str) -> Option<String> {
+    use parser::DownloadedNumbering::{Episodes, Season};
+    let episode = parser::parse_downloaded(folder, true).ok()?;
+    let Episodes { season, .. } = episode.numbering? else {
+        return None;
+    };
+    let mut parents = relative.rsplit('/').skip(1);
+    parents.find(|name| *name == folder)?;
+    let outer = parents
+        .chain(root)
+        .find(|name| parser::names_release(name, true))?;
+    let pack = parser::parse_downloaded(outer, true).ok()?;
+    (pack.numbering == Some(Season { season })
+        && parser::same_title(outer, folder, true)
+        && (pack.parsed.quality_name.is_some() || pack.parsed.revision_marker))
+        .then(|| outer.to_owned())
+}
 fn entry_kind_text(kind: Kind) -> &'static str {
     match kind {
         Kind::File => "file",
@@ -1783,7 +1834,6 @@ async fn discover(
             return Ok(Discovery {
                 envelope: None,
                 receipt: tracking,
-                folder: None,
                 items: Vec::new(),
                 chosen: Vec::new(),
             });
@@ -1799,7 +1849,6 @@ async fn discover(
         .file_name()
         .and_then(|n| n.to_str())
         .map(str::to_owned);
-    let mut folder: Option<String> = None;
     let mut owners: HashMap<(String, Option<i64>), std::result::Result<ScanOwner, &'static str>> =
         HashMap::new();
     let mut items: Vec<Item> = Vec::with_capacity(inventory.entries().len());
@@ -1823,6 +1872,8 @@ async fn discover(
             dev,
             ino,
             size: entry.size(),
+            folder: None,
+            pack: None,
             state: Verdict::Rejected(Vec::new()),
             observed: None,
         };
@@ -1837,11 +1888,6 @@ async fn discover(
             ]);
             items.push(item);
             continue;
-        }
-        // A directory source names the release; a file source has no identity-bearing folder.
-        let file_source = item.source_path == claim.path;
-        if folder.is_none() && !file_source {
-            folder = folder_root.clone();
         }
         if history.contains(&item.source_path) {
             item.state = Verdict::AlreadyImported;
@@ -1864,19 +1910,35 @@ async fn discover(
             items.push(item);
             continue;
         }
-        let folder_name = if file_source {
-            None
-        } else {
-            folder_root.clone()
-        };
+        let file_title = parser::parse_downloaded(stem, tv)
+            .ok()
+            .map(|p| p.parsed.title)
+            .filter(|title| !title.is_empty());
+        // A file source has no identity-bearing folder.
+        if item.source_path != claim.path {
+            item.folder = release_folder(
+                &item.relative_path,
+                folder_root.as_deref(),
+                tracking.is_some(),
+                file_title.as_deref(),
+                tv,
+            );
+        }
+        if tv
+            && tracking.is_none()
+            && let Some(folder) = item.folder.as_deref()
+        {
+            item.pack = enclosing_pack(&item.relative_path, folder_root.as_deref(), folder);
+        }
         // A captured receipt fixes the owner and expected members; the evaluator validates the
         // filename/folder/receipt identities against it instead of resolving a local owner.
         let authority = if let Some(r) = &tracking {
             r.authority(claim.media)
         } else {
-            let identified = match parser::parse_downloaded(stem, tv) {
-                Ok(p) if !p.parsed.title.is_empty() => Ok(stem.to_owned()),
-                Ok(_) | Err(_) => folder_name.clone().ok_or("missing_owner_identification"),
+            let identified = if file_title.is_some() {
+                Ok(stem.to_owned())
+            } else {
+                item.folder.clone().ok_or("missing_owner_identification")
             };
             let raw = match identified {
                 Ok(raw) => raw,
@@ -1916,7 +1978,8 @@ async fn discover(
             relative_path: &item.relative_path,
             size: item.size,
             source_identity_json: &item.identity_json,
-            folder_name: folder_name.as_deref(),
+            folder_name: item.folder.as_deref(),
+            pack_name: item.pack.as_deref(),
             download_name: None,
         };
         let decided = async {
@@ -2039,8 +2102,8 @@ async fn discover(
             items[item].state = Verdict::Rejected(vec!["superseded_by_better_file".into()]);
         }
     }
-    // The published inventory binds one parent to exactly one library owner. A folder that
-    // names several owners is ambiguous authority, not something to import partially.
+    // A receipt authorizes exactly one library owner. An untracked folder may hold releases of
+    // several: each child carries its own owner, proof and operation.
     let owners_selected: BTreeSet<i64> = chosen
         .iter()
         .map(|c| match c.eligible.proof.owner {
@@ -2048,7 +2111,7 @@ async fn discover(
             ScanOwner::Movies { movie_id } => movie_id,
         })
         .collect();
-    if owners_selected.len() > 1 {
+    if tracking.is_some() && owners_selected.len() > 1 {
         return Err(Failure::Fail("scan_multiple_owners"));
     }
     chosen.sort_by_key(|c| c.item);
@@ -2058,7 +2121,6 @@ async fn discover(
     Ok(Discovery {
         envelope: Some(envelope),
         receipt: tracking,
-        folder,
         items,
         chosen,
     })
@@ -2243,10 +2305,8 @@ async fn publish_in(
                 relative_path: &item.relative_path,
                 size: item.size,
                 source_identity_json: &item.identity_json,
-                folder_name: discovery
-                    .folder
-                    .as_deref()
-                    .filter(|_| item.source_path != claim.path),
+                folder_name: item.folder.as_deref(),
+                pack_name: item.pack.as_deref(),
                 download_name: None,
             };
             match evaluate_scan_file(

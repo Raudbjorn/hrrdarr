@@ -18,7 +18,7 @@ const panels = `<script>
 </script>
 <button onclick={() => version++}>Change provider version</button>
 {#snippet clientControls()}{/snippet}
-<QueueOverview providerVersion={version} {clientControls} disabled={false} onrefresh={() => {}} />
+<QueueOverview schedules={[]} providerVersion={version} {clientControls} disabled={false} onrefresh={() => {}} />
 <WantedPanel kind="missing" onkind={() => {}} />`;
 const server = await createServer({
   root, cacheDir, configFile:false, logLevel:'error',

@@ -52,6 +52,7 @@ pub fn render() -> String {
     registry.visit::<crate::metadata_consumers::ConsumerRetried>();
     registry.visit::<crate::release_profiles::Catalog>();
     registry.visit::<crate::release_profiles::Detail>();
+    registry.visit::<crate::release_profiles::ErrorEnvelope>();
     registry.visit::<crate::release_profiles::TvInput>();
     registry.visit::<crate::release_profiles::MovieInput>();
     registry.visit::<crate::release_profiles::Write<crate::release_profiles::TvInput>>();
@@ -353,6 +354,7 @@ pub fn render() -> String {
         crate::library::LibrarySavedFilter,
         crate::library::LibraryFilterInput,
         crate::library::LibraryFilterDelete,
+        crate::library::SeriesFacts,
         crate::library::LibraryItem,
         crate::library::LibraryPage,
         crate::library::LibraryTotals,

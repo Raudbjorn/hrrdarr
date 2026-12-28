@@ -737,6 +737,9 @@ pub(crate) async fn read(c: &Connection, id: &str) -> Result<Option<Notification
         tv: None,
         movies: None,
         authorization: None,
+        script_warning: None,
+        held_count: None,
+        oldest_held_at: None,
         created_at: r.get(6)?,
         updated_at: r.get(7)?,
     };

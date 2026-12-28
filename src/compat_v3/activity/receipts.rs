@@ -9,12 +9,12 @@ use uuid::Uuid;
 
 const MAX_ROWS: i64 = 4096;
 const OBSERVATIONS: &str = "
- SELECT r.id,r.client_id,r.client_revision,r.movie_id,e.episode_id,r.series_id,
+ SELECT r.id,r.client_id,r.tracking_revision,r.movie_id,e.episode_id,r.series_id,
         r.observed_hash,r.title,r.updated_at,s.command_id,p.revision,f.failed_at
- FROM rss_candidates r
+ FROM tracked_downloads r
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
  LEFT JOIN download_refresh_snapshots s ON s.provider_id=r.client_id
-    AND s.media_type=r.media_type AND s.provider_revision=r.client_revision
+    AND s.media_type=r.media_type AND s.provider_revision=r.tracking_revision
  LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
  LEFT JOIN download_failures f ON f.candidate_id=r.id
  WHERE r.status='observed' AND r.media_type=?1 AND (?2 IS NULL OR r.observed_hash=?2)

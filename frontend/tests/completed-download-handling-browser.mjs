@@ -28,7 +28,17 @@ try{
  await page.getByRole('article',{name:'Provider editor'}).getByText('New provider: disabled until saved and enabled.',{exact:true}).waitFor();
  await page.getByLabel('Credential action').selectOption('replace');await page.getByLabel('Username',{exact:true}).fill('fixture-user');await page.getByLabel('Password',{exact:true}).fill('fixture-good');await page.getByRole('button',{name:'Save and enable',exact:true}).click();await page.getByText('Provider saved. Test it to check the saved connection.',{exact:true}).waitFor();
  const provider=(await get('/api/v1/providers')).items.find(p=>p.name==='CDH browser shared');assert.ok(provider);assert.equal(provider.enabled,true,'The saved client must be explicitly enabled before asserting effective imports');
- await navigate(page, 'Queue');await activity.getByLabel('Download client').selectOption(provider.id);
+ // Simulate an old stopped schedule without changing the live fixture's worker.
+ const schedulePath=origin+'/api/v1/download-refresh/schedules';
+ await page.route(schedulePath,async route=>{
+  const response=await route.fetch(), rows=await response.json();
+  await route.fulfill({response,json:rows.map(row=>row.target.provider_id===provider.id&&row.target.media_type==='tv'?{...row,enabled:false,error_code:'provider_changed'}:row)});
+ });
+ await navigate(page, 'Queue');
+ await page.getByText(/CDH browser shared .* TV: Automatic refresh stopped/).waitFor();
+ assert.equal(await page.getByText(/Movies: Automatic refresh stopped/).count(),0);
+ await page.unroute(schedulePath);
+ await activity.getByLabel('Download client').selectOption(provider.id);
  for(const domain of ['tv','movies']){
   await master.getByLabel('Completed-download media').selectOption(domain);await idle();
   if(domain==='tv'){

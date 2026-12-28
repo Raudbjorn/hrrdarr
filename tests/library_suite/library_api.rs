@@ -142,6 +142,37 @@ async fn presets_distinguish_episode_selection_from_future_season_monitoring() -
     Ok(())
 }
 
+/// The Posters layout needs an address it can load, and only for titles that have a poster.
+#[tokio::test]
+async fn library_items_link_only_recorded_posters() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    db.connect().await?.execute_batch("INSERT INTO series(id,tvdb_id,title,path,poster) VALUES(1,777,'Harbor','/tv/Harbor','/tv/Harbor/poster.jpg'),(2,778,'Lagoon','/tv/Lagoon',NULL);
+        INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(5,777,'Harbor'),(6,779,'Lagoon');
+        INSERT INTO movies(id,metadata_id,path) VALUES(1,5,'/movies/Harbor'),(2,6,'/movies/Lagoon');
+        INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES
+         ('series',777,'poster','https://artworks.thetvdb.com/a.jpg',1),
+         ('movie',777,'poster','https://image.tmdb.org/a.jpg',1),
+         ('movie',779,'fanart','https://image.tmdb.org/b.jpg',1);").await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = library::router(db);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (domain, route) in [
+        ("tv/series", "/api/v1/artwork/series/777/poster"),
+        ("movies", "/api/v1/artwork/movie/777/poster"),
+    ] {
+        let (status, page) =
+            request(address, "GET", &format!("/api/v1/{domain}?limit=10"), "").await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["items"][0]["poster"], route);
+        assert!(page["items"][1]["poster"].is_null(), "{page}");
+    }
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path()
 -> Result<(), Error> {
