@@ -12,8 +12,7 @@ async fn collections_use_native_policy_and_exclude_movies_before_adoption() -> R
     INSERT INTO movies(id,metadata_id,path) VALUES(2,1,'/movies/Existing');
     INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,555,'Saga');
     INSERT INTO movie_collection_members(collection_id,metadata_id) VALUES(1,1),(1,2),(1,3),(1,4);
-    UPDATE movie_collections SET last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),graph_complete=1,metadata_revision=1 WHERE id=1;
-    UPDATE movie_collection_members SET origin='graph',metadata_revision=1,release_status='released' WHERE collection_id=1;
+
     INSERT INTO movie_import_exclusions(tmdb_id) VALUES(103);
     INSERT INTO import_list_exclusions(media_type,external_id,title,created_at) VALUES('movies',102,'Local',1),('tv',104,'Different domain',1);
     INSERT INTO root_folders(id,media_type,path) VALUES(1,'movies','/movies'),(2,'tv','/shows');
@@ -32,6 +31,28 @@ async fn collections_use_native_policy_and_exclude_movies_before_adoption() -> R
         .timeout(Duration::from_secs(8))
         .build()?;
     let detail = format!("{base}/1");
+    // Never fetched or failed graphs expose known movies without a completeness claim.
+    assert!(
+        response(&http, &detail, 200)
+            .await
+            .get("missingMovies")
+            .is_none()
+    );
+    c.execute("UPDATE movie_collections SET last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),graph_complete=1,metadata_revision=1 WHERE id=1;",()).await?;
+    c.execute("UPDATE movie_collection_members SET origin='graph',metadata_revision=1,release_status='released' WHERE collection_id=1;",()).await?;
+    c.execute(
+        "UPDATE movie_collections SET refresh_failed=1 WHERE id=1",
+        (),
+    )
+    .await?;
+    let partial = response(&http, &detail, 200).await;
+    assert!(partial.get("missingMovies").is_none());
+    assert_eq!(partial["movies"].as_array().unwrap().len(), 4);
+    c.execute(
+        "UPDATE movie_collections SET refresh_failed=0 WHERE id=1",
+        (),
+    )
+    .await?;
     let mut saga = response(&http, &detail, 200).await;
     assert_eq!(
         response(&http, &format!("{base}?tmdbId=555"), 200).await[0],

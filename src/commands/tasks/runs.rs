@@ -119,7 +119,7 @@ pub(super) async fn start(
             .await
             .map_err(|e| Error(e.status, e.code)),
         "backup" => Ok(backup::enqueue(c, "manual", at).await?.id),
-        "collections" => Ok(collection_refresh::enqueue(c, "manual", at).await?.id),
+        "collections" => Ok(collection_refresh::enqueue(c, "manual", at, None).await?.id),
         "health" => {
             use health::{HealthAdmission::*, HealthCommandInput, HealthScope};
             let input = HealthCommandInput {

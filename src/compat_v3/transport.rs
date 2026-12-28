@@ -3,7 +3,7 @@
 use super::*;
 mod connection;
 mod credentials;
-pub(super) use credentials::mask;
+pub(super) use credentials::{MASK, mask};
 mod settings;
 use crate::providers::{
     self as native,

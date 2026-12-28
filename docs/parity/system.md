@@ -355,6 +355,7 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 
 **Release decisions and profiles ([#136][i136]).** The [route checks](../../tests/v3_contract/system.rs) compare 35 decision operations per mount with this manifest. At `88dea48d73b679b2a77feba25d8d3e02401efd10`, `cargo test --locked --test v3_contract` passed all 44 tests with both pinned schemas, including api.104–106 and api.112–114. [Parsing](../../tests/v3_contract/library/parse.rs) distinguishes TV packs, multiple episodes, ambiguous matches and movie remakes with editions. [Profile and size writes](../../tests/v3_contract/activity/edits.rs), [quality profiles](../../tests/v3_contract/catalog.rs) and [format edits](../../tests/v3_contract/catalog/formats.rs) exercise independent catalog edits, bulk validation, delay ordering, TV pack rules and movie languages. Sonarr returns 202 on bulk quality updates despite the inventory's 200. Radarr returns 200. Both mounts preserve the native indexer restriction on a release profile. A write cannot drop it, replace it or flatten an unresolved or multi-indexer rule. The movie adapter also refuses to erase hidden size settings.
 
+- V3 indexers show the endpoint path for known routes and short Prowlarr IDs, so copies keep working and Prowlarr can recognise its own entries ([#420][i420]). Other paths may hold a private token and are sent as `********`: kept on update, refused by name on create. Failed provider tests give the native reason. [Address round trips](../../tests/v3_contract/providers/indexer_fields.rs) cover both applications.
 [Interactive search](../../src/compat_v3/releases.rs) returns 202 with Retry-After while native searches run. Polling can reuse results for 120 seconds. The key includes target identity, indexer revision, owner tags, release and delay revisions, assigned quality profile, size definitions and custom formats. The limits are 32 target/indexer pairs and 500 results. A grab rechecks policy and uses the stored locator. [Migration 0149](../../migrations/0149_interactive_client.sql) permits choosing a compatible scoped client on the first interactive selection. Replays return the same receipt and current submission status, including uncertain outcomes. [Push](../../src/compat_v3/releases/push.rs) resolves provider IDs or unambiguous names and runs background decisions. [Loopback tests](../../tests/v3_contract/releases.rs) under `cargo test --locked --test commands_suite v3_releases` use independent HTTP clients, native readback, cross-mount denials, conflicting replays, policy changes, expiry and an interrupted submission across database reopen.
 
 Controller differences remain explicit. Listing requires a target and uses polling in place of a synchronous, untargeted RSS read. Push requires one configured category and an explicit movie or episode. The adapter omits private locators and some display fields, refuses policy overrides and adds receipt status to distinguish admission from client observation. External application acceptance remains unverified.
@@ -391,7 +392,7 @@ Controller differences remain explicit. Listing requires a target and uses polli
 | api.079 | TV | S `SeasonPass/SeasonPassController.cs` | library | api.034 | 6 | Partial | `POST seasonpass` |
 | api.080 | TV | S `Series/SeriesController.cs`, `Series/SeriesEditorController.cs`, `Series/SeriesFolderController.cs`, `Series/SeriesImportController.cs`, `Series/SeriesLookupController.cs` | library | api.035 | 6 | Partial | `GET,POST series`; `DELETE,GET,PUT series/{id}`; `GET series/{id}/folder`; `DELETE,PUT series/editor`; `POST series/import`; `GET series/lookup` |
 | api.081 | Movie | R `Movies/AlternativeTitleController.cs` | library | api.049 | 6 | Partial | `GET alttitle`; `GET alttitle/{id}` |
-| api.082 | Movie | R `Collections/CollectionController.cs` | library | api.036 | 6 | Partial | `GET,PUT collection`; `GET,PUT collection/{id}` |
+| api.082 | Movie | R `Collections/CollectionController.cs` | library | api.036 | 6 | Partial | V3 omits unknown missing counts (#464, `tests/v3_contract/library/collections.rs`). `GET,PUT collection`; `GET,PUT collection/{id}` |
 | api.083 | Movie | R `Credits/CreditController.cs` | library | api.037 | 6 | Partial | `GET credit`; `GET credit/{id}` |
 | api.084 | Movie | R `ExtraFiles/ExtraFileController.cs` | library | api.038 | 6 | Partial | `GET extrafile` |
 | api.085 | Movie | R `FileSystem/FileSystemController.cs` | library | api.011 | 6 | Partial | `GET filesystem`; `GET filesystem/mediafiles`; `GET filesystem/type` |
@@ -1094,6 +1095,7 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i370]: https://github.com/Raudbjorn/hrrdarr/issues/370
 [i387]: https://github.com/Raudbjorn/hrrdarr/issues/387
 [i393]: https://github.com/Raudbjorn/hrrdarr/issues/393
+[i420]: https://github.com/Raudbjorn/hrrdarr/issues/420
 
 [ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
 [pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
@@ -1154,3 +1156,4 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i370]: https://github.com/Raudbjorn/hrrdarr/issues/370
 [i387]: https://github.com/Raudbjorn/hrrdarr/issues/387
 [i393]: https://github.com/Raudbjorn/hrrdarr/issues/393
+[i420]: https://github.com/Raudbjorn/hrrdarr/issues/420

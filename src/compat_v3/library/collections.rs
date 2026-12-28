@@ -53,7 +53,7 @@ async fn resource(c: &Connection, id: i64) -> Result<Value> {
     let mut row = json!({"id":wire_id(id)?,"tmdbId":collection.tmdb_id.map(wire_id).transpose()?,
         "title":collection.title,"overview":collection.overview,"monitored":collection.monitored,
         "rootFolderPath":collection.root_folder_path,"qualityProfileId":collection.quality_profile_id.map(wire_id).transpose()?,
-        "searchOnAdd":collection.search_on_add,"minimumAvailability":availability,"movies":movies,"missingMovies":count,"tags":tags});
+        "searchOnAdd":collection.search_on_add,"minimumAvailability":availability,"movies":movies,"missingMovies":(collection.graph_complete && !collection.refresh_failed).then_some(count),"tags":tags});
     row.as_object_mut()
         .ok_or_else(unavailable)?
         .retain(|_, value| !value.is_null());
