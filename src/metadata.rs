@@ -1,5 +1,5 @@
 //! Read-only, bounded catalog lookup. Selected adds fetch details again before opening a DB transaction.
-use crate::providers::http::{HttpClient, HttpError, HttpRequestBody};
+use crate::providers::http::{HttpClient, HttpError, HttpRequestBody, MAX_BODY_BYTES};
 use axum::{
     Json,
     http::StatusCode,
@@ -12,6 +12,8 @@ const TV_ORIGIN: &str = "https://skyhook.sonarr.tv/v1/tvdb/";
 const MOVIE_ORIGIN: &str = "https://api.radarr.video/v1/";
 const MAX_RESULTS: usize = 100;
 const MAX_EPISODES: usize = 10000;
+// A series document includes every episode and its overview in one response.
+const MAX_SERIES_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_SERIES_RUNTIME_MINUTES: i64 = i32::MAX as i64;
 #[derive(Debug)]
 pub enum MetadataError {
@@ -20,6 +22,7 @@ pub enum MetadataError {
     Unavailable,
     Busy,
     RateLimited(Option<u32>),
+    ResponseTooLarge,
     InvalidResponse,
 }
 impl std::fmt::Display for MetadataError {
@@ -50,6 +53,11 @@ impl IntoResponse for MetadataError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "metadata_rate_limited",
                 "Metadata service rate limit reached",
+            ),
+            Self::ResponseTooLarge => (
+                StatusCode::BAD_GATEWAY,
+                "metadata_response_too_large",
+                "This series catalog exceeds the supported size of 16 MiB",
             ),
             Self::InvalidResponse => (
                 StatusCode::BAD_GATEWAY,
@@ -362,37 +370,62 @@ impl MetadataClient {
             movies: origin(movies, MOVIE_ORIGIN)?,
         })
     }
-    async fn fetch<T: serde::de::DeserializeOwned>(
+    async fn fetch_movie<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
-        tv: bool,
         path: &str,
         query: &[(String, String)],
     ) -> Result<T> {
-        if tv {
-            return self
-                .fetch_service(1, &format!("{}{path}", self.tv), query)
-                .await;
-        }
         let CamelDocument(document) = self
-            .fetch_service(2, &format!("{}{path}", self.movies), query)
+            .fetch_service(
+                2,
+                &format!("{}{path}", self.movies),
+                query,
+                MAX_BODY_BYTES,
+                None,
+            )
             .await?;
         serde_json::from_value(document).map_err(|_| MetadataError::InvalidResponse)
     }
-    async fn fetch_service<T: serde::de::DeserializeOwned>(
+    async fn fetch_service<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         lane: u128,
         url: &str,
         query: &[(String, String)],
+        response_limit: usize,
+        english_fallback: Option<String>,
     ) -> Result<T> {
         // One stable lane per service preserves cooldowns across requests without unbounded identities.
-        let operation = self.http.operation(Uuid::from_u128(lane))?;
-        let response = operation
+        let operation = self
+            .http
+            .operation(Uuid::from_u128(lane))?
+            .with_response_limit(response_limit);
+        let mut response = operation
             .request(url, query, &[], HttpRequestBody::Empty)
-            .await?;
+            .await;
+        // Reuse the same pacing permit and deadline. Never retry a 400 from English.
+        if matches!(&response, Ok(reply) if reply.status == 400)
+            && let Some(english) = english_fallback
+        {
+            response = operation
+                .request(&english, query, &[], HttpRequestBody::Empty)
+                .await;
+        }
+        let response = response.map_err(|error| match error {
+            HttpError::ResponseTooLarge if response_limit == MAX_SERIES_BYTES => {
+                MetadataError::ResponseTooLarge
+            }
+            other => other.into(),
+        })?;
         match response.status {
             404 => return Err(MetadataError::NotFound),
             200 => (),
             _ => return Err(MetadataError::Unavailable),
+        }
+        if response.body.len() > MAX_BODY_BYTES {
+            return tokio::task::spawn_blocking(move || serde_json::from_slice(&response.body))
+                .await
+                .map_err(|_| MetadataError::Unavailable)?
+                .map_err(|_| MetadataError::InvalidResponse);
         }
         serde_json::from_slice(&response.body).map_err(|_| MetadataError::InvalidResponse)
     }
@@ -413,7 +446,13 @@ impl MetadataClient {
             return Err(MetadataError::InvalidInput);
         }
         let wire: Show = match self
-            .fetch(true, &format!("shows/{language}/{id}"), &[])
+            .fetch_service(
+                1,
+                &format!("{}shows/{language}/{id}", self.tv),
+                &[],
+                MAX_SERIES_BYTES,
+                (language != "en").then(|| format!("{}shows/en/{id}", self.tv)),
+            )
             .await
         {
             // Missing translations are not proof that the TVDB series was removed.
@@ -454,7 +493,7 @@ impl MetadataClient {
     }
     async fn movie_for_country(&self, id: i64, country: &str) -> Result<MovieDetails> {
         input_id(id)?;
-        let wire: Movie = self.fetch(false, &format!("movie/{id}"), &[]).await?;
+        let wire: Movie = self.fetch_movie(&format!("movie/{id}"), &[]).await?;
         if wire.tmdb_id != id {
             return Err(MetadataError::InvalidResponse);
         }
@@ -494,24 +533,7 @@ impl MetadataClient {
             TvExternalId::Imdb(_) => return Err(MetadataError::InvalidInput),
         };
         let language = tv_source::configured(db, None).await?;
-        let results: Vec<Show> = match self
-            .fetch(
-                true,
-                &format!("search/{language}"),
-                &[("term".into(), term)],
-            )
-            .await
-        {
-            Ok(results) => results,
-            Err(MetadataError::NotFound) => return Ok(vec![]),
-            Err(error) => return Err(error),
-        };
-        let results = validate_results(
-            results
-                .into_iter()
-                .map(Show::summary)
-                .collect::<Result<Vec<_>>>()?,
-        )?;
+        let results = self.search_tv(term, &language).await?;
         Ok(match external {
             TvExternalId::Imdb(id) => results
                 .into_iter()
@@ -551,10 +573,12 @@ impl MetadataClient {
     }
     async fn search_tv(&self, term: String, language: &str) -> Result<Vec<LookupResult>> {
         let results: Vec<Show> = match self
-            .fetch(
-                true,
-                &format!("search/{language}"),
+            .fetch_service(
+                1,
+                &format!("{}search/{language}", self.tv),
                 &[("term".into(), term)],
+                MAX_BODY_BYTES,
+                (language != "en").then(|| format!("{}search/en", self.tv)),
             )
             .await
         {
@@ -587,7 +611,7 @@ impl MetadataClient {
                     }
                     // This route answers with a list, unlike `movie/{id}`.
                     let result: Result<Vec<Movie>> =
-                        self.fetch(false, &format!("movie/imdb/{id}"), &[]).await;
+                        self.fetch_movie(&format!("movie/imdb/{id}"), &[]).await;
                     return match result {
                         Ok(movies) => validate_results(
                             movies
@@ -610,7 +634,7 @@ impl MetadataClient {
         self.search_movie(term.to_owned()).await
     }
     async fn search_movie(&self, term: String) -> Result<Vec<LookupResult>> {
-        let results: Vec<Movie> = match self.fetch(false, "search", &[("q".into(), term)]).await {
+        let results: Vec<Movie> = match self.fetch_movie("search", &[("q".into(), term)]).await {
             Ok(results) => results,
             Err(MetadataError::NotFound) => return Ok(vec![]),
             Err(error) => return Err(error),
@@ -1877,7 +1901,7 @@ mod tests {
                 302 => (StatusCode::FOUND, [("location", "http://private.invalid/")]).into_response(),
                 429 => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")], "PRIVATE_BODY").into_response(),
                 500 => (StatusCode::INTERNAL_SERVER_ERROR, "PRIVATE_BODY").into_response(),
-                1000 => "x".repeat(crate::providers::http::MAX_BODY_BYTES + 1).into_response(),
+                1000 => "x".repeat(MAX_SERIES_BYTES + 1).into_response(),
                 _ => Json(json!({"tvdbId": id, "title":"Catalog TV", "firstAired":"2024-02-29","overview":"Story","contentRating":"TV-14","rating":{"value":8.4,"count":12},"tmdbId":41, "seasons":[{"seasonNumber":0}],"episodes":[{"tvdbId":20,"seasonNumber":0,"episodeNumber":1,"title":"Special","airDateUtc":"2024-02-29T21:00:00.123400+01:00"}]})).into_response(),
             }
         }
@@ -2015,7 +2039,8 @@ mod tests {
         ));
         assert!(matches!(
             client.series(1000).await,
-            Err(MetadataError::InvalidResponse)
+            // A transport refusal is distinct from malformed catalog JSON.
+            Err(MetadataError::ResponseTooLarge)
         ));
         assert!(matches!(
             client.series(429).await,
