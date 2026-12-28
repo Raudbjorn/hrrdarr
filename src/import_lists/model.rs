@@ -160,6 +160,8 @@ pub struct Field {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub option_minimum_minutes: Option<BTreeMap<String, u32>>,
+    /// Select options whose service closed. A saved list may keep one; a new one cannot choose it.
+    pub discontinued_options: Vec<&'static str>,
     pub min: Option<i64>,
     pub max: Option<i64>,
     pub max_length: Option<u32>,
@@ -181,6 +183,8 @@ pub struct ImplementationSchema {
     /// Trakt, Simkl), `pin` (sign in on a page that carries the code: plex.tv) or `redirect`
     /// (approve, then the service redirects back: MyAnimeList); null without a grant flow.
     pub authorization: Option<&'static str>,
+    /// Why the service can no longer be read. A saved list stays, but no new one can be added.
+    pub discontinued: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]

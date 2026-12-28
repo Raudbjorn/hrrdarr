@@ -186,12 +186,13 @@ async fn query(
         title(Some(term))?;
     }
     let offset = q.offset.unwrap_or(0);
+    let by_title = format!("{},tmdb_id", sort_title_sql("title"));
     let order = match q.sort.unwrap_or(DiscoverySort::Title) {
-        DiscoverySort::Title => "lower(title),tmdb_id",
-        DiscoverySort::Newest => "year DESC NULLS LAST,lower(title),tmdb_id",
-        DiscoverySort::Lists => "list_count DESC,lower(title),tmdb_id",
+        DiscoverySort::Title => by_title,
+        DiscoverySort::Newest => format!("year DESC NULLS LAST,{by_title}"),
+        DiscoverySort::Lists => format!("list_count DESC,{by_title}"),
         DiscoverySort::Rank => {
-            "best_rank NULLS LAST,recommended_by DESC,list_count DESC,lower(title),tmdb_id"
+            format!("best_rank NULLS LAST,recommended_by DESC,list_count DESC,{by_title}")
         }
     };
     let selected = ids

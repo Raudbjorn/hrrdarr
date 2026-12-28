@@ -1,10 +1,11 @@
 <script lang="ts">
+  import AccountForm from './AccountForm.svelte';
   import ApplicationKeys from './ApplicationKeys.svelte';
   import HostPreferencesEditor from './HostPreferencesEditor.svelte';
   import {onMount} from 'svelte';
   import {canManageProcess,getHostSettings} from './api';
   import {describeHostResult,type GeneralSettingsState,type HostListView} from './general-settings';
-  const { showKeys = false }: { showKeys?: boolean } = $props();
+  const { showKeys = false, account }: { showKeys?: boolean; account?: { username: string; renamed: (username: string) => void } } = $props();
   let model=$state<GeneralSettingsState|null>(null),loading=$state(false);
   const editable=$derived(model?.kind==='ready' && model.view.supportsPreferences && canManageProcess());
   let alive=true,epoch=0;
@@ -36,7 +37,9 @@
     <p>No settings are shown because none were verified. Use the reload button to retry.</p>
   {:else if model?.kind==='ready'}
     {@const view=model.view}
-    <section aria-label="Authentication"><h2>Authentication</h2><p>{view.authentication}</p></section>
+    <section aria-label="Authentication"><h2>Authentication</h2><p>{view.authentication}</p>
+      {#if account && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} />{/if}
+    </section>
     {#if showKeys && view.supportsKeys}<ApplicationKeys />{/if}
     {#if editable}
       <HostPreferencesEditor bound={view.bind.bound} activeHosts={view.allowedHosts.entries} />

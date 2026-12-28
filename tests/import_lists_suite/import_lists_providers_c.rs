@@ -1,4 +1,4 @@
-//! #121 provider completion for Trakt, TMDb, StevenLu and IMDb lists against the in-process fake list
+//! #121 provider completion for Trakt, TMDb and StevenLu lists against the in-process fake list
 //! source: upstream refresh minimums, Trakt recommended/period/box-office charts and their filters,
 //! Trakt user watched/collection/sorted watchlists, TMDb chart filters and release windows, strict
 //! TMDb discover paging for company and keyword lists, option-combination validation, and a named
@@ -100,17 +100,12 @@ fn tmdb(h: &Harness, settings: Value) -> Value {
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn trakt_tmdb_imdb_and_stevenlu_lists_respect_the_upstream_refresh_minimums() {
+async fn trakt_tmdb_and_stevenlu_lists_respect_the_upstream_refresh_minimums() {
     let h = Harness::new().await;
     let (_, schema) = h
         .call("GET", "/api/v1/importlist/schema", Value::Null)
         .await;
-    for (implementation, minimum) in [
-        ("trakt", 720),
-        ("tmdb", 720),
-        ("imdb", 720),
-        ("stevenlu", 1440),
-    ] {
+    for (implementation, minimum) in [("trakt", 720), ("tmdb", 720), ("stevenlu", 1440)] {
         let spec = schema_of(&schema, implementation);
         assert_eq!(spec["min_interval_minutes"], minimum, "{implementation}");
         assert_eq!(
@@ -136,7 +131,6 @@ async fn trakt_tmdb_imdb_and_stevenlu_lists_respect_the_upstream_refresh_minimum
         tmdb(&h, json!({"list_type": "company", "target_id": 5})),
         tmdb(&h, json!({"list_type": "keyword", "target_id": 5})),
         tmdb(&h, json!({"list_type": "now_playing"})),
-        h.input("IMDb", "imdb", "movies", json!({"list_id": "ls012345678"})),
         h.input("StevenLu", "stevenlu", "movies", json!({})),
     ];
     for (n, input) in inputs.into_iter().enumerate() {

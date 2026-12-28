@@ -4,6 +4,16 @@
 // at the API boundary before using IDs, sizes or duration ticks; these types are not validators.
 // URL-query properties are omittable scalars; nullability below describes JSON bodies/resources.
 
+export type AccountChange = { current_password: string,
+/**
+ * Left out to keep the current username, which another tab may have changed.
+ */
+username?: string,
+/**
+ * Left out to keep the current password.
+ */
+new_password?: string, };
+
 export type ApiErrorDetail = { code: string, message: string, };
 
 export type ApiErrorEnvelope = { error: ApiErrorDetail, };
@@ -26,7 +36,7 @@ export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, a
 
 export type AutoTag = { revision: string, id: number, media_type: MediaDomain, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecification>, };
 
-export type AutoTagCondition = { "implementation": "genre" } & AutoTagTextValues | { "implementation": "keyword" } & AutoTagTextValues | { "implementation": "network" } & AutoTagTextValues | { "implementation": "studio" } & AutoTagTextValues | { "implementation": "certification" } & AutoTagTextValues | { "implementation": "original_country" } & AutoTagTextValues | { "implementation": "year" } & AutoTagRange | { "implementation": "runtime" } & AutoTagRange | { "implementation": "root_folder" } & AutoTagRootFolder | { "implementation": "original_language" } & AutoTagIntegerValues | { "implementation": "quality_profile" } & AutoTagIntegerValues | { "implementation": "series_type" } & AutoTagTextValues | { "implementation": "status" } & AutoTagTextValues | { "implementation": "minimum_availability" } & AutoTagTextValues | { "implementation": "monitored" } & AutoTagFlag | { "implementation": "collection" } & AutoTagIntegerValues;
+export type AutoTagCondition = { "implementation": "genre" } & AutoTagTextValues | { "implementation": "keyword" } & AutoTagTextValues | { "implementation": "network" } & AutoTagTextValues | { "implementation": "studio" } & AutoTagTextValues | { "implementation": "certification" } & AutoTagTextValues | { "implementation": "original_country" } & AutoTagTextValues | { "implementation": "year" } & AutoTagRange | { "implementation": "runtime" } & AutoTagRange | { "implementation": "root_folder" } & AutoTagRootFolder | { "implementation": "original_language" } & AutoTagIntegerValues | { "implementation": "quality_profile" } & AutoTagIntegerValues | { "implementation": "series_type" } & AutoTagTextValues | { "implementation": "status" } & AutoTagTextValues | { "implementation": "minimum_availability" } & AutoTagTextValues | { "implementation": "monitored" } & AutoTagFlag | { "implementation": "collection" } & AutoTagIntegerValues | { "implementation": "tag" } & AutoTagIntegerValues;
 
 export type AutoTagFieldKind = "text_list" | "integer_list" | "integer" | "text" | "boolean" | "enum_list";
 
@@ -814,7 +824,11 @@ secret: boolean, help: string, default: ImportListSettingValue | null, options: 
 /**
  * A select option can require a longer refresh interval than the provider default.
  */
-option_minimum_minutes?: { [key in string]: number }, min: number | null, max: number | null, max_length: number | null, };
+option_minimum_minutes?: { [key in string]: number },
+/**
+ * Select options whose service closed. A saved list may keep one; a new one cannot choose it.
+ */
+discontinued_options: Array<string>, min: number | null, max: number | null, max_length: number | null, };
 
 export type ImportListFieldKind = "text" | "url" | "number" | "boolean" | "select";
 
@@ -828,7 +842,11 @@ domain_min_interval_minutes: Array<ImportListDomainMinimum>, fields: Array<Impor
  * Trakt, Simkl), `pin` (sign in on a page that carries the code: plex.tv) or `redirect`
  * (approve, then the service redirects back: MyAnimeList); null without a grant flow.
  */
-authorization: string | null, };
+authorization: string | null,
+/**
+ * Why the service can no longer be read. A saved list stays, but no new one can be added.
+ */
+discontinued: string | null, };
 
 export type ImportListImplementationCollection = { items: Array<ImportListImplementation>, };
 
@@ -1313,7 +1331,11 @@ export type NamingFormatProblem = { field: string, message: string, };
 
 export type NativeDeletionEvent = { id: string, deletion_id: string, event_type: DeletionEventType, reason: DeletionReason, target: MediaTarget, file: HistoricalFile, path: string, recycle_path: string | null, deleted_at: string, };
 
-export type NativeHistoryEvent = { id: string, event_type: HistoryEventType, target: MediaTarget, file: HistoricalFile, source: string, destination: string, size_bytes: number, sha256: string, imported_at: string, };
+export type NativeHistoryEvent = { id: string, event_type: HistoryEventType, target: MediaTarget, file: HistoricalFile, source: string, destination: string, size_bytes: number,
+/**
+ * Null for a hardlink, whose contents an import does not read.
+ */
+sha256: string | null, imported_at: string, };
 
 export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null, };
 

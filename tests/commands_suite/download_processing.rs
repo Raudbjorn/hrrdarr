@@ -1941,7 +1941,12 @@ async fn completed_download_waits_for_the_import_policy() {
             assert_eq!(code, 202, "{admitted}");
             let blocked = wait_status(&ctx.base, &path, "blocked").await;
             assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
-            assert_eq!(blocked["reasons"], json!([reason]), "{blocked}");
+            // The path marker stays until an import of this download completes.
+            assert_eq!(
+                blocked["reasons"],
+                json!(["hc021_unresolved_attempt", reason]),
+                "{blocked}"
+            );
             assert_import_count(&c, movie, 0).await;
             set(next.0, next.1, next.2).await;
         }
@@ -1977,10 +1982,37 @@ async fn prepared_download_waits_when_the_import_policy_no_longer_allows_it() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        // The prepared import exists once, and nothing has reached the library.
+        let files = if movie {
+            "movie_files"
+        } else {
+            "episode_files"
+        };
+        for (table, expected) in [
+            ("operations", 1),
+            ("import_journal", 1),
+            ("rss_candidate_imports", 1),
+            (files, 0),
+        ] {
+            let mut rows = c
+                .query(&format!("SELECT count(*) FROM {table}"), ())
+                .await
+                .unwrap();
+            let count = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+            assert_eq!(count, expected, "{table}");
+        }
+        assert_eq!(std::fs::read_dir(&ctx.root).unwrap().count(), 0);
         assert!(reported(&waiting), "{waiting}");
         assert_eq!(waiting["import_phase"], "preview", "{waiting}");
         assert_eq!(waiting["error_code"], Value::Null, "{waiting}");
-        assert_import_count(&c, movie, 0).await;
+        // The operation is prepared, but no file has been imported.
+        let mut rows = c
+            .query("SELECT count(*) FROM import_history", ())
+            .await
+            .unwrap();
+        let imported = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+        assert_eq!(imported, 0);
+        drop(rows);
         c.execute("UPDATE import_policies SET minimum_free_space_mib=100,revision=revision+1 WHERE media_type=?", [media]).await.unwrap();
         c.execute("UPDATE download_processing SET next_attempt_at=0", ())
             .await

@@ -312,8 +312,9 @@ async fn upgrade_from_the_previous_head_preserves_data_and_survives_reopen() -> 
                 row.push(language);
                 row.push(libsql::Value::Null);
                 // 0166 appends original title, overview, ratings and
-                // translations, all unknown until the next movie refresh.
-                for _ in 0..4 {
+                // translations, all unknown until the next movie refresh. So are
+                // the regional certifications and localized plots of 0189.
+                for _ in 0..6 {
                     row.push(libsql::Value::Null);
                 }
             }

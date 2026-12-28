@@ -61,6 +61,7 @@ struct Specification {
     negate: bool,
     #[serde(default)]
     required: bool,
+    #[serde(default)]
     fields: Vec<Field>,
 }
 #[derive(Deserialize)]
@@ -69,60 +70,42 @@ struct Field {
     value: Value,
 }
 impl Specification {
-    fn convert(self) -> Result<native::SpecificationInput> {
-        let mut object = Map::new();
-        object.insert("implementation".into(), Value::String(self.implementation));
+    fn convert(
+        self,
+        schema: &[native::SchemaEntry],
+        tv: bool,
+    ) -> Result<native::SpecificationInput> {
+        let name: String = self
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        let mut fields = Map::new();
         for field in self.fields {
-            if object.insert(field.name, field.value).is_some() {
+            if fields.insert(field.name, field.value).is_some() {
                 return Err(invalid());
             }
         }
+        let condition = auto_tags::decode(schema, tv, &self.implementation, fields)
+            .map_err(|failure| failure.within(&format!("Condition '{name}'")))?;
         Ok(native::SpecificationInput {
             name: self.name,
             negate: self.negate,
             required: self.required,
-            condition: serde_json::from_value(Value::Object(object)).map_err(Failure::value)?,
+            condition,
         })
     }
-}
-fn fields(entry: &native::SchemaEntry, values: &Value) -> Vec<Value> {
-    use native::FieldKind::*;
-    entry
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(order, f)| {
-            let kind = match f.kind {
-                Integer => "number",
-                Boolean => "checkbox",
-                EnumList => "select",
-                IntegerList | TextList => "tag",
-                Text => "textbox",
-            };
-            let mut field = json!({
-                "order": order, "label": f.label, "name": f.name,
-                "type": kind, "value": values[f.name]
-            });
-            if matches!(f.kind, EnumList) {
-                let options = f
-                    .options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, o)| json!({"order": i, "name": o, "value": o}))
-                    .collect::<Vec<_>>();
-                field["selectOptions"] = Value::Array(options);
-            }
-            field
-        })
-        .collect()
 }
 pub(super) async fn schema(State(app): State<Application>) -> Json<Value> {
     let entries = native::schema(app.domain)
         .iter()
         .map(|e| {
+            let (label, implementation) = auto_tags::names(e.implementation);
             json!({
-                "name": e.label, "implementationName": e.label, "implementation": e.implementation,
-                "negate": false, "required": false, "fields": fields(e, &Value::Null)
+                "name": label, "implementationName": label, "implementation": implementation,
+                "negate": false, "required": false,
+                "fields": auto_tags::fields(e, app.is_tv(), &Value::Null)
             })
         })
         .collect();
@@ -138,7 +121,14 @@ fn output(rule: native::Rule) -> Result<Value> {
             .iter()
             .find(|e| condition["implementation"] == e.implementation)
             .ok_or(Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
-        specs.push(json!({"id":wire_id(spec.id)?,"name":spec.name,"implementation":entry.implementation,"implementationName":entry.label,"negate":spec.negate,"required":spec.required,"fields":fields(entry,&condition)}));
+        let (label, implementation) = auto_tags::names(entry.implementation);
+        // Upstream can only test for monitored titles, so "not monitored" is its negation.
+        let negate = spec.negate != (condition["value"] == false);
+        specs.push(
+            json!({"id":wire_id(spec.id)?,"name":spec.name,"implementation":implementation,
+            "implementationName":label,"negate":negate,"required":spec.required,
+            "fields":auto_tags::fields(entry, rule.media_type == MediaDomain::Tv, &condition)}),
+        );
     }
     let tags = rule
         .tag_ids
@@ -168,6 +158,7 @@ pub(super) async fn save_tags(
 ) -> Result<(StatusCode, Json<Value>)> {
     let Json(rule) = body.map_err(Failure::json)?;
     let id = checked_id(path, rule.id)?;
+    let schema = native::schema(app.domain);
     let input = native::Input {
         name: rule.name,
         remove_tags_automatically: rule.remove_tags_automatically,
@@ -175,7 +166,7 @@ pub(super) async fn save_tags(
         specifications: rule
             .specifications
             .into_iter()
-            .map(Specification::convert)
+            .map(|spec| spec.convert(&schema, app.is_tv()))
             .collect::<Result<Vec<_>>>()?,
     };
     let domain = Extension(app.media().to_owned());

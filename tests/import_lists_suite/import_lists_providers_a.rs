@@ -2,7 +2,7 @@
 //! exact requests (path, query, headers), pagination and its bounds, parsing, domain handling, failure
 //! classes, secret hygiene and end-to-end syncs into the library. No real third-party service is used.
 use super::import_lists_support;
-use hrrdarr::import_lists::providers::{MAX_REQUESTS, imdb::parse_csv};
+use hrrdarr::import_lists::providers::MAX_REQUESTS;
 use import_lists_support::Harness;
 use serde_json::{Value, json};
 
@@ -948,206 +948,58 @@ async fn tmdb_schema_domain_and_validation() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// IMDb list export
+// IMDb lists, which IMDb closed
 // ---------------------------------------------------------------------------------------------
 
-const IMDB_HEADER: &str = "Position,Const,Created,Modified,Description,Title,URL,Title Type,IMDb Rating,Runtime (mins),Year,Genres,Num Votes,Release Date,Directors";
-fn imdb_row(position: usize, imdb: &str, title: &str, kind: &str, year: &str) -> String {
-    format!(
-        "{position},{imdb},2020-01-01,2020-01-02,,{title},https://www.imdb.com/title/{imdb}/,{kind},7.1,100,{year},\"Drama, Crime\",1000,2000-01-01,Someone"
-    )
-}
-fn imdb_list(h: &Harness, list_id: &str) -> Value {
-    h.input("IMDb", "imdb", "movies", json!({"list_id": list_id}))
-}
-
 #[tokio::test]
-async fn imdb_export_csv_is_parsed_and_synced_with_quoting_bom_crlf_and_tv_rows_skipped() {
+async fn imdb_lists_cannot_be_added_but_saved_ones_stay_editable_and_say_why_they_fail() {
     let h = Harness::new().await;
-    h.meta
-        .movie(8001, "The Film", Some(1999), Some("tt0000001"));
-    h.meta
-        .movie(8002, "Say \"Hello\", Bob", Some(2005), Some("tt0000002"));
-    h.meta
-        .movie(8005, "A TV Movie", Some(2010), Some("tt0000005"));
-    h.meta
-        .movie(8006, "Two Lines", Some(2012), Some("tt0000006"));
-    let csv = format!(
-        "\u{feff}{IMDB_HEADER}\r\n{}\r\n{}\r\n{}\r\n{}\r\n{}\r\n{}\r\n\r\n",
-        imdb_row(1, "tt0000001", "The Film", "Movie", "1999"),
-        imdb_row(2, "tt0000002", "\"Say \"\"Hello\"\", Bob\"", "movie", ""),
-        imdb_row(3, "tt0000003", "A Sitcom", "TV Series", "2001"),
-        imdb_row(4, "tt0000004", "A Miniseries", "TV Mini Series", "2002"),
-        imdb_row(5, "tt0000005", "A TV Movie", "TV Movie", "2010"),
-        imdb_row(6, "tt0000006", "\"Two\nLines\"", "Video", "2012"),
-    );
-    h.feed.set("/list/ls012345678/export", 200, "text/csv", csv);
-    let draft = imdb_list(&h, "ls012345678");
-    assert_eq!(count_of(&h, &draft).await, 4);
-    let req = &h.feed.requests()[0];
-    assert_eq!(
-        (req.method.as_str(), req.target.as_str()),
-        ("GET", "/list/ls012345678/export")
-    );
-    assert!(req.header("accept").unwrap().contains("text/csv"));
-    assert_eq!(
-        req.header("authorization"),
-        None,
-        "no credentials are sent to IMDb"
-    );
-
-    let id = h.create(draft).await;
+    let closed = [
+        ("imdb", json!({"list_id": "ls012345678"})),
+        (
+            "rss",
+            json!({"preset": "imdb_list", "imdb_id": "ls012345678"}),
+        ),
+        (
+            "rss",
+            json!({"preset": "imdb_watchlist", "imdb_id": "ur7654321"}),
+        ),
+    ];
+    for (implementation, settings) in &closed {
+        let input = h.input("IMDb", implementation, "movies", settings.clone());
+        let (status, body) = h.call("POST", "/api/v1/importlist", input.clone()).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], "import_list_discontinued", "{body}");
+        assert_eq!(error_of(&h, &input).await, "discontinued");
+    }
+    // A list from before IMDb closed.
+    let url = json!({"url": format!("{}/feed.xml", h.feed_base)});
+    let id = h.create(h.input("Watchlist", "rss", "movies", url)).await;
+    let path = format!("/api/v1/importlist/{id}");
+    // A list that works can't be turned into a closed one.
+    let mut input = h.input("Watchlist", "rss", "movies", closed[1].1.clone());
+    input["revision"] = h.call("GET", &path, Value::Null).await.1["revision"].clone();
+    let (status, body) = h.call("PUT", &path, input).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "import_list_discontinued", "{body}");
+    h.sql(&format!(
+        "UPDATE import_lists SET settings_json='{{\"preset\":\"imdb_watchlist\",\"imdb_id\":\"ur7654321\"}}' WHERE id='{id}'"
+    ))
+    .await;
     let run = h.sync(&id).await;
     assert_eq!(
-        (
-            run["status"].as_str(),
-            run["items_fetched"].as_i64(),
-            run["added"].as_i64()
-        ),
-        (Some("succeeded"), Some(4), Some(4)),
+        (run["status"].as_str(), run["error_code"].as_str()),
+        (Some("failed"), Some("discontinued")),
         "{run}"
     );
-    assert_eq!(h.count("SELECT count(*) FROM movies").await, 4);
-    let items = all_items(&h, &id).await;
-    let titles: Vec<&str> = items.iter().map(|i| i["title"].as_str().unwrap()).collect();
-    assert_eq!(
-        titles,
-        ["The Film", "Say \"Hello\", Bob", "A TV Movie", "Two Lines"]
-    );
-    let years: Vec<Value> = items.iter().map(|i| i["year"].clone()).collect();
-    assert_eq!(years, [json!(1999), Value::Null, json!(2010), json!(2012)]);
-    let keys: Vec<&str> = items.iter().map(|i| i["key"].as_str().unwrap()).collect();
-    assert_eq!(
-        keys,
-        [
-            "imdb:tt0000001",
-            "imdb:tt0000002",
-            "imdb:tt0000005",
-            "imdb:tt0000006"
-        ]
-    );
-}
-
-#[tokio::test]
-async fn imdb_optional_columns_header_only_documents_and_column_order() {
-    let h = Harness::new().await;
-    let draft = imdb_list(&h, "ls1");
-    // Only Title and Const are required, in any order and case; without Title Type nothing is skipped.
-    h.feed.set(
-        "/list/ls1/export",
-        200,
-        "text/csv",
-        "title,const\nFirst,tt0000001\nSecond,tt0000002\n",
-    );
-    assert_eq!(count_of(&h, &draft).await, 2);
-    // Header only: a valid, empty list.
-    h.feed.set(
-        "/list/ls1/export",
-        200,
-        "text/csv",
-        format!("{IMDB_HEADER}\n"),
-    );
-    assert_eq!(count_of(&h, &draft).await, 0);
-    // No trailing newline, duplicate rows collapse.
-    h.feed.set(
-        "/list/ls1/export",
-        200,
-        "text/csv",
-        "Const,Title,Year\ntt0000001,One,2001\ntt0000001,One again,2001",
-    );
-    assert_eq!(count_of(&h, &draft).await, 1);
-}
-
-#[tokio::test]
-async fn imdb_rejects_bad_list_ids_without_any_request_and_non_csv_documents() {
-    let h = Harness::new().await;
-    for bad in [
-        "123",
-        "ls",
-        "lsabc",
-        "LS123",
-        "ls12x",
-        "ls12/../x",
-        "ls 1",
-        &format!("ls{}", "1".repeat(21)),
-    ] {
-        assert_eq!(
-            error_of(&h, &imdb_list(&h, bad)).await,
-            "invalid_settings",
-            "{bad}"
-        );
-    }
-    assert!(h.feed.requests().is_empty());
-
-    let draft = imdb_list(&h, "ls42");
-    let route = "/list/ls42/export";
-    let invalid: Vec<String> = vec![
-        "<!DOCTYPE html><html><head><title>IMDb</title></head><body>Sign in</body></html>".into(),
-        String::new(),
-        "\n\n".into(),
-        "Position,Title\n1,A\n".into(),
-        "Position,Const\n1,tt0000001\n".into(),
-        "Const,Title\n12345,Bad const\n".into(),
-        "Const,Title\ntt12x,Bad const\n".into(),
-        "Const,Title\n,Empty const\n".into(),
-        "Const,Title\ntt0000001\n".into(),
-        "Const,Title,Year\ntt0000001,A,soon\n".into(),
-        "Const,Title,Year\ntt0000001,A,0\n".into(),
-        "Const,Title\ntt0000001,\"unterminated\n".into(),
-        "Const,Title\ntt0000001,\"quoted\"junk\n".into(),
-        // A valid row does not excuse a later bad one.
-        "Const,Title\ntt0000001,Fine\nnot-an-id,Broken\n".into(),
-    ];
-    for body in invalid {
-        h.feed.set(route, 200, "text/csv", body.clone());
-        assert_eq!(
-            error_of(&h, &draft).await,
-            "invalid_response",
-            "body: {body:?}"
-        );
-    }
-    h.feed
-        .set(route, 200, "text/csv", vec![0xff, 0xfe, 0x00, 0x41]);
-    assert_eq!(error_of(&h, &draft).await, "invalid_response", "not UTF-8");
-    assert_status_classes(&h, route, &draft, &[]).await;
-}
-
-#[test]
-fn csv_parser_follows_rfc_4180() {
-    let rows = |s: &str| parse_csv(s).unwrap();
-    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    assert_eq!(rows("a,b\r\nc,d\r\n"), [s(&["a", "b"]), s(&["c", "d"])]);
-    assert_eq!(rows("a,b\nc,d"), [s(&["a", "b"]), s(&["c", "d"])]);
-    assert_eq!(rows("\u{feff}a,b\n"), [s(&["a", "b"])]);
-    assert_eq!(rows("a,\"b,c\",d\n"), [s(&["a", "b,c", "d"])]);
-    assert_eq!(
-        rows("\"he said \"\"hi\"\"\",x\n"),
-        [s(&["he said \"hi\"", "x"])]
-    );
-    assert_eq!(
-        rows("\"line1\r\nline2\",x\n"),
-        [s(&["line1\r\nline2", "x"])]
-    );
-    assert_eq!(rows("a,,c\n,\n"), [s(&["a", "", "c"]), s(&["", ""])]);
-    assert_eq!(rows("a,b,\n"), [s(&["a", "b", ""])]);
-    assert_eq!(rows("\"\",x\n"), [s(&["", "x"])]);
-    assert_eq!(
-        rows("a\n\n\nb\n"),
-        [s(&["a"]), s(&["b"])],
-        "blank lines carry no record"
-    );
-    assert_eq!(
-        rows("say \"hi\" now,x\n"),
-        [s(&["say \"hi\" now", "x"])],
-        "a quote inside an unquoted field is literal"
-    );
-    assert!(rows("").is_empty());
-    assert!(parse_csv("\"open,x\n").is_err());
-    assert!(parse_csv("\"a\"b,c\n").is_err());
-    assert!(
-        parse_csv(&format!("{}\n", vec!["x"; 200].join(","))).is_err(),
-        "column count is bounded"
-    );
+    let (_, saved) = h.call("GET", &path, Value::Null).await;
+    let mut input = h.input("Old watchlist", "rss", "movies", closed[2].1.clone());
+    input["enabled"] = json!(false);
+    input["revision"] = saved["revision"].clone();
+    let (status, body) = h.call("PUT", &path, input).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(h.call("DELETE", &path, Value::Null).await.0, 204);
+    assert!(h.feed.requests().is_empty(), "nothing is asked of IMDb");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1319,17 +1171,6 @@ async fn stevenlu_schema_domain_and_link_validation() {
             "{implementation}"
         );
     }
-    // IMDb requires its list id; its id format is checked when fetching.
-    assert_eq!(
-        h.call(
-            "POST",
-            "/api/v1/importlist",
-            h.input("i", "imdb", "movies", json!({}))
-        )
-        .await
-        .0,
-        400
-    );
 }
 
 fn scoped_tmdb(h: &Harness, kind: &str, settings: Value) -> Value {

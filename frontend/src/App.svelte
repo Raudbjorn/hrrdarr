@@ -78,7 +78,7 @@
   import AutoTaggingPanel from './lib/AutoTaggingPanel.svelte';
   const { initialSettings, account }: {
     initialSettings: UiResult<UiSettings>;
-    account?: { username: string; logout: () => void };
+    account?: { username: string; renamed: (username: string) => void; logout: () => void };
   } = $props();
   let colorImpairedDomains = $state(untrack(() => initialSettings.ok ? initialSettings.data.color_impaired_domains ?? [] : []));
   let preferences = $state(untrack(() => initialSettings.ok ? initialSettings.data.library : null));
@@ -826,7 +826,7 @@
   {#if visited.profiles}<div hidden={view !== 'profiles'}><nav aria-label="Profile sections"><button aria-pressed={profileSection==='quality'} onclick={()=>profileSection='quality'}>Quality profiles</button><button aria-pressed={profileSection==='delay'} onclick={()=>{profileTabVisited.delay=true;profileSection='delay';}}>Delay profiles</button><button aria-pressed={profileSection==='release'} onclick={()=>{profileTabVisited.release=true;profileSection='release';}}>Release profiles</button></nav><div hidden={profileSection!=='quality'}><QualityProfilesPanel relatedWrites={qualityWrites} onwritestate={(scope,state) => {profileWrites[scope]=state;}} catalogVersions={qualityCatalogVersions} onchange={(scope) => {if(scope===domain) {void loadProfiles(); void load(page?.offset ?? 0);}}} /></div>{#if profileTabVisited.delay}<div hidden={profileSection!=='delay'}><DelayProfilesPanel request={delayRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>delayWrites={...delayWrites,[scope]:state}} onchange={scope=>delayUsageVersion={...delayUsageVersion,[scope]:delayUsageVersion[scope]+1}} /></div>{/if}{#if profileTabVisited.release}<div hidden={profileSection!=='release'}><ReleaseProfilesPanel request={releaseRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>releaseWrites={...releaseWrites,[scope]:state}} onchange={scope=>releaseUsageVersion={...releaseUsageVersion,[scope]:releaseUsageVersion[scope]+1}} /></div>{/if}</div>{/if}
   {#if visited['media-management']}<div hidden={view!=='media-management'}><h1>Media management</h1><RootFoldersPanel /><RevisionPolicyPanel /><ImportPolicyPanel /><RecycleBinPanel /></div>{/if}
   {#if visited.history}<div hidden={view!=='history'}><HistoryPanel /></div>{/if}
-  {#if visited.general}<div hidden={view!=='general'}><GeneralSettingsPanel showKeys={view === 'general' && !!account} /></div>{/if}
+  {#if visited.general}<div hidden={view!=='general'}><GeneralSettingsPanel showKeys={view === 'general' && !!account} {account} /></div>{/if}
   {#if view === 'naming'}<NamingPanel />{/if}
   {#if visited['import-existing']}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel bind:this={importPanel} initial={route.kind==='import-root' ? route : null} onroute={transition} preferredProfiles={{tv:preferences?.tv.quality_profile_id,movies:preferences?.movies.quality_profile_id}} /></div>{/if}
   {#if visited['import-lists']}<div hidden={view!=='import-lists'}><h1>Import lists</h1><ImportListsPanel /></div>{/if}

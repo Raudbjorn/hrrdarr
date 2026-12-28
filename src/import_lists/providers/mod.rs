@@ -52,6 +52,8 @@ pub enum FetchError {
     InvalidResponse,
     ResourceLimit,
     Unsupported,
+    /// The service no longer offers this list to other programs.
+    Discontinued,
     /// The list's OAuth connection needs the user to authorize again; retrying cannot help.
     ReconnectRequired,
     /// Another worker holds this list's token refresh; a later attempt reads its result.
@@ -72,6 +74,7 @@ impl FetchError {
             Self::InvalidResponse => "invalid_response",
             Self::ResourceLimit => "resource_limit",
             Self::Unsupported => "unsupported",
+            Self::Discontinued => "discontinued",
             Self::ReconnectRequired => "reconnect_required",
             Self::AuthorizationBusy => "authorization_refreshing",
         }
@@ -145,8 +148,7 @@ impl ListRuntime {
     }
 }
 
-/// One registered implementation. `available` is false only while a provider is unimplemented, and
-/// unavailable implementations are hidden from the schema and rejected on create.
+/// One registered implementation.
 pub struct Implementation {
     pub name: &'static str,
     pub label: &'static str,
@@ -155,7 +157,9 @@ pub struct Implementation {
     pub default_interval_minutes: i64,
     pub min_interval_minutes: i64,
     pub fields: fn() -> Vec<Field>,
-    pub available: bool,
+    /// Why the service can no longer be read. Such a list cannot be added and never fetches, but a
+    /// saved one stays readable and removable.
+    pub discontinued: Option<&'static str>,
 }
 
 pub fn field(
@@ -175,6 +179,7 @@ pub fn field(
         options: Vec::new(),
         option_labels: BTreeMap::new(),
         option_minimum_minutes: None,
+        discontinued_options: Vec::new(),
         min: None,
         max: None,
         max_length: None,
@@ -199,6 +204,11 @@ impl Field {
             self.options.push(value);
             self.option_labels.insert(value.into(), label.into());
         }
+        self
+    }
+    /// Options that a saved list may still have, but a new one cannot choose.
+    pub fn discontinued_options(mut self, options: &[&'static str]) -> Self {
+        self.discontinued_options = options.to_vec();
         self
     }
     pub fn option_minimum(mut self, option: &str, minutes: u32) -> Self {

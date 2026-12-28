@@ -314,7 +314,7 @@ impl Verified {
     pub(crate) fn open(source: &Present, expected: &str) -> Result<Self> {
         let mut file = verify_source(source)?;
         let before = file.metadata().map_err(ioerr)?;
-        let digest = crate::import::hash_file(&mut file).map_err(|error| match error.code() {
+        let digest = crate::import::digest_of(&mut file).map_err(|error| match error.code() {
             "identity_changed" => FsError::Changed,
             "transfer_timeout" => FsError::Limit,
             _ => FsError::Io,
