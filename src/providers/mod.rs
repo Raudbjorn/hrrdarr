@@ -3031,7 +3031,7 @@ pub(crate) async fn update_with_options(
     release_profile_references(&tx,&id,Some(&input.config.settings)).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, Some(&old.settings), Some(&input.config.settings)).await?;
-    let changed=tx.execute("UPDATE providers SET name=?,enabled=?,priority=?,revision=revision+1,endpoint=?,credentials=? WHERE id=? AND revision=?",params![input.config.name,i64::from(input.config.enabled),i64::from(input.config.priority),input.config.settings.endpoint(),secret,id.clone(),input.revision]).await?;
+    let changed=tx.execute("UPDATE providers SET name=?,enabled=?,priority=?,revision=revision+1,endpoint=?,credentials=? WHERE id=? AND revision=?",params![input.config.name.clone(),i64::from(input.config.enabled),i64::from(input.config.priority),input.config.settings.endpoint(),secret,id.clone(),input.revision]).await?;
     if changed != 1 {
         return Err(conflict());
     }
