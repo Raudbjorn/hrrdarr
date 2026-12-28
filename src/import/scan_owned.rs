@@ -433,6 +433,7 @@ pub(super) async fn commit(
                 .await?;
             }
         }
+        crate::notifications::events::import::capture(&tx,opid).await?;
         tx.execute(
             "UPDATE import_journal SET phase='committed',error_code=NULL,updated_at=CURRENT_TIMESTAMP WHERE operation_id=?",
             [opid],

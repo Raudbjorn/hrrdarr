@@ -46,9 +46,11 @@ New owned provenance records the release/filename reconciliation and actual revi
 
 Explicit manual mapping retains its override semantics. Recognized filename revision markers are recorded; unmarked filenames remain unknown rather than acquiring an invented baseline. Existing snapshot null revisions likewise remain unknown. Factual revision drives Quality Full naming, while Quality Title remains the configured quality name.
 
-## Confirmed SABnzbd and NZBGet failures
+## Failed downloads
 
-In Providers, select a saved SABnzbd or NZBGet client. Each configured TV or movie scope has separate controls for blocking the failed title and automatically searching for an alternative. Both start off. Saving a new provider revision invalidates those permissions. Enable observation or run a refresh to collect history.
+SABnzbd and NZBGet report failures themselves. A torrent client never does: an error or a stalled torrent can still recover, so a torrent only counts as failed when you mark it.
+
+In Providers, select a saved SABnzbd, NZBGet or torrent client. Each configured TV or movie scope has separate controls for blocking the failed title and automatically searching for an alternative. Both start off. Saving a new provider revision invalidates those permissions. Enable observation or run a refresh to collect history.
 
 Use `GET` and `PUT /api/v1/download-processing/failure-policies/{provider_id}/{media_type}` with `tv` or `movies`. Send the complete GET representation with the desired `retry` and `blocklist` booleans. Both `provider_revision` and the nullable policy `revision` must still match. A conflict requires a fresh read. Changes apply to future failures and invalidate outstanding search permission. `GET /api/v1/download-processing/failures/{provider_id}/{media_type}?offset=0` returns up to 25 failures per page with a typed target, receipt, title, timestamp, blocklist action and replacement admission state.
 
@@ -58,9 +60,9 @@ A successful refresh records terminal failed history only for a uniquely observe
 
 A one-way digest of the indexer GUID or locator excludes the same release across search request IDs. Earlier search receipts lacking this identity skip replacement. Title blocking also rejects an exact title from other indexers for that library owner. These native failure records are independent of imported snapshot blocklists. Snapshot clear does not remove native failures. No external removal, file deletion or other client implementation is authorized by these controls.
 
-### Manually reporting a bad completed download
+### Manually reporting a bad download
 
-In Client downloads, **Mark failed** appears for a completed SABnzbd or NZBGet job only while the receipt has no processing record or scan reservation. Review the current title block and replacement settings in the confirmation. The action permanently prevents normal import from that receipt and leaves the client job and its files in place. When automatic replacement is off the failed receipt continues to reserve the target.
+In Client downloads, **Mark failed** appears for a completed SABnzbd or NZBGet job and for a torrent in any state, only while the receipt has no processing record or scan reservation. Review the current title block and replacement settings in the confirmation. The action permanently prevents normal import from that receipt and leaves the client job and its files in place. When automatic replacement is off the failed receipt continues to reserve the target.
 
 `POST /api/v1/queue/mark-failed` requires the receipt ID, client ID and revision, media type, typed target, current queue snapshot command ID, nullable failure policy revision and explicit confirmation. A stale command, policy or provider, different target, ambiguous observation, active import, reserved scan or repeated submission cannot create a failure. Success returns the receipt ID. The provider history distinguishes manual reports from client-reported failures. Both use the same transactional failure record and replacement path.
 

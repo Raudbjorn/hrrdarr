@@ -2543,3 +2543,33 @@ async fn scan_commits_retained_media_and_maps_audio_languages() {
     }
     h.stop_worker().await;
 }
+
+#[tokio::test]
+async fn native_usenet_scan_ids_resolve_to_the_client_receipt_identity() {
+    let h = Harness::new().await;
+    let c = h.db.connect().await.unwrap();
+    let route = "/api/v1/downloaded-scan-tracking";
+    for (implementation, native, expected, invalid) in [
+        (
+            "sabnzbd",
+            "SABnzbd_nzo_hhh1",
+            providers::sabnzbd::remote_id("SABnzbd_nzo_hhh1"),
+            "bad id",
+        ),
+        (
+            "nzbget",
+            "123",
+            providers::nzbget::remote_id(123),
+            "2147483648",
+        ),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,?,?,1,1,1,1,'http://127.0.0.1:1/')",libsql::params![id.clone(),implementation,implementation]).await.unwrap();
+        let tracked = |remote: &str| json!({"provider_id":id,"remote_id":remote});
+        assert_eq!(
+            h.call("POST", route, tracked(native)).await,
+            (200, tracked(&expected))
+        );
+        assert_eq!(h.call("POST", route, tracked(invalid)).await.0, 400);
+    }
+}
