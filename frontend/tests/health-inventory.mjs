@@ -2,20 +2,22 @@
 // import roots and movie Slack URLs. 0129 adds both outage predicates. Both
 // scopes exceed one page. 0136 adds two readiness checks per domain and two
 // movie-only settings checks. 0153 adds eight common, one TV and two movie
-// checks (TV 29, movies 34). Keep this inventory independent of API responses.
+// checks. 0179 moves the eleven installation checks to system (TV 20, movies 24,
+// system 11). Keep this inventory independent of API responses.
 import assert from 'node:assert/strict';
 
 const common = [
-  'allowed_hosts','api_key','app_data_location','download_client_automatic_removal',
-  'download_client_sorting','oidc','package_message','proxy','system_time','update',
+  'download_client_automatic_removal','download_client_sorting',
   'completed_download_handling','download_client_backoff','download_client_communication',
   'download_client_root_folder','import_list_root','import_list_status','indexer_download_client',
   'indexer_failures','indexer_rss','indexer_search','indexer_status','jackett_all','mount_read_only',
   'notification_status','recycle_bin','remote_path_mapping','removed_metadata','root_folder',
 ];
+const system = ['allowed_hosts','api_key','app_data_location','oidc','package_message','password_reset_token',
+  'proxy','release_branch','sqlite_version','system_time','update'];
 export const identities = ['movies','tv'].flatMap(domain=>common.map(key=>domain+':'+key))
   .concat('movies:collection_root_folder','movies:movie_folder_naming','movies:ptp_old_settings','movies:slack_url',
-    'movies:release_branch','movies:sqlite_version','tv:password_reset_token').sort();
+    ...system.map(key=>'system:'+key)).sort();
 const keyOf = value => value.scope+':'+value.check_key;
 const expected = scope => identities.filter(value=>scope==='all'||value.startsWith(scope+':'));
 export const identity = check => keyOf(check.identity);
@@ -48,7 +50,7 @@ export async function readHealth(get,scope='all') {
 }
 const label = value => {
   const [domain,key]=value.split(':');
-  return (domain==='tv'?'TV':'Movies')+' · '+key.replaceAll('_',' ').replace(/\brss\b/g,'RSS');
+  return ({tv:'TV',movies:'Movies',system:'System'})[domain]+' · '+key.replaceAll('_',' ').replace(/\brss\b/g,'RSS');
 };
 export function healthRow(health,domain,key) {
   return health.getByRole('article',{name:label(domain+':'+key),exact:true});

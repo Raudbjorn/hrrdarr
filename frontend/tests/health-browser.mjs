@@ -98,7 +98,7 @@ try{
  const diagnostics=communication.locator('summary');
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor();
  await diagnostics.press('Enter');await communication.getByText(/pending reason bits/).waitFor({state:'hidden'});
- // With 63 registered checks the combined registry spans four API pages. Tracking requires every requested generation.
+ // With 55 registered checks the combined registry spans four API pages. Tracking requires every requested generation.
  await run('movies');await current();await refresh();await health.getByText('Requested generations observed in the current epoch.',{exact:true}).waitFor();
  // First lazy Activity mount, both domains, equal-true explicit save and observed issue/restore.
  for(const domain of ['movies','tv']){
@@ -207,7 +207,7 @@ try{
  assert.match(ordered[0],/owned_failed_probe/);
  assert.match(ordered[1],/Current warning/);
  assert.match(ordered[2],/Older cached error/);
- // Empty page cannot hide nonzero scoped summary; zero system registry is never green.
+ // Empty page cannot hide nonzero scoped summary; an empty registry is never green.
  overlay.checks=[];overlay.issues=[];await refresh();await health.getByText('No checks on this page. Scoped summary above covers all registered checks.',{exact:true}).waitFor();assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);
  overlay.summary={total:0,current:0,never_run:0,stale:0,failed:0,non_ok:0};overlay.total=0;overlay.coverage.identities=[];await health.getByLabel('Health scope').selectOption('system');await idle(health);await health.getByText('No registered checks in this scope.',{exact:true}).waitFor();assert.equal(await health.getByText('No current issues in registered checks.',{exact:true}).count(),0);
  await page.unroute(healthPattern);await health.getByLabel('Health scope').selectOption('all');await idle(health);

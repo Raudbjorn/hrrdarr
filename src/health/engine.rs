@@ -164,7 +164,7 @@ async fn expire_dependencies(c: &Connection, timestamp: i64) -> Result<()> {
     indexer_status_expiry(c, timestamp).await?;
     client_backoff_expiry(c, timestamp).await?;
     // Expiring a recovery token must not remove the credential or repeatedly queue a failed probe.
-    c.execute("UPDATE health_checks SET generation=generation+1,pending_reasons=8,due_at=0 WHERE scope='tv' AND check_key='password_reset_token' AND severity>0 AND pending_reasons=0 AND last_error IS NULL AND generation<9007199254740991 AND EXISTS(SELECT 1 FROM administrator_reset WHERE expires_at<=?)",[timestamp]).await?;
+    c.execute("UPDATE health_checks SET generation=generation+1,pending_reasons=8,due_at=0 WHERE scope='system' AND check_key='password_reset_token' AND severity>0 AND pending_reasons=0 AND last_error IS NULL AND generation<9007199254740991 AND EXISTS(SELECT 1 FROM administrator_reset WHERE expires_at<=?)",[timestamp]).await?;
     Ok(())
 }
 
@@ -247,17 +247,11 @@ async fn still_running(c: &Connection, cmd: &HealthCommand) -> Result<bool> {
 async fn clear_matching(
     c: &Connection,
     cmd: &HealthCommand,
-    admitted: bool,
     error: &str,
     grace_only: bool,
 ) -> Result<()> {
     for m in &cmd.members {
-        let generation = if admitted {
-            Some(m.admitted_generation)
-        } else {
-            m.captured_generation
-        };
-        if let Some(generation) = generation {
+        if let Some(generation) = m.captured_generation {
             c.execute("UPDATE health_checks SET pending_reasons=CASE WHEN ? THEN pending_reasons & 15 ELSE 0 END,due_at=CASE WHEN ? AND (pending_reasons & 15)!=0 THEN due_at ELSE NULL END,last_error=? WHERE scope=? AND check_key=? AND generation=?",params![grace_only,grace_only,error,m.identity.scope.text(),m.identity.check_key.clone(),generation]).await?;
         }
     }
@@ -274,13 +268,37 @@ async fn reset_grace(
     }
     Ok(())
 }
+/// Take a cancelled run's requests back. Every check keeps its earlier result, time and error.
+async fn withdraw(c: &Connection, cmd: &HealthCommand) -> Result<()> {
+    for m in &cmd.members {
+        // Each pending reason stands for at least one generation since the last valid observation.
+        // If they account for the whole distance and none is a changed input, it is still valid.
+        c.execute(
+            "UPDATE health_checks SET valid_generation=CASE WHEN observed_generation IS NOT NULL AND (pending_reasons & ?1)=0
+               AND generation-max(observed_generation,coalesce(valid_generation,0))<=(pending_reasons & 1)+((pending_reasons>>1) & 1)+((pending_reasons>>2) & 1)+((pending_reasons>>4) & 1)
+               THEN generation ELSE valid_generation END,
+             last_error=CASE last_error WHEN 'stale_inputs' THEN NULL ELSE last_error END
+             WHERE scope=?2 AND check_key=?3 AND generation=?4",
+            params![CONFIG, m.identity.scope.text(), m.identity.check_key.clone(), m.admitted_generation],
+        )
+        .await?;
+        c.execute(
+            "UPDATE health_checks SET pending_reasons=CASE WHEN ?1 THEN pending_reasons & 15 ELSE 0 END,
+             due_at=CASE WHEN ?1 AND (pending_reasons & 15)!=0 THEN due_at ELSE NULL END
+             WHERE scope=?2 AND check_key=?3 AND generation=?4",
+            params![cmd.is_grace, m.identity.scope.text(), m.identity.check_key.clone(), m.admitted_generation],
+        )
+        .await?;
+    }
+    Ok(())
+}
 pub(crate) async fn cancel(c: &Connection, id: Uuid, timestamp: i64) -> Result<HealthCommand> {
     let mut cmd = read(c, id).await?;
     if matches!(
         cmd.status,
         CommandStatus::Queued | CommandStatus::Running | CommandStatus::RetryWait
     ) {
-        clear_matching(c, &cmd, true, "cancelled", cmd.is_grace).await?;
+        withdraw(c, &cmd).await?;
         reset_grace(c, &cmd, timestamp, 60).await?;
         c.execute("UPDATE health_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=?", params![timestamp, id.to_string()]).await?;
         // Retention may prune this row immediately when the clock moves backwards.
@@ -303,7 +321,7 @@ async fn fail(c: &Connection, cmd: &HealthCommand, timestamp: i64, code: &str) -
     }
     if !retry {
         if code != "stale_inputs" {
-            clear_matching(c, cmd, false, code, cmd.is_grace).await?;
+            clear_matching(c, cmd, code, cmd.is_grace).await?;
         }
         reset_grace(
             c,
@@ -587,21 +605,20 @@ async fn evaluate_check(
     let domain = match member.identity.scope {
         HealthScope::Tv => MediaDomain::Tv,
         HealthScope::Movies => MediaDomain::Movies,
-        _ => return Err("check_failed"),
+        HealthScope::System => {
+            return match member.identity.check_key.as_str() {
+                "allowed_hosts" | "app_data_location" => {
+                    discovery::installation(db, &member.identity).await
+                }
+                _ => host.evaluate(db, &member.identity).await,
+            };
+        }
+        HealthScope::All => return Err("check_failed"),
     };
     match member.identity.check_key.as_str() {
         "download_client_automatic_removal" | "download_client_sorting" => {
             detectors::client_setting(db, client, &member.identity).await
         }
-        "api_key"
-        | "package_message"
-        | "update"
-        | "proxy"
-        | "system_time"
-        | "oidc"
-        | "release_branch"
-        | "sqlite_version"
-        | "password_reset_token" => host.evaluate(db, &member.identity).await,
         "download_client_backoff" => {
             let c = db.connect().await.map_err(|_| "storage_error")?;
             client_backoff::evaluate(&c, &member.identity, now().map_err(|_| "check_failed")?).await
@@ -611,9 +628,7 @@ async fn evaluate_check(
             let c = db.connect().await.map_err(|_| "storage_error")?;
             discovery::status(&c, &member.identity, now().map_err(|_| "check_failed")?).await
         }
-        "allowed_hosts"
-        | "app_data_location"
-        | "jackett_all"
+        "jackett_all"
         | "import_list_root"
         | "slack_url"
         | "ptp_old_settings"
