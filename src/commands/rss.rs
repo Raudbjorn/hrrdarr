@@ -539,9 +539,6 @@ async fn insert_captured(
         decision.disposition = Disposition::Reject;
         decision.reasons.push("unsupported_target".into());
     }
-    if matches!(decision.disposition, Disposition::Reject) {
-        decision.target = None;
-    }
     let payload = if matches!(decision.disposition, Disposition::Reject) {
         None
     } else {
@@ -599,9 +596,23 @@ async fn insert_captured(
     } else {
         "pending"
     };
+    // Match the journal's single-target limit. A rejected pack cannot claim its first episode.
+    let rejected = status == "rejected";
+    let diagnostic = rejected && expected.is_none() && (episode.is_some() || movie.is_some());
+    let (owned_series, owned_movie) = if rejected {
+        (None, None)
+    } else {
+        (series, movie)
+    };
     let reasons = serde_json::to_string(&decision.reasons).map_err(|_| bad())?;
-    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",params![id.to_string(),command_id,t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,series,movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text()]).await?;
-    if let Some(episode) = episode {
+    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",params![id.to_string(),command_id,t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,owned_series,owned_movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text()]).await?;
+    if diagnostic {
+        c.execute(
+            "INSERT INTO rss_rejected_matches(candidate_id,episode_id,movie_id) VALUES(?,?,?)",
+            params![id.to_string(), episode, movie],
+        )
+        .await?;
+    } else if let Some(episode) = episode.filter(|_| !rejected) {
         c.execute(
             "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)VALUES(?,?,?)",
             params![id.to_string(), series, episode],
@@ -892,7 +903,32 @@ async fn candidate(c: &Connection, id: Uuid) -> Result<CandidateWork> {
     })
 }
 pub(super) async fn public_candidate(c: &Connection, id: Uuid) -> Result<RssCandidate> {
-    Ok(candidate(c, id).await?.public)
+    let mut receipt = candidate(c, id).await?.public;
+    // Keep diagnostic matches out of dispatch, ownership and retry decisions.
+    if receipt.status == "rejected" && receipt.target.is_none() {
+        let mut rows = c
+            .query(
+                concat!(
+                    "SELECT m.movie_id,e.series_id,m.episode_id,",
+                    names::target_name_sql!("m.movie_id", "=m.episode_id"),
+                    " FROM rss_rejected_matches m LEFT JOIN episodes e ON e.id=m.episode_id",
+                    " WHERE m.candidate_id=?1"
+                ),
+                [id.to_string()],
+            )
+            .await?;
+        if let Some(row) = rows.next().await? {
+            receipt.target_name = names::target(&row, 3)?;
+            receipt.target = Some(match row.get::<Option<i64>>(0)? {
+                Some(movie_id) => ReleaseTarget::Movies { movie_id },
+                None => ReleaseTarget::Tv {
+                    series_id: row.get(1)?,
+                    episode_ids: vec![row.get(2)?],
+                },
+            });
+        }
+    }
+    Ok(receipt)
 }
 async fn candidate_state(
     c: &Connection,
@@ -1982,7 +2018,7 @@ async fn candidates(
         let total=tx.query(&format!("SELECT count(*) FROM rss_candidates WHERE {filter}"),params![media,media,command.clone(),command.clone(),q.status.clone(),q.status.clone()]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?;
         let mut rows=tx.query(&format!("SELECT id FROM rss_candidates WHERE {filter} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?"),params![media,media,command.clone(),command,q.status.clone(),q.status,i64::from(q.limit),i64::from(q.offset)]).await?;
         let mut ids=Vec::new();while let Some(r)=rows.next().await?{ids.push(Uuid::parse_str(&r.get::<String>(0)?).map_err(|_|bad())?)}drop(rows);
-        let mut items=Vec::new();for id in ids{items.push(candidate(&tx,id).await?.public)}
+        let mut items=Vec::new();for id in ids{items.push(public_candidate(&tx,id).await?)}
         bounded(ApiPage{items,total,limit:q.limit,offset:q.offset})
     }.await;
     finish(tx, outcome).await

@@ -75,7 +75,7 @@ Output (RFC 5545): UTF-8, CRLF line endings, content lines folded at 75 octets (
 
 ### Native feed access
 
-Native feeds use the same [host policy](host-api.md) as the JSON API. A disallowed host gets 403. Installed sessions require the same tab proof as library reads. Calendar offers authenticated TV and movie ICS snapshots. A live subscription requires a separate application key and the application endpoint below. Development builds without sign-in retain native copy and subscription links using the current origin and selected filters. The calendar body omits request host and forwarding headers.
+Native feeds use the same [host policy](host-api.md) as the JSON API. A disallowed host gets 403. Installed sessions require the same tab proof as library reads. Calendar offers authenticated TV and movie ICS snapshots. A live subscription requires a separate application key and the application endpoint below. **Subscribe to TV calendar** and **Subscribe to Movies calendar** build that link from the address you are browsing, including its URL base, and the current filters. Keys are stored hashed, so you paste the key. It stays masked until you choose **Show key**, and is forgotten when the section closes. TV links always include specials. Development builds without sign-in retain native copy and subscription links using the current origin and selected filters. The calendar body omits request host and forwarding headers.
 
 ## Application subscriptions
 

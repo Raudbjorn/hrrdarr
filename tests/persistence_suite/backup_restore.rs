@@ -1991,6 +1991,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_scan_transition = &source[start..end];
                 previous_scan_transition
             }
+            // 0174 owns only this table, its indexes and its admission trigger.
+            "rss_rejected_matches" => "DROP TABLE rss_rejected_matches;",
             // 0173 adds one column to metadata_consumers.
             "metadata_consumer_options" => "ALTER TABLE metadata_consumers DROP COLUMN options_json;",
             // 0172 adds two tables and the triggers that feed them, and touches nothing else.

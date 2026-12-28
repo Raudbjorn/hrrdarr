@@ -650,6 +650,10 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0173_metadata_consumer_options.sql"),
     ),
     (
+        "rss_rejected_matches",
+        include_str!("../../migrations/0174_rss_rejected_matches.sql"),
+    ),
+    (
         "scan_multiple_owners",
         include_str!("../../migrations/0175_scan_multiple_owners.sql"),
     ),
