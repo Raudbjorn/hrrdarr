@@ -190,7 +190,8 @@ ID is also the new file's ID.
 
 The TV original's file record keeps its reserved recovery path after recycling (it is the retirement
 receipt that snapshot mappings and journals reference); the recycle journal records where the bytes
-went. The emptied `.hrrdarr-replaced-*` directory stays as an ownership receipt.
+went. The emptied `.hrrdarr-replaced-*` directory is removed once the recycle row is complete; a
+directory that holds anything else stays. Rename plans leave the retired record out.
 
 ## CleanUpRecycleBin
 

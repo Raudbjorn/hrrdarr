@@ -257,7 +257,12 @@ test('provider wrappers preserve full scopes and credential omission, replacemen
     await updateProvider(id,{...base,revision:3,credentials:null});
     await testProvider(id);
     assert.deepEqual(await deleteProvider(id,4),{ok:true,data:undefined});
+    // Equal episode and movie IDs must select independent indexer tag scopes.
+    await listProviders(0,{media_type:'episode',id:1});
+    await listProviders(0,{media_type:'movie',id:1});
   });
+  assert.equal(calls[9][0],'/api/v1/providers?limit=25&offset=0&media_type=tv&search_target_id=1');
+  assert.equal(calls[10][0],'/api/v1/providers?limit=25&offset=0&media_type=movies&search_target_id=1');
   assert.equal(calls[0][0],'/api/v1/providers?limit=25&offset=25');
   assert.equal(calls[1][0],'/api/v1/providers/schema?media_type=movies&kind=indexer');
   assert.deepEqual(calls[3].slice(0,2),['/api/v1/providers','POST']);

@@ -40,6 +40,7 @@ impl Drop for Server {
 #[derive(Default)]
 struct Remote {
     origin: Mutex<String>,
+    local_tv: AtomicBool,
     /// Local directory that the `/remote` SABnzbd root maps to, per category.
     local_roots: Mutex<HashMap<String, PathBuf>>,
     queue: Mutex<Vec<Value>>,
@@ -101,7 +102,10 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
                 for slot in done {
                     let name = slot["filename"].as_str().unwrap();
                     let failed=s.fail_original.load(Ordering::SeqCst)&&!name.contains(".ALT");
-                    s.history.lock().unwrap().push(json!({"fail_message":"","loaded":false,"size":"1 MB","category":category,"pp":"D","retry":0,"script":"None","nzb_name":format!("{name}.nzb"),"download_time":1,"storage":format!("/remote/{category}/{name}"),"status":if failed {"Failed"}else{"Completed"},"completed":1700000000,"nzo_id":slot["nzo_id"],"downloaded":FILE_BYTES,"report":"","password":"","path":"/incomplete/x","postproc_time":1,"name":name,"url":"","md5sum":"","archive":false,"bytes":FILE_BYTES,"url_info":"","stage_log":[]}));
+                    let storage = if category=="tv" && s.local_tv.load(Ordering::SeqCst) {
+                        s.local_roots.lock().unwrap()[&category].join(&category).join(name).display().to_string()
+                    } else {format!("/remote/{category}/{name}")};
+                    s.history.lock().unwrap().push(json!({"fail_message":"","loaded":false,"size":"1 MB","category":category,"pp":"D","retry":0,"script":"None","nzb_name":format!("{name}.nzb"),"download_time":1,"storage":storage,"status":if failed {"Failed"}else{"Completed"},"completed":1700000000,"nzo_id":slot["nzo_id"],"downloaded":FILE_BYTES,"report":"","password":"","path":"/incomplete/x","postproc_time":1,"name":name,"url":"","md5sum":"","archive":false,"bytes":FILE_BYTES,"url_info":"","stage_log":[]}));
                 }
             }
             let slots: Vec<_> = s.queue.lock().unwrap().iter().filter(|v| matches(v, q, "cat", "filename")).cloned().collect();
@@ -443,6 +447,9 @@ async fn count(db: &Database, sql: &str) -> i64 {
 async fn usenet_flow(client: UsenetFixture) {
     let mut app = usenet_app("flow", client).await;
     if client == UsenetFixture::Sab {
+        // Exercise one direct loopback path alongside a mapped movie path on the same client.
+        app.state.local_tv.store(true, Ordering::SeqCst);
+        app.db.connect().await.unwrap().execute("DELETE FROM remote_path_mappings WHERE media_type='tv'",()).await.unwrap();
         enable_upload(&mut app).await;
     }
     let base = &app.base.clone();

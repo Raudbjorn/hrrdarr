@@ -41,6 +41,7 @@ ts-rs = { version = "=12.0.1", features = ["uuid-impl", "no-serde-warnings"] }
 argon2 = "=0.5.3"
 openidconnect = { version = "=4.1.0", default-features = false }
 subtle = "=2.6.1"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [dev-dependencies]
 rustix = { version = "=0.38.44", features = ["event"] }

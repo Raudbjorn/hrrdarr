@@ -121,6 +121,53 @@ pub struct LookupResult {
     pub title: String,
     pub year: Option<i64>,
     pub imdb_id: Option<String>,
+    /// The start of the provider's overview, when the search document carries one.
+    pub overview: Option<String>,
+    /// Network for a series, studio for a movie.
+    pub studio: Option<String>,
+    pub status: Option<String>,
+    /// Artwork route for the poster when the provider listed one; it may answer 404.
+    pub poster: Option<String>,
+    /// The library title that already has this identity.
+    pub library_id: Option<i64>,
+    /// Provider artwork for the artwork registry; never part of an API document.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
+}
+impl LookupResult {
+    fn new(
+        media_type: crate::api::MediaDomain,
+        external_id: i64,
+        title: String,
+        year: Option<i64>,
+        imdb_id: Option<String>,
+    ) -> Self {
+        Self {
+            media_type,
+            external_id,
+            title,
+            year,
+            imdb_id,
+            overview: None,
+            studio: None,
+            status: None,
+            poster: None,
+            library_id: None,
+            images: None,
+        }
+    }
+}
+/// Enough of an overview to tell titles apart, cut at a character boundary.
+fn excerpt(overview: Option<String>) -> Option<String> {
+    const MAX_CHARS: usize = 400;
+    let text = overview?;
+    let text = text.trim();
+    let mut short: String = text.chars().take(MAX_CHARS).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    (!short.is_empty()).then_some(short)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct SeriesDetails {
@@ -549,11 +596,17 @@ impl MetadataClient {
                 let id = parse_id(id)?;
                 return match self.series_in(id, language).await {
                     Ok(show) => Ok(vec![LookupResult {
-                        media_type: crate::api::MediaDomain::Tv,
-                        external_id: show.tvdb_id,
-                        title: show.title,
-                        year: show.year,
-                        imdb_id: show.imdb_id,
+                        overview: excerpt(show.overview),
+                        studio: show.network,
+                        status: show.status,
+                        images: show.images,
+                        ..LookupResult::new(
+                            crate::api::MediaDomain::Tv,
+                            show.tvdb_id,
+                            show.title,
+                            show.year,
+                            show.imdb_id,
+                        )
                     }]),
                     Err(MetadataError::NotFound) => Ok(vec![]),
                     Err(error) => Err(error),
@@ -915,6 +968,14 @@ struct Episode {
     overview: Option<String>,
     finale_type: Option<String>,
 }
+fn series_status(value: String) -> String {
+    match value.to_lowercase().as_str() {
+        "ended" => "ended",
+        "upcoming" => "upcoming",
+        _ => "continuing",
+    }
+    .into()
+}
 impl Show {
     fn summary(self) -> Result<LookupResult> {
         if self
@@ -925,8 +986,8 @@ impl Show {
         }
         identity(self.tvdb_id)?;
         text(&self.title, 1024, false)?;
-        canonical_scalar(self.network.clone())?;
-        canonical_scalar(self.status.clone())?;
+        let studio = canonical_scalar(self.network.clone())?;
+        let status = canonical_scalar(self.status.clone())?.map(series_status);
         canonical_country(self.original_country.clone())?;
         canonical_set(self.genres.clone())?;
         tv_original_language(self.original_language.clone())?;
@@ -940,11 +1001,17 @@ impl Show {
             })
             .transpose()?;
         Ok(LookupResult {
-            media_type: crate::api::MediaDomain::Tv,
-            external_id: self.tvdb_id,
-            title: self.title,
-            year,
-            imdb_id: imdb(self.imdb_id)?,
+            overview: excerpt(self.overview),
+            studio,
+            status,
+            images: title_images(self.images),
+            ..LookupResult::new(
+                crate::api::MediaDomain::Tv,
+                self.tvdb_id,
+                self.title,
+                year,
+                imdb(self.imdb_id)?,
+            )
         })
     }
     fn details(mut self) -> Result<SeriesDetails> {
@@ -975,13 +1042,7 @@ impl Show {
         let original_language = tv_original_language(self.original_language.take())?;
         let network = canonical_scalar(self.network.take())?;
         let original_country = canonical_country(self.original_country.take())?;
-        let status = canonical_scalar(self.status.take())?.map(|value| {
-            match value.to_lowercase().as_str() {
-                "ended" => "ended".into(),
-                "upcoming" => "upcoming".into(),
-                _ => "continuing".into(),
-            }
-        });
+        let status = canonical_scalar(self.status.take())?.map(series_status);
         let genres = canonical_set(self.genres.take())?;
         let runtime = self.runtime;
         let images = title_images(self.images.take());
@@ -1531,11 +1592,17 @@ impl MovieDetails {
     }
     fn summary(self) -> LookupResult {
         LookupResult {
-            media_type: crate::api::MediaDomain::Movies,
-            external_id: self.tmdb_id,
-            title: self.title,
-            year: self.year,
-            imdb_id: self.imdb_id,
+            overview: excerpt(self.description.overview),
+            studio: self.studio,
+            status: self.status,
+            images: self.images,
+            ..LookupResult::new(
+                crate::api::MediaDomain::Movies,
+                self.tmdb_id,
+                self.title,
+                self.year,
+                self.imdb_id,
+            )
         }
     }
 }
@@ -1543,13 +1610,13 @@ impl MovieDetails {
 #[cfg(test)]
 mod tests {
     fn found(title: &str, year: i64) -> LookupResult {
-        LookupResult {
-            media_type: crate::api::MediaDomain::Movies,
-            external_id: year,
-            title: title.into(),
-            year: Some(year),
-            imdb_id: None,
-        }
+        LookupResult::new(
+            crate::api::MediaDomain::Movies,
+            year,
+            title.into(),
+            Some(year),
+            None,
+        )
     }
     #[tokio::test]
     async fn a_trailing_year_ranks_the_title_search() {
@@ -2075,13 +2142,13 @@ mod tests {
         assert!(
             validate_results(
                 (0..101)
-                    .map(|id| LookupResult {
-                        media_type: crate::api::MediaDomain::Tv,
-                        external_id: id,
-                        title: "x".into(),
-                        year: None,
-                        imdb_id: None
-                    })
+                    .map(|id| LookupResult::new(
+                        crate::api::MediaDomain::Tv,
+                        id,
+                        "x".into(),
+                        None,
+                        None
+                    ))
                     .collect()
             )
             .is_err()

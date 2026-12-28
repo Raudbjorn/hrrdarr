@@ -119,7 +119,8 @@ try{
  // Search all: confirmation is explicit; the active pilot search is skipped, not duplicated.
  await search.getByRole('button',{name:'Search all',exact:true}).click();
  const confirm=search.getByRole('alertdialog',{name:'Search all missing episodes?'});
- await confirm.getByText(/every current monitored member of this list \(2 now; at most 1024\)/).waitFor();
+ // Larger lists now defer excess work instead of failing the entire request.
+ await confirm.getByText(/across this list \(2 now\), up to 1024 per batch/).waitFor();
  await confirm.getByRole('button',{name:'Cancel search all',exact:true}).click();
  assert.equal(await confirm.count(),0);
  assert.equal((await commandsFor('episode',episodes.second)).length,0,'Cancelling confirmation admits nothing');
