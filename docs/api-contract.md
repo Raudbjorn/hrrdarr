@@ -62,6 +62,7 @@ All paths below start with `/api/v1`. `{media}` is `tv` or `movies`; library `{b
 | PUT `/{base}/editor` | `LibraryEditor` | `LibraryItem[]` |
 | GET `/{media}/root-folders` | `RootQuery` | `ApiPage<RootFolder>` |
 | POST `/{media}/root-folders` | `RootInput` | `RootFolder` (201) |
+| GET `/{media}/root-folders/usage` | `RootUsageQuery` | `RootUsage` |
 | GET `/{media}/root-folders/{id}` | none | `RootFolder` |
 | DELETE `/{media}/root-folders/{id}` | none | empty (204; configuration only) |
 | GET `/{media}/remote-path-mappings` | `MappingQuery` | `ApiPage<Mapping>` |

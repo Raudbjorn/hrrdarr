@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { hashFor, importRootHash, type Route } from './routes';
+  import { confirmNewRoot, freeSpace } from './root-usage';
   import { checkRootPage, matchesRoot, validRoot } from './root-readback';
   import type { MediaDomain, RootFolder, UnmappedFolder, LookupResult, RescanCommand, RescanStatus } from './api.generated';
   import ImportProfile from './ImportProfile.svelte';
@@ -74,7 +75,7 @@
 
   function observationText(root: RootFolder): string {
     switch (root.observation) {
-      case 'available': return root.unmapped_folders === null ? 'Observed, but folder contents are unknown.' : `${root.unmapped_folders!.length} unmapped folder(s) found.`;
+      case 'available': return root.unmapped_folders === null ? 'Observed, but folder contents are unknown.' : root.unmapped_folders.length === 1 ? '1 unmapped folder.' : `${root.unmapped_folders.length} unmapped folders.`;
       case 'busy': return 'Too many concurrent folder scans; try again shortly.';
       case 'timeout': return 'The folder scan timed out; try again.';
       case 'limited': return 'This folder has too many entries to list safely.';
@@ -196,6 +197,9 @@
     if (rootLocked || batchRunning || !newRootPath.trim()) return;
     const scope = domain, previousTotal = rootsTotal;
     addingRoot = true; addRootError = ''; rootNotice = '';
+    const wanted = await confirmNewRoot(scope, newRootPath);
+    if (!alive) return;
+    if (!wanted) { addingRoot = false; return; }
     const result = await createRootFolder(scope, newRootPath.trim());
     if (!alive) return;
     addingRoot = false;
@@ -518,8 +522,8 @@
         <ul bind:this={rootList} tabindex="-1" class="collection" aria-label="Root folders">
           {#each roots as root (root.id)}
             <li>
-              <button aria-pressed={selectedRoot?.id === root.id} disabled={batchRunning || rootLocked || root.unmapped_folders === null} onclick={() => chooseRoot(root)}>
-                <span>{root.path}<small>{observationText(root)}</small></span>
+              <button aria-label={root.path} aria-describedby={`import-root-${root.id}`} aria-pressed={selectedRoot?.id === root.id} disabled={batchRunning || rootLocked || root.unmapped_folders === null} onclick={() => chooseRoot(root)}>
+                <span>{root.path} <small id={`import-root-${root.id}`}>{observationText(root)} {freeSpace(root)}</small></span>
               </button>
             </li>
           {/each}
