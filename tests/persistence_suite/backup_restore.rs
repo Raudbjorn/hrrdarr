@@ -1439,11 +1439,20 @@ async fn restore_by_id_applies_on_restart_retains_original_and_resumes_or_quaran
             scalar(&db, "SELECT count(*) FROM movies WHERE id=1").await,
             1
         );
-        // The snapshot truthfully captured its own command mid-run; worker start recovers it.
+        // This was 1 running row, which recovery then called an interrupted backup (#303). The
+        // archive proves its own command succeeded, so staging the restore records that.
         assert_eq!(
             scalar(
                 &db,
                 "SELECT count(*) FROM backup_commands WHERE status='running'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            scalar(
+                &db,
+                &format!("SELECT count(*) FROM backup_commands WHERE status='succeeded' AND backup_id='{id}' AND backup_name IS NOT NULL AND size_bytes>0")
             )
             .await,
             1
@@ -1468,7 +1477,24 @@ async fn restore_by_id_applies_on_restart_retains_original_and_resumes_or_quaran
     // Resume: an apply interrupted after the live database was moved aside finishes using the
     // recorded original directory instead of creating another one.
     let a = Instance::start(&files.db(), ApiLimits::default()).await;
-    assert_eq!(scalar(&a.db, "SELECT count(*) FROM backup_commands WHERE status='failed' AND error_code='interrupted'").await, 1, "never retried");
+    // Was 1 while the snapshot's own command was still restored as running.
+    assert_eq!(
+        scalar(
+            &a.db,
+            "SELECT count(*) FROM backup_commands WHERE status='failed'"
+        )
+        .await,
+        0
+    );
+    let (_, commands) = call(
+        &a.origin(),
+        "GET",
+        "/api/v1/system/backup-commands?limit=1",
+        None,
+    )
+    .await;
+    assert_eq!(commands["items"][0]["status"], "succeeded", "{commands}");
+    assert_eq!(commands["items"][0]["backup_id"], id.as_str());
     a.db.connect()
         .await?
         .execute(
@@ -1573,6 +1599,57 @@ async fn restore_by_id_applies_on_restart_retains_original_and_resumes_or_quaran
     Ok(())
 }
 
+#[tokio::test]
+async fn restored_scheduled_backup_is_recorded_as_succeeded_and_not_repeated() -> Result<(), Error>
+{
+    let files = Sandbox::new();
+    let a = Instance::start(&files.db(), ApiLimits::default()).await;
+    a.db.connect()
+        .await?
+        .execute("UPDATE backup_settings SET next_backup_at=1 WHERE id=1", ())
+        .await?;
+    assert!(a.driver.step().await.unwrap());
+    let (_, listed) = call(&a.origin(), "GET", "/api/v1/system/backups", None).await;
+    assert_eq!(listed["items"][0]["backup_type"], "scheduled", "{listed}");
+    let id = listed["items"][0]["id"].as_str().unwrap().to_owned();
+    let restore = format!("/api/v1/system/backups/{id}/restore");
+    let (got, staged) = call(&a.origin(), "POST", &restore, None).await;
+    assert_eq!(got, 202, "{staged}");
+    a.stop().await;
+    assert!(matches!(
+        backup::apply_pending_restore(&files.db()).await?,
+        RestoreOutcome::Applied { .. }
+    ));
+    {
+        let db = Database::open_local(files.db()).await?;
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM backup_settings WHERE next_backup_at IS NULL"
+            )
+            .await,
+            1,
+            "the next backup is dated from the restart"
+        );
+    }
+    let before = unix_now();
+    let a = Instance::start(&files.db(), ApiLimits::default()).await;
+    a.driver.step().await.unwrap();
+    // No duplicate alone could also mean the scheduler stopped after restore.
+    let scheduled_from = scalar(
+        &a.db,
+        "SELECT next_backup_at - interval_days * 86400 FROM backup_settings",
+    )
+    .await;
+    assert!((before..=unix_now()).contains(&scheduled_from));
+    let (_, commands) = call(&a.origin(), "GET", "/api/v1/system/backup-commands", None).await;
+    assert_eq!(commands["total"], 1, "{commands}");
+    assert_eq!(commands["items"][0]["status"], "succeeded", "{commands}");
+    assert_eq!(commands["items"][0]["backup_id"], id.as_str());
+    a.stop().await;
+    Ok(())
+}
+
 // ---- Isolated instance B: the real binary on a fresh data directory ----
 struct Process {
     child: std::process::Child,
@@ -1584,6 +1661,7 @@ impl Process {
         let file = std::fs::File::create(&output).unwrap();
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
             .env_clear()
+            .env("SQLITE_TMPDIR", directory)
             .env("HRRDARR_DATABASE_PATH", directory.join("instance.db"))
             .env("HRRDARR_BIND", "127.0.0.1:0")
             .env("HRRDARR_PROVIDER_KEY", KEY_HEX)
@@ -1817,6 +1895,9 @@ async fn restore_uploaded_backup(interrupted: bool) -> Result<(), Error> {
         assert_eq!(serde_json::from_slice::<Value>(&applied)?, staged);
         assert!(!pending.try_exists()?);
         assert_uploaded_library(&origin, &provider).await;
+        // The archive is not listed here, so its own command is absent rather than "interrupted".
+        let (_, commands) = call(&origin, "GET", "/api/v1/system/backup-commands", None).await;
+        assert_eq!(commands["total"], 0, "{commands}");
         b.stop();
     }
 

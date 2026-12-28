@@ -66,7 +66,7 @@
 <section aria-label="Recycle bin" aria-busy={loading||busy}>
   <h2>Recycle bin</h2>
   <nav aria-label="Recycle bin media"><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>TV</button><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>Movies</button></nav>
-  <p>When set, deleting a {domain==='tv'?'episode':'movie'} file moves it into this folder (inside a folder named after the {domain==='tv'?'series':'movie'}) instead of deleting it. Leave the path empty to delete files permanently; every deletion still asks for confirmation.</p>
+  <p>When set, deleting {domain==='tv'?'an episode':'a movie'} file moves it into this folder (inside a folder named after the {domain==='tv'?'series':'movie'}) instead of deleting it. Leave the path empty to delete files permanently; every deletion still asks for confirmation.</p>
   {#if loading}<p role="status">Loading recycle bin settings…</p>{/if}
   {#if busy}<p role="status">Saving recycle bin settings…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
