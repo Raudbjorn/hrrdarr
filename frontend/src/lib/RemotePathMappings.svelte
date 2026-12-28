@@ -74,7 +74,15 @@
       case 'mapping_local_directory_unavailable':
         return 'The local folder must exist and be accessible to hrrdarr.';
       case 'invalid_mapping_request':
-        return 'Enter a client host without a scheme or port and absolute paths.';
+        return 'Enter a client host and a path.';
+      case 'invalid_mapping_host':
+        return 'Enter the client host without a scheme, port or path.';
+      case 'invalid_mapping_remote_path':
+        return 'Enter the remote directory as an absolute path, such as /downloads, C:\\Downloads or \\\\server\\share.';
+      case 'invalid_mapping_local_path':
+        return 'Enter the local directory as an absolute path outside system folders.';
+      case 'mapping_local_directory_protected':
+        return "The local folder cannot be hrrdarr's data folder or be inside a library folder or recycle bin. Choose the folder where completed downloads arrive.";
       default:
         return fallback;
     }
@@ -94,6 +102,8 @@
     busy = writing = true;
     notice = error = '';
     preview = null;
+    // Host names never contain spaces; paths can.
+    if (!remove) host = host.trim();
     const input: MappingInput = { host, remote_path: remote, local_path: local };
     const result =
       remove && row
@@ -121,7 +131,7 @@
         uncertain === 'delete' && selected
           ? await fetchMapping(domain, selected.id)
           : await lookupMapping(domain, { host, remote_path: remote, local_path: local });
-      if (!result.ok && result.code !== 'mapping_not_found' && result.code !== 'invalid_mapping_request') {
+      if (!result.ok && result.code !== 'mapping_not_found' && result.status !== 400) {
         error = result.error;
         return;
       }
@@ -158,10 +168,10 @@
 
 <svelte:window onbeforeunload={event=>{if(dirty||writing||uncertain){event.preventDefault();event.returnValue='';}}} />
 
-<details class="surface" ontoggle={event=>{if(event.currentTarget.open&&!rows&&!busy)void read();}}>
+<details id="remote-path-mappings" class="surface" ontoggle={event=>{if(event.currentTarget.open&&!rows&&!busy)void read();}}>
   <summary>Remote path mappings{uncertain?' · Check pending change':dirty?' · Unsaved changes':''}</summary>
   <section aria-label="Remote path mappings">
-    <p>Map the download client's directory to the folder hrrdarr can read. If both use the same path, enter it twice. Each mapping applies to all clients on that host in the selected library.</p>
+    <p>Map the download client's directory to the folder hrrdarr can read. Loopback clients can use readable local paths directly. Other hosts require a mapping. Saving a mapping retries the imports that were blocked for lack of one. Each mapping applies to all clients on that host in the selected library.</p>
     {#if error}<p role="alert">{error}</p>{/if}
     {#if notice}<p role="status">{notice}</p>{/if}
     {#if busy}<p role="status">Checking mappings…</p>{/if}

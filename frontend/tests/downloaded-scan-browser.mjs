@@ -72,9 +72,12 @@ try {
  const tvDestination=join(tvRoot,tvFile);
  await entry(tvFile).getByText(`${tvDestination} (copy)`,{exact:true}).waitFor();
  await entry(tvFile).getByText('complete',{exact:true}).waitFor();
- await entry('readme.nfo').getByText('unsupported_file_type',{exact:true}).waitFor();
+ // Entry reasons now display the user-facing explanation instead of the API code.
+ await entry('readme.nfo').getByText('Not a supported media file',{exact:true}).waitFor();
  assert.ok(existsSync(tvDestination)&&existsSync(join(tvFolder,tvFile)),'Copy imports the file and keeps the source');
  assert.deepEqual(readFileSync(tvDestination),readFileSync(join(tvFolder,tvFile)));
+ // Library detail collapses absolute paths under the relative filename.
+ await libraryDetail.locator('details').filter({hasText:tvDestination}).locator('summary').filter({hasText:/^Full path$/}).click();
  await libraryDetail.getByText(tvDestination,{exact:true}).waitFor();
  const tvParent=await api('get',`/api/v1/tv/downloaded-scan-commands/${tvScan.body.id}`);
  assert.deepEqual([tvParent.status,tvParent.outcome,tvParent.counts.imported],['succeeded','success',1]);
@@ -121,8 +124,8 @@ try {
  await libraryType('tv');await panel.getByRole('heading',{name:'New TV scan',exact:true}).waitFor();
  await pathInput.fill(join(sources,'unmatched'));await pathInput.press('Enter');
  await summary('Finished without importing anything (0 imported, 2 rejected');
- await entry('Unknown.Show.S01E01.1080p.WEB-DL.flv').getByText('no_library_match',{exact:true}).waitFor();
- await entry('notes.txt').getByText('unsupported_file_type',{exact:true}).waitFor();
+ await entry('Unknown.Show.S01E01.1080p.WEB-DL.flv').getByText('No title in the library matches this name',{exact:true}).waitFor();
+ await entry('notes.txt').getByText('Not a supported media file',{exact:true}).waitFor();
  await pathInput.fill(join(sources,'does-not-exist'));await scanButton.click();
  await summary('Finished: the path does not exist. Nothing was imported.');
  await detail.getByText('The path was not found, so there are no entries.',{exact:true}).waitFor();

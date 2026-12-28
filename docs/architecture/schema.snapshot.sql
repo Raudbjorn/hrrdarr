@@ -2597,7 +2597,8 @@ CREATE TABLE wanted_search_receipts (
  skipped_active INTEGER NOT NULL CHECK(typeof(skipped_active)='integer' AND skipped_active BETWEEN 0 AND 1024),
  admitted INTEGER NOT NULL CHECK(typeof(admitted)='integer' AND admitted BETWEEN 0 AND 1024),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
- expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991),
+ expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991), deferred INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(deferred)='integer' AND deferred BETWEEN 0 AND 4294967295),
  CHECK(matched=admitted+skipped_active),
  CHECK(expires_at>created_at)
 );
@@ -3354,7 +3355,7 @@ CREATE TRIGGER downloaded_scan_transition BEFORE UPDATE ON downloaded_scan_comma
  SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id AND EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.candidate_id=NEW.candidate_id AND p.id!=NEW.id AND (p.status IN ('queued','running','retry_wait') OR (p.id NOT IN (WITH RECURSIVE ancestry(id,previous,depth) AS (SELECT id,supersedes_command_id,1 FROM downloaded_scan_commands WHERE id=NEW.supersedes_command_id UNION ALL SELECT a.id,a.supersedes_command_id,x.depth+1 FROM downloaded_scan_commands a JOIN ancestry x ON a.id=x.previous WHERE x.depth<1024) SELECT id FROM ancestry) AND p.coverage_state IN ('complete','incomplete')))) THEN RAISE(ABORT,'tracked receipt requires explicit scan lineage') END;
  SELECT CASE WHEN NEW.supersedes_command_id IS NOT NULL AND NEW.candidate_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands p WHERE p.id=NEW.supersedes_command_id AND p.candidate_id=NEW.candidate_id AND p.coverage_state='incomplete') THEN RAISE(ABORT,'scan successor candidate changed') END;
  SELECT CASE WHEN NEW.inventory_revision!=OLD.inventory_revision AND (NEW.status!='running' OR NEW.cancel_requested!=0 OR (json_type(NEW.inventory_json,'$.version') IS NOT 'integer' OR json_extract(NEW.inventory_json,'$.version') IS NOT 1) OR NOT EXISTS(SELECT 1 FROM downloaded_scan_inventory_size s WHERE s.id=NEW.id AND NEW.inventory_count=s.child_count AND NEW.inventory_bytes=s.bytes+coalesce(length(CAST(NEW.inventory_json AS BLOB)),0)-coalesce(length(CAST(OLD.inventory_json AS BLOB)),0) AND s.member_count<=20000 AND s.expected_count<=20000 AND s.bytes+coalesce(length(CAST(NEW.inventory_json AS BLOB)),0)-coalesce(length(CAST(OLD.inventory_json AS BLOB)),0)<=67108864)) THEN RAISE(ABORT,'scan inventory must publish completely') END;
- SELECT CASE WHEN NEW.inventory_revision!=OLD.inventory_revision AND (EXISTS(SELECT 1 FROM downloaded_scan_children c WHERE c.command_id=NEW.id AND c.selected=1 AND c.series_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id)) OR (SELECT count(DISTINCT coalesce(series_id,movie_id)) FROM downloaded_scan_children WHERE command_id=NEW.id AND selected=1)>1) THEN RAISE(ABORT,'scan inventory requires complete single owner membership') END;
+ SELECT CASE WHEN NEW.inventory_revision!=OLD.inventory_revision AND (EXISTS(SELECT 1 FROM downloaded_scan_children c WHERE c.command_id=NEW.id AND c.selected=1 AND c.series_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id)) OR (NEW.candidate_id IS NOT NULL AND (SELECT count(DISTINCT coalesce(series_id,movie_id)) FROM downloaded_scan_children WHERE command_id=NEW.id AND selected=1)>1)) THEN RAISE(ABORT,'scan inventory requires complete single owner membership') END;
  SELECT CASE WHEN NEW.inventory_revision!=OLD.inventory_revision AND NEW.candidate_id IS NOT NULL AND (NOT EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=NEW.id) OR EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.candidate_id AND NOT EXISTS(SELECT 1 FROM downloaded_scan_coverage v WHERE v.command_id=NEW.id AND v.episode_id=e.episode_id))) THEN RAISE(ABORT,'scan expected coverage must be complete') END;
  SELECT CASE WHEN NEW.cleanup_resume_generation NOT IN (OLD.cleanup_resume_generation,OLD.cleanup_resume_generation+1) OR (NEW.cleanup_resume_generation=OLD.cleanup_resume_generation+1 AND (NEW.cleanup_resume_requested!=1 OR OLD.cleanup_resume_requested!=0 OR OLD.cleanup_state!='pending')) OR (NEW.cleanup_resume_requested>OLD.cleanup_resume_requested AND NEW.cleanup_resume_generation!=OLD.cleanup_resume_generation+1) THEN RAISE(ABORT,'invalid cleanup resume generation') END;
  SELECT CASE WHEN OLD.cleanup_state IN ('complete','retained') AND (NEW.cleanup_state IS NOT OLD.cleanup_state OR NEW.cleanup_json IS NOT OLD.cleanup_json OR NEW.cleanup_resume_generation IS NOT OLD.cleanup_resume_generation OR NEW.cleanup_resume_requested IS NOT OLD.cleanup_resume_requested) THEN RAISE(ABORT,'settled cleanup is immutable') END;
@@ -3498,6 +3499,30 @@ WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL AND NEW.started_a
 BEGIN
     UPDATE health_lifecycle SET next_scheduled_at=NEW.completed_at+21600
     WHERE id=1 AND epoch=NEW.epoch;
+END;
+CREATE TRIGGER health_season_folder_delete AFTER DELETE ON library_settings WHEN OLD.season_folder=1 BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
+END;
+CREATE TRIGGER health_season_folder_format AFTER UPDATE OF season_folder_format ON naming_settings WHEN NEW.domain='tv' AND NEW.season_folder_format IS NOT OLD.season_folder_format BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
+END;
+CREATE TRIGGER health_season_folder_insert AFTER INSERT ON library_settings WHEN NEW.season_folder=1 BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
+END;
+CREATE TRIGGER health_season_folder_update AFTER UPDATE OF season_folder ON library_settings WHEN NEW.season_folder IS NOT OLD.season_folder BEGIN
+ UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
+   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=9007199254740991);
+ UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
+ WHERE scope='tv' AND check_key='season_folder_naming' AND generation<9007199254740991;
 END;
 CREATE TRIGGER health_transition_attempt BEFORE INSERT ON health_transitions WHEN NEW.command_attempt NOT BETWEEN 1 AND 3 BEGIN SELECT RAISE(ABORT,'health transition requires an attempt'); END;
 CREATE TRIGGER health_transition_immutable BEFORE UPDATE ON health_transitions BEGIN SELECT RAISE(ABORT,'health transition is immutable'); END;

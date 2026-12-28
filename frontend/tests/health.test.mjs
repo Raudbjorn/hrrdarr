@@ -31,7 +31,7 @@ test('health failures remain Result errors and never automatically retry mutatio
  }finally{globalThis.fetch=old;}
 });
 test('manual health tracking reads bounded pages and verifies every requested generation in one epoch',async()=>{
- const {getHealthRequestObservation,healthRequestObserved}=await import('../src/lib/api.ts');
+ const {getHealthRequestObservation,healthRequestObserved,healthRequestProgress}=await import('../src/lib/api.ts');
  const epoch='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
  const checks=Array.from({length:18},(_,n)=>({identity:{scope:n<9?'movies':'tv',check_key:`check_${String(n).padStart(2,'0')}`},generation:3,observed_generation:3,observed_epoch:epoch,evaluation:'current',last_error:null}));
  const identities=checks.map(check=>check.identity);
@@ -54,6 +54,12 @@ test('manual health tracking reads bounded pages and verifies every requested ge
    const changed=structuredClone(result.data);Object.assign(changed.checks[17],patch);assert.equal(healthRequestObserved(admission,changed,epoch),false);
   }
   assert.equal(healthRequestObserved(admission,result.data,'new'),false);
+  // A failed check still waits while its batch retries; afterwards it is the request's outcome.
+  const progress=(patch,observed=epoch)=>{const changed=structuredClone(result.data);Object.assign(changed.checks[17],patch);const {waiting,failed}=healthRequestProgress(admission,changed,observed);return [waiting,failed.map(token=>token.identity.check_key)];};
+  assert.deepEqual(progress({}),[0,[]]);
+  assert.deepEqual(progress({last_error:'check_failed',evaluation:'failed',pending_reasons:4}),[1,[]]);
+  assert.deepEqual(progress({last_error:'check_failed',evaluation:'failed',pending_reasons:0}),[0,['check_17']]);
+  assert.deepEqual(progress({},'new'),[18,[]]);
   for(failure of ['http','epoch','registry','missing'])assert.equal((await getHealthRequestObservation(page(0))).ok,false,failure);
   failure='';reads=0;assert.equal((await getHealthRequestObservation()).ok,true);assert.equal(reads,2);
   reads=0;assert.equal((await getHealthRequestObservation({...page(0),total:129})).ok,false);assert.equal(reads,0);

@@ -29,9 +29,10 @@ A deletion is checked by looking up the original ID in the selected library.
 Hosts are canonical DNS/IDNA or IP addresses, compared without case; ports, schemes,
 credentials and URL paths are rejected. Paths are bounded to 4096 UTF-8 bytes.
 Remote paths support absolute POSIX paths, Windows drive roots, UNC roots, and mixed
-Windows separators. Relative POSIX/Windows prefixes can be configured for reverse
-translation; as in the references, forward containment requires both paths rooted,
-so relative forward inputs remain unchanged. Traversal, control characters, drive-relative paths and Windows
+Windows separators. A create or update with a relative remote directory is refused with
+`invalid_mapping_remote_path`: clients report absolute paths, so it could never match.
+Relative rows saved by earlier versions or copied from a snapshot stay readable and removable
+and still apply to reverse translation; forward translation leaves relative inputs unchanged. Traversal, control characters, drive-relative paths and Windows
 alternate-data-stream/device syntax are rejected. Repeated/trailing separators are
 normalized. POSIX comparison is case-sensitive; Windows comparison uses componentwise
 Unicode lowercase, preserving original suffix bytes. Exact .NET invariant casing
@@ -54,6 +55,15 @@ The shared filesystem worker pool retains its permit until a timed-out kernel ca
 actually ends. Unavailable directories, timeout and worker saturation return 422.
 A saved mapping is configuration, not evidence that a mount remains available.
 
+Create and update also refuse `/dev`, `/etc` and `/sys`, and return 422
+`mapping_local_directory_protected` when the local directory is hrrdarr's data directory, or
+is or lies inside a root folder, title folder or recycle bin of either library. Otherwise
+completed downloads would be found, and imported from, inside the library. A directory that only
+*contains* a library, such as a shared `/data` mount, is accepted. The check compares saved paths as
+text when the mapping is written; a root folder added later does not change existing mappings.
+Refused fields have their own codes (`invalid_mapping_host`, `invalid_mapping_remote_path`,
+`invalid_mapping_local_path`), and every error carries a readable message.
+
 ## Provider and import boundary
 
 `POST /api/v1/providers/{id}/path-preview` accepts `media_type` and `remote_path`.
@@ -69,7 +79,19 @@ That preview still enforces source identity, no-follow traversal, target ownersh
 and destination constraints. Translation alone grants no filesystem authority.
 This endpoint does not bypass durable client submissions. Automatic download processing
 now consumes these mappings separately: it resolves each completed download's client path
-remote-to-local. `path_mapping_missing` means no usable mapping was found.
+remote-to-local. Loopback clients (localhost, 127.0.0.0/8 and ::1) may use an existing local
+path directly. No identity mapping is needed. All other hosts require a mapping even when
+the reported path also exists here. This prevents a remote client from selecting local files.
+A missing mapping blocks the import with `path_mapping_missing` when direct use is unavailable.
+The importer still validates readability, ownership and file identity.
+
+The saved and draft tests for qBittorrent, SABnzbd and NZBGet return `unresolved_folders` pairs
+with the media domain and the client folder, or null when the folder could not be determined.
+Test probes the configured directory. A particular job may report a different path.
+Queue and receipt views allow a manual retry. Saving a mapping checks the newest 100 eligible
+path-blocked receipts in that domain and retries those for the same host.
+Receipts held by a downloaded-folder
+scan are left to that scan.
 `path_mapping_changed` means the captured mapping failed revalidation while recording
 a preparation failure. A newer revision can still match the same host and remote path
 (`src/commands/processing.rs`; see `docs/download-processing.md`).

@@ -373,7 +373,8 @@ export function addLibrary(domain: MediaDomain, id: number, path: string, settin
 }
 export const findLibraryByExternalId = (domain: MediaDomain, externalId: number) => validId(externalId) ? request<LibraryPage>(`${collection(domain)}?limit=1&${domain === 'tv' ? 'tvdb_id' : 'tmdb_id'}=${externalId}`, undefined, undefined, true) : invalid<LibraryPage>();
 export const updateLibrary = (domain: MediaDomain, id: number, patch: LibraryPatch) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, patch, 'PUT', true) : invalid<LibraryItem>();
-export const listEpisodes = (seriesId: number, offset = 0) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=25&offset=${offset}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
+export const EPISODE_PAGE_SIZE = 25;
+export const listEpisodes = (seriesId: number, offset = 0, descending = false) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=${EPISODE_PAGE_SIZE}&offset=${offset}${descending ? '&descending=true' : ''}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) ? request<string[]>(`/api/v1/movies/${movieId}/alternative-titles`, undefined, undefined, true) : invalid<string[]>();
 /** Descriptive facts of a library movie: titles, overview, certification, ratings and artwork routes. Read-only. */
 export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
@@ -401,7 +402,7 @@ export const reconcileManualImports = (operationIds: string[]) => validManualImp
   ? request<ManualImportReconciliation[]>('/api/v1/manual-import/commands/reconcile', {operation_ids: operationIds}, 'POST', true)
   : Promise.resolve<Result<ManualImportReconciliation[]>>({ok: false, error: 'Choose 1–100 distinct operation IDs.'});
 
-export const listProviders = (offset = 0) => request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}`, undefined, undefined, true);
+export const listProviders = (offset = 0, target?:MediaTarget) => target && !validId(target.id) ? invalid<ApiPage<Provider>>() : request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}${target?`&media_type=${target.media_type==='episode'?'tv':'movies'}&search_target_id=${target.id}`:''}`, undefined, undefined, true);
 export const listQueueClients = (offset: number, media?:MediaDomain) =>
   request<ApiPage<Provider>>(`/api/v1/providers?enabled_clients=true&limit=4&offset=${offset}${media?'&media_type='+media:''}`, undefined, undefined, true);
 export const getProviderSchema = (media: MediaDomain, kind: ProviderKind) => request<ProviderSchema>(`/api/v1/providers/schema?${new URLSearchParams({media_type: media, kind})}`, undefined, undefined, true);
@@ -750,7 +751,7 @@ export async function readDownloadHandling(providerId?: string): Promise<Result<
 }
 
 // Native health is scoped by registry identity, never by a synthetic media ID.
-import type { HealthScope, HealthSnapshot, HealthAdmission, HealthCommand, HealthTransitions, CommandStatus } from './api.generated';
+import type { HealthScope, HealthSnapshot, HealthAdmission, HealthSelectionToken, HealthCommand, HealthTransitions, CommandStatus } from './api.generated';
 const healthScope = (scope:HealthScope) => ['all','tv','movies','system'].includes(scope);
 const healthOffset = (value:number,max:number) => Number.isSafeInteger(value)&&value>=0&&value<=max;
 const invalidHealth = <T>():Promise<Result<T>> => Promise.resolve({ok:false,error:'Invalid health scope, identifier or pagination.'});
@@ -812,6 +813,19 @@ export async function getHealthOverview(scope:HealthScope):Promise<Result<Health
 }
 export function healthRequestObserved(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):boolean {
   return !!observation&&observation.epoch===epoch&&admission.selection.every(token=>observation.checks.some(check=>healthIdentity(check.identity)===healthIdentity(token.identity)&&check.observed_generation!==null&&check.observed_generation>=token.generation&&check.observed_epoch===epoch&&check.evaluation==='current'&&!check.last_error));
+}
+/** Counts the checks of a request that still wait, and those that ended without a result. */
+export function healthRequestProgress(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):{waiting:number;failed:HealthSelectionToken[]} {
+  let waiting=0;
+  const failed:HealthSelectionToken[]=[];
+  for(const token of admission.selection) {
+    if(healthRequestObserved({...admission,selection:[token]},observation,epoch))continue;
+    const check=observation?.epoch===epoch?observation.checks.find(item=>healthIdentity(item.identity)===healthIdentity(token.identity)):undefined;
+    // A retry keeps the pending bits, so an error without them is final for this request.
+    if(check?.last_error&&check.pending_reasons===0)failed.push(token);
+    else waiting++;
+  }
+  return {waiting,failed};
 }
 export const createHealthCommand = (scope:HealthScope) => healthScope(scope)?request<HealthAdmission>('/api/v1/health/commands',{scope,priority:'normal'},'POST',true):invalidHealth<HealthAdmission>();
 export const listHealthCommands = (scope:HealthScope='all',offset=0,status:CommandStatus|''='') => {

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
 	calendarClock,
+	episodeAirDate,
 	addDays,
 	addMonths,
 	daysBetween,
@@ -460,4 +461,14 @@ test('subscription links use the application feed, its own filter names and the 
   assert.deepEqual(movies.getAll('releaseTypes'), ['digitalRelease', 'physicalRelease']);
   assert.equal(movies.has('unmonitored') || movies.has('asAllDay'), false);
   assert.equal(link('movies', { releaseTypes: [] }), null);
+});
+
+test("episode instants follow display settings while air dates stay civil", () => {
+  const clock=calendarClock({locale:"en-US",time_zone:"America/New_York",date_style:"short",time_style:"twelve"});
+  const now=Date.parse("2026-03-01T00:00:00Z");
+  for (const utc of ["2026-03-01 01:00:00","2026-03-01T01:00:00Z"]) {
+    assert.deepEqual(episodeAirDate(utc,null,clock,now),{label:"2/28/26 08:00 PM",future:true});
+  }
+  assert.deepEqual(episodeAirDate(null,"2026-03-01",clock,now),{label:"3/1/26",future:true});
+  assert.equal(episodeAirDate("invalid",null,clock,now),null);
 });

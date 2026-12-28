@@ -58,8 +58,9 @@ pub(super) async fn one(State(app): State<Application>, query: RawQuery) -> Resu
         .map_err(|e| Failure(e.0))?;
     let mut output = Output::default();
     for item in plan.items {
+        // A file without a name to rename it to is not a rename; the others still are.
         let (Some(existing), Some(new)) = (item.existing_path, item.new_path) else {
-            return Err(Failure(StatusCode::UNPROCESSABLE_ENTITY));
+            continue;
         };
         output.push(
             json!({"id":wire_id(item.movie_file_id)?,"movieId":wire_id(item.movie_id)?,
@@ -88,11 +89,10 @@ async fn tv(app: &Application, series: Vec<i64>, season: Option<i64>) -> Result 
     });
     let mut output = Output::default();
     for f in plan.files {
-        if f.unchanged {
+        // Only renames that can run are listed. One file that cannot be named, or whose name is
+        // taken, must not hide the rest of the series.
+        if f.status != Some(plan::RenameStatus::Change) {
             continue;
-        }
-        if f.status == Some(plan::RenameStatus::Blocked) {
-            return Err(Failure(StatusCode::CONFLICT));
         }
         let existing = plan::relative(&f.root, &f.old_abs);
         let new = f
@@ -100,7 +100,7 @@ async fn tv(app: &Application, series: Vec<i64>, season: Option<i64>) -> Result 
             .as_deref()
             .and_then(|p| plan::relative(&f.root, p));
         let (Some(existing), Some(new), Some(season)) = (existing, new, f.season) else {
-            return Err(Failure(StatusCode::UNPROCESSABLE_ENTITY));
+            continue;
         };
         let episodes = f
             .episode_numbers
