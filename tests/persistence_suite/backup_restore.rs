@@ -1893,12 +1893,23 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         // migration as latest, so 0092 (download_client_capacity) broke it; each new migration
         // now adds the SQL that removes its own objects here.
         let previous_bounds;
+        let previous_scan_transition;
         let previous_ownership;
         let previous_identity;
         let previous_placement;
         let previous_detail_facts;
         let previous_episode_file_delete;
         let undo = match name.as_str() {
+            // 0174 only redefines the scan transition trigger; restore 0057's.
+            "scan_multiple_owners" => {
+                let source = include_str!("../../migrations/0057_scan_media.sql");
+                let start = source
+                    .find("DROP TRIGGER downloaded_scan_transition;")
+                    .unwrap();
+                let end = source.find("-- The current-byte view includes").unwrap();
+                previous_scan_transition = &source[start..end];
+                previous_scan_transition
+            }
             // 0173 adds one column to metadata_consumers.
             "metadata_consumer_options" => "ALTER TABLE metadata_consumers DROP COLUMN options_json;",
             // 0172 adds two tables and the triggers that feed them, and touches nothing else.

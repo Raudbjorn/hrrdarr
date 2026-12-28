@@ -5,7 +5,7 @@ import {
   scanPathProblem, validateScanForm, createPendingScan, encodePendingScans, decodePendingScans, addPendingScan,
   removePendingScan, commandMatches, classifyAdmission, classifyReadback, validScanCommand, pollDelay, shouldPoll,
   canCancelScan, resumeRequest, resumeFailureMessage, completionOwners, describeScan,
-  describeCleanup, describeCoverage, cleanupResumeRequest, cleanupResumeFailureMessage,
+  describeCleanup, scanReasonText, describeCoverage, cleanupResumeRequest, cleanupResumeFailureMessage,
   trackedProblem, successorRequest, successorConfirmation, admissionFailureMessage, trackingProviders,
 } from '../src/lib/downloaded-scan-state.ts';
 
@@ -163,6 +163,12 @@ test('summaries distinguish success, zero-import, missing path, cancellation and
 const cleanup = (overrides = {}) => ({
   state: 'not_needed', phase: null, reason: null, removed: 0, error_code: null, resume_generation: 0, resume_requested: false,
   recovery_required: false, ...overrides,
+});
+
+test('entry reasons read as sentences and an unknown code is never hidden', () => {
+  assert.match(scanReasonText('filename_target_mismatch'), /different titles/);
+  assert.match(scanReasonText('quality_profile_unconfigured'), /no quality profile/);
+  assert.equal(scanReasonText('something_new'), 'something_new');
 });
 
 test('cleanup and coverage summaries use static reasons and never imply recovery that is not required', () => {

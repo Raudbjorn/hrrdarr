@@ -137,14 +137,15 @@ Everything below runs on the worker, never in an HTTP request, with a 30-second 
 2. For every file: the immediate owner is resolved (`resolve_scan_owner`, cached per normalized
    title/year), then `warm_scan_file` and `evaluate_scan_file` decide quality, members and revision.
    Deterministic evaluator outcomes are visible child rejections, not command failures. Storage,
-   timeout and cap codes are infrastructure failures. For a folder source the folder name is passed
-   as release identity for every nested file; a file source has none.
+   timeout and cap codes are infrastructure failures. See [Release folders](#release-folders) for
+   the folder name used as release identity; a file source has none.
 3. Eligible files are observed on a blocking thread (`scan::observe`: media probe, sibling
    multipart, working folder, free space). Observation rejections become child reasons.
 4. Ranking is deterministic: hardlink aliases of one inode keep only the best candidate
    (`duplicate_source_identity`); `select_scan_files` then picks a non-overlapping set
-   (`superseded_by_better_file` for the rest). A folder whose selected files name more than one
-   library owner fails with `scan_multiple_owners` instead of importing partially.
+   (`superseded_by_better_file` for the rest). An untracked folder may select files of several
+   library owners (migration 0174). A tracked receipt authorizes one owner, so more than one fails
+   with `scan_multiple_owners`.
 5. The anchored inventory is re-verified (`verify_before_publish`) before the transaction.
 6. One `IMMEDIATE` transaction: re-checks the parent fence (`running`, same `run_generation`,
    `inventory_revision` 0, `cancel_requested` 0), re-evaluates every selected file against its
@@ -156,6 +157,17 @@ Everything below runs on the worker, never in an HTTP request, with a 30-second 
 After revision 1, input, inventory, selection, membership and destination are immutable (enforced by
 the 0054 triggers). Files that appear later are never discovered by this command, and a restart
 never re-enumerates. A separate request is required for new files.
+
+### Release folders
+
+A scan can name one release folder or a container such as a client's completed-downloads folder.
+In an untracked scan each file's release folder is the nearest folder, up to and including the
+scanned one, whose name has a title plus numbering or a year. Folders that name no release (`tv`,
+`Season 1`, `Subs`) are passed over. A scanned folder whose name has no numbering, year or quality
+is a container: it does not contradict a file that carries its own title, and only supplies the
+title of a file that has none. The file name and its release folder must still agree.
+
+A tracked scan names one download, so its scanned folder remains the identity of every file.
 
 ### TV season folders
 
@@ -333,7 +345,10 @@ failed child), one checkpoint per worker turn, before the parent settles:
    semantics (`AT_REMOVEDIR`) only after its own contents were pruned, so the kernel refuses any
    non-empty directory. No file is ever removed, nothing unknown is entered, nothing above the
    scanned folder is touched. The scanned folder itself is removed last if it became empty.
-3. **settled**: `complete` (the folder is gone) or `retained` with one static reason, in priority
+   When the scanned folder is a [container](#release-folders), only the release folders of
+   imported files (and what they contain) are removed. The scanned folder, category folders and
+   unrelated empty folders are entered but kept.
+3. **settled**: `complete` (every folder the scan may remove is gone) or `retained` with one static reason, in priority
    order `path_denied`, `unimported_media` (an inventory media file that this scan did not import,
    including samples and rejected media), `archive_leftovers` (`rar`, `rNN`, `zip`, `7z`, ...),
    `unknown_leftovers` (anything else, including entries that appeared later); or `cancelled`

@@ -213,6 +213,45 @@ async fn observe(c: &Connection, claim: &ScanClaim, key: &str, s: State) -> Resu
     Ok(())
 }
 
+/// Directories the scan may enter but not remove. When the scanned folder is itself a release,
+/// everything it emptied goes. When it only holds releases, just the release folders that were
+/// imported go: the folder itself, categories and unrelated empty folders belong to the user.
+fn kept_directories<'a>(
+    root: Option<&str>,
+    imported: &[(String, Option<String>)],
+    directories: impl Iterator<Item = &'a String>,
+    tv: bool,
+) -> HashSet<String> {
+    let Some(root) = root else {
+        return HashSet::new();
+    };
+    if !crate::search::parser::plain_folder(root, tv)
+        || imported.iter().any(|(_, f)| f.as_deref() == Some(root))
+    {
+        return HashSet::new();
+    }
+    let releases: HashSet<&str> = imported
+        .iter()
+        .filter_map(|(path, folder)| {
+            let folder = folder.as_deref()?;
+            ancestors(path).find(|dir| dir.rsplit('/').next() == Some(folder))
+        })
+        .collect();
+    directories
+        .filter(|dir| {
+            !releases.contains(dir.as_str()) && !ancestors(dir).any(|d| releases.contains(d))
+        })
+        .cloned()
+        .chain([String::new()])
+        .collect()
+}
+/// Parent directories of a relative path, nearest first, excluding the scanned folder.
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(path.rsplit_once('/').map(|(dir, _)| dir), |dir| {
+        dir.rsplit_once('/').map(|(parent, _)| parent)
+    })
+}
+
 async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<CleanupPlan> {
     let number = |v: String| v.parse::<u64>().map_err(|_| bad());
     let generation =
@@ -245,6 +284,27 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
         );
     }
     drop(rows);
+    let tv = s.media == MediaDomain::Tv;
+    let mut imported = Vec::new();
+    let mut rows = c
+        .query(
+            "SELECT relative_path,json_extract(decision_json,'$.proof.folder_name') FROM downloaded_scan_children WHERE command_id=? AND disposition='imported' AND resolved_mode='move' LIMIT ?",
+            params![key, MAX_ROWS],
+        )
+        .await?;
+    while let Some(r) = rows.next().await? {
+        imported.push((r.get::<String>(0)?, r.get::<Option<String>>(1)?));
+    }
+    drop(rows);
+    // Private move directories are added below and are always removable.
+    let keep = kept_directories(
+        std::path::Path::new(&s.path)
+            .file_name()
+            .and_then(|n| n.to_str()),
+        &imported,
+        known_dirs.keys(),
+        tv,
+    );
     let mut rows = c
         .query(
             "SELECT c.operation_id,json_extract(j.stage_json,'$.quarantine.dev'),json_extract(j.stage_json,'$.quarantine.ino'),j.stage_json -> '$.quarantine_generation',c.relative_path
@@ -271,7 +331,6 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
         );
     }
     drop(rows);
-    let tv = s.media == MediaDomain::Tv;
     let mut unimported_media = HashSet::new();
     let mut rows = c
         .query(
@@ -294,6 +353,7 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
         root: s.root,
         parent: s.parent,
         known_dirs,
+        keep,
         unimported_media,
         resumed,
         deadline: Instant::now() + CLEANUP_BUDGET,

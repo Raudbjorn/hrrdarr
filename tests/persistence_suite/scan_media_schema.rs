@@ -255,10 +255,15 @@ async fn schema57_actual56_preserves_published_rows_rollback_backup_and_reopen()
         .get(0)?;
     let delta = "+coalesce(length(CAST(NEW.inventory_json AS BLOB)),0)-coalesce(length(CAST(OLD.inventory_json AS BLOB)),0)";
     assert_eq!(transition.matches(delta).count(), 2);
+    // 0174 (#309) limits the single-owner rule to scans with a captured receipt, so an untracked
+    // downloads folder can hold several titles. That clause is the only other permitted change.
+    let owners = "(SELECT count(DISTINCT coalesce(series_id,movie_id)) FROM downloaded_scan_children WHERE command_id=NEW.id AND selected=1)>1)";
+    let scoped = format!("(NEW.candidate_id IS NOT NULL AND {owners})");
+    assert_eq!(transition.matches(&scoped).count(), 1);
     assert_eq!(
-        transition.replace(delta, ""),
+        transition.replace(delta, "").replace(&scoped, owners),
         original_transition,
-        "only pending-envelope accounting changes the original transition authority"
+        "only envelope accounting and receipt-scoped ownership change the transition authority"
     );
     // The immutable historical publication count stays exact; current retained bytes now include its envelope.
     let old_bytes = scalar(&c, "SELECT inventory_bytes FROM downloaded_scan_commands").await?;

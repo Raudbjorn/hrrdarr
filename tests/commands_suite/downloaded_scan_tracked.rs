@@ -1508,6 +1508,84 @@ async fn move_cleanup_removes_only_emptied_directories_and_copy_needs_none() {
     h.stop_worker().await;
 }
 
+/// #309 / #392: a completed-downloads folder holds many releases. Each one is identified by its
+/// own folder, releases of different owners import in one scan, and a move never removes the
+/// container, its categories or an unrelated empty folder.
+#[tokio::test]
+async fn a_container_folder_imports_each_release_and_survives_a_move() {
+    let mut h = Harness::new().await;
+    let (tv_root, movie_root) = h.library().await;
+    let downloads = h.dir("downloads");
+    let episode = "Harbor.S01E01.1080p.WEB-DL";
+    write(
+        &downloads.join(episode).join(format!("{episode}.flv")),
+        &payload(41),
+    );
+    write(
+        &downloads.join("Harbor.S01E02.1080p.WEB-DL.flv"),
+        &payload(42),
+    );
+    let tv_id = Uuid::new_v4();
+    assert_eq!(h.admit("tv", tv_id, &downloads, "copy").await.0, 202);
+
+    let films = h.dir("films");
+    let incomplete = h.dir("films/incomplete");
+    let category = films.join("radarr");
+    let harbor = category.join("Harbor.2020.1080p.WEB-DL");
+    let orbit = films.join("Orbit.2021.1080p.WEB-DL");
+    write(&harbor.join("Harbor.2020.1080p.WEB-DL.flv"), &payload(43));
+    write(&orbit.join("Orbit.2021.1080p.WEB-DL.flv"), &payload(44));
+    // A file that contradicts its own release folder is still refused.
+    let wrong = films.join("Orbit.2021.720p.WEB-DL/Harbor.2020.720p.WEB-DL.flv");
+    write(&wrong, &payload(45));
+    let films_id = Uuid::new_v4();
+    assert_eq!(h.admit("movies", films_id, &films, "move").await.0, 202);
+    h.start_worker().await;
+
+    let done = h.settled("tv", tv_id).await;
+    assert_eq!(done["counts"]["imported"], 2, "{done}");
+    assert_eq!(
+        std::fs::read(tv_root.join(format!("{episode}.flv"))).unwrap(),
+        payload(41)
+    );
+    assert_eq!(
+        std::fs::read(tv_root.join("Harbor.S01E02.1080p.WEB-DL.flv")).unwrap(),
+        payload(42)
+    );
+
+    let done = h.settled("movies", films_id).await;
+    assert_eq!(done["error_code"], Value::Null, "{done}");
+    assert_eq!(done["counts"]["imported"], 2, "{done}");
+    assert_eq!(
+        std::fs::read(movie_root.join("Harbor.2020.1080p.WEB-DL.flv")).unwrap(),
+        payload(43)
+    );
+    assert_eq!(std::fs::read(&wrong).unwrap(), payload(45));
+    assert_eq!(done["cleanup"]["state"], "retained", "{done}");
+    assert_eq!(done["cleanup"]["reason"], "unimported_media", "{done}");
+    assert!(!harbor.exists() && !orbit.exists(), "imported releases go");
+    assert!(category.is_dir() && incomplete.is_dir() && films.is_dir());
+
+    h.stop_worker().await;
+
+    // With nothing left behind the cleanup is complete, and the container still stays.
+    let mut h = Harness::new().await;
+    h.library().await;
+    let drop = h.dir("drop");
+    write(
+        &drop.join("Harbor.2020.1080p.WEB-DL/Harbor.2020.1080p.WEB-DL.flv"),
+        &payload(46),
+    );
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("movies", id, &drop, "move").await.0, 202);
+    h.start_worker().await;
+    let done = h.settled("movies", id).await;
+    assert_eq!(done["counts"]["imported"], 1, "{done}");
+    assert_eq!(done["cleanup"]["state"], "complete", "{done}");
+    assert!(drop.is_dir() && names(&drop).is_empty(), "{done}");
+    h.stop_worker().await;
+}
+
 #[tokio::test]
 async fn an_uncertain_cleanup_after_intent_stays_pending_until_a_generation_fenced_resume() {
     let mut h = Harness::new().await;
