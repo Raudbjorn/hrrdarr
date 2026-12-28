@@ -151,7 +151,7 @@ try {
       assert.equal(await page.getByText('Requesting a scan…').count(), 1);
     } finally { holdScan.resolve(); }
     await page.getByText('Scan finished after a retry.').waitFor();
-    await page.getByText('1 associated files').waitFor();
+    await page.getByText(/^1 associated file · /).waitFor();
     assert.equal((await read('/api/v1/tv/series')).items[0].statistics.file_count, 1);
     await button('Refresh library').click();
     await page.getByText('Refresh library only reloads the list.', { exact: false }).waitFor();
