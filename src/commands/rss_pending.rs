@@ -48,7 +48,8 @@ pub(super) fn decode(client: &RefreshClient, work: &CandidateWork) -> Result<ind
 }
 // Preparation has already selected an owner. Continue that exact receipt before
 // processing older pending siblings that still supply its publication-age evidence.
-async fn prepared_owner(c: &Connection, target: &ReleaseTarget) -> Result<Option<CandidateWork>> {
+// These are all of them for the target's title, oldest first.
+async fn prepared_owners(c: &Connection, target: &ReleaseTarget) -> Result<Vec<CandidateWork>> {
     let (column, owner, media) = match target {
         ReleaseTarget::Tv { series_id, .. } => ("series_id", *series_id, "tv"),
         ReleaseTarget::Movies { movie_id } => ("movie_id", *movie_id, "movies"),
@@ -62,26 +63,20 @@ async fn prepared_owner(c: &Connection, target: &ReleaseTarget) -> Result<Option
         ids.push(Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?);
     }
     drop(rows);
+    let mut owners = Vec::new();
     for id in ids {
-        let work = match candidate(c, id).await {
-            Ok(work) => work,
-            Err(error) => {
-                settle_due_error(c, id, error).await?;
-                continue;
-            }
-        };
-        if work
-            .public
-            .target
-            .as_ref()
-            .is_some_and(|other| overlaps(target, other))
-        {
+        match candidate(c, id).await {
             // Preserve origin, including explicit UserSearch. process_candidate reads
             // that receipt's own authority and current policy/source/identity again.
-            return Ok(Some(work));
+            Ok(work) => owners.push(work),
+            Err(error) => settle_due_error(c, id, error).await?,
         }
     }
-    Ok(None)
+    Ok(owners)
+}
+fn covers(work: &CandidateWork, target: &ReleaseTarget) -> bool {
+    let own = work.public.target.as_ref();
+    own.is_some_and(|other| overlaps(target, other))
 }
 pub(super) async fn cohort(
     c: &Connection,
@@ -89,13 +84,7 @@ pub(super) async fn cohort(
     target: &ReleaseTarget,
 ) -> Result<Vec<Pending>> {
     let mut items = title_items(c, client, target).await?;
-    items.retain(|item| {
-        item.work
-            .public
-            .target
-            .as_ref()
-            .is_some_and(|other| overlaps(target, other))
-    });
+    items.retain(|item| covers(&item.work, target));
     Ok(items)
 }
 /// Every release that following winners from `target` can reach.
@@ -254,16 +243,40 @@ pub(super) async fn evaluate(
     .await
     .map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.0))
 }
+/// Whether the user asked for the release, then what the decision engine prefers.
+type Rank = (bool, crate::search::revision::ReleasePreference);
+fn winner<'a>(ranked: impl Iterator<Item = &'a (Rank, &'a Pending)>) -> Option<&'a Pending> {
+    let mut best: Option<&(Rank, &Pending)> = None;
+    for next in ranked {
+        let id = next.1.work.public.id;
+        if best.is_none_or(|(rank, item)| {
+            next.0 > *rank || (next.0 == *rank && id < item.work.public.id)
+        }) {
+            best = Some(next);
+        }
+    }
+    best.map(|(_, item)| *item)
+}
 pub(super) async fn best(
     c: &Connection,
     items: &[Pending],
     timestamp: i64,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<Option<Uuid>> {
+    let ranked = rank(c, items, timestamp, operation).await?;
+    Ok(winner(ranked.iter()).map(|item| item.work.public.id))
+}
+/// The releases that can be grabbed now, with their rank.
+async fn rank<'a>(
+    c: &Connection,
+    items: &'a [Pending],
+    timestamp: i64,
+    operation: &mut crate::release_profile_terms::OperationEvidence,
+) -> Result<Vec<(Rank, &'a Pending)>> {
     if c.is_autocommit() {
         return Err(bad());
     }
-    let mut best: Option<((bool, crate::search::revision::ReleasePreference), Uuid)> = None;
+    let mut ranked = Vec::new();
     for item in items {
         let p = &item.work.public;
         if matches!(
@@ -316,15 +329,9 @@ pub(super) async fn best(
                 continue;
             }
         };
-        let rank = (p.queue_grab_requested, rank);
-        if best
-            .as_ref()
-            .is_none_or(|(prior, id)| rank > *prior || (rank == *prior && p.id < *id))
-        {
-            best = Some((rank, p.id));
-        }
+        ranked.push(((p.queue_grab_requested, rank), item));
     }
-    Ok(best.map(|(_, id)| id))
+    Ok(ranked)
 }
 pub(super) async fn select_work(
     db: &Database,
@@ -381,22 +388,29 @@ pub(super) async fn select_work(
         // elsewhere. Follow it to the release that nothing overlapping beats. Eligibility and
         // rank belong to each candidate and the time is fixed, so every step from a winner ranks
         // higher and this ends. Stopping early would select the same losing pack forever.
-        let timestamp = now()?;
-        let mut current = current;
+        // Everything reachable is loaded and ranked once, however many steps that takes.
+        let mut prepared = prepared_owners(&tx, target).await?;
+        if let Some(owner) = prepared.iter().position(|work| covers(work, target)) {
+            return Ok(prepared.swap_remove(owner));
+        }
+        let items = reachable(title_items(&tx, client, target).await?, target);
+        let ranked = rank(&tx, &items, now()?, operation).await?;
+        let (mut id, mut target) = (current.public.id, target);
         loop {
-            let Some(target) = current.public.target.clone() else {
-                return Ok(current);
+            if let Some(owner) = prepared.iter().position(|work| covers(work, target)) {
+                return Ok(prepared.swap_remove(owner));
+            }
+            let rivals = ranked.iter().filter(|(_, item)| covers(&item.work, target));
+            let Some(next) = winner(rivals).filter(|next| next.work.public.id != id) else {
+                break;
             };
-            if let Some(owner) = prepared_owner(&tx, &target).await? {
-                return Ok(owner);
-            }
-            let items = cohort(&tx, client, &target).await?;
-            match best(&tx, &items, timestamp, operation).await? {
-                Some(winner) if winner != current.public.id => {
-                    current = candidate(&tx, winner).await?;
-                }
-                _ => return Ok(current),
-            }
+            id = next.work.public.id;
+            target = next.work.public.target.as_ref().ok_or_else(bad)?;
+        }
+        if id == current.public.id {
+            Ok(current)
+        } else {
+            candidate(&tx, id).await
         }
     }
     .await;
