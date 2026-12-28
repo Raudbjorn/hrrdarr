@@ -14,6 +14,20 @@ pub enum MediaTarget {
     Movie(i64),
 }
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn is_busy(error: &libsql::Error) -> bool {
+    // The low byte is the primary SQLite result, including extended BUSY/LOCKED codes.
+    const SQLITE_BUSY: i32 = 5;
+    const SQLITE_LOCKED: i32 = 6;
+    match error {
+        libsql::Error::SqliteFailure(code, _) | libsql::Error::RemoteSqliteFailure(code, _, _) => {
+            matches!(code & 0xff, SQLITE_BUSY | SQLITE_LOCKED)
+        }
+        _ => false,
+    }
+}
+
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub mod collection_policy_recovery;
@@ -327,7 +341,7 @@ impl Database {
 
     pub async fn connect(&self) -> Result<Connection, libsql::Error> {
         let conn = self.inner.connect()?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute("PRAGMA foreign_keys = ON", ()).await?;
         if scalar(&conn, "PRAGMA foreign_keys").await? != 1 {
             return Err(libsql::Error::Misuse(
@@ -335,6 +349,37 @@ impl Database {
             ));
         }
         Ok(conn)
+    }
+
+    /// Yield while waiting for SQLite's single writer. Retry only BEGIN on a fresh
+    /// connection, never a transaction body, a commit or a remote request.
+    pub(crate) async fn begin_write(
+        &self,
+        c: &Connection,
+    ) -> Result<libsql::Transaction, libsql::Error> {
+        if self.local_path().is_none() {
+            return c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await;
+        }
+        let deadline = tokio::time::Instant::now() + BUSY_TIMEOUT;
+        let mut delay = Duration::from_millis(2);
+        const MAX_DELAY: Duration = Duration::from_millis(50);
+        loop {
+            c.busy_timeout(Duration::ZERO)?;
+            let result = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await;
+            c.busy_timeout(BUSY_TIMEOUT)?;
+            match result {
+                Err(error) if is_busy(&error) && tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep_until((tokio::time::Instant::now() + delay).min(deadline))
+                        .await;
+                    delay = (delay * 2).min(MAX_DELAY);
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Source archives can contain credentials. Remote and public local databases are not

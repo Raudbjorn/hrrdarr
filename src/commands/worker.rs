@@ -258,7 +258,9 @@ async fn recover_rss(db: &Database, code: &str) -> Result<()> {
 async fn recover(db: &Database, code: &str) -> Result<()> {
     let c = connection(db).await?;
     let timestamp = now()?;
-    c.execute("UPDATE commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'",params![timestamp,timestamp,code]).await?;
+    let tx = db.begin_write(&c).await?;
+    tx.execute("UPDATE commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'",params![timestamp,timestamp,code]).await?;
+    tx.commit().await?;
     diagnostic::advance(&c, timestamp).await?;
     metadata::recover(&c, timestamp, code).await?;
     scene_refresh::recover(&c, timestamp, code).await?;
@@ -339,9 +341,7 @@ enum Claimed {
 }
 async fn claim(db: &Arc<Database>) -> Result<Option<Claimed>> {
     let c = connection(db).await?;
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = db.begin_write(&c).await?;
     let result=async{
         let timestamp=now()?;
         tx.execute("UPDATE commands SET status='failed',completed_at=?,error_code='provider_changed' WHERE status IN ('queued','retry_wait') AND NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=commands.provider_id AND p.revision=commands.provider_revision AND p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=commands.media_type)",[timestamp]).await?;

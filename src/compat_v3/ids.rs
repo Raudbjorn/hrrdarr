@@ -61,9 +61,7 @@ pub(super) async fn resolve(
     }
     // Recheck under the writer lock. INSERT OR IGNORE would advance the
     // AUTOINCREMENT counter on every lookup, eventually exhausting i32 IDs.
-    let tx = c
-        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
-        .await?;
+    let tx = app.db.begin_write(&c).await?;
     let ids = resolve_in(&tx, app, resource, hashes).await?;
     tx.commit().await?;
     Ok(ids)
