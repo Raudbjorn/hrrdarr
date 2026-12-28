@@ -1749,6 +1749,11 @@ export type RootObservationStatus = "available" | "inaccessible" | "timeout" | "
 
 export type RootQuery = { path?: string, limit?: number, offset?: number, };
 
+/** What the library already keeps at one path, whether or not it is registered as a root. */
+export type RootUsage = { media_type: MediaDomain, path: string, titles: number, title_folder: string | null, overlapping_root: string | null, import_lists: Array<string>, collections: Array<string>, };
+
+export type RootUsageQuery = { path: string, };
+
 export type RssCandidate = { queue_grab_requested: boolean, client_attempts: Array<ClientAttempt>, origin: CandidateOrigin, id: string, command_id: string | null, source: RssTarget, indexer_name: string | null, client_name: string | null, title: string, target: ReleaseTarget | null, target_name: TargetName | null, status: string, reasons: Array<string>, not_before: number | null, attempts: number, created_at: number, updated_at: number, error_code: string | null, };
 
 export type RssCandidateQuery = { media_type?: MediaDomain, command_id?: string, status?: string, limit?: number, offset?: number, };
