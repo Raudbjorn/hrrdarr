@@ -113,7 +113,7 @@
       return;
     }
     confirm=null;pendingUncertain=false;pendingError='';pending=result.data;file=null;if(fileInput)fileInput.value='';
-    notice='Restore validated and staged. Restart hrrdarr to apply it.';
+    notice='Restore validated and staged. Restart hrrdarr to apply it. If Restart service is disabled, restart hrrdarr outside the app.';
   }
   async function cancelRestore(){
     if(acting||pendingLoading)return;
