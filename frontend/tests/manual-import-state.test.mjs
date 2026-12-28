@@ -193,3 +193,13 @@ test('execution uncertainty requires authorization and cannot be omitted from v2
   const {executionUncertain,...missing}=e;
   bad(state.decodeManualImportReceipt(JSON.stringify(receipt([missing]))));
 });
+
+test('saved completion suppresses reopening without granting fresh action state', () => {
+  const original=entry();
+  const completed={...entry(2),authorized:true,completed:true};
+  const mixed=receipt([original,completed]);
+  const encoded=ok(state.encodeManualImportReceipt(mixed));
+  assert.deepEqual(ok(state.decodeManualImportReceipt(encoded)),mixed);
+  for(const invalid of [{completed:'true'},{executionUncertain:true},{fresh:true}])
+    bad(state.decodeManualImportReceipt(JSON.stringify(receipt([{...completed,...invalid}]))));
+});
