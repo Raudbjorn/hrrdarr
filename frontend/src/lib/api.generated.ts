@@ -1298,7 +1298,11 @@ secrets_configured: Array<string>, tv: TvNotificationScope | null, movies: Movie
  * Account authorization state; null for implementations without an authorization flow.
  * The full status is served by `/api/v1/notifications/{id}/authorization`.
  */
-authorization: NotificationAuthorizationState | null, created_at: number, updated_at: number, };
+authorization: NotificationAuthorizationState | null, script_warning: string | null,
+/**
+ * Pending deliveries on disabled or unlisted rows, populated by the list endpoint.
+ */
+held_count: number | null, oldest_held_at: number | null, created_at: number, updated_at: number, };
 
 export type NotificationAuthorization = { notification_id: string,
 /**
