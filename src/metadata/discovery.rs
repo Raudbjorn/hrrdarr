@@ -146,12 +146,12 @@ fn candidates(wire: Vec<ListMovie>, limit: usize) -> Result<Vec<DiscoveryCandida
 impl MetadataClient {
     /// The service's current trending movies, in its order.
     pub async fn trending_movies(&self) -> Result<Vec<DiscoveryCandidate>> {
-        let wire: Vec<ListMovie> = self.fetch(false, "list/tmdb/trending", &[]).await?;
+        let wire: Vec<ListMovie> = self.fetch_movie("list/tmdb/trending", &[]).await?;
         candidates(wire, MAX_DISCOVERY_LIST)
     }
     /// The service's current popular movies, in its order.
     pub async fn popular_movies(&self) -> Result<Vec<DiscoveryCandidate>> {
-        let wire: Vec<ListMovie> = self.fetch(false, "list/tmdb/popular", &[]).await?;
+        let wire: Vec<ListMovie> = self.fetch_movie("list/tmdb/popular", &[]).await?;
         candidates(wire, MAX_DISCOVERY_LIST)
     }
     /// Resolves distinct identities in chunks of [`MAX_BULK_CHUNK`]. Identities the service does
