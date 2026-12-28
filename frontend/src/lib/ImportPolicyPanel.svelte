@@ -5,14 +5,14 @@
   import {importPolicyUpdate,MIN_FREE_SPACE_MIB,MAX_FREE_SPACE_MIB,type ImportPolicyDraft} from './import-policy-draft';
 
   let domain=$state<MediaDomain>('tv'),saved=$state<ImportPolicy|null>(null);
-  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:''});
+  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:'',use_hardlinks:true,import_extra_files:false,extra_file_extensions:'srt'});
   let write=$state<SettingsWriteState>('idle'),loading=$state(false),stale=$state(false),dirty=$state(false),error=$state(''),notice=$state('');
   const busy=$derived(write==='busy'),uncertain=$derived(write==='uncertain');
   let alive=true,epoch=0;
 
   function fill(policy:ImportPolicy) {
     saved=policy;
-    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders};
+    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders,use_hardlinks:policy.use_hardlinks,import_extra_files:policy.import_extra_files,extra_file_extensions:policy.extra_file_extensions};
     dirty=false;stale=false;write='idle';
   }
   async function load() {
@@ -56,6 +56,12 @@
   <form onsubmit={event=>{event.preventDefault();void save();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?'TV':'Movie'} import settings</legend>
+      <label class="check"><input type="checkbox" bind:checked={draft.use_hardlinks} aria-describedby="import-hardlink-hint"/>Use hardlinks instead of copy</label>
+      <p id="import-hardlink-hint">A completed torrent is linked into the library, so it takes no extra space while it seeds. It is copied when a link is not possible, for example across filesystems. Usenet downloads are moved out of the folder hrrdarr named for them, and copied from anywhere else. A Usenet watch folder follows this setting as a torrent does. A download client can have its own setting under Activity.</p>
+      <label class="check"><input type="checkbox" bind:checked={draft.import_extra_files} aria-describedby="import-extras-hint"/>Import extra files</label>
+      <p id="import-extras-hint">Subtitles and other files with the video’s name are imported with it and renamed to match. So are the files in a Subs folder beside a single video. Language tags such as .en or .forced are kept.</p>
+      <label>Extra file extensions<input type="text" bind:value={draft.extra_file_extensions} disabled={!draft.import_extra_files} aria-describedby="import-extensions-hint"/></label>
+      <p id="import-extensions-hint">Separate extensions with commas, for example srt,sub,idx. Video extensions are not allowed. An empty list restores srt.</p>
       <label class="check"><input type="checkbox" bind:checked={draft.skip_free_space_check_when_importing}/>Skip free-space check when importing</label>
       <label>Minimum free space (MiB)<input type="number" required min={MIN_FREE_SPACE_MIB} max={MAX_FREE_SPACE_MIB} step="1" bind:value={draft.minimum_free_space_mib} aria-describedby="import-space-hint"/></label>
       <p id="import-space-hint">One MiB is 1,048,576 bytes. The minimum is retained when skipping the check.</p>

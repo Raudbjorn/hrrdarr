@@ -379,11 +379,15 @@ async fn unfinished_torrents_can_be_marked_failed_blocked_and_replaced() {
     // Both torrents are still downloading. Only the TV scope asks for a block and a replacement.
     app.state.completed.store(0, Ordering::SeqCst);
     let client = app.download["id"].as_str().unwrap();
-    let path = format!("/api/v1/download-processing/failure-policies/{client}/tv");
-    let mut policy = app.get(&path).await;
-    (policy["blocklist"], policy["retry"]) = (json!(true), json!(true));
-    let (code, policy) = request(&app.base, "PUT", &path, policy).await;
-    assert_eq!(code, 200, "{policy}");
+    let mut policies = Vec::new();
+    for (media, on) in [("tv", true), ("movies", false)] {
+        let path = format!("/api/v1/download-processing/failure-policies/{client}/{media}");
+        let mut policy = app.get(&path).await;
+        (policy["blocklist"], policy["retry"]) = (json!(on), json!(on));
+        let (code, policy) = request(&app.base, "PUT", &path, policy).await;
+        assert_eq!(code, 200, "{policy}");
+        policies.push(policy);
+    }
     for (i, media) in MEDIA.into_iter().enumerate() {
         let snapshot = app.refresh(&worker, i).await;
         let row = by_hash(&snapshot, HASHES[i]);
@@ -395,7 +399,7 @@ async fn unfinished_torrents_can_be_marked_failed_blocked_and_replaced() {
         let mut input = json!({"receipt_id":receipts[i],"provider_id":client,
             "provider_revision":app.download["revision"],"media_type":media,
             "target":row["association"],"command_id":snapshot["command_id"],
-            "policy_revision":if i == 0 { policy["revision"].clone() } else { Value::Null },
+            "policy_revision":policies[i]["revision"],
             "confirm":true});
         let route = "/api/v1/queue/mark-failed";
         let (code, result) = request(&app.base, "POST", route, input.clone()).await;

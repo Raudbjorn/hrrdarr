@@ -41,12 +41,14 @@ async fn refresh(base: &str, sab: &Value, driver: &commands::Driver) {
 }
 
 async fn submitted(fail: bool) -> (App, commands::Driver) {
-    let app = app(if fail {
+    let label = if fail {
         "failed-first"
     } else {
         "completed-first"
-    })
-    .await;
+    };
+    submitted_from(app(label).await, fail).await
+}
+async fn submitted_from(app: App, fail: bool) -> (App, commands::Driver) {
     app.state.fail_original.store(fail, Ordering::SeqCst);
     let driver = commands::start_driven_with_metadata(
         app.db.clone(),
@@ -410,5 +412,70 @@ async fn one_refresh_records_failures_before_admitting_completions_in_both_domai
         let bytes = std::fs::read(ready).unwrap();
         assert_eq!(bytes.len(), FILE_BYTES);
         assert!(bytes.iter().all(|b| *b == i as u8 + 1));
+    }
+}
+
+/// #434: a SABnzbd job folder with two episodes. The movie with the same native ID is unaffected.
+#[tokio::test]
+async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_alone() {
+    let app = app("pack").await;
+    app.state.season_pack.store(true, Ordering::SeqCst);
+    app.db
+        .connect()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES(2,1,1,2,'Next',45,'2020-01-08 00:00:00')",
+            (),
+        )
+        .await
+        .unwrap();
+    let (app, driver) = submitted_from(app, false).await;
+    for media in ["tv", "movies"] {
+        let query = HashMap::from([
+            ("mode".into(), "queue".into()),
+            ("apikey".into(), KEY.into()),
+            ("cat".into(), media.into()),
+        ]);
+        assert_eq!(sabnzbd(&app.state, &query).status(), 200);
+    }
+    // The client names the folder after the job, whose name carries hrrdarr's marker.
+    let mut folder = String::new();
+    for item in app.state.history.lock().unwrap().iter_mut() {
+        if item["category"] == "tv" {
+            folder = item["name"].as_str().unwrap().to_owned();
+            item["storage"] = json!(format!("/remote/tv/{folder}"));
+        }
+    }
+    assert!(!folder.is_empty());
+    let job = app.state.local_roots.lock().unwrap()["tv"]
+        .join("tv")
+        .join(folder);
+    std::fs::create_dir_all(&job).unwrap();
+    // A folder scan rejects an MKV whose runtime it cannot measure as a possible sample; FLV is exempt.
+    for number in [1u8, 2] {
+        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.flv");
+        std::fs::write(job.join(name), vec![number + 10; FILE_BYTES]).unwrap();
+    }
+    refresh(&app.base, &app.sab, &driver).await;
+    drain_to(
+        &app.db,
+        &driver,
+        "SELECT count(*) FROM download_processing WHERE status='imported'",
+    )
+    .await;
+    for number in [1u8, 2] {
+        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.flv");
+        let bytes = std::fs::read(app.roots[0].join(name)).unwrap();
+        assert!(bytes.iter().all(|b| *b == number + 10));
+    }
+    let movie = std::fs::read(app.roots[1].join(format!("{}.mkv", title(false)))).unwrap();
+    assert!(movie.iter().all(|b| *b == 2));
+    for (sql, expected) in [
+        ("SELECT count(DISTINCT episode_file_id) FROM episodes", 2),
+        ("SELECT count(*) FROM movie_files", 1),
+        ("SELECT count(*) FROM import_history", 3),
+    ] {
+        assert_eq!(count(&app.db, sql).await, expected, "{sql}");
     }
 }

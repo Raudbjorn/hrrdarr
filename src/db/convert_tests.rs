@@ -257,6 +257,7 @@ async fn populate_providers(c: &Connection, upto: usize) -> Result<(), Error> {
     c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,minimum_seeders,enable_automatic_search,enable_interactive_search) VALUES('00000000-0000-4000-8000-0000000000c1','torrentrss','tv',3,0,0)", ()).await?;
     if upto >= 75 {
         c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state) VALUES('00000000-0000-4000-8000-0000000000c2','downloadstation','tv','tv',0,0,'started')", ()).await?;
+        c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES('00000000-0000-4000-8000-0000000000c2','tv',1,1,0,'hardlink',NULL)", ()).await?;
     }
     Ok(())
 }
@@ -611,6 +612,18 @@ async fn every_supported_prefix_converts() -> Result<(), Error> {
                 count(
                     &c,
                     "SELECT monitored FROM movie_collection_settings WHERE collection_id=1"
+                )
+                .await?,
+                1,
+                "prefix {upto}"
+            );
+        }
+        if upto >= 75 {
+            // A client's own transfer is still its choice after the conversion.
+            assert_eq!(
+                count(
+                    &c,
+                    "SELECT count(*) FROM download_processing_policies WHERE mode_override='hardlink'"
                 )
                 .await?,
                 1,
