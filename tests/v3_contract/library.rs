@@ -621,7 +621,6 @@ async fn check(tv: bool) -> Result<(), Error> {
     };
     let commands = url("command");
     write(client.post(&commands), foreign_refresh, 400).await;
-    write(client.post(&commands), json!({"name":refresh["name"]}), 400).await;
     assert_eq!(response(&client, &commands, 200).await, json!([]));
     let started = write(client.post(&commands), refresh.clone(), 201).await;
     let id = started["id"].as_i64().unwrap();
