@@ -266,6 +266,56 @@ async fn movies_adopt_in_place_happy_path() {
     assert_eq!(row.get::<i64>(1).unwrap(), 3);
 }
 
+/// A name without a quality leaves the picture size, 16x16 in this fixture. Without an installed
+/// ffprobe the quality stays unknown and the file is adopted all the same.
+#[tokio::test]
+async fn adoption_measures_files_whose_name_states_no_quality() {
+    let scratch = Scratch::new();
+    let movie_path = scratch.dir("movies/Movie (2020)");
+    let db = scratch.database().await;
+    let c = connection(&db).await.unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO movie_metadata(id,title,year) VALUES(1,'Movie',2020);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{movie_path}');"
+    ))
+    .await
+    .unwrap();
+    let path = format!("{movie_path}/Movie (2020).webm");
+    write_file(
+        &path,
+        include_bytes!("../../../tests/fixtures/probe-video.webm"),
+    );
+    let file = || WalkFile {
+        relative: "Movie (2020).webm".into(),
+        absolute: path.clone(),
+        size: 1,
+    };
+    let later = Instant::now() + Duration::from_secs(20);
+    assert_eq!(
+        reconcile_movie(&c, 1, &movie_path, vec![file()], later)
+            .await
+            .unwrap(),
+        (1, 0)
+    );
+    let stored: Option<i64> = c
+        .query("SELECT quality_id FROM file_metadata", ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let ready = matches!(
+        crate::import::probe::capability(&std::sync::atomic::AtomicBool::new(false)),
+        crate::import::probe::Capability::Ready
+    );
+    assert_eq!(stored, ready.then_some(1));
+    // A file already in the library is not measured on every scan.
+    assert_eq!(measured_quality(&c, &file(), later).await.unwrap(), None);
+}
+
 #[tokio::test]
 async fn root_missing_and_root_empty_skip_with_zero_db_changes() {
     let scratch = Scratch::new();
@@ -564,7 +614,9 @@ async fn movie_stale_cleanup_refuses_a_target_or_record_changed_during_the_walk(
     c.execute_batch(&seed).await.unwrap();
     // Genuine removal still clears the record and its metadata.
     assert_eq!(
-        reconcile_movie(&c, 1, &path, Vec::new()).await.unwrap(),
+        reconcile_movie(&c, 1, &path, Vec::new(), Instant::now())
+            .await
+            .unwrap(),
         (0, 1)
     );
     assert_eq!(count(&c, "SELECT count(*) FROM movie_files").await, 0);
@@ -577,7 +629,9 @@ async fn movie_stale_cleanup_refuses_a_target_or_record_changed_during_the_walk(
     )
     .await
     .unwrap();
-    let error = reconcile_movie(&c, 1, &path, Vec::new()).await.unwrap_err();
+    let error = reconcile_movie(&c, 1, &path, Vec::new(), Instant::now())
+        .await
+        .unwrap_err();
     assert_eq!(error.1, "target_changed");
     assert_eq!(count(&c, "SELECT count(*) FROM movie_files").await, 1);
     assert_eq!(count(&c, "SELECT count(*) FROM file_metadata").await, 1);

@@ -45,6 +45,15 @@ pub(crate) fn observe(
     observe_with(inventory, index, deadline, cancel, &mut command())
 }
 
+/// Measures one open file that is already in the library, where there is no inventory to verify.
+pub(crate) fn measure(
+    file: &File,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> std::result::Result<ProbedMedia, &'static str> {
+    run(&mut command(), file, deadline, cancel).and_then(|raw| parse(&raw))
+}
+
 fn observe_with(
     inventory: &Inventory,
     index: usize,
