@@ -22,7 +22,7 @@ pub(super) async fn read(
     query.finish()?;
     let credits = crate::credits::read_for_client(app.db, id.map(i64::from), movie, metadata)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     let mut out = Output::default();
     for credit in credits {
         let images = credit

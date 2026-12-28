@@ -25,7 +25,8 @@ impl Resource {
     }
 }
 pub(super) fn digest(key: &impl serde::Serialize) -> Result<String> {
-    let bytes = serde_json::to_vec(key).map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let bytes =
+        serde_json::to_vec(key).map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(ring::digest::digest(&ring::digest::SHA256, &bytes)
         .as_ref()
         .iter()
@@ -50,10 +51,10 @@ pub(super) async fn resolve(
         return Ok(Vec::new());
     }
     if hashes.len() > 1000 {
-        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE));
+        return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE));
     }
-    let keys =
-        serde_json::to_string(hashes).map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let keys = serde_json::to_string(hashes)
+        .map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
     let c = app.db.connect().await?;
     let ids = lookup(&c, app.media(), resource, &keys).await?;
     if ids.len() == hashes.len() {
@@ -76,10 +77,10 @@ pub(super) async fn resolve_in(
     hashes: &[String],
 ) -> Result<Vec<i32>> {
     if hashes.len() > 1000 || hashes.iter().any(|key| key.len() != 64) {
-        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE));
+        return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE));
     }
-    let keys =
-        serde_json::to_string(hashes).map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let keys = serde_json::to_string(hashes)
+        .map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
     let metadata = match resource {
         Resource::AltTitle(id) => Some(id),
         _ => None,
@@ -90,7 +91,7 @@ pub(super) async fn resolve_in(
         params![app.media(),resource.name(),keys.clone(),metadata]).await?;
     let ids = lookup(c, app.media(), resource, &keys).await?;
     if ids.len() != hashes.len() {
-        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE));
+        return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE));
     }
 
     Ok(ids)

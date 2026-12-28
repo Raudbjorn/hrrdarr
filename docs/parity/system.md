@@ -321,6 +321,7 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 
 - [Wire identities](../../src/compat_v3/ids.rs) persist by application, resource and owner for commands, providers, activity and alternate titles. Nested references reuse the same IDs. Native catalog keys already in the positive 32-bit range keep their URLs. [Migration 0152](../../migrations/0152_retired_resource_ids.sql) records deletions for twelve catalogs. The [allocator](../../src/db/resource_ids.rs) considers live IDs, retired maxima and snapshot mappings within the write transaction. It cannot reconstruct unrecorded deletions before upgrade. Tags use migration 0140. Other automatically numbered resources such as roots already use AUTOINCREMENT.
 - Indexer and download-client details return an ETag for the mounted identity and revision. An optional matching `If-Match` on single PUT and DELETE protects a draft across requests. A stale tag returns 412. The native writer also verifies the revision after any probe. [Scope tests](../../tests/v3_contract/providers/transport/ownership.rs) cover a sibling RSS schedule, retry and blocklist policies, mixed batches and rollback. Only the caller's scope can detach. Shared notification destinations and unsupported provider splits remain protected by conflicts.
+- Refused requests [say why](../../src/compat_v3/failure.rs) ([#398][i398]). Validation problems use the upstream 400 array with `propertyName`, `errorMessage` and the native code as `errorCode`. A native 422 becomes 400 because the pinned clients only read validation failures from that status. Conflicts keep 409 with a `message`. Decoding errors never repeat the sent value, and storage failures stay generic. [Contract tests](../../tests/v3_contract/library/failures.rs) cover both applications.
 
 **V3 indexers and clients ([#138][i138]).** Run `cargo test --locked --test v3_contract`. The [HTTP contracts](../../tests/v3_contract/providers.rs) exercise all 22 transport operations per application through distinct routers. The [catalog](../../src/compat_v3/providers.rs) and [field mappings](../../src/compat_v3/providers/transport_fields.rs) use the native registry. [Indexer cases](../../tests/v3_contract/providers/indexer_fields.rs) cover 10 TV and 9 movie templates, including TV anime categories, movie flags and the Radarr Jackett preset. [Client cases](../../tests/v3_contract/providers/client_fields.rs) cover 20 TV and 19 movie templates, field order, credential masks, non-default settings and native readback.
 
@@ -355,12 +356,23 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 - `api.081–084` separate movie and catalog identities for aliases, [collection policy and exclusions](../../tests/v3_contract/library/collections.rs), [credits](../../tests/v3_contract/library/credits.rs) and [local companion files](../../tests/v3_contract/system/extras.rs). No external client or complete provider equivalence is established.
 - The manual import preview lists up to 1,000 media files under one folder, so a download root can be opened as a whole ([#365][i365]). A larger folder is refused with 413 and a message that names the limit. See the [preview checks](../../tests/v3_contract/library/manual.rs).
 - `POST series/import` and `POST movie/import` queue the metadata refresh of every title they add, so episodes, dates and runtimes arrive without waiting for the schedule ([#405][i405]). A movie that is still in the catalog keeps its catalog entry when it is imported again. See the [import checks](../../tests/v3_contract/library/imports.rs).
+- `api.071–072`, `api.080` and `api.088–089` return complete lists without paging, as the pinned clients expect ([#367][i367]). The [adapter](../../src/compat_v3/library.rs) reads pages of 200 inside one transaction and answers 413 above 50,000 items or 64 MiB. A page over a native reader's own limit (8 MiB, or 1,000 seasons in one series) is read again in halves, so a single title, episode or file over that limit also answers 413, even when the whole list is small. [Large libraries](../../tests/v3_contract/library/long_lists.rs) cover 1,205 titles per application and 1,200 episodes with files.
+- Two [slots](../../src/compat_v3/library/budget.rs) bound how many complete lists are in memory together across both applications ([#367][i367]). A list that finds none within the request timeout answers 503.
+- Air, release, file and membership times are returned as RFC 3339 UTC, while `airDate` stays a plain date ([#362][i362]). [Every timed library and calendar route](../../tests/v3_contract/library/instants.rs) is checked with zoneless stored values.
+- `api.108`, `api.116`, `api.119`, `api.122–123`, `api.125`, `api.127`, `api.130–131` and `api.133` accept the query options that dashboards and request managers send ([#334][i334]). `includeSeries`, `includeEpisode` and `includeMovie` nest the library resource. `pageSize` is capped at 1,000 and the effective size is reported, unknown sort keys fall back to the default, and unpaged history returns up to 10,000 events. Interactive search waits up to 45 seconds for its results; `Prefer: respond-async` keeps the 202 polling answer. See the [activity](../../tests/v3_contract/activity.rs) and [release](../../tests/v3_contract/releases.rs) contracts.
+- `api.123` and `api.131` describe each queue record with quality, languages, custom formats and score, indexer, grab time, estimated completion, file presence, error text and `trackedDownloadState` ([#386][i386]). [Release facts](../../src/compat_v3/release_facts.rs) come from the release name with the native parser and the current title profile. `outputPath` stays omitted as a private client path. [Real grab receipts](../../tests/v3_contract/activity/receipts.rs) cover both applications.
+- Additions accept a looked-up title with `rootFolderPath` or `path`, the upstream `addOptions` and echoed catalog facts ([#335][i335]). The saved folder format names the title under a registered root. Duplicates and unknown roots answer the upstream validation messages. A requested search uses the source selection of series searches and skips movies that are not yet available; one that cannot start is logged and the title stays added. [Lookup bodies](../../tests/v3_contract/library/lookup.rs) and [queued searches](../../tests/library_suite/wanted_api.rs) cover both applications.
+- Titles carry status, genres, original language, network or studio, sort, clean and slug titles; series also carry their IMDb ID and airing times ([#363][i363]). [Airing times](../../src/compat_v3/library/titles.rs) come from episode instants, unknown facts are left out, and the slug is derived from the title because the catalog slug is not stored. Lookups return the catalog details, including seasons. Images and series ratings, certification and air time are not stored and stay absent. [Stored facts](../../tests/v3_contract/library/facts.rs) are checked in both applications.
+- A lookup result that is already in the library carries its library ID, path, monitoring, seasons and files ([#400][i400]). `PUT series` and `PUT movie` also take the ID from the body, as request managers send it. Catalog facts in an update are ignored; changed titles, paths and identities are still refused. The [add, look up and update sequence](../../tests/v3_contract/library/lookup.rs) runs in both applications.
+- The command route starts the native operation behind each upstream name: episode, movie, missing and cutoff searches, RSS and list syncs, download refresh, renames, downloaded scans, collection refresh, backup, health and release checks ([#336][i336]). [One V3 command](../../src/compat_v3/library/command/batches.rs) can stand for several native commands or for none, with a message saying why (0174). Bulk searches start up to 256 titles, longest unsearched first, and leave a quarter of the command pool free. Cancelling stops only the commands it started. Unsupported names are refused by name. [Command starts](../../tests/library_suite/wanted_api.rs) cover both applications.
 
 **Release decisions and profiles ([#136][i136]).** The [route checks](../../tests/v3_contract/system.rs) compare 35 decision operations per mount with this manifest. At `88dea48d73b679b2a77feba25d8d3e02401efd10`, `cargo test --locked --test v3_contract` passed all 44 tests with both pinned schemas, including api.104–106 and api.112–114. [Parsing](../../tests/v3_contract/library/parse.rs) distinguishes TV packs, multiple episodes, ambiguous matches and movie remakes with editions. [Profile and size writes](../../tests/v3_contract/activity/edits.rs), [quality profiles](../../tests/v3_contract/catalog.rs) and [format edits](../../tests/v3_contract/catalog/formats.rs) exercise independent catalog edits, bulk validation, delay ordering, TV pack rules and movie languages. Sonarr returns 202 on bulk quality updates despite the inventory's 200. Radarr returns 200. Both mounts preserve the native indexer restriction on a release profile. A write cannot drop it, replace it or flatten an unresolved or multi-indexer rule. The movie adapter also refuses to erase hidden size settings.
 
 - V3 indexers show the endpoint path for known routes and short Prowlarr IDs, so copies keep working and Prowlarr can recognise its own entries ([#420][i420]). Other paths may hold a private token and are sent as `********`: kept on update, refused by name on create. Failed provider tests give the native reason. [Address round trips](../../tests/v3_contract/providers/indexer_fields.rs) cover both applications.
 - Torznab indexers have the `seedCriteria.*` fields and an empty `multiLanguages`, so Prowlarr can add and update torrent indexers ([#401][i401]). The limits are [stored per application](../../src/providers/seed_criteria.rs) and raise what a release asks for when it is sent to a torrent client that supports them; Sonarr can keep separate limits for season packs. A non-empty `multiLanguages` list is refused by name. See the [Prowlarr checks](../../tests/v3_contract/providers/indexer_fields.rs).
 - Pushes accept the body autobrr sends: unknown fields, no GUID or library ID, several indexer categories and tracker magnets ([#389][i389]). Policy refusals are answered as rejected releases. The download address must still be on the server of a configured indexer; see [release push](../search-commands.md#external-release-push).
+- `api.109` and `api.117` accept `required` and `ignored` as an array or as one comma-separated string and always return arrays ([#417][i417]). See the [profile edits](../../tests/v3_contract/activity/edits.rs).
+- Custom formats accept conditions that leave out fields with an upstream default ([#409][i409]): `exceptLanguage`, `negate`, `required`, the size minimum and the renaming flag. A missing size maximum or year bound is refused by name, because upstream refuses the 0 it would become. Refusals name the condition and field. [Sparse conditions](../../tests/v3_contract/catalog/formats.rs) are written in both applications.
 [Interactive search](../../src/compat_v3/releases.rs) returns 202 with Retry-After while native searches run. Polling can reuse results for 120 seconds. The key includes target identity, indexer revision, owner tags, release and delay revisions, assigned quality profile, size definitions and custom formats. The limits are 32 target/indexer pairs and 500 results. A grab rechecks policy and uses the stored locator. [Migration 0149](../../migrations/0149_interactive_client.sql) permits choosing a compatible scoped client on the first interactive selection. Replays return the same receipt and current submission status, including uncertain outcomes. [Push](../../src/compat_v3/releases/push.rs) resolves provider IDs or unambiguous names and runs background decisions. [Loopback tests](../../tests/v3_contract/releases.rs) under `cargo test --locked --test commands_suite v3_releases` use independent HTTP clients, native readback, cross-mount denials, conflicting replays, policy changes, expiry and an interrupted submission across database reopen.
 
 Controller differences remain explicit. Listing requires a target and uses polling in place of a synchronous, untargeted RSS read. Push requires one configured category and an explicit movie or episode. The adapter omits private locators and some display fields, refuses policy overrides and adds receipt status to distinguish admission from client observation. External application acceptance remains unverified.
@@ -1092,6 +1104,9 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i396]: https://github.com/Raudbjorn/hrrdarr/issues/396
 [i397]: https://github.com/Raudbjorn/hrrdarr/issues/397
 [i292]: https://github.com/Raudbjorn/hrrdarr/issues/292
+[i334]: https://github.com/Raudbjorn/hrrdarr/issues/334
+[i335]: https://github.com/Raudbjorn/hrrdarr/issues/335
+[i336]: https://github.com/Raudbjorn/hrrdarr/issues/336
 [i348]: https://github.com/Raudbjorn/hrrdarr/issues/348
 [i340]: https://github.com/Raudbjorn/hrrdarr/issues/340
 [i341]: https://github.com/Raudbjorn/hrrdarr/issues/341
@@ -1105,6 +1120,14 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i401]: https://github.com/Raudbjorn/hrrdarr/issues/401
 [i405]: https://github.com/Raudbjorn/hrrdarr/issues/405
 [i420]: https://github.com/Raudbjorn/hrrdarr/issues/420
+[i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
+[i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
+[i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
+[i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
+[i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
+[i400]: https://github.com/Raudbjorn/hrrdarr/issues/400
+[i409]: https://github.com/Raudbjorn/hrrdarr/issues/409
+[i417]: https://github.com/Raudbjorn/hrrdarr/issues/417
 
 [ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
 [pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
@@ -1157,6 +1180,9 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i396]: https://github.com/Raudbjorn/hrrdarr/issues/396
 [i397]: https://github.com/Raudbjorn/hrrdarr/issues/397
 [i292]: https://github.com/Raudbjorn/hrrdarr/issues/292
+[i334]: https://github.com/Raudbjorn/hrrdarr/issues/334
+[i335]: https://github.com/Raudbjorn/hrrdarr/issues/335
+[i336]: https://github.com/Raudbjorn/hrrdarr/issues/336
 [i348]: https://github.com/Raudbjorn/hrrdarr/issues/348
 [i340]: https://github.com/Raudbjorn/hrrdarr/issues/340
 [i341]: https://github.com/Raudbjorn/hrrdarr/issues/341
@@ -1170,3 +1196,11 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i401]: https://github.com/Raudbjorn/hrrdarr/issues/401
 [i405]: https://github.com/Raudbjorn/hrrdarr/issues/405
 [i420]: https://github.com/Raudbjorn/hrrdarr/issues/420
+[i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
+[i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
+[i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
+[i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
+[i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
+[i400]: https://github.com/Raudbjorn/hrrdarr/issues/400
+[i409]: https://github.com/Raudbjorn/hrrdarr/issues/409
+[i417]: https://github.com/Raudbjorn/hrrdarr/issues/417

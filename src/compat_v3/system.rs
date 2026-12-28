@@ -21,7 +21,7 @@ async fn database_status(db: &Database) -> Result<(String, i32)> {
         .await?
         .next()
         .await?
-        .ok_or(Failure(StatusCode::SERVICE_UNAVAILABLE))?;
+        .ok_or(Failure::new(StatusCode::SERVICE_UNAVAILABLE))?;
     Ok((row.get(0)?, wire_id(row.get(1)?)?))
 }
 pub(super) async fn ping(State(app): State<Application>) -> (StatusCode, Json<Value>) {
@@ -122,7 +122,7 @@ pub(super) async fn health(State(app): State<Application>) -> Result {
             1 => "notice",
             2 => "warning",
             3 => "error",
-            _ => return Err(Failure(StatusCode::SERVICE_UNAVAILABLE)),
+            _ => return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE)),
         };
         issues.push(
             json!({"id":wire_id(row.get(0)?)?,"source":row.get::<String>(1)?,"type":severity,
@@ -134,7 +134,7 @@ pub(super) async fn health(State(app): State<Application>) -> Result {
 pub(super) async fn disks(State(app): State<Application>) -> Result {
     let entries = root_folders::domain_disks(app.db, app.domain)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     Ok(Json(Value::Array(entries.into_iter().map(|disk|json!({
         "id":0,"path":disk.path,"label":null,"freeSpace":disk.free,"totalSpace":disk.total,
     })).collect())))
@@ -142,7 +142,7 @@ pub(super) async fn disks(State(app): State<Application>) -> Result {
 pub(super) fn root_item(root: RootFolder) -> Result<Value> {
     let accessible = root
         .accessible
-        .ok_or(Failure(StatusCode::SERVICE_UNAVAILABLE))?;
+        .ok_or(Failure::new(StatusCode::SERVICE_UNAVAILABLE))?;
     let unmapped = root.unmapped_folders.map(|folders| {
         folders
             .into_iter()
@@ -163,7 +163,7 @@ pub(super) fn root_item(root: RootFolder) -> Result<Value> {
 pub(super) async fn roots(State(app): State<Application>) -> Result {
     let rows = root_folders::observed_roots(app.db, app.domain, None)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     Ok(Json(Value::Array(
         rows.into_iter()
             .map(root_item)
@@ -174,7 +174,7 @@ pub(super) async fn root(State(app): State<Application>, Path(raw): Path<String>
     let id = parse_id(&raw)?;
     let mut rows = root_folders::observed_roots(app.db, app.domain, Some(id))
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     Ok(Json(root_item(rows.pop().ok_or_else(missing)?)?))
 }
 
@@ -184,7 +184,7 @@ use axum::extract::RawQuery;
 // exceeds the existing per-response identity allocation bound.
 const MAX_SYSTEM_ROWS: usize = 1000;
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 fn instant(seconds: i64) -> Result<String> {
     chrono::DateTime::from_timestamp(seconds, 0)
@@ -246,10 +246,10 @@ async fn archive(app: &Application, raw: &str, headers: &HeaderMap) -> Result<Pa
         let mut tags = headers.get_all(IF_MATCH).iter();
         let tag = tags
             .next()
-            .ok_or(Failure(StatusCode::PRECONDITION_REQUIRED))?;
+            .ok_or(Failure::new(StatusCode::PRECONDITION_REQUIRED))?;
         let expected = format!(r#""{}/{}""#, file.backup_type.dir(), file.name);
         if tags.next().is_some() || tag.as_bytes() != expected.as_bytes() {
-            return Err(Failure(StatusCode::PRECONDITION_FAILED));
+            return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
         }
         return Ok(Path(file.id));
     }
@@ -262,7 +262,7 @@ pub(super) fn backup_state(
     query: RawQuery,
 ) -> Result<State<backup::ApiState>> {
     if operator.is_none() {
-        return Err(Failure(StatusCode::FORBIDDEN));
+        return Err(Failure::new(StatusCode::FORBIDDEN));
     }
     config::no_arguments(query)?;
     Ok(State(backup::ApiState {
@@ -281,7 +281,7 @@ pub(super) async fn delete_archive(
     let state = backup_state(&app, operator, query)?;
     backup::delete_one(state, archive(&app, &raw, &headers).await?)
         .await
-        .map_err(|e| Failure(e.status()))?;
+        .map_err(Failure::native)?;
     Ok(Json(json!({})))
 }
 
@@ -295,7 +295,7 @@ pub(super) async fn restore_archive(
     let state = backup_state(&app, operator, query)?;
     let (_, Json(staged)) = backup::restore_backup(state, archive(&app, &raw, &headers).await?)
         .await
-        .map_err(|e| Failure(e.status()))?;
+        .map_err(Failure::native)?;
     Ok(Json(json!({"restartRequired":staged.restart_required})))
 }
 
@@ -316,7 +316,7 @@ pub(super) async fn restore_upload(
         .unwrap_or("")
         .trim();
     if types.next().is_some() {
-        return Err(Failure(StatusCode::BAD_REQUEST));
+        return Err(Failure::new(StatusCode::BAD_REQUEST));
     }
     let staged = if media.eq_ignore_ascii_case("multipart/form-data") {
         if headers
@@ -325,19 +325,19 @@ pub(super) async fn restore_upload(
             .and_then(|v| v.parse::<u64>().ok())
             .is_some_and(|n| n > FORM_LIMIT as u64)
         {
-            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+            return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let form = Multipart::from_request(request, &())
             .await
-            .map_err(|_| Failure(StatusCode::BAD_REQUEST))?;
+            .map_err(|_| Failure::new(StatusCode::BAD_REQUEST))?;
         backup::restore_form(state, form)
             .await
-            .map_err(|e| Failure(e.status()))?
+            .map_err(Failure::native)?
     } else {
         let (parts, body) = request.into_parts();
         let (_, Json(staged)) = backup::restore_upload(state, parts.headers, body)
             .await
-            .map_err(|e| Failure(e.status()))?;
+            .map_err(Failure::native)?;
         staged
     };
     Ok(Json(json!({"restartRequired":staged.restart_required})))

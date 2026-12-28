@@ -24,7 +24,7 @@ const REFERENCES: &str = "
  ON o.field='importListIds' AND l.id=o.owner AND l.media_type=?1";
 
 fn invalid_state() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 fn append(record: &mut Value, key: &str, id: i32) -> Result<()> {
     record
@@ -58,7 +58,7 @@ pub(super) async fn read(State(app): State<Application>, path: Option<Path<Strin
     let mut outputs = BTreeMap::new();
     for tag in crate::tags::catalog(&tx, app.domain)
         .await
-        .map_err(|e| Failure(e.0))?
+        .map_err(Failure::native)?
     {
         if id.is_none_or(|v| v == tag.id) {
             outputs.insert(tag.id, item(tag, app.is_tv())?);
@@ -79,7 +79,7 @@ pub(super) async fn read(State(app): State<Application>, path: Option<Path<Strin
     while let Some(row) = rows.next().await? {
         count += 1;
         if count > MAX_REFERENCES {
-            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+            return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let owner = row.get::<i64>(0)?;
         let field: String = row.get(1)?;
@@ -114,7 +114,7 @@ pub(super) async fn read(State(app): State<Application>, path: Option<Path<Strin
     // Download tags can be referenced by both selection and provider settings.
     let keys = keys.into_iter().collect::<Vec<_>>();
     if keys.len() > 1000 {
-        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let assigned = ids::resolve(&app, ids::Resource::Provider, &keys).await?;
     let mapped = keys.into_iter().zip(assigned).collect::<BTreeMap<_, _>>();

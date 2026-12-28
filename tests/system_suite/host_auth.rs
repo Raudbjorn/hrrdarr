@@ -174,6 +174,18 @@ async fn v3_reset_api_key_needs_the_operator_and_replaces_only_its_own_key() {
             .await
             .unwrap();
         assert_eq!(no_origin.status(), StatusCode::FORBIDDEN, "{app}");
+        // A V3 backup needs the operator for the same reason.
+        let backup = json!({"name":"Backup"});
+        let alone = command(&server, app, &old, backup.clone()).send().await;
+        assert_eq!(alone.unwrap().status(), StatusCode::FORBIDDEN, "{app}");
+        let started = command(&server, app, &old, backup)
+            .header(COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(started.status(), StatusCode::CREATED, "{app}");
+        assert_eq!(value_of(started).await["name"], "Backup");
         // Extra fields are refused before anything changes.
         let extra = command(
             &server,
