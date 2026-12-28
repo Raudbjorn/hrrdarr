@@ -2466,8 +2466,12 @@ async fn publish_in(
                     reasons = vec!["destination_too_long".into()];
                 }
                 Ok(path) => {
-                    if crate::naming::destination::format_missing(tx, claim.media, basename, &path)
-                        .await?
+                    if crate::naming::destination::format_missing(tx, &e.target, basename, &path)
+                        .await
+                        .map_err(|error| match error {
+                            crate::naming::destination::DestinationError::Db(error) => error.into(),
+                            _ => Failure::Fail("scan_facts_invalid"),
+                        })?
                     {
                         reasons.push("original_name_kept_no_format".into());
                     }
