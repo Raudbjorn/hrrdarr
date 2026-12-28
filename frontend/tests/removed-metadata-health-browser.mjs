@@ -1,7 +1,7 @@
 import { assertIssue, assertTransition, checkAdmission, healthRow, readHealth, observed } from './health-inventory.mjs';
 // Real owned metadata404 -> persisted lifecycle -> Health API/UI -> restoration. No overlays.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,metadata=process.env.UI_METADATA_ORIGIN;
 for(const value of [origin,metadata])assert.equal(new URL(value).hostname,'127.0.0.1');
@@ -24,7 +24,7 @@ async function add(domain){
  await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();
  await page.getByLabel('Search catalogue').fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
  await page.getByRole('button',{name:new RegExp(title+' .*')}).click();
- await page.getByLabel('Existing library directory').fill(domain==='tv'?process.env.UI_TV_ROOT:process.env.UI_MOVIE_ROOT);
+ await (await catalogDirectory(page)).fill(domain==='tv'?process.env.UI_TV_ROOT:process.env.UI_MOVIE_ROOT);
  await page.getByRole('button',{name:'Add to library',exact:true}).click();
  await page.getByRole('article').getByRole('heading',{name:title,exact:true}).waitFor();
  const list=await get(collection(domain));

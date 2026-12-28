@@ -3,7 +3,7 @@ import { assertIssue, checkAdmission, healthRow, openCheckPage, readHealth } fro
 // Explicit read-only reconciliation/GET overlays exercise lease projections and malformed completion rejection.
 // Run against a fresh owned library_ui_fixture, separate from library-browser.mjs.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 import {copyFile,mkdir,readFile,realpath,rename,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join,resolve} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -66,7 +66,7 @@ async function add(domain){
  await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();
  await page.getByLabel('Search catalogue').fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
  await page.getByRole('button',{name:new RegExp(title+' .*')}).click();
- await page.getByLabel('Existing library directory').fill(join(scratch,domain));
+ await (await catalogDirectory(page)).fill(join(scratch,domain));
  await page.getByRole('button',{name:'Add to library',exact:true}).click();
  await page.getByRole('article').getByRole('heading',{name:title,exact:true}).waitFor();
  const items=await get(domain==='tv'?'/api/v1/tv/series':'/api/v1/movies');

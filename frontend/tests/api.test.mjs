@@ -86,10 +86,11 @@ test('HTTP failures support legacy and structured errors without treating them a
 
 test('non-JSON, absent bodies and network failures return errors', async () => {
   for (const [stub, message] of [
-    [async () => new Response('<html>unavailable</html>', { status: 502 }), 'Invalid API response (502).'],
+    [async () => new Response('<html>unavailable</html>', { status: 502 }), 'The connection to hrrdarr was interrupted. Try again.'],
+    [async () => new Response('<html>unavailable</html>', { status: 500 }), 'Invalid API response (500).'],
     [async () => new Response('broken', { status: 200 }), 'Invalid API response (200).'],
     [async () => new Response(null, { status: 204 }), 'Empty API response (204).'],
-    [async () => { throw new Error('Network unreachable'); }, 'Network unreachable'],
+    [async () => { throw new TypeError('Failed to fetch'); }, 'The connection to hrrdarr was interrupted. Try again.'],
   ]) {
     await withFetch(stub, async () => assert.deepEqual(await loadSeries(), { ok: false, error: message }));
   }
@@ -195,7 +196,7 @@ test('typed import execution never retries uncertain mutations and uses readback
     return json(operation);
   }, async () => {
     assert.equal((await previewManualImport(body)).ok, true);
-    assert.deepEqual(await executeImport(id), { ok: false, error: 'Request timed out' });
+    assert.deepEqual(await executeImport(id), { ok: false, error: 'hrrdarr took too long to answer.' });
     assert.deepEqual(await getImport(id), { ok: true, data: operation });
   });
   assert.deepEqual(calls, [
@@ -281,7 +282,7 @@ test('provider revision conflicts remain actionable and uncertain tests do not r
   });
   let calls=0;
   await withFetch(async()=>{calls++;throw new DOMException('Timed out','TimeoutError');},async()=>{
-    assert.deepEqual(await testProvider(id),{ok:false,error:'Timed out'});
+    assert.deepEqual(await testProvider(id),{ok:false,error: 'hrrdarr took too long to answer.'});
   });
   assert.equal(calls,1);
   await withFetch(async()=>{throw new Error('unexpected fetch');},async()=>{
@@ -358,7 +359,7 @@ test('metadata refresh keeps equal TV/movie IDs distinct and never retries uncer
   assert.deepEqual(calls[5],[`/api/v1/metadata-refresh/commands/${id}/cancel`,'POST',undefined]);
   let requests=0;
   await withFetch(async()=>{requests++;throw new DOMException('Timed out','TimeoutError');},async()=>{
-    assert.deepEqual(await createMetadataCommand({target:targets[0],priority:'normal'}),{ok:false,error:'Timed out'});
+    assert.deepEqual(await createMetadataCommand({target:targets[0],priority:'normal'}),{ok:false,error: 'hrrdarr took too long to answer.'});
   });
   assert.equal(requests,1);
   await withFetch(async()=>{throw new Error('must not fetch');},async()=>{
@@ -385,7 +386,7 @@ test('blocklist preserves composite identities, scoped filters and explicit no-r
   assert.deepEqual(calls[2],['/api/v1/blocklist/bulk','DELETE',{ids:[tv,movie]}]);
   let requests=0;
   await withFetch(async()=>{requests++;throw new DOMException('Timed out','TimeoutError');},async()=>{
-    assert.deepEqual(await deleteBlocklistEntries({ids:[tv,movie]}),{ok:false,error:'Timed out'});
+    assert.deepEqual(await deleteBlocklistEntries({ids:[tv,movie]}),{ok:false,error: 'hrrdarr took too long to answer.'});
   });
   assert.equal(requests,1);
   await withFetch(async()=>{throw new Error('must not fetch');},async()=>{
@@ -639,7 +640,7 @@ test('file writes retain structured errors and do not automatically retry lost r
  let requests=0;
  await withFetch(async()=>{requests++;throw new Error('Response lost');},async()=>{
   const result=await fileApi.editMediaFiles('tv',[1,2],{languages:null});
-  assert.deepEqual(result,{ok:false,error:'Response lost'});
+  assert.deepEqual(result,{ok:false,error:'The connection to hrrdarr was lost before it answered.'});
  });
  assert.equal(requests,1);
 });

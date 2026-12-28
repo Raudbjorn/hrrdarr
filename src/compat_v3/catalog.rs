@@ -305,6 +305,7 @@ impl ProfileInput {
                 .collect(),
         };
         Ok(profiles::ProfileInput {
+            revision: None,
             name: self.name,
             items,
             policy: Some(policy),
@@ -337,8 +338,9 @@ pub(super) async fn save_profile(
         ),
         None => None,
     };
-    let profile = request.native(app.is_tv())?;
+    let mut profile = request.native(app.is_tv())?;
     if let Some(old) = old {
+        profile.revision = Some(old.revision);
         // The movie wire model cannot round-trip native per-profile size limits.
         // A V3 replacement must not silently erase such a profile's hidden data.
         if !app.is_tv() && tx.query("SELECT 1 FROM quality_profile_items WHERE profile_id=? AND (min_size IS NOT NULL OR max_size IS NOT NULL OR preferred_size IS NOT NULL) LIMIT 1",[old.id]).await?.next().await?.is_some(){
@@ -381,8 +383,7 @@ pub(super) async fn delete_profile(
 ) -> Result<StatusCode> {
     no_parameters(query)?;
     positive(&raw)?;
-    let domain = axum::Extension(app.media().to_owned());
-    profiles::delete(State(app.db), domain, Path(raw))
+    profiles::delete_profile(&app.db, app.media(), &raw, None)
         .await
         .map_err(|e| Failure(e.0))?;
     Ok(StatusCode::OK)

@@ -176,6 +176,7 @@ fn parse(row: &Record, items: &J, formats: &J, tv: bool, old: bool) -> Option<Pr
         return None;
     }
     Some(ProfileInput {
+        revision: None,
         name: match row.get("Name")? {
             Value::Text(s) => s.clone(),
             _ => return None,

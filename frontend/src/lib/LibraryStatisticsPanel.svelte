@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { onReconnect } from './connection';
   import SeriesStatistics from './SeriesStatistics.svelte';
   import LibraryFilters from '../features/library/LibraryFilters.svelte';
   import { libraryTotals, type Result } from './api';
@@ -30,6 +32,7 @@
       .then(result => { if (!stopped) results[domain] = result; });
     return () => { stopped = true; };
   }
+  onMount(() => onReconnect(() => { revision.tv++; revision.movies++; }));
   $effect(() => load('tv'));
   $effect(() => load('movies'));
 </script>

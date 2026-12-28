@@ -216,6 +216,11 @@ async fn check(tv: bool) -> Result<(), Error> {
     response(&client, &wrong, 404).await;
     write(client.put(&wrong), saved.clone(), 404).await;
     assert_eq!(client.delete(&wrong).send().await?.status(), 404);
+    let media = if tv { "tv" } else { "movies" };
+    let native = format!("{base}/api/v1/{media}/quality-profiles/{key}");
+    let mut stale = response(&client, &native, 200).await;
+    stale.as_object_mut().unwrap().remove("id");
+    stale.as_object_mut().unwrap().remove("media_type");
     let mut changed = saved.clone();
     changed["name"] = json!("Renamed");
     changed["upgradeAllowed"] = json!(true);
@@ -228,11 +233,18 @@ async fn check(tv: bool) -> Result<(), Error> {
         changed["language"] = json!({"id": 26});
     }
     let updated = write(client.put(&path), changed.clone(), 202).await;
+    // A V3 rename invalidates both actions in an already-open native editor.
+    let delete = format!("{native}?revision={}", stale["revision"].as_str().unwrap());
+    assert_eq!(
+        write(client.put(&native), stale, 409).await["error"]["code"],
+        "profile_changed"
+    );
+    assert_eq!(client.delete(delete).send().await?.status(), 409);
+    assert_eq!(response(&client, &native, 200).await["name"], "Renamed");
     assert_eq!(updated["name"], "Renamed");
     assert_eq!(updated["upgradeAllowed"], true);
     if !tv {
         assert_eq!(updated["language"]["name"], "Hindi");
-        let native = format!("{base}/api/v1/movies/quality-profiles/{key}");
         assert_eq!(
             response(&client, &native, 200).await["policy"]["language_id"],
             26

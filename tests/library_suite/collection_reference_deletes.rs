@@ -70,8 +70,25 @@ async fn deleting_collection_defaults_disables_policy_and_provider_tags_stay_in_
         .build()
         .unwrap();
 
+    let profile = "/api/v1/movies/quality-profiles/1";
+    let saved: serde_json::Value = serde_json::from_slice(
+        &client
+            .get(format!("{base}{profile}"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        delete(&client, &base, "/api/v1/movies/quality-profiles/1").await,
+        delete(
+            &client,
+            &base,
+            &format!("{profile}?revision={}", saved["revision"].as_str().unwrap())
+        )
+        .await,
         409 // Reasoning: a collection reference protects its quality profile until explicitly cleared.
     );
     assert_eq!(number(&c, "SELECT count(*) FROM movie_collection_settings WHERE quality_profile_id=1 AND monitored=1 AND settings_revision=2").await, 1);

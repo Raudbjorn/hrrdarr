@@ -1697,26 +1697,49 @@ async fn live(c: &Connection, claim: &ScanClaim) -> std::result::Result<(), Fail
         Fence::Stale => Err(Failure::Stale),
     }
 }
-/// Already-imported sources are historical coverage; one scan of history per discovery.
+/// What a completed import read from a source path.
+struct ImportedSource {
+    size: i64,
+    identity: Option<String>,
+    digest: String,
+    destination: String,
+}
+/// Sources whose import still stands: the title it was imported for still has that file. A
+/// deleted library file leaves its source importable again. One scan of history per discovery.
 async fn imported_sources(
     c: &Connection,
     path: &str,
-) -> std::result::Result<HashSet<String>, Failure> {
+) -> std::result::Result<HashMap<String, Vec<ImportedSource>>, Failure> {
     let escaped = path
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
     let mut rows = c
         .query(
-            "SELECT DISTINCT h.source FROM import_history h JOIN import_journal j ON j.operation_id=h.operation_id WHERE j.phase='complete' AND (h.source=?1 OR h.source LIKE ?2 ESCAPE '\\') LIMIT ?3",
+            "SELECT h.source,h.size,h.sha256,coalesce(m.path,t.path),
+                    substr(json_extract(j.plan_json,'$.source_identity'),1,512)
+             FROM import_history h JOIN import_journal j ON j.operation_id=h.operation_id
+             LEFT JOIN movie_files m ON h.media_type='movie' AND m.id=h.movie_file_id AND m.movie_id=h.movie_id
+             LEFT JOIN episode_files t ON h.media_type='episode' AND t.id=h.episode_file_id AND EXISTS(
+                 SELECT 1 FROM episodes e WHERE e.episode_file_id=t.id AND (e.id=h.episode_id OR EXISTS(
+                     SELECT 1 FROM import_history_episodes x WHERE x.operation_id=h.operation_id AND x.episode_id=e.id)))
+             WHERE j.phase='complete' AND (m.id IS NOT NULL OR t.id IS NOT NULL)
+             AND (h.source=?1 OR h.source LIKE ?2 ESCAPE '\\') LIMIT ?3",
             params![path, format!("{escaped}/%"), HISTORY_MAX_ROWS as i64],
         )
         .await?;
-    let mut sources = HashSet::new();
+    let mut sources: HashMap<String, Vec<ImportedSource>> = HashMap::new();
+    let mut count = 0;
     while let Some(r) = rows.next().await? {
-        sources.insert(r.get::<String>(0)?);
+        count += 1;
+        sources.entry(r.get(0)?).or_default().push(ImportedSource {
+            size: r.get(1)?,
+            digest: r.get(2)?,
+            destination: r.get(3)?,
+            identity: r.get(4)?,
+        });
     }
-    if sources.len() >= HISTORY_MAX_ROWS {
+    if count >= HISTORY_MAX_ROWS {
         return Err(Failure::Fail("scan_history_limit"));
     }
     Ok(sources)
@@ -1792,13 +1815,32 @@ fn entry_kind_text(kind: Kind) -> &'static str {
     }
 }
 
+// Only verified read progress renews the idle deadline. Dropping the receiver stops
+// the blocking verifier at its next read boundary, including on worker shutdown.
+async fn discovery_timeout<T>(
+    work: impl std::future::Future<Output = std::result::Result<T, Failure>>,
+) -> std::result::Result<T, Failure> {
+    let (tx, mut rx) = tokio::sync::watch::channel(());
+    let work = crate::import::WORKER_HASH.scope(tx, work);
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            Ok(()) = rx.changed() => {
+                let _ = crate::import::WORKER_HASH.try_with(|worker| worker.send_replace(()));
+            }
+            _ = tokio::time::sleep(DISCOVERY_DEADLINE) => return Err(Failure::Retry("scan_discovery_timeout")),
+        }
+    }
+}
+
 async fn discover(
     db: &Arc<Database>,
     claim: &ScanClaim,
 ) -> std::result::Result<Discovery, Failure> {
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(cancel.clone());
-    let deadline = Instant::now() + DISCOVERY_BUDGET;
+    let mut deadline = Instant::now() + DISCOVERY_BUDGET;
     let c = connection(db).await?;
     live(&c, claim).await?;
     let tracking = receipt::resolve(&c, claim).await?;
@@ -1844,7 +1886,7 @@ async fn discover(
         .envelope_json(claim.media)
         .map_err(|e| path_failure(&e))?;
     let tv = claim.media == MediaDomain::Tv;
-    let history = imported_sources(&c, &claim.path).await?;
+    let mut history = imported_sources(&c, &claim.path).await?;
     let folder_root = std::path::Path::new(&claim.path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -1889,10 +1931,65 @@ async fn discover(
             items.push(item);
             continue;
         }
-        if history.contains(&item.source_path) {
-            item.state = Verdict::AlreadyImported;
-            items.push(item);
-            continue;
+        if let Some(imports) = history.remove(&item.source_path) {
+            let observer = inventory.clone();
+            let size = item.size;
+            let permit = tokio::time::timeout(CAPTURE_WAIT, CAPTURE_BUDGET.acquire())
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .ok_or(Failure::Busy("scan_capture_busy", CAPTURE_BUSY_DELAY))?;
+            let mut check = crate::import::file_task(move || {
+                let _permit = permit;
+                let mut digest = None;
+                let mut hashing = Duration::ZERO;
+                for import in imports.iter().filter(|i| u64::try_from(i.size) == Ok(size)) {
+                    // Reuse the recorded hash only for unchanged device, inode, size and ns timestamps.
+                    if !import
+                        .identity
+                        .as_deref()
+                        .is_some_and(|id| observer.entries()[index].unchanged_since(id))
+                    {
+                        if digest.is_none() {
+                            let started = Instant::now();
+                            let mut file =
+                                observer.open_file(index).map_err(|e| path_failure(&e))?;
+                            digest = Some(
+                                crate::import::hash_file(&mut file)
+                                    .map_err(|e| path_failure(&e))?,
+                            );
+                            hashing = started.elapsed();
+                            observer
+                                .verify_open_file(index, &file)
+                                .map_err(|e| path_failure(&e))?;
+                        }
+                        if digest.as_ref() != Some(&import.digest) {
+                            continue;
+                        }
+                    }
+                    match std::fs::symlink_metadata(&import.destination) {
+                        Ok(meta) if meta.is_file() && meta.len() == size => {
+                            return Ok((true, hashing));
+                        }
+                        Ok(_) => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                        Err(_) => return Err(Failure::Retry("scan_source_io")),
+                    }
+                }
+                Ok((false, hashing))
+            });
+            let (covered, hashing) = loop {
+                tokio::select! {
+                    result = &mut check => break result.map_err(|_| Failure::Retry("scan_source_io"))??,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => live(&c, claim).await?,
+                }
+            };
+            deadline += hashing;
+            if covered {
+                item.state = Verdict::AlreadyImported;
+                items.push(item);
+                continue;
+            }
         }
         let basename = item
             .relative_path
@@ -2579,10 +2676,7 @@ pub(super) async fn run(db: &Arc<Database>, claim: ScanClaim) -> Result<()> {
     if claim.continuation {
         return continuation::step(db, claim).await;
     }
-    let found = match tokio::time::timeout(DISCOVERY_DEADLINE, discover(db, &claim)).await {
-        Ok(found) => found,
-        Err(_) => Err(Failure::Retry("scan_discovery_timeout")),
-    };
+    let found = discovery_timeout(Box::pin(discover(db, &claim))).await;
     let outcome = match found {
         Ok(discovery) => publish(db, &claim, discovery).await,
         Err(failure) => Err(failure),

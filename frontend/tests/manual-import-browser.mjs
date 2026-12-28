@@ -5,7 +5,7 @@
 // exercise history pruning, or hold unchanged real GET responses to expose read races.
 // File failures/recovery and every admitted command are real.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 import {constants} from 'node:fs';
 import {copyFile, mkdir, readFile, realpath, rename, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
@@ -87,7 +87,7 @@ async function add(domain,title,directory,query='Fixture'){
   await page.getByLabel('Search catalogue',{exact:true}).fill(query);
   await page.getByRole('button',{name:'Search',exact:true}).click();
   await page.getByRole('button',{name:new RegExp(`^${title} `)}).click();
-  await page.getByLabel('Existing library directory',{exact:true}).fill(directory);
+  await (await catalogDirectory(page)).fill(directory);
   await page.getByRole('button',{name:'Add to library',exact:true}).click();
   await detail.getByRole('heading',{name:title,exact:true}).waitFor();
   const collection=await get(domain==='tv'?'/api/v1/tv/series':'/api/v1/movies');

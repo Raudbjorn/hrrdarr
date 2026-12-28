@@ -1375,7 +1375,10 @@ async fn a_running_predecessor_is_waited_for_never_stolen_and_its_history_is_cov
     c.execute("UPDATE episodes SET episode_file_id=1 WHERE id=1", ())
         .await
         .unwrap();
-    c.execute("INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256)VALUES(?,'episode',1,1,?,?,?,?)", libsql::params![predecessor.clone(), first.to_str().unwrap(), destination.to_str().unwrap(), payload(4).len() as i64, "e".repeat(64)]).await.unwrap();
+    // The simulated predecessor must record the digest of the source it imported.
+    let digest = ring::digest::digest(&ring::digest::SHA256, &payload(4));
+    let sha256: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    c.execute("INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256)VALUES(?,'episode',1,1,?,?,?,?)", libsql::params![predecessor.clone(), first.to_str().unwrap(), destination.to_str().unwrap(), payload(4).len() as i64, sha256]).await.unwrap();
     c.execute("UPDATE import_journal SET phase='complete',error_code=NULL,stage_json='{}' WHERE operation_id=?", [predecessor.clone()]).await.unwrap();
     c.execute("UPDATE download_processing SET status='imported',error_code=NULL,reasons_json='[]' WHERE candidate_id=?", [candidate.clone()]).await.unwrap();
     // Wake the idle wait instead of sleeping for its poll interval.
@@ -1599,6 +1602,78 @@ async fn a_container_folder_imports_each_release_and_survives_a_move() {
     assert_eq!(done["counts"]["imported"], 1, "{done}");
     assert!(!source.exists(), "{done}");
     assert!(series.is_dir() && unrelated.is_dir(), "{done}");
+    h.stop_worker().await;
+}
+
+/// #311: a source path is only "already imported" while its import still stands.
+#[tokio::test]
+async fn a_source_imports_again_once_its_library_file_is_gone_or_its_content_changed() {
+    let mut h = Harness::new().await;
+    let (tv_root, movie_root) = h.library().await;
+    let name = "Harbor.2020.1080p.WEB-DL";
+    let folder = h.dir("again").join(name);
+    let source = folder.join(format!("{name}.flv"));
+    let destination = movie_root.join(format!("{name}.flv"));
+    write(&source, &payload(51));
+    h.start_worker().await;
+    let scan = async |h: &Harness| {
+        let id = Uuid::new_v4();
+        assert_eq!(h.admit("movies", id, &folder, "copy").await.0, 202);
+        h.settled("movies", id).await["counts"].clone()
+    };
+    assert_eq!(scan(&h).await["imported"], 1);
+    // Unchanged source, library file in place.
+    let counts = scan(&h).await;
+    assert_eq!(
+        (&counts["imported"], &counts["already_imported"]),
+        (&json!(0), &json!(1)),
+        "{counts}"
+    );
+    // The library file was deleted, so the movie is missing it again.
+    std::fs::remove_file(&destination).unwrap();
+    h.db.connect()
+        .await
+        .unwrap()
+        .execute_batch("DELETE FROM file_metadata WHERE movie_file_id IN(SELECT id FROM movie_files WHERE movie_id=1);DELETE FROM movie_files WHERE movie_id=1;")
+        .await
+        .unwrap();
+    let counts = scan(&h).await;
+    assert_eq!(counts["imported"], 1, "{counts}");
+    assert_eq!(std::fs::read(&destination).unwrap(), payload(51));
+    // Other content at the same path is judged like any other file instead of being dismissed by
+    // its path. Equal quality may replace the file in place, as it does from a new path.
+    // Preserve size and timestamp to exercise content verification.
+    let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+    let mut larger = payload(52);
+    larger.extend([0; 512]);
+    write(&source, &payload(54));
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(scan(&h).await["already_imported"], 0);
+    assert_eq!(std::fs::read(&destination).unwrap(), payload(54));
+    write(&source, &larger);
+    let counts = scan(&h).await;
+    assert_eq!(
+        (&counts["imported"], &counts["already_imported"]),
+        (&json!(1), &json!(0)),
+        "{counts}"
+    );
+    assert_eq!(std::fs::read(&destination).unwrap(), larger);
+    // A stale DB association alone cannot establish TV coverage.
+    let tv = h.dir("tv-again").join("Harbor.S01E01.1080p.WEB-DL");
+    let file = "Harbor.S01E01.1080p.WEB-DL.flv";
+    write(&tv.join(file), &payload(53));
+    let tv_scan = async |h: &Harness| {
+        let id = Uuid::new_v4();
+        assert_eq!(h.admit("tv", id, &tv, "copy").await.0, 202);
+        h.settled("tv", id).await["counts"].clone()
+    };
+    assert_eq!(tv_scan(&h).await["imported"], 1);
+    assert_eq!(tv_scan(&h).await["already_imported"], 1);
+    std::fs::remove_file(tv_root.join(file)).unwrap();
+    assert_eq!(tv_scan(&h).await["already_imported"], 0);
     h.stop_worker().await;
 }
 
