@@ -210,7 +210,7 @@ fn date(raw: &str) -> Result<DateTime<Utc>> {
     }
     Ok(value)
 }
-fn filter(q: &HistoryQuery) -> Result<(String, Vec<Value>)> {
+fn filter(q: &HistoryQuery, download: Option<String>) -> Result<(String, Vec<Value>)> {
     if !(1..=100).contains(&q.limit) || q.offset > 10000 {
         return Err(bad());
     }
@@ -253,6 +253,10 @@ fn filter(q: &HistoryQuery) -> Result<(String, Vec<Value>)> {
             }
             .into(),
         ));
+    }
+    if let Some(id) = download {
+        conditions.push("h.download_id=?".into());
+        values.push(Value::Text(id));
     }
     for (column, value) in [("h.episode_id", q.episode_id), ("h.movie_id", q.movie_id)] {
         if let Some(value) = value {
@@ -481,7 +485,7 @@ fn event(row: libsql::Row) -> Result<HistoryEvent> {
 // Observed, hash-claimed receipts only: the same admission rule as the
 // download-filtered V3 history feed. One row per episode for TV packs.
 const RECEIPT_ROWS: &str = "
- SELECT r.id AS candidate_id,e.episode_id,r.movie_id,
+ SELECT r.id AS candidate_id,e.episode_id,r.movie_id,r.observed_hash AS download_id,
         CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END AS media_type,
         strftime('%Y-%m-%d %H:%M:%S',r.updated_at,'unixepoch') AS grabbed_at,
         strftime('%Y-%m-%d %H:%M:%S',f.failed_at,'unixepoch') AS failed_at
@@ -540,11 +544,21 @@ fn branch_predicates(
         event_types,
     );
     let mut deletion_predicate = et_fixed(
-        &predicate.replace("h.imported_at", "h.deleted_at"),
+        &predicate
+            .replace("h.imported_at", "h.deleted_at")
+            .replace("h.download_id", "NULL"),
         event_types,
         ET_DELETED,
     );
-    let mut import_predicate = et_fixed(predicate, event_types, ET_IMPORTED);
+    // Only an immutable operation link can associate a download with an import.
+    // Deletions above have no such link. Keep one bound parameter in every branch.
+    let mut import_predicate = et_fixed(predicate, event_types, ET_IMPORTED).replace(
+        "h.download_id",
+        "(SELECT r.observed_hash FROM rss_candidates r WHERE r.id=coalesce(
+            (SELECT candidate_id FROM rss_candidate_imports WHERE operation_id=h.operation_id),
+            (SELECT d.candidate_id FROM scan_import_facts f JOIN downloaded_scan_commands d ON d.id=f.command_id WHERE f.operation_id=h.operation_id))
+            AND r.media_type=CASE h.media_type WHEN 'episode' THEN 'tv' ELSE 'movies' END)",
+    );
     let constrain = |sql: &mut String, clause: &str| {
         sql.push_str(if sql.is_empty() { " WHERE " } else { " AND " });
         sql.push_str(clause);
@@ -741,8 +755,9 @@ pub(crate) async fn read_page_with_receipts(
     db: Arc<Database>,
     query: HistoryQuery,
     event_types: Option<Vec<i64>>,
+    download: Option<String>,
 ) -> std::result::Result<ApiPage<HistoryEvent>, StatusCode> {
-    read(db, query, true, event_types.as_deref())
+    read(db, query, true, event_types.as_deref(), download)
         .await
         .map(|page| page.0)
         .map_err(|error| error.0)
@@ -753,7 +768,7 @@ async fn list(
     query: std::result::Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<ApiPage<HistoryEvent>>> {
     let q = query.map_err(|_| bad())?.0;
-    read(db, q, false, None).await
+    read(db, q, false, None, None).await
 }
 
 async fn read(
@@ -761,8 +776,9 @@ async fn read(
     q: HistoryQuery,
     receipts: bool,
     event_types: Option<&[i64]>,
+    download: Option<String>,
 ) -> Result<Json<ApiPage<HistoryEvent>>> {
-    let (predicate, values) = filter(&q)?;
+    let (predicate, values) = filter(&q, download)?;
     tokio::time::timeout(Duration::from_secs(5), async {
         let c = db.connect().await?;
         let tx = c

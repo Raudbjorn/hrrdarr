@@ -31,6 +31,14 @@ impl App {
             .merge(commands::router(db.clone()))
             .merge(health::router(db.clone()))
             .merge(history::router(db.clone()))
+            .nest(
+                "/sonarr",
+                hrrdarr::v3::router(db.clone(), hrrdarr::api::MediaDomain::Tv),
+            )
+            .nest(
+                "/radarr",
+                hrrdarr::v3::router(db.clone(), hrrdarr::api::MediaDomain::Movies),
+            )
             .merge(provider_routes);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -319,6 +327,18 @@ async fn recycle_both_domains_with_colliding_ids_keeps_bytes_layout_and_history(
         assert_eq!(event["file"], json!({"media_type":"tv","id":1}));
         assert_eq!(event["deletion_id"], tv["id"]);
         assert_eq!(event["recycle_path"], s(&recycled));
+    }
+    // V3 must keep the deleted basename even when a file ID is used again.
+    for (mount, name) in [("sonarr", "Show.S01E01E02.mkv"), ("radarr", "Film.mkv")] {
+        let feed = app
+            .get(&format!("/{mount}/api/v3/history?eventType=5"))
+            .await;
+        assert_eq!(feed["totalRecords"], 2, "{feed}");
+        for row in feed["records"].as_array().unwrap() {
+            assert_eq!(row["sourceTitle"], name);
+            assert_eq!(row["data"]["reason"], "manual");
+            assert_eq!(row["customFormats"], json!([]));
+        }
     }
     let movie_history = app.get("/api/v1/history?movie_id=1").await;
     assert_eq!(movie_history["total"], 2);
