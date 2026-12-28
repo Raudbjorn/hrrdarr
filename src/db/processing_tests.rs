@@ -571,7 +571,14 @@ async fn saved_transfer_modes_survive_the_new_default() -> Result<(), Error> {
     for (i, (client, media, enabled, mode, revision, _)) in cases.iter().enumerate() {
         let id = format!("00000000-0000-4000-8000-00000000000{i}");
         c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?1,?2,?1,1,1,1,1,'http://fixture.invalid')", [id.clone(), (*client).into()]).await?;
-        c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,?,0,?,?)", libsql::params![id, *media, *revision, *mode, *enabled]).await?;
+        c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,1,0,?,?)", libsql::params![id.clone(), *media, *mode, *enabled]).await?;
+        for _ in 1..*revision {
+            c.execute(
+                "UPDATE download_processing_policies SET revision=revision+1 WHERE provider_id=?",
+                [id.clone()],
+            )
+            .await?;
+        }
     }
     apply(MIGRATIONS[at].1).await?;
     let mut rows = c

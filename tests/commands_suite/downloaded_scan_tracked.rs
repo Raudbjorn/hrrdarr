@@ -2327,9 +2327,9 @@ async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
     }
 }
 
-/// The fixture has one download client; what matters to a transfer is only its protocol.
+/// The fixture has torrent providers; what matters to a transfer is only their protocol.
 async fn usenet(c: &libsql::Connection) {
-    c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent';").await.unwrap();
+    c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation IN ('qbittorrent','torznab');").await.unwrap();
 }
 
 /// The folder a Usenet client makes for a job that hrrdarr submitted.
