@@ -650,6 +650,13 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(imported[1][external], 992);
     let first_id = imported[0]["id"].as_i64().unwrap();
     let second_id = imported[1]["id"].as_i64().unwrap();
+    // Each import queues a refresh (#405), and a title cannot be removed while one is active.
+    for command in response(&client, &commands, 200).await.as_array().unwrap() {
+        if command["status"] == "queued" {
+            let path = format!("{commands}/{}", command["id"]);
+            assert_eq!(client.delete(&path).send().await?.status(), 200);
+        }
+    }
     let first_path = url(&format!("{resource}/{first_id}"));
     let second_path = url(&format!("{resource}/{second_id}"));
     let editor = url(&format!("{resource}/editor"));
@@ -775,5 +782,6 @@ mod collections;
 mod covers;
 mod credits;
 mod file_deletion;
+mod imports;
 mod lookup;
 mod manual;

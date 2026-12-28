@@ -49,6 +49,8 @@ mod dto;
 mod error;
 mod mounted;
 pub(crate) use mounted::TransportPreferences;
+mod seed_criteria;
+pub(crate) use seed_criteria::{MAX_MINUTES, MAX_RATIO, SeedCriteria, SeedLimits};
 mod scopes;
 mod settings;
 #[cfg(test)]
@@ -1174,6 +1176,7 @@ impl RefreshClient {
         revision: i64,
         target: crate::db::MediaTarget,
         mut source: download::ReleaseSource,
+        limits: SeedLimits,
         owner: Option<download::LocatorOwner>,
         recent: bool,
     ) -> std::result::Result<download::PreparedSubmission, PreparationError> {
@@ -1220,6 +1223,9 @@ impl RefreshClient {
                 "unsupported_target",
                 false,
             )));
+        }
+        if let download::ReleaseSource::Torrent { options, .. } = &mut source {
+            limits.apply(&provider.settings, options);
         }
         if let ProviderSettings::Qbittorrent {
             tv: Some(scope), ..
