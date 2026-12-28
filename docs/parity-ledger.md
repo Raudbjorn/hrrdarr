@@ -219,7 +219,7 @@ and panels to `frontend/src/lib/`. Missing commands have no implemented entry po
 | cmd.005, cmd.006 | `search.rs`, `src/wanted.rs` (repository root) | `search/commands`, `{tv,movies}/wanted/search` | `SearchGrabPanel.svelte`, `WantedPanel.svelte` |
 | cmd.010 | `downloaded_scan.rs` | `{tv,movies}/downloaded-scan-commands` | `DownloadedScanPanel.svelte` |
 | cmd.011, cmd.012 | `rename.rs` | `rename/commands` | `SeriesRenamePanel.svelte`, `MovieRenamePreviewPanel.svelte` |
-| cmd.013 | `rescan.rs` | `{tv,movies}/rescan-commands` | `ImportExistingLibraryPanel.svelte`; title page in `LibraryList.svelte` A name without a quality falls back to the measured picture size, and an unknown stored quality no longer blocks upgrades (#373). |
+| cmd.013 | `rescan.rs` | `{tv,movies}/rescan-commands` | `ImportExistingLibraryPanel.svelte`; title page in `LibraryList.svelte` |
 | cmd.014 | `manual_import.rs` | `manual-import/commands` | `ImportPanel.svelte` |
 | cmd.015 | `quality_reset.rs` | `quality-definitions/reset-commands` | API only; `QualityDefinitionsPanel.svelte` uses synchronous reset |
 
