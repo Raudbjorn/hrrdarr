@@ -1023,6 +1023,7 @@ mod threshold_tests {
     fn profile(items: Vec<ProfileItem>, upgrade_allowed: bool, cutoff: Cutoff) -> Profile {
         Profile {
             id: 1,
+            revision: String::new(),
             media_type: crate::api::MediaDomain::Tv,
             name: "Threshold".into(),
             items,
