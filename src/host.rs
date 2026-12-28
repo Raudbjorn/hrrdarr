@@ -245,6 +245,7 @@ impl HostConfig {
             auth.is_none() && !self.installed_ui && self.allowed_hosts.is_empty(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        let app = app.route("/ping", get(crate::v3::instance_ping).with_state(db));
         Ok(self.layers(app, bound, auth))
     }
 

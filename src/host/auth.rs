@@ -464,10 +464,6 @@ impl Auth {
             )
             .nest("/sonarr", sonarr)
             .nest("/radarr", radarr)
-            .route(
-                "/ping",
-                get(crate::v3::instance_ping).with_state(self.0.db.clone()),
-            )
             .merge(credentials::router(self.clone()))
             .route_layer(middleware::from_fn_with_state(self.clone(), require))
             .merge(routes)

@@ -58,6 +58,9 @@ impl Fixture {
         Self::with_host(path, HostConfig::from_values(None, None).unwrap()).await
     }
     pub(super) async fn with_host(path: &Path, host: HostConfig) -> Self {
+        Self::launch(path, host.for_installed_ui()).await
+    }
+    async fn launch(path: &Path, host: HostConfig) -> Self {
         let db = Arc::new(Database::open_local(path).await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bound = listener.local_addr().unwrap();
@@ -66,7 +69,6 @@ impl Fixture {
             .merge(hrrdarr::commands::router(db.clone()))
             .merge(hrrdarr::health::router(db.clone()));
         let protected = host
-            .for_installed_ui()
             .apply_with_identity(app, bound, db.clone())
             .await
             .unwrap();
@@ -168,6 +170,26 @@ const TARGETS: [(&str, &str); 3] = [
     ("sonarr", "/sonarr/api/v3/system/status"),
     ("radarr", "/radarr/api/v3/system/status"),
 ];
+
+#[tokio::test]
+async fn fresh_api_only_host_answers_instance_ping() {
+    let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-ping-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let host = HostConfig::from_values(None, None).unwrap();
+    let server = Fixture::launch(&root.0.join("library.db"), host).await;
+    let reply = server.get("/ping").send().await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.text().await.unwrap(), r#"{"status":"OK"}"#);
+    assert_eq!(
+        server
+            .get("/api/v1/auth/status")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+}
 
 #[tokio::test]
 async fn v3_answers_browser_dashboards_and_anonymous_health_checks() {
