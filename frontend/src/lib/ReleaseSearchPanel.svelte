@@ -5,6 +5,7 @@
   import { getProvider, listProviders, searchReleases } from './api';
   import { formatBytes } from './backup-view';
   import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
+  import { releaseReason } from './release-reasons';
   import { hashFor } from './routes';
   let {target,label,onsettings}: {target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void} = $props();
   const domain = $derived(target.media_type === 'episode' ? 'tv' : 'movies');
@@ -35,16 +36,6 @@
     }else error=response.error;
     loading=false;
   }
-  const reasonText:Record<string,string>={
-    wrong_media_category:'The indexer category does not match this target',
-    wrong_media_identifiers:'The release identifies a different title',
-    quality_not_allowed:'The profile excludes this quality',
-    quality_profile_unconfigured:'Choose a quality profile for this title',
-    size_outside_profile:'The size is outside the profile limits',
-    cutoff_met:'The existing file meets the cutoff',
-    custom_format_minimum_score:'The custom format score is too low',
-    not_quality_upgrade:'This release would not improve quality',
-  };
   function age(published:string) {
     const minutes=Math.floor((Date.now()-Date.parse(published))/60000);
     if(!Number.isFinite(minutes))return 'Publication date unknown';
@@ -79,7 +70,7 @@
     {#if release.seeders!==null} · {release.seeders} seeders{/if}{#if release.leechers!==null} · {release.leechers} leechers{/if}{#if release.peers!==null} · {release.peers} peers{/if}
   </p>
   {#if decision.reasons.length}
-    <p>{decision.disposition==='reject'?'Rejected':decision.disposition==='delay'?'Delayed':'Eligible'}: {decision.reasons.map(code=>reasonText[code]??code.replaceAll('_',' ')).join('; ')}.</p>
+    <p>{decision.disposition==='reject'?'Rejected':decision.disposition==='delay'?'Delayed':'Eligible'}: {decision.reasons.map(releaseReason).join('; ')}.</p>
     <details><summary>Decision codes · {decision.disposition}: {decision.reasons.join(', ')}</summary>
       <p>Indexer categories: {release.categories.join(', ')||'Not supplied'}. Quality ID: {decision.quality_id??'Unknown'}.</p>
     </details>
