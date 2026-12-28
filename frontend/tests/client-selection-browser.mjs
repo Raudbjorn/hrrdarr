@@ -60,7 +60,8 @@ async function addLibrary(domain,external=202){
 async function openSearch(domain,indexer,clientId='',external=202){
  await navigate(page, 'Library');
  await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
- await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^Search ${domain==='tv'?'series':'movie'} ${external}`)}).click();
+ // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+ await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:new RegExp(`^Search ${domain==='tv'?'series':'movie'} ${external}`)}).click();
  await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
  await ready(search.getByLabel(/^Download search indexer/));await search.getByLabel(/^Download search indexer/).selectOption(indexer.id);
  await ready(search.getByLabel(/^Search download client/));await search.getByLabel(/^Search download client/).selectOption(clientId);
