@@ -446,7 +446,7 @@ async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_
         .unwrap()
         .execute_batch(
             "INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES(2,1,1,2,'Next',45,'2020-01-08 00:00:00');
-             INSERT INTO rss_candidate_episodes(candidate_id,episode_id) SELECT id,2 FROM rss_candidates WHERE media_type='tv';",
+             INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id) SELECT id,1,2 FROM rss_candidates WHERE media_type='tv';",
         )
         .await
         .unwrap();
