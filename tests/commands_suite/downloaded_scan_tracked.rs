@@ -2346,7 +2346,7 @@ async fn a_usenet_pack_in_an_unknown_folder_is_copied() {
     usenet(&c).await;
     let title = "Harbor.S01.1080p.WEB-DL";
     // The token of another job in the path does not make it this one's folder.
-    let folder = format!("Other.hrrdarr-{}/{title}", "b".repeat(40));
+    let folder = format!("{title}.hrrdarr-{}/{title}", "b".repeat(40));
     let files = [1, 2, 3].map(|n| format!("{folder}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
     let listed: Vec<&str> = files.iter().map(String::as_str).collect();
     let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
