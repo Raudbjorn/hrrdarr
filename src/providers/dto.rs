@@ -475,6 +475,7 @@ pub struct ProviderTestObservation {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct ProviderTestResult {
+    pub unresolved_folders: Vec<(MediaDomain, Option<String>)>,
     pub provider_id: Uuid,
     pub revision: i64,
     pub tested_at: i64,

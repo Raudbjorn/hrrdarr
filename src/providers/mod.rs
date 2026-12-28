@@ -1771,7 +1771,8 @@ async fn refresh_items(
 }
 impl RefreshClient {
     /// SABnzbd reports only a completed job's final folder. The files beneath it are listed from
-    /// the explicitly mapped local path; an unmapped output is a visible blocker, never a guess.
+    /// the mapped local path, or the same path when no mapping covers it and this host has it.
+    /// Any other unmapped output is a visible blocker, never a guess.
     async fn usenet_details(
         &self,
         job: sabnzbd::UsenetJob,
@@ -1807,7 +1808,9 @@ impl RefreshClient {
         .await
         .map_err(|_| RefreshError::new("path_mapping_missing", false))?;
         drop(connection);
-        if resolution.mapping_id.is_none() {
+        if resolution.mapping_id.is_none()
+            && !crate::remote_paths::exists_unmapped(host, &resolution.output).await
+        {
             return Err(RefreshError::new("path_mapping_missing", false));
         }
         let local = local_download_root(&resolution.output)
@@ -3562,6 +3565,42 @@ async fn probe(
         .map_err(|e| indexer_error(e, operation))
     }
 }
+async fn unresolved_folders(
+    db: &Database,
+    settings: &ProviderSettings,
+    result: &ProviderTestOutcome,
+) -> Result<Vec<(MediaDomain, Option<String>)>> {
+    let folders = match result {
+        ProviderTestOutcome::DownloadClient(test) => &test.folders,
+        ProviderTestOutcome::UsenetClient(test) => &test.folders,
+        ProviderTestOutcome::NzbgetClient(test) => &test.folders,
+        _ => return Ok(Vec::new()),
+    };
+    let endpoint = url::Url::parse(settings.endpoint()).map_err(|_| bad())?;
+    let host =
+        crate::remote_paths::host(endpoint.host_str().ok_or_else(bad)?).map_err(|_| bad())?;
+    let mut warnings = Vec::new();
+    for (domain, folder) in folders {
+        if let Some(path) = folder {
+            let input = crate::remote_paths::ResolveInput {
+                host: host.clone(),
+                path: path.clone(),
+                direction: crate::remote_paths::Direction::RemoteToLocal,
+            };
+            let mapped = crate::remote_paths::resolve(&db.connect().await?, *domain, input).await;
+            if let Ok(mapped) = mapped
+                && (mapped.mapping_id.is_some() || crate::remote_paths::loopback(&host))
+                && let Some(local) = local_download_root(&mapped.output)
+                && crate::health::accessible_output(local).await
+            {
+                continue;
+            }
+        }
+        warnings.push((*domain, folder.clone()));
+    }
+    Ok(warnings)
+}
+
 async fn run_test(
     context: &Context,
     mut provider: Provider,
@@ -3826,6 +3865,8 @@ async fn run_test(
         operation.ensure_active().map_err(|e| http_error(e).0)?;
         match result {
             Ok(result) => {
+                let unresolved_folders =
+                    unresolved_folders(&context.db, &provider.settings, &result).await?;
                 let tested_at = record_test(
                     &context.db,
                     &provider,
@@ -3837,6 +3878,7 @@ async fn run_test(
                 )
                 .await?;
                 bounded(ProviderTestResult {
+                    unresolved_folders,
                     provider_id: provider.id,
                     revision: provider.revision,
                     tested_at,

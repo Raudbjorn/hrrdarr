@@ -335,15 +335,16 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
             valid_plan(&text(&row, 3, PLAN_BYTES)?.ok_or("check_failed")?)?;
             if let Some(raw) = text(&row, 4, PLAN_BYTES)? {
                 let value = json(&raw)?;
-                if !value.is_object()
-                    || ![
-                        "policy_revision",
-                        "mapping_id",
-                        "mapping_revision",
-                        "expected_size",
-                    ]
+                let positive =
+                    |k: &&str| value.get(k).and_then(Value::as_u64).is_some_and(|v| v > 0);
+                // Both are null when the client's own path was imported without a mapping.
+                let mapping = ["mapping_id", "mapping_revision"];
+                let unmapped = mapping
                     .iter()
-                    .all(|k| value.get(k).and_then(Value::as_u64).is_some_and(|v| v > 0))
+                    .all(|k| value.get(k).is_some_and(Value::is_null));
+                if !value.is_object()
+                    || !["policy_revision", "expected_size"].iter().all(positive)
+                    || !(unmapped || mapping.iter().all(positive))
                 {
                     return Err("check_failed");
                 }
@@ -583,6 +584,9 @@ fn docker() -> Docker {
     } else {
         Docker::Unknown
     }
+}
+pub(crate) async fn accessible_output(path: String) -> bool {
+    matches!(observe(Some(path)).await, Ok((Access::Accessible, _)))
 }
 async fn observe(path: Option<String>) -> Result<(Access, Docker)> {
     let permit = crate::root_folders::OBSERVERS

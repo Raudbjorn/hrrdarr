@@ -1474,7 +1474,7 @@ export type ProviderDownloadResult = { provider_id: string, revision: number, pa
 
 export type ProviderDraftInput = { source: ProviderDraftSource | null, config: ProviderInput, };
 
-export type ProviderDraftResult = { source: ProviderDraftSource | null, tested_at: number, result: ProviderTestOutcome, };
+export type ProviderDraftResult = { unresolved_folders: Array<[MediaDomain, string | null]>, source: ProviderDraftSource | null, tested_at: number, result: ProviderTestOutcome, };
 
 export type ProviderDraftSource = { id: string, revision: number, };
 
@@ -1514,7 +1514,7 @@ export type ProviderTestObservation = { revision: number, tested_at: number, sta
 
 export type ProviderTestOutcome = IndexerTest | FeedTest | ClientTest | SabnzbdTest | VortexTest | NzbgetTest | TransmissionTest | LabelClientTest | FolderTest;
 
-export type ProviderTestResult = { provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
+export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, string | null]>, provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
 
 export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
