@@ -48,19 +48,16 @@ pub(super) fn write_only(path: &str) -> bool {
     })
 }
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn conflict() -> Failure {
-    Failure(StatusCode::CONFLICT)
+    Failure::new(StatusCode::CONFLICT)
 }
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 fn error(e: native::Error) -> Failure {
-    match e {
-        native::Error::Plain(status, ..) => Failure(status),
-        native::Error::RateLimited(_) => Failure(StatusCode::TOO_MANY_REQUESTS),
-    }
+    Failure::native(e)
 }
 fn context(
     app: &Application,
@@ -145,7 +142,7 @@ fn if_match(headers: &HeaderMap, id: i32, owner: Uuid, revision: i64) -> Result<
     if let Some(value) = values.next()
         && (values.next().is_some() || (value != "*" && value != etag(id, owner, revision)?))
     {
-        return Err(Failure(StatusCode::PRECONDITION_FAILED));
+        return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
     }
     Ok(())
 }
@@ -191,7 +188,7 @@ pub(super) async fn bulk(
     input: std::result::Result<Json<Bulk>, JsonRejection>,
 ) -> Result<Response> {
     providers::no_parameters(query)?;
-    let Json(body) = input.map_err(|_| invalid())?;
+    let Json(body) = input.map_err(Failure::json)?;
     body.preferences.validate(app.domain, kind).map_err(error)?;
     let flags = admin::IndexerFlags {
         rss: body.enable_rss,

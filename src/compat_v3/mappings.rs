@@ -17,10 +17,10 @@ pub(super) struct Input {
     local_path: String,
 }
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn error(e: native::Error) -> Failure {
-    Failure(e.into_response().status())
+    Failure::native(e)
 }
 fn output(value: native::Mapping) -> Result<Value> {
     Ok(
@@ -50,7 +50,7 @@ pub(super) async fn save(
     path: Option<Path<String>>,
     body: std::result::Result<Json<Input>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     let previous = if let Some(Path(raw)) = path {
         let old = current(&app, &raw).await?;
         Some((old.id, old.revision))

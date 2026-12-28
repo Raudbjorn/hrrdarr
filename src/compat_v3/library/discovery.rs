@@ -14,7 +14,7 @@ pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -
     if recommended || trending || popular {
         crate::commands::discovery_refresh::request_if_stale(&app.db)
             .await
-            .map_err(|e| Failure(e.0))?;
+            .map_err(Failure::native)?;
     }
     let sources = native::discovery::Sources {
         lists: true,
@@ -24,7 +24,7 @@ pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -
     };
     let movies = native::discovery::all(&app.db, sources)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let keys = movies
         .iter()
         .flat_map(|movie| movie.lists.iter().cloned())
@@ -59,14 +59,14 @@ pub(in crate::v3) async fn add(
     input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
     Selectors::new(raw)?.finish()?;
-    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    let Json(rows) = input.map_err(Failure::json)?;
     let requests = rows
         .into_iter()
         .map(movie_input)
         .collect::<Result<Vec<_>>>()?;
     let added = native::discovery::add_wire(&app.db, requests)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     // Use the members observed inside this batch. A second read can race
     // an edit or removal and would lose the submitted order.
     let mut output = Output::default();
@@ -138,7 +138,7 @@ fn movie_input(mut fields: Fields) -> Result<native::Create> {
         settings: patch,
     };
     if !fields.is_empty() {
-        return Err(invalid());
+        return Err(Failure::unknown("field", fields.keys()));
     }
     Ok(request)
 }

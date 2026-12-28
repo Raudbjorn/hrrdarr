@@ -411,7 +411,12 @@ async fn preference_scope(client: &reqwest::Client, api: &str, tv: bool) {
             400,
         )
         .await;
-        assert_eq!(rejected, json!({"message":"Invalid request"}));
+        // Refused before the handler runs, naming the selector instead of a fixed string (#398).
+        assert_eq!(rejected[0]["propertyName"], "media_type");
+        assert_eq!(
+            rejected[0]["errorMessage"],
+            "Unsupported query parameter 'media_type'"
+        );
     }
     assert_eq!(
         get(client, format!("{api}/customfilter"), 200).await,

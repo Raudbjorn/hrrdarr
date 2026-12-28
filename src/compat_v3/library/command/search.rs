@@ -51,7 +51,7 @@ pub(super) async fn start(
         .map(|id| Uuid::parse_str(id.as_str().ok_or_else(invalid)?).map_err(|_| invalid()))
         .transpose()?;
     if !fields.is_empty() {
-        return Err(invalid());
+        return Err(Failure::unknown("field", fields.keys()));
     }
     let axum::Extension(client) = client
         .filter(|x| x.0.matches_database(&app.db))

@@ -727,6 +727,7 @@ async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Valu
 mod collections;
 mod covers;
 mod credits;
+mod failures;
 mod file_deletion;
 mod long_lists;
 mod lookup;

@@ -213,11 +213,11 @@ pub(super) const MAX_PROVIDERS: usize = 256;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 pub(super) fn no_parameters(RawQuery(query): RawQuery) -> Result<()> {
     if query.is_some_and(|v| !v.is_empty()) {
-        return Err(Failure(StatusCode::BAD_REQUEST));
+        return Err(Failure::new(StatusCode::BAD_REQUEST));
     }
     Ok(())
 }
@@ -236,7 +236,7 @@ pub(super) fn operation_flag(RawQuery(query): RawQuery, expected: &str) -> Resul
         {
             Ok(value.eq_ignore_ascii_case("true"))
         }
-        _ => Err(Failure(StatusCode::BAD_REQUEST)),
+        _ => Err(Failure::new(StatusCode::BAD_REQUEST)),
     }
 }
 pub(super) fn saved(

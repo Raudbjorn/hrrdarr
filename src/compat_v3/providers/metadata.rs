@@ -105,7 +105,7 @@ async fn persist(app: &Application, item: Setting) -> Result {
         },
     )
     .await
-    .map_err(|e| Failure(e.0))?;
+    .map_err(Failure::native)?;
     let mut row = metadata_item(
         app.is_tv(),
         &item.key,

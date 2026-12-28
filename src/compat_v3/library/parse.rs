@@ -35,7 +35,7 @@ pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value
     if app.is_tv() {
         let matched = crate::parse::tv_diagnostic(app.db.clone(), title.clone())
             .await
-            .map_err(Failure)?;
+            .map_err(Failure::native)?;
         if let Some(parsed) = matched.parsed {
             let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
             if let Some(group) = parser::release_group(&title, true) {
@@ -60,7 +60,7 @@ pub(super) async fn diagnostic(app: &Application, title: String) -> Result<Value
     } else {
         let matched = crate::parse::movie_diagnostic(app.db.clone(), title.clone())
             .await
-            .map_err(Failure)?;
+            .map_err(Failure::native)?;
         if let Some(parsed) = matched.parsed {
             let mut info = json!({"releaseTitle":title,"movieTitle":parsed.title,"movieTitles":[parsed.title],"primaryMovieTitle":parsed.title,"year":parsed.year,"edition":parsed.edition});
             if let Some(group) = parser::release_group(&title, false) {

@@ -11,14 +11,14 @@ pub(super) async fn folder(
     let id = i64::from(positive(&raw)?);
     let plan = plan::compute_folders(&app.db, app.domain, vec![id], false)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let item = plan.folders.first().ok_or_else(missing)?;
     let path = if item.unchanged {
         &item.old_abs
     } else {
         item.new_abs
             .as_ref()
-            .ok_or(Failure(StatusCode::UNPROCESSABLE_ENTITY))?
+            .ok_or(Failure::new(StatusCode::UNPROCESSABLE_ENTITY))?
     };
     let folder = std::path::Path::new(path)
         .file_name()
@@ -55,11 +55,11 @@ pub(super) async fn one(State(app): State<Application>, query: RawQuery) -> Resu
     q.finish()?;
     let plan = movie_preview::compute(&app.db, vec![id])
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let mut output = Output::default();
     for item in plan.items {
         let (Some(existing), Some(new)) = (item.existing_path, item.new_path) else {
-            return Err(Failure(StatusCode::UNPROCESSABLE_ENTITY));
+            return Err(Failure::new(StatusCode::UNPROCESSABLE_ENTITY));
         };
         output.push(
             json!({"id":wire_id(item.movie_file_id)?,"movieId":wire_id(item.movie_id)?,
@@ -71,7 +71,7 @@ pub(super) async fn one(State(app): State<Application>, query: RawQuery) -> Resu
 async fn tv(app: &Application, series: Vec<i64>, season: Option<i64>) -> Result {
     let mut plan = plan::compute_tv(&app.db, series, season, None, false)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     plan.files.sort_by(|a, b| {
         (
             a.series_id,
@@ -92,7 +92,7 @@ async fn tv(app: &Application, series: Vec<i64>, season: Option<i64>) -> Result 
             continue;
         }
         if f.status == Some(plan::RenameStatus::Blocked) {
-            return Err(Failure(StatusCode::CONFLICT));
+            return Err(Failure::new(StatusCode::CONFLICT));
         }
         let existing = plan::relative(&f.root, &f.old_abs);
         let new = f
@@ -100,7 +100,7 @@ async fn tv(app: &Application, series: Vec<i64>, season: Option<i64>) -> Result 
             .as_deref()
             .and_then(|p| plan::relative(&f.root, p));
         let (Some(existing), Some(new), Some(season)) = (existing, new, f.season) else {
-            return Err(Failure(StatusCode::UNPROCESSABLE_ENTITY));
+            return Err(Failure::new(StatusCode::UNPROCESSABLE_ENTITY));
         };
         let episodes = f
             .episode_numbers

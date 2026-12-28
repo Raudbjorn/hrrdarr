@@ -178,13 +178,13 @@ const MAX_ITEMS: usize = 50_000;
 const MAX_SELECTORS: usize = 200;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 fn too_large() -> Failure {
-    Failure(StatusCode::PAYLOAD_TOO_LARGE)
+    Failure::new(StatusCode::PAYLOAD_TOO_LARGE)
 }
 fn positive(raw: &str) -> Result<i32> {
     let id = parse_id(raw)?;
@@ -244,7 +244,7 @@ impl Selectors {
         if self.0.is_empty() {
             Ok(())
         } else {
-            Err(invalid())
+            Err(Failure::unknown("query parameter", self.0.keys()))
         }
     }
 }
@@ -768,9 +768,10 @@ type Body = std::result::Result<
 >;
 type Fields = serde_json::Map<String, Value>;
 fn body(input: Body) -> Result<Fields> {
-    input
-        .map(|Json(map)| map)
-        .map_err(|error| Failure(error.status()))
+    input.map(|Json(map)| map).map_err(Failure::native)
+}
+fn unsupported(fields: &Fields) -> Failure {
+    Failure::unknown("field", fields.keys())
 }
 fn id_field(value: Value) -> Result<i64> {
     let id = value.as_i64().ok_or_else(invalid)?;
@@ -799,7 +800,7 @@ pub(super) async fn create_root(
         .map_err(|_| invalid())?;
     let root = crate::root_folders::add_for_client(&app.db, app.domain, input)
         .await
-        .map_err(Failure)?;
+        .map_err(|error| Failure::native(error).on("Path"))?;
     Ok((StatusCode::CREATED, Json(system::root_item(root)?)))
 }
 pub(super) async fn delete_root(
@@ -808,7 +809,7 @@ pub(super) async fn delete_root(
 ) -> Result<StatusCode> {
     crate::root_folders::remove_for_client(app.db, app.domain, positive(&raw)?)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }
 
@@ -857,10 +858,13 @@ fn settings(mut fields: Fields, editor: bool) -> Result<native::Patch> {
         }
         patch.insert("seasons".into(), Value::Array(mapped));
     }
-    if !fields.is_empty() || patch.is_empty() {
+    if !fields.is_empty() {
+        return Err(unsupported(&fields));
+    }
+    if patch.is_empty() {
         return Err(invalid());
     }
-    serde_json::from_value(Value::Object(patch)).map_err(|_| invalid())
+    serde_json::from_value(Value::Object(patch)).map_err(Failure::value)
 }
 
 fn create_input(
@@ -926,7 +930,7 @@ async fn import_memberships(
     input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
     Selectors::new(raw)?.finish()?;
-    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    let Json(rows) = input.map_err(Failure::json)?;
     if rows.is_empty() || rows.len() > MAX_SELECTORS {
         return Err(invalid());
     }
@@ -936,7 +940,7 @@ async fn import_memberships(
         .collect::<Result<Vec<_>>>()?;
     let items = native::add_memberships(&app.db, app.domain, requests, i64::from(i32::MAX))
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     membership_output(
         &app,
         select("r.id", items.into_iter().map(|item| item.id).collect()),
@@ -970,13 +974,13 @@ async fn add(
             selection,
         )
         .await
-        .map_err(|e| Failure(e.status()))?
+        .map_err(Failure::native)?
     } else {
         // The isolated declaration-only router has no provider. A provider
         // failure on a mounted router never falls back to this path.
         native::add_membership(&app.db, app.domain, request, i64::from(i32::MAX))
             .await
-            .map_err(|e| Failure(e.0))?
+            .map_err(Failure::native)?
     };
     let row =
         membership_output(&app, select("r.id", vec![item.id]), Some(wire_id(item.id)?)).await?;
@@ -1009,7 +1013,7 @@ async fn edit(
         let patch = settings(fields, false)?;
         native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
             .await
-            .map_err(|e| Failure(e.0))?;
+            .map_err(Failure::native)?;
     }
     Ok((
         StatusCode::ACCEPTED,
@@ -1031,7 +1035,7 @@ async fn edit_many(
     let patch = settings(fields, true)?;
     native::edit_memberships(app.db.clone(), app.domain, ids.clone(), patch)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let status = if app.is_tv() {
         StatusCode::ACCEPTED
     } else {
@@ -1097,13 +1101,7 @@ async fn season_pass(
     input: std::result::Result<Json<SeasonPass>, axum::extract::rejection::JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
-    let Json(pass) = input.map_err(|error| {
-        Failure(if error.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            StatusCode::BAD_REQUEST
-        } else {
-            error.status()
-        })
-    })?;
+    let Json(pass) = input.map_err(Failure::json)?;
     use native::EpisodeMonitor as Mode;
     let preset = match pass.monitoring_options {
         None => None,
@@ -1141,7 +1139,7 @@ async fn season_pass(
     }
     native::edit_tv_monitoring(app.db, edits, preset)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     Ok((StatusCode::ACCEPTED, Json(json!({}))))
 }
 
@@ -1177,11 +1175,11 @@ async fn monitor(
     };
     q.finish()?;
     if !fields.is_empty() {
-        return Err(invalid());
+        return Err(unsupported(&fields));
     }
     let rows = episodes::set_monitoring(&app.db, ids, monitored, includes)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let mut output = Output::default();
     episode_output(rows, BTreeMap::new(), &mut output)?;
     output.finish(id)

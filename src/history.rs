@@ -741,11 +741,11 @@ pub(crate) async fn read_page_with_receipts(
     db: Arc<Database>,
     query: HistoryQuery,
     event_types: Option<Vec<i64>>,
-) -> std::result::Result<ApiPage<HistoryEvent>, StatusCode> {
+) -> std::result::Result<ApiPage<HistoryEvent>, axum::response::Response> {
     read(db, query, true, event_types.as_deref())
         .await
         .map(|page| page.0)
-        .map_err(|error| error.0)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 
 async fn list(

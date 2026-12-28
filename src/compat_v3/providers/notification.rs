@@ -8,7 +8,7 @@ use notify::{
 
 pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<Notification> {
     let expected = hash(app, id).await?;
-    for n in store.list().await.map_err(|e| Failure(e.status))? {
+    for n in store.list().await.map_err(Failure::native)? {
         if ids::digest(&("notification", n.id))? != expected {
             continue;
         }
@@ -69,7 +69,7 @@ pub(super) fn draft(
             "priority" if field.kind == FieldKind::Select && f.value.is_i64() => {
                 SettingValue::Text(f.value.to_string())
             }
-            _ => serde_json::from_value(f.value).map_err(|_| invalid())?,
+            _ => serde_json::from_value(f.value).map_err(Failure::value)?,
         };
         // An omitted secret is bound to its existing destination. Reject changes
         // to unprojected fields rather than redirecting a stored bearer or password.
@@ -164,9 +164,9 @@ pub(super) fn draft(
         revision: old.map(|n| n.revision),
     };
     if app.is_tv() {
-        result.tv = Some(serde_json::from_value(scope).map_err(|_| invalid())?)
+        result.tv = Some(serde_json::from_value(scope).map_err(Failure::value)?)
     } else {
-        result.movies = Some(serde_json::from_value(scope).map_err(|_| invalid())?)
+        result.movies = Some(serde_json::from_value(scope).map_err(Failure::value)?)
     }
     Ok(result)
 }
@@ -195,7 +195,7 @@ pub(super) async fn save(
         Some(n) => store.update(&n.id.to_string(), &input).await,
         None => store.create(&input).await,
     }
-    .map_err(|e| Failure(e.status))?;
+    .map_err(Failure::native)?;
     let wire = item_id(&app, "notification", saved.id).await?;
     let row = notifications(
         State(app.clone()),
@@ -220,6 +220,6 @@ pub(super) async fn remove(
     store
         .delete_revision(&n.id.to_string(), Some(n.revision))
         .await
-        .map_err(|e| Failure(e.status))?;
+        .map_err(Failure::native)?;
     Ok(Json(json!({})))
 }

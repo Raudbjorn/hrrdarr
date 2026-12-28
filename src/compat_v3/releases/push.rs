@@ -115,13 +115,7 @@ pub(in crate::v3) async fn receive(
     input: std::result::Result<Json<Input>, JsonRejection>,
 ) -> Result {
     catalog::no_parameters(query)?;
-    let Json(body) = input.map_err(|e| {
-        Failure(if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            e.status()
-        } else {
-            StatusCode::BAD_REQUEST
-        })
-    })?;
+    let Json(body) = input.map_err(Failure::json)?;
     let digest = ids::digest(&("v3-release-push", app.media(), &body))?;
     let c = app.db.connect().await?;
     let indexer = if body.indexer_id != 0 {

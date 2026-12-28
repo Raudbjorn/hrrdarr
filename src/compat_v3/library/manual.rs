@@ -23,7 +23,7 @@ pub(super) async fn reprocess(
     input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
     Selectors::new(raw)?.finish()?;
-    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    let Json(rows) = input.map_err(Failure::json)?;
     if rows.is_empty() || rows.len() > MAX_CANDIDATES {
         return Err(invalid());
     }
@@ -64,7 +64,7 @@ async fn preview(
                 media_type: app.domain,
             })))
             .await
-            .map_err(|e| Failure(e.0))?;
+            .map_err(Failure::native)?;
             // Recursive scans overlap when the selection includes a parent and a child.
             candidates.extend(tree.files.into_iter().filter(|f| {
                 requested.as_ref().is_none_or(|r| {
@@ -80,7 +80,7 @@ async fn preview(
             return Err(missing());
         }
         if candidates.len() > MAX_CANDIDATES {
-            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+            return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let domain = files::domain(app.media()).map_err(|_| unavailable())?;
         let c = app.db.connect().await?;

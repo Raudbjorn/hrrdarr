@@ -413,7 +413,7 @@ async fn project(app: &Application, kind: Kind, body: Resource) -> Result<Provid
         enabled,
         priority: body.priority.unwrap_or(priority),
         credentials,
-        settings: serde_json::from_value(settings).map_err(|_| invalid())?,
+        settings: serde_json::from_value(settings).map_err(Failure::value)?,
     };
     Ok(ProviderDraftInput { source, config })
 }
@@ -487,7 +487,7 @@ pub(in crate::v3) async fn save(
     input: Input,
 ) -> Result<Response> {
     let force = providers::operation_flag(query, "forceSave")?;
-    let Json(mut body) = input.map_err(|_| invalid())?;
+    let Json(mut body) = input.map_err(Failure::json)?;
     if let Some(Path(raw)) = path {
         let id = parse_id(&raw)?;
         if id <= 0 || body.id.is_some_and(|b| b != id) {
@@ -524,7 +524,7 @@ pub(in crate::v3) async fn save(
     if let (Some(id), Some(source)) = (wire_id, draft.source) {
         if_match(&headers, id, source.id, source.revision)?;
     } else if headers.contains_key(IF_MATCH) {
-        return Err(Failure(StatusCode::PRECONDITION_FAILED));
+        return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
     }
     let state = context(&app, client)?.0;
     let updating = draft.source.is_some();
@@ -589,7 +589,7 @@ pub(in crate::v3) async fn test(
     input: Input,
 ) -> Result<Response> {
     let force = providers::operation_flag(query, "forceTest")?;
-    let Json(body) = input.map_err(|_| invalid())?;
+    let Json(body) = input.map_err(Failure::json)?;
     if !force && let Some(warning) = category_warning(&body) {
         return Ok(warning);
     }
@@ -614,7 +614,7 @@ pub(in crate::v3) async fn action(
         self, CategoryDiscoveryInput, IndexerConnection, IndexerImplementation,
     };
     providers::no_parameters(query)?;
-    let Json(mut body) = input.map_err(|_| invalid())?;
+    let Json(mut body) = input.map_err(Failure::json)?;
     let standard = native::indexer::standard_categories(app.domain);
     let categories = kind == Kind::Indexer
         && name == "newznabCategories"

@@ -113,13 +113,7 @@ pub(super) async fn bulk(
 fn batch_ids(
     input: std::result::Result<Json<removals::Batch>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Vec<i32>> {
-    let Json(batch) = input.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            Failure(e.status())
-        } else {
-            bad()
-        }
-    })?;
+    let Json(batch) = input.map_err(Failure::json)?;
     Ok(batch.ids)
 }
 async fn cancel(app: &Application, query: Filters, requested: Vec<i32>) -> Result<StatusCode> {
@@ -182,16 +176,16 @@ async fn act(app: &Application, requested: Vec<i32>, action: Action) -> Result<S
         for row in load(&tx,app,Some(&keys)).await? {
             // Only a repeated cancellation can succeed on an already cancelled receipt.
             if row.cancelled && matches!(action, Action::Grab) {
-                return Err(Failure(StatusCode::CONFLICT));
+                return Err(Failure::new(StatusCode::CONFLICT));
             }
             if keys.remove(&row.key) && !row.cancelled {
                 match action {
                     Action::Cancel => crate::commands::rss::cancel_pending_in_transaction(&tx,row.id,app.domain).await,
                     Action::Grab => crate::commands::rss::grab::request(&tx,row.id,app.domain).await,
-                }.map_err(|e|Failure(e.0))?;
+                }.map_err(Failure::native)?;
             }
         }
-        if !keys.is_empty(){return Err(Failure(StatusCode::CONFLICT));}
+        if !keys.is_empty(){return Err(Failure::new(StatusCode::CONFLICT));}
         Ok(StatusCode::OK)
     }.await;
     if outcome.is_ok() {

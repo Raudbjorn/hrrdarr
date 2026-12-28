@@ -483,7 +483,7 @@ pub(crate) async fn observed_roots(
     db: Arc<Database>,
     media: MediaDomain,
     key: Option<i32>,
-) -> std::result::Result<Vec<RootFolder>, StatusCode> {
+) -> std::result::Result<Vec<RootFolder>, axum::response::Response> {
     if let Some(id) = key {
         let Json(root) = detail(
             State(db),
@@ -492,7 +492,7 @@ pub(crate) async fn observed_roots(
             Ok(Query(EmptyQuery {})),
         )
         .await
-        .map_err(|e| e.0)?;
+        .map_err(axum::response::IntoResponse::into_response)?;
         return Ok(vec![root]);
     }
     let Json(page) = list(
@@ -505,9 +505,11 @@ pub(crate) async fn observed_roots(
         })),
     )
     .await
-    .map_err(|e| e.0)?;
+    .map_err(axum::response::IntoResponse::into_response)?;
     if page.total != page.items.len() as i64 {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+        return Err(axum::response::IntoResponse::into_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+        ));
     }
     Ok(page.items)
 }
@@ -579,17 +581,17 @@ pub(crate) async fn add_for_client(
     db: &Database,
     media: MediaDomain,
     input: RootInput,
-) -> std::result::Result<RootFolder, StatusCode> {
+) -> std::result::Result<RootFolder, axum::response::Response> {
     insert(db, media, input, i64::from(i32::MAX))
         .await
         .map(|(_, Json(root))| root)
-        .map_err(|e| e.0)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn remove_for_client(
     db: Arc<Database>,
     media: MediaDomain,
     key: i32,
-) -> std::result::Result<(), StatusCode> {
+) -> std::result::Result<(), axum::response::Response> {
     delete(
         State(db),
         Extension(media),
@@ -598,7 +600,7 @@ pub(crate) async fn remove_for_client(
     )
     .await
     .map(|_| ())
-    .map_err(|e| e.0)
+    .map_err(axum::response::IntoResponse::into_response)
 }
 async fn delete(
     State(db): State<Arc<Database>>,

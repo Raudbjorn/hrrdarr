@@ -25,7 +25,7 @@ pub(super) fn stored_selector(list: &ImportList) -> &str {
 
 pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<ImportList> {
     let expected = hash(app, id).await?;
-    for list in store.list().await.map_err(|e| Failure(e.status))? {
+    for list in store.list().await.map_err(Failure::native)? {
         if list.media_type == app.domain
             && mounted_list(app.is_tv(), &list.implementation)
             && ids::digest(&("importlist", list.id))? == expected
@@ -172,7 +172,7 @@ pub(super) async fn draft(
         {
             continue;
         }
-        let v: Setting = serde_json::from_value(field.value).map_err(|_| invalid())?;
+        let v: Setting = serde_json::from_value(field.value).map_err(Failure::value)?;
         if old.is_some() && settings.get(definition.name) != Some(&v) {
             return Err(conflict());
         }
@@ -312,13 +312,13 @@ pub(super) async fn save(
         store
             .update_in(&tx, previous.id.to_string(), &input)
             .await
-            .map_err(|e| Failure(e.status))?;
+            .map_err(Failure::native)?;
         previous.id
     } else {
         store
             .create_in(&tx, &input)
             .await
-            .map_err(|e| Failure(e.status))?
+            .map_err(Failure::native)?
     };
     tx.commit().await?;
     let wire = item_id(&app, "importlist", saved).await?;
@@ -350,7 +350,7 @@ pub(super) async fn remove(
     store
         .delete_in(&tx, &n.id.to_string(), Some(n.revision))
         .await
-        .map_err(|e| Failure(e.status))?;
+        .map_err(Failure::native)?;
     tx.commit().await?;
     Ok(Json(json!({})))
 }
@@ -431,7 +431,7 @@ pub(super) async fn bulk(
     input: std::result::Result<Json<Bulk>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response> {
     no_parameters(query)?;
-    let Json(body) = input.map_err(|_| invalid())?;
+    let Json(body) = input.map_err(Failure::json)?;
     let deleting = method == axum::http::Method::DELETE;
     let changes = body.tags.is_some()
         || body.enabled.is_some()
@@ -466,7 +466,7 @@ pub(super) async fn bulk(
         key: key(&app, client)?,
     };
     let mut records = BTreeMap::new();
-    for list in store.list().await.map_err(|e| Failure(e.status))? {
+    for list in store.list().await.map_err(Failure::native)? {
         if list.media_type == app.domain && mounted_list(app.is_tv(), &list.implementation) {
             records.insert(ids::digest(&("importlist", list.id))?, list);
         }
@@ -487,13 +487,13 @@ pub(super) async fn bulk(
                 store
                     .delete_in(&tx, &id, Some(list.revision))
                     .await
-                    .map_err(|e| Failure(e.status))?;
+                    .map_err(Failure::native)?;
             } else {
                 let input = body.patch(list, folder)?;
                 store
                     .update_in(&tx, id, &input)
                     .await
-                    .map_err(|e| Failure(e.status))?;
+                    .map_err(Failure::native)?;
             }
         }
         Ok::<_, Failure>(())

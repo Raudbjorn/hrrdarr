@@ -1025,7 +1025,7 @@ pub(crate) async fn ordered_targets(
     media: MediaDomain,
     kind: WantedKind,
     raw: &str,
-) -> std::result::Result<(i64, Vec<i64>), StatusCode> {
+) -> std::result::Result<(i64, Vec<i64>), axum::response::Response> {
     async fn select(
         db: &Database,
         media: MediaDomain,
@@ -1066,7 +1066,9 @@ pub(crate) async fn ordered_targets(
         tx.rollback().await?;
         Ok((total, ids))
     }
-    select(db, media, kind, raw).await.map_err(|error| error.0)
+    select(db, media, kind, raw)
+        .await
+        .map_err(axum::response::IntoResponse::into_response)
 }
 
 async fn list(
