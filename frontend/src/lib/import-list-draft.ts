@@ -292,6 +292,7 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   library_conflict: 'This item conflicts with an existing library entry. Check the title and destination folder.',
   storage_unavailable: 'Storage was unavailable. A later sync can retry this item.',
   source_series_missing: 'The series is no longer available on the source server.',
+  title_folder_unavailable: 'The saved folder format gives this title no usable folder name. Correct it in Naming settings.',
   add_rejected: 'The library rejected this item. Check the list settings and destination folder.',
   authentication: 'The list service rejected the credentials. Check the token or API key.',
   rate_limited: 'The list service is rate limiting requests. It will be retried later.',

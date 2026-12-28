@@ -563,9 +563,10 @@ async fn discovery_batches_guard_revision_defaults_replays_and_searches() -> Res
         (),
     )
     .await?;
-    // A path clash on the second movie rolls back the first movie and both search intents.
+    // When both folder names of the second movie are taken, the first movie and both search
+    // intents are rolled back too.
     c.execute(
-        "INSERT INTO series(title,path) VALUES('Clash','/library/Popular (2006)')",
+        "INSERT INTO series(title,path) VALUES('Clash','/library/Popular (2006)'),('Clash','/library/Popular (2006) [tmdb-506]')",
         (),
     )
     .await?;
@@ -594,6 +595,9 @@ async fn discovery_batches_guard_revision_defaults_replays_and_searches() -> Res
         .await;
     assert_eq!(item["tag_ids"], json!([3]));
     assert_eq!(item["path"], "/films/Twice (2003)");
+    // The saved folder format names the folders of later additions (#452).
+    c.execute("UPDATE naming_settings SET movie_folder_format='{Release Year} {Movie Title}',revision=revision+1 WHERE domain='movies'", ())
+        .await?;
 
     // With search-on-add, each movie this commit added gets exactly one durable intent.
     let (status, result) = h.call("POST", feed, Some(batch.clone())).await;

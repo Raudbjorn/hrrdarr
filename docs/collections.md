@@ -237,7 +237,9 @@ Collections and import exclusions can be reconstructed from supported Radarr 206
   collection lists. Snapshot-imported exclusions are read-only in the exclusion editor.
 * The command table is not part of the shared 1024-row command pool and is not covered by housekeeping; it prunes
   itself to 100 terminal rows. It does not appear in the generic Activity/command views.
-* Added movies use a simple portable folder name (not the naming-template engine), and are added monitored.
+* Added movies are monitored. Their folder follows the movie folder format of Settings → Naming, or
+  `Title (Year)` when none is saved. A folder that another title uses gets ` [tmdb-ID]` added. A movie
+  whose folder cannot be named is skipped and logged.
 * Collection graph parts add identity (title/year/IMDb) to the catalog; their descriptive facts (original title,
   overview, certification, ratings, translations) stay on the membership row and do not change the movie's own
   catalog facts, which arrive when the movie is refreshed.

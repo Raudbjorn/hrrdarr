@@ -641,8 +641,6 @@ impl Engine {
         item: &mut PendingItem,
     ) -> Outcome {
         let media = list.media_type;
-        // The catalog's name for an item identified by a mapped id; the list's may be a placeholder.
-        let mut catalog_name = None;
         // 1. Library identity: the list's own id, else exact-match metadata resolution.
         let external = match media {
             // Missing TMDb mappings cannot safely fall back to a same-title show.
@@ -667,7 +665,6 @@ impl Engine {
                         if is_untitled(item) {
                             item.title.clone_from(&found.title);
                         }
-                        catalog_name = Some((found.title, found.year));
                         Some(found.external_id)
                     }
                     Ok(None) => return Outcome::Unresolved,
@@ -745,41 +742,12 @@ impl Engine {
             season_monitor,
             search_requested: search,
         };
-        let (name, year) = catalog_name
-            .as_ref()
-            .map_or((item.title.as_str(), item.year), |(title, year)| {
-                (title.as_str(), *year)
-            });
-        let mut folder = folder_name(name, year);
-        let mut path = format!("{}/{}", target.root_path, folder);
-        // TMDb can publish distinct shows with identical names and premiere years.
-        // Only disambiguate an exact path owned by a different known TVDB identity.
-        // The library writer still checks the final path and exclusions atomically.
-        if media == MediaDomain::Tv && tmdb_scoped::tv_source(&runtime.implementation) {
-            let Ok(mut rows) = c
-                .query(
-                    "SELECT 1 FROM series WHERE path=? AND tvdb_id<>? LIMIT 1",
-                    params![path.clone(), external],
-                )
-                .await
-            else {
-                return Outcome::Failed("storage_unavailable");
-            };
-            let Ok(conflict) = rows.next().await else {
-                return Outcome::Failed("storage_unavailable");
-            };
-            if conflict.is_some() {
-                let suffix = format!(" [tvdb-{external}]");
-                folder.truncate(folder.floor_char_boundary(MAX_FOLDER_BYTES - suffix.len()));
-                path = format!("{}/{}{suffix}", target.root_path, folder.trim_end());
-            }
-        }
         match library::add_from_catalog(
             &self.store.db,
             &self.metadata,
             media,
             external,
-            path,
+            target.root_path.clone(),
             patch,
             Some(&add),
         )
@@ -790,6 +758,7 @@ impl Engine {
             Err(AddFailure::Response(response)) => match response.status().as_u16() {
                 404 => Outcome::Unresolved,
                 409 => Outcome::Failed("library_conflict"),
+                422 => Outcome::Failed("title_folder_unavailable"),
                 502 | 503 | 504 => Outcome::Failed("metadata_unavailable"),
                 _ => Outcome::Failed("add_rejected"),
             },
@@ -947,35 +916,6 @@ impl AddTarget {
             patch.minimum_availability = Change::Value(availability);
         }
         patch
-    }
-}
-
-const MAX_FOLDER_BYTES: usize = 200;
-
-/// `Title (Year)` made safe as one path segment: separators, control characters and leading dots
-/// are neutralised and the segment is bounded to 200 bytes.
-pub fn folder_name(title: &str, year: Option<i64>) -> String {
-    let mut name: String = title
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect();
-    name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    name = name
-        .trim_matches(|c: char| c == '.' || c == ' ' || c == '-')
-        .to_owned();
-    if name.is_empty() {
-        name = "untitled".into();
-    }
-    while name.len() > 190 {
-        name.pop();
-    }
-    match year {
-        Some(y) => format!("{name} ({y})"),
-        None => name,
     }
 }
 

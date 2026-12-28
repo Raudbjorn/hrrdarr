@@ -2050,6 +2050,24 @@ fn validate_create(d: Domain, req: &Create) -> Result<String> {
     Ok(path)
 }
 
+/// The path of a title that is added below `root` without a person choosing its folder.
+pub(crate) async fn title_path(
+    c: &Connection,
+    domain: Domain,
+    root: &str,
+    title: &str,
+    year: Option<i64>,
+    external: i64,
+) -> Result<String> {
+    let named = async {
+        crate::naming::plan::TitleFolders::read(c, domain)
+            .await?
+            .path(c, root, title, year, external)
+            .await
+    };
+    named.await.map_err(|e| Error(e.0, e.1, e.2))
+}
+
 async fn check_path(c: &Connection, path: &str) -> Result<()> {
     let sql = format!("SELECT 1 FROM (
         SELECT {STORED_PATH} AS path FROM (SELECT path FROM series UNION ALL SELECT path FROM movies) r
@@ -2612,7 +2630,8 @@ pub enum AddFailure {
 }
 
 /// The one catalog-backed add path: manual "add selected result" and import-list sync both land
-/// here. Every external request completes before the write transaction opens.
+/// here. Every external request completes before the write transaction opens. A list add passes the
+/// root folder as `rawpath`; the title's folder below it is named from the catalog facts.
 pub async fn add_from_catalog(
     db: &Arc<Database>,
     client: &crate::metadata::MetadataClient,
@@ -2853,7 +2872,14 @@ async fn add_inner(
                 "Collection membership changed. Reload the collection.",
             ));
         }
-        let item = create_record(&tx, domain, &mut req, &path).await?;
+        let named = match (&list, &req.title) {
+            (Some(_), Some(title)) => {
+                Some(title_path(tx, domain, &path, title, req.year, external_id).await?)
+            }
+            _ => None,
+        };
+        let path = named.as_ref().unwrap_or(&path);
+        let item = create_record(&tx, domain, &mut req, path).await?;
         if selection
             .as_ref()
             .is_some_and(|expected| item.id > expected.max_id)

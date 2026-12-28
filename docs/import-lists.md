@@ -165,9 +165,12 @@ auto-tagging. For a list add the **exclusion check runs inside that transaction*
 added concurrently cannot be raced past) and so does the **provenance row**
 (`import_list_additions`: list id and name, run id, external id, whether search-on-add was
 requested). Deleting a list keeps the library records and nulls only the link (the name stays).
-The folder is `<root>/<Title> (<Year>)` built from the list's own title/year with path separators,
-control characters and a leading dot neutralised and bounded to 200 bytes; no directory is created
-(library paths are declarations). The TV season monitor mode is applied to the seasons the catalog
+The folder below the root follows the movie or series folder format of Settings → Naming, filled in
+with the catalog's title and year, never the list's. Without a saved format it is `Title (Year)` for
+movies, or `Title` when the year is unknown, and `Title` for series. If another title already uses
+that folder, ` [tmdb-ID]` or ` [tvdb-ID]` is added, so two titles never share one. A format that gives
+no usable name fails the item with `title_folder_unavailable`. No directory is created (library paths
+are declarations), and existing titles keep their folders. The TV season monitor mode is applied to the seasons the catalog
 reports (specials are never monitored by `first_season` / `last_season`).
 
 ### Search on add
@@ -287,7 +290,7 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 
 TV lists from TMDb keep the source TMDb ID and look up the TVDB ID for each title.
 A missing TVDB match leaves the title unresolved. If separate shows have the same
-name and year, the second folder includes its TVDB ID. These sources return
+folder name, the second folder includes its TVDB ID. These sources return
 up to 500 distinct matching titles. A malformed or repeated page fails the fetch.
 
 For either TMDb account list, supply your existing user token and account ID or select
@@ -718,7 +721,7 @@ conflict rolls back the entire batch. Replaying a batch after a lost response
 adds nothing. It returns 409 `discovery_changed` because the movies are already in
 the library, or 409 `discovery_feed_changed` if the feed was refreshed in between,
 since the revision is checked first. Exclusions apply to every movie import list. Native additions use the
-existing import list folder naming rule below the selected root. No folders are
+movie folder format, as import lists do, below the selected root. No folders are
 checked or created and no media is transferred. Every discovery addition records
 its provenance and feed revision in `movie_discovery_additions`.
 

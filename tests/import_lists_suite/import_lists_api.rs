@@ -463,7 +463,7 @@ async fn custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitori
     let root = h.dir.join("tv");
     assert_eq!(
         h.count(&format!(
-            "SELECT count(*) FROM series WHERE path IN ('{0}/Alpha (2019)','{0}/Beta')",
+            "SELECT count(*) FROM series WHERE path IN ('{0}/Alpha','{0}/Beta')",
             root.display()
         ))
         .await,

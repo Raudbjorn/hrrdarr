@@ -1904,7 +1904,11 @@ async fn hosted_movie_destinations_survive_chart_reordering() {
         assert_eq!(h.sync(&list).await["added"], 0);
         assert_eq!(h.count("SELECT count(*) FROM series").await, 0);
         let db = h.db.connect().await.unwrap();
-        for (id, folder) in [(71, "TMDb 71"), (72, "TMDb 72"), (73, "Third (2023)")] {
+        for (id, folder) in [
+            (71, "First (2023)"),
+            (72, "Second (2023)"),
+            (73, "Third (2023)"),
+        ] {
             let mut rows = db
                 .query(
                     "SELECT m.path FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?",

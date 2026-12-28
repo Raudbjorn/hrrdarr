@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     api::ApiPage,
     commands::discovery_refresh::{self, DiscoveryRefreshCommand},
-    import_lists::{exclusions, model::ExclusionInput, sync::folder_name},
+    import_lists::{exclusions, model::ExclusionInput},
 };
 
 const MAX_BATCH: usize = 25;
@@ -219,6 +219,9 @@ async fn query(
             ],
         )
         .await?;
+    let folders = crate::naming::plan::TitleFolders::read(c, Domain::Movies)
+        .await
+        .map_err(|e| Error(e.0, e.1, e.2))?;
     let mut items = Vec::new();
     let mut total = 0;
     while let Some(row) = rows.next().await? {
@@ -236,7 +239,7 @@ async fn query(
             .collect();
         items.push(DiscoveryMovie {
             tmdb_id,
-            folder: folder_name(&title, year),
+            folder: folders.name(&title, year).unwrap_or_default(),
             title,
             year,
             imdb_id: row.get(4)?,
@@ -417,7 +420,7 @@ pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec
             .map(|r| r.tmdb_id.ok_or_else(changed))
             .collect::<Result<Vec<_>>>()?;
         let rows = candidates(&tx, &ids).await?;
-        let added = insert(&tx, &rows, requests, i64::from(i32::MAX)).await?;
+        let added = insert(&tx, &rows, requests, i64::from(i32::MAX), false).await?;
         let movies = added.iter().map(|item| item.id).collect::<Vec<_>>();
         record(&tx, &movies, false, revision(&tx).await?).await?;
         Ok(added)
@@ -439,6 +442,7 @@ async fn insert(
     rows: &BTreeMap<i64, DiscoveryMovie>,
     requests: Vec<Create>,
     max_id: i64,
+    name_folders: bool,
 ) -> Result<Vec<LibraryItem>> {
     let mut added = Vec::new();
     for mut request in requests {
@@ -455,6 +459,18 @@ async fn insert(
             return Err(changed());
         }
         request.imdb_id = movie.imdb_id.clone();
+        if name_folders {
+            let root = &request.path;
+            request.path = title_path(
+                c,
+                Domain::Movies,
+                root,
+                &movie.title,
+                movie.year,
+                movie.tmdb_id,
+            )
+            .await?;
+        }
         let path = validate_create(Domain::Movies, &request)?;
         let item = create_record(c, Domain::Movies, &mut request, &path).await?;
         if item.id > max_id || item.tag_ids.iter().any(|id| *id > max_id) {
@@ -601,27 +617,25 @@ async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult>
             let profile = positive(quality_profile_id)?;
             let requests = movies
                 .into_iter()
-                .map(|m| {
-                    let folder = folder_name(&m.title, m.year);
-                    Create {
-                        tmdb_id: Some(m.tmdb_id),
-                        title: Some(m.title),
-                        year: m.year,
-                        imdb_id: None,
-                        tvdb_id: None,
-                        metadata_id: None,
-                        path: format!("{}/{}", root.trim_end_matches('/'), folder),
-                        settings: Patch {
-                            monitored: Change::Value(monitored),
-                            quality_profile_id: Change::Value(profile),
-                            minimum_availability: Change::Value(minimum_availability.clone()),
-                            tags: Change::Value(tags.clone()),
-                            ..Default::default()
-                        },
-                    }
+                .map(|m| Create {
+                    tmdb_id: Some(m.tmdb_id),
+                    title: Some(m.title),
+                    year: m.year,
+                    imdb_id: None,
+                    tvdb_id: None,
+                    metadata_id: None,
+                    // `insert` names each folder below this root.
+                    path: root.clone(),
+                    settings: Patch {
+                        monitored: Change::Value(monitored),
+                        quality_profile_id: Change::Value(profile),
+                        minimum_availability: Change::Value(minimum_availability.clone()),
+                        tags: Change::Value(tags.clone()),
+                        ..Default::default()
+                    },
                 })
                 .collect();
-            let added = insert(c, &rows, requests, i64::MAX)
+            let added = insert(c, &rows, requests, i64::MAX, true)
                 .await?
                 .into_iter()
                 .map(|item| item.id)
