@@ -435,7 +435,8 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         ),
         ("tv", r"relative\", r"relative\file.mkv"),
     ] {
-        let (status, m) = call(
+        // A relative remote directory can never match a client's absolute path.
+        let (status, refused) = call(
             &client,
             &base,
             "POST",
@@ -443,7 +444,21 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
             json!({"host":"relative.example","remote_path":remote,"local_path":tv}),
         )
         .await;
-        assert_eq!(status, 201, "{m}");
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["error"]["code"], "invalid_mapping_remote_path");
+        // Rows saved before that rule keep working and can be removed.
+        let kind = if remote.contains('\\') {
+            "windows"
+        } else {
+            "posix"
+        };
+        c.execute(
+            "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path)
+             VALUES(?,'relative.example',?,?,?,?)",
+            libsql::params![domain, remote, kind, remote, tv.to_str().unwrap()],
+        )
+        .await?;
+        let m = json!({"id": c.last_insert_rowid()});
         let (_, forward) = call(
             &client,
             &base,
@@ -470,6 +485,102 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
             204
         );
     }
+    // Folders hrrdarr already owns are never a place where a client's downloads arrive.
+    let (root, bin) = (s.0.join("root"), s.0.join("bin"));
+    for p in [&root.join("inside"), &bin] {
+        std::fs::create_dir_all(p)?;
+    }
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('movies',?)",
+        [root.to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "UPDATE recycle_bin_settings SET path=? WHERE media_type='tv'",
+        [bin.to_str().unwrap()],
+    )
+    .await?;
+    let shared = s.0.join("shared");
+    std::fs::create_dir_all(shared.join("library"))?;
+    c.execute(
+        "INSERT INTO root_folders(media_type,path) VALUES('tv',?)",
+        [shared.join("library").to_str().unwrap()],
+    )
+    .await?;
+    for (host, remote, local, status, code) in [
+        (
+            "own.example",
+            "/a",
+            root.clone(),
+            422,
+            "mapping_local_directory_protected",
+        ),
+        (
+            "own.example",
+            "/a",
+            root.join("inside"),
+            422,
+            "mapping_local_directory_protected",
+        ),
+        (
+            "own.example",
+            "/a",
+            bin,
+            422,
+            "mapping_local_directory_protected",
+        ),
+        // The directory of the open database.
+        (
+            "own.example",
+            "/a",
+            s.0.clone(),
+            422,
+            "mapping_local_directory_protected",
+        ),
+        (
+            "own.example",
+            "/a",
+            "/etc".into(),
+            400,
+            "invalid_mapping_local_path",
+        ),
+        (
+            "own.example:80",
+            "/a",
+            tv.clone(),
+            400,
+            "invalid_mapping_host",
+        ),
+        (
+            "own.example ",
+            "/a",
+            tv.clone(),
+            400,
+            "invalid_mapping_host",
+        ),
+    ] {
+        let (got, problem) = call(
+            &client,
+            &base,
+            "POST",
+            "/tv/remote-path-mappings",
+            json!({"host":host,"remote_path":remote,"local_path":local}),
+        )
+        .await;
+        assert_eq!(got, status, "{local:?} {problem}");
+        assert_eq!(problem["error"]["code"], code);
+        assert_ne!(problem["error"]["message"], code);
+    }
+    // A mount that holds both downloads and a library is a normal setup.
+    let (status, m) = call(
+        &client,
+        &base,
+        "POST",
+        "/tv/remote-path-mappings",
+        json!({"host":"own.example","remote_path":"/data","local_path":shared}),
+    )
+    .await;
+    assert_eq!(status, 201, "{m}");
     server.abort();
     let _ = server.await;
     drop(c);
@@ -488,7 +599,8 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
 async fn dropped_mapping_reply_reconciles_after_reopen_without_a_second_write() -> Result<(), Error>
 {
     let s = Sandbox::new();
-    let path = s.0.join("db");
+    std::fs::create_dir(s.0.join("data"))?;
+    let path = s.0.join("data/db");
     let db = Arc::new(Database::open_local(&path).await?);
     let client = reqwest::Client::builder()
         .no_proxy()

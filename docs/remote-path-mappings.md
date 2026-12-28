@@ -29,9 +29,10 @@ A deletion is checked by looking up the original ID in the selected library.
 Hosts are canonical DNS/IDNA or IP addresses, compared without case; ports, schemes,
 credentials and URL paths are rejected. Paths are bounded to 4096 UTF-8 bytes.
 Remote paths support absolute POSIX paths, Windows drive roots, UNC roots, and mixed
-Windows separators. Relative POSIX/Windows prefixes can be configured for reverse
-translation; as in the references, forward containment requires both paths rooted,
-so relative forward inputs remain unchanged. Traversal, control characters, drive-relative paths and Windows
+Windows separators. A create or update with a relative remote directory is refused with
+`invalid_mapping_remote_path`: clients report absolute paths, so it could never match.
+Relative rows saved by earlier versions or copied from a snapshot stay readable and removable
+and still apply to reverse translation; forward translation leaves relative inputs unchanged. Traversal, control characters, drive-relative paths and Windows
 alternate-data-stream/device syntax are rejected. Repeated/trailing separators are
 normalized. POSIX comparison is case-sensitive; Windows comparison uses componentwise
 Unicode lowercase, preserving original suffix bytes. Exact .NET invariant casing
@@ -53,6 +54,15 @@ traversal; it does not require writability, enumerate children, or create a prob
 The shared filesystem worker pool retains its permit until a timed-out kernel call
 actually ends. Unavailable directories, timeout and worker saturation return 422.
 A saved mapping is configuration, not evidence that a mount remains available.
+
+Create and update also refuse `/dev`, `/etc` and `/sys`, and return 422
+`mapping_local_directory_protected` when the local directory is hrrdarr's data directory, or
+is or lies inside a root folder, title folder or recycle bin of either library. Otherwise
+completed downloads would be found, and imported from, inside the library. A directory that only
+*contains* a library, such as a shared `/data` mount, is accepted. The check compares saved paths as
+text when the mapping is written; a root folder added later does not change existing mappings.
+Refused fields have their own codes (`invalid_mapping_host`, `invalid_mapping_remote_path`,
+`invalid_mapping_local_path`), and every error carries a readable message.
 
 ## Provider and import boundary
 
