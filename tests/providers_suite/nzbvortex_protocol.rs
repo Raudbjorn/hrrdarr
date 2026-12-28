@@ -43,6 +43,7 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
                 "auth/login" => json!({"loginResult":s["result"],"sessionId":"private-session"}),
                 "group" => json!({"groups":s["groups"]}),
                 "nzb" => json!({"nzbs":s["nzbs"]}),
+                "file/21" | "file/22" => json!({"files":[{"fileName":"Release.mkv"}]}),
                 "nzb/21/cancel" | "nzb/22/cancelDelete" => {
                     s["removals"].as_array_mut().unwrap().push(json!(path));
                     s["nzbs"] = json!([]);
@@ -146,6 +147,21 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
             vortex::reconcile(&op, &cfg, creds, prepared.identity()).await,
             Err(QbitError::ScopeConflict)
         ));
+        data.lock().unwrap()["nzbs"] = json!([task]);
+        // Only a folder named after the job is its own. A shared destination names one file.
+        for (destination, storage, own_folder) in [
+            ("/done/Release", "/done/Release", true),
+            ("/done/shared", "/done/shared/Release.mkv", false),
+        ] {
+            let mut done = task.clone();
+            done["state"] = json!(20);
+            done["downloadedSize"] = json!(42);
+            done["destinationPath"] = json!(destination);
+            data.lock().unwrap()["nzbs"] = json!([done]);
+            let job = vortex::job(&op, &cfg, creds, &target, hash).await.unwrap();
+            assert_eq!(job.storage.as_deref(), Some(storage));
+            assert_eq!((job.own_folder, job.single_file), (own_folder, !own_folder));
+        }
         data.lock().unwrap()["nzbs"] = json!([task]);
         // Non-removal control actions are refused without touching the client.
         assert!(matches!(

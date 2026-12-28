@@ -155,6 +155,8 @@ pub struct UsenetJob {
     pub storage: Option<String>,
     /// `storage` is a folder named after the job, so nothing else is in it.
     pub own_folder: bool,
+    /// The client says that `storage` is one file. A folder there belongs to something else.
+    pub single_file: bool,
 }
 
 pub(super) fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<&UsenetScope> {
@@ -1362,6 +1364,7 @@ pub async fn job(
                 item,
                 storage: None,
                 own_folder: false,
+                single_file: false,
             });
         }
     }
@@ -1380,6 +1383,7 @@ pub async fn job(
                 .as_deref()
                 .is_some_and(|s| is_job_folder(s, &entry.name)),
             storage,
+            single_file: false,
         });
     }
     match matches.len() {
