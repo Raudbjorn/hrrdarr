@@ -695,9 +695,10 @@ fn order_sql(media: MediaDomain, sort: WantedSort, direction: WantedDirection) -
             WantedDirection::Desc => format!(" ORDER BY ({key}) IS NULL,{key} DESC,{id}"),
         };
     }
+    let (series_title, movie_title) = (sort_title_sql("s.title"), sort_title_sql("d.title"));
     let (key, ties) = match (media, sort) {
         (MediaDomain::Tv, WantedSort::SeriesTitle) => {
-            ("lower(s.title)", "s.id,e.season,e.number,e.id")
+            (series_title.as_str(), "s.id,e.season,e.number,e.id")
         }
         (MediaDomain::Tv, WantedSort::Quality) => ("k.rank", "e.id"),
         (MediaDomain::Tv, _) => ("unixepoch(e.air_date_utc)", "e.id"),
@@ -710,7 +711,7 @@ fn order_sql(media: MediaDomain, sort: WantedSort, direction: WantedDirection) -
             ("unixepoch(d.physical_release)", "m.id")
         }
         (MediaDomain::Movies, WantedSort::Quality) => ("k.rank", "m.id"),
-        (MediaDomain::Movies, _) => ("lower(d.title)", "m.id"),
+        (MediaDomain::Movies, _) => (movie_title.as_str(), "m.id"),
     };
     // Unknown sort values stay last in either direction; ties are stable ascending typed IDs.
     format!(" ORDER BY ({key}) IS NULL,{key} {dir},{ties}")
@@ -1564,7 +1565,7 @@ mod tests {
         );
         assert!(
             order_sql(MediaDomain::Movies, WantedSort::Title, WantedDirection::Asc)
-                .ends_with("lower(d.title) ASC,m.id")
+                .ends_with(&format!("{} ASC,m.id", sort_title_sql("d.title")))
         );
     }
 }

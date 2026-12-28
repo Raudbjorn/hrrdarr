@@ -553,8 +553,9 @@ async fn list(
     let mut rows = c
         .query(
             &format!(
-                "{} {filter} ORDER BY c.title COLLATE NOCASE,c.id LIMIT ?3 OFFSET ?4",
-                select()
+                "{} {filter} ORDER BY coalesce(nullif(lower(trim(c.sort_title)),''),{}),c.id LIMIT ?3 OFFSET ?4",
+                select(),
+                sort_title_sql("c.title")
             ),
             params![monitored, pattern, i64::from(limit), i64::from(offset)],
         )

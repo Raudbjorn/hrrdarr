@@ -10,6 +10,7 @@ pub mod moves;
 pub mod refresh;
 mod removal;
 mod season_revision;
+mod sort_title;
 use crate::db::Database;
 use axum::{
     Json, Router,
@@ -25,6 +26,7 @@ use libsql::{Connection, Value, params};
 pub use removal::{MembershipRemoval, RemovalOwner};
 pub(crate) use removal::{remove_memberships, retire_list_movie};
 use serde::{Deserialize, Serialize};
+pub(crate) use sort_title::sort_title_sql;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -1168,7 +1170,10 @@ async fn list<const STATISTICS: bool>(
         "ASC"
     };
     let order = match q.sort {
-        Some(LibrarySort::Title) => format!("lower({facts}.title) {direction},r.id"),
+        Some(LibrarySort::Title) => format!(
+            "{} {direction},r.id",
+            sort_title_sql(&format!("{facts}.title"))
+        ),
         Some(LibrarySort::Year) => format!("{facts}.year {direction} NULLS LAST,r.id"),
         Some(LibrarySort::Added) => format!("julianday(s.added) {direction} NULLS LAST,r.id"),
         None => format!("r.id {direction}"),
@@ -1322,7 +1327,10 @@ async fn legacy(query: RawQuery, State(ctx): State<Context>) -> Result<Json<Vec<
     let c = ctx.db.connect().await?;
     let mut rows = c
         .query(
-            "SELECT id,title,year,path,poster FROM series ORDER BY title,id LIMIT 10001",
+            &format!(
+                "SELECT id,title,year,path,poster FROM series ORDER BY {},id LIMIT 10001",
+                sort_title_sql("title")
+            ),
             (),
         )
         .await?;

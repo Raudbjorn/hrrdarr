@@ -2139,3 +2139,40 @@ async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
     assert_ne!(specials["id"], row["id"]);
     assert_eq!(search_rows(&c).await, 5);
 }
+
+#[tokio::test]
+async fn title_sorts_ignore_leading_articles_in_both_domains() {
+    let app = app().await;
+    let c = app.db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO series(id,title,path) VALUES
+           (1,'The Wire','/tv/1'),(2,'Severance','/tv/2'),(3,'An Idiot Abroad','/tv/3');
+         INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1),(2,1,1),(3,1,1);
+         INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc) VALUES
+           (11,1,1,1,'One',1,'2020-01-01T00:00:00Z'),
+           (12,2,1,1,'One',1,'2020-01-01T00:00:00Z'),
+           (13,3,1,1,'One',1,'2020-01-01T00:00:00Z');
+         INSERT INTO movie_metadata(id,tmdb_id,title,status) VALUES
+           (1,1,'The Thing','released'),(2,2,'Sicario','released'),(3,3,'A Hard Day','released');
+         INSERT INTO movies(id,metadata_id,path,monitored) VALUES
+           (21,1,'/movies/1',1),(22,2,'/movies/2',1),(23,3,'/movies/3',1);",
+    )
+    .await
+    .unwrap();
+    for (route, expected) in [
+        (
+            "tv/wanted/missing?monitored=all&sort=series_title",
+            [13, 12, 11],
+        ),
+        (
+            "movies/wanted/missing?monitored=all&sort=title",
+            [23, 22, 21],
+        ),
+    ] {
+        assert_eq!(
+            ids(&get(&app.base, &format!("/api/v1/{route}")).await),
+            expected,
+            "{route}"
+        );
+    }
+}
