@@ -528,6 +528,9 @@ pub struct ProviderSearchResult {
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderQuery {
+    /// Episode (tv) or movie ID for indexer tag filtering.
+    #[ts(optional)]
+    pub search_target_id: Option<i64>,
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub enabled_clients: bool,

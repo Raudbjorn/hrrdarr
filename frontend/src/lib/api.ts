@@ -395,7 +395,7 @@ export const reconcileManualImports = (operationIds: string[]) => validManualImp
   ? request<ManualImportReconciliation[]>('/api/v1/manual-import/commands/reconcile', {operation_ids: operationIds}, 'POST', true)
   : Promise.resolve<Result<ManualImportReconciliation[]>>({ok: false, error: 'Choose 1–100 distinct operation IDs.'});
 
-export const listProviders = (offset = 0) => request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}`, undefined, undefined, true);
+export const listProviders = (offset = 0, target?:MediaTarget) => target && !validId(target.id) ? invalid<ApiPage<Provider>>() : request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}${target?`&media_type=${target.media_type==='episode'?'tv':'movies'}&search_target_id=${target.id}`:''}`, undefined, undefined, true);
 export const listQueueClients = (offset: number, media?:MediaDomain) =>
   request<ApiPage<Provider>>(`/api/v1/providers?enabled_clients=true&limit=4&offset=${offset}${media?'&media_type='+media:''}`, undefined, undefined, true);
 export const getProviderSchema = (media: MediaDomain, kind: ProviderKind) => request<ProviderSchema>(`/api/v1/providers/schema?${new URLSearchParams({media_type: media, kind})}`, undefined, undefined, true);

@@ -217,6 +217,16 @@ pub(crate) async fn identity(c: &Connection, target: &MediaTarget) -> Result<Str
     };
     serde_json::to_string(&value).map_err(|_| bad())
 }
+async fn require_tags(c: &Connection, indexer: Uuid, target: &MediaTarget) -> Result<()> {
+    let media = target_parts(target).0;
+    let owner = crate::providers::search_owner(c, media, target_id(target))
+        .await?
+        .ok_or(Error(StatusCode::CONFLICT, "target_changed"))?;
+    if !crate::providers::indexer_matches_owner(c, indexer, media, owner).await? {
+        return Err(Error(StatusCode::CONFLICT, "tag_mismatch"));
+    }
+    Ok(())
+}
 async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
     let stored = c
         .query(
@@ -237,6 +247,7 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
         .ok_or_else(bad)?;
     // Policy and Wanted eligibility can stop dispatch, but cannot revoke an observed receipt.
     if command.selected_candidate_status.as_deref() != Some("observed") {
+        require_tags(c, command.source.indexer_id, &command.target).await?;
         if !stored.get::<bool>(1)? {
             return Err(Error(StatusCode::CONFLICT, "provider_changed"));
         }
@@ -505,6 +516,7 @@ pub(crate) async fn admit(
             Err(e) => return Err(e),
         }
         preflight(&tx, &s.client, source, input.mode).await?;
+        require_tags(&tx, source.indexer_id, &input.target).await?;
         let captured = identity(&tx, &input.target).await?;
         // A refresh can land between computing the reuse key and acquiring the writer.
         if expected_identity.is_some_and(|expected| expected != captured) {
@@ -1840,6 +1852,8 @@ async fn settle_failure(db: &Database, command: &SearchCommand, code: &str) -> R
     };
     let code = match code {
         "command_storage_error" => "storage_error",
+        // The durable error enum groups changes to target eligibility.
+        "tag_mismatch" => "target_changed",
         "invalid_command_request" => "invalid_release",
         v @ ("interrupted"
         | "storage_error"

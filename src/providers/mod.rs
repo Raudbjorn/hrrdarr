@@ -3077,6 +3077,53 @@ async fn detail(
     tx.commit().await?;
     bounded(result)
 }
+// Bind ?1 to the domain, ?2 to the series or movie ID. The provider alias is p.
+pub(crate) fn indexer_tag_filter(media: MediaDomain) -> String {
+    let (table, key) = match media {
+        MediaDomain::Tv => ("series_tags", "series_id"),
+        MediaDomain::Movies => ("movie_tags", "movie_id"),
+    };
+    format!(
+        "(NOT EXISTS(SELECT 1 FROM provider_scope_tags WHERE provider_id=p.id AND media_type=?1)
+        OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN {table} t ON t.tag_id=pt.tag_id
+            WHERE pt.provider_id=p.id AND pt.media_type=?1 AND t.{key}=?2))"
+    )
+}
+
+pub(crate) async fn indexer_matches_owner(
+    c: &Connection,
+    indexer: uuid::Uuid,
+    media: MediaDomain,
+    owner: i64,
+) -> libsql::Result<bool> {
+    let filter = indexer_tag_filter(media);
+    Ok(c.query(
+        &format!("SELECT 1 FROM (SELECT ?3 AS id) p WHERE {filter}"),
+        params![crate::search::domain(media), owner, indexer.to_string()],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
+}
+
+pub(crate) async fn search_owner(
+    c: &Connection,
+    media: MediaDomain,
+    target: i64,
+) -> libsql::Result<Option<i64>> {
+    let sql = match media {
+        MediaDomain::Tv => "SELECT series_id FROM episodes WHERE id=?",
+        MediaDomain::Movies => "SELECT id FROM movies WHERE id=?",
+    };
+    c.query(sql, [target])
+        .await?
+        .next()
+        .await?
+        .map(|row| row.get(0))
+        .transpose()
+}
+
 async fn list(
     State(context): State<Context>,
     query: std::result::Result<Query<ProviderQuery>, QueryRejection>,
@@ -3091,15 +3138,23 @@ async fn list(
     });
     let conn = context.db.connect().await?;
     let tx = conn.transaction().await?;
-    let filter = "FROM providers p WHERE
+    let (owner, tags) = match (query.media_type, query.search_target_id) {
+        (Some(media), Some(id)) if id > 0 => (
+            Some(search_owner(&tx, media, id).await?.ok_or_else(bad)?),
+            indexer_tag_filter(media),
+        ),
+        (_, Some(_)) => return Err(bad()),
+        (_, None) => (None, "?2 IS NULL".to_owned()),
+    };
+    let filter = format!("FROM providers p WHERE {tags} AND
         (?1 IS NULL OR EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?1))
-        AND (?2=0 OR (p.enabled=1 AND p.implementation IN
-            (SELECT implementation FROM provider_implementations WHERE kind='download_client')))";
+        AND (?3=0 OR (p.enabled=1 AND p.implementation IN
+            (SELECT implementation FROM provider_implementations WHERE kind='download_client')))");
     let clients = i64::from(query.enabled_clients);
     let total = tx
         .query(
             &format!("SELECT count(*) {filter}"),
-            params![domain, clients],
+            params![domain, owner, clients],
         )
         .await?
         .next()
@@ -3111,6 +3166,7 @@ async fn list(
             &format!("SELECT p.id {filter} ORDER BY p.priority,p.name,p.id LIMIT ? OFFSET ?"),
             params![
                 domain,
+                owner,
                 clients,
                 i64::from(query.limit),
                 i64::from(query.offset)
