@@ -13,3 +13,9 @@ export async function navigate(page, name) {
   if (await collapsed.isVisible()) await collapsed.click();
   await link.click();
 }
+
+/** Adds a title by its own path, without a library root, and returns the path field. */
+export async function catalogDirectory(page) {
+  await page.getByRole('combobox', { name: 'Library root', exact: true }).selectOption('catalog');
+  return page.getByLabel('Existing library directory', { exact: true });
+}

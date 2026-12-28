@@ -525,6 +525,9 @@ async fn tv_definition_propagates_atomically_to_persisted_direct_and_grouped_pro
                     }
                 }
             }
+            // Propagated sizes must invalidate drafts based on the old sizes.
+            assert_ne!(updated["revision"], original["revision"]);
+            expected["revision"] = updated["revision"].clone();
             assert_eq!(updated, expected);
         } else {
             assert_eq!(&updated, original);
@@ -635,7 +638,7 @@ async fn tv_definition_propagates_atomically_to_persisted_direct_and_grouped_pro
     conn.execute("DROP TRIGGER propagation_failure", ()).await?;
     // Replacement deletes/rebuilds ordering in one transaction; failed rebuild restores all old state.
     conn.execute_batch("CREATE TRIGGER replacement_failure BEFORE INSERT ON quality_profile_items WHEN NEW.quality_id=3 BEGIN SELECT RAISE(ABORT,'PRIVATE_REPLACEMENT_FAILURE'); END;").await?;
-    let replacement = json!({"name":"Renamed","items":[{"kind":"group","name":"Changed","allowed":true,"items":[leaf(20,true),leaf(3,false)]}]});
+    let replacement = json!({"revision":stable[0]["revision"],"name":"Renamed","items":[{"kind":"group","name":"Changed","allowed":true,"items":[leaf(20,true),leaf(3,false)]}]});
     assert_eq!(
         request(
             address,

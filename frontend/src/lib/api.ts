@@ -734,7 +734,7 @@ export const getQualityProfileSchema = (domain: MediaDomain) => request<QualityP
 export const listQualityDefinitions = (domain: MediaDomain) => request<QualityDefinition[]>(`/api/v1/${domain}/quality-definitions`, undefined, undefined, true);
 export const createQualityProfile = (domain: MediaDomain, input: QualityProfileInput) => request<QualityProfile>(`/api/v1/${domain}/quality-profiles`, input, 'POST', true);
 export const updateQualityProfile = (domain: MediaDomain, id: number, input: QualityProfileInput) => validId(id) ? request<QualityProfile>(`/api/v1/${domain}/quality-profiles/${id}`, input, 'PUT', true) : invalid<QualityProfile>();
-export const deleteQualityProfile = (domain: MediaDomain, id: number) => validId(id) ? request<void>(`/api/v1/${domain}/quality-profiles/${id}`, undefined, 'DELETE', true) : invalid<void>();
+export const deleteQualityProfile = (domain: MediaDomain, id: number, revision: string) => validId(id) && revision ? request<void>(`/api/v1/${domain}/quality-profiles/${id}?revision=${encodeURIComponent(revision)}`, undefined, 'DELETE', true) : invalid<void>();
 
 export const getQualityDefinitionLimits = (domain: MediaDomain) => request<import('./api.generated').QualityDefinitionLimits>(`/api/v1/${domain}/quality-definitions/limits`, undefined, undefined, true);
 export const getQualityDefinitionDefaults = (domain: MediaDomain) => request<QualityDefinition[]>(`/api/v1/${domain}/quality-definitions/defaults`, undefined, undefined, true);

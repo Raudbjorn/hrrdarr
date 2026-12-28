@@ -4,7 +4,7 @@
 // produced by the real backend. One disclosed seed: the fixture hook stores an observed tracked
 // receipt (no download client is contacted), then the tracked scan, handback and successor are real.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const { launchChromium } = await import('./playwright.mjs');
@@ -34,7 +34,7 @@ async function addLibrary(domain){
  await page.getByLabel('Search catalogue',{exact:true}).fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
  const title=domain==='tv'?'Fixture series':'Fixture movie';
  await page.getByRole('button',{name:new RegExp(`^${title} `)}).click();
- await page.getByLabel('Existing library directory',{exact:true}).fill(domain==='tv'?tvRoot:movieRoot);
+ await (await catalogDirectory(page)).fill(domain==='tv'?tvRoot:movieRoot);
  await page.getByRole('button',{name:'Add to library',exact:true}).click();await libraryDetail.getByRole('heading',{name:title,exact:true}).waitFor();
  const item=(await api('get',libraryPath(domain))).items.find(row=>row.title===title);assert.ok(item);
  // Scan decisions require a configured profile; WEBDL-1080p (catalog quality 3) is allowed.

@@ -124,6 +124,10 @@ impl Entry {
         self.identity.size
     }
 
+    pub fn unchanged_since(&self, recorded: &str) -> bool {
+        serde_json::from_str::<Identity>(recorded).is_ok_and(|old| self.identity.unchanged(&old))
+    }
+
     pub fn physical_key(&self) -> (u64, u64) {
         (self.identity.dev, self.identity.ino)
     }
