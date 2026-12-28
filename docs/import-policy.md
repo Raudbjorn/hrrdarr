@@ -31,6 +31,10 @@ their download client has no setting of its own. Usenet downloads are moved. See
 [transfer modes](download-processing.md). An imported Sonarr or Radarr `CopyUsingHardlinks` value is
 applied, and the V3 media management settings read and write it as `copyUsingHardlinks`.
 
+A hardlink is a second name for the same file. Whoever can write to the download, such as the torrent
+client, can therefore also change the imported file. Turn the setting off, or choose Copy for one
+client, if a program that writes to the download folder is not trusted with the library.
+
 ## Extra files
 
 `import_extra_files` is off by default, as in Sonarr and Radarr. When it is on, a file whose extension
@@ -52,7 +56,6 @@ a number, such as `Film.2.en.srt`. A library file is never replaced.
 The files follow after the video is committed. A failure is logged as `import_extra_file_failed` and
 does not fail the import. A folder scan lists extra files as `extra_file`, or as `extra_files_off`
 while the setting is off.
-
 ## Where it applies
 
 Every import checks the policy of its media type before it touches the library. A file is refused
