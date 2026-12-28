@@ -1104,8 +1104,8 @@ fn download_root(
             }
         }
         // A path the client calls a file can still be a folder on disk. Its own name then admits
-        // nothing below it.
-        if video || parts.len() == 1 {
+        // nothing below it. A file deselected after it finished is not imported either.
+        if file.priority != 0 && (video || parts.len() == 1) {
             listed.push(parts[usize::from(parts.len() > 1)..].join("/"));
         }
         roots.insert(parts[0]);
@@ -1731,6 +1731,10 @@ mod download_root_tests {
         let skipped = |name| root("/dl", false, &[one, (name, 0.4, 0)]);
         assert_eq!(skipped("P/b.mkv"), "download_partly_selected");
         assert_eq!(skipped("P/b.nfo"), "/dl/P [a.mkv]");
+        assert_eq!(
+            root("/dl", false, &[one, ("P/b.mkv", 1.0, 0)]),
+            "/dl/P [a.mkv]"
+        );
         assert_eq!(
             root("/dl", false, &[("P/a.mkv", 0.9, 1)]),
             "download_not_complete"
