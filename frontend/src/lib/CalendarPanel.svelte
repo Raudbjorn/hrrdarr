@@ -5,6 +5,7 @@
   import type { LibraryPreferences, Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
   import { downloadFile, installedFiles, listCalendar, listTags } from './api';
   import ReleaseSearchPanel from './ReleaseSearchPanel.svelte';
+  import CalendarSubscribe from './CalendarSubscribe.svelte';
   import { hashFor, libraryHash } from './routes';
   import {
     calendarClock, POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, readCalendarDefaults, feedPath, focusInRange,
@@ -378,7 +379,7 @@
   <section class="feeds" aria-labelledby="calendar-feeds-heading">
     <h2 id="calendar-feeds-heading">iCalendar feeds</h2>
     {#if installedFiles()}
-      <p class="muted">Download a snapshot from 7 days back to 28 days ahead (UTC). All filters except the title search apply. Live subscriptions are unavailable because feeds require sign-in.</p>
+      <p class="muted">Download a snapshot from 7 days back to 28 days ahead (UTC). All filters except the title search apply. To keep a calendar app up to date, subscribe with an application key instead.</p>
     {:else}
       <p class="muted">Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
     {/if}
@@ -386,6 +387,7 @@
       <div class="feed">
         {#if installedFiles() && feed.path}
           <button type="button" disabled={downloading} onclick={() => exportCalendar(feed.path!, feed.domain)}>Download {DOMAIN_NAMES[feed.domain]} calendar</button>
+          <CalendarSubscribe domain={feed.domain} {options} />
         {:else if feed.url}
           <label>{DOMAIN_NAMES[feed.domain]} feed link<input readonly value={feed.url} onfocus={(e) => e.currentTarget.select()} /></label>
           <button type="button" onclick={() => copy(feed.url!, feed.domain)}>Copy {DOMAIN_NAMES[feed.domain]} feed link</button>

@@ -74,7 +74,8 @@ async function choose(media, title) {
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
 }
 async function reloadCredits() {const button = panel.getByRole('button', {name: 'Reload movie credits', exact: true}); await ready(button); await button.click(); await until(() => panel.getAttribute('aria-busy'), value => value === 'false', 'Credits reload did not settle');}
-async function cardCount(count) {await until(() => panel.locator('li[data-credit-id]').count(), value => value === count, 'Wrong displayed credit count');}
+async function showAll() {const button = panel.getByRole('button', {name: 'Show all cast and crew', exact: true}); if (await button.count()) await button.click();}
+async function cardCount(count, all = true) {if (all) await panel.locator('li[data-credit-id]').first().waitFor().then(showAll);await until(() => panel.locator('li[data-credit-id]').count(), value => value === count, 'Wrong displayed credit count');}
 async function actualRefresh(value, status = 'succeeded') {
   await mode(value);
   const button = refresh.getByRole('button', {name: 'Refresh metadata', exact: true}); await ready(button);
@@ -116,15 +117,34 @@ try {
   const beforeViewing = writes.length;
   const settings = librarySettings(await get(`/api/v1/movies/${first.id}`));
   const file = await readFile(join(scratch, 'incoming/movie.mkv'));
-  await choose('movies', 'Fixture movie'); await cardCount(105);
+  await choose('movies', 'Fixture movie'); await cardCount(11, false);
+  // The page answers "do I have it?" and offers the search before anything else; credits come last.
+  const detail = page.getByRole('article', {name: 'Library detail'});
+  await detail.locator('[data-fact="file-status"]').getByText('No file yet', {exact: true}).waitFor();
+  const offsets = await detail.evaluate(node => {
+    const top = element => element.getBoundingClientRect().top;
+    const button = [...node.querySelectorAll('button')].find(b => b.textContent.trim() === 'Search movie releases');
+    const settings = [...node.querySelectorAll('summary')].find(s => s.textContent.trim() === 'Library settings');
+    const links = [...node.querySelectorAll('a,button')];
+    return {
+      order: [node.querySelector('[data-fact="file-status"]'), button, settings, node.querySelector('.movie-credits')].map(top),
+      creditLinksBeforeSearch: links.slice(0, links.indexOf(button)).filter(link => link.closest('.movie-credits')).length,
+    };
+  });
+  assert.deepEqual(offsets.order, [...offsets.order].sort((a, b) => a - b), JSON.stringify(offsets));
+  assert.equal(offsets.creditLinksBeforeSearch, 0);
+  // Ten top-billed cast members plus the one person who directed and wrote, listed once.
+  assert.equal(await panel.getByRole('region', {name: 'Cast', exact: true}).locator('li').count(), 10);
+  assert.match(await panel.getByRole('region', {name: 'Crew', exact: true}).locator('li').innerText(), /Director[\s\S]*Writer/);
+  await cardCount(104);
   assert.equal(await panel.getByRole('region', {name: 'Cast', exact: true}).locator('li').count(), 102);
-  assert.equal(await panel.getByRole('region', {name: 'Crew', exact: true}).locator('li').count(), 3);
+  assert.equal(await panel.getByRole('region', {name: 'Crew', exact: true}).locator('li').count(), 2);
   const namesakeCount = await panel.getByRole('link', {name: 'Same Name (TMDb)', exact: true}).count();
-  if (namesakeCount !== 4) {
+  if (namesakeCount !== 3) {
     console.log('Credit name diagnostics', JSON.stringify(await panel.getByRole('link').evaluateAll(links => links.filter((_, index) => index < 3 || index >= links.length - 3).map(link => ({text: link.textContent, inner: link.innerText, href: link.href, ariaLabel: link.getAttribute('aria-label')})))));
     console.log('First credit accessibility snapshot', await panel.locator('li[data-credit-id]').first().ariaSnapshot());
   }
-  assert.equal(namesakeCount, 4);
+  assert.equal(namesakeCount, 3);
   await panel.getByText('Character 101', {exact: true}).waitFor();
   await panel.getByText('Sound editor', {exact: true}).waitFor();
   await panel.getByRole('link', {name: '<img src=x onerror=alert(1)> (TMDb)', exact: true}).waitFor();
@@ -132,7 +152,7 @@ try {
   const firstCard = panel.locator(`li[data-credit-id="${originalId}"]`);
   await firstCard.scrollIntoViewIfNeeded(); await firstCard.getByText('No headshot', {exact: true}).waitFor();
   const links = await panel.getByRole('link').evaluateAll(items => items.map(item => ({href: item.href, target: item.target, rel: item.rel})));
-  assert.equal(links.length, 105);
+  assert.equal(links.length, 104);
   for (const link of links) {assert.match(link.href, /^https:\/\/www\.themoviedb\.org\/person\/[1-9][0-9]*$/); if (link.target === '_blank') assert.match(link.rel, /noopener/);}
   await panel.getByRole('heading', {name: 'Cast and crew', exact: true}).scrollIntoViewIfNeeded();
   await page.screenshot({path: join(artifacts, 'movie-credits-desktop.png')});
@@ -141,13 +161,13 @@ try {
   await panel.getByRole('heading', {name: 'Cast and crew', exact: true}).scrollIntoViewIfNeeded();
   await page.screenshot({path: join(artifacts, 'movie-credits-mobile.png')});
   await page.setViewportSize({width: 1280, height: 900});
-  await reloadCredits(); await cardCount(105);
+  await reloadCredits(); await cardCount(104);
   // Explicit read-error overlay, followed by the actual backend response on retry.
   const creditUrl = url => url.pathname === '/api/v1/movies/credits' && url.searchParams.get('movie_id') === String(first.id);
   await page.route(creditUrl, route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: {code: 'fixture_read_failure', message: 'Credits temporarily unavailable'}})}));
   await reloadCredits(); await panel.getByRole('alert').filter({hasText: 'Credits temporarily unavailable'}).waitFor();
   await page.unroute(creditUrl);
-  await panel.getByRole('button', {name: 'Retry movie credits', exact: true}).click(); await cardCount(105);
+  await panel.getByRole('button', {name: 'Retry movie credits', exact: true}).click(); await cardCount(104);
   // Synthetic malformed pages derived from actual rows must never display a partial cast.
   for (const incomplete of [{...initial, offset: 1}, {...initial, items: initial.items.slice(0, 100)}]) {
     await page.route(creditUrl, route => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(incomplete)}));
@@ -155,11 +175,11 @@ try {
     await panel.getByRole('alert').filter({hasText: 'The complete movie credits could not be loaded.'}).waitFor();
     assert.equal(await panel.locator('li[data-credit-id]').count(), 0, 'An incomplete page must not render partial credits');
     await page.unroute(creditUrl);
-    await panel.getByRole('button', {name: 'Retry movie credits', exact: true}).click(); await cardCount(105);
+    await panel.getByRole('button', {name: 'Retry movie credits', exact: true}).click(); await cardCount(104);
   }
   // Delay an actual response; switching to another movie or TV must discard it.
   for (const [media, title] of [['movies', 'Search movie 202'], ['tv', 'Fixture series']]) {
-    await choose('movies', 'Fixture movie'); await cardCount(105);
+    await choose('movies', 'Fixture movie'); await cardCount(104);
     let captured; const held = new Promise(resolve => {captured = resolve;});
     await page.route(creditUrl, async route => {const response = await route.fetch(); captured({route, response});});
     await panel.getByRole('button', {name: 'Reload movie credits', exact: true}).click();
@@ -177,7 +197,7 @@ try {
     if (media === 'tv') assert.equal(await panel.count(), 0);
   }
   assert.equal(writes.length, beforeViewing, 'Viewing, navigation, credit reload and retry must not write');
-  await choose('movies', 'Fixture movie'); await cardCount(105);
+  await choose('movies', 'Fixture movie'); await cardCount(104);
   await actualRefresh(7); await cardCount(1);
   await panel.getByRole('link', {name: 'Replacement name (TMDb)', exact: true}).waitFor(); await panel.getByText('Replacement role', {exact: true}).waitFor();
   const replacement = await credits(first.id); assert.equal(replacement.items[0].id, originalId);
