@@ -1509,6 +1509,7 @@ async fn commit(
             tx.execute(&format!("UPDATE file_metadata SET quality_id=coalesce(?,quality_id),revision_json=coalesce(revision_json,?),languages_json=coalesce(?,languages_json),media_info_json=? WHERE media_type=? AND {column}=?"),params![plan.quality_id,revision,languages,info,scope,fid]).await?;
         }
         tx.execute("INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)VALUES(?,?,?,?,?,?,?,?,?,?)",params![opid,domain,episode,movie,file_episode,file_movie,plan.source.clone(),plan.destination.clone(),size,stage.sha256.clone().ok_or_else(Error::internal)?]).await?;
+        crate::notifications::events::import::capture(&tx,opid).await?;
         tx.execute("UPDATE import_journal SET phase='committed',error_code=NULL,updated_at=CURRENT_TIMESTAMP WHERE operation_id=?",[opid]).await?;
         tx.execute("UPDATE operations SET status='committed' WHERE id=?",[opid]).await?;diagnostic_changed(&tx,opid,crate::health::PathDiagnosticChange::Progress).await?;Ok(())
     }.await;

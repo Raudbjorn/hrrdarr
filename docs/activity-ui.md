@@ -17,10 +17,10 @@ the interface then shows the ID and says so. A finished search keeps the name it
 captured when its title leaves the library. IDs for support and logs stay in small
 text, never as the name of a control.
 
-For a completed SABnzbd or NZBGet receipt with no processing or scan reservation,
+For a completed SABnzbd or NZBGet receipt, or a torrent in any state, that has no processing or scan reservation,
 **Mark failed** lets you reject the download after reviewing the current failure
 policy. This keeps the client job and files in place. Use the saved provider’s
-[domain-specific failure history](download-processing.md#confirmed-sabnzbd-and-nzbget-failures)
+[domain-specific failure history](download-processing.md#failed-downloads)
 to review replacement admission and recover a reserved target.
 
 Open a receipt at `#/activity/queue/receipts/{uuid}` from the queue or search

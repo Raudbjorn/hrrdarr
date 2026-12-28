@@ -372,6 +372,73 @@ async fn imported_categories_follow_committed_mixed_receipts_once_across_reopen(
 }
 
 #[tokio::test]
+async fn unfinished_torrents_can_be_marked_failed_blocked_and_replaced() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    // Both torrents are still downloading. Only the TV scope asks for a block and a replacement.
+    app.state.completed.store(0, Ordering::SeqCst);
+    let client = app.download["id"].as_str().unwrap();
+    let path = format!("/api/v1/download-processing/failure-policies/{client}/tv");
+    let mut policy = app.get(&path).await;
+    (policy["blocklist"], policy["retry"]) = (json!(true), json!(true));
+    let (code, policy) = request(&app.base, "PUT", &path, policy).await;
+    assert_eq!(code, 200, "{policy}");
+    for (i, media) in MEDIA.into_iter().enumerate() {
+        let snapshot = app.refresh(&worker, i).await;
+        let row = by_hash(&snapshot, HASHES[i]);
+        assert_eq!(row["download"]["completed"], false, "{row}");
+        assert_eq!(row["can_mark_failed"], true, "{row}");
+        assert_eq!(by_hash(&snapshot, UNRELATED[i])["can_mark_failed"], false);
+        let failures = format!("/api/v1/download-processing/failures/{client}/{media}");
+        assert_eq!(app.get(&failures).await["total"], 0);
+        let mut input = json!({"receipt_id":receipts[i],"provider_id":client,
+            "provider_revision":app.download["revision"],"media_type":media,
+            "target":row["association"],"command_id":snapshot["command_id"],
+            "policy_revision":if i == 0 { policy["revision"].clone() } else { Value::Null },
+            "confirm":true});
+        let route = "/api/v1/queue/mark-failed";
+        let (code, result) = request(&app.base, "POST", route, input.clone()).await;
+        assert_eq!(code, 200, "{result}");
+        let (code, _) = request(&app.base, "POST", route, input.clone()).await;
+        assert_eq!(code, 409, "a receipt fails once");
+        assert_eq!(
+            by_hash(&app.queue(i).await, HASHES[i])["can_mark_failed"],
+            false
+        );
+        settle(&worker).await;
+        let failure = &app.get(&failures).await["items"][0];
+        assert_eq!(failure["manual"], true);
+        assert_eq!(failure["blocklisted"], i == 0);
+        if i == 0 {
+            assert_eq!(failure["replacement"], "admitted", "{failure}");
+        } else {
+            // Without a replacement the movie stays reserved until the user releases it.
+            assert_eq!(failure["replacement"], "disabled", "{failure}");
+            input["command_id"] = failure["snapshot_command_id"].clone();
+            let (code, result) = request(
+                &app.base,
+                "POST",
+                "/api/v1/queue/recover-failure",
+                json!({"action":"release","receipt":input}),
+            )
+            .await;
+            assert_eq!(code, 200, "{result}");
+        }
+    }
+    // A failed torrent that finishes later is still not imported, and nothing touched the client.
+    app.state.completed.store(1, Ordering::SeqCst);
+    for (i, receipt) in receipts.iter().enumerate() {
+        app.refresh(&worker, i).await;
+        settle(&worker).await;
+        let path = format!("/api/v1/download-processing/{receipt}");
+        assert_eq!(request(&app.base, "GET", &path, Value::Null).await.0, 404);
+        assert!(!app.roots[i].join(NAMES[i]).try_exists().unwrap());
+    }
+    assert!(app.state.controls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn removal_requires_fresh_owned_snapshot_and_preserves_library_bytes() {
     let app = mixed_client(false).await;
     let worker = app.worker().await;

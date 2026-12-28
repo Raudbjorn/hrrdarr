@@ -1,6 +1,6 @@
 # History from native imports and snapshots
 
-Client failure records are listed separately in [provider failure history](download-processing.md#confirmed-sabnzbd-and-nzbget-failures).
+Client failure records are listed separately in [provider failure history](download-processing.md#failed-downloads).
 
 `GET /api/v1/history` returns a tagged `HistoryEvent` union. `origin: native_import` preserves the existing fields: operation UUID, `file_imported` event type, typed episode/movie target, domain-qualified historical file ID, source/destination paths, byte size, SHA256 and UTC import timestamp. These facts are written atomically with the native association commit and remain after file-record retirement.
 

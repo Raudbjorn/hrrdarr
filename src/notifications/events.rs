@@ -8,6 +8,7 @@ use libsql::{Connection, params};
 use serde_json::{Value, json};
 
 pub(crate) mod completion;
+pub(crate) mod import;
 
 pub const INSTANCE_NAME: &str = "hrrdarr";
 
@@ -175,6 +176,8 @@ struct Episode {
     number: i64,
     title: String,
     air_date: Option<String>,
+    air_date_utc: Option<String>,
+    overview: Option<String>,
 }
 
 async fn snapshot_tags(
@@ -332,6 +335,8 @@ async fn episodes(
             number: r.get(2)?,
             title: r.get(3)?,
             air_date: r.get(4)?,
+            air_date_utc: r.get(5)?,
+            overview: r.get(6)?,
         });
     }
     Ok(out)
@@ -400,7 +405,10 @@ fn episodes_json(list: &[Episode]) -> Value {
     Value::Array(
         list.iter()
             .map(|e| {
-                json!({"id":e.id,"seasonNumber":e.season,"episodeNumber":e.number,"title":e.title,"airDate":e.air_date})
+                let mut episode=json!({"id":e.id,"seasonNumber":e.season,"episodeNumber":e.number,"title":e.title,"airDate":e.air_date});
+                if let Some(utc)=&e.air_date_utc { episode["airDateUtc"]=json!(utc); }
+                if let Some(overview)=&e.overview {episode["overview"]=json!(overview);}
+                episode
             })
             .collect(),
     )
@@ -486,7 +494,7 @@ pub async fn build(
     let payload = &event.payload;
     let p = prefix(domain);
     let mut env;
-    let (title, text, json, paths, severity);
+    let (title, text, mut json, paths, severity);
     match (event.kind, domain) {
         (EventKind::Grab | EventKind::ManualInteraction, _) => {
             let manual = event.kind == EventKind::ManualInteraction;
@@ -517,7 +525,7 @@ pub async fn build(
                 let v = series(c, id, payload).await?;
                 let eps = episodes(
                     c,
-                    "SELECT e.id,e.season,e.number,e.title,e.air_date FROM rss_candidate_episodes ce JOIN episodes e ON e.id=ce.episode_id WHERE ce.candidate_id=? ORDER BY e.season,e.number",
+                    "SELECT e.id,e.season,e.number,e.title,e.air_date,NULL,NULL FROM rss_candidate_episodes ce JOIN episodes e ON e.id=ce.episode_id WHERE ce.candidate_id=? ORDER BY e.season,e.number",
                     [candidate],
                 )
                 .await?;
@@ -617,7 +625,7 @@ pub async fn build(
                 let operation = s(payload, "operation_id").unwrap_or_default();
                 let eps = episodes(
                     c,
-                    "SELECT e.id,e.season,e.number,e.title,e.air_date FROM episodes e WHERE e.id IN (SELECT episode_id FROM import_history WHERE operation_id=?1 UNION SELECT episode_id FROM import_history_episodes WHERE operation_id=?1) ORDER BY e.season,e.number",
+                    "SELECT e.id,e.season,e.number,e.title,e.air_date,e.air_date_utc,CASE WHEN length(CAST(e.overview AS BLOB))<=4096 THEN e.overview END FROM episodes e WHERE e.id IN (SELECT episode_id FROM import_history WHERE operation_id=?1 UNION SELECT episode_id FROM import_history_episodes WHERE operation_id=?1) ORDER BY e.season,e.number",
                     [operation],
                 )
                 .await?;
@@ -695,6 +703,7 @@ pub async fn build(
             } else {
                 return Err(BuildError::Storage);
             }
+            import::enrich(&mut json, &mut env, domain, payload);
             paths = vec![path];
             severity = None;
         }
