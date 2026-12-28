@@ -175,9 +175,8 @@ CREATE TABLE client_controls (
  UNIQUE(candidate_id,automatic)
 );
 CREATE TABLE client_tag_revisions (
- provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
- first_revision INTEGER NOT NULL CHECK(first_revision>0),
- last_revision INTEGER NOT NULL CHECK(last_revision>first_revision)
+ candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
+ revision INTEGER NOT NULL CHECK(revision BETWEEN 2 AND 9007199254740991)
 ) STRICT;
 CREATE TABLE collection_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
@@ -5992,6 +5991,6 @@ CREATE VIEW rss_dispatch_slots AS SELECT id FROM rss_candidates
 CREATE VIEW search_offer_slots AS SELECT id,private_payload FROM search_results
  WHERE selected_candidate_id IS NULL AND private_payload IS NOT NULL;
 CREATE VIEW tracked_downloads AS
- SELECT r.*, CASE WHEN r.status='observed' AND r.client_revision BETWEEN t.first_revision AND t.last_revision
-                  THEN t.last_revision ELSE r.client_revision END AS tracking_revision
- FROM rss_candidates r LEFT JOIN client_tag_revisions t ON t.provider_id=r.client_id;
+ SELECT r.*, coalesce((SELECT t.revision FROM client_tag_revisions t WHERE t.candidate_id=r.id),
+                      r.client_revision) AS tracking_revision
+ FROM rss_candidates r;

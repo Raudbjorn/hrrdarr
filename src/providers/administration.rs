@@ -1048,8 +1048,10 @@ pub(crate) async fn update_selected(
                 && input.changes.enabled.is_none() && input.changes.priority.is_none()
                 && flags.is_empty() && preferences == TransportPreferences::default() {
                 // Preserve optimistic edit revisions without changing the original submission.
-                tx.execute("INSERT INTO client_tag_revisions(provider_id,first_revision,last_revision) VALUES(?1,?2,?2+1)
-                    ON CONFLICT(provider_id) DO UPDATE SET first_revision=CASE WHEN last_revision=?2 THEN first_revision ELSE ?2 END,last_revision=?2+1",
+                tx.execute("INSERT INTO client_tag_revisions(candidate_id,revision)
+                    SELECT id,?2+1 FROM tracked_downloads WHERE client_id=?1 AND observed_hash IS NOT NULL
+                        AND status='observed' AND tracking_revision=?2
+                    ON CONFLICT(candidate_id) DO UPDATE SET revision=excluded.revision",
                     params![id.as_str(),provider.revision]).await?;
             }
             if provider.settings.is_download_client() {
