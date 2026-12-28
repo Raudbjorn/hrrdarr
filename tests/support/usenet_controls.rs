@@ -177,7 +177,7 @@ async fn restart_before_reconciliation(app: &App) {
         while count(&app.db, uncertain).await != 0 {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await.expect("unconfirmed adds must settle without another submission");
+    }).await.expect("unconfirmed adds must be found without another submission");
     assert_eq!(app.state.history.lock().unwrap().len(), 2);
     let (code, page) = request(base, "GET", "/api/v1/rss/candidates", Value::Null).await;
     assert_eq!(code, 200, "{page}");
@@ -185,13 +185,37 @@ async fn restart_before_reconciliation(app: &App) {
     assert_eq!(rows.len(), 2);
     for media in ["tv", "movies"] {
         let row = rows.iter().find(|r| r["target"]["media_type"] == media).unwrap();
-        assert_eq!(row["status"], "needs_attention", "{row}");
-        assert_eq!(row["error_code"], "presence_unconfirmed", "{row}");
+        // Reasoning: was needs_attention/presence_unconfirmed. The marker names this exact
+        // receipt and the add was journaled as sent, so the job is adopted.
+        assert_eq!(row["status"], "observed", "{row}");
+        assert!(row["error_code"].is_null(), "{row}");
         let (code, again) = enqueue(base, target(&app.indexer, &app.sab, media)).await;
         assert_eq!(code, 202, "{again}");
         wait_command(base, &again["id"], "succeeded").await;
     }
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while count(&app.db, "SELECT count(*) FROM import_history").await != 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("both recovered jobs must be imported");
+    runtime.shutdown().await;
+    // Another worker start neither submits nor imports again.
+    let runtime = commands::start_with_metadata(
+        app.db.clone(), app.client.clone(), app.metadata.clone(),
+    ).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     runtime.shutdown().await;
     assert_eq!(app.state.adds.lock().unwrap().len(), 2);
-    assert_eq!(count(&app.db, "SELECT count(*) FROM import_history").await, 0);
+    for (root, byte, name) in [
+        (0, 1, "Harbor.S01E01.1080p.WEB-DL.mkv"),
+        (1, 2, "Harbor.2020.1080p.WEB-DL.mkv"),
+    ] {
+        assert_eq!(std::fs::read(app.roots[root].join(name)).unwrap(), vec![byte; FILE_BYTES]);
+    }
+    for media in ["episode", "movie"] {
+        assert_eq!(
+            count(&app.db, &format!("SELECT count(*) FROM import_history WHERE media_type='{media}'")).await,
+            1
+        );
+    }
 }

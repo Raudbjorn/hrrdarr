@@ -1167,10 +1167,10 @@ async fn submit_inner(
         // Someone else added it between the lookup and add: never mutate a torrent this call
         // did not create. It is ours only if it sits in this domain.
         return match find(&mut rpc, &session, &owners, domain, &hash, &LIST_FIELDS).await {
-            Ok(Some(_)) => Ok(AddOutcome::AlreadyPresent { hash }),
-            Ok(None) => Err(QbitError::MutationUnknown),
             Err(QbitError::ScopeConflict) => Err(QbitError::ScopeConflict),
-            Err(_) => Err(QbitError::MutationUnknown),
+            // Even when this lookup fails, the reply already said nothing was created. An
+            // unknown outcome would let reconciliation adopt the other torrent later.
+            _ => Ok(AddOutcome::AlreadyPresent { hash }),
         };
     }
     // Follow-ups are explicit, bounded and never retried; failure requires reconciliation.
