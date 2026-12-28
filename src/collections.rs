@@ -16,6 +16,7 @@ pub enum CollectionMonitoring {
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
     db::Database,
+    library::sort_title_sql,
     metadata::CollectionDetails,
 };
 use axum::{

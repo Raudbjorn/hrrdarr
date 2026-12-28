@@ -7,6 +7,7 @@ use crate::{
     api::{ApiErrorEnvelope, MediaDomain},
     commands::{self, CommandPriority, search::MAX_WANTED_TARGETS},
     db::{Database, MediaTarget},
+    library::sort_title_sql,
     providers::{ClientSelection, RefreshClient},
     quality_profiles::{ThresholdBasis, quality_threshold},
 };
