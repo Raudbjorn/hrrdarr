@@ -621,12 +621,21 @@ pub(super) async fn retire(
 // Producer admission: prepare (operation + journal + facts + write-once link) and start.
 // ---------------------------------------------------------------------------------------
 
+/// The path mappings of one host, in the order that decides which one applies. A single mapping does
+/// not tell where a path leads: an edited one with a lower ID can take over.
+macro_rules! mapping_rules {
+    ($media:expr, $host:expr) => {
+        concat!("(SELECT coalesce(group_concat(rule),'') FROM (SELECT m.id||':'||m.revision AS rule FROM remote_path_mappings m WHERE m.media_type=", $media, " AND m.host=", $host, " ORDER BY m.id))")
+    };
+}
+pub(crate) const MAPPING_RULES: &str = mapping_rules!("?1", "?2");
 /// An automatic scan `p` has the authority of its client's import policy only while that is on, and
-/// only for the folder that the client's path still leads to: its mapping is unchanged, or there is
-/// still none that covers the path.
-pub(crate) const SCAN_REVOKED: &str = "(p.automatic=1 AND NOT EXISTS(SELECT 1 FROM download_processing_policies a WHERE a.provider_id=p.requested_provider_id AND a.media_type=p.media_type AND a.enabled=1) \
-    OR p.automatic=1 AND json_extract(p.mapping_json,'$.id') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM remote_path_mappings m WHERE m.id=json_extract(p.mapping_json,'$.id') AND m.revision=json_extract(p.mapping_json,'$.revision') AND m.media_type=p.media_type) \
-    OR p.automatic=1 AND json_extract(p.mapping_json,'$.id') IS NULL AND EXISTS(SELECT 1 FROM remote_path_mappings m WHERE m.media_type=p.media_type AND m.remote_kind='posix' AND m.host=lower(json_extract(p.mapping_json,'$.host')) AND substr(p.source_path||'/',1,length(rtrim(m.remote_key,'/'))+1)=rtrim(m.remote_key,'/')||'/'))";
+/// only while the path mappings of the client's host are the ones that led to the folder.
+pub(crate) const SCAN_REVOKED: &str = concat!(
+    "(p.automatic=1 AND (NOT EXISTS(SELECT 1 FROM download_processing_policies a WHERE a.provider_id=p.requested_provider_id AND a.media_type=p.media_type AND a.enabled=1) OR json_extract(p.mapping_json,'$.rules') IS NOT ",
+    mapping_rules!("p.media_type", "json_extract(p.mapping_json,'$.host')"),
+    "))"
+);
 struct Child {
     status: String,
     revision: i64,

@@ -1114,6 +1114,19 @@ async fn hand_to_scan(
             return blocked(c, item, "unsupported_download", vec![reason.into()], None).await;
         }
     };
+    // Read before the path is resolved, so that a change in between stops the scan.
+    let host_key = host.to_lowercase();
+    let rules = c
+        .query(
+            &format!("SELECT {}", crate::import::MAPPING_RULES),
+            params![domain(media(&item.target)), host_key.clone()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get::<String>(0)?;
+    let mapping_fence = serde_json::json!({"host":host_key,"rules":rules}).to_string();
     let mapped = crate::remote_paths::resolve(
         c,
         media(&item.target),
@@ -1140,9 +1153,6 @@ async fn hand_to_scan(
         .await;
     }
     let path = mapped.output.trim_end_matches('/').to_owned();
-    let mapping_fence =
-        serde_json::json!({"host":host,"id":mapped.mapping_id,"revision":mapped.mapping_revision})
-            .to_string();
     let files = files
         .map(|files| serde_json::to_string(&files).map_err(|_| bad()))
         .transpose()?;
