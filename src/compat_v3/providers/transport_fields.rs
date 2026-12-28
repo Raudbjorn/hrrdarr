@@ -535,6 +535,59 @@ fn indexer_choices(tv: bool, key: &str, field: &str) -> &'static [(i32, &'static
     }
 }
 
+/// Path of the endpoint an indexer without a configured path gets.
+pub(in crate::v3) fn default_path(key: &str) -> &'static str {
+    match key {
+        "filelist" => "/api.php",
+        "hdbits" => "/api/torrents",
+        "passthepopcorn" => "/torrents.php",
+        "newznab" | "torznab" => "/api",
+        _ => "",
+    }
+}
+
+/// Words, versions and small numbers name a proxy or an indexer. Anything else, including short
+/// mixes of letters and digits, may be a private token.
+fn ordinary(segment: &str) -> bool {
+    let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+    let word = |c: u8| c.is_ascii_lowercase() || b"-._".contains(&c);
+    match segment.strip_prefix('v') {
+        Some(version) if version.len() <= 4 && digits(version) => true,
+        _ if segment.len() <= 4 && digits(segment) => true,
+        _ => segment.len() <= 16 && segment.bytes().all(word),
+    }
+}
+
+/// `baseUrl` and `apiPath` of a stored endpoint. A path that may hold a private token is replaced
+/// by the credential mask, so a client can tell it from the real address.
+fn address(key: &str, url: &url::Url) -> (String, Option<String>) {
+    let origin = url.origin().ascii_serialization();
+    let path = url.path();
+    let shown = path.split('/').skip(1).all(ordinary);
+    if matches!(key, "newznab" | "torznab") {
+        return match path {
+            "/api" | "/api/v1/api" => (origin, Some(path.into())),
+            "/" => (origin, None),
+            _ if !shown => (origin, Some(transport::MASK.into())),
+            // Prowlarr recognises its own indexers by the `/<id>/` that ends the base.
+            _ => match path.strip_suffix("/api") {
+                // A client that joins the two parts must not drop the second of two equal ends.
+                Some(base) if !base.ends_with("/api") => {
+                    (format!("{origin}{base}/"), Some("/api".into()))
+                }
+                _ => (format!("{origin}{path}"), None),
+            },
+        };
+    }
+    let trimmed = path.trim_end_matches('/');
+    let base = if trimmed == default_path(key) {
+        origin
+    } else {
+        format!("{origin}/{}", transport::MASK)
+    };
+    (base, None)
+}
+
 fn indexer_fields(
     tv: bool,
     key: &str,
@@ -547,9 +600,9 @@ fn indexer_fields(
         fields.push("username", "Username", "textbox", &Value::Null);
         fields.push("passkey", "Passkey", "textbox", &Value::Null);
     }
-    // Only catalog constants can include paths. A configured path may contain a secret.
-    let base = match location {
-        Some(url) => json!(url.origin().ascii_serialization()),
+    let address = location.map(|url| address(key, url));
+    let base = match &address {
+        Some((base, _)) => json!(base),
         None => match key {
             "broadcasthenet" => json!("https://api.broadcasthe.net/"),
             "fanzub" => json!("http://fanzub.com/rss/"),
@@ -565,11 +618,7 @@ fn indexer_fields(
     };
     fields.push("baseUrl", "Base URL", "textbox", &base);
     if znab {
-        let path = match location.map(url::Url::path) {
-            None => Some("/api"),
-            Some(p @ ("/api" | "/api/v1/api")) => Some(p),
-            _ => None,
-        };
+        let path = address.map_or(Some("/api".into()), |(_, path)| path);
         fields.push("apiPath", "API path", "textbox", &json!(path));
     }
     if key == "hdbits" {

@@ -228,3 +228,4 @@ No list provider has been validated against a live service.
 [i409]: https://github.com/Raudbjorn/hrrdarr/issues/409
 [i417]: https://github.com/Raudbjorn/hrrdarr/issues/417
 [i418]: https://github.com/Raudbjorn/hrrdarr/issues/418
+[i420]: https://github.com/Raudbjorn/hrrdarr/issues/420
