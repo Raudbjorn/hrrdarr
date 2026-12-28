@@ -1,4 +1,5 @@
 // Pure helpers for the Movie Collections panel. Policy rules mirror src/collections.rs.
+import { formatInstant } from './instant.ts';
 import type { CollectionMemberState, CollectionMovie, CollectionPatch, CollectionProgress, CollectionRefreshCommand, CollectionSearchRequest, CommandStatus, ImportListExclusionInput, MinimumAvailability, MovieCollection, MovieRating } from './api.generated';
 
 export const PAGE_SIZE = 25;
@@ -103,7 +104,7 @@ export const pendingSearchesLabel = (c: Pick<MovieCollection, 'searches_pending'
 export function lastSyncLabel(value: string | null): string {
   if (!value) return 'Never synced';
   const ms = Date.parse(value);
-  return Number.isNaN(ms) ? 'Never synced' : `Synced ${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  return Number.isNaN(ms) ? 'Never synced' : `Synced ${formatInstant(ms)}`;
 }
 
 export function policySummary(

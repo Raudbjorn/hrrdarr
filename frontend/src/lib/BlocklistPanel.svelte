@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatInstant, formatSeconds } from './instant';
   import { confirmation as confirming } from './confirmation';
   import { onMount } from 'svelte';
   import type { ApiPage, BlocklistClearCommand, BlocklistEntry, BlocklistIdentity, BlocklistQuery, MediaDomain } from './api.generated';
@@ -14,7 +15,7 @@
   let unknownClearDomain:MediaDomain|null=null;
   let alive = true, clearTimer:ReturnType<typeof setTimeout>|undefined;
   const clearTerminal=(command:BlocklistClearCommand)=>['succeeded','failed','cancelled'].includes(command.status);
-  const commandDate=(value:number|null)=>value===null?'Not recorded':new Date(value*1000).toLocaleString();
+  const commandDate=(value:number|null)=>value===null?'Not recorded':formatSeconds(value);
   function later(){clearTimeout(clearTimer);if(alive&&!document.hidden)clearTimer=setTimeout(()=>void readClearCommands(),5000);}
   async function readClearCommands(explicit=false){
     if(!alive||clearBusy||document.hidden)return;
@@ -53,7 +54,7 @@
 
   const key = (id:BlocklistIdentity) => `${id.application}:${id.fingerprint}:${id.source_id}`;
   const checked = (id:BlocklistIdentity) => selected.some(item=>key(item)===key(id));
-  const date = (value:string|null) => value === null ? 'Unknown' : new Date(value).toLocaleString();
+  const date = (value:string|null) => value === null ? 'Unknown' : formatInstant(value);
   function toggle(id:BlocklistIdentity) {selected=checked(id)?selected.filter(item=>key(item)!==key(id)):[...selected,id];}
   async function load(reconcile=false) {
     if (busy || !alive) return;
