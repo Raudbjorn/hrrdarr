@@ -530,7 +530,7 @@ export type DownloadItem = { hash: string, domain: MediaDomain, name: string, ca
 
 export type DownloadPage = { domain: MediaDomain, offset: number, limit: number, next_offset: number | null, items: Array<DownloadItem>, };
 
-export type DownloadProcessing = { receipt_id: string, target: ReleaseTarget, target_name: TargetName | null, provider_id: string, provider_revision: number, remote_id: string, policy_revision: number, status: ProcessingStatus, preflight_attempts: number, total_preflight_attempts: number, next_attempt_at: number, operation_id: string | null, import_phase: string | null, resume_requested: boolean, retirement_state: string | null, recycle_state: string | null, recovery_bytes_retained: boolean, error_code: string | null, path_failure_code: string | null, recovery_required: boolean, reasons: Array<string>, created_at: number, updated_at: number, scan_command_id: string | null, scan_reserved: boolean, };
+export type DownloadProcessing = { receipt_id: string, target: ReleaseTarget, target_name: TargetName | null, provider_id: string, provider_revision: number, remote_id: string, policy_revision: number, status: ProcessingStatus, preflight_attempts: number, total_preflight_attempts: number, next_attempt_at: number, operation_id: string | null, import_phase: string | null, import_mode: ProcessingMode | null, resume_requested: boolean, retirement_state: string | null, recycle_state: string | null, recovery_bytes_retained: boolean, error_code: string | null, path_failure_code: string | null, recovery_required: boolean, reasons: Array<string>, created_at: number, updated_at: number, scan_command_id: string | null, scan_reserved: boolean, };
 
 export type DownloadQuery = { domain: MediaDomain, offset: number, limit: number, imported: boolean, };
 
@@ -941,9 +941,13 @@ item_count: number | null,
  */
 error: string | null, };
 
-export type ImportPolicy = { media_type: MediaDomain, revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, };
+export type ImportPolicy = { media_type: MediaDomain, revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string,
+/**
+ * Torrents are hardlinked into the library when the filesystem allows it, not copied.
+ */
+use_hardlinks: boolean, };
 
-export type ImportPolicyUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, };
+export type ImportPolicyUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, };
 
 export type ImportRequest = { episode_id: number, source: string, mode: string, destination: string, };
 
@@ -1468,13 +1472,29 @@ export type PresetScope = { "media_type": "tv", settings: TvIndexerScope, } | { 
 
 export type ProcessingInput = { provider_id: string, provider_revision: number, media_type: MediaDomain, receipt_ids: Array<string>, };
 
-export type ProcessingMode = "copy" | "hardlink";
+export type ProcessingMode = "copy" | "hardlink" | "move";
 
-export type ProcessingPolicy = { observation_suppressed: boolean, observation_enabled: boolean, enabled_override: boolean | null, desired_enabled: boolean, provider_id: string, media_type: MediaDomain, provider_revision: number, revision: number | null, enabled: boolean, mode: ProcessingMode, };
+export type ProcessingPolicy = { observation_suppressed: boolean, observation_enabled: boolean, enabled_override: boolean | null, desired_enabled: boolean, provider_id: string, media_type: MediaDomain, provider_revision: number, revision: number | null, enabled: boolean,
+/**
+ * The saved choice for this client, or null for the default.
+ */
+mode_override: ProcessingMode | null,
+/**
+ * The transfer in effect.
+ */
+mode: ProcessingMode,
+/**
+ * Only a Usenet client can be told to move: moving a torrent's files stops it from seeding.
+ */
+move_supported: boolean, };
 
-export type ProcessingPolicyInput = { provider_revision: number, revision: number | null, enabled: boolean, mode: ProcessingMode, };
+export type ProcessingPolicyInput = { provider_revision: number, revision: number | null, enabled: boolean,
+/**
+ * Null follows the default for the media type and the client's protocol.
+ */
+mode: ProcessingMode | null, };
 
-export type ProcessingPolicyReset = { provider_revision: number, revision: number | null, mode: ProcessingMode, };
+export type ProcessingPolicyReset = { provider_revision: number, revision: number | null, mode: ProcessingMode | null, };
 
 export type ProcessingQuery = { provider_id?: string, media_type?: MediaDomain, status?: ProcessingStatus, receipt_id?: string, limit?: number, offset?: number, };
 
@@ -1833,7 +1853,7 @@ export type ScanOutcome = "success" | "unsuccessful";
 
 export type ScanPhase = "queued" | "inventory" | "waiting_predecessor" | "awaiting_import" | "importing" | "recovery_required" | "cleanup" | "settled";
 
-export type ScanResolvedMode = "copy" | "move";
+export type ScanResolvedMode = "copy" | "move" | "hardlink";
 
 export type ScanSource = "found" | "missing";
 
