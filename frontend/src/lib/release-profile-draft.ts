@@ -30,7 +30,7 @@ export function profileLabel(p:ReleaseProfile,all:readonly ReleaseProfile[]):str
   if(q.name?.trim())return q.name;
   const terms=[...q.required,...q.ignored.map(t=>`not ${t}`)];
   if(!terms.length)return 'Unnamed date rule';
-  const shown=terms.slice(0,SHOWN_TERMS).join(', ').replace(/\s+/g,' ').trim();
+  const shown=terms.slice(0,SHOWN_TERMS).map(t=>t.replace(/\s+/g,' ').trim()).join(', ');
   return (shown.length>SHOWN_LENGTH?`${shown.slice(0,SHOWN_LENGTH)}…`:shown)+(terms.length>SHOWN_TERMS?` and ${terms.length-SHOWN_TERMS} more`:'');
  };
  const own=text(p);

@@ -33,7 +33,7 @@ test('a refused term is named by list and position before it is sent',()=>{
 test('profiles are listed by name, or by their terms without one',()=>{
   const p=(id,over={})=>({media_type:'movies',id,...movie,...over});
   assert.equal(profileLabel(p(1,{name:'No CAM'}),[]),'No CAM');
-  assert.equal(profileLabel(p(1),[]),'WEB , WEB, multi line and 1 more');
+  assert.equal(profileLabel(p(1),[]),'WEB, WEB, multi line and 1 more');
   assert.equal(profileLabel(p(1,{name:'',required:[],ignored:['CAM']}),[]),'not CAM');
   const twins=[p(1,{name:'Same'}),p(2,{name:'Same'})];assert.equal(profileLabel(twins[1],twins),'Same (#2)');
   assert.equal(profileLabel(p(3,{required:[],ignored:[]}),[]),'Unnamed date rule');
