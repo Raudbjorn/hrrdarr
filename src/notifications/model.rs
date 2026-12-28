@@ -152,6 +152,10 @@ pub struct Notification {
     /// Account authorization state; null for implementations without an authorization flow.
     /// The full status is served by `/api/v1/notifications/{id}/authorization`.
     pub authorization: Option<AuthorizationState>,
+    pub script_warning: Option<String>,
+    /// Pending deliveries on disabled or unlisted rows, populated by the list endpoint.
+    pub held_count: Option<i64>,
+    pub oldest_held_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }

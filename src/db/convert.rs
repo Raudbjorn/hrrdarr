@@ -316,6 +316,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             // 0176 marks only refusals recorded after it.
             "metadata_refresh_commands" => &["response_too_large"],
+            // 0179 historical Wanted batches were admitted without deferrals.
+            "wanted_search_receipts" => &["deferred"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
             // with the next metadata refresh.
             "movie_metadata" => &[
