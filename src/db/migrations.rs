@@ -695,10 +695,10 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "retired_files_follow_series",
-        include_str!("../../migrations/0185_retired_files_follow_series.sql"),
+        include_str!("../../migrations/0186_retired_files_follow_series.sql"),
     ),
     (
         "system_health_scope",
-        include_str!("../../migrations/0186_system_health_scope.sql"),
+        include_str!("../../migrations/0187_system_health_scope.sql"),
     ),
 ];

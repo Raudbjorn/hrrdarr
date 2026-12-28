@@ -2009,6 +2009,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 &previous_health_scope
             }
             // 0185 only widens two triggers; restore 0028's and 0054's.
+            // 0187 only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
                     let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
