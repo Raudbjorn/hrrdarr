@@ -417,7 +417,7 @@
   .swatch.type-physical{border-color:#a35a00;background:#fbefe0}
   .mark{display:inline-block;min-width:1rem;text-align:center;font-weight:700}
   .preferences summary{padding:.6rem 0;cursor:pointer}
-  .entry a{color:#164f95}
+  .entry a{color:var(--link, #164f95)}
   .search,.queue{grid-column:1/-1;justify-self:start;max-width:100%;margin:.25rem 0}
   .day-count{display:none}
   .grid-scroll{position:relative;overflow-x:auto;container-type:inline-size}
@@ -435,7 +435,7 @@
   .entry.type-digital{border-color:#1f7a6a;background:#e6f5f2}
   .entry.type-physical{border-color:#a35a00;background:#fbefe0}
   .entry.status-unmonitored{opacity:.75;border-left-style:dashed}
-  .entry.enhanced{border-left-width:6px;outline:1px solid currentColor;outline-offset:-1px;color:#15212b;opacity:1}
+  .entry.enhanced{border-left-width:6px;outline:1px solid currentColor;outline-offset:-1px;color:var(--ink, #15212b);opacity:1}
   .entry.enhanced.type-in_cinemas{border-left-style:double}
   .entry.enhanced.type-digital{border-left-style:dashed}
   .entry.enhanced.type-physical{border-left-style:dotted}

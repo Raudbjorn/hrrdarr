@@ -114,8 +114,8 @@
   fieldset{min-width:0;border:0;padding:0;margin:0}
   legend{font-weight:650;margin-bottom:.5rem}
   details{border-top:1px solid #cbd5de;background:#fff;padding:.4rem .65rem}
-  summary{cursor:pointer;overflow-wrap:anywhere;color:#23466a}
-  summary span{display:block;font-variant-numeric:tabular-nums;color:#42586a}
+  summary{cursor:pointer;overflow-wrap:anywhere;color:var(--ink, #23466a)}
+  summary span{display:block;font-variant-numeric:tabular-nums;color:var(--muted, #42586a)}
   .definition{display:grid;grid-template-columns:2fr repeat(3,minmax(0,1fr));gap:.5rem}
   .definition p{grid-column:1/-1;margin:.2rem 0;overflow-wrap:anywhere}
   label{min-width:0;gap:.15rem}
@@ -123,7 +123,7 @@
   input{min-width:0;padding:.4rem}
   input[type=checkbox]{width:1.15rem;height:1.15rem}
   button{margin:.3rem}
-  [role=alert]{color:#b42318}
+  [role=alert]{color:var(--danger, #b42318)}
   @media(max-width:700px){
     summary{padding:.35rem 0}
     .definition{grid-template-columns:repeat(3,minmax(0,1fr));font-size:.9rem}

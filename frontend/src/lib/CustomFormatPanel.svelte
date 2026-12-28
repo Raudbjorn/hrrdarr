@@ -151,5 +151,5 @@
   section { max-width: 65rem; } nav, li { display: flex; gap: .75rem; align-items: center; }
   ul { padding-left: 1rem; } fieldset { margin: 1rem 0; padding: 1rem; border: 1px solid #8885; }
   label { display: block; margin: .65rem 0; } input:not([type=checkbox]), select { display: block; width: min(100%, 42rem); box-sizing: border-box; padding: .45rem; }
-  button { margin: .25rem; padding: .45rem .7rem; } [role=alert] { color: #d84949; } .condition { background: #8881; }
+  button { margin: .25rem; padding: .45rem .7rem; } [role=alert] { color:var(--danger, #d84949); } .condition { background: #8881; }
 </style>
