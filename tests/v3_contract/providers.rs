@@ -52,6 +52,7 @@ async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Valu
         return Value::Null;
     }
     let row: Value = serde_json::from_str(&raw).unwrap();
+    super::catalog::states_reason(&path, code, &row);
     // The pinned REST bases identify the resulting resource on creation and edit.
     if matches!(code, 201 | 202) && path.contains("/api/v3/") && !path.ends_with("/bulk") {
         let expected = if code == 201 {

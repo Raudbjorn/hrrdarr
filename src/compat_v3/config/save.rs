@@ -64,7 +64,9 @@ pub(super) async fn host(
         .await
         .map_err(native_error)?;
     if old.revision != revision {
-        return Err(Failure::new(StatusCode::CONFLICT));
+        return Err(Failure::conflict(
+            "The backup settings changed since they were read; reload and try again",
+        ));
     }
     let input = crate::backup::BackupSettingsUpdate {
         revision,
@@ -245,7 +247,9 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             };
             complete(v)?;
             if active {
-                return Err(Failure::new(StatusCode::CONFLICT));
+                return Err(Failure::conflict(
+                    "An import list cleanup policy is active; change list cleaning in hrrdarr",
+                ));
             }
             if tag < 0
                 || (tag > 0
@@ -351,7 +355,9 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             let t = crate::commands::now().map_err(|_| unavailable())?;
             let changed=c.execute("UPDATE rss_schedules SET enabled=(?1>0),interval_seconds=CASE WHEN ?1=0 THEN interval_seconds ELSE ?1 END,next_run_at=CASE WHEN ?1=0 OR interval_seconds=?1 THEN next_run_at ELSE ?2+?1 END,revision=revision+1 WHERE media_type=?3 AND enabled=1",params![seconds,t,app.media()]).await?;
             if changed == 0 && minutes > 0 {
-                return Err(Failure::new(StatusCode::CONFLICT));
+                return Err(Failure::conflict(
+                    "No RSS schedule is active to change; set one up in hrrdarr first",
+                ));
             }
         }
         _ => return Err(invalid()),

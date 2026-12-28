@@ -809,7 +809,7 @@ type Body = std::result::Result<
 >;
 type Fields = serde_json::Map<String, Value>;
 fn body(input: Body) -> Result<Fields> {
-    input.map(|Json(map)| map).map_err(Failure::native)
+    input.map(|Json(map)| map).map_err(Failure::json)
 }
 fn unsupported(fields: &Fields) -> Failure {
     Failure::unknown("field", fields.keys())

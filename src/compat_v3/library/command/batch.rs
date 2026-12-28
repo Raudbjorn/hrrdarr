@@ -79,7 +79,9 @@ pub(super) async fn admit(
     ).await?.next().await?;
     if let Some(row) = existing {
         if row.get::<i64>(1)? != 0 {
-            return Err(Failure::new(StatusCode::CONFLICT));
+            return Err(Failure::conflict(
+                "An earlier refresh of these titles is partly finished; wait for it to end",
+            ));
         }
         let id = wire_id(row.get(0)?)?;
         let batch = read(tx, app, Some(id))
@@ -93,7 +95,9 @@ pub(super) async fn admit(
             .map(i64::from)
             .eq(owners.iter().copied())
         {
-            return Err(Failure::new(StatusCode::CONFLICT));
+            return Err(Failure::conflict(
+                "A different refresh already includes some of these titles; wait for it to end",
+            ));
         }
         return Ok((id, batch.resource(app)?));
     }
@@ -115,7 +119,9 @@ pub(super) async fn admit(
         .await?
         .is_some()
     {
-        return Err(Failure::new(StatusCode::CONFLICT));
+        return Err(Failure::conflict(
+            "Some of these titles are already being refreshed; wait for that to end",
+        ));
     }
     let id = assign(
         tx,

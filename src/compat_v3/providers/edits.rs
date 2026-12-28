@@ -53,9 +53,6 @@ pub(super) async fn hash(app: &Application, id: i32) -> Result<String> {
     Ok(app.db.connect().await?.query("SELECT identity_hash FROM v3_wire_ids WHERE id=? AND media_type=? AND resource='provider'",params![id,app.media()]).await?.next().await?.ok_or_else(missing)?.get(0)?)
 }
 
-pub(super) fn conflict() -> Failure {
-    Failure::new(StatusCode::CONFLICT)
-}
 pub(super) type Client = Option<axum::Extension<native::RefreshClient>>;
 pub(super) fn key(app: &Application, client: Client) -> Result<Option<Arc<native::CredentialKey>>> {
     let axum::Extension(client) = client.ok_or_else(unavailable)?;

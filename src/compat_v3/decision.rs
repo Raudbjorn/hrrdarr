@@ -123,7 +123,11 @@ async fn release_output(app: &Application, catalog: release::Catalog, key: Optio
                 positions.push(result.len());
                 references.push(ids::digest(id)?);
             }
-            _ => return Err(Failure::new(StatusCode::CONFLICT)),
+            _ => {
+                return Err(Failure::conflict(
+                    "A release profile is limited to several indexers, which V3 cannot show; edit it in hrrdarr",
+                ));
+            }
         }
         let mut item = json!({"id":wire_id(id)?,"name":def.name,"enabled":def.enabled,
             "required":def.required,"ignored":def.ignored,"tags":tag_ids(def.tag_ids)?,"indexerId":0});

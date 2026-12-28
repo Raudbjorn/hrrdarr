@@ -338,7 +338,7 @@ pub(super) async fn save_profile(
         // The movie wire model cannot round-trip native per-profile size limits.
         // A V3 replacement must not silently erase such a profile's hidden data.
         if !app.is_tv() && tx.query("SELECT 1 FROM quality_profile_items WHERE profile_id=? AND (min_size IS NOT NULL OR max_size IS NOT NULL OR preferred_size IS NOT NULL) LIMIT 1",[old.id]).await?.next().await?.is_some(){
-            return Err(Failure::new(StatusCode::CONFLICT))
+            return Err(Failure::conflict("This profile has per-quality size limits that V3 cannot show; edit it in hrrdarr"))
         }
         // Require the complete format list, so a stale client cannot silently
         // reset a score added since its read.
@@ -350,7 +350,9 @@ pub(super) async fn save_profile(
                     .iter()
                     .any(|score| score.format_id == item.format_id)
             }) {
-                return Err(Failure::new(StatusCode::CONFLICT));
+                return Err(Failure::conflict(
+                    "The profile does not score every custom format; reload it and try again",
+                ));
             }
         }
     }

@@ -166,7 +166,9 @@ pub(super) fn apply(
                 if previous.as_ref().is_some_and(|old| {
                     old.path().trim_end_matches('/') != path.trim_end_matches('/')
                 }) {
-                    return Err(conflict());
+                    return Err(Failure::conflict(
+                        "The stored URL path cannot be changed here; edit the client in hrrdarr",
+                    ));
                 }
                 client_path = Some(path);
             } else {
@@ -183,7 +185,9 @@ pub(super) fn apply(
                 if previous.as_ref().is_some_and(|old| {
                     old.path().trim_end_matches('/') != path.trim_end_matches('/')
                 }) {
-                    return Err(conflict());
+                    return Err(Failure::conflict(
+                        "The stored URL path cannot be changed here; edit the client in hrrdarr",
+                    ));
                 }
                 client_path = Some(path.trim_end_matches('/').to_owned());
             }
@@ -234,7 +238,9 @@ pub(super) fn apply(
     };
     if let Some(old) = previous {
         if url != old && url.as_str() != format!("{}/", old.origin().ascii_serialization()) {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "The stored address cannot be changed here; edit the client in hrrdarr",
+            ));
         }
     } else {
         settings["endpoint"] = json!(url.as_str().trim_end_matches('/'));

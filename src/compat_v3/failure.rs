@@ -42,6 +42,10 @@ impl Failure {
             }),
         }
     }
+    /// A conflict and why it happened. Clients show the message, so say what to do about it.
+    pub(super) fn conflict(message: &str) -> Self {
+        Self::because(StatusCode::CONFLICT, "conflict", message, None)
+    }
     /// A lock conflict the client can retry; the response says when.
     fn busy() -> Self {
         Self::because(

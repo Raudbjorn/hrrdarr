@@ -30,9 +30,6 @@ fn bad() -> Failure {
 fn unavailable() -> Failure {
     Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
-fn conflict() -> Failure {
-    Failure::new(StatusCode::CONFLICT)
-}
 fn command_error(error: commands::Error) -> Failure {
     Failure::native(error)
 }
@@ -509,7 +506,9 @@ pub(super) async fn grab(
     if body.episode_id.is_some() && body.episode_id != row.get::<Option<i64>>(1)?
         || body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
     {
-        return Err(conflict());
+        return Err(Failure::conflict(
+            "The episode or movie differs from the one this release was searched for",
+        ));
     }
     issued(&c, &app, body.indexer_id, source).await?;
     // A selected client can be retired before a lost response is retried.
@@ -518,7 +517,7 @@ pub(super) async fn grab(
         issued(
             &c,
             &app,
-            body.download_client_id.ok_or_else(conflict)?,
+            body.download_client_id.ok_or_else(|| Failure::conflict("A download client was already chosen for this release; repeat the request with its ID"))?,
             provider_id,
         )
         .await?;

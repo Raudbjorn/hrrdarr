@@ -92,7 +92,9 @@ pub(super) async fn fail(
         if observed.key == key {
             drop(rows);
             drop(c);
-            let input = observed.input.ok_or(Failure::new(StatusCode::CONFLICT))?;
+            let input = observed.input.ok_or(Failure::conflict(
+                "This download is not linked to a grab that can be marked as failed",
+            ))?;
             mark_observed_failed(app.db, input)
                 .await
                 .map_err(Failure::native)?;

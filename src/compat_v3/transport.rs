@@ -50,9 +50,6 @@ pub(super) fn write_only(path: &str) -> bool {
 fn invalid() -> Failure {
     Failure::new(StatusCode::BAD_REQUEST)
 }
-fn conflict() -> Failure {
-    Failure::new(StatusCode::CONFLICT)
-}
 fn unavailable() -> Failure {
     Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }

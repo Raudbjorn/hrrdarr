@@ -151,7 +151,9 @@ async fn project(
             .map_err(error)?;
         settings = serde_json::to_value(&p.settings).map_err(|_| unavailable())?;
         if p.revision != item.revision || settings["implementation"] != key {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "The provider changed since it was read; reload and try again",
+            ));
         }
         has_credentials = p.has_credentials;
         priority = p.priority;
@@ -243,7 +245,9 @@ async fn project(
         }
         let enabled = rss || auto || manual;
         if enabled && shared_enabled == Some(false) {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "This provider is turned off for every library; enable it in hrrdarr first",
+            ));
         }
         shared_enabled.unwrap_or(enabled)
     } else {

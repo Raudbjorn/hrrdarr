@@ -176,7 +176,7 @@ async fn act(app: &Application, requested: Vec<i32>, action: Action) -> Result<S
         for row in load(&tx,app,Some(&keys)).await? {
             // Only a repeated cancellation can succeed on an already cancelled receipt.
             if row.cancelled && matches!(action, Action::Grab) {
-                return Err(Failure::new(StatusCode::CONFLICT));
+                return Err(Failure::conflict("This pending release was already cancelled"));
             }
             if keys.remove(&row.key) && !row.cancelled {
                 match action {
@@ -185,7 +185,7 @@ async fn act(app: &Application, requested: Vec<i32>, action: Action) -> Result<S
                 }.map_err(Failure::native)?;
             }
         }
-        if !keys.is_empty(){return Err(Failure::new(StatusCode::CONFLICT));}
+        if !keys.is_empty(){return Err(Failure::conflict("A selected release is no longer pending; reload the queue"));}
         Ok(StatusCode::OK)
     }.await;
     if outcome.is_ok() {

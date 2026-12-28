@@ -13,9 +13,6 @@ const MAX_WIRE_ID: i64 = i32::MAX as i64;
 fn invalid() -> Failure {
     Failure::new(StatusCode::BAD_REQUEST)
 }
-fn conflict() -> Failure {
-    Failure::new(StatusCode::CONFLICT)
-}
 fn native(error: impl IntoResponse) -> Failure {
     Failure::native(error)
 }
@@ -74,7 +71,9 @@ pub(in crate::v3) async fn save_delay(
             wire_id(current.position)?
         };
         if input.order.is_some_and(|v| v != order) {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "The delay profile order cannot be changed here; reorder profiles in hrrdarr",
+            ));
         }
     }
     let profile = delay::Input {
@@ -110,7 +109,9 @@ pub(in crate::v3) async fn save_delay(
                 .find(|p| before.profiles.iter().all(|old| old.id != p.id))
                 .map(|p| p.id)
         })
-        .ok_or_else(conflict)?;
+        .ok_or_else(|| {
+            Failure::conflict("The delay profiles changed while saving; reload and try again")
+        })?;
     Ok((
         status(id.is_none()),
         delay_output(after, Some(wire_id(selected)?))?,
@@ -278,7 +279,9 @@ pub(in crate::v3) async fn save_release(
         // Never turn a restricted or unresolved source profile into an unrestricted rule.
         let bound = current.definition().indexers;
         if !bound.is_empty() && bound != value.indexers {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "This release profile is limited to other indexers; change its indexers in hrrdarr",
+            ));
         }
     }
     let Json(after) = release::save_bounded(
@@ -299,7 +302,9 @@ pub(in crate::v3) async fn save_release(
                 .find(|p| before.profiles.iter().all(|old| old.id() != p.id()))
                 .map(release::Profile::id)
         })
-        .ok_or_else(conflict)?;
+        .ok_or_else(|| {
+            Failure::conflict("The release profiles changed while saving; reload and try again")
+        })?;
     Ok((
         status(id.is_none()),
         release_output(&app, after, Some(wire_id(selected)?)).await?,

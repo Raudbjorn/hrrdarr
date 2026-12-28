@@ -72,7 +72,9 @@ fn read_file(folder: &str, filename: &str, mime: &str) -> Result<Vec<u8>> {
         .read_to_end(&mut content)
         .map_err(|_| unavailable())?;
     if content.len() as u64 != length {
-        return Err(Failure::new(StatusCode::CONFLICT));
+        return Err(Failure::conflict(
+            "The image changed while it was read; try again",
+        ));
     }
     let valid = match mime {
         "image/png" => {

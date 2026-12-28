@@ -49,6 +49,11 @@ async fn refusals_carry_the_reason_and_the_field() -> Result<(), Error> {
         assert_eq!(typed[0]["propertyName"], "label");
         assert!(!typed.to_string().contains("secret-sentinel"));
 
+        // The library routes share one body helper; it reports decoding errors the same way.
+        let shape = write(client.post(&roots), json!([]), 400).await;
+        assert_eq!(shape[0]["errorCode"], "invalid_body");
+        assert_eq!(shape[0]["severity"], "error");
+
         let missing = response(&client, &format!("{api}/{list}/99"), 404).await;
         assert_eq!(missing, json!({"message":"Resource not found"}));
     }

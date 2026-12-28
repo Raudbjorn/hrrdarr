@@ -174,7 +174,9 @@ pub(super) async fn draft(
         }
         let v: Setting = serde_json::from_value(field.value).map_err(Failure::value)?;
         if old.is_some() && settings.get(definition.name) != Some(&v) {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "This setting is tied to the stored credentials and cannot be changed here; edit the list in hrrdarr",
+            ));
         }
         settings.insert(definition.name.into(), v);
     }
@@ -276,7 +278,9 @@ async fn protect_cleanup(tx: &libsql::Connection, app: &Application) -> Result<(
         .await?
         .is_some();
     if granted {
-        return Err(conflict());
+        return Err(Failure::conflict(
+            "List cleanup is approved for this library and this change would withdraw it; edit the list in hrrdarr",
+        ));
     }
     Ok(())
 }

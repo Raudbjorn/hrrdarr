@@ -16,7 +16,9 @@ pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<N
             return Err(missing());
         }
         if n.tv.is_some() && n.movies.is_some() {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "This connection serves both series and movies; edit it in hrrdarr",
+            ));
         }
         return Ok(n);
     }
@@ -87,7 +89,9 @@ pub(super) fn draft(
             )
             && settings.get(field.name) != Some(&value)
         {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "This setting is tied to the stored credentials and cannot be changed here; edit the connection in hrrdarr",
+            ));
         }
         if field.name == "clean_library" && value == SettingValue::Bool(true) {
             return Err(invalid());

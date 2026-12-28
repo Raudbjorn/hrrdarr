@@ -65,7 +65,9 @@ pub(super) fn snapshot_id(path: &str, seen: &mut BTreeSet<i32>) -> Result<i32> {
         & i32::MAX)
         .max(1);
     if !seen.insert(id) {
-        return Err(Failure::new(StatusCode::CONFLICT));
+        return Err(Failure::conflict(
+            "Two files in this folder share an ID; narrow the folder and try again",
+        ));
     }
     Ok(id)
 }

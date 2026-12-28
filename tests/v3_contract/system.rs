@@ -10,6 +10,7 @@ mod logs;
 mod parse;
 mod removal;
 mod rescan;
+use super::catalog::write;
 use axum::Router;
 use hrrdarr::{
     api::MediaDomain,
@@ -358,17 +359,6 @@ async fn check(tv: bool) -> Result<(), Error> {
         response(&client, &format!("{api}/{endpoint}/999999"), 404).await;
     }
     Ok(())
-}
-
-async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Value {
-    let reply = request
-        .header("content-type", "application/json")
-        .body(body.to_string())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
-    serde_json::from_str(&reply.text().await.unwrap()).unwrap()
 }
 
 async fn filters(
