@@ -418,10 +418,8 @@ impl Fetcher {
             let mut request = self
                 .client
                 .get(target)
-                .header(
-                    header::ACCEPT,
-                    "image/jpeg, image/png, image/gif, image/webp",
-                )
+                // Sidecar readers may not support WebP negotiated by CDNs for JPEG/PNG URLs.
+                .header(header::ACCEPT, "image/jpeg, image/png, image/gif")
                 .header(header::ACCEPT_ENCODING, "identity");
             if let Some(v) = validators {
                 if let Some(etag) = &v.etag {

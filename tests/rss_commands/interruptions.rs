@@ -19,12 +19,20 @@ impl Remote {
 
 #[tokio::test]
 async fn killed_worker_owns_preparation_and_reconciles_both_sides_of_add() {
-    for point in [Stop::AfterAdd, Stop::BeforeAdd] {
-        tokio::join!(interrupt("tv", point), interrupt("movies", point));
+    for (point, foreign) in [
+        (Stop::AfterAdd, false),
+        (Stop::BeforeAdd, false),
+        (Stop::BeforeAdd, true),
+    ] {
+        tokio::join!(
+            interrupt("tv", point, foreign),
+            interrupt("movies", point, foreign)
+        );
     }
 }
 
-async fn interrupt(media: &str, point: Stop) {
+/// `foreign`: the same torrent is in the client although our add was never sent.
+async fn interrupt(media: &str, point: Stop, foreign: bool) {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-killed-rss-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&scratch.0).unwrap();
@@ -98,6 +106,10 @@ async fn interrupt(media: &str, point: Stop) {
     *state.stop.lock().unwrap() = Stop::Never;
     let accepted = usize::from(point == Stop::AfterAdd);
     assert_eq!(state.adds.lock().unwrap().len(), accepted);
+    if foreign {
+        let hash = "fd1ecef9f83ef3d11c63557b271320a134a6add7";
+        state.items.lock().unwrap().push(item(hash, media));
+    }
     let db = Arc::new(Database::open_local(&path).await.unwrap());
     let c = db.connect().await.unwrap();
     assert_eq!(
@@ -125,7 +137,7 @@ async fn interrupt(media: &str, point: Stop) {
     tokio::time::timeout(hang(32), async {
         while scalar(
             &c,
-            "SELECT count(*) FROM rss_candidates WHERE status='needs_attention'",
+            "SELECT count(*) FROM rss_candidates WHERE status IN ('needs_attention','observed')",
         )
         .await
             == 0
@@ -137,20 +149,28 @@ async fn interrupt(media: &str, point: Stop) {
     })
     .await
     .expect("worker did not reconcile the interrupted submission");
-    let receipt = receipt_until(&base, "needs_attention").await;
+    // Reasoning: these all ended in needs_attention. An add journaled as sent is now adopted
+    // when its hash is found. A kill before the absence check leaves no such row, so the same
+    // sighting there still proves nothing about who added the torrent.
+    let settled = if accepted == 1 {
+        "observed"
+    } else {
+        "needs_attention"
+    };
+    let receipt = receipt_until(&base, settled).await;
     assert_eq!(receipt["id"], id);
     assert_eq!(receipt["command_id"], original["id"]);
     assert_eq!(receipt["target"]["media_type"], media);
     assert_eq!(receipt["source"]["client_id"], client["id"]);
     assert_eq!(
         receipt["error_code"],
-        if accepted == 1 {
-            "presence_unconfirmed"
-        } else {
-            "not_observed"
+        match (accepted, foreign) {
+            (1, _) => Value::Null,
+            (_, true) => json!("presence_unconfirmed"),
+            _ => json!("not_observed"),
         }
     );
-    if accepted == 0 {
+    if accepted == 0 && !foreign {
         assert_eq!(receipt["attempts"], 3);
     }
     // The stored claim must prevent duplicate submissions even if the peer
