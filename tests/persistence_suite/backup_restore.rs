@@ -1985,7 +1985,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_tracking;
         let previous_push;
         let undo = match name.as_str() {
-            // 0191 only widens one trigger; restore 0111's.
+            // This only widens one trigger; restore 0111's.
             "release_push_packs" => {
                 let source = include_str!("../../migrations/0111_release_push.sql");
                 let start = source.find("CREATE TRIGGER release_push_episode ").unwrap();
