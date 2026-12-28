@@ -1986,6 +1986,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_tracking;
         let previous_push;
         let undo = match name.as_str() {
+            "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
+                ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
+                ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",
             // This only widens one trigger; restore 0111's.
             "release_push_packs" => {
                 let source = include_str!("../../migrations/0111_release_push.sql");

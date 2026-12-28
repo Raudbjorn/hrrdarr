@@ -44,6 +44,8 @@ pub struct ConsumerUpdate {
     pub options: Option<ConsumerOptions>,
     pub revision: i64,
 }
+// The deserializer returns an interned choice independent of the input buffer.
+type WriterCountry = &'static str;
 /// A writer's options, after Sonarr's and Radarr's metadata settings. A writer offers only the keys
 /// that apply to it (`Consumer::offered`); the others stay absent.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, TS)]
@@ -73,6 +75,26 @@ pub struct ConsumerOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub series_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub season_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub episode_images: Option<bool>,
+    /// Kodi: include the remote still URL in the NFO independently of local image copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub episode_image_thumb: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub movie_metadata_language: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "writer_country",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    pub certification_country: Option<WriterCountry>,
     /// Movie writers: write the movie document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -94,7 +116,20 @@ pub struct ConsumerOptions {
     #[ts(optional)]
     pub movie_images: Option<bool>,
 }
-/// One writer option, by key.
+// Keep the same country choices as movie certification settings, plus the inherited value.
+fn writer_country<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<&'static str>, D::Error> {
+    let code = String::deserialize(d)?;
+    [
+        "global", "au", "br", "ca", "fr", "de", "gb", "in", "ie", "it", "nz", "ro", "es", "us",
+    ]
+    .into_iter()
+    .find(|country| *country == code)
+    .map(Some)
+    .ok_or_else(|| serde::de::Error::custom("Unknown certification country"))
+}
+/// One checkbox option, by key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opt {
     PlexMatchFile,
@@ -103,19 +138,25 @@ pub(crate) enum Opt {
     SeriesUrl,
     EpisodeMetadata,
     SeriesImages,
+    SeasonImages,
+    EpisodeImages,
+    EpisodeImageThumb,
     MovieMetadata,
     MovieNfo,
     MovieUrl,
     CollectionName,
     MovieImages,
 }
-const ALL_OPTIONS: [Opt; 11] = [
+const ALL_OPTIONS: [Opt; 14] = [
     Opt::PlexMatchFile,
     Opt::SeriesMetadata,
     Opt::SeriesEpisodeGuide,
     Opt::SeriesUrl,
     Opt::EpisodeMetadata,
     Opt::SeriesImages,
+    Opt::SeasonImages,
+    Opt::EpisodeImages,
+    Opt::EpisodeImageThumb,
     Opt::MovieMetadata,
     Opt::MovieNfo,
     Opt::MovieUrl,
@@ -123,6 +164,12 @@ const ALL_OPTIONS: [Opt; 11] = [
     Opt::MovieImages,
 ];
 impl ConsumerOptions {
+    pub(super) fn certification_country(self) -> Option<&'static str> {
+        self.certification_country.filter(|code| *code != "global")
+    }
+    pub(crate) fn valid_language(id: i32) -> bool {
+        id == -2 || (1..=crate::languages::MAX_MOVIE_LANGUAGE).contains(&i64::from(id))
+    }
     pub(crate) fn slot(&mut self, option: Opt) -> &mut Option<bool> {
         match option {
             Opt::PlexMatchFile => &mut self.plex_match_file,
@@ -131,6 +178,9 @@ impl ConsumerOptions {
             Opt::SeriesUrl => &mut self.series_url,
             Opt::EpisodeMetadata => &mut self.episode_metadata,
             Opt::SeriesImages => &mut self.series_images,
+            Opt::SeasonImages => &mut self.season_images,
+            Opt::EpisodeImages => &mut self.episode_images,
+            Opt::EpisodeImageThumb => &mut self.episode_image_thumb,
             Opt::MovieMetadata => &mut self.movie_metadata,
             Opt::MovieNfo => &mut self.movie_nfo,
             Opt::MovieUrl => &mut self.movie_url,
@@ -255,8 +305,7 @@ impl Consumer {
             .find(|c| c.name() == key)
             .ok_or_else(missing)
     }
-    /// The options this writer offers, with Sonarr's or Radarr's default for each. Image options
-    /// cover title artwork; season and episode images are not written yet and are not offered.
+    /// The checkboxes this writer offers, with Sonarr's or Radarr's default for each.
     pub(crate) fn offered(self) -> &'static [(Opt, bool)] {
         use Opt::*;
         match self {
@@ -266,9 +315,17 @@ impl Consumer {
                 (SeriesEpisodeGuide, false),
                 (SeriesUrl, false),
                 (EpisodeMetadata, true),
+                (EpisodeImageThumb, false),
                 (SeriesImages, true),
+                (SeasonImages, true),
+                (EpisodeImages, true),
             ],
-            Self::WdtvTv | Self::RoksboxTv => &[(EpisodeMetadata, true), (SeriesImages, true)],
+            Self::WdtvTv | Self::RoksboxTv => &[
+                (EpisodeMetadata, true),
+                (SeriesImages, true),
+                (SeasonImages, true),
+                (EpisodeImages, true),
+            ],
             Self::MediaBrowser => &[(MovieMetadata, true)],
             Self::KodiMovie => &[
                 (MovieMetadata, true),
@@ -283,6 +340,12 @@ impl Consumer {
     /// `stored` with every offered option filled (its default when absent) and nothing else.
     pub(crate) fn resolve(self, stored: ConsumerOptions) -> ConsumerOptions {
         let mut out = ConsumerOptions::default();
+        if matches!(self, Self::KodiMovie) {
+            out.movie_metadata_language = Some(stored.movie_metadata_language.unwrap_or(1));
+        }
+        if matches!(self, Self::KodiMovie | Self::WdtvMovie | Self::RoksboxMovie) {
+            out.certification_country = Some(stored.certification_country.unwrap_or("global"));
+        }
         for (option, default) in self.offered() {
             *out.slot(*option) = Some(stored.get(*option).unwrap_or(*default));
         }
@@ -290,9 +353,14 @@ impl Consumer {
     }
     /// Whether every key in `input` is one this writer offers.
     fn accepts(self, input: ConsumerOptions) -> bool {
-        ALL_OPTIONS.iter().all(|option| {
-            input.get(*option).is_none() || self.offered().iter().any(|(o, _)| o == option)
-        })
+        input
+            .movie_metadata_language
+            .is_none_or(|id| matches!(self, Self::KodiMovie) && ConsumerOptions::valid_language(id))
+            && (input.certification_country.is_none()
+                || matches!(self, Self::KodiMovie | Self::WdtvMovie | Self::RoksboxMovie))
+            && ALL_OPTIONS.iter().all(|option| {
+                input.get(*option).is_none() || self.offered().iter().any(|(o, _)| o == option)
+            })
     }
     async fn setting(self, c: &Connection) -> Result<ConsumerSetting> {
         let row=c.query("SELECT enabled,episode_mappings,revision,options_json FROM metadata_consumers WHERE media_type=? AND implementation=?",params![self.media(),self.name()]).await?.next().await?.ok_or_else(missing)?;
@@ -389,6 +457,12 @@ pub(crate) async fn save(
     let previous = consumer.setting(&tx).await?.options;
     let mut options = previous;
     if let Some(changes) = input.options {
+        options.certification_country = changes
+            .certification_country
+            .or(previous.certification_country);
+        options.movie_metadata_language = changes
+            .movie_metadata_language
+            .or(previous.movie_metadata_language);
         for option in ALL_OPTIONS {
             if let Some(value) = changes.get(option) {
                 *options.slot(option) = Some(value);

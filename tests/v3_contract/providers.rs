@@ -1700,6 +1700,30 @@ async fn check(tv: bool) -> Result<(), Error> {
             true
         );
         assert_eq!(template["enable"], false);
+        if tv {
+            assert_eq!(field(template, "seasonImages"), true);
+            assert_eq!(field(template, "episodeImages"), true);
+            if expected == "XbmcMetadata" {
+                assert_eq!(field(template, "episodeImageThumb"), false);
+            }
+        } else if expected == "XbmcMetadata" {
+            let language = &template["fields"][2];
+            assert_eq!(language["name"], "movieMetadataLanguage");
+            assert_eq!(language["type"], "select");
+            assert_eq!(language["value"], 1);
+            let choices = language["selectOptions"].as_array().unwrap();
+            assert!(choices.iter().any(|option| option["value"] == -2));
+            assert!(
+                choices
+                    .iter()
+                    .any(|option| option["value"] == 9 && option["name"] == "Icelandic")
+            );
+            assert!(
+                !choices
+                    .iter()
+                    .any(|option| option["value"] == -1 || option["value"] == 0)
+            );
+        }
     }
     let template = schema
         .as_array()
@@ -1712,6 +1736,69 @@ async fn check(tv: bool) -> Result<(), Error> {
         format!("{implementation}Settings")
     );
     let initial = response(&client, &route, 200).await;
+    // A full V3 round trip changes the selected field without losing a native country override.
+    let mut kodi = initial
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["implementation"] == "XbmcMetadata")
+        .unwrap()
+        .clone();
+    let kodi_url = format!("{route}/{}", kodi["id"]);
+    let kodi_native = format!("{base}/api/v1/{domain}/metadata-consumers/kodi");
+    if !tv {
+        for bad in [
+            json!({"movie_metadata_language":0}),
+            json!({"certification_country":"zz"}),
+        ] {
+            write(
+                client.put(&kodi_native),
+                json!({"enabled":false,"episode_mappings":false,"revision":1,"options":bad}),
+                400,
+            )
+            .await;
+        }
+        write(
+            client.put(&kodi_native),
+            json!({"enabled":false,"episode_mappings":false,"revision":1,
+                "options":{"certification_country":"gb"}}),
+            200,
+        )
+        .await;
+        kodi["fields"][2]["value"] = json!(-1);
+        write(client.put(&kodi_url), kodi.clone(), 400).await;
+    }
+    let (name, value) = if tv {
+        ("episodeImageThumb", json!(true))
+    } else {
+        ("movieMetadataLanguage", json!(9))
+    };
+    kodi["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["name"] == name)
+        .unwrap()["value"] = value.clone();
+    let saved = write(client.put(&kodi_url), kodi, 202).await;
+    assert_eq!(field(&saved, name), &value);
+    let saved = response(&client, &kodi_url, 200).await;
+    assert_eq!(field(&saved, name), &value);
+    if !tv {
+        let native_catalog = response(
+            &client,
+            &format!("{base}/api/v1/{domain}/metadata-consumers"),
+            200,
+        )
+        .await;
+        let kodi = native_catalog["consumers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["implementation"] == "kodi")
+            .unwrap();
+        assert_eq!(kodi["options"]["certification_country"], "gb");
+        assert_eq!(kodi["options"]["movie_metadata_language"], 9);
+    }
     let initial = initial
         .as_array()
         .unwrap()

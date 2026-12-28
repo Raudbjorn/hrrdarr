@@ -17,6 +17,13 @@ const MAX_RATING_VALUE: f64 = 100.0;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, ts_rs::TS)]
 pub struct MovieDescription {
+    // Provider-only writer facts. Never accept these from a library API body.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) regional_certifications_json: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) localized_plots_json: Option<String>,
     pub original_title: Option<String>,
     pub overview: Option<String>,
     /// Sorted by source; `Some([])` is an explicitly unrated movie.
@@ -42,6 +49,8 @@ pub struct TitleTranslation {
 
 #[derive(Deserialize)]
 pub(super) struct WireTranslation {
+    #[serde(default, deserialize_with = "super::lenient")]
+    overview: Option<String>,
     title: Option<String>,
     language: Option<String>,
 }
@@ -133,6 +142,36 @@ fn language(value: &str) -> Option<String> {
     let region_ok =
         region.is_none_or(|r| r.len() == 2 && r.bytes().all(|b| b.is_ascii_lowercase()));
     (code_ok && region_ok).then_some(lower)
+}
+
+// Keep a deterministic, bounded set of translated plots for local metadata writers.
+pub(super) fn localized_plots(wire: Option<&[WireTranslation]>) -> Option<String> {
+    let wire = wire.filter(|w| w.len() <= MAX_WIRE_TRANSLATIONS)?;
+    if !wire.is_empty() && wire.iter().all(|t| t.overview.is_none()) {
+        return None;
+    }
+    let mut plots = BTreeMap::new();
+    for item in wire {
+        if let Some(code) = item.language.as_deref().and_then(language)
+            && let Some(plot) = blank_is_none(item.overview.clone(), MAX_OVERVIEW_BYTES, true)
+                .ok()
+                .flatten()
+        {
+            plots.entry(code).or_insert(plot);
+        }
+    }
+    writer_facts(plots)
+}
+
+pub(super) fn writer_facts(mut facts: BTreeMap<String, String>) -> Option<String> {
+    const MAX_BYTES: usize = 256 * 1024;
+    loop {
+        let json = serde_json::to_string(&facts).ok()?;
+        if json.len() <= MAX_BYTES {
+            return Some(json);
+        }
+        facts.pop_last()?;
+    }
 }
 
 /// Keeps the first usable title per language; entries without a title or a recognisable language
@@ -550,6 +589,7 @@ mod tests {
                 rating_type: None,
             }]),
             translations: Some(vec![]),
+            ..Default::default()
         }
         .validated()
         .unwrap();
