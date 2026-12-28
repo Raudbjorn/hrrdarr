@@ -690,7 +690,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0183_collection_first_refresh.sql"),
     ),
     (
+        "collection_movie_refresh",
+        include_str!("../../migrations/0184_collection_movie_refresh.sql"),
+    ),
+    (
         "naming_defaults",
-        include_str!("../../migrations/0186_naming_defaults.sql"),
+        include_str!("../../migrations/0187_naming_defaults.sql"),
     ),
 ];

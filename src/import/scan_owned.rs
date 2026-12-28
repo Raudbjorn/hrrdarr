@@ -316,7 +316,15 @@ pub(super) async fn commit(
             .find(|r| r.old.path == plan.destination)
             .map(|r| r.old.clone());
         let e = &f.evidence;
-        let languages = e.languages.as_ref().map(json).transpose()?;
+        let observation = tx.query("SELECT command_id,json_extract(decision_json,'$.observation') FROM downloaded_scan_children WHERE id=?", [f.child_id.clone()]).await?.next().await?.ok_or_else(Error::internal)?;
+        let info = if let Some(raw)=observation.get::<Option<String>>(1)? {
+            let expected=serde_json::from_str(&raw).map_err(|_|Error::internal())?;
+            let child=Uuid::parse_str(&f.child_id).map_err(|_|Error::internal())?;
+            let command=Uuid::parse_str(&observation.get::<String>(0)?).map_err(|_|Error::internal())?;
+            scan::retained_media(&tx,child,command,&expected).await?
+        } else {None};
+        let measured = audio_languages(info.as_deref(),matches!(t,MediaTarget::Episode(_)));
+        let languages = measured.as_ref().or(e.languages.as_ref()).map(json).transpose()?;
         match t {
             MediaTarget::Episode(anchor) => {
                 if let Some(old) = &same {
@@ -351,8 +359,8 @@ pub(super) async fn commit(
                 .await?;
                 let fid = tx.last_insert_rowid();
                 tx.execute(
-                    "INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,season_number,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type)VALUES('tv',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?)",
-                    params![fid, size, season, f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type],
+                    "INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,season_number,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type,media_info_json)VALUES('tv',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?)",
+                    params![fid, size, season, f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type, info],
                 )
                 .await?;
                 for (episode, expected) in &f.members {
@@ -414,8 +422,8 @@ pub(super) async fn commit(
                     tx.last_insert_rowid()
                 };
                 tx.execute(
-                    "INSERT INTO file_metadata(media_type,movie_file_id,size,date_added,original_file_path,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type)VALUES('movies',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?)",
-                    params![fid, size, plan.source.clone(), f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type],
+                    "INSERT INTO file_metadata(media_type,movie_file_id,size,date_added,original_file_path,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type,media_info_json)VALUES('movies',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?)",
+                    params![fid, size, plan.source.clone(), f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type, info],
                 )
                 .await?;
                 tx.execute(

@@ -294,6 +294,8 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         let op = hrrdarr::import::preview(
             db.clone(),
             ImportInput::Typed(ManualImportRequest {
+                quality_id: None,
+                languages: None,
                 target,
                 source: r["resolution"]["output"].as_str().unwrap().into(),
                 mode: Mode::Copy,
@@ -325,6 +327,8 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
         hrrdarr::import::preview(
             db.clone(),
             ImportInput::Typed(ManualImportRequest {
+                quality_id: None,
+                languages: None,
                 target: MediaTarget::Episode(1),
                 source: r["resolution"]["output"].as_str().unwrap().into(),
                 mode: Mode::Copy,

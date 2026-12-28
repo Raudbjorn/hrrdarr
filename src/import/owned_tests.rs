@@ -272,7 +272,7 @@ fn replacements_recheck_captured_bytes_before_publication_and_after_interruption
                     }
                     "retired" => {
                         let (plan, stage) = stage_and_publish(&db, &op, true).await;
-                        commit(&c, &op, &target, &plan, &stage).await.unwrap();
+                        commit(&c, &op, &target, &plan, &stage, None).await.unwrap();
                         let checkpoint = old.prepare_retirement().unwrap();
                         c.execute("UPDATE rss_candidate_imports SET retirement_json=? WHERE operation_id=?", params![json(&checkpoint).unwrap(), op.clone()]).await.unwrap();
                         old.retire(&checkpoint).unwrap();
@@ -386,7 +386,7 @@ pub(super) async fn replacements() {
         } else {
             MediaTarget::Episode(1)
         };
-        assert!(commit(&c, &op, &target, &plan, &stage).await.is_err());
+        assert!(commit(&c, &op, &target, &plan, &stage, None).await.is_err());
         let oldpath = dir.path(if movie {
             "movies/old.mkv"
         } else {
@@ -402,7 +402,7 @@ pub(super) async fn replacements() {
         drop(db);
         let db = dir.database().await;
         let c = db.connect().await.unwrap();
-        commit(&c, &op, &target, &plan, &stage).await.unwrap();
+        commit(&c, &op, &target, &plan, &stage, None).await.unwrap();
         let facts = owned::facts(&c, &op).await.unwrap().unwrap();
         let old = facts.old.unwrap();
         if !shared {
@@ -578,7 +578,7 @@ pub(super) async fn replacements() {
         .to_string();
     let (plan, stage) = stage_and_publish(&db, &op, true).await;
     let c = db.connect().await.unwrap();
-    commit(&c, &op, &MediaTarget::Movie(1), &plan, &stage)
+    commit(&c, &op, &MediaTarget::Movie(1), &plan, &stage, None)
         .await
         .unwrap();
     std::fs::write(dir.path("movies/old.mkv"), b"changed-original-preserved").unwrap();
@@ -681,7 +681,7 @@ pub(super) async fn replacements() {
         .to_string();
     let (plan, stage) = stage_and_publish(&db, &op, true).await;
     let c = db.connect().await.unwrap();
-    commit(&c, &op, &MediaTarget::Movie(1), &plan, &stage)
+    commit(&c, &op, &MediaTarget::Movie(1), &plan, &stage, None)
         .await
         .unwrap();
     c.execute_batch("CREATE TRIGGER injected_retirement_checkpoint BEFORE UPDATE OF retirement_json ON rss_candidate_imports BEGIN SELECT RAISE(ABORT,'retirement checkpoint unavailable');END;").await.unwrap();
@@ -812,7 +812,7 @@ async fn legacy_owned_journals_revalidate_current_policy_before_recovery() {
                     let plan = record.plan.unwrap();
                     let stage = record.stage.unwrap();
                     owned::before(&c, &operation, &record.target).await.unwrap();
-                    commit(&c, &operation, &record.target, &plan, &stage)
+                    commit(&c, &operation, &record.target, &plan, &stage, None)
                         .await
                         .unwrap();
                     // The committed association is authoritative: pending retirement must
