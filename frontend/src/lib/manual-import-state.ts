@@ -1,5 +1,5 @@
 import type { Result } from './api';
-import type { ManualImportRequest, MediaDomain, Operation, ManualImportCommand, ManualImportReconciliation, CommandPriority } from './api.generated';
+import type { ManualImportRequest, MediaTarget, MediaDomain, Operation, ManualImportCommand, ManualImportReconciliation, CommandPriority } from './api.generated';
 
 export const MANUAL_IMPORT_LIMIT = 100;
 export const MANUAL_IMPORT_RECEIPT_BYTES = 2 * 1024 * 1024;
@@ -212,4 +212,26 @@ export function resolveCancelUncertain(e: ManualImportEntry, commandId: string, 
   const checked = validateManualImportCommand(e, commandId, value); if (!checked.ok) return checked;
   if (!['succeeded', 'failed', 'cancelled'].includes(checked.data.status)) return fail('Cancellation remains unresolved while the command is active.');
   return good({ ...e, cancelUncertainIds: e.cancelUncertainIds.filter(id => !sameId(id, commandId)) });
+}
+
+// Only warn on explicit episode numbers or a movie release year. A manual import can have an arbitrary filename.
+export function importNameMismatch(source: string, target: MediaTarget, label: string): boolean {
+  const name = source.slice(source.lastIndexOf('/') + 1);
+  const episode = /(?:^|[ ._-])(?:s(\d{1,3})e(\d{1,4})|(\d{1,3})x(\d{1,3}))(?!\d)/i;
+  const year = /[ ._(-]((?:19|20)\d{2})(?=$|[ ._)\]-])/;
+  const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const numbered = episode.exec(name);
+  if (numbered) {
+    if (target.media_type === 'movie') return true;
+    const selected = episode.exec(label);
+    if (!selected) return false;
+    const series = normalize(name.slice(0, numbered.index));
+    return Number(numbered[1] ?? numbered[3]) !== Number(selected[1]) || Number(numbered[2] ?? numbered[4]) !== Number(selected[2])
+      || (!!series && series !== normalize(label.slice(0, selected.index)));
+  }
+  const release = year.exec(name);
+  if (!release || !release.index || target.media_type !== 'movie') return false;
+  const selected = / \((\d{4})\)$/.exec(label);
+  return (!!selected && selected[1] !== release[1])
+    || normalize(name.slice(0, release.index)) !== normalize(label.slice(0, selected?.index));
 }

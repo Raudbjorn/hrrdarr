@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { ManualImportRequest, MediaTarget, Operation, Mode, CommandPriority, ManualImportCommand } from './api.generated';
   import { previewManualImport, executeImport, createManualImportCommands, getManualImportCommand, cancelManualImportCommand, reconcileManualImports } from './api';
   import type { SettingsWriteState } from './api';
   import { manualImportAction, pathDiagnostic } from './pathDiagnostics';
   import {
-    MANUAL_IMPORT_LIMIT, MANUAL_IMPORT_RECEIPT_BYTES, createManualImportEntry, decodeManualImportReceipt,
+    MANUAL_IMPORT_LIMIT, MANUAL_IMPORT_RECEIPT_BYTES, importNameMismatch, createManualImportEntry, decodeManualImportReceipt,
     encodeManualImportReceipt, migrateLegacyManualImportReceipt, validateManualImportSelection,
     validateManualImportOperation, validateManualImportCommand, validateManualImportReconciliation,
     validateManualImportAdmission, markAdmissionUncertain, markExecutionUncertain, recordKnownCommand, markCancelUncertain, resolveCancelUncertain,
@@ -35,7 +35,9 @@
   const mutationBlocked = $derived(busy || !ready || relatedWrite !== 'idle' || storageBlocked || !!storageError);
   const incomingKey = $derived(target ? `${target.media_type}:${target.id}` : '');
   const draftKey = $derived(draftTarget ? `${draftTarget.media_type}:${draftTarget.id}` : '');
-  const targetChanged = $derived(!!target && !!draftTarget && incomingKey !== draftKey && keptTarget !== incomingKey);
+  let sourceField: HTMLTextAreaElement;
+  let keepButton = $state<HTMLButtonElement>();
+  const targetChanged = $derived(!!(source || destination) && !!target && !!draftTarget && incomingKey !== draftKey && keptTarget !== incomingKey);
   const selection = $derived(entries.filter(e => selected.includes(e.operationId)));
   let mounted = false, generation = 0, failures = 0, commandCursor = 0;
   let timer: ReturnType<typeof setTimeout>|undefined, lastStored: string|null = null;
@@ -44,7 +46,7 @@
   $effect(() => { onwrite?.(busy ? 'busy' : 'idle'); });
   $effect(() => { ondirty?.(draftDirty); });
   $effect(() => {
-    if (ready && !draftTarget && target && !busy) captureTarget();
+    if (ready && target && !busy && (!draftTarget || (!source && !destination && incomingKey!==draftKey))) captureTarget();
   });
   $effect(() => {
     if (!ready) return;
@@ -54,6 +56,14 @@
       if (visible) schedule(0); else clearTimeout(timer);
     });
   });
+  $effect(()=>{
+    if(active && targetChanged && !busy)keepButton?.focus();
+  });
+  export async function focusTarget() {
+    keptTarget='';
+    await tick();
+    if(active && !busy)(targetChanged ? keepButton : sourceField)?.focus();
+  }
   function captureTarget() {
     if (!target || busy) return;
     draftTarget = {...target}; draftOwner = owner ? {...owner} : null; draftLabel = label;
@@ -63,6 +73,7 @@
     if (busy || !target) return;
     if (draftDirty && !window.confirm('Discard this unpreviewed import form and use the selected target?')) return;
     captureTarget();
+    sourceField.focus();
   }
   function current(id:string) { return entries.find(e => e.operationId === id); }
   function observed(e:ManualImportEntry) { return observations[e.operationId]; }
@@ -217,11 +228,13 @@
     selected = checked ? [...new Set([...selected,e.operationId])] : selected.filter(id=>id!==e.operationId);
   }
   async function preview() {
-    if (mutationBlocked || !draftTarget || entries.length>=MANUAL_IMPORT_LIMIT) return;
+    if (mutationBlocked || targetChanged || !draftTarget || entries.length>=MANUAL_IMPORT_LIMIT) return;
     const request:ManualImportRequest = {target:{...draftTarget},source,destination,mode};
     // Local request validation uses a disposable UUID only as a validator; it is never stored or sent.
     const prepared = createManualImportEntry('00000000-0000-4000-8000-000000000000',request,draftLabel,draftOwner);
     if (!prepared.ok) {error=prepared.error;return;}
+    if(importNameMismatch(source,draftTarget,draftLabel) &&
+      !window.confirm(`The filename does not match the selected target.\nFile: ${source.slice(source.lastIndexOf('/')+1)}\nTarget: ${draftLabel}\nPreview this import anyway?`))return;
     const capturedLabel=draftLabel, capturedOwner=draftOwner;
     busy=true;invalidate([]);error='';notice='';
     const response=await previewManualImport(request);
@@ -370,14 +383,14 @@
   <p>Preview files for empty episode or movie targets, then explicitly execute one or queue selected imports. Use existing library and destination directories. Replacement, automatic matching and directory creation are not supported.</p>
   <p>{entries.length} / {MANUAL_IMPORT_LIMIT} retained imports. Reviewed rows keep their captured targets when you navigate.</p>
   {#if targetChanged}
-    <div class="target-notice" role="status"><p>The selected library target changed. This form still belongs to {draftLabel}.</p><div class="actions"><button disabled={busy} onclick={()=>keptTarget=incomingKey}>Keep current draft</button><button disabled={busy} onclick={discardAndChange}>Discard form and use {label}</button></div></div>
+    <div class="target-notice" role="status"><p>The selected library target changed. This form still belongs to {draftLabel}.</p><div class="actions"><button bind:this={keepButton} disabled={busy} onclick={()=>{keptTarget=incomingKey;sourceField.focus();}}>Keep current draft</button><button disabled={busy} onclick={discardAndChange}>Discard form and use {label}</button></div></div>
   {/if}
   <form onsubmit={(event)=>{event.preventDefault();void preview();}}>
     <h3>Prepare an import</h3><p>{draftTarget?`Selected target: ${draftLabel} (${draftTarget.media_type} ${draftTarget.id})`:'Select a movie or an episode without a file.'}</p>
-    <label>Source file<textarea bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
+    <label>Source file<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>Destination file<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>Transfer mode<select bind:value={mode} disabled={busy}><option value="copy">Copy (keep source)</option><option value="move">Move (retire source after import)</option><option value="hardlink">Hardlink (same filesystem)</option></select></label>
-    <button class="primary" disabled={!draftTarget || mutationBlocked || entries.length>=MANUAL_IMPORT_LIMIT}>Preview import</button>
+    <button class="primary" disabled={!draftTarget || targetChanged || mutationBlocked || entries.length>=MANUAL_IMPORT_LIMIT}>Preview import</button>
   </form>
   {#if entries.length}
     <div class="batch-review">

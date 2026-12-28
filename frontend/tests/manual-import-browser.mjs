@@ -23,9 +23,13 @@ const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(20000);
 const errors=[],external=[],requests=[],overlays=[],retainedParents=new Map(),heldResponses=new Set();
-let expectedConfirm=false;
+let expectedConfirm=false, mismatch;
 page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{
+  if(dialog.type()==='confirm' && dialog.message().startsWith('Discard this unpreviewed import form')){void dialog.accept();return;}
+  if(dialog.type()==='confirm' && dialog.message().startsWith('The filename does not match')){
+    mismatch=dialog.message();void dialog.dismiss();return;
+  }
   if(dialog.type()==='confirm' && expectedConfirm && /Discard unsaved file metadata changes/.test(dialog.message())){expectedConfirm=false;void dialog.accept();return;}
   errors.push(`Unexpected dialog: ${dialog.type()} ${dialog.message()}`);void dialog.dismiss();
 });
@@ -202,18 +206,45 @@ try{
   const tv=await add('tv','Fixture series',join(scratch,'tv'));
   const episodes=(await get(`/api/v1/episodes?series_id=${tv.id}`)).items;assert.equal(episodes.length,2,'Use fresh metadata mode0');
   await detail.getByRole('button',{name:'Import Pilot',exact:true}).click();
-  await useCurrentTarget('Fixture series: Pilot');
+  await useCurrentTarget('Fixture series S01E01: Pilot');
+  const sourceField=manual.getByLabel('Source file',{exact:true});
+  const previewButton=manual.getByRole('button',{name:'Preview import',exact:true});
+  const keep=manual.getByRole('button',{name:'Keep current draft',exact:true});
+  const focused=control=>control.evaluate(el=>el===document.activeElement && el.getBoundingClientRect().top>=0 && el.getBoundingClientRect().top<innerHeight);
+  await detail.getByRole('button',{name:'Import Second episode',exact:true}).click();
+  await useCurrentTarget('Fixture series S01E02: Second episode');
+  assert.equal(await keep.count(),0);
+  assert.ok(await focused(sourceField));
+  await sourceField.fill('/incoming/Fixture.series.S01E01.mkv');
+  await manual.getByLabel('Destination file',{exact:true}).fill('/tv/test.mkv');
+  await previewButton.click();
+  assert.match(mismatch,/Fixture.series.S01E01.mkv.*Fixture series S01E02/s);
+  assert.equal(countWrites('/api/v1/imports'),0,'Cancelling a mismatch must not even create a preview');
+  await detail.getByRole('button',{name:'Import Pilot',exact:true}).click();
+  assert.ok(await focused(keep));
+  assert.ok(await previewButton.isDisabled());
+  await manual.getByRole('button',{name:/^Discard form and use Fixture series S01E01/}).click();
+  assert.equal(await sourceField.inputValue(),'');
   const tvSource=join(scratch,'incoming/episode.mkv'),tvDestination=join(scratch,'tv/manual-batch-pilot.mkv');
   await manual.getByLabel('Source file',{exact:true}).fill(tvSource);
   await manual.getByLabel('Destination file',{exact:true}).fill(tvDestination);
   assert.equal(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true}))),true,'An unpreviewed draft would be lost');
   const movie=await add('movies','Fixture movie',join(scratch,'movies'));
-  await manual.getByText('The selected library target changed. This form still belongs to Fixture series: Pilot.',{exact:true}).waitFor();
-  await manual.getByRole('button',{name:'Keep current draft',exact:true}).click();
+  await manual.getByText('The selected library target changed. This form still belongs to Fixture series S01E01: Pilot.',{exact:true}).waitFor();
+  await detail.getByRole('button',{name:'Import movie',exact:true}).click();
+  assert.ok(await focused(keep));
+  assert.ok(await previewButton.isDisabled());
+  await keep.click();
   assert.equal(await manual.getByLabel('Source file',{exact:true}).inputValue(),tvSource);
   const tvEntry=await preview(tvSource,tvDestination,{media_type:'episode',id:episodes[0].id});
   assert.deepEqual(tvEntry.owner,{domain:'tv',id:tv.id});
-  await useCurrentTarget('Fixture movie');
+  await useCurrentTarget('Fixture movie (2021)');
+  await choose('tv','Fixture series','Pilot');
+  await choose('movies','Fixture movie');
+  await detail.getByRole('button',{name:'Import movie',exact:true}).click();
+  assert.ok(await focused(sourceField));
+  assert.equal(await keep.count(),0);
+  await useCurrentTarget('Fixture movie (2021)');
   const movieEntry=await preview(join(scratch,'incoming/movie.mkv'),join(scratch,'movies/manual-batch-movie.mkv'),{media_type:'movie',id:movie.id});
   assert.deepEqual(movieEntry.owner,{domain:'movies',id:movie.id});
   assert.equal(tvEntry.request.target.id,movieEntry.request.target.id,'Fresh typed target IDs intentionally collide');
@@ -288,7 +319,7 @@ try{
 
   // Real TV source-parent loss. Reload while failed, then preserve a same-owner file draft on Resume.
   await choose('tv','Fixture series','Second episode');
-  const tvFailure=await prepareFailure('tv',{media_type:'episode',id:episodes[1].id},tv,'Fixture series: Second episode');
+  const tvFailure=await prepareFailure('tv',{media_type:'episode',id:episodes[1].id},tv,'Fixture series S01E02: Second episode');
   const beforeFailedReload=writes().length;await reload();await check();
   assert.equal(writes().length,beforeFailedReload,'Failed receipt reload cannot resume or re-admit automatically');
   await choose('tv','Fixture series');
@@ -327,7 +358,7 @@ try{
   // Real movie failure/recovery while an unrelated TV file draft is visible.
   const movieRoot=join(scratch,'search-movies-202');await mkdir(movieRoot,{recursive:true});
   const otherMovie=await add('movies','Search movie 202',movieRoot,'Search 202');
-  const movieFailure=await prepareFailure('movies',{media_type:'movie',id:otherMovie.id},otherMovie,'Search movie 202');
+  const movieFailure=await prepareFailure('movies',{media_type:'movie',id:otherMovie.id},otherMovie,'Search movie 202 (2030)');
   assert.equal(movieFailure.entry.request.target.id,tvFailure.entry.request.target.id,'Failed operation targets also collide across typed domains');
   await restoreFailure(movieFailure);
   await choose('tv','Fixture series');await beginMetadata(tvFile.id,'retained unrelated-owner draft');
