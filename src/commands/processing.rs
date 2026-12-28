@@ -1021,8 +1021,9 @@ const MAX_CLIENT_FILES_BYTES: usize = 1024 * 1024;
 #[derive(Debug, PartialEq)]
 struct DownloadRoot {
     path: String,
-    /// The video files the client listed below `path`. Another download can keep files in the same
-    /// folder, so the scan takes only these. None when `path` is a file or belongs to this download.
+    /// The video files the client listed below `path`, or `path` itself if it is a file. Another
+    /// download can keep files in the same folder, so the scan takes only these. None when the
+    /// folder belongs to this download.
     files: Option<Vec<String>>,
 }
 /// The file or folder that holds this download, or why there is none.
@@ -1052,8 +1053,10 @@ fn download_root(
                 return Err(Refusal::Reason("download_partly_selected"));
             }
         }
-        if video && parts.len() > 1 {
-            listed.push(parts[1..].join("/"));
+        // A path the client calls a file can still be a folder on disk. Its own name then admits
+        // nothing below it.
+        if video || parts.len() == 1 {
+            listed.push(parts[usize::from(parts.len() > 1)..].join("/"));
         }
         roots.insert(parts[0]);
     }
@@ -1067,7 +1070,6 @@ fn download_root(
             files: None,
         });
     }
-    let single = details.files.iter().any(|f| !f.name.contains(['/', '\\']));
     let separator = if details.save_path.contains('\\') {
         '\\'
     } else {
@@ -1076,7 +1078,7 @@ fn download_root(
     match roots.first() {
         Some(root) if roots.len() == 1 => Ok(DownloadRoot {
             path: format!("{folder}{separator}{root}"),
-            files: (!single).then_some(listed),
+            files: Some(listed),
         }),
         // Loose files share their folder with other downloads, which a scan would import too.
         _ => Err(Refusal::Reason("download_without_folder")),
@@ -1656,7 +1658,11 @@ mod download_root_tests {
             ),
             "C:\\dl\\P [s/a.mkv]"
         );
-        assert_eq!(root("/dl/tv", false, &[a]), "/dl/tv/a.mkv");
+        assert_eq!(root("/dl/tv", false, &[a]), "/dl/tv/a.mkv [a.mkv]");
+        // One path cannot be a file and a folder. Such a list must not open the whole folder.
+        let mixed = root("/dl/tv", false, &[("P", 1.0, 1), one]);
+        assert_eq!(mixed, "/dl/tv/P [P,a.mkv]");
+        assert_eq!(root("/dl/tv", false, &[("P", 1.0, 1)]), "/dl/tv/P [P]");
         // A Usenet job or a watch folder holds nothing else; a torrent's category folder does.
         assert_eq!(root("/dl/job", true, &[a, b]), "/dl/job");
         assert_eq!(root("/dl/tv", false, &[a, b]), "download_without_folder");
