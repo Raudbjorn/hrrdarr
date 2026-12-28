@@ -131,6 +131,8 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
                     // 0144 leaves the series IMDb ID unknown until a catalog refresh.
                     if *table == "series" {
                         row.push(libsql::Value::Null);
+                        // 0175 appends five catalog fields, all unknown before refresh.
+                        row.extend(std::iter::repeat_n(libsql::Value::Null, 5));
                     }
                     // 0166 appends original title, overview, ratings and translations,
                     // all unknown until the next movie refresh.

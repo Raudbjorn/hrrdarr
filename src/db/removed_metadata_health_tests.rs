@@ -466,6 +466,10 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
             row.push(Value::Null);
         }
     }
+    // 0175 appends five unknown series catalog fields without changing predecessor values.
+    for row in &mut upgraded[0] {
+        row.extend(std::iter::repeat_n(Value::Null, 5));
+    }
     // 0166 appends movie original title, overview, ratings and translations,
     // all unknown until the next movie refresh.
     for row in &mut upgraded[4] {
