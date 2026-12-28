@@ -59,6 +59,7 @@ impl Application {
 enum Failure {
     Failure(StatusCode),
     Field(&'static str, String, &'static str),
+    Detail(StatusCode, &'static str, String),
 }
 use self::Failure::*;
 type Result<T = Json<Value>> = std::result::Result<T, Failure>;
@@ -71,6 +72,9 @@ impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let status = match self {
             Failure(status) => status,
+            Self::Detail(status, code, message) => {
+                return (status, Json(json!({"message":message,"errorCode":code}))).into_response();
+            }
             Self::Field(code, message, property) => {
                 let body = json!([{
                     "propertyName":property, "errorCode":code, "errorMessage":message,
