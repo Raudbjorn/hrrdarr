@@ -391,8 +391,43 @@ async fn search_all(
     }
     Ok(first)
 }
+/// Whether `recover_failure` would start a search now, so that the queue only offers one that can.
+pub(super) async fn can_replace(
+    c: &Connection,
+    receipt: &str,
+    target: &MediaTarget,
+    client: RefreshTarget,
+    client_revision: i64,
+    timestamp: i64,
+) -> Result<bool> {
+    let Some(row) = c
+        .query(
+            "SELECT r.indexer_id,r.indexer_revision FROM tracked_downloads r
+             LEFT JOIN search_release_identities i ON i.candidate_id=r.id
+             WHERE r.id=? AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)",
+            [receipt],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(false);
+    };
+    let source = rss::RssTarget {
+        media_type: client.media_type,
+        indexer_id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
+        indexer_revision: row.get(1)?,
+        selection_kind: rss::SelectionKind::Explicit,
+        client_id: Some(client.provider_id),
+        client_revision: Some(client_revision),
+    };
+    Ok(
+        rss::valid_target(c, source, IndexerOperation::Automatic).await?
+            && !replaceable(c, receipt, target, timestamp).await?.is_empty(),
+    )
+}
 /// What a user can have searched for again: a pack is offered while one of its episodes qualifies.
-pub(super) async fn replaceable(
+async fn replaceable(
     c: &Connection,
     receipt: &str,
     target: &MediaTarget,
