@@ -897,9 +897,73 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     })
 }
 
+/// Whether a folder name identifies one release: a title plus numbering or a year. A category
+/// or container folder (`tv`, `complete`, `Season 1`) does not.
+pub(crate) fn names_release(folder: &str, tv: bool) -> bool {
+    parse_downloaded(folder, tv).is_ok_and(|p| {
+        !p.parsed.title.is_empty() && (p.numbering.is_some() || p.parsed.year.is_some())
+    })
+}
+/// Whether a folder without numbering or a year still describes the file in it: it adds a quality or
+/// a revision, and names the same title. The title keeps categories (`Movies 1080p`) out.
+pub(crate) fn adds_release_facts(folder: &str, file_title: Option<&str>, tv: bool) -> bool {
+    parse_downloaded(folder, tv).is_ok_and(|p| {
+        let title = normalize(&p.parsed.title);
+        !title.is_empty()
+            && (p.parsed.quality_name.is_some() || p.parsed.revision_marker)
+            && file_title.is_none_or(|file| normalize(file) == title)
+    })
+}
+/// Whether two folder names carry the same, non-empty title.
+pub(crate) fn same_title(a: &str, b: &str, tv: bool) -> bool {
+    let title = |name| parse_downloaded(name, tv).map(|p| normalize(&p.parsed.title));
+    matches!((title(a), title(b)), (Ok(a), Ok(b)) if !a.is_empty() && a == b)
+}
+/// Whether a folder name carries no release fact at all, only words. A name that cannot be
+/// parsed is not plain: it stays an observation the evaluator must refuse.
+pub(crate) fn plain_folder(folder: &str, tv: bool) -> bool {
+    parse_downloaded(folder, tv).is_ok_and(|p| {
+        p.numbering.is_none()
+            && p.parsed.year.is_none()
+            && p.parsed.quality_name.is_none()
+            && !p.parsed.revision_marker
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn container_folders_are_not_release_identities() {
+        for (name, tv) in [
+            ("Harbor.S01E05.720p.HDTV.x264-GRP", true),
+            ("Harbor.S01.1080p.WEB-DL", true),
+            ("Harbor.2020.1080p.WEB-DL", false),
+            ("Harbor (2020)", false),
+        ] {
+            assert!(names_release(name, tv), "{name}");
+            assert!(!plain_folder(name, tv), "{name}");
+        }
+        for name in ["downloads", "complete", "tv", "Season 1", "Subs", "xtra"] {
+            for tv in [true, false] {
+                assert!(!names_release(name, tv), "{name} tv={tv}");
+            }
+        }
+        for name in ["downloads", "complete", "Harbor"] {
+            for tv in [true, false] {
+                assert!(plain_folder(name, tv), "{name} tv={tv}");
+            }
+        }
+        // An explicit revision is a release fact: dropping it would import a PROPER as version 1.
+        for name in ["Harbor.1080p.PROPER", "Harbor.1080p.REPACK"] {
+            for tv in [true, false] {
+                assert!(!plain_folder(name, tv), "{name} tv={tv}");
+            }
+        }
+        // Quality alone is a release fact, although it names no title.
+        assert!(!plain_folder("1080p.WEB-DL", false));
+        assert!(!names_release("1080p.WEB-DL", false));
+    }
     #[test]
     fn separated_episode_tokens_are_not_a_season_pack() {
         for (name, episodes) in [

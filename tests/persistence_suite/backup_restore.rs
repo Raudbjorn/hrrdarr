@@ -1974,11 +1974,13 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         // migration as latest, so 0092 (download_client_capacity) broke it; each new migration
         // now adds the SQL that removes its own objects here.
         let previous_bounds;
+        let previous_scan_transition;
         let previous_ownership;
         let previous_identity;
         let previous_placement;
         let previous_detail_facts;
         let previous_episode_file_delete;
+        let previous_retired_paths;
         let previous_health_scope;
         let undo = match name.as_str() {
             // 0179 merges per-library registrations; restore 0136's and 0153's rows and triggers.
@@ -2002,6 +2004,32 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     trigger("reset_health_consumed"),
                 );
                 &previous_health_scope
+            }
+            // 0178 only widens two triggers; restore 0028's and 0054's.
+            "retired_files_follow_series" => {
+                let trigger = |source: &'static str, name: &str| {
+                    let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
+                    let end = start + source[start..].find("END;").unwrap() + "END;".len();
+                    format!("DROP TRIGGER {name};\n{}\n", &source[start..end])
+                };
+                previous_retired_paths = trigger(
+                    include_str!("../../migrations/0028_same_path_replacements.sql"),
+                    "replaced_episode_file_path",
+                ) + &trigger(
+                    include_str!("../../migrations/0054_downloaded_scan.sql"),
+                    "scan_old_episode_path",
+                );
+                previous_retired_paths.as_str()
+            }
+            // 0177 only redefines the scan transition trigger; restore 0057's.
+            "scan_multiple_owners" => {
+                let source = include_str!("../../migrations/0057_scan_media.sql");
+                let start = source
+                    .find("DROP TRIGGER downloaded_scan_transition;")
+                    .unwrap();
+                let end = source.find("-- The current-byte view includes").unwrap();
+                previous_scan_transition = &source[start..end];
+                previous_scan_transition
             }
             // 0176 adds only the terminal size diagnostic.
             "metadata_response_size" => "ALTER TABLE metadata_refresh_commands DROP COLUMN response_too_large;",

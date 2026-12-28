@@ -595,6 +595,20 @@ async fn settle_journal(
     .await?;
     Ok(())
 }
+/// A constraint refuses the same write every time, so the caller must restore the files. Any other
+/// storage failure may pass, and is retried from the journal.
+fn refusal(error: &libsql::Error) -> &'static str {
+    const SQLITE_CONSTRAINT: i32 = 19;
+    match error {
+        libsql::Error::SqliteFailure(_, message) if message.contains("UNIQUE") => {
+            "destination_in_use"
+        }
+        libsql::Error::SqliteFailure(code, _) if code & 0xff == SQLITE_CONSTRAINT => {
+            "library_state_conflict"
+        }
+        _ => "storage_error",
+    }
+}
 /// Commit: DB paths, journal state, event row and counters together.
 async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, &'static str> {
     let c = connection(db).await.map_err(|_| "storage_error")?;
@@ -605,8 +619,9 @@ async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, 
     let result: std::result::Result<RenameEvent, &'static str> = async {
         let tv = j.series_id.is_some();
         let owned = |e: libsql::Error| -> &'static str {
-            let text = format!("{e:?}");
-            if text.contains("UNIQUE") { "destination_in_use" } else { "storage_error" }
+            // Only the database's own message: a constraint or trigger name, never a value.
+            eprintln!("event=rename_commit_refused journal_id={} detail={:?}", j.id, e.to_string());
+            refusal(&e)
         };
         if !current_target(&tx, j).await.map_err(|_| "storage_error")? {
             return Err("target_changed");

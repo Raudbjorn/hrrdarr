@@ -661,4 +661,16 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "metadata_response_size",
         include_str!("../../migrations/0176_metadata_response_size.sql"),
     ),
+    (
+        "scan_multiple_owners",
+        include_str!("../../migrations/0177_scan_multiple_owners.sql"),
+    ),
+    (
+        "retired_files_follow_series",
+        include_str!("../../migrations/0178_retired_files_follow_series.sql"),
+    ),
+    (
+        "system_health_scope",
+        include_str!("../../migrations/0179_system_health_scope.sql"),
+    ),
 ];

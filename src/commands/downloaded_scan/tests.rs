@@ -660,7 +660,7 @@ async fn upgrade_candidates_freeze_every_member_original_and_the_movie_original(
 }
 
 #[tokio::test]
-async fn hardlink_aliases_and_multi_owner_folders_never_publish_partial_authority() {
+async fn hardlink_aliases_keep_one_candidate_and_untracked_folders_publish_every_owner() {
     let (db, scratch) = seeded().await;
     let tv = scratch.0.join("Harbor.S01.1080p.WEB-DL");
     std::fs::create_dir(&tv).unwrap();
@@ -693,7 +693,9 @@ async fn hardlink_aliases_and_multi_owner_folders_never_publish_partial_authorit
         .find(|c| c.relative_path == "Harbor.S01E02.1080p.WEB-DL.flv")
         .unwrap();
     assert_eq!(alias.reasons, vec!["duplicate_source_identity".to_string()]);
-    // Two library movies in one named folder are ambiguous: fail visibly, publish nothing.
+    // Two library movies in one untracked folder are two releases, each with its own owner.
+    // This used to fail the whole scan with `scan_multiple_owners`, so a completed-downloads
+    // folder could never be scanned (#309). Only a tracked receipt still means one owner.
     db.connect().await.unwrap().execute_batch("INSERT INTO movie_metadata(id,title,year,runtime,original_language)VALUES(2,'Orbit',2021,100,1);INSERT INTO movies(id,metadata_id,path)VALUES(2,2,'/fictional/orbit');INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)VALUES('movies',2,2,'released');").await.unwrap();
     let movies = scratch.0.join("1080p.WEB-DL");
     std::fs::create_dir(&movies).unwrap();
@@ -707,16 +709,93 @@ async fn hardlink_aliases_and_multi_owner_folders_never_publish_partial_authorit
         .await
         .unwrap();
     let parent = snapshot(&db, id).await;
-    assert!(matches!(parent.status, CommandStatus::Failed));
+    assert!(matches!(parent.status, CommandStatus::Running));
     assert_eq!(
         (
             parent.error_code.as_deref(),
             parent.revision,
             parent.attempts
         ),
-        (Some("scan_multiple_owners"), 0, 1)
+        (None, 1, 1)
     );
-    assert_eq!(child_count(&db, id).await, 0);
+    let owners = dump(&db, "SELECT movie_id FROM downloaded_scan_children WHERE command_id=? AND selected=1 ORDER BY movie_id", id).await;
+    assert_eq!(owners, vec![vec![Some(1)], vec![Some(2)]]);
+}
+
+#[test]
+fn the_nearest_release_folder_identifies_a_file_and_a_container_never_does() {
+    let show = "Harbor.S01E05.720p.HDTV.x264-GRP";
+    let file = format!("{show}/{show}.mkv");
+    let nested = format!("tv/{show}/Subs/{show}.mkv");
+    for (relative, root, tracked, titled, expected) in [
+        // The scanned folder is a container: the file's own release folder speaks for it.
+        (file.as_str(), "downloads", false, true, Some(show)),
+        (nested.as_str(), "downloads", false, true, Some(show)),
+        // A loose file in a container has only its own name.
+        ("Harbor.S01E02.mkv", "downloads", false, true, None),
+        // The scanned folder is the release, also through folders that name nothing.
+        (
+            "Season 1/Harbor.S01E02.mkv",
+            "Harbor.S01.1080p.WEB-DL",
+            false,
+            true,
+            Some("Harbor.S01.1080p.WEB-DL"),
+        ),
+        // A folder that only adds a revision still speaks for the file: it is a PROPER.
+        (
+            "Harbor.S01E01.1080p.WEB-DL.mkv",
+            "Harbor.1080p.PROPER",
+            false,
+            true,
+            Some("Harbor.1080p.PROPER"),
+        ),
+        // It does so from inside a scanned container too, but a category folder never does.
+        (
+            "Harbor.1080p.PROPER/Harbor.S01E01.1080p.WEB-DL.mkv",
+            "downloads",
+            false,
+            true,
+            Some("Harbor.1080p.PROPER"),
+        ),
+        (
+            "Series.1080p/Harbor.S01E01.1080p.WEB-DL.mkv",
+            "downloads",
+            false,
+            true,
+            None,
+        ),
+        // An untitled file still needs the scanned folder's title.
+        ("S01E02.mkv", "Harbor", false, false, Some("Harbor")),
+        // A tracked scan names one download; its folder keeps speaking for every file.
+        (
+            file.as_str(),
+            "Harbor.S01.1080p.WEB-DL",
+            true,
+            true,
+            Some("Harbor.S01.1080p.WEB-DL"),
+        ),
+        // The working-folder marker is not part of the name, but stays in the evidence.
+        (
+            "_UNPACK_Harbor.S01E02.720p/a.mkv",
+            "downloads",
+            false,
+            false,
+            Some("_UNPACK_Harbor.S01E02.720p"),
+        ),
+    ] {
+        assert_eq!(
+            release_folder(
+                relative,
+                Some(root),
+                tracked,
+                titled.then_some("Harbor"),
+                true
+            )
+            .as_deref(),
+            expected,
+            "{root}/{relative}"
+        );
+    }
 }
 
 #[tokio::test]
