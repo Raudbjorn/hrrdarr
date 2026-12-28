@@ -191,6 +191,10 @@ async fn upgrade76_preserves_both_domains_unknowns_and_multiple_memberships() ->
             row.push_str("|Null");
         }
     }
+    // 0175 appends five series facts that stay unknown until the next catalog refresh.
+    for row in &mut before[SERIES_ROWS] {
+        row.push_str(&"|Null".repeat(5));
+    }
     drop(c);
     drop(raw);
     let db = Database::open_local(s.database()).await?;
