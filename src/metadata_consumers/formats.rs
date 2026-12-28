@@ -78,7 +78,7 @@ fn number(field: &str, value: Option<i64>) -> String {
 pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> Result<Document> {
     let r = c
         .query(
-            "SELECT path,title,tvdb_id,genres_json,status,year FROM series WHERE id=?
+            "SELECT path,title,tvdb_id,genres_json,status,year,overview,first_aired,network,certification,imdb_id,rating,tmdb_id FROM series WHERE id=?
          AND length(CAST(path AS BLOB))<=4096 AND length(CAST(title AS BLOB))<=4096",
             [id],
         )
@@ -96,6 +96,22 @@ pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> R
         out.push_str(&genres(r.get(3)?, true)?);
         out.push_str(&optional("status", r.get(4)?)?);
         out.push_str(&number("year", r.get(5)?));
+        out.push_str(&optional("plot", r.get(6)?)?);
+        out.push_str(&optional("premiered", r.get(7)?)?);
+        out.push_str(&optional("studio", r.get(8)?)?);
+        out.push_str(&optional("mpaa", r.get(9)?)?);
+        if let Some(imdb) = r.get::<Option<String>>(10)? {
+            out.push_str(&format!(
+                r#"<uniqueid type="imdb">{}</uniqueid>"#,
+                xml(&imdb)?
+            ));
+        }
+        if let Some(rating) = r.get::<Option<f64>>(11)? {
+            out.push_str(&format!(r#"<ratings><rating name="tvdb" max="10" default="true"><value>{rating}</value></rating></ratings>"#));
+        }
+        if let Some(tmdb) = r.get::<Option<i64>>(12)? {
+            out.push_str(&format!(r#"<uniqueid type="tmdb">{tmdb}</uniqueid>"#));
+        }
         if let Some(tvdb) = tvdb
             && options.on(Opt::SeriesEpisodeGuide)
         {

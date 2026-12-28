@@ -556,8 +556,13 @@ pub(crate) async fn series_facts(
         set_json(&canonical_set(detail.genres.clone()).map_err(|_| Error::Conflict)?)?,
         detail.runtime.into(),
         detail.imdb_id.clone().into(),
+        detail.overview.clone().into(),
+        detail.first_aired.clone().into(),
+        detail.certification.clone().into(),
+        detail.rating.into(),
+        detail.tmdb_id.into(),
     ];
-    let row = c.query("SELECT original_language,network,original_country,status,genres_json,runtime,imdb_id FROM series WHERE id=?", [id]).await?.next().await?.ok_or(Error::TargetChanged)?;
+    let row = c.query("SELECT original_language,network,original_country,status,genres_json,runtime,imdb_id,overview,first_aired,certification,rating,tmdb_id FROM series WHERE id=?", [id]).await?.next().await?.ok_or(Error::TargetChanged)?;
     let mut changed = false;
     let mut values = Vec::with_capacity(supplied.len() + 1);
     for (i, incoming) in supplied.into_iter().enumerate() {
@@ -575,7 +580,7 @@ pub(crate) async fn series_facts(
     }
     if changed {
         values.push(id.into());
-        c.execute("UPDATE series SET original_language=?,network=?,original_country=?,status=?,genres_json=?,runtime=?,imdb_id=? WHERE id=?",values).await?;
+        c.execute("UPDATE series SET original_language=?,network=?,original_country=?,status=?,genres_json=?,runtime=?,imdb_id=?,overview=?,first_aired=?,certification=?,rating=?,tmdb_id=? WHERE id=?",values).await?;
     }
     if let (Some(images), Some(owner)) = (
         &detail.images,

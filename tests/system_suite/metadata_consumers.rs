@@ -306,6 +306,7 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
     let f = Fixture::new().await?;
     library(&f).await?;
     let c = f.db.connect().await?;
+    c.execute("UPDATE series SET overview='A < B & C',first_aired='2024-02-29',network='A & B',certification='TV-PG',rating=8.4,imdb_id='tt1234567',tmdb_id=41 WHERE id=7",()).await?;
     let ep = f.dir.join("tv/Show/Season 1/one.mkv");
     let film = f.dir.join("movies/Film/Feature.mkv");
     for path in [&ep, &film] {
@@ -347,6 +348,30 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
             if tv { "tvshow" } else { "movie" }
         );
         if tv {
+            for (field, text) in [
+                ("plot", "A < B & C"),
+                ("premiered", "2024-02-29"),
+                ("studio", "A & B"),
+                ("mpaa", "TV-PG"),
+                ("value", "8.4"),
+            ] {
+                assert!(
+                    standalone_xml
+                        .descendants()
+                        .any(|node| node.has_tag_name(field) && node.text() == Some(text)),
+                    "{field}"
+                );
+            }
+            for (kind, value) in [("tvdb", "99"), ("imdb", "tt1234567"), ("tmdb", "41")] {
+                let node = standalone_xml
+                    .descendants()
+                    .find(|node| {
+                        node.has_tag_name("uniqueid") && node.attribute("type") == Some(kind)
+                    })
+                    .unwrap();
+                assert_eq!(node.text(), Some(value));
+                assert_eq!(node.attribute("default") == Some("true"), kind == "tvdb");
+            }
             target["episode_id"] = json!(7);
             // The existing file represents two episodes. Refuse to describe
             // only one of its occupants until they have separate files.
