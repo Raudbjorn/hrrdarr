@@ -56,21 +56,36 @@ impl Application {
     }
 }
 #[derive(Debug)]
-struct Failure(StatusCode);
+enum Failure {
+    Failure(StatusCode),
+    WithheldPath(&'static str),
+}
+use self::Failure::*;
 type Result<T = Json<Value>> = std::result::Result<T, Failure>;
 impl From<libsql::Error> for Failure {
     fn from(_: libsql::Error) -> Self {
-        Self(StatusCode::SERVICE_UNAVAILABLE)
+        Failure(StatusCode::SERVICE_UNAVAILABLE)
     }
 }
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        let message = match self.0 {
+        let status =
+            match self {
+                Failure(status) => status,
+                Self::WithheldPath(property) => {
+                    return (StatusCode::BAD_REQUEST, Json(json!([{
+                    "propertyName":property, "errorCode":"endpoint_path_withheld",
+                    "errorMessage":"The endpoint path was withheld. Supply the full address.",
+                    "isWarning":false, "severity":"error"
+                }]))).into_response();
+                }
+            };
+        let message = match status {
             StatusCode::BAD_REQUEST => "Invalid request",
             StatusCode::NOT_FOUND => "Resource not found",
             _ => "Unable to read this resource",
         };
-        (self.0, Json(json!({"message":message}))).into_response()
+        (status, Json(json!({"message":message}))).into_response()
     }
 }
 fn parse_id(raw: &str) -> Result<i32> {

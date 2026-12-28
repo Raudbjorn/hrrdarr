@@ -96,6 +96,7 @@ async fn harness() -> Result<H, Error> {
         Router::new()
             .route("/movie/bulk", post(bulk))
             .route("/movie/{id}", get(movie))
+            .route("/movie/collection/950",get(|| async {Json(json!({"tmdbId":950,"name":"Twice","parts":[{"tmdbId":503,"title":"Twice","year":2003},{"tmdbId":951,"title":"Again","year":2004}]}))}))
             .route(
                 "/list/tmdb/trending",
                 get(|State(p): State<Peer>| async move { listing(&p, "trending") }),
@@ -574,11 +575,19 @@ async fn discovery_batches_guard_revision_defaults_replays_and_searches() -> Res
         .await?;
 
     // Without search-on-add, nothing is queued; provenance is still recorded.
+    h.peer.lock().unwrap()["movie"]["503"] = json!({"tmdbId":503,"title":"Twice","year":2003,"collection":{"tmdbId":950,"name":"Twice"}});
     let quiet = add(json!([pick(503, "Twice", 2003)]), json!({}));
     let (status, result) = h.call("POST", feed, Some(quiet)).await;
     assert_eq!(status, 200, "{result}");
     assert_eq!(result["searches"], json!([]));
     let quiet_id = result["added"][0].as_i64().unwrap();
+    assert_eq!(
+        h.scalar(&format!(
+            "SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={quiet_id}"
+        ))
+        .await,
+        1
+    );
     assert_eq!(intents().await, 0);
     let (_, item) = h
         .call("GET", &format!("/api/v1/movies/{quiet_id}"), None)
@@ -623,7 +632,15 @@ async fn discovery_batches_guard_revision_defaults_replays_and_searches() -> Res
         commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
             .await
             .unwrap();
-    driver.step().await.unwrap();
+    // Discovery must fetch the collection even when no release search can run.
+    let members = "SELECT count(*) FROM movie_collection_members m JOIN movie_collections c ON c.id=m.collection_id WHERE c.tmdb_id=950 AND c.graph_complete=1";
+    for _ in 0..12 {
+        driver.step().await.unwrap();
+        if h.scalar(members).await == 2 {
+            break;
+        }
+    }
+    assert_eq!(h.scalar(members).await, 2);
     assert_eq!(h.scalar("SELECT count(*) FROM search_commands").await, 0);
     assert_eq!(
         h.scalar("SELECT count(*) FROM collection_search_requests WHERE status='pending' AND error_code='key_unavailable'").await,

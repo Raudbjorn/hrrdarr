@@ -135,8 +135,21 @@ its search command, and deleting the movie, collection or intent does not change
 
 ## RefreshCollections (job.012)
 
-`POST /api/v1/movies/collections/refresh-commands` (202) queues one command (one active at a time; a duplicate
-returns the active one); `GET` list/detail. The worker also schedules it every 24 hours while collections exist.
+`POST /api/v1/movies/collections/refresh-commands` accepts `{}` for a full refresh or
+`{"collection_id":42}` for one native collection ID. A duplicate scope returns the active command
+(202). A different scope returns 409 while that command is active. A null target is invalid.
+The worker schedules a full sweep every 24 hours while collections exist. Between sweeps it picks
+up newly identified collections separately, once per collection. Failed fetches wait for manual
+retry or the next sweep. A targeted refresh leaves the full sweep deadline unchanged.
+
+Manual lookup and import lists supply collection metadata when available. Discover adds queue
+a movie metadata lookup in the add transaction, including when search is off. Search-on-add
+reuses the same lookup. A full command queue can therefore refuse a Discover batch.
+
+Migration 0183 records the refresh target and latest failure flag and indexes first fetches.
+The native counts describe known members. Use them as totals only when `graph_complete` is true
+and `refresh_failed` is false. Otherwise the UI lists known movies and Radarr V3 omits `missingMovies`.
+A successful refresh clears the failure flag.
 Each collection graph is fetched (`movie/collection/{tmdbId}`, bounded, 1000 parts) outside any transaction, then
 applied atomically: title/overview/last sync, member set replaced (authoritative), and for monitored collections the
 missing members are added. A run spans worker slices through a cursor and survives restarts. Automatic
