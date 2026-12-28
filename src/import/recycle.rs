@@ -367,7 +367,9 @@ async fn drive(
                     } else {
                         "rename"
                     };
-                    return complete(c, &row, transfer, &retired.targets, None).await;
+                    complete(c, &row, transfer, &retired.targets, None).await?;
+                    tidy(row.id, retired, lease).await;
+                    return Ok(());
                 }
             }
         }
@@ -376,7 +378,11 @@ async fn drive(
     let (r, p, d) = (Arc::clone(&retired), plan.clone(), destination.clone());
     match leased(lease, move || finish_copy(&r, &p, &d, dev, ino)).await? {
         CopyOutcome::Missing => retain(c, &row, "recycled_copy_missing").await,
-        CopyOutcome::Removed => complete(c, &row, "copy", &retired.targets, None).await,
+        CopyOutcome::Removed => {
+            complete(c, &row, "copy", &retired.targets, None).await?;
+            tidy(row.id, retired, lease).await;
+            Ok(())
+        }
         CopyOutcome::BothVerified => {
             complete(
                 c,
@@ -387,6 +393,21 @@ async fn drive(
             )
             .await
         }
+    }
+}
+
+/// The row is complete, so no retry reads the emptied directory again. A directory that cannot be
+/// removed costs nothing but its name, and never fails the import.
+async fn tidy(id: Uuid, retired: Arc<Retired>, lease: &Arc<Permit>) {
+    let removed = leased(lease, move || {
+        retired.old.remove_recovery_directory(&retired.checkpoint)
+    })
+    .await;
+    if removed.is_err() {
+        eprintln!(
+            "{}",
+            serde_json::json!({"level":"WARN","component":"upgrade_recycle","event":"recovery_directory_retained","recycle_id":id})
+        );
     }
 }
 

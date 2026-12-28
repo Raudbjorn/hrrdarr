@@ -23,6 +23,9 @@ pub(super) async fn apply(
     let catalog = crate::release_profiles::applicable(c, media, owner, indexer)
         .await
         .map_err(|e| SearchError(e.code()))?;
+    if !crate::providers::indexer_matches_owner(c, indexer, media, owner).await? {
+        decision.deny("tag_mismatch");
+    }
     let definitions: Vec<_> = catalog.profiles.iter().map(|p| p.definition()).collect();
     if !definitions.is_empty() {
         let current = crate::release_profiles::terms(&definitions);

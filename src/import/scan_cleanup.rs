@@ -26,6 +26,9 @@ pub(crate) struct CleanupPlan {
     pub parent: DirIdentity,
     /// Exact relative paths of inventory directories and journaled private move directories.
     pub known_dirs: HashMap<String, DirIdentity>,
+    /// Relative paths of known directories that are entered but never removed, because they
+    /// hold releases instead of being one. The scanned folder itself is the empty path.
+    pub keep: HashSet<String>,
     /// Inventory files that are media the scan did not import (by device/inode).
     pub unimported_media: HashSet<(u64, u64)>,
     /// False on the first execution after `remove_intent`; true for an explicit resume, where an
@@ -36,7 +39,7 @@ pub(crate) struct CleanupPlan {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CleanupOutcome {
-    /// The scanned folder and every emptied directory beneath it are gone.
+    /// Every emptied directory this scan may remove is gone, and nothing else was left behind.
     Complete { removed: u64 },
     /// Known leftovers remain; `reason` is one of the static retained codes.
     Retained { reason: &'static str, removed: u64 },
@@ -191,6 +194,7 @@ impl Walk<'_> {
         let mut empty = true;
         for name in names {
             if Instant::now() >= self.plan.deadline {
+                self.unknown = true;
                 return Ok(false);
             }
             let stat = match fs::statat(dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
@@ -255,6 +259,10 @@ impl Walk<'_> {
                 empty = false;
                 continue;
             }
+            if self.plan.keep.contains(&relative) {
+                empty = false;
+                continue;
+            }
             if let Err(reason) = self.recheck(&relative) {
                 if reason == "cleanup_io" {
                     return Err(Uncertain {
@@ -296,6 +304,11 @@ impl Walk<'_> {
             code: "cleanup_io",
             removed: self.removed,
         }
+    }
+
+    /// Whether anything other than a kept container stopped the removal.
+    fn leftovers(&self) -> bool {
+        self.denied || self.unimported || self.archives || self.unknown
     }
 
     fn retained(&self) -> &'static str {
@@ -370,7 +383,13 @@ pub(crate) fn remove(plan: &CleanupPlan) -> std::result::Result<CleanupOutcome, 
         archives: false,
         unknown: false,
     };
-    if !walk.prune(&root, "", 0)? {
+    let empty = walk.prune(&root, "", 0)?;
+    if !walk.leftovers() && (!empty || plan.keep.contains("")) {
+        return Ok(CleanupOutcome::Complete {
+            removed: walk.removed,
+        });
+    }
+    if !empty {
         return Ok(CleanupOutcome::Retained {
             reason: walk.retained(),
             removed: walk.removed,
@@ -442,6 +461,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            keep: HashSet::new(),
             unimported_media: HashSet::new(),
             resumed,
             deadline: Instant::now() + Duration::from_secs(10),
@@ -489,6 +509,40 @@ mod tests {
         assert_eq!(
             remove(&CleanupPlan { resumed: true, ..p }),
             Ok(CleanupOutcome::Complete { removed: 0 })
+        );
+    }
+
+    #[test]
+    fn container_directories_are_entered_but_never_removed() {
+        let base = std::env::temp_dir().join(format!("hrrdarr-cleanup-{}", uuid::Uuid::new_v4()));
+        let _scratch = Scratch(base.clone());
+        let root = base.join("downloads");
+        let category = root.join("tv");
+        let release = category.join("Harbor.S01E01.1080p.WEB-DL");
+        let idle = root.join("incomplete");
+        for d in [&release, &idle] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut p = plan(&root, &[&category, &release, &idle], false);
+        p.keep = ["", "tv", "incomplete"].map(str::to_owned).into();
+        assert_eq!(remove(&p), Ok(CleanupOutcome::Complete { removed: 1 }));
+        assert!(!release.exists());
+        assert!(category.is_dir() && idle.is_dir());
+        // An otherwise empty container is still not the scan's to remove.
+        std::fs::remove_dir(&category).unwrap();
+        std::fs::remove_dir(&idle).unwrap();
+        let mut p = plan(&root, &[], false);
+        p.keep = [String::new()].into();
+        assert_eq!(remove(&p), Ok(CleanupOutcome::Complete { removed: 0 }));
+        assert!(root.is_dir());
+        // Real leftovers are still reported, not hidden by the container.
+        std::fs::write(root.join("notes.txt"), b"x").unwrap();
+        assert_eq!(
+            remove(&p),
+            Ok(CleanupOutcome::Retained {
+                reason: "unknown_leftovers",
+                removed: 0
+            })
         );
     }
 

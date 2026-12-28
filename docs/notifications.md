@@ -287,6 +287,9 @@ spawned and before waiting for a script slot:
   for example the same process restarted with the path added, delivers each held delivery once.
   Held deliveries are bounded like every other: they are discarded with their event when it falls
   out of the 2048-event outbox (the same bound as a disabled notification's held deliveries).
+  Settings warns on save and reload. Only listed paths are checked for a regular executable
+  file. This check runs no script and cannot guarantee successful execution. Disabled and
+  unlisted rows show the pending count and oldest pending timestamp as of the last list read.
 * **Upgrade note:** after upgrading, an existing Custom Script notification holds its events until
   the server restarts with its path in `HRRDARR_ALLOWED_SCRIPT_PATHS`. They run then, oldest first;
   only events pushed out of the 2048-event outbox in the meantime are lost.

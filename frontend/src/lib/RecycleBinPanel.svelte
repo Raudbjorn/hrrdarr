@@ -37,11 +37,19 @@
     const input=recycleBinUpdate(saved.revision,draft);
     if(!input.ok){error=input.error;return;}
     write='busy';error='';notice='';
-    const version=++epoch,scope=domain,result=await updateRecycleBin(scope,input.data);
+    const version=++epoch,scope=domain;
+    let result=await updateRecycleBin(scope,input.data);
     if(!alive||version!==epoch)return;
+    if(!result.ok&&result.code==='recycle_bin_not_empty') {
+      if(!window.confirm(`${input.data.path} already contains files. ${input.data.cleanup_days===0?'If you turn on automatic cleanup later, it':'Automatic cleanup'} will permanently delete them once they are old enough. Use this folder anyway?`)) {
+        write='idle';error=result.error;return;
+      }
+      result=await updateRecycleBin(scope,{...input.data,accept_existing_files:true});
+      if(!alive||version!==epoch)return;
+    }
     if(!result.ok){write=result.status===undefined||result.status>=500?'uncertain':'idle';stale=result.status===409&&result.code==='recycle_bin_conflict';error=result.error;return;}
     if(result.data?.media_type!==scope){write='uncertain';error='The save response does not match this media type. Reload the saved settings to check the write.';return;}
-    fill(result.data);notice=result.data.path===null?'Recycle bin cleared. File deletion now requires confirming permanent deletion.':'Recycle bin saved. Health re-checks that the folder exists and is writable.';
+    fill(result.data);notice=result.data.path===null?'Recycle bin cleared. File deletion now requires confirming permanent deletion.':'Recycle bin saved. Health checks that the folder stays available and writable.';
   }
   async function runCleanup() {
     if(!saved||cleaning||busy||loading)return;
@@ -77,7 +85,7 @@
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?'TV':'Movie'} recycle bin</legend>
       <label>Recycle bin folder<input bind:value={draft.path} placeholder="/data/recycle" autocomplete="off" spellcheck="false" aria-describedby="recycle-path-hint"/></label>
-      <p id="recycle-path-hint">An absolute folder outside every root folder and library folder (TV and movies). It must already exist; Health reports a missing or unwritable folder. TV and movies may share one folder but cannot nest. A shared folder uses the longer cleanup period; 0 in either domain disables cleanup for both.</p>
+      <p id="recycle-path-hint">An absolute folder outside every root folder and library folder (TV and movies). It must already exist, and it cannot hold hrrdarr's data, backups or a download client's folder. TV and movies may share one folder but cannot nest. A shared folder uses the longer cleanup period; 0 in either domain disables cleanup for both.</p>
       <label>Cleanup after (days)<input type="number" required min="0" max={MAX_CLEANUP_DAYS} step="1" bind:value={draft.cleanup_days} aria-describedby="recycle-days-hint"/></label>
       <p id="recycle-days-hint">Once a day, files in this folder older than this many days are permanently removed, then empty subfolders. Anything already in the folder counts, not only files hrrdarr moved there. 0 disables automatic cleanup. The first scheduled run is one day after choosing a folder.</p>
       <button>Save recycle bin settings</button>

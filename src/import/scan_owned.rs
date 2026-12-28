@@ -762,6 +762,7 @@ fn input(proof: &ScanDecisionProof) -> ScanFileInput<'_> {
         size: proof.size,
         source_identity_json: &proof.source_identity_json,
         folder_name: proof.folder_name.as_deref(),
+        pack_name: proof.pack_name.as_deref(),
         download_name: proof.download_name.as_deref(),
     }
 }

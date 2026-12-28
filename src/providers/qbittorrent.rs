@@ -72,6 +72,8 @@ impl Version {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct ClientTest {
+    #[serde(skip)]
+    pub(super) folders: Vec<(MediaDomain, Option<String>)>,
     pub api_version: String,
     pub application_version: String,
     pub domains: Vec<MediaDomain>,
@@ -1225,6 +1227,7 @@ pub async fn test_connection(
         .ok_or(QbitError::InvalidResponse)?;
     let categories = session.categories().await?;
     let mut domains = Vec::new();
+    let mut folders = Vec::new();
     let mut missing_categories = Vec::new();
     for domain in [MediaDomain::Tv, MediaDomain::Movies] {
         let Ok(configured) = scope(settings, domain) else {
@@ -1255,9 +1258,22 @@ pub async fn test_connection(
         {
             return Err(QbitError::ScopeConflict);
         }
+        let folder = preferences
+            .get("save_path")
+            .and_then(Value::as_str)
+            .and_then(|base| {
+                remote_root(
+                    base,
+                    categories.get(&configured.category).map(String::as_str),
+                )
+                .ok()
+            })
+            .map(|(path, _)| session.redact(path));
+        folders.push((domain, folder));
         domains.push(domain);
     }
     Ok(ClientTest {
+        folders,
         api_version: session.version.text(),
         application_version: session.redact(application_version),
         domains,
