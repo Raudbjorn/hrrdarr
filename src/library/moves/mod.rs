@@ -307,13 +307,7 @@ async fn prepare(
         proof,
     })
 }
-async fn preview(
-    State(ctx): State<Context>,
-    q: RawQuery,
-    input: std::result::Result<Json<MovePreview>, JsonRejection>,
-) -> Result<Json<MoveBatch>> {
-    no_query(q)?;
-    let req = body(input)?;
+fn validate(req: &MovePreview) -> Result<()> {
     if req.owner_ids.is_empty()
         || req.owner_ids.len() > MAX_OWNERS
         || req.owner_ids.iter().any(|v| *v <= 0)
@@ -338,6 +332,158 @@ async fn preview(
             "Choose one title and a single folder name without separators, a leading dot or surrounding spaces",
         ));
     }
+    Ok(())
+}
+
+async fn update_paths(
+    tx: &Connection,
+    media: Domain,
+    owner: i64,
+    incarnation: i64,
+    source: &str,
+    destination: &str,
+    count: usize,
+) -> Result<()> {
+    let table = media.table();
+    let files = file_table(media);
+    let column = media.target();
+    if tx.execute(&format!("UPDATE {table} SET path=?1 WHERE id=?2 AND path=?3 AND EXISTS(SELECT 1 FROM library_move_incarnations WHERE media_type=?4 AND owner_id=?2 AND id=?5)"),params![destination,owner,source,media.name(),incarnation]).await?!=1{return Err(changed());}
+    let changed_count=tx.execute(&format!("UPDATE {files} SET path=?1||substr(path,length(?2)+1) WHERE {column}=?3 AND substr(path,1,length(?2)+1)=?2||'/'"),params![destination,source,owner]).await?;
+    if changed_count != count as u64 {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+pub(crate) async fn change_folder(
+    db: Arc<Database>,
+    domain: Domain,
+    owner_ids: Vec<i64>,
+    root: &str,
+    folder_name: Option<String>,
+    move_files: bool,
+) -> Result<()> {
+    let c = local(&db).await?;
+    let root_id = c
+        .query(
+            "SELECT id FROM root_folders WHERE media_type=? AND path=?",
+            params![domain.name(), root],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(|| bad("Choose a configured root for this library"))?
+        .get(0)?;
+    let req = MovePreview {
+        owner_ids,
+        destination_root_id: root_id,
+        apply_naming: false,
+        folder_name,
+    };
+    if move_files {
+        let ctx = Context { db, domain };
+        let Json(batch) = preview(State(ctx.clone()), RawQuery(None), Ok(Json(req))).await?;
+        // A root can be replaced between resolving the V3 path and preview.
+        if batch.items.iter().any(|item| {
+            item.phase != "preview" || item.destination.rsplit_once('/').map(|v| v.0) != Some(root)
+        }) {
+            return Err(changed());
+        }
+        let _ = admit(
+            State(ctx),
+            RawQuery(None),
+            Ok(Json(MoveConfirmation {
+                preview_id: batch.id,
+                confirm: true,
+            })),
+        )
+        .await?;
+        return Ok(());
+    }
+    validate(&req)?;
+    let guard = import::acquire_deletion_guard(&db, "repoint").map_err(|_| changed())?;
+    let mut checked = Vec::new();
+    let mut paths = BTreeSet::new();
+    for &owner in &req.owner_ids {
+        let f = facts(
+            &c,
+            domain,
+            owner,
+            root_id,
+            false,
+            req.folder_name.as_deref(),
+        )
+        .await?;
+        if f.destination.rsplit_once('/').map(|v| v.0) != Some(root)
+            || !paths.insert(f.destination.to_lowercase())
+        {
+            return Err(changed());
+        }
+        if f.source != f.destination {
+            let destination = f.destination.clone();
+            guard
+                .run_blocking(move || disk::check_destination(&destination))
+                .await
+                .map_err(|_| changed())??;
+        }
+        checked.push((owner, f));
+    }
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let result = async {
+        for (owner, f) in checked {
+            if facts(
+                &tx,
+                domain,
+                owner,
+                root_id,
+                false,
+                req.folder_name.as_deref(),
+            )
+            .await?
+                != f
+            {
+                return Err(changed());
+            }
+            if f.source == f.destination {
+                continue;
+            }
+            available(&tx, domain, owner, &f.source, &f.destination).await?;
+            update_paths(
+                &tx,
+                domain,
+                owner,
+                f.incarnation,
+                &f.source,
+                &f.destination,
+                f.files.len(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => {
+            tx.commit().await?;
+            Ok(())
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e)
+        }
+    }
+}
+
+async fn preview(
+    State(ctx): State<Context>,
+    q: RawQuery,
+    input: std::result::Result<Json<MovePreview>, JsonRejection>,
+) -> Result<Json<MoveBatch>> {
+    no_query(q)?;
+    let req = body(input)?;
+    validate(&req)?;
     let c = local(&ctx.db).await?;
     let guard = import::acquire_deletion_guard(&ctx.db, "move-preview").map_err(|_| changed())?;
     let mut batch = MoveBatch {

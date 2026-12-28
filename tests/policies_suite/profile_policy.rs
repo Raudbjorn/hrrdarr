@@ -95,7 +95,10 @@ async fn native_policy_is_scoped_complete_and_atomic() {
                 .0,
             200
         );
-        let (code, changed) = request(&client,&base,"PUT",&definition,json!({"id":20,"title":"Merged definition","min_size":5,"preferred_size":10,"max_size":20})).await;
+        let current = request(&client, &base, "GET", &definition, Value::Null)
+            .await
+            .1;
+        let (code, changed) = request(&client,&base,"PUT",&definition,json!({"revision":current["revision"],"id":20,"title":"Merged definition","min_size":5,"preferred_size":10,"max_size":20})).await;
         assert_eq!(code, 200, "{changed}");
         assert_eq!(changed["title"], "Merged definition");
         assert_eq!(

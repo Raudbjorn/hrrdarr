@@ -2,6 +2,7 @@
   // Activity: every durable search command (Wanted bulk/search-all, library detail searches),
   // newest first, polled while Activity is visible. Read-only; cancellation and results stay
   // in the per-target search panel.
+  import { formatSeconds } from './instant';
   import { onMount, untrack } from 'svelte';
   import type { ApiPage, CommandStatus, SearchCommand } from './api.generated';
   import { listAllSearchCommands } from './api';
@@ -13,7 +14,7 @@
   let status = $state<'' | CommandStatus>(''), offset = $state(0);
   let page = $state<ApiPage<SearchCommand> | null>(null), loading = $state(false), error = $state('');
   let alive = true, version = 0, timer: ReturnType<typeof setTimeout> | undefined;
-  const date = (seconds: number | null) => seconds === null ? 'Not recorded' : new Date(seconds * 1000).toLocaleString();
+  const date = (seconds: number | null) => seconds === null ? 'Not recorded' : formatSeconds(seconds);
   const summary = $derived(page ? statusSummary(page.total, page.items) : '');
 
   function schedule(ms: number) {

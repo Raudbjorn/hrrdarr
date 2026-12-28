@@ -730,6 +730,8 @@ async fn deleted_custom_format_recreation_reserves_snapshot_identity_in_both_dom
         }
         definition.as_object_mut().unwrap().remove("id");
         definition.as_object_mut().unwrap().remove("media_type");
+        // Recreating a deleted format is a create, so omit its old edit token.
+        definition.as_object_mut().unwrap().remove("revision");
         assert_eq!(
             client
                 .delete(format!("{url}/{old_id}"))

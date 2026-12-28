@@ -30,9 +30,17 @@ pub struct Input {
     pub include_when_renaming: bool,
     pub specifications: Vec<Specification>,
 }
+#[derive(Deserialize, ts_rs::TS)]
+#[ts(rename = "CustomFormatUpdate")]
+pub(crate) struct Update {
+    revision: String,
+    #[serde(flatten)]
+    input: Input,
+}
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "CustomFormat")]
 pub struct Format {
+    pub revision: String,
     pub id: i64,
     pub media_type: MediaDomain,
     #[serde(flatten)]
@@ -140,7 +148,8 @@ pub(crate) async fn catalog(c: &Connection, media: MediaDomain) -> Result<Vec<Fo
             return Err(invalid("Custom format catalog exceeds evaluation limits"));
         }
         let specs = decode_specifications(media, row.get(3)?, &json).map_err(invalid)?;
-        result.push(Format {
+        let mut format = Format {
+            revision: String::new(),
             id: row.get(0)?,
             media_type: media,
             definition: Input {
@@ -148,7 +157,9 @@ pub(crate) async fn catalog(c: &Connection, media: MediaDomain) -> Result<Vec<Fo
                 include_when_renaming: row.get::<i64>(2)? == 1,
                 specifications: specs,
             },
-        });
+        };
+        format.revision = crate::qualities::settings_revision(&format)?;
+        result.push(format);
     }
     Ok(result)
 }
@@ -214,13 +225,14 @@ pub(crate) async fn save_bounded(
     id: Option<i64>,
     input: Input,
     maximum_id: i64,
+    expected: Option<&str>,
 ) -> SaveResult<Format> {
     let json = validate(media, &input).await?;
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let outcome = persist_validated(&tx, media, id, input, json).await;
+    let outcome = persist_validated(&tx, media, id, input, json, expected).await;
     match outcome {
         Ok(v) if v.id > maximum_id => {
             tx.rollback().await?;
@@ -248,10 +260,14 @@ pub(crate) async fn persist_validated(
     id: Option<i64>,
     input: Input,
     json: String,
+    expected: Option<&str>,
 ) -> Result<Format> {
     let existing = catalog(conn, media).await?;
-    if id.is_some_and(|id| !existing.iter().any(|f| f.id == id)) {
-        return Err(missing());
+    if let Some(id) = id {
+        let current = existing.iter().find(|f| f.id == id).ok_or_else(missing)?;
+        if let Some(expected) = expected {
+            crate::qualities::check_settings_revision(&current.revision, expected)?;
+        }
     }
     if existing
         .iter()
@@ -291,11 +307,14 @@ pub(crate) async fn persist_validated(
         conn.execute("INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)VALUES(?,?,?,?,?)",params![id,crate::search::domain(media),input.name.clone(),i64::from(input.include_when_renaming),json]).await?;
         id
     };
-    Ok(Format {
+    let mut format = Format {
+        revision: String::new(),
         id,
         media_type: media,
         definition: input,
-    })
+    };
+    format.revision = crate::qualities::settings_revision(&format)?;
+    Ok(format)
 }
 
 async fn create(
@@ -306,18 +325,26 @@ async fn create(
     let Json(input) = input.map_err(|_| invalid("Invalid custom format input"))?;
     Ok((
         StatusCode::CREATED,
-        Json(save_bounded(&db, domain(&media)?, None, input, i64::MAX).await?),
+        Json(save_bounded(&db, domain(&media)?, None, input, i64::MAX, None).await?),
     ))
 }
 async fn replace(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<String>,
     Path(raw): Path<String>,
-    input: std::result::Result<Json<Input>, JsonRejection>,
+    input: std::result::Result<Json<Update>, JsonRejection>,
 ) -> SaveResult<Json<Format>> {
     let Json(input) = input.map_err(|_| invalid("Invalid custom format input"))?;
     Ok(Json(
-        save_bounded(&db, domain(&media)?, Some(id(&raw)?), input, i64::MAX).await?,
+        save_bounded(
+            &db,
+            domain(&media)?,
+            Some(id(&raw)?),
+            input.input,
+            i64::MAX,
+            Some(&input.revision),
+        )
+        .await?,
     ))
 }
 pub(crate) async fn mutate(
@@ -377,6 +404,8 @@ pub(crate) async fn mutate(
         if let Some(value) = input.include_when_renaming {
             for f in &mut all {
                 f.definition.include_when_renaming = value;
+                f.revision.clear();
+                f.revision=crate::qualities::settings_revision(f)?;
             }
         }
         Ok(all)

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import type { ApiPage, MetadataCommand, MetadataRefreshSchedule, SceneRefreshSchedule, MetadataRefreshTarget } from './api.generated';
   import { getSceneRefresh, updateSceneRefresh, listMetadataSchedules, cancelMetadataPass, listMetadataCommands, getMetadataCommand, createMetadataCommand, cancelMetadataCommand, deleteMetadataCommand } from './api';
@@ -20,7 +21,7 @@
   let offset = $state(0), busy = $state(false), ready = $state(false), uncertain = $state(false), confirming = $state(false), error = $state(''), notice = $state('');
   let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
   const terminal = (command:MetadataCommand) => ['succeeded','failed','cancelled'].includes(command.status);
-  const date = (value:number|null) => value === null ? 'Not recorded' : new Date(value*1000).toLocaleString();
+  const date = (value:number|null) => value === null ? 'Not recorded' : formatSeconds(value);
   const matches = (command:MetadataCommand) => command.target.media_type === target.media_type && (command.target.media_type === 'tv' && target.media_type === 'tv' ? command.target.series_id === target.series_id : command.target.media_type === 'movies' && target.media_type === 'movies' && command.target.movie_id === target.movie_id);
   function pollLater() {
     clearTimeout(timer);

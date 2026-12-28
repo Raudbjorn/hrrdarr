@@ -33,7 +33,11 @@ const MAX_IDS: usize = 200;
 const MAX_SEASONS: usize = 1000;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 #[derive(Debug)]
-pub(crate) struct Error(pub(crate) StatusCode, &'static str, &'static str);
+pub(crate) struct Error(
+    pub(crate) StatusCode,
+    pub(crate) &'static str,
+    pub(crate) &'static str,
+);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
