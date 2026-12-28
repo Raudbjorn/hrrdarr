@@ -1982,8 +1982,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_episode_file_delete;
         let previous_retired_paths;
         let previous_download_events;
+        let previous_reconciliation;
         let undo = match name.as_str() {
-            // 0179 only widens two triggers; restore 0028's and 0054's.
+            // 0180 only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
                     let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
@@ -1999,7 +2000,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 previous_retired_paths.as_str()
             }
-            // 0178 only redefines the scan transition trigger; restore 0057's.
+            // 0179 only redefines the scan transition trigger; restore 0057's.
             "scan_multiple_owners" => {
                 let source = include_str!("../../migrations/0057_scan_media.sql");
                 let start = source
@@ -2008,6 +2009,23 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 let end = source.find("-- The current-byte view includes").unwrap();
                 previous_scan_transition = &source[start..end];
                 previous_scan_transition
+            }
+            // 0178 adds the dispatch journal and widens two transition guards; drop the journal
+            // and restore the guards from 0146 and 0052.
+            "reconciled_downloads" => {
+                let candidate = include_str!("../../migrations/0146_unissued_legacy_grab.sql");
+                let attempt = include_str!("../../migrations/0052_download_client_selection.sql");
+                let trigger = |source: &'static str, name: &str| {
+                    let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
+                    let end = source[start..].find("\nEND;").unwrap() + start + 5;
+                    format!("DROP TRIGGER {name}; {}", &source[start..end])
+                };
+                previous_reconciliation = format!(
+                    "DROP TRIGGER rss_add_dispatch_reset; DROP TABLE rss_add_dispatches; {} {}",
+                    trigger(candidate, "rss_candidate_transition"),
+                    trigger(attempt, "rss_client_attempt_transition")
+                );
+                &previous_reconciliation
             }
             // 0177 replaces only the download trigger. Restore the original for the upgrade.
             "download_refresh_events" => {
