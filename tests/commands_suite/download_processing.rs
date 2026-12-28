@@ -623,6 +623,16 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         assert_eq!(item["receipt_id"], receipts[i]);
         assert_eq!(item["processing"], "blocked");
         assert_eq!(item["download"]["domain"], *media);
+        // Both targets have the numeric ID 1, so a name joined to the wrong table would show here.
+        let name = if *media == "tv" {
+            json!({"title":"Harbor","year":null,"episodes":[{"season":1,"number":1,"title":"Pilot"}]})
+        } else {
+            json!({"title":"Harbor","year":2020,"episodes":[]})
+        };
+        assert_eq!(item["association_name"], name);
+        assert_eq!(exhausted["target_name"], name);
+        let (_, refreshes) = request(&base, "GET", "/api/v1/commands", Value::Null).await;
+        assert_eq!(refreshes["items"][0]["provider_name"], download["name"]);
         assert_eq!(exhausted["preflight_attempts"], 3);
         assert_eq!(exhausted["total_preflight_attempts"], 3);
         assert!(exhausted["operation_id"].is_null());

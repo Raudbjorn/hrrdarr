@@ -11,6 +11,7 @@
   import { getProvider, listProviders, listSearchCommands, getSearchCommand, deleteSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult } from './api';
   import { hashFor, receiptHash } from './routes';
   import { isActiveSearch as active } from './search-activity';
+  import { providerLabel } from './target-label';
   let { target, releaseSummary }: {target:MediaTarget;releaseSummary:Snippet<[EvaluatedRelease,string]>} = $props();
   const key=$derived(`${target.media_type}:${target.id}`);
   const domain=$derived(target.media_type==='episode'?'tv':'movies');
@@ -21,6 +22,9 @@
   let pending:SearchCommandInput|null=$state(null), retryMissing=$state(false), error=$state(''), notice=$state('');
   let alive=true, timer:ReturnType<typeof setTimeout>|undefined;
   const boundClientId=$derived(indexerScope(indexer,domain)?.download_client_id);
+  // The client can be on another page of providers; its ID is then all this form knows.
+  const boundClientName=$derived.by(()=>providers?.items.find(p=>p.id===boundClientId)?.name??boundClientId);
+  const when=(seconds:number)=>new Date(seconds*1000).toLocaleString();
   const selectionReady=$derived.by(()=>!!indexer?.enabled&&!!indexerScope(indexer,domain)&&(!clientId||eligibleDownloadClient(client,domain,indexer)));
   const eligible=(p:Provider)=>{
     const scope=indexerScope(p,domain);
@@ -165,7 +169,7 @@
       {/if}
       <button onclick={()=>loadProviders(providers?.offset??0,true)}>Reload download search providers</button>
     </div>
-    {#if boundClientId}<p>Default selection uses this indexer’s {domain} client preference: {boundClientId}. Selecting a client above overrides that preference.</p>{/if}
+    {#if boundClientId}<p>Default selection uses this indexer’s {domain} client preference: {boundClientName}. Selecting a client above overrides that preference.</p>{/if}
     {#if indexerScope(indexer,domain)?.enable_interactive_search===false}<p>Interactive search is disabled for this indexer’s {domain} scope.</p>{/if}
     {#if indexerScope(indexer,domain)?.enable_automatic_search===false}<p>Automatic search is disabled for this indexer’s {domain} scope.</p>{/if}
     <button disabled={!selectionReady||indexerScope(indexer,domain)?.enable_interactive_search===false} onclick={()=>start('interactive')}>Search to choose a download</button>
@@ -173,23 +177,23 @@
   </fieldset>
   {#if pending}<p>Request {pending.request_id}</p>{#if retryMissing}<button disabled={reading||saving||uncertain} onclick={()=>start(pending!.mode,true)}>Retry same search request</button>{/if}{/if}
   <h4>Search history</h4>
-  {#if commands}<ul>{#each commands.items as command (command.id)}<li><button disabled={reading||saving||uncertain||pending!==null} onclick={()=>selectCommand(command)}>{command.mode} search · {command.status} · {command.id}</button></li>{:else}<li>No saved searches for this target.</li>{/each}</ul>
+  {#if commands}<ul>{#each commands.items as command (command.id)}<li><button disabled={reading||saving||uncertain||pending!==null} onclick={()=>selectCommand(command)}>{command.mode} search · {command.status} · {when(command.created_at)}</button><small>{command.id}</small></li>{:else}<li>No saved searches for this target.</li>{/each}</ul>
     {#if commands.total>commands.limit||commandOffset>0}<div class="actions"><button disabled={reading||saving||uncertain||pending!==null||commandOffset===0} onclick={()=>{commandOffset=Math.max(0,commandOffset-25);void read();}}>Previous searches</button><button disabled={reading||saving||uncertain||pending!==null||commandOffset+commands.limit>=commands.total} onclick={()=>{commandOffset+=25;void read();}}>Next searches</button></div>{/if}
   {/if}
   {#if selected}
-    <p>Selected search {selected.id}: {selected.status}. Attempts {selected.attempts}; {selected.fetched} releases fetched.</p>
+    <p>Selected search from {when(selected.created_at)}: {selected.status}. Attempts {selected.attempts}; {selected.fetched} releases fetched.<small>{selected.id}</small></p>
     {#if selected.error_code}<p role="alert">{selected.error_code}</p>{/if}
     {#if selected.selected_candidate_error_code||selected.selected_candidate_reasons.length}<p role="alert">{selected.selected_candidate_error_code??''} {selected.selected_candidate_reasons.join(', ')}</p>{/if}
     {#if selected.selected_candidate_id}
-      <p role="status">Download {selected.selected_candidate_id}: {selected.selected_candidate_status??'Awaiting status'}. <a href={receiptHash(selected.selected_candidate_id)}>View receipt</a></p>
+      <p role="status">Download: {selected.selected_candidate_status??'Awaiting status'}. <a href={receiptHash(selected.selected_candidate_id)}>View receipt</a></p>
     {/if}
-    {#if selected.selected_client_id}<p>Selected client {selected.selected_client_id}</p>{/if}
-    {#if selected.selected_client_attempts.length}<ol aria-label="Selected download client attempts">{#each selected.selected_client_attempts as attempt(attempt.ordinal)}<li>Client {attempt.client_id}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
+    {#if selected.selected_client_id}<p>Selected client {providerLabel(selected.selected_client_name,'client')}</p>{/if}
+    {#if selected.selected_client_attempts.length}<ol aria-label="Selected download client attempts">{#each selected.selected_client_attempts as attempt(attempt.ordinal)}<li>{providerLabel(attempt.client_name,'client')}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
     {#if active(selected)}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('cancel',selected!.id)}>Cancel selected search</button>{/if}
     {#if !active(selected)&&!selected.selected_candidate_id}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('delete',selected!.id)}>Remove unused search history</button>{/if}
     {#if results}<ul>{#each results.items as result (result.id)}<li>
-      {@render releaseSummary(result,selectedIndexer?.name??`Indexer ${selected.source.indexer_id}`)}
-      {#if result.selected_candidate_id}<p>Selected download {result.selected_candidate_id}</p>{:else}<p>Offer expires {new Date(result.expires_at*1000).toLocaleString()}.</p>{/if}
+      {@render releaseSummary(result,selectedIndexer?.name??providerLabel(selected.indexer_name,'indexer'))}
+      {#if result.selected_candidate_id}<p>Selected for download.</p>{:else}<p>Offer expires {new Date(result.expires_at*1000).toLocaleString()}.</p>{/if}
       {#if selected.mode==='interactive'&&selected.status==='succeeded'&&result.decision.disposition==='accept'}<button disabled={reading||saving||uncertain||pending!==null||selected.selected_candidate_id!==null||result.expires_at*1000<=Date.now()} onclick={()=>act('grab',result.id)}>Download {result.metadata.title??'release'}</button>{/if}
     </li>{:else}<li>{selected.fetch_complete?selected.fetched===0?'No releases found.':'No retained offers. Unselected offers expire after 30 minutes.':'Results appear after the complete search finishes.'}</li>{/each}</ul>
       {#if results.total>results.limit||resultOffset>0}<div class="actions"><button disabled={reading||saving||uncertain||resultOffset===0} onclick={()=>{resultOffset=Math.max(0,resultOffset-25);void read();}}>Previous download results</button><button disabled={reading||saving||uncertain||resultOffset+results.limit>=results.total} onclick={()=>{resultOffset+=25;void read();}}>Next download results</button></div>{/if}
@@ -198,6 +202,6 @@
 </section>
 <style>
   .grab-search{border-top:1px solid #cbd5de;margin-top:1rem;padding-top:1rem}
-  li,p,button{overflow-wrap:anywhere}fieldset{margin-top:1rem;min-width:0}label,select,button{min-width:0;max-width:100%}
+  li,p,button{overflow-wrap:anywhere}small{display:block;color:#485f72}fieldset{margin-top:1rem;min-width:0}label,select,button{min-width:0;max-width:100%}
   .actions{margin:.75rem 0}li{margin:.5rem 0}a{color:#194a8e;text-underline-offset:.15em}
 </style>

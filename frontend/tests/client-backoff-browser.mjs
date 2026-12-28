@@ -65,7 +65,7 @@ try{
  await activity.getByLabel(/^Download client/).selectOption(provider.id);await idle(activity);
  for(const domain of ['tv','movies']){
   await activity.getByLabel(/^Refresh media/).selectOption(domain);await idle(activity);
-  await activity.getByRole('button',{name:`Inspect command ${pending[domain]}`,exact:true}).click();await idle(activity);
+  await activity.getByRole('row').filter({hasText:pending[domain]}).getByRole('button',{name:/^Inspect refresh of /}).click();await idle(activity);
   await activity.getByRole('region',{name:'Command detail'}).getByText(/Automatic polling delayed until .*manual refresh or provider Test/).waitFor();
  }
  // Observe more than two one-second worker ticks; deterministic scheduler/claim barriers are covered by Rust tests.

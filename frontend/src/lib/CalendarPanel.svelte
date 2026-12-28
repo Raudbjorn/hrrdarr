@@ -311,7 +311,7 @@
       <h2 id="calendar-search-heading">{selectedSearch.title} · {selectedSearch.detail}</h2>
       <button onclick={()=>{searchKey='';opener?.focus();}}>Close release search</button>
       {#key selectedSearch.key}
-        <ReleaseSearchPanel target={{media_type:selectedSearch.domain==='tv'?'episode':'movie',id:selectedSearch.targetId}} {onsettings} />
+        <ReleaseSearchPanel target={{media_type:selectedSearch.domain==='tv'?'episode':'movie',id:selectedSearch.targetId}} label={selectedSearch.domain==='tv'?`${selectedSearch.title} · ${selectedSearch.detail}`:selectedSearch.title} {onsettings} />
       {/key}
     </section>
   {/if}

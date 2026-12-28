@@ -276,7 +276,7 @@ try{
     await navigate(page, 'Library');await check();
     selectionGate.release();
     await detail.getByRole('heading',{name:'Fixture series',exact:true}).waitFor();
-    await detail.getByText(/^1 associated files · /).waitFor();
+    await detail.getByText(/^1 associated file · /).waitFor();
     overlays.push('Actual pre-import TV detail GET held across real completion and then delivered; refreshed owner statistics required');
   }finally{await selectionGate.close();}
   const tvFile=await assertMedia(tvEntry,originalTv);await assertMedia(movieEntry,originalMovie);

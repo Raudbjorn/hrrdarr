@@ -407,6 +407,16 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
         let (code, history) = request(&app.base, "GET", &path, Value::Null).await;
         assert_eq!(code, 200, "{history}");
         let item = &history["items"][0];
+        let title: String = app.db.connect().await.unwrap().query(
+            if media == "tv" { "SELECT title FROM series WHERE id=1" }
+            else { "SELECT d.title FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=1" },
+            (),
+        ).await.unwrap().next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(item["target_name"]["title"], title);
+        assert_eq!(
+            item["target_name"]["episodes"].as_array().unwrap().len(),
+            usize::from(media == "tv")
+        );
         let body = json!({"action":action,"receipt":{"receipt_id":item["receipt_id"],"provider_id":client,
             "provider_revision":item["provider_revision"],"target":item["target"],"media_type":media,
             "policy_revision":null,"command_id":item["snapshot_command_id"],"confirm":true}});

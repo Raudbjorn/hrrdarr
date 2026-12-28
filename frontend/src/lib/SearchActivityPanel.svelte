@@ -6,7 +6,8 @@
   import type { ApiPage, CommandStatus, SearchCommand } from './api.generated';
   import { listAllSearchCommands } from './api';
   import { receiptHash } from './routes';
-  import { SEARCH_ACTIVITY_IDLE_POLL_MS, SEARCH_ACTIVITY_PAGE_SIZE, SEARCH_STATUSES, STATUS_TEXT, nextPollMs, outcomeLabel, searchActivityQuery, statusSummary, targetLabel } from './search-activity';
+  import { SEARCH_ACTIVITY_IDLE_POLL_MS, SEARCH_ACTIVITY_PAGE_SIZE, SEARCH_STATUSES, STATUS_TEXT, nextPollMs, outcomeLabel, searchActivityQuery, statusSummary } from './search-activity';
+  import { providerLabel, targetLabel } from './target-label';
   let { active = true }: { active?: boolean } = $props();
 
   let status = $state<'' | CommandStatus>(''), offset = $state(0);
@@ -57,7 +58,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The wide table needs independent keyboard scrolling.) -->
     <div class="scroll" role="region" aria-label="Search results and receipts" tabindex="0"><table aria-label="Search command history"><thead><tr><th scope="col">Target</th><th scope="col">Status</th><th scope="col">Attempts / outcome</th><th scope="col">Releases fetched</th><th scope="col">Created</th><th scope="col">Command</th></tr></thead>
       <tbody>{#each page.items as command (command.id)}<tr data-status={command.status}>
-        <th scope="row">{targetLabel(command.target)}<small>{command.source.media_type === 'tv' ? 'TV' : 'Movies'} · {command.mode} search</small></th>
+        <th scope="row">{targetLabel(command.target, command.target_name)}<small>{command.source.media_type === 'tv' ? 'TV' : 'Movies'} · {command.mode} search on {providerLabel(command.indexer_name, 'indexer')}</small></th>
         <td>{STATUS_TEXT[command.status]}</td>
         <td>{command.attempts} / {outcomeLabel(command)}
           {#if command.selected_candidate_id}<br /><a href={receiptHash(command.selected_candidate_id)}>View receipt</a>{/if}

@@ -33,6 +33,7 @@ pub mod failures;
 pub mod housekeeping;
 pub mod manual_import;
 pub mod metadata;
+pub mod names;
 pub mod processing;
 pub mod quality_reset;
 pub mod recycle_cleanup;
@@ -235,6 +236,7 @@ pub struct Command {
     // Computed at read time; suppression never rewrites the command state or due time.
     pub suppression_reason: Option<String>,
     pub suppression_until: Option<i64>,
+    pub provider_name: Option<String>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -333,6 +335,7 @@ pub struct QueueObservation {
     pub can_mark_failed: bool,
     pub failed: bool,
     pub association: Option<crate::db::MediaTarget>,
+    pub association_name: Option<names::TargetName>,
     pub receipt_id: Option<Uuid>,
     pub processing: Option<processing::ProcessingStatus>,
     pub client_actions: Vec<client_control::ClientControlAction>,
@@ -374,7 +377,7 @@ impl CommandStatus {
         }
     }
 }
-const COMMAND_COLUMNS: &str = "id,provider_id,media_type,provider_revision,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,items_observed,origin,manual_bypass,CASE WHEN status IN ('queued','retry_wait') AND origin='automatic' AND manual_bypass=0 THEN (SELECT b.disabled_until FROM download_client_status b JOIN providers p ON p.id=b.provider_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=b.media_type WHERE b.provider_id=commands.provider_id AND b.media_type=commands.media_type AND b.config_revision=commands.provider_revision AND p.revision=b.config_revision AND p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND b.disabled_until>unixepoch()) END";
+const COMMAND_COLUMNS: &str = "id,provider_id,media_type,provider_revision,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,items_observed,origin,manual_bypass,CASE WHEN status IN ('queued','retry_wait') AND origin='automatic' AND manual_bypass=0 THEN (SELECT b.disabled_until FROM download_client_status b JOIN providers p ON p.id=b.provider_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=b.media_type WHERE b.provider_id=commands.provider_id AND b.media_type=commands.media_type AND b.config_revision=commands.provider_revision AND p.revision=b.config_revision AND p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND b.disabled_until>unixepoch()) END,(SELECT name FROM providers WHERE id=commands.provider_id)";
 fn command_row(row: libsql::Row) -> Result<Command> {
     Ok(Command {
         id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
@@ -408,6 +411,7 @@ fn command_row(row: libsql::Row) -> Result<Command> {
             .get::<Option<i64>>(15)?
             .map(|_| "download_client_backoff".to_owned()),
         suppression_until: row.get(15)?,
+        provider_name: row.get(16)?,
     })
 }
 async fn read_command(c: &Connection, id: Uuid) -> Result<Command> {
@@ -816,6 +820,7 @@ async fn queue(
             can_mark_failed: false,
             failed: false,
             association: None,
+            association_name: None,
             receipt_id: None,
             processing: None,
             client_actions: Vec::new(),
@@ -827,17 +832,18 @@ async fn queue(
             // rss_observed_remote_owned uniquely identifies the receipt within this client.
             let receipt = c
                 .query(
-                    "SELECT r.id,r.movie_id,e.episode_id,d.status,
+                    concat!("SELECT r.id,r.movie_id,e.episode_id,d.status,
                      EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id),
                      EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.client_revision AND p.enabled=1 AND p.implementation IN ('sabnzbd','nzbget'))
-                     AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)
+                     AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id),
+                     ", names::target_name_sql!("r.movie_id", "=e.episode_id"), "
                      FROM rss_candidates r
                      LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
                      LEFT JOIN download_processing d ON d.candidate_id=r.id
                      WHERE r.client_id=? AND r.observed_hash=? AND r.client_revision=?
                          AND r.media_type=? AND r.status='observed'
                          AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
-                     ORDER BY e.episode_id LIMIT 1",
+                     ORDER BY e.episode_id LIMIT 1"),
                     params![
                         q.provider_id.to_string(),
                         item.download.hash.as_str(),
@@ -857,6 +863,7 @@ async fn queue(
                     _ => None,
                 };
                 if item.association.is_some() {
+                    item.association_name = names::target(&row, 6)?;
                     item.failed = row.get(4)?;
                     item.can_mark_failed = command_id.is_some()
                         && !item.failed

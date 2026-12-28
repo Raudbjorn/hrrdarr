@@ -192,15 +192,17 @@ async function processingProjectionOverlays(owners,operations){
  for(const domain of ['tv','movies']){
   await ready(activity.getByLabel('Refresh media'));await activity.getByLabel('Refresh media').selectOption(domain);
   await processing.getByText('This import attempt has unresolved evidence. Check status before another action; this does not establish a specific filesystem failure.',{exact:true}).waitFor();
-  assert.equal(await processing.getByRole('button',{name:/^Resume import /}).count(),0);
+  assert.equal(await processing.getByRole('button',{name:/^Resume import of /}).count(),0);
   rows.set(domain,{...rows.get(domain),recovery_required:true});await read();
-  await ready(processing.getByRole('button',{name:`Resume import ${operations[domain].id}`,exact:true}));
+  // The button names the title (#326); its operation ID stays in the row.
+  await processing.getByText(`Import ${operations[domain].id}:`,{exact:false}).waitFor();
+  await ready(processing.getByRole('button',{name:/^Resume import of /}));
   await processing.getByText('The previous import attempt has no confirmed outcome. Check retained files and explicitly resume the same operation when ready.',{exact:true}).waitFor();
   rows.set(domain,{...rows.get(domain),resume_requested:true});await read();
   await processing.getByText('Resume requested; waiting for an import worker. The same operation will continue.',{exact:true}).waitFor();
-  assert.equal(await processing.getByRole('button',{name:/^Resume import /}).count(),0);
+  assert.equal(await processing.getByRole('button',{name:/^Resume import of /}).count(),0);
   rows.set(domain,{...rows.get(domain),status:'imported',import_phase:'complete',resume_requested:false,path_failure_code:'source_denied_precommit'});await read();
-  assert.equal(await processing.getByRole('button',{name:/^Resume import /}).count(),0);
+  assert.equal(await processing.getByRole('button',{name:/^Resume import of /}).count(),0);
   assert.equal(await processing.getByText(/denied access|unresolved evidence|previous import attempt/).count(),0);
  }
  assert.equal(writes.length,count,'Synthetic processing projections must never trigger an import/recovery write');
