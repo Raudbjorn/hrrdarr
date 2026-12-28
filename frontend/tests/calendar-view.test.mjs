@@ -15,6 +15,7 @@ import {
 	tvQuery,
 	movieQuery,
 	feedPath,
+	subscriptionUrl,
 	webcalUrl,
 	episodeCode,
 	tvStatus,
@@ -447,4 +448,16 @@ test('a zone missing from this browser falls back to UTC without changing the sa
   assert.equal(clock.fallback,true);
   assert.equal(clock.midnight('2026-11-01'),'2026-11-01T00:00:00+00:00');
   assert.equal(display.time_zone,'Unknown/Future');
+});
+
+test('subscription links use the application feed, its own filter names and the key last', () => {
+  const link = (domain, options = {}) => subscriptionUrl(domain, { ...defaultOptions(), ...options }, 'https://tv.example/media', 'k1');
+  assert.equal(link('tv'), 'https://tv.example/media/sonarr/feed/v3/calendar/Sonarr.ics?pastDays=7&futureDays=28&apikey=k1');
+  assert.equal(link('movies'), 'https://tv.example/media/radarr/feed/v3/calendar/Radarr.ics?pastDays=7&futureDays=28&apikey=k1');
+  const tv = new URL(link('tv', { unmonitored: true, premieresOnly: true, allDay: true, specials: false, tags: { tv: [3, 5], movies: [9] } })).searchParams;
+  assert.deepEqual(Object.fromEntries(tv), { pastDays: '7', futureDays: '28', tags: '3,5', unmonitored: 'true', premieresOnly: 'true', asAllDay: 'true', apikey: 'k1' });
+  const movies = new URL(link('movies', { unmonitored: true, moviesUnmonitored: false, allDay: true, releaseTypes: ['digital', 'physical'] })).searchParams;
+  assert.deepEqual(movies.getAll('releaseTypes'), ['digitalRelease', 'physicalRelease']);
+  assert.equal(movies.has('unmonitored') || movies.has('asAllDay'), false);
+  assert.equal(link('movies', { releaseTypes: [] }), null);
 });
