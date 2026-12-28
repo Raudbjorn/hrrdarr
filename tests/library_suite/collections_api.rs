@@ -2245,6 +2245,10 @@ async fn collection_first_fetch_coalesces_and_can_retry_one_failed_graph() -> Re
         .0,
         400
     );
+    // Fill the history with newer targeted jobs. Pruning must retain the full sweep deadline.
+    c.execute_batch("WITH RECURSIVE jobs(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM jobs WHERE n<100)
+        INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at,started_at,completed_at,collection_id)
+        SELECT printf('12345678-0000-0000-0000-%012d',n),'refresh_collections','manual','succeeded',0,n,n,n,1 FROM jobs").await?;
     let worker =
         commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
             .await
@@ -2252,6 +2256,12 @@ async fn collection_first_fetch_coalesces_and_can_retry_one_failed_graph() -> Re
     for _ in 0..4 {
         worker.step().await.unwrap();
     }
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_refresh_commands")
+            .await,
+        100
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM collection_refresh_commands WHERE collection_id IS NULL AND created_at=0").await,1);
     let failed = read().await.1;
     assert_eq!(failed["refresh_failed"], true, "{failed}");
     assert_eq!(failed["movies"].as_array().unwrap().len(), 2);

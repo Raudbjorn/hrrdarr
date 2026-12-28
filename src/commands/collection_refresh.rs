@@ -441,8 +441,15 @@ pub(super) async fn run(
         ],
     )
     .await?;
+    // The latest full sweep anchors the daily deadline even after a burst of targeted jobs.
     c.execute(
-        "DELETE FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled') AND id NOT IN (SELECT id FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled') ORDER BY created_at DESC,id DESC LIMIT ?)",
+        "DELETE FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled')
+         AND id NOT IN (
+            SELECT id FROM collection_refresh_commands WHERE status IN ('succeeded','failed','cancelled')
+            ORDER BY (id = (SELECT id FROM collection_refresh_commands
+                            WHERE collection_id IS NULL AND started_at IS NOT NULL AND completed_at IS NOT NULL
+                            ORDER BY completed_at DESC,id DESC LIMIT 1)) DESC,
+                     created_at DESC,id DESC LIMIT ?)",
         [RETAINED_TERMINAL],
     )
     .await?;
