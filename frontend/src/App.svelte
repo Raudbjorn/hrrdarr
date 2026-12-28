@@ -146,6 +146,7 @@
     // Returning from another workspace resumes its draft. Home within Library closes the detail.
     const next:Route = view==='library' && parsed.kind==='view' && parsed.view==='library' ? {kind:'collection',domain} : parsed;
     if (next.kind==='collection'||next.kind==='detail'||next.kind==='add') {
+      const returning = next.kind==='collection' && next.domain===domain && (selectionOwner || view!=='library');
       const nextId = next.kind==='detail' ? next.id : null;
       const changesOwner = next.domain!==domain || nextId!==(selectionOwner?.id??null);
       const closeAdd = adding && (next.kind!=='add'||next.domain!==domain);
@@ -170,6 +171,7 @@
       }
       adding=next.kind==='add';
       showView('library');
+      if (returning && !loading) void load(page?.offset ?? 0);
       if (next.kind==='detail' && (changesOwner || (!selected && !detailLoading))) void select(next.id);
     } else if (next.kind==='import-root' || (next.kind==='view' && next.view==='import-existing')) {
       if (importPanel && !importPanel.openRoot(next.kind==='import-root' ? next : null)) return false;
@@ -318,6 +320,9 @@
   let episodeDescending = $state(false);
   let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeOffset = $state(0), episodeId: number | null = $state(null);
   let loading = $state(false), detailLoading = $state(false), saving = $state(false), error = $state(''), notice = $state('');
+  let filePanel = $state<ReturnType<typeof MediaFilesPanel>>();
+  let filePollVersion = $state(0);
+  let pollError = $state('');
   let fileTarget = $state<{domain:MediaDomain;id:number;title:string}|null>(null);
   let fileWrite = $state<SettingsWriteState>('idle'), fileDirty = $state(false), fileDiscardVersion = $state(0);
   let manualWrite = $state<SettingsWriteState>('idle'), scanWrite = $state<SettingsWriteState>('idle');
@@ -540,14 +545,12 @@
     }
   }
   // A rename changes stored paths: reread detail and file lists without remounting the rename panel.
-  async function renamed() {
-    const current = selected, scope = domain;
-    if (!current || !fileTarget || fileTarget.domain !== scope || fileTarget.id !== current.id) return;
-    fileRefresh = {domain: scope, id: current.id, version: fileRefresh.version + 1};
-    const result = await getLibrary(scope, current.id);
-    if (!alive || !selected || selected.id !== current.id || domain !== scope || !result.ok) return;
-    selected = {...result.data,monitored:selected.monitored};
-    void load(page?.offset ?? 0);
+  function renamed() {
+    if (!selected || fileTarget?.domain !== domain || fileTarget.id !== selected.id) return;
+    ++importReadEpoch;
+    importVersions={...importVersions,[domain]:importVersions[domain]+1};
+    importDetailOwner={domain,id:selected.id};
+    fileRefresh={domain,id:selected.id,version:fileRefresh.version+1};
   }
   async function search() {
     if(libraryLocked)return;const version = ++searchVersion, scope = domain; searching = true; searched = false; results = []; choice = null; error = '';
@@ -661,20 +664,32 @@
     if(view==='library' && !libraryLocked && !loading && !detailLoading && !importRefreshing && !importRefreshError && importSeen[domain]!==importVersions[domain])
       untrack(()=>{void refreshImportObservations();});
   });
-  async function refreshImportObservations() {
+  const LIBRARY_POLL_MS = 10_000;
+  function pollLibrary() {
+    if (view==='library' && !document.hidden && !adding && !libraryLocked && !loading && !detailLoading &&
+        !importRefreshing && !importRefreshError && importSeen[domain]===importVersions[domain]) {
+      void refreshImportObservations(true);
+    }
+  }
+  async function refreshImportObservations(background = false) {
     const scope=domain, revision=importVersions[scope], list=listVersion, detail=detailVersion, writes=importReadEpoch;
-    const owner=importDetailOwner?.domain===scope && selected?.id===importDetailOwner.id?selected.id:null;
+    const owner=background ? selected?.id ?? null : importDetailOwner?.domain===scope && selected?.id===importDetailOwner.id?selected.id:null;
     const offset=episodeOffset; importRefreshing=true; importRefreshError='';
-    const [collection,item,rows]=await Promise.all([
+    const [collection,item,rows,filesChanged]=await Promise.all([
       listLibrary(scope,page?.offset??0,libraryQuery()), owner===null?null:getLibrary(scope,owner),
       owner===null || scope!=='tv'?null:listEpisodes(owner,offset,episodeDescending),
+      background && owner!==null ? filePanel?.pollFiles() : false,
     ]);
     if(!alive)return;
     importRefreshing=false;
-    if(scope!==domain || libraryLocked || detailLoading || list!==listVersion || detail!==detailVersion || writes!==importReadEpoch)return;
+    if(scope!==domain || (background && view!=='library') || libraryLocked || detailLoading || list!==listVersion || detail!==detailVersion || writes!==importReadEpoch)return;
     if(!collection.ok || (item && !item.ok) || (rows && !rows.ok)) {
-      importRefreshError=[collection,item,rows].flatMap(result=>result && !result.ok?[result.error]:[]).join(' '); return;
+      const reason=[collection,item,rows].flatMap(result=>result && !result.ok?[result.error]:[]).join(' ');
+      if(background) pollError=reason; else importRefreshError=reason;
+      return;
     }
+    pollError='';
+    if(filesChanged && scope==='movies') ++filePollVersion;
     page=collection.data; importSeen={...importSeen,[scope]:revision};
     if(owner!==null && selected?.id===owner && item?.ok) {
       // Refresh import observations without replacing local library settings or file drafts.
@@ -702,8 +717,10 @@
     applyHash();
     if (!loading) void load();
     void offerSetup();
+    const poll = window.setInterval(pollLibrary, LIBRARY_POLL_MS);
     window.addEventListener('hashchange',applyHash);
     return () => {
+      window.clearInterval(poll);
       window.removeEventListener('hashchange',applyHash);
       alive=false; ++listVersion; ++detailVersion; ++searchVersion; ++profileVersion;
     };
@@ -829,7 +846,7 @@
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
         {#if domain === 'movies'}
           <!-- What a movie page is opened for comes first; facts, credits and maintenance follow. -->
-          <MovieFileStatus movieId={selected.id} count={selected.statistics.file_count} refreshVersion={movieFileVersion.id===selected.id?movieFileVersion.version:0} />
+          <MovieFileStatus movieId={selected.id} count={selected.statistics.file_count} refreshVersion={filePollVersion+(movieFileVersion.id===selected.id?movieFileVersion.version:0)} />
           <button class="primary" onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>Search movie releases</button>
           {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{/if}
           {@render releaseSearch()}
@@ -947,7 +964,7 @@
         {/if}
       {:else if !detailLoading}<div class="empty">{#if route.kind==='detail'}<h2>Title unavailable</h2><a href={libraryHash(domain)}>Return to Library</a>{:else}<h2>Select a title</h2><p>Review monitoring, inspect episodes and import an existing media file.</p>{/if}</div>{/if}
       {#if fileTarget}<div hidden={view!=='library' || detailLoading || !selected || selected.id!==fileTarget.id || domain!==fileTarget.domain}>
-        <MediaFilesPanel target={fileTarget} active={view==='library' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain}
+        <MediaFilesPanel bind:this={filePanel} target={fileTarget} active={view==='library' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain}
           relatedWrite={fileRelatedWrite} discardVersion={fileDiscardVersion} refreshVersion={fileRefresh.domain===fileTarget.domain && fileRefresh.id===fileTarget.id?fileRefresh.version:0} onwrite={state=>{if(state!=='idle')++importReadEpoch;fileWrite=state;}} ondirty={dirty=>fileDirty=dirty} onsaved={filesSaved} ondeleted={filesDeleted} />
       </div>{/if}
       {#if selected && !detailLoading && view === 'library' && domain === 'movies'}
@@ -962,6 +979,7 @@
   </div>
   </div>
   <div hidden={view!=='library'}>
+    {#if pollError}<p role="status">Library data may be out of date. Retrying automatically. {pollError}</p>{/if}
     {#if importRefreshError}<p role="alert">Library changes were saved, but the refresh failed: {importRefreshError}</p><button disabled={libraryLocked || importRefreshing} onclick={()=>importRefreshError=''}>Retry library refresh</button>{/if}
     <details bind:open={manualOpen}><summary>Manual import</summary>
     <ImportPanel bind:this={importEditor} onrestore={()=>manualOpen=true} {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
