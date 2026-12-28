@@ -74,7 +74,15 @@
       case 'mapping_local_directory_unavailable':
         return 'The local folder must exist and be accessible to hrrdarr.';
       case 'invalid_mapping_request':
-        return 'Enter a client host without a scheme or port and absolute paths.';
+        return 'Enter a client host and a path.';
+      case 'invalid_mapping_host':
+        return 'Enter the client host without a scheme, port or path.';
+      case 'invalid_mapping_remote_path':
+        return 'Enter the remote directory as an absolute path, such as /downloads, C:\\Downloads or \\\\server\\share.';
+      case 'invalid_mapping_local_path':
+        return 'Enter the local directory as an absolute path outside system folders.';
+      case 'mapping_local_directory_protected':
+        return "The local folder cannot be hrrdarr's data folder or be inside a library folder or recycle bin. Choose the folder where completed downloads arrive.";
       default:
         return fallback;
     }
@@ -94,6 +102,8 @@
     busy = writing = true;
     notice = error = '';
     preview = null;
+    // Host names never contain spaces; paths can.
+    if (!remove) host = host.trim();
     const input: MappingInput = { host, remote_path: remote, local_path: local };
     const result =
       remove && row
@@ -121,7 +131,7 @@
         uncertain === 'delete' && selected
           ? await fetchMapping(domain, selected.id)
           : await lookupMapping(domain, { host, remote_path: remote, local_path: local });
-      if (!result.ok && result.code !== 'mapping_not_found' && result.code !== 'invalid_mapping_request') {
+      if (!result.ok && result.code !== 'mapping_not_found' && result.status !== 400) {
         error = result.error;
         return;
       }

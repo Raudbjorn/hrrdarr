@@ -6,7 +6,7 @@ Completed Download Handling defaults on per media domain and provisions persiste
 
 Within each client and domain, a refresh records failures before queuing completions in the same transaction. Only completions matching a trusted receipt's client UUID, tracking revision, domain and remote download ID can enter automatic processing. A later completed status cannot revive a failed receipt. Unassociated, pre-existing and uncertain submissions cannot import. `POST /api/v1/download-processing` admits up to 100 unique receipt UUIDs atomically. It accepts the captured provider revision, domain and receipt IDs; repeated requests retain the same receipt and operation.
 
-Bulk client edits reconcile all saved scopes in the same transaction, including inherited, explicit and suppressed schedules. Queue reports a schedule stopped by a provider change. Migration 0180 requests startup reconciliation for schedules carrying that error.
+Bulk client edits reconcile all saved scopes in the same transaction, including inherited, explicit and suppressed schedules. Queue reports a schedule stopped by a provider change. Migration 0181 requests startup reconciliation for schedules carrying that error.
 
 A bulk eligibility-tag edit still increments the provider revision for concurrent editors. For receipts already observed at the time of each edit, a contiguous run of tag-only bulk edits preserves tracking across those revisions. The original submission and attempt revisions remain unchanged. Any intervening non-tag save ends that continuity. Prior edits cannot be inferred from an old database. Already queued imports remain subject to their captured policy revision.
 
