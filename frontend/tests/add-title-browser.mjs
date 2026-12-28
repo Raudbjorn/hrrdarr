@@ -16,7 +16,7 @@ const server = await createServer({ root, cacheDir, configFile: false, logLevel:
 const results = domain => Array.from({ length: 20 }, (_, i) => ({
   media_type: domain, external_id: 700 + i, title: `Same name ${i + 1}`, year: 2000 + i, imdb_id: null,
   overview: i === 19 ? 'The one about the harbor.' : 'x '.repeat(200), studio: i === 19 ? 'Harbor Net' : null, status: i === 19 ? 'in_cinemas' : null,
-  poster: null, library_id: i === 3 ? 44 : null,
+  poster: i === 19 ? `/api/v1/artwork/${domain === 'tv' ? 'series' : 'movie'}/719/poster` : null, library_id: i === 3 ? 44 : null,
 }));
 let browser;
 try {
@@ -37,6 +37,7 @@ try {
     }
     const lookup = pathname.match(/^\/api\/v1\/(tv\/series|movies)\/lookup$/);
     if (lookup) return route.fulfill({ json: results(lookup[1] === 'movies' ? 'movies' : 'tv') });
+    if (pathname.startsWith('/api/v1/artwork/')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"/>' });
     if (/\/tags(\/detail)?$/.test(pathname)) return route.fulfill({ json: [] });
     return route.fulfill({ json: { items: [], total: 0, limit: 50, offset: 0 } });
   });
@@ -55,6 +56,7 @@ try {
       assert.equal(await list.locator('li[data-result]').count(), 20);
       await last.getByText('Harbor Net · in cinemas', { exact: true }).waitFor();
       await last.getByText('The one about the harbor.', { exact: true }).waitFor();
+      assert.match(await last.locator('img').getAttribute('src'), /\/artwork\/(series|movie)\/719\/poster/);
       const owned = list.getByRole('link', { name: /^Already in your library/ });
       assert.equal(await owned.count(), 1);
       assert.match(await owned.getAttribute('href'), domain === 'TV' ? /tv.*44/ : /movies.*44/);
