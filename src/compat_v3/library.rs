@@ -307,7 +307,12 @@ impl Pages {
             return Err(unavailable());
         }
         if self.limit == 1 {
-            return Err(too_large());
+            return Err(Failure::because(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "item_too_large",
+                "One item in this list is too large to return, whatever else is selected",
+                None,
+            ));
         }
         self.limit /= 2;
         Ok(())

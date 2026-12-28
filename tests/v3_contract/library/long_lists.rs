@@ -97,6 +97,7 @@ async fn unpaged_lists_return_every_match_in_large_libraries() -> Result<(), Err
     )
     .await?;
     let route = format!("{base}/sonarr/api/v3/episode?seriesId=1");
-    response(&client, &route, 413).await;
+    let refusal = response(&client, &route, 413).await;
+    assert_eq!(refusal["errorCode"], "item_too_large");
     Ok(())
 }

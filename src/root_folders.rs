@@ -777,10 +777,11 @@ mod tests {
             insert(&db, MediaDomain::Tv, input(), i64::MAX).await,
             Err(Error(StatusCode::CONFLICT, "root_registration_busy"))
         ));
-        assert!(matches!(
-            add_for_client(&db, MediaDomain::Movies, input()).await,
-            Err(StatusCode::CONFLICT)
-        ));
+        assert!(
+            add_for_client(&db, MediaDomain::Movies, input())
+                .await
+                .is_err_and(|refusal| refusal.status() == StatusCode::CONFLICT)
+        );
         drop(permit);
         // Both retries must create a new root, proving neither busy request committed.
         assert!(
