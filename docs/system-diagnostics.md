@@ -127,6 +127,14 @@ timestamps. The application renders messages from those codes. Startup capture
 records the running package's numeric version without environment values or
 raw host output. No previous history is reconstructed.
 
+Migration 0177 omits routine automatic download refresh starts and successes
+from Events and the downloadable log. Retries, failures, cancellations and
+success after a retry remain visible. A successful poll also records recovery
+if the previous retained success or failure for that client revision and
+media domain was a failure. Manual activity, including a manual request
+joined to an automatic refresh, remains visible from the request onward.
+Command history and existing events are unchanged.
+
 Updates are operator-managed. Observations record package versions seen at
 startup, including repeats. They do not establish a release date, installation
 time, current upstream version or an actual upgrade. External package manager logs
