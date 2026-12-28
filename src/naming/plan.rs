@@ -783,8 +783,8 @@ fn series_folder_name(
 pub(crate) struct TitleFolders {
     domain: MediaDomain,
     template: Template,
-    /// No format is saved, so a title without a year leaves the brackets out.
-    default: bool,
+    /// Used for a movie without a year when no format is saved, so that no empty brackets remain.
+    undated: Option<Template>,
     replace: bool,
     colon: super::ColonReplacement,
     custom: Option<String>,
@@ -811,11 +811,12 @@ impl TitleFolders {
         let colon = super::colon_from_db(&row.get::<String>(2)?).map_err(|_| config_error())?;
         let custom = row.get::<Option<String>>(3)?;
         super::validate_common(colon, custom.as_deref()).map_err(|_| config_error())?;
+        let parse = |format| render::parse(field, format).map_err(|_| config_error());
+        let undated = domain == MediaDomain::Movies && format.is_none();
         Ok(Self {
             domain,
-            template: render::parse(field, format.as_deref().unwrap_or(default))
-                .map_err(|_| config_error())?,
-            default: format.is_none(),
+            template: parse(format.as_deref().unwrap_or(default))?,
+            undated: undated.then(|| parse("{Movie Title}")).transpose()?,
             replace: row.get::<i64>(1)? == 1,
             colon,
             custom,
@@ -837,14 +838,13 @@ impl TitleFolders {
                     revision: None,
                     custom_formats: vec![],
                 };
-                render::render(&self.template, RenderFacts::Movie(&facts), &config)
+                let undated = self.undated.as_ref().filter(|_| year.is_none());
+                let template = undated.unwrap_or(&self.template);
+                render::render(template, RenderFacts::Movie(&facts), &config)
             }
         };
         // A title's folder is one level below its root folder.
-        name.ok().map(|name| match name.strip_suffix(" ()") {
-            Some(bare) if self.default && year.is_none() => bare.to_owned(),
-            _ => name,
-        }).filter(|name| !name.contains('/')).ok_or_else(|| {
+        name.ok().filter(|name| !name.contains('/')).ok_or_else(|| {
             err(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "title_folder_unavailable",
@@ -1319,7 +1319,7 @@ mod title_folder_tests {
             assert_eq!(folders.name(title, Some(2018)).unwrap(), dated);
             assert_eq!(folders.name(title, None).unwrap(), undated);
             assert_eq!(
-                folders.name("///", None).unwrap_err().1,
+                folders.name("...", None).unwrap_err().1,
                 "title_folder_unavailable"
             );
         }
