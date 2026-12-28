@@ -62,8 +62,11 @@
 
   async function toggle(key: 'retry' | 'blocklist') {
     if (!policy || locked || reading || writing || policy.provider_revision !== provider.revision) return;
+    // Until the settings are saved once, a failed title is blocked only at the indexer it came from.
+    const widens = policy.revision === null && (key === 'blocklist' ? !policy.blocklist : policy.blocklist)
+      ? ' From then on, a failed title is blocked at every indexer, not only at the one it came from.' : '';
     const action = key === 'retry' ? 'automatic replacement searches' : 'title blocklisting';
-    if (!window.confirm(`${policy[key] ? 'Disable' : 'Enable'} ${action} for future ${media === 'tv' ? 'TV' : 'movie'} failures on ${provider.name}?`)) return;
+    if (!window.confirm(`${policy[key] ? 'Disable' : 'Enable'} ${action} for future ${media === 'tv' ? 'TV' : 'movie'} failures on ${provider.name}?${widens}`)) return;
     writing = true;
     onbusy(true);
     notice = error = '';

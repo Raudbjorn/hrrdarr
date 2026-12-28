@@ -208,7 +208,7 @@
                     <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
                   {/if}
                   {#if item.failed}
-                    <small>Another release can be downloaded for this target. <a href={hashFor('providers')}>Failure settings</a></small>
+                    <small>This failed download no longer holds its target. <a href={hashFor('providers')}>Failure settings</a></small>
                   {/if}
                   {#if item.can_replace}
                     <button type="button" disabled={disabled || busy || marking} aria-label={`Search for a replacement for ${item.download.name}`} onclick={() => replace(snapshot,item)}>Search for replacement</button>

@@ -766,6 +766,46 @@ async fn rss_stops_after_too_many_failed_downloads_of_a_title() {
     }
 }
 
+/// #450: a failed pack is searched for by episode, without those nobody monitors.
+#[tokio::test]
+async fn a_failed_pack_gets_a_replacement_search_for_each_monitored_episode() {
+    let case = CapacityCase::new().await;
+    let done = case.run("tv").await;
+    assert_eq!(done["observed"], 1, "{done}");
+    // The feed has single episodes only, so widen the receipt it left.
+    case.c
+        .execute_batch(
+            "DROP TRIGGER rss_episode_insert; DROP TRIGGER rss_selected_episode_insert;
+             UPDATE series SET monitored=1;
+             UPDATE episodes SET monitored=0;
+             INSERT INTO episodes(id,series_id,season,number,title,monitored)
+               SELECT e.id+900+n.value,e.series_id,e.season,e.number+900+n.value,'More',1
+               FROM rss_candidate_episodes x JOIN episodes e ON e.id=x.episode_id, json_each('[1,2]') n;
+             INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)
+               SELECT x.candidate_id,x.series_id,e.id FROM rss_candidate_episodes x JOIN episodes e ON e.title='More';
+             INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+               SELECT id,unixepoch(),0,1,'pending' FROM rss_candidates WHERE media_type='tv' AND status='observed';",
+        )
+        .await
+        .unwrap();
+    for _ in 0..16 {
+        if scalar(&case.c, "SELECT count(*) FROM search_commands").await > 0 {
+            break;
+        }
+        case.driver.step().await.unwrap();
+    }
+    let searched = "SELECT count(*) FROM search_commands s JOIN episodes e ON e.id=s.requested_episode_id WHERE e.title='More' AND s.mode='automatic'";
+    assert_eq!(scalar(&case.c, searched).await, 2);
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM search_commands").await,
+        2
+    );
+    assert_eq!(
+        scalar(&case.c, "SELECT count(*) FROM download_failures f JOIN search_commands s ON s.id=f.command_id WHERE f.replacement='admitted'").await,
+        1
+    );
+}
+
 #[tokio::test]
 async fn observed_receipts_allow_fresh_rss_and_replay_then_recover_across_pages() {
     let case = CapacityCase::new().await;
