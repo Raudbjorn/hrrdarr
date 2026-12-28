@@ -118,6 +118,19 @@ hidden/unmounted, and stops on completion/errors. Stale detail/search responses
 are ignored after selection or domain changes. Labels, native buttons, visible
 focus and responsive layouts support keyboard and narrow-screen use.
 
+## Remove titles
+
+Choose **Remove from library** on a series or movie, or select titles in
+the library and choose **Remove selected from library**. Review the titles
+and paths. Keeping the files is the default. You can also exclude the titles
+from import lists to prevent them from being added again.
+
+With up to 50 associated files, the dialog offers recycling when a bin is
+configured and permanent deletion otherwise. Use the file editor first for
+larger selections. Permanent deletion cannot be undone. If a request fails,
+check the library and file history before retrying. [Removal details](library-api.md#confirmed-removal-with-file-and-exclusion-choices)
+explain which changes can remain after a failure.
+
 ## Development connection
 
 The Vite server proxies `/api` only when `HRRDARR_API_ORIGIN` explicitly supplies

@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import { onReconnect } from './connection';
   import {getHistory} from './api';
   import SavedViews from './SavedViews.svelte';
   import type {HistoryQuery} from './api.generated';
@@ -42,7 +43,7 @@
   function go(offset:number|null){if(offset===null||!applied||loading)return;form.offset=String(offset);void run({...applied,offset});}
   function retry(){void run(attempted);}
   function restore(saved:HistoryForm){form=saved;apply();}
-  onMount(()=>{void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});return()=>{alive=false;++epoch;};});
+  onMount(()=>{void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});const forget=onReconnect(()=>{if(!loading)void run(applied??attempted);});return()=>{forget();alive=false;++epoch;};});
 </script>
 <section class="history" aria-label="History" aria-busy={loading}>
   <p>Read-only history of native imports, deletions and events from uploaded Sonarr/Radarr snapshots. Nothing here can be changed.</p>

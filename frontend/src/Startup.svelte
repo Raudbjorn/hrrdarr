@@ -3,6 +3,7 @@
   import App from './App.svelte';
   import { authStatus, enableInstalledSession, rememberSessionProof, resumeInstalledSession, getUiSettings, resetOwner, setupOwner, signIn, signInBasic, signOut, startOidc } from './lib/api';
   import type { AuthStatus } from './lib/api.generated';
+  import { onReconnect, watchConnection } from './lib/connection';
 
   const { installed }: { installed: boolean } = $props();
   type Stage = 'checking' | 'unavailable' | 'setup' | 'reset' | 'login' | 'loading' | 'ready' | 'leaving';
@@ -15,6 +16,7 @@
   let setupToken = $state('');
   let message = $state('');
   let busy = $state(false);
+  let away = $state(false);
   let initialSettings = $state.raw<Awaited<ReturnType<typeof getUiSettings>>>();
   let generation = 0;
   let resetField = $state<HTMLInputElement>();
@@ -173,6 +175,10 @@
   onMount(() => {
     if (installed) void check();
     else loadPreferences();
+    const unwatch = watchConnection(next => { away = next; });
+    // A restart ends the session. Any signed-in read then opens the sign-in form.
+    const forget = onReconnect(() => { if (stage === 'ready') void getUiSettings(); });
+    return () => { unwatch(); forget(); };
   });
 </script>
 
@@ -181,6 +187,10 @@
     <title>{stage === 'reset' ? 'Reset administrator' : stage === 'setup' ? 'Set up administrator' : 'Sign in'} · hrrdarr</title>
   {/if}
 </svelte:head>
+
+<div class="connection" role="status">
+  {#if away}<p>Can’t reach hrrdarr. Retrying… {#if stage === 'ready'}Information on this page may be out of date.{/if}</p>{/if}
+</div>
 
 {#if stage === 'ready' && initialSettings}
   <App {initialSettings} account={installed ? { username, logout } : undefined} />
@@ -233,6 +243,8 @@
 {/if}
 
 <style>
+  .connection{position:sticky;top:0;z-index:20}
+  .connection p{padding:.6rem 1rem;text-align:center;font-weight:600;color:#4a2c00;background:#ffe3a8;border-bottom:1px solid #b7791f}
   .access{display:grid;place-items:center;min-height:100dvh;padding:1.25rem}
   section{width:min(100%,26rem);min-width:0;padding:clamp(1.25rem,5vw,2rem);background:white;border:1px solid #cbd5de;border-radius:.5rem}
   .wordmark{font-size:1.35rem;font-weight:800;letter-spacing:-.06em;color:var(--link, #245ba8)}

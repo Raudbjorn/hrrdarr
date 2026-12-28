@@ -583,6 +583,11 @@ async fn deleted_snapshot_profile_keeps_provenance_and_exact_upload_conflicts() 
         let mut original = read(&client, &base, media, id).await;
         original.as_object_mut().unwrap().remove("id");
         original.as_object_mut().unwrap().remove("media_type");
+        let revision = original
+            .as_object_mut()
+            .unwrap()
+            .remove("revision")
+            .unwrap();
         c.execute(
             "UPDATE library_settings SET quality_profile_id=NULL WHERE quality_profile_id=?",
             [id],
@@ -591,7 +596,10 @@ async fn deleted_snapshot_profile_keeps_provenance_and_exact_upload_conflicts() 
         .unwrap();
         let maps = count(&c, "snapshot_mappings").await;
         let response = client
-            .delete(format!("{base}/api/v1/{media}/quality-profiles/{id}"))
+            .delete(format!(
+                "{base}/api/v1/{media}/quality-profiles/{id}?revision={}",
+                revision.as_str().unwrap()
+            ))
             .send()
             .await
             .unwrap();

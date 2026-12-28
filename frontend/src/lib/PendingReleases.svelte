@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { onReconnect } from './connection';
   import type { ApiPage, MediaDomain, RssCandidate } from './api.generated';
   import { grabPending, pendingQueue } from './api';
 
@@ -48,7 +49,7 @@
         : ' Refresh pending releases before trying again.');
     }
   }
-  onMount(() => { void refresh(); });
+  onMount(() => { void refresh(); return onReconnect(() => { if (!error) void refresh(page?.offset); }); });
 </script>
 
 <section aria-label={`${label} pending releases`}>

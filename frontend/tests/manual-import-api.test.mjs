@@ -50,7 +50,7 @@ test('lost admission and cancel responses are returned without automatic resubmi
   for (const invoke of [() => createManualImportCommands({operation_ids: [operation], priority: 'normal'}), () => cancelManualImportCommand(command)]) {
     let calls = 0;
     await withFetch(async () => { calls++; throw new Error('Response lost'); }, async () => {
-      assert.deepEqual(await invoke(), {ok: false, error: 'Response lost'});
+      assert.deepEqual(await invoke(), {ok: false, error: 'The connection to hrrdarr was lost before it answered.'});
     });
     assert.equal(calls, 1);
   }
