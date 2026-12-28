@@ -135,9 +135,10 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
                         row.extend(std::iter::repeat_n(libsql::Value::Null, 5));
                     }
                     // 0166 appends original title, overview, ratings and translations,
-                    // all unknown until the next movie refresh.
+                    // all unknown until the next movie refresh. So are the regional
+                    // certifications and localized plots that 0189 appends.
                     if *table == "movie_metadata" {
-                        for _ in 0..4 {
+                        for _ in 0..6 {
                             row.push(libsql::Value::Null);
                         }
                     }

@@ -443,7 +443,8 @@ async fn usage(c: &Connection, t: Tag) -> Result<Detail> {
     let mut auto_tagging_ids = Vec::new();
     let mut rows = c
         .query(
-            "SELECT rule_id FROM autotagging_rule_tags WHERE tag_id=? ORDER BY rule_id LIMIT 257",
+            "SELECT rule_id FROM autotagging_rule_tags WHERE tag_id=?1
+             UNION SELECT rule_id FROM autotagging_tested_tags WHERE tag_id=?1 ORDER BY rule_id LIMIT 257",
             [t.id],
         )
         .await?;

@@ -7,7 +7,7 @@ import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome, ConsumerRetry, ConsumerRetried } from './api.generated';
 import type { Mapping, MappingInput, MappingUpdate, ResolveInput, Resolution } from './api.generated';
-import type { AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
+import type { AccountChange, AuthLogin, AuthSetup, AuthStatus, OidcStart } from './api.generated';
 import type { ApplicationKeyList, ApplicationKeyChange, ApplicationKeyStatus, ApplicationKeyIssued, KeyApplication } from './api.generated';
 import type { CalendarPage, MovieCalendarEntry, TvCalendarEntry } from './api.generated';
 import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, LibraryTotals, LibraryTotalsQuery, SystemRoot, SystemStatus, UiSettings } from './api.generated';
@@ -62,21 +62,35 @@ async function request<T>(path: string, body?: unknown, method?: 'POST' | 'PUT' 
 // until the user signs in again. In-flight calls cannot expire a newer session.
 type InstalledSession = { csrf: string | null; expired: () => void };
 let installedSession: InstalledSession | undefined;
-const PROOF_KEY = 'hrrdarr.session-proof';
+// Every tab of this address shares one session: the browser has one session cookie, and its proof
+// is kept in origin-scoped storage. Another service on this host receives the cookie, because
+// cookies ignore ports, but cannot read the proof. A base path has its own cookie and its own proof.
+export const sessionProofKey = () => 'hrrdarr.session-proof' + appBase();
+const PENDING_KEY = 'hrrdarr.oidc-proof';
 
-export function rememberSessionProof(token: string | null): boolean {
+export function sharedProof(): string | null {
+  try { return localStorage.getItem(sessionProofKey()); } catch { return null; }
+}
+// Blocked storage keeps the session in this tab and requires a new login after reload.
+export function shareSessionProof(proof: string) {
+  try { localStorage.setItem(sessionProofKey(), proof); } catch { /* This tab still has it. */ }
+}
+// Another tab may have signed in since. Only the proof that failed or was signed out is removed.
+export function forgetSessionProof(proof: string | null) {
+  try { if (proof && localStorage.getItem(sessionProofKey()) === proof) localStorage.removeItem(sessionProofKey()); }
+  catch { /* Nothing was stored. */ }
+}
+
+// The proof of an unfinished external sign-in belongs to the tab that started it.
+export function rememberPendingProof(proof: string | null): boolean {
   try {
-    if (token) sessionStorage.setItem(PROOF_KEY, token);
-    else sessionStorage.removeItem(PROOF_KEY);
+    if (proof) sessionStorage.setItem(PENDING_KEY, proof);
+    else sessionStorage.removeItem(PENDING_KEY);
     return true;
   } catch { return false; }
 }
-
-export function resumeInstalledSession(expired: () => void) {
-  let proof = null;
-  // Blocked tab storage requires a new login after reload.
-  try { proof = sessionStorage.getItem(PROOF_KEY); } catch { proof = null; }
-  enableInstalledSession(proof, expired);
+export function pendingProof(): string | null {
+  try { return sessionStorage.getItem(PENDING_KEY); } catch { return null; }
 }
 
 export function enableInstalledSession(csrf: string | null, expired: () => void) {
@@ -95,6 +109,8 @@ export function signInBasic(input: AuthLogin) {
   return send<AuthStatus>('/api/v1/auth/basic', { method: 'POST', headers: { authorization } }, 'POST', true, REQUEST_TIMEOUT_MS);
 }
 export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
+
+export const changeAccount = (input: AccountChange) => request<AuthStatus>('/api/v1/auth/account', input, 'POST', true);
 
 export const listApplicationKeys = () => request<ApplicationKeyList>('/api/v1/auth/keys', undefined, undefined, true);
 export const rotateApplicationKey = (app: KeyApplication, input: ApplicationKeyChange) =>
@@ -146,13 +162,15 @@ async function fetchApi(path: string, init: RequestInit, timeout: number, wait =
 
 async function fetchOnce(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
   const session = installedSession;
+  // Another tab may have replaced the shared session before its storage event arrives here.
+  const csrf = session?.csrf ? (path === '/api/v1/auth/status' ? session.csrf : sharedProof() ?? session.csrf) : null;
   const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup' ||
     path === '/api/v1/auth/reset' || path === '/api/v1/auth/basic' || path === '/api/v1/auth/oidc';
   if (session) {
-    if (!session.csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
+    if (!csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
     const headers = new Headers(init.headers);
-    if (session.csrf && (!publicAuth || path === '/api/v1/auth/status')) {
-      headers.set('X-CSRF-Token', session.csrf);
+    if (csrf && (!publicAuth || path === '/api/v1/auth/status')) {
+      headers.set('X-CSRF-Token', csrf);
     }
     init = { ...init, headers, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
   }
@@ -160,6 +178,9 @@ async function fetchOnce(path: string, init: RequestInit, timeout: number): Prom
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
   const response = await fetch(appBase() + path, { ...init, signal });
   if (response.status === 401 && session && session === installedSession && !publicAuth) {
+    const shared = sharedProof();
+    if (shared && shared !== csrf) return { ok: false, status: 401, error: 'You signed in again in another tab. Try again.' };
+    forgetSessionProof(csrf);
     installedSession = { ...session, csrf: null };
     session.expired();
     return { ok: false, status: 401, error: 'Your session ended. Sign in again.' };
@@ -167,7 +188,7 @@ async function fetchOnce(path: string, init: RequestInit, timeout: number): Prom
   return {ok:true, data:response};
 }
 
-// Native image and download links cannot send the tab proof.
+// Native image and download links cannot send the session proof.
 export function installedFiles() { return !!installedSession; }
 
 export async function fileBlob(path: string, signal?: AbortSignal, wait = true): Promise<Blob | null> {
@@ -900,7 +921,7 @@ export const listHealthCommands = (scope:HealthScope='all',offset=0,status:Comma
 };
 export const getHealthCommand = (id:string) => validOperation(id)?request<HealthCommand>(`/api/v1/health/commands/${id}`,undefined,undefined,true):invalidHealth<HealthCommand>();
 export const cancelHealthCommand = (id:string) => validOperation(id)?request<HealthCommand>(`/api/v1/health/commands/${id}/cancel`,undefined,'POST',true):invalidHealth<HealthCommand>();
-// Native EventSource cannot send the installed session's tab proof. Use the
+// Native EventSource cannot send the installed session's proof. Use the
 // same authenticated GET as the snapshot and keep credentials out of the URL.
 export async function openHealthEvents(after:number,signal:AbortSignal):Promise<Result<Response>> {
   if(!healthOffset(after,Number.MAX_SAFE_INTEGER))return invalidHealth<Response>();

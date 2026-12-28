@@ -26,7 +26,7 @@ pub fn implementation() -> Implementation {
         // Sonarr's and Radarr's MinRefreshInterval for the Plex watchlist (6 h).
         min_interval_minutes: 360,
         fields: fields,
-        available: true,
+        discontinued: None,
     }
 }
 fn fields() -> Vec<Field> {

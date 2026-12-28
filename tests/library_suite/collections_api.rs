@@ -2314,3 +2314,28 @@ async fn collection_first_fetch_coalesces_and_can_retry_one_failed_graph() -> Re
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn collections_sort_without_articles_and_keep_imported_sort_titles() -> Result<(), Error> {
+    let h = idle_harness(None).await?;
+    let c = h.db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO movie_collections(id,tmdb_id,title,sort_title) VALUES
+           (1,901,'The Saga',NULL),(2,902,'Quest',NULL),(3,903,'A Bridge','zz bridge'),
+           (4,904,'An Arc',''),(5,905,'the matrix',NULL);",
+    )
+    .await?;
+    let mut seen = Vec::new();
+    for offset in 0..5 {
+        let path = format!("/api/v1/movies/collections?limit=1&offset={offset}");
+        let (status, page) = h.call("GET", &path, None).await;
+        assert_eq!(status, 200, "{page}");
+        seen.push(page["items"][0]["title"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        seen,
+        ["An Arc", "the matrix", "Quest", "The Saga", "A Bridge"]
+    );
+    h.finish().await;
+    Ok(())
+}

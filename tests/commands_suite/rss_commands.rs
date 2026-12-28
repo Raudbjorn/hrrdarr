@@ -951,7 +951,10 @@ fn assert_candidate_limit(command: &Value) {
 async fn rejected_feed_matches_are_display_only() {
     let case = CapacityCase::new().await;
     case.c
-        .execute("DELETE FROM release_delay_policies", ())
+        .execute(
+            "UPDATE quality_profile_policies SET min_format_score=1,cutoff_format_score=1",
+            (),
+        )
         .await
         .unwrap();
     for media in ["tv", "movies"] {
@@ -967,6 +970,11 @@ async fn rejected_feed_matches_are_display_only() {
         let row = &page["items"][0];
         assert_eq!(row["target"]["media_type"], media, "{row}");
         assert_eq!(row["target_name"]["title"], "Harbor");
+        let reasons = row["reasons"].as_array().unwrap();
+        assert!(
+            reasons.contains(&json!("custom_format_minimum_score")),
+            "{row}"
+        );
         if media == "tv" {
             assert_eq!(row["target"]["episode_ids"], json!([1]));
             assert_eq!(row["target_name"]["episodes"][0]["number"], 1);

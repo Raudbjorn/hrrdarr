@@ -71,7 +71,7 @@ pub fn implementation() -> Implementation {
         default_interval_minutes: MIN_INTERVAL_MINUTES,
         min_interval_minutes: MIN_INTERVAL_MINUTES,
         fields: fields,
-        available: true,
+        discontinued: None,
     }
 }
 fn fields() -> Vec<Field> {

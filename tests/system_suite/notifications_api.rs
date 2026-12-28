@@ -18,6 +18,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Fields of a read notification that only the server sets, so a client strips them before it
+/// writes the row back. `authorization` came with the Trakt account connection (#125), the script
+/// warning and held deliveries with #561.
+const SERVER_FIELDS: [&str; 8] = [
+    "id",
+    "secrets_configured",
+    "authorization",
+    "script_warning",
+    "held_count",
+    "oldest_held_at",
+    "created_at",
+    "updated_at",
+];
+
 const KEY_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const FIXED_ORIGINS: &[&str] = &[
     "https://api.trakt.tv",
@@ -3424,15 +3438,7 @@ async fn a_saved_trigger_the_destination_drops_is_reported_off_and_never_deliver
     // Saving the row as read succeeds, because the masked trigger is not resent, and clears it.
     let mut edit = read.clone();
     edit["secrets"] = json!({});
-    // `authorization` joined the read-only fields with the Trakt account connection (#125); like
-    // the others it is server state, so a client strips it before writing the row back.
-    for k in [
-        "id",
-        "secrets_configured",
-        "authorization",
-        "created_at",
-        "updated_at",
-    ] {
+    for k in SERVER_FIELDS {
         edit.as_object_mut().unwrap().remove(k);
     }
     let (code, resaved) = h
@@ -4496,13 +4502,7 @@ async fn trakt_app_change_ends_the_connection_and_drafts_test_their_own_token() 
     connect_trakt(&h, &id).await;
     let edit = |n: &Value, secrets: Value| {
         let mut e = n.clone();
-        for k in [
-            "id",
-            "secrets_configured",
-            "created_at",
-            "updated_at",
-            "authorization",
-        ] {
+        for k in SERVER_FIELDS {
             e.as_object_mut().unwrap().remove(k);
         }
         e["secrets"] = secrets;
@@ -4577,13 +4577,7 @@ async fn trakt_app_change_during_a_start_ends_that_start() {
         .call("GET", &format!("/api/v1/notifications/{id}"), json!(null))
         .await;
     let mut changed = read.clone();
-    for k in [
-        "id",
-        "secrets_configured",
-        "created_at",
-        "updated_at",
-        "authorization",
-    ] {
+    for k in SERVER_FIELDS {
         changed.as_object_mut().unwrap().remove(k);
     }
     changed["secrets"] = json!({"client_id":"other-app"});
@@ -5162,13 +5156,7 @@ async fn x_connection_refreshes_after_its_callback_url_is_cleared_but_cannot_be_
     connect_x(&h, &id).await;
     // The callback URL is optional once connected: clearing it keeps the connection.
     let mut cleared = read_notification(&h, &id).await;
-    for k in [
-        "id",
-        "secrets_configured",
-        "created_at",
-        "updated_at",
-        "authorization",
-    ] {
+    for k in SERVER_FIELDS {
         cleared.as_object_mut().unwrap().remove(k);
     }
     cleared["settings"]["redirect_uri"] = json!("");
@@ -5270,13 +5258,7 @@ async fn x_app_or_delivery_change_ends_the_connection_and_the_static_token_appli
     connect_x(&h, &id).await;
     let edit = |n: &Value, settings: Option<Value>, secrets: Value| {
         let mut e = n.clone();
-        for k in [
-            "id",
-            "secrets_configured",
-            "created_at",
-            "updated_at",
-            "authorization",
-        ] {
+        for k in SERVER_FIELDS {
             e.as_object_mut().unwrap().remove(k);
         }
         if let Some(settings) = settings {
