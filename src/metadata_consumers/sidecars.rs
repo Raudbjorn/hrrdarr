@@ -10,6 +10,7 @@ use super::{
     *,
 };
 use crate::artwork;
+mod tv_images;
 use ring::digest::{SHA256, digest};
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags, RenameFlags},
@@ -403,6 +404,7 @@ fn keep(dir: &File, temporary: &str, leaf: &str) -> std::result::Result<(), &'st
 /// One step of a pass: a rendered document, one artwork copy, or the removal of artwork the
 /// provider no longer has.
 enum Target {
+    TvImage(tv_images::TvImage),
     Document(ConsumerTarget),
     /// Provider artwork `cover` written as `<stem>.<extension>` in `folder`. `users` are the other
     /// enabled writers that give `stem` too, each with the cover it gives it (possibly another):
@@ -426,6 +428,7 @@ impl Target {
     fn episode(&self) -> Option<i64> {
         match self {
             Target::Document(target) => target.episode_id,
+            Target::TvImage(image) => image.episode,
             _ => None,
         }
     }
@@ -662,17 +665,29 @@ async fn targets(c: &Connection, consumer: Consumer, owner: i64, art: bool) -> R
         import::validate_path(&path).map_err(|_| invalid())?;
         out.extend(artwork_targets(c, consumer, owner, &path).await?);
     }
-    if matches!(consumer, KodiTv | WdtvTv | RoksboxTv) && on(EpisodeMetadata) {
+    let tv_images = art
+        && matches!(consumer, KodiTv | WdtvTv | RoksboxTv)
+        && render::sole_owner(c, &path).await?;
+    if tv_images && on(SeasonImages) {
+        tv_images::seasons(c, consumer, owner, &path, &mut out).await?;
+    }
+    let stills = tv_images && on(EpisodeImages);
+    if matches!(consumer, KodiTv | WdtvTv | RoksboxTv) && (on(EpisodeMetadata) || stills) {
         let mut rows = c
             .query(
-                "SELECT (SELECT e.id FROM episodes e WHERE e.episode_file_id=f.id ORDER BY e.season,e.number,e.id LIMIT 1)
-                 FROM episode_files f WHERE f.series_id=? ORDER BY f.id LIMIT ?",
+                &format!("SELECT e.id,e.season,f.path,s.url IS NOT NULL FROM episode_files f
+                 JOIN episodes e ON e.id=(SELECT id FROM episodes WHERE episode_file_id=f.id AND series_id=f.series_id ORDER BY season,number,id LIMIT 1)
+                 LEFT JOIN episode_stills s ON s.episode_id=e.id WHERE f.series_id=? AND {} ORDER BY f.id LIMIT ?",crate::media_files::active_file_sql("tv")),
                 params![owner, MAX_FILES],
             )
             .await?;
         while let Some(r) = rows.next().await? {
-            if let Some(id) = r.get::<Option<i64>>(0)? {
+            let id = r.get(0)?;
+            if on(EpisodeMetadata) {
                 out.push(target(Some(id), None));
+            }
+            if stills && r.get::<i64>(3)? == 1 {
+                out.push(tv_images::still(consumer, &path, id, r.get(1)?, r.get(2)?)?);
             }
         }
     }
@@ -1222,7 +1237,10 @@ async fn pass(
             (true, None) => start.1,
             (true, Some(episode)) => targets
                 .iter()
-                .position(|t| t.episode() == Some(episode))
+                .position(|t| {
+                    t.episode() == Some(episode)
+                        && (start.1 == 0) == matches!(t, Target::TvImage(_))
+                })
                 .or_else(|| targets.iter().position(|t| t.episode().is_some()))
                 .unwrap_or(targets.len()),
         };
@@ -1230,7 +1248,13 @@ async fn pass(
             if handled > 0 && std::time::Instant::now() >= deadline {
                 return Ok(Pass::Partial {
                     consumer: index,
-                    target: position,
+                    // Zero with an episode ID identifies its still. A document can
+                    // be the first target when another writer used the budget.
+                    target: match &target {
+                        Target::TvImage(t) if t.episode.is_some() => 0,
+                        Target::Document(d) if d.episode_id.is_some() => position.max(1),
+                        _ => position,
+                    },
                     episode: target.episode(),
                     failure: first,
                     deferred,
@@ -1240,6 +1264,15 @@ async fn pass(
             // Each target renews the worker step's idle deadline; one target stays within it.
             let _ = import::WORKER_HASH.try_with(|progress| progress.send_replace(()));
             let result = match (target, service) {
+                (Target::TvImage(image), Some(service)) => {
+                    match tv_images::write(db, permit, service, consumer, owner, image).await {
+                        Err(Error(_, ARTWORK_UNAVAILABLE)) => {
+                            deferred = true;
+                            Ok(())
+                        }
+                        result => result.map_err(|e| (e, None)),
+                    }
+                }
                 (Target::Document(target), _) => {
                     let episode = target.episode_id;
                     match render::plan(db, consumer, target).await {
@@ -1295,7 +1328,12 @@ async fn pass(
                         return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
                     }
                     retire_artwork(db, consumer, owner, &folder, (Writers::This, &[]), |name| {
-                        stem_of(name).is_some_and(|stem| !keep.iter().any(|k| k == stem))
+                        // Title artwork pruning must leave season posters alone when
+                        // the user switches off season images.
+                        !(matches!(consumer, Consumer::KodiTv)
+                            && name.starts_with("season")
+                            && name.ends_with("-poster.jpg"))
+                            && stem_of(name).is_some_and(|stem| !keep.iter().any(|k| k == stem))
                     })
                     .await
                 }
