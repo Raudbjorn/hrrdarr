@@ -19,7 +19,7 @@ pub fn implementation() -> Implementation {
         default_interval_minutes: 360,
         min_interval_minutes: 360,
         fields: fields,
-        available: true,
+        discontinued: None,
     }
 }
 /// Bare IDs are explicitly opt-in. Other custom endpoints often expose a
