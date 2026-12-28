@@ -162,6 +162,7 @@ pub enum ProcessingStatus {
 pub struct DownloadProcessing {
     pub receipt_id: Uuid,
     pub target: ReleaseTarget,
+    pub target_name: Option<names::TargetName>,
     pub provider_id: Uuid,
     pub provider_revision: i64,
     pub remote_id: String,
@@ -251,7 +252,13 @@ impl ProcessingStatus {
         }
     }
 }
-const COLUMNS: &str = "d.candidate_id,r.media_type,r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id ORDER BY episode_id)),r.client_id,r.client_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1)";
+const COLUMNS: &str = concat!(
+    "d.candidate_id,r.media_type,r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id ORDER BY episode_id)),r.client_id,r.client_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1),",
+    names::target_name_sql!(
+        "r.movie_id",
+        "IN (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id)"
+    )
+);
 const FROM: &str = "download_processing d JOIN rss_candidates r ON r.id=d.candidate_id LEFT JOIN rss_candidate_imports i ON i.candidate_id=r.id LEFT JOIN import_journal j ON j.operation_id=i.operation_id";
 fn positive(value: i64) -> Result<i64> {
     if (1..=MAX_REVISION).contains(&value) {
@@ -300,6 +307,7 @@ fn row(r: libsql::Row) -> Result<DownloadProcessing> {
     Ok(DownloadProcessing {
         receipt_id: Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| bad())?,
         target,
+        target_name: names::target(&r, 26)?,
         provider_id: Uuid::parse_str(&r.get::<String>(5)?).map_err(|_| bad())?,
         provider_revision: r.get(6)?,
         remote_id: r.get(7)?,
@@ -1451,6 +1459,8 @@ mod path_diagnostics_tests {
         let id = pack.receipt_id.to_string();
         let Json(one) = detail(State(db.clone()), Path(id.clone()), Ok(Query(Empty {}))).await?;
         assert_eq!(one.target, pack.target);
+        assert_eq!(one.target_name, pack.target_name);
+        assert_eq!(one.target_name.as_ref().unwrap().episodes.len(), 6);
         retry(&db, pack).await?;
         let Json(cancelled) = cancel(State(db), Path(id), Ok(Query(Empty {}))).await?;
         assert_eq!(cancelled.target, pack.target);

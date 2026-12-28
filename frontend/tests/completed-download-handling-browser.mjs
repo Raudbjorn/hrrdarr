@@ -36,12 +36,13 @@ try{
    const url=origin+'/api/v1/download-processing';
    const pack='11111111-1111-4111-8111-111111111111',single='22222222-2222-4222-8222-222222222222';
    const items=[[pack,[4,5,6,7,8,9]],[single,[1]]].map(([receipt_id,episode_ids])=>({
-    receipt_id,target:{media_type:'tv',series_id:1,episode_ids},status:'blocked',provider_revision:provider.revision,
+    receipt_id,target:{media_type:'tv',series_id:1,episode_ids},
+    target_name:{title:'Series',year:null,episodes:episode_ids.map(number=>({season:1,number,title:null}))},status:'blocked',provider_revision:provider.revision,
     error_code:'source_unavailable',reasons:[],preflight_attempts:1,total_preflight_attempts:1,
    }));
    let broken=false;
    const records=url+'?*';
-   await page.route(records,route=>route.fulfill({json:{items:broken?[{...items[0],target:null}]:items,total:2,offset:0,limit:25}}));
+   await page.route(records,route=>route.fulfill({json:{items:broken?[{...items[0],target:null,target_name:null}]:items,total:2,offset:0,limit:25}}));
    await page.route(url,route=>{
     assert.deepEqual(route.request().postDataJSON().receipt_ids,[pack]);
     items[0].status='queued';
@@ -52,16 +53,16 @@ try{
     items[0].status='cancelled';
     return route.fulfill({json:items[0]});
    });
-   await processing.getByText('Episodes 4, 5, 6, 7, 8, 9: blocked',{exact:true}).waitFor();
-   await processing.getByRole('button',{name:'Retry processing '+single}).waitFor();
-   await processing.getByRole('button',{name:'Retry processing '+pack}).click();
-   await processing.getByRole('button',{name:'Cancel processing '+pack}).click();
-   await processing.getByText('Episodes 4, 5, 6, 7, 8, 9: cancelled').waitFor();
+   await processing.getByText('Series · S01E04 to S01E09 (6 episodes): blocked',{exact:true}).waitFor();
+   await processing.getByRole('button',{name:'Retry import of Series · S01E01'}).waitFor();
+   await processing.getByRole('button',{name:'Retry import of Series · S01E04 to S01E09 (6 episodes)'}).click();
+   await processing.getByRole('button',{name:'Cancel import of Series · S01E04 to S01E09 (6 episodes)'}).click();
+   await processing.getByText('Series · S01E04 to S01E09 (6 episodes): cancelled').waitFor();
    broken=true;
    await processing.getByRole('alert').filter({hasText:'Import processing records could not be displayed'}).waitFor();
    broken=false;
    await processing.getByRole('button',{name:'Reload processing records'}).click();
-   await processing.getByRole('button',{name:'Retry processing '+single}).waitFor();
+   await processing.getByRole('button',{name:'Retry import of Series · S01E01'}).waitFor();
    for(const path of [records,url,cancel])await page.unroute(path);
   }
   const path=`/api/v1/download-processing/policies/${provider.id}/${domain}`;

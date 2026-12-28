@@ -212,9 +212,11 @@ try {
  await navigate(page, 'Queue');
  await page.getByRole('region',{name:'Activity',exact:true}).getByLabel('Download client').selectOption(seeded.provider_id);
  const processing=page.getByRole('region',{name:'Completed downloads',exact:true});
- await processing.getByText(`Episode ${seeded.episode_id}: blocked`,{exact:true}).waitFor();
+ // Rows and buttons name the title instead of internal IDs (#326).
+ await processing.getByText(/^Fixture series · S\d\dE\d\d “.+”: blocked$/).waitFor();
+ await processing.getByText(`Receipt ${seeded.candidate_id}`,{exact:true}).waitFor();
  await processing.getByText('A downloaded-folder scan holds this download\'s coverage.',{exact:false}).waitFor();
- assert.equal(await processing.getByRole('button',{name:`Retry processing ${seeded.candidate_id}`,exact:true}).count(),0,'No singleton retry for a scan-reserved receipt');
+ assert.equal(await processing.getByRole('button',{name:/^Retry import/}).count(),0,'No singleton retry for a scan-reserved receipt');
  await processing.getByRole('button',{name:`Open scan ${trackedScan.body.id}`,exact:true}).click();
  await detail.getByText(`${trackedScan.body.id}`,{exact:true}).waitFor();await remaining.waitFor();
  // The missing file arrives; the reviewed successor is a NEW request naming the settled scan.
