@@ -92,10 +92,10 @@ pub(super) async fn fail(
         if observed.key == key {
             drop(rows);
             drop(c);
-            let input = observed.input.ok_or(Failure(StatusCode::CONFLICT))?;
+            let input = observed.input.ok_or(Failure::new(StatusCode::CONFLICT))?;
             mark_observed_failed(app.db, input)
                 .await
-                .map_err(|error| Failure(error.0))?;
+                .map_err(Failure::native)?;
             return Ok(StatusCode::OK);
         }
     }

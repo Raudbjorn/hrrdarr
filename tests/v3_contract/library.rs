@@ -491,7 +491,8 @@ async fn check(tv: bool) -> Result<(), Error> {
         client.put(&detail),
         // Mixed edits are explicitly unsupported so neither half can commit alone.
         json!({"path":"/unrequested","monitored":true}),
-        422,
+        // The pinned clients read validation failures from a 400 array, never from a 422 (#398).
+        400,
     )
     .await;
     assert_eq!(response(&client, &detail, 200).await["monitored"], false);
@@ -782,6 +783,7 @@ async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Valu
 mod collections;
 mod covers;
 mod credits;
+mod failures;
 mod file_deletion;
 mod imports;
 mod long_lists;

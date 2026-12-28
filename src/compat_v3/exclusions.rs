@@ -59,7 +59,7 @@ pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
     routes
 }
 fn bad() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn reject(raw: RawQuery) -> Result<()> {
     if raw.0.is_some_and(|v| !v.is_empty()) {
@@ -88,7 +88,7 @@ async fn one(State(app): State<Application>, Path(id): Path<String>, raw: RawQue
     reject(raw)?;
     let row = native::get(&app.db, positive(&id)?)
         .await
-        .map_err(|e| Failure(e.status))?;
+        .map_err(Failure::native)?;
     if row.media_type != app.domain {
         return Err(missing());
     }
@@ -110,7 +110,7 @@ async fn paged(
     State(app): State<Application>,
     q: std::result::Result<axum::extract::Query<Page>, axum::extract::rejection::QueryRejection>,
 ) -> Result {
-    read(app, Some(q.map_err(|_| bad())?.0)).await
+    read(app, Some(q.map_err(Failure::query)?.0)).await
 }
 async fn read(app: Application, q: Option<Page>) -> Result {
     let array = q.is_none();
@@ -152,14 +152,12 @@ async fn read(app: Application, q: Option<Page>) -> Result {
         .ok_or_else(bad)?
         .get(0)?;
     if array && total > i64::from(limit) {
-        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let mut rows=tx.query(&format!("SELECT id,media_type,external_id,title,year,created_at FROM import_list_exclusions WHERE media_type=? ORDER BY {column} {order},id LIMIT ? OFFSET ?"),libsql::params![app.media(),i64::from(limit),i64::from(page-1)*i64::from(limit)]).await?;
     let mut items = vec![];
     while let Some(row) = rows.next().await? {
-        items.push(resource(
-            native::from_row(&row).map_err(|e| Failure(e.status))?,
-        )?);
+        items.push(resource(native::from_row(&row).map_err(Failure::native)?)?);
     }
     drop(rows);
     tx.commit().await?;
@@ -208,13 +206,7 @@ impl Input {
 }
 type Body<T> = std::result::Result<Json<T>, axum::extract::rejection::JsonRejection>;
 fn body<T>(input: Body<T>) -> Result<T> {
-    input.map(|v| v.0).map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            Failure(e.status())
-        } else {
-            bad()
-        }
-    })
+    input.map(|v| v.0).map_err(Failure::json)
 }
 async fn save(
     State(app): State<Application>,
@@ -227,7 +219,7 @@ async fn save(
     let input = body(input)?.native(&app, id)?;
     let row = native::save_scoped(&app.db, app.domain, id, vec![input], i32::MAX.into())
         .await
-        .map_err(|e| Failure(e.status))?
+        .map_err(Failure::native)?
         .pop()
         .ok_or_else(missing)?;
     Ok(Json(resource(row)?))
@@ -244,7 +236,7 @@ async fn add_many(
         .collect::<Result<Vec<_>>>()?;
     native::save_scoped(&app.db, app.domain, None, inputs, i32::MAX.into())
         .await
-        .map_err(|e| Failure(e.status))?;
+        .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }
 #[derive(serde::Deserialize)]
@@ -276,6 +268,6 @@ async fn remove(
 async fn delete_ids(app: &Application, ids: &[i64]) -> Result<StatusCode> {
     native::delete_scoped(&app.db, ids, Some(app.domain))
         .await
-        .map_err(|e| Failure(e.status))?;
+        .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }

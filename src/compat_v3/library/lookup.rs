@@ -38,7 +38,7 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
     } else {
         client.lookup_movie(term).await
     }
-    .map_err(|error| Failure(error.into_response().status()))?;
+    .map_err(Failure::native)?;
     let mut out = Output::default();
     for entry in entries {
         if entry.media_type != app.domain {

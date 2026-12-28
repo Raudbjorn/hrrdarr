@@ -3,7 +3,7 @@ use axum::extract::rejection::JsonRejection;
 use serde::Deserialize;
 
 pub(super) fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 #[derive(Deserialize)]
 pub(super) struct Field {
@@ -29,13 +29,7 @@ pub(super) struct Resource {
 }
 pub(super) type Input = std::result::Result<Json<Resource>, JsonRejection>;
 pub(super) fn body(input: Input) -> Result<Resource> {
-    let Json(item) = input.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            Failure(e.status())
-        } else {
-            invalid()
-        }
-    })?;
+    let Json(item) = input.map_err(Failure::json)?;
     let mut seen = std::collections::BTreeSet::new();
     if item.fields.len() > 128 || item.fields.iter().any(|f| !seen.insert(&f.name)) {
         return Err(invalid());
@@ -60,7 +54,7 @@ pub(super) async fn hash(app: &Application, id: i32) -> Result<String> {
 }
 
 pub(super) fn conflict() -> Failure {
-    Failure(StatusCode::CONFLICT)
+    Failure::new(StatusCode::CONFLICT)
 }
 pub(super) type Client = Option<axum::Extension<native::RefreshClient>>;
 pub(super) fn key(app: &Application, client: Client) -> Result<Option<Arc<native::CredentialKey>>> {

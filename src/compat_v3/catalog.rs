@@ -27,7 +27,7 @@ pub(super) async fn language(State(app): State<Application>, Path(raw): Path<Str
 async fn read_tags(app: &Application) -> Result<Vec<crate::tags::Tag>> {
     crate::tags::catalog(&app.db.connect().await?, app.domain)
         .await
-        .map_err(|e| Failure(e.0))
+        .map_err(Failure::native)
 }
 fn tag_item(t: crate::tags::Tag) -> Result<Value> {
     Ok(json!({"id":wire_id(t.id)?,"label":t.label}))
@@ -53,7 +53,7 @@ pub(super) async fn tag(State(app): State<Application>, Path(raw): Path<String>)
 async fn definitions(app: &Application) -> Result<Vec<Definition>> {
     qualities::fetch(&app.db.connect().await?, app.media(), false)
         .await
-        .map_err(|e| Failure(e.0))
+        .map_err(Failure::native)
 }
 pub(super) fn definition(d: Definition) -> Result<Value> {
     Ok(
@@ -79,12 +79,12 @@ pub(super) async fn quality(State(app): State<Application>, Path(raw): Path<Stri
     Ok(Json(definition(item)?))
 }
 pub(super) async fn limits(State(app): State<Application>) -> Result {
-    let max = qualities::domain(app.media()).map_err(|e| Failure(e.0))? as i64;
+    let max = qualities::domain(app.media()).map_err(Failure::native)? as i64;
     Ok(Json(json!({"min":0,"max":max})))
 }
 
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn positive(raw: &str) -> Result<i32> {
     let id = parse_id(raw)?;
@@ -96,13 +96,7 @@ fn positive(raw: &str) -> Result<i32> {
 
 type Input<T> = std::result::Result<Json<T>, axum::extract::rejection::JsonRejection>;
 fn input<T>(value: Input<T>) -> Result<T> {
-    value.map(|Json(body)| body).map_err(|error| {
-        Failure(if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            error.status()
-        } else {
-            StatusCode::BAD_REQUEST
-        })
-    })
+    value.map(|Json(body)| body).map_err(Failure::json)
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,7 +122,7 @@ pub(super) async fn create_tag(
     let id = wire_id(
         crate::tags::insert(&tx, app.domain, &label)
             .await
-            .map_err(|e| Failure(e.0))?,
+            .map_err(Failure::native)?,
     )?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({"id":id,"label":label}))))
@@ -151,7 +145,7 @@ pub(super) async fn update_tag(
         Ok(Json(crate::tags::Input { label: body.label })),
     )
     .await
-    .map_err(|e| Failure(e.0))?;
+    .map_err(Failure::native)?;
     Ok((StatusCode::ACCEPTED, Json(tag_item(tag)?)))
 }
 pub(super) async fn delete_tag(
@@ -162,7 +156,7 @@ pub(super) async fn delete_tag(
     let domain = axum::Extension(app.media().to_owned());
     crate::tags::delete(State(app.db), domain, Path(raw))
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }
 
@@ -334,7 +328,7 @@ pub(super) async fn save_profile(
         Some(key) => Some(
             profiles::fetch(&tx, app.media(), key.into())
                 .await
-                .map_err(|e| Failure(e.0))?,
+                .map_err(Failure::native)?,
         ),
         None => None,
     };
@@ -344,7 +338,7 @@ pub(super) async fn save_profile(
         // The movie wire model cannot round-trip native per-profile size limits.
         // A V3 replacement must not silently erase such a profile's hidden data.
         if !app.is_tv() && tx.query("SELECT 1 FROM quality_profile_items WHERE profile_id=? AND (min_size IS NOT NULL OR max_size IS NOT NULL OR preferred_size IS NOT NULL) LIMIT 1",[old.id]).await?.next().await?.is_some(){
-            return Err(Failure(StatusCode::CONFLICT))
+            return Err(Failure::new(StatusCode::CONFLICT))
         }
         // Require the complete format list, so a stale client cannot silently
         // reset a score added since its read.
@@ -356,13 +350,13 @@ pub(super) async fn save_profile(
                     .iter()
                     .any(|score| score.format_id == item.format_id)
             }) {
-                return Err(Failure(StatusCode::CONFLICT));
+                return Err(Failure::new(StatusCode::CONFLICT));
             }
         }
     }
     let stored = profiles::persist_on_connection(&tx, app.media(), id.map(i64::from), profile)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let response =
         library::profile::project_profiles(&tx, &app, Some(wire_id(stored.id)?), false).await?;
     tx.commit().await?;
@@ -385,6 +379,6 @@ pub(super) async fn delete_profile(
     positive(&raw)?;
     profiles::delete_profile(&app.db, app.media(), &raw, None)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }

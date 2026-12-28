@@ -79,7 +79,7 @@ pub(super) async fn admit(
     ).await?.next().await?;
     if let Some(row) = existing {
         if row.get::<i64>(1)? != 0 {
-            return Err(Failure(StatusCode::CONFLICT));
+            return Err(Failure::new(StatusCode::CONFLICT));
         }
         let id = wire_id(row.get(0)?)?;
         let batch = read(tx, app, Some(id))
@@ -93,7 +93,7 @@ pub(super) async fn admit(
             .map(i64::from)
             .eq(owners.iter().copied())
         {
-            return Err(Failure(StatusCode::CONFLICT));
+            return Err(Failure::new(StatusCode::CONFLICT));
         }
         return Ok((id, batch.resource(app)?));
     }
@@ -115,7 +115,7 @@ pub(super) async fn admit(
         .await?
         .is_some()
     {
-        return Err(Failure(StatusCode::CONFLICT));
+        return Err(Failure::new(StatusCode::CONFLICT));
     }
     let id = assign(
         tx,

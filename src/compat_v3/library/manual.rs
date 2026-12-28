@@ -22,7 +22,7 @@ pub(super) async fn reprocess(
     input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
     Selectors::new(raw)?.finish()?;
-    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    let Json(rows) = input.map_err(Failure::json)?;
     if rows.is_empty() {
         return Err(invalid());
     }
@@ -50,10 +50,11 @@ pub(super) async fn reprocess(
 }
 
 fn too_many() -> Failure {
-    Failure::Detail(
+    Failure::because(
         StatusCode::PAYLOAD_TOO_LARGE,
         "manual_import_limit",
         format!("More than {MAX_CANDIDATES} media files under this folder; choose a subfolder"),
+        None,
     )
 }
 
@@ -71,7 +72,7 @@ async fn preview(
         for folder in folders {
             let tree = fs::media_listing(&folder, app.domain)
                 .await
-                .map_err(|e| Failure(e.0))?;
+                .map_err(Failure::native)?;
             // Recursive scans overlap when the selection includes a parent and a child.
             candidates.extend(tree.files.into_iter().filter(|f| {
                 requested.as_ref().is_none_or(|r| {
@@ -157,10 +158,11 @@ async fn preview(
     tokio::time::timeout(PREVIEW_BUDGET, job)
         .await
         .map_err(|_| {
-            Failure::Detail(
+            Failure::because(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "manual_import_timeout",
-                "Reading this folder took too long; choose a subfolder".into(),
+                "Reading this folder took too long; choose a subfolder",
+                None,
             )
         })?
 }

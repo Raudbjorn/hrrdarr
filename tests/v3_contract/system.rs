@@ -343,7 +343,12 @@ async fn check(tv: bool) -> Result<(), Error> {
             400,
         )
         .await;
-        assert_eq!(failure, json!({"message":"Invalid request"}));
+        // Refused before the handler runs, naming the selector instead of a fixed string (#398).
+        assert_eq!(failure[0]["propertyName"], "media_type");
+        assert_eq!(
+            failure[0]["errorMessage"],
+            "Unsupported query parameter 'media_type'"
+        );
     }
     for endpoint in ["rootfolder", "tag"] {
         response(&client, &format!("{api}/{endpoint}/{foreign}"), 404).await;

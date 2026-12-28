@@ -23,7 +23,7 @@ async fn project(app: &Application, ids: Vec<i64>, includes: Includes) -> Result
         return Ok(vec![]);
     }
     if ids.len() > 200 {
-        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let records = if app.is_tv() {
         library::schedule::selected_episodes(
@@ -102,7 +102,7 @@ pub(super) async fn calendar(State(app): State<Application>, query: Filters) -> 
     };
     let ids = calendar::ordered_targets(&app.db, app.domain, &raw)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     Ok(Json(Value::Array(project(&app, ids, includes).await?)))
 }
 pub(super) async fn wanted(
@@ -163,7 +163,7 @@ pub(super) async fn wanted(
     );
     let (total, ids) = wanted::ordered_targets(&app.db, app.domain, kind, &raw)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     let records = project(&app, ids, includes).await?;
     Ok(Json(
         json!({"page":page.number,"pageSize":page.limit,"sortKey":page.sort,

@@ -89,7 +89,7 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
 }
 
 fn bad() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 // Use the same registry as native routing for both the selected indexer
 // and the eventual download client, including label-based clients.
@@ -102,7 +102,7 @@ fn protocol(implementation: Option<&str>) -> &'static str {
     }
 }
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 type Filters =
     std::result::Result<Query<Vec<(String, String)>>, axum::extract::rejection::QueryRejection>;
@@ -110,7 +110,7 @@ struct Args(BTreeMap<String, String>);
 impl Args {
     fn new(query: Filters) -> Result<Self> {
         let mut args = BTreeMap::new();
-        for (k, v) in query.map_err(|_| bad())?.0 {
+        for (k, v) in query.map_err(Failure::query)?.0 {
             if args.len() >= 20 || k.len() > 64 || v.len() > 1800 || args.insert(k, v).is_some() {
                 return Err(bad());
             }
@@ -152,7 +152,7 @@ impl Args {
         if self.0.is_empty() {
             Ok(())
         } else {
-            Err(bad())
+            Err(Failure::unknown("query parameter", self.0.keys()))
         }
     }
 }
@@ -213,7 +213,7 @@ impl Page {
         items: Vec<(String, Value)>,
     ) -> Result {
         if self.array && total != items.len() as i64 {
-            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+            return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let (keys, mut records): (Vec<_>, Vec<_>) = items.into_iter().unzip();
         for (record, id) in records
@@ -270,7 +270,7 @@ fn label(e: &Event, tv: bool) -> &'static str {
 // since/series/movie endpoints take a single value. Values may also arrive
 // comma-separated. Extract them before Args collapses duplicate keys.
 fn take_event_types(query: Filters) -> Result<(Filters, Option<Vec<i64>>, usize)> {
-    let pairs = query.map_err(|_| bad())?.0;
+    let pairs = query.map_err(Failure::query)?.0;
     let mut rest = Vec::new();
     let mut types: Vec<i64> = Vec::new();
     let mut raw_count = 0;
@@ -346,7 +346,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
     args.finish()?;
     let data = history::read_page_with_receipts(app.db.clone(), q, event_types, download)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     let mut items = vec![];
     let facts = history_facts::Facts::load(&app, &data.items).await?;
     for (index, event) in data.items.into_iter().enumerate() {
@@ -431,7 +431,7 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
     args.finish()?;
     let data = blocklist::read_page(app.db.clone(), q)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     let mut items = vec![];
     for entry in data.items {
         let mut row = json!({"date":entry.occurred_at,"sourceTitle":entry.source_title,"protocol":entry.protocol.unwrap_or(blocklist::BlocklistProtocol::Unknown)});
@@ -567,7 +567,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         let raw: String = row.get(3)?;
         bytes += raw.len();
         if counts.known + counts.unknown >= 1000 || bytes > 4 * 1024 * 1024 {
-            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+            return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let item: DownloadItem = serde_json::from_str(&raw).map_err(|_| unavailable())?;
         if item.domain != app.domain {
@@ -639,7 +639,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     drop(rows);
     for pending in pending::load(&tx, &app, None).await? {
         if counts.known + counts.unknown >= 1000 {
-            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+            return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         counts.observe(true, pending.status);
         if status_only

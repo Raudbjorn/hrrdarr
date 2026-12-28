@@ -90,14 +90,15 @@ pub(super) fn apply(
             return if same {
                 Ok(())
             } else {
-                Err(Failure::Field(
+                Err(Failure::because(
+                    StatusCode::BAD_REQUEST,
                     "endpoint_path_withheld",
-                    "The endpoint path was withheld. Supply the full address.".into(),
-                    if value.as_str() == Some(raw) {
+                    "The endpoint path was withheld. Supply the full address.",
+                    Some(if value.as_str() == Some(raw) {
                         "apiPath"
                     } else {
                         "baseUrl"
-                    },
+                    }),
                 ))
             };
         }

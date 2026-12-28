@@ -151,11 +151,8 @@ async fn matched(
     }
     let titles = crate::parse::Titles::load(&app.db, true)
         .await
-        .map_err(|e| Failure(e.status()))?;
-    let found = titles
-        .tv(title.into())
-        .await
-        .map_err(|e| Failure(e.status()))?;
+        .map_err(Failure::native)?;
+    let found = titles.tv(title.into()).await.map_err(Failure::native)?;
     Ok(
         match (found.parsed, found.series, found.episodes.as_slice()) {
             (None, ..) => Err("Unable to parse the release title"),
@@ -223,21 +220,16 @@ pub(in crate::v3) async fn receive(
     input: std::result::Result<Json<Input>, JsonRejection>,
 ) -> Result {
     catalog::no_parameters(query)?;
-    let Json(mut body) = input.map_err(|e| {
-        Failure(if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            e.status()
-        } else {
-            StatusCode::BAD_REQUEST
-        })
-    })?;
+    let Json(mut body) = input.map_err(Failure::json)?;
     let magnet = body.magnet_url.clone().filter(|url| !url.is_empty());
     let download = body.download_url.clone().filter(|url| !url.is_empty());
     // A magnet needs no further request, so it wins when both are sent.
     let mut download_url = magnet.or(download).ok_or_else(|| {
-        Failure::Field(
+        Failure::because(
+            StatusCode::BAD_REQUEST,
             "download_url_required",
-            "Send downloadUrl or magnetUrl".into(),
-            "downloadUrl",
+            "Send downloadUrl or magnetUrl",
+            Some("downloadUrl"),
         )
     })?;
     if download_url.starts_with("magnet:") {
@@ -273,7 +265,7 @@ pub(in crate::v3) async fn receive(
         }
         let known = match body.indexer.as_deref() {
             Some(name) => match named(&app, ProviderKind::Indexer, name, 0).await {
-                Err(Failure(StatusCode::NOT_FOUND)) => None,
+                Err(failure) if failure.is(StatusCode::NOT_FOUND) => None,
                 found => Some(found?),
             },
             None => None,

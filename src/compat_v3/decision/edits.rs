@@ -11,13 +11,13 @@ use serde::Deserialize;
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 const MAX_WIRE_ID: i64 = i32::MAX as i64;
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn conflict() -> Failure {
-    Failure(StatusCode::CONFLICT)
+    Failure::new(StatusCode::CONFLICT)
 }
 fn native(error: impl IntoResponse) -> Failure {
-    Failure(error.into_response().status())
+    Failure::native(error)
 }
 fn path_id(path: Option<Path<String>>, payload: Option<i32>) -> Result<Option<i64>> {
     let id = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
@@ -57,7 +57,7 @@ pub(in crate::v3) async fn save_delay(
     path: Option<Path<String>>,
     body: Body<Delay>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     let id = path_id(path, input.id)?;
     let before = delay::catalog(&app.db.connect().await?, app.domain)
         .await
@@ -140,7 +140,7 @@ pub(in crate::v3) async fn reorder(
     query: std::result::Result<Query<Placement>, QueryRejection>,
 ) -> Result {
     let id = i64::from(parse_id(&raw)?);
-    let after = query.map_err(|_| invalid())?.0.after;
+    let after = query.map_err(Failure::query)?.0.after;
     let before = delay::catalog(&app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
@@ -200,7 +200,7 @@ impl Release {
             let item = transport::reference(app, ProviderKind::Indexer, id)
                 .await
                 .map_err(|err| match err {
-                    Failure(StatusCode::NOT_FOUND) => invalid(),
+                    f if f.is(StatusCode::NOT_FOUND) => invalid(),
                     other => other,
                 })?;
             indexers.push(release::IndexerReference::Provider { id: item.id });
@@ -240,7 +240,7 @@ pub(in crate::v3) async fn save_release(
     path: Option<Path<String>>,
     body: Body<Release>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     let id = path_id(path, input.id)?;
     let value = input.convert(&app).await?;
     let before = release::catalog(&app.db.connect().await?, app.domain)
@@ -364,7 +364,7 @@ pub(in crate::v3) async fn sizes(
     State(app): State<Application>,
     body: Body<Vec<DefinitionEdit>>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let edits = body.map_err(|_| invalid())?.0;
+    let edits = body.map_err(Failure::json)?.0;
     let saved = edit_sizes(&app, edits).await?;
     let status = if app.is_tv() {
         StatusCode::ACCEPTED
@@ -386,7 +386,7 @@ pub(in crate::v3) async fn size(
     Path(raw): Path<String>,
     body: Body<DefinitionEdit>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let edit = body.map_err(|_| invalid())?.0;
+    let edit = body.map_err(Failure::json)?.0;
     let id = parse_id(&raw)?;
     if id != edit.id {
         return Err(invalid());
