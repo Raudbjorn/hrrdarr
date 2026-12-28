@@ -537,11 +537,28 @@ async fn durable_refresh_preserves_domains_retries_cancellation_schedules_and_re
     )
     .await;
     assert_eq!(old["command_id"], tv["id"]);
+    // Retry attempts can fail within the same second as the previous successful snapshot.
+    assert_eq!(old["refresh_error"], "refresh_failed");
+    assert!(old["failed_at"].as_i64().unwrap() >= old["observed_at"].as_i64().unwrap());
+    let queue = |media: &str| {
+        format!(
+            "/api/v1/queue?provider_id={}&media_type={media}",
+            provider["id"].as_str().unwrap()
+        )
+    };
+    let (status, other) = request(&base, "GET", &queue("movies"), Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(other["refresh_error"], Value::Null);
     remote_state.mode.store(0, Ordering::SeqCst);
     let runtime = commands::start(db.clone(), client.clone()).await.unwrap();
     let done = until(&base, retry["id"].as_str().unwrap(), "succeeded").await;
     assert_eq!(done["attempts"], 2);
     runtime.shutdown().await;
+    let (status, fresh) = request(&base, "GET", &queue("tv"), Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(fresh["command_id"], retry["id"]);
+    assert_eq!(fresh["failed_at"], Value::Null);
+    assert_eq!(fresh["refresh_error"], Value::Null);
     // Active cancellation wins publication and releases the actual transport operation.
     remote_state.mode.store(2, Ordering::SeqCst);
     let cancelled = submit_high(&base, &provider, "movies").await;
