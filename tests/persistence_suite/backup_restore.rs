@@ -1653,6 +1653,7 @@ impl Process {
         let file = std::fs::File::create(&output).unwrap();
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
             .env_clear()
+            .env("SQLITE_TMPDIR", directory)
             .env("HRRDARR_DATABASE_PATH", directory.join("instance.db"))
             .env("HRRDARR_BIND", "127.0.0.1:0")
             .env("HRRDARR_PROVIDER_KEY", KEY_HEX)

@@ -98,7 +98,7 @@ try{
  assert.equal(await pending(),null,'cancelled confirmation stages nothing');
  await table.getByRole('button',{name:`Restore ${first}`,exact:true}).click();
  await dialog.getByRole('button',{name:'Confirm restore',exact:true}).click();
- await panel.getByText('Restore validated and staged. Restart hrrdarr to apply it.',{exact:true}).waitFor();
+ await panel.getByText('Restore validated and staged. Restart hrrdarr to apply it. If Restart service is disabled, restart hrrdarr outside the app.',{exact:true}).waitFor();
  await pendingRegion.getByRole('heading',{name:'Restore pending — applies on restart'}).waitFor();
  let staged=await pending();
  assert.deepEqual([staged.source,staged.backup_id,staged.restart_required],['backup',byName(first).id,true]);

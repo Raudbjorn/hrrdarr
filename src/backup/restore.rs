@@ -662,7 +662,7 @@ pub(crate) async fn stage(
     if Instant::now() > deadline {
         return Err(budget());
     }
-    let settle = candidate.clone();
+    let settle = candidate;
     let settle_manifest = manifest.clone();
     let settle_backup = backup.clone();
     let handle = tokio::runtime::Handle::current();
@@ -677,6 +677,13 @@ pub(crate) async fn stage(
         if !changed {
             let file = &settle_manifest.files[0];
             return Ok((file.size, file.sha256.clone()));
+        }
+        // Validate the bytes we will actually install after command-history triggers have run.
+        let facts = handle
+            .block_on(db::inspect_snapshot(&settle, SnapshotOpen::ReadOnly))
+            .map_err(|_| integrity())?;
+        if !snapshot_matches_manifest(&facts, &settle_manifest) {
+            return Err(history());
         }
         File::open(&settle)
             .and_then(|file| file.sync_all())
