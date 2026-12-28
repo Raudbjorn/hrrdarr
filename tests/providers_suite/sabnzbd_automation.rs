@@ -403,6 +403,31 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
         assert_eq!(after["items"][0]["failed"], true);
         assert_eq!(after["items"][0]["can_mark_failed"], false);
         assert_eq!(after["items"][0]["can_replace"], true);
+        // Not while nobody monitors it, nor while its indexer is off: the search would be refused.
+        let c = app.db.connect().await.unwrap();
+        let table = if media == "tv" { "episodes" } else { "movies" };
+        let id = app.indexer["id"].as_str().unwrap();
+        for (off, on) in [
+            (
+                format!("UPDATE {table} SET monitored=0"),
+                format!("UPDATE {table} SET monitored=1"),
+            ),
+            (
+                format!(
+                    "UPDATE provider_scopes SET enable_automatic_search=0 WHERE provider_id='{id}'"
+                ),
+                format!(
+                    "UPDATE provider_scopes SET enable_automatic_search=1 WHERE provider_id='{id}'"
+                ),
+            ),
+        ] {
+            c.execute(&off, ()).await.unwrap();
+            let (_, page) = request(&app.base, "GET", &path, Value::Null).await;
+            assert_eq!(page["items"][0]["can_replace"], false, "{off}: {page}");
+            c.execute(&on, ()).await.unwrap();
+        }
+        let (_, page) = request(&app.base, "GET", &path, Value::Null).await;
+        assert_eq!(page["items"][0]["can_replace"], true, "{page}");
     }
     assert_eq!(
         count(
