@@ -539,11 +539,13 @@ async fn destination_usable(c: &Connection, root: &str, req: &ManualImportReques
             "The destination must be a file inside this title's folder",
         ));
     }
+    // Taken from the last dot, so that a file named only ".mkv" still counts as a video.
     let extension = |path: &str| {
         Path::new(path)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, extension)| extension.to_ascii_lowercase())
     };
     let (from, to) = (extension(&req.source), extension(&req.destination));
     let tv = matches!(req.target, MediaTarget::Episode(_));
