@@ -708,7 +708,7 @@ async fn seed_tracked_receipt(
     }
     tx.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES(?,'torznab','tv','[5000]','[]',0,NULL)", [indexer.clone()]).await.unwrap();
     tx.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent','tv','tv',0,0,'started','default',0,0,0)", [client.clone()]).await.unwrap();
-    tx.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,'tv',1,1,1,'copy',1)", [client.clone()]).await.unwrap();
+    tx.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,mode_override,enabled_override) VALUES(?,'tv',1,1,1,'copy','copy',1)", [client.clone()]).await.unwrap();
     let episode: i64 = tx
         .query("INSERT INTO episodes(series_id,season,number,title,runtime,air_date) VALUES(?,1,3,'Tracked episode',45,'2020-01-03') RETURNING id", [input.series_id])
         .await
