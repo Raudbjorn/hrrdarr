@@ -951,7 +951,10 @@ fn assert_candidate_limit(command: &Value) {
 async fn rejected_feed_matches_are_display_only() {
     let case = CapacityCase::new().await;
     case.c
-        .execute("DELETE FROM release_delay_policies", ())
+        .execute(
+            "UPDATE quality_profile_policies SET min_format_score=1,cutoff_format_score=1",
+            (),
+        )
         .await
         .unwrap();
     for media in ["tv", "movies"] {

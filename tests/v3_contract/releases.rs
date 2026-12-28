@@ -8,6 +8,15 @@ async fn provider_id(wire: &str, mount: &str, kind: &str) -> i64 {
     rows[0]["id"].as_i64().unwrap()
 }
 
+fn strip_age(mut offers: Vec<Value>) -> Vec<Value> {
+    for offer in &mut offers {
+        for field in ["age", "ageHours", "ageMinutes"] {
+            offer.as_object_mut().unwrap().remove(field);
+        }
+    }
+    offers
+}
+
 #[tokio::test]
 async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     let scratch =
@@ -105,7 +114,8 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         let waited: Vec<Value> = serde_json::from_str(&waited).unwrap();
         assert_eq!(waited.len(), 2);
         let offers = listed(&wire, &path, query).await;
-        assert_eq!(offers, waited);
+        // The second read can fall in a later second than the first.
+        assert_eq!(strip_age(offers.clone()), strip_age(waited));
         assert_eq!(state.adds.lock().unwrap().len(), before);
         let chosen = offers
             .iter()
@@ -698,14 +708,6 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
             );
         }
         // The same offer ages while the other domain's profile is edited.
-        let strip_age = |mut offers: Vec<Value>| {
-            for offer in &mut offers {
-                for field in ["age", "ageHours", "ageMinutes"] {
-                    offer.as_object_mut().unwrap().remove(field);
-                }
-            }
-            offers
-        };
         assert_eq!(
             strip_age(listed(&wire, other, other_query).await),
             strip_age(unaffected.clone())
