@@ -4,9 +4,10 @@
   import type { SettingsWriteState } from './api';
   import { listTagDetails, createTag, renameTag, deleteTag, getTagOwners } from './api';
   import {confirmation} from './confirmation';
+  import { onReconnect } from './connection';
   import { tagLabelError, unknownTagWrite } from './tag-draft';
   let { relatedWrites, onwrite, onchange, onowner, ondelay, onrelease, onautotag, oncollection, usageVersions }: {relatedWrites:Record<MediaDomain,SettingsWriteState>;onwrite:(domain:MediaDomain,state:SettingsWriteState)=>void;onchange:(domain:MediaDomain)=>void;onowner:(domain:MediaDomain,id:number)=>void;ondelay:(domain:MediaDomain,id:number)=>void;onrelease:(domain:MediaDomain,id:number)=>void;onautotag:(domain:MediaDomain,id:number)=>void;oncollection:(id:number)=>void;usageVersions:Record<MediaDomain,number>} = $props();
-  let domain = $state<MediaDomain>('tv'), rows = $state<TagDetail[]>([]), loading = $state(false), busy = $state(false), uncertain = $state(false), loaded = $state(false);
+  let domain = $state<MediaDomain>('tv'), rows = $state<TagDetail[]>([]), loading = $state(false), busy = $state(false), uncertain = $state(false), loaded = $state(false), shown = $state(false);
   let label = $state(''), editing = $state<number|null>(null), deleting = $state<TagDetail|null>(null), owners = $state<TagOwners|null>(null), ownerTag = $state<TagDetail|null>(null), error = $state(''), notice = $state('');
   let epoch=0, alive=true, usageSeen={tv:0,movies:0};
   let usageStale=$state(false);
@@ -18,9 +19,9 @@
     const version=++epoch, scope=domain, usageVersion=usageVersions[domain]; loading=true; loaded=false; deleting=null; owners=null; ownerTag=null; error=''; notice='';
     const result=await listTagDetails(scope); if(!alive||version!==epoch)return; loading=false;
     if(usageVersion!==usageVersions[scope]||relatedWrites[scope]!=='idle'){usageStale=true;error='Tag usage changed during loading. Reload for current references.';return;}
-    if(result.ok){rows=result.data;loaded=true;usageStale=false;uncertain=false;onwrite(scope,'idle');onchange(scope);if(asked)notice=label.trim()||editing!==null?'Tags reloaded. Review the retained label before saving.':'Tags reloaded.';}else error=result.error;
+    if(result.ok){rows=result.data;loaded=shown=true;usageStale=false;uncertain=false;onwrite(scope,'idle');onchange(scope);if(asked)notice=label.trim()||editing!==null?'Tags reloaded. Review the retained label before saving.':'Tags reloaded.';}else error=result.error;
   }
-  function switchDomain(next:MediaDomain){if(blocked||next===domain)return;domain=next;rows=[];label='';editing=null;notice='';void load();}
+  function switchDomain(next:MediaDomain){if(blocked||next===domain)return;domain=next;rows=[];shown=false;label='';editing=null;notice='';void load();}
   async function save(){
     if(blocked||!loaded)return; error=tagLabelError(label);if(error)return;
     busy=true;deleting=null;onwrite(domain,'busy');const scope=domain;
@@ -39,7 +40,12 @@
     if(blocked||usageStale)return;const version=++epoch;deleting=null;loading=true;error='';ownerTag=row;owners=null;
     const result=await getTagOwners(domain,row.tag.id,offset);if(!alive||version!==epoch)return;loading=false;if(result.ok)owners=result.data;else error=result.error;
   }
-  onMount(()=>{void load();return()=>{alive=false;++epoch;};});
+  onMount(()=>{
+    void load();
+    // An unknown write outcome stays until the user reviews it.
+    const forget=onReconnect(()=>{if(!loading&&!uncertain&&!deleting)void load();});
+    return()=>{forget();alive=false;++epoch;};
+  });
 </script>
 <section aria-label="Tags settings">
   <h1>Tags</h1><nav aria-label="Tags media type"><button disabled={blocked} aria-pressed={domain==='tv'} onclick={()=>switchDomain('tv')}>TV</button><button disabled={blocked} aria-pressed={domain==='movies'} onclick={()=>switchDomain('movies')}>Movies</button></nav>
@@ -47,11 +53,11 @@
   {#if error}<p role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
   {#if uncertain}<p role="alert">Write outcome unknown. Reload tags and review before any further write.</p>{/if}
   {#if relatedWrites[domain]!=='idle'}<p role="status">Finish or reconcile the library, download-client or delay-profile write before changing tags. Release-profile writes must also finish or reconcile.</p>{/if}
-  {#if usageStale}<p role="status">Provider or profile usage changed. Reload tags for current references.</p>{/if}
+  {#if usageStale&&shown}<p role="status">Provider or profile usage changed. Reload tags for current references.</p>{/if}
   <button disabled={busy||loading||relatedWrites[domain]!=='idle'} onclick={()=>load(true)}>Reload tags</button>
   {#if loading}<p role="status">Loading tags…</p>{/if}{#if busy}<p role="status">Saving tag change…</p>{/if}
   <form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!loaded}><legend>{editing===null?'Create tag':`Rename tag ${editing}`}</legend><label>Tag label<input bind:value={label} required maxlength="128" /></label><button>{editing===null?'Create tag':'Save tag'}</button>{#if editing!==null}<button type="button" onclick={()=>{editing=null;label='';}}>Cancel rename</button>{/if}</fieldset></form>
-  {#if loaded}<ul>{#each rows as row(row.tag.id)}<li><strong>{row.tag.label}</strong> · {row.download_client_ids.length} download clients · {row.provider_ids.length} provider scopes · {row.import_list_ids.length} lists · {row.notification_ids.length} notifications · {row.owner_count} library owners · {row.delay_profile_ids.length} delay profiles · {row.release_profile_ids.length} included / {row.excluded_release_profile_ids.length} excluded release profiles · {row.auto_tagging_ids.length} auto tagging rules{#if domain==='movies'} · {row.collection_ids.length} collections{/if} <button disabled={blocked} onclick={()=>{deleting=null;editing=row.tag.id;label=row.tag.label;}}>Rename {row.tag.label}</button> <button disabled={blocked||usageStale} onclick={()=>showOwners(row)}>Usage of {row.tag.label}</button> <button disabled={blocked||usageStale} onclick={()=>deleting=row}>Delete {row.tag.label}</button></li>{:else}<li>No tags in this media type.</li>{/each}</ul>{/if}
+  {#if shown}<ul>{#each rows as row(row.tag.id)}<li><strong>{row.tag.label}</strong> · {row.download_client_ids.length} download clients · {row.provider_ids.length} provider scopes · {row.import_list_ids.length} lists · {row.notification_ids.length} notifications · {row.owner_count} library owners · {row.delay_profile_ids.length} delay profiles · {row.release_profile_ids.length} included / {row.excluded_release_profile_ids.length} excluded release profiles · {row.auto_tagging_ids.length} auto tagging rules{#if domain==='movies'} · {row.collection_ids.length} collections{/if} <button disabled={blocked||!loaded} onclick={()=>{deleting=null;editing=row.tag.id;label=row.tag.label;}}>Rename {row.tag.label}</button> <button disabled={blocked||!loaded||usageStale} onclick={()=>showOwners(row)}>Usage of {row.tag.label}</button> <button disabled={blocked||!loaded||usageStale} onclick={()=>deleting=row}>Delete {row.tag.label}</button></li>{:else}<li>No tags in this media type.</li>{/each}</ul>{/if}
   {#if deleting}<div role="group" aria-label="Confirm tag deletion" {@attach confirmation(()=>{if(!busy)deleting=null;})}><p>Delete tag “{deleting.tag.label}”? Assigned tags cannot be deleted; remove their library, list, notification, provider, profile{domain==='movies'?', auto tagging rule and collection':' and auto tagging rule'} references first.</p><button disabled={blocked} onclick={remove}>Confirm delete tag</button><button disabled={busy} onclick={()=>deleting=null}>Cancel tag deletion</button></div>{/if}
   {#if ownerTag&&owners}<section aria-label="Tag usage"><h2>{ownerTag.tag.label}: {owners.total} library owners</h2><ul>
     {#each ownerTag.provider_ids as id}<li>Provider scope {id}</li>{/each}

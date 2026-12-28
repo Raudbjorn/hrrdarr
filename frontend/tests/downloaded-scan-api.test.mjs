@@ -68,7 +68,7 @@ test('lost admission and cancel responses are returned without automatic resubmi
   for (const invoke of [() => createDownloadedScanCommand('tv', input), () => cancelDownloadedScanCommand('tv', id)]) {
     let calls = 0;
     await withFetch(async () => { calls++; throw new Error('Response lost'); }, async () => {
-      assert.deepEqual(await invoke(), {ok: false, error: 'Response lost'});
+      assert.deepEqual(await invoke(), {ok: false, error: 'The connection to hrrdarr was lost before it answered.'});
     });
     assert.equal(calls, 1);
   }
@@ -105,7 +105,7 @@ test('child resume names the exact operation and generation and is never retried
   });
   let attempts = 0;
   await withFetch(async () => { attempts++; throw new Error('Response lost'); }, async () => {
-    assert.deepEqual(await resumeDownloadedScanChild('tv', id, child, body), {ok: false, error: 'Response lost'});
+    assert.deepEqual(await resumeDownloadedScanChild('tv', id, child, body), {ok: false, error: 'The connection to hrrdarr was lost before it answered.'});
   });
   assert.equal(attempts, 1);
 });
