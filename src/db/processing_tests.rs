@@ -537,7 +537,8 @@ async fn retired_snapshot_episode_file_cannot_be_reactivated_by_exact_reupload()
 async fn saved_transfer_modes_survive_the_new_default() -> Result<(), Error> {
     let db = libsql::Builder::new_local(":memory:").build().await?;
     let c = db.connect()?;
-    c.execute_batch("PRAGMA legacy_alter_table=ON").await?;
+    // As the migration runner does.
+    c.execute("PRAGMA foreign_keys = OFF", ()).await?;
     let at = MIGRATIONS
         .iter()
         .position(|(name, _)| *name == "import_transfer_default")

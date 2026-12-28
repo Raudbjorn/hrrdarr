@@ -314,6 +314,11 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "rating",
                 "tmdb_id",
             ],
+            // The file list and the automatic mark of a download's scan are recorded only by new scans.
+            "downloaded_scan_commands" => &["automatic", "client_files_json", "prefer_hardlink"],
+            "import_policies" => &["use_hardlinks"],
+            // Filled in after the copy.
+            "download_processing_policies" => &["mode_override"],
             // 0176 marks only refusals recorded after it.
             "metadata_refresh_commands" => &["response_too_large"],
             // 0179 historical Wanted batches were admitted without deferrals.
@@ -800,11 +805,13 @@ async fn convert_in(
     for table in &straight {
         copy_straight(&tx, table).await?;
     }
-    // 0134 and 0139 ran on an empty destination and their insert triggers are suspended.
+    // 0134, 0139 and 0196 ran on an empty destination, and the triggers are suspended.
     tx.execute_batch(
         "INSERT INTO main.library_move_incarnations(media_type,owner_id)
              SELECT 'tv',id FROM main.series UNION ALL SELECT 'movies',id FROM main.movies;
-         INSERT INTO main.scene_refresh_schedules(series_id) SELECT id FROM main.series;",
+         INSERT INTO main.scene_refresh_schedules(series_id) SELECT id FROM main.series;
+         -- 0196 keeps a client's transfer that someone chose.
+         UPDATE main.download_processing_policies SET mode_override=mode WHERE enabled_override IS NOT NULL OR mode='hardlink';",
     )
     .await?;
     let (mapped, pending) = match lineage {

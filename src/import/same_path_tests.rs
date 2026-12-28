@@ -29,7 +29,7 @@ pub(super) async fn fixture(
     .unwrap();
     if matches!(mode, Mode::Hardlink) {
         c.execute(
-            "UPDATE download_processing_policies SET mode='hardlink',revision=revision+1",
+            "UPDATE download_processing_policies SET mode_override='hardlink',revision=revision+1",
             (),
         )
         .await
@@ -275,12 +275,16 @@ async fn interrupted_boundaries() {
                         .unwrap()
                         .get(0)
                         .unwrap();
-                    let expected =
+                    // A hardlink is the source file itself, so its contents are not read.
+                    let expected = if mode == Mode::Hardlink {
+                        UNREAD_DIGEST.to_owned()
+                    } else {
                         ring::digest::digest(&ring::digest::SHA256, b"new-media-content")
                             .as_ref()
                             .iter()
                             .map(|b| format!("{b:02x}"))
-                            .collect::<String>();
+                            .collect::<String>()
+                    };
                     assert_eq!(hash, expected);
                     if !movie {
                         let archived: String = reopened
