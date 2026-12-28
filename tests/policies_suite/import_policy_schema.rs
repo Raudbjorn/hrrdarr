@@ -169,7 +169,9 @@ async fn schema56_actual55_rollback_backup_reopen_and_constraints() -> Result<()
                 Value::Integer(100),
                 Value::Text("_UNPACK_|_FAILED_".into()),
                 Value::Integer(1),
-                Value::Integer(0)
+                Value::Integer(0),
+                // 0196: torrents are hardlinked by default.
+                Value::Integer(1)
             ]
         );
     }
