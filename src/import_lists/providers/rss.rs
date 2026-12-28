@@ -16,7 +16,11 @@ use roxmltree::{Document, Node};
 
 const MAX_DEPTH: usize = 24;
 const IMDB_RSS: &str = "https://rss.imdb.com";
-const PRESETS: &[&str] = &["custom", "imdb_list", "imdb_watchlist"];
+const PRESETS: &[(&str, &str)] = &[
+    ("custom", "Custom feed"),
+    ("imdb_list", "IMDb list"),
+    ("imdb_watchlist", "IMDb watchlist"),
+];
 /// The TV RSS list import's 6 hour minimum, the lower of the two domains' references.
 const TV_MINIMUM_MINUTES: i64 = 360;
 /// Movie RSS imports may not poll more often than every 12 hours. The catalog applies it per

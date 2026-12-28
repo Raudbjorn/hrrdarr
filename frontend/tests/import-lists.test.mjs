@@ -386,6 +386,13 @@ test('only the fields the chosen preset or list type uses are shown',()=>{
   assert.deepEqual(shown(anilistList,'tv',{status:'multiple'}),anilistList.fields.map(f=>f.name));
 });
 
+test('TMDb requires the ID of the selected target before submission',()=>{
+  const draft=blankDraft(tmdbList,'movies');
+  draft.enableAutomaticAdd=false;
+  draft.settings.list_type='person';
+  assert.equal(buildInput(draft,tmdbList).error,'TMDb person ID is required.');
+});
+
 test('values of fields that no longer apply stay in the draft but are not submitted',()=>{
   const settings=(impl,media,values)=>{
     const d=blankDraft(impl,media);d.enableAutomaticAdd=false;Object.assign(d.settings,values);

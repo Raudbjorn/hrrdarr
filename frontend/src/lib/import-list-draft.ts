@@ -68,6 +68,9 @@ const MOVIE_ONLY_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   'rss.preset': ['imdb_list', 'imdb_watchlist'], 'trakt.list_type': ['boxoffice'],
 };
 
+export const targetIdLabel = (draft: ImportListDraft, name: string) =>
+  draft.implementation === 'tmdb' && name === 'target_id' ? `TMDb ${draft.settings.list_type} ID` : null;
+
 /** The options of a select the server accepts for this domain. */
 export const fieldOptions = (impl: ImportListImplementation, field: ImportListImplementation['fields'][number], media: MediaDomain): string[] =>
   media === 'movies' ? field.options : field.options.filter(o => !MOVIE_ONLY_OPTIONS[`${impl.implementation}.${field.name}`]?.includes(o));
@@ -239,10 +242,11 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
     const value = draft.settings[f.name];
     if (f.kind === 'boolean') { settings[f.name] = value === true; continue; }
     if (f.kind === 'number') {
-      if (value === undefined || (value as unknown) === '' || value === null) { if (f.required) return fail(`${f.label} is required.`); continue; }
+      const target = targetIdLabel(draft, f.name);
+      if (value === undefined || (value as unknown) === '' || value === null) { if (f.required || target) return fail(`${target ?? f.label} is required.`); continue; }
       const n = typeof value === 'number' ? value : Number(value);
       if (!Number.isSafeInteger(n) || (f.min !== null && n < f.min) || (f.max !== null && n > f.max))
-        return fail(`${f.label} must be a whole number from ${f.min ?? '-∞'} to ${f.max ?? '∞'}.`);
+        return fail(`${target ?? f.label} must be a whole number from ${f.min ?? '-∞'} to ${f.max ?? '∞'}.`);
       settings[f.name] = n; continue;
     }
     const text = typeof value === 'string' ? value : '';
@@ -252,7 +256,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
     if (bytes(text) > (f.max_length ?? 512)) return fail(`${f.label} is too long.`);
     if (f.kind === 'select') {
       const options = fieldOptions(impl, f, draft.media);
-      if (!options.includes(text)) return fail(`${f.label} must be one of ${options.join(', ')}.`);
+      if (!options.includes(text)) return fail(`${f.label} must be one of ${options.map(o => f.option_labels?.[o] ?? o).join(', ')}.`);
     }
     if (f.kind === 'url' && text !== '' && !validHttpUrl(text)) return fail(`${f.label} must be an http(s) URL without credentials or a fragment.`);
     if (text !== '') settings[f.name] = text;

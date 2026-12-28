@@ -17,8 +17,14 @@ use super::*;
 use crate::import_lists::model::ListItem;
 
 const ORIGIN: &str = "https://api.simkl.com";
-const STATUSES: &[&str] = &["watching", "plantowatch", "completed", "hold", "dropped"];
-const CATALOGS: &[&str] = &["standard", "anime"];
+const STATUSES: &[(&str, &str)] = &[
+    ("watching", "Watching"),
+    ("plantowatch", "Plan to watch"),
+    ("completed", "Completed"),
+    ("hold", "On hold"),
+    ("dropped", "Dropped"),
+];
+const CATALOGS: &[(&str, &str)] = &[("standard", "Standard"), ("anime", "Anime")];
 /// Anime types that are series (TV lists) and films (movie lists).
 const ANIME_SERIES: &[&str] = &["tv", "ona", "ova", "special"];
 const ANIME_FILMS: &[&str] = &["movie"];
@@ -150,7 +156,7 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let client_id = list.need_secret("client_id")?;
     let token = list.need_secret("access_token")?;
     let status = list.text("list_status").unwrap_or("plantowatch");
-    if !STATUSES.contains(&status) {
+    if !STATUSES.iter().any(|&(value, _)| value == status) {
         return Err(FetchError::InvalidSettings);
     }
     let anime = match list.text("catalog").unwrap_or("standard") {
