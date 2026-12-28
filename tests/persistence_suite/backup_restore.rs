@@ -1984,6 +1984,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_reconciliation;
         let previous_tracking;
         let undo = match name.as_str() {
+            "scan_client_files" => {
+                "ALTER TABLE downloaded_scan_commands DROP COLUMN client_files_json;"
+            }
             "queue_refresh_failure" => "DROP TRIGGER queue_refresh_failure;
                 DROP TRIGGER queue_refresh_recovered; DROP TABLE queue_refresh_failures;",
             "member_search" => {
