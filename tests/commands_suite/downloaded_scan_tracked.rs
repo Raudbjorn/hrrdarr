@@ -2159,6 +2159,13 @@ async fn scan_commits_retained_media_and_maps_audio_languages() {
                     "lavfi",
                     "-i",
                     "anullsrc=r=8000:cl=mono",
+                    // Untagged commentary must not hide the known English track.
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "1:a",
                     "-t",
                     "620", // Longer than the ten-minute sample cutoff.
                     "-threads",

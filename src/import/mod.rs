@@ -1372,7 +1372,17 @@ async fn run_inner(
 fn audio_languages(info: Option<&str>, tv: bool) -> Option<Vec<i32>> {
     let fields: serde_json::Value = serde_json::from_str(info?).ok()?;
     let mut ids = Vec::new();
-    for code in fields["audio_languages"].as_str()?.split('/') {
+    let partial = fields["known_audio_languages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str());
+    for code in fields["audio_languages"]
+        .as_str()
+        .into_iter()
+        .flat_map(|s| s.split('/'))
+        .chain(partial)
+    {
         if let Some(id) = crate::custom_formats::language(code, tv)
             && !ids.contains(&id)
         {
