@@ -72,6 +72,16 @@ async fn validate(app: &Application, id: Option<i32>, mut input: Resource) -> Re
             .as_array()
             .and_then(|items| items.iter().find(|v| v["name"] == field.name))
             .ok_or_else(invalid)?;
+        if field.name == "movieMetadataLanguage" {
+            let id = field
+                .value
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .filter(|id| ConsumerOptions::valid_language(*id))
+                .ok_or_else(invalid)?;
+            setting.options.movie_metadata_language = Some(id);
+            continue;
+        }
         let value = field.value.as_bool().ok_or_else(invalid)?;
         if field.name == "episodeMappings" {
             setting.mappings = value;

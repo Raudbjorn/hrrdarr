@@ -583,6 +583,10 @@ CREATE TABLE episode_files (
     path TEXT NOT NULL UNIQUE CHECK (length(trim(path)) > 0),
     UNIQUE (id, series_id)
 );
+CREATE TABLE episode_stills (
+    episode_id INTEGER PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
+    url TEXT NOT NULL CHECK(length(url) BETWEEN 1 AND 2048)
+);
 CREATE TABLE episodes (
     id INTEGER PRIMARY KEY,
     series_id INTEGER NOT NULL,
@@ -1449,7 +1453,11 @@ CREATE TABLE movie_metadata (
  CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 58)), certification TEXT CHECK(certification IS NULL OR
  (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 256
  AND length(trim(certification))>0 AND instr(certification,char(0))=0
- AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')), original_title TEXT CHECK(original_title IS NULL OR (typeof(original_title)='text' AND length(CAST(original_title AS BLOB)) BETWEEN 1 AND 1024 AND instr(original_title,char(0))=0)), overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), ratings_json TEXT CHECK(ratings_json IS NULL OR (typeof(ratings_json)='text' AND length(CAST(ratings_json AS BLOB))<=8192 AND json_valid(ratings_json) AND json_type(ratings_json)='array' AND json_array_length(ratings_json)<=16)), translations_json TEXT CHECK(translations_json IS NULL OR (typeof(translations_json)='text' AND length(CAST(translations_json AS BLOB))<=65536 AND json_valid(translations_json) AND json_type(translations_json)='array' AND json_array_length(translations_json)<=64)));
+ AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')), original_title TEXT CHECK(original_title IS NULL OR (typeof(original_title)='text' AND length(CAST(original_title AS BLOB)) BETWEEN 1 AND 1024 AND instr(original_title,char(0))=0)), overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), ratings_json TEXT CHECK(ratings_json IS NULL OR (typeof(ratings_json)='text' AND length(CAST(ratings_json AS BLOB))<=8192 AND json_valid(ratings_json) AND json_type(ratings_json)='array' AND json_array_length(ratings_json)<=16)), translations_json TEXT CHECK(translations_json IS NULL OR (typeof(translations_json)='text' AND length(CAST(translations_json AS BLOB))<=65536 AND json_valid(translations_json) AND json_type(translations_json)='array' AND json_array_length(translations_json)<=64)), regional_certifications_json TEXT
+    CHECK(regional_certifications_json IS NULL OR (length(CAST(regional_certifications_json AS BLOB))<=262144
+        AND json_valid(regional_certifications_json) AND json_type(regional_certifications_json)='object')), localized_plots_json TEXT
+    CHECK(localized_plots_json IS NULL OR (length(CAST(localized_plots_json AS BLOB))<=262144
+        AND json_valid(localized_plots_json) AND json_type(localized_plots_json)='object')));
 CREATE TABLE movie_recommendations (
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
  tmdb_id INTEGER NOT NULL CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 2147483647),
@@ -2340,6 +2348,13 @@ CREATE TABLE search_results (
  expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at=created_at+1800),
  selected_candidate_id TEXT UNIQUE REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  UNIQUE(command_id,ordinal), UNIQUE(command_id,fingerprint)
+);
+CREATE TABLE season_posters (
+    series_id INTEGER NOT NULL,
+    season INTEGER NOT NULL,
+    url TEXT NOT NULL CHECK(length(url) BETWEEN 1 AND 2048),
+    PRIMARY KEY(series_id, season),
+    FOREIGN KEY(series_id, season) REFERENCES seasons(series_id, number) ON DELETE CASCADE
 );
 CREATE TABLE seasons (
     series_id INTEGER NOT NULL REFERENCES series(id),

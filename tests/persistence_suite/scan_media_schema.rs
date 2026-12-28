@@ -154,14 +154,22 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         // 0101 reorders language. 0113 and 0144 add certification and IMDb ID, and 0166
         // adds the movie original title, overview, ratings and translations. 0175 adds the series
         // overview, first air date, rating and TMDb ID.
+        // 0191 and 0196 add the scan's client files, automatic mark and link preference, and the
+        // hardlink setting with its snapshot marker.
         // Compare all schema 56 fields by name.
         let columns = if matches!(
             table,
-            "snapshot_imports" | "episodes" | "movies" | "series" | "movie_metadata"
+            "snapshot_imports"
+                | "episodes"
+                | "movies"
+                | "series"
+                | "movie_metadata"
+                | "downloaded_scan_commands"
+                | "import_policies"
         ) {
             let mut names = Vec::new();
             let mut rows = c
-                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification') AND ('{table}'!='series' OR name NOT IN ('imdb_id','overview','first_aired','rating','tmdb_id')) AND ('{table}'!='movie_metadata' OR name NOT IN ('original_title','overview','ratings_json','translations_json')) ORDER BY name"), ())
+                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification','client_files_json','automatic','prefer_hardlink','use_hardlinks','use_hardlinks_version') AND ('{table}'!='series' OR name NOT IN ('imdb_id','overview','first_aired','rating','tmdb_id')) AND ('{table}'!='movie_metadata' OR name NOT IN ('original_title','overview','ratings_json','translations_json')) ORDER BY name"), ())
                 .await?;
             while let Some(row) = rows.next().await? {
                 names.push(row.get::<String>(0)?);

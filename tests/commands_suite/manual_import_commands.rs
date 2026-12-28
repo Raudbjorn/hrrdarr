@@ -926,7 +926,8 @@ async fn operation_owned_by_download_rejected_at_submission() {
     assert_eq!(code, 200, "{policy}");
     assert_eq!(policy["enabled_override"], Value::Null);
     assert_eq!(policy["enabled"], true);
-    assert_eq!(policy["mode"], "copy");
+    assert_eq!(policy["mode"], "hardlink");
+    assert_eq!(policy["mode_override"], Value::Null);
     let (code, v) = request(
         &base,
         "PUT",

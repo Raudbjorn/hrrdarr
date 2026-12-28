@@ -71,6 +71,13 @@ impl Feed {
     pub fn json(&self, target: &str, body: Value) {
         self.set(target, 200, "application/json", body.to_string());
     }
+    /// Stored compressed and sent that way whatever the client accepts, as S3 does.
+    pub fn gzip_json(&self, target: &str, body: Value) {
+        use std::io::Write;
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        out.write_all(body.to_string().as_bytes()).unwrap();
+        self.set(target, 200, "application/json", out.finish().unwrap());
+    }
     pub fn requests(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
@@ -99,12 +106,19 @@ async fn feed_handler(
     });
     let routes = feed.routes.lock().unwrap();
     match routes.get(&target).or_else(|| routes.get(uri.path())) {
-        Some((status, content_type, body)) => (
-            StatusCode::from_u16(*status).unwrap(),
-            [("content-type", content_type.clone())],
-            body.clone(),
-        )
-            .into_response(),
+        Some((status, content_type, body)) => {
+            let mut response = (
+                StatusCode::from_u16(*status).unwrap(),
+                [("content-type", content_type.clone())],
+                body.clone(),
+            )
+                .into_response();
+            if body.starts_with(&[0x1f, 0x8b]) {
+                let gzip = axum::http::HeaderValue::from_static("gzip");
+                response.headers_mut().insert("content-encoding", gzip);
+            }
+            response
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
