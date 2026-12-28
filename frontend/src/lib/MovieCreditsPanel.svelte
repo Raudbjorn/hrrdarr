@@ -78,7 +78,7 @@
                     {#if link}<a href={link} target="_blank" rel="noopener noreferrer">{credit.person_name}<span class="link-note">{' (TMDb)'}</span></a>
                     {:else}<span>{credit.person_name}</span>{/if}
                     {#each roles as role (role.id)}
-                      <p>{role.name}{#if role.department}<span class="department"> · {role.department}</span>{/if}</p>
+                      <p><span>{role.name}</span>{#if role.department}<span class="department"> · {role.department}</span>{/if}</p>
                     {/each}
                   </div>
                 </li>
