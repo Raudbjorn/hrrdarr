@@ -2145,8 +2145,8 @@ async fn title_sorts_ignore_leading_articles_in_both_domains() {
     let app = app().await;
     let c = app.db.connect().await.unwrap();
     c.execute_batch(
-        "INSERT INTO series(id,title,path) VALUES
-           (1,'The Wire','/tv/1'),(2,'Severance','/tv/2'),(3,'An Idiot Abroad','/tv/3');
+        "INSERT INTO series(id,title,path,runtime) VALUES
+           (1,'The Wire','/tv/1',45),(2,'Severance','/tv/2',45),(3,'An Idiot Abroad','/tv/3',45);
          INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1),(2,1,1),(3,1,1);
          INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc) VALUES
            (11,1,1,1,'One',1,'2020-01-01T00:00:00Z'),
