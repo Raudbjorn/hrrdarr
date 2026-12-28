@@ -702,13 +702,17 @@ async fn detail(
     q: std::result::Result<Query<Empty>, QueryRejection>,
 ) -> Result<Json<DownloadProcessing>> {
     q.map_err(|_| bad())?;
-    bounded(
-        read(
-            &connection(&db).await?,
-            Uuid::parse_str(&id).map_err(|_| bad())?,
-        )
-        .await?,
-    )
+    let c = connection(&db).await?;
+    let mut item = read(&c, Uuid::parse_str(&id).map_err(|_| bad())?).await?;
+    // A scan that ended before it took the receipt cannot settle it, so its error is added here.
+    if matches!(item.status, ProcessingStatus::Blocked)
+        && let Some(started) = item.reasons.iter().position(|r| r == SCAN_STARTED)
+        && let Some(code) =
+            unclaimed_failure(&c, item.receipt_id, item.total_preflight_attempts).await?
+    {
+        item.reasons[started] = code;
+    }
+    bounded(item)
 }
 async fn cancel(
     State(db): State<Arc<Database>>,
@@ -1088,6 +1092,8 @@ enum Refusal {
     Error(Error),
     Reason(&'static str),
 }
+/// The reason a blocked receipt carries while the scan of its last attempt may still settle it.
+const SCAN_STARTED: &str = "downloaded_scan_started";
 /// The scan one preflight attempt starts. A repeated attempt finds its predecessor's by this ID.
 fn handoff_scan(receipt: Uuid, attempt: i64) -> Uuid {
     let digest = crate::db::sha256_hex(format!("pack-scan:{receipt}:{attempt}").as_bytes());
@@ -1096,6 +1102,18 @@ fn handoff_scan(receipt: Uuid, attempt: i64) -> Uuid {
         *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap_or_default();
     }
     uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+/// Why the scan of one preflight attempt ended without taking the receipt, if it did.
+async fn unclaimed_failure(c: &Connection, receipt: Uuid, attempt: i64) -> Result<Option<String>> {
+    Ok(c.query(
+        "SELECT coalesce(error_code,'scan_cancelled') FROM downloaded_scan_commands WHERE id=? AND candidate_id IS NULL AND status IN ('failed','cancelled')",
+        [handoff_scan(receipt, attempt).to_string()],
+    )
+    .await?
+    .next()
+    .await?
+    .map(|r| r.get::<String>(0))
+    .transpose()?)
 }
 /// Starts a tracked scan of a completed download that covers several episodes. The scan imports
 /// each file on its own, resumes after a restart, and settles this receipt: imported once every
@@ -1174,15 +1192,7 @@ async fn hand_to_scan(
         authorization(&tx, &current).await?;
         // The previous attempt's scan ended without taking the receipt: another would end the same.
         let failed = if current.preflight_attempts > 1 {
-            tx.query(
-                "SELECT coalesce(error_code,'scan_cancelled') FROM downloaded_scan_commands WHERE id=? AND candidate_id IS NULL AND status IN ('failed','cancelled')",
-                [handoff_scan(item.receipt_id, attempt - 1).to_string()],
-            )
-            .await?
-            .next()
-            .await?
-            .map(|r| r.get::<String>(0))
-            .transpose()?
+            unclaimed_failure(&tx, item.receipt_id, attempt - 1).await?
         } else {
             None
         };
@@ -1221,7 +1231,7 @@ async fn hand_to_scan(
                 Some("import_failed"),
                 path_reasons(
                     &current.reasons,
-                    &["downloaded_scan_started".into()],
+                    &[SCAN_STARTED.into()],
                     PathReasonChange::Preserve,
                 )?,
             )
@@ -2134,6 +2144,43 @@ mod path_diagnostics_tests {
             parked.total_preflight_attempts,
             checked.total_preflight_attempts
         );
+        Ok(())
+    }
+
+    /// #434: a scan that fails before it takes the receipt still explains the blocked import.
+    #[tokio::test]
+    async fn a_scan_that_never_took_the_receipt_explains_the_blocked_import()
+    -> std::result::Result<(), crate::db::Error> {
+        let (_scratch, db, c) = fixture().await?;
+        let item = receipt(&c, MediaDomain::Tv).await?;
+        retry(&db, &item).await?;
+        let checked = admitted(&c, item.receipt_id).await?;
+        c.execute(
+            "UPDATE download_processing SET status='blocked',error_code='import_failed',reasons_json=? WHERE candidate_id=?",
+            params![encoded_reasons(&[SCAN_STARTED.into()])?, item.receipt_id.to_string()],
+        )
+        .await?;
+        let scan = handoff_scan(item.receipt_id, checked.total_preflight_attempts).to_string();
+        c.execute("INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,ready_order_at,next_attempt_at,created_at) VALUES(?,'tv','/gone','copy',100,100,100)", [scan.clone()]).await?;
+        let reasons = async || -> Result<Vec<String>> {
+            let id = Path(item.receipt_id.to_string());
+            Ok(detail(State(db.clone()), id, Ok(Query(Empty {})))
+                .await?
+                .0
+                .reasons)
+        };
+        assert_eq!(reasons().await?, [SCAN_STARTED]);
+        for change in [
+            "status='running',attempts=1,run_generation=1,started_at=100",
+            "status='failed',completed_at=101,error_code='scan_path_unreadable'",
+        ] {
+            c.execute(
+                &format!("UPDATE downloaded_scan_commands SET {change} WHERE id=?"),
+                [scan.clone()],
+            )
+            .await?;
+        }
+        assert_eq!(reasons().await?, ["scan_path_unreadable"]);
         Ok(())
     }
 
