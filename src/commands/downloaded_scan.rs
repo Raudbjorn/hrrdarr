@@ -981,9 +981,10 @@ pub(super) async fn admit(
     }
     let timestamp = now()?;
     // A successor stays within the files the client listed for the same download. In auto mode it
-    // also links as the scan before it did; an explicit copy is a copy.
+    // also links as the scan before it did; an explicit copy is a copy. A move that repeats an automatic
+    // one still copies a file that cannot be removed.
     tx.execute(
-            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id,client_files_json,prefer_hardlink) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,(SELECT client_files_json FROM downloaded_scan_commands WHERE id=?11),?4='auto' AND coalesce((SELECT prefer_hardlink FROM downloaded_scan_commands WHERE id=?11),0))",
+            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id,client_files_json,prefer_hardlink) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,(SELECT client_files_json FROM downloaded_scan_commands WHERE id=?11),coalesce((SELECT (?4='auto' AND prefer_hardlink=1) OR (?4='move' AND requested_mode='move' AND (automatic=1 OR prefer_hardlink=1)) FROM downloaded_scan_commands WHERE id=?11),0))",
             params![
                 request.id.clone(),
                 domain(media),

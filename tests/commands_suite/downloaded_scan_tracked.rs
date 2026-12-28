@@ -2436,6 +2436,51 @@ async fn a_usenet_pack_copies_only_the_files_it_cannot_remove() {
     assert_eq!(kept, [false, false, true]);
 }
 
+/// #454: a scan of the remaining files repeats the automatic move, and copies where that one would.
+#[tokio::test]
+async fn a_continued_usenet_pack_keeps_the_copy_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let late = format!("{title}/locked/Harbor.S01E03.1080p.WEB-DL.flv");
+    let files = [
+        format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
+        format!("{title}/Harbor.S01E02.1080p.WEB-DL.flv"),
+        late.clone(),
+    ];
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
+    let late = f.h.dir("client-a").join(late);
+    std::fs::remove_file(&late).unwrap();
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "blocked", "{row}");
+    let first = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    let (_, scan) = f.h.get("tv", first).await;
+    assert_eq!(scan["mode"], "move", "{scan}");
+
+    write(&late, &payload(3));
+    let locked = late.parent().unwrap();
+    let mode = |mode| std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let (status, next) = f
+        .h
+        .call(
+            "POST",
+            "/api/v1/tv/downloaded-scan-commands",
+            json!({"id":Uuid::new_v4(),"path":scan["path"],"mode":"move","priority":"normal","supersedes_command_id":first,
+                "tracked":{"provider_id":f.p.client,"remote_id":"a".repeat(40)}}),
+        )
+        .await;
+    assert_eq!(status, 202, "{next}");
+    let row = until(&f, &candidate, |row| row["status"] == "imported").await;
+    mode(0o755).unwrap();
+    assert_eq!(row["reasons"], json!([]), "{row}");
+    assert!(late.is_file());
+}
+
 /// #434: a pack scan does not read a folder that the client's path no longer leads to.
 #[tokio::test]
 async fn a_changed_path_mapping_stops_an_automatic_pack_scan() {
