@@ -36,7 +36,7 @@ Torrent operations discover `SYNO.DownloadStation.Task` via `/webapi/query.cgi` 
 
 ## Submission
 
-After a lookup by info hash, `create` sends a magnet `uri` or multipart `file` and the destination. The wire waits up to 15 polls, 200 ms apart, for one matching task. If the creation reply includes a task ID it must agree before a configured pause. A failed pause or a lost create reply is an unknown outcome. Recovery finds the hash and source marker without submitting again. Rediscovery alone leaves `needs_attention` / `presence_unconfirmed`, not permission to import.
+After a lookup by info hash, `create` sends a magnet `uri` or multipart `file` and the destination. The wire waits up to 15 polls, 200 ms apart, for one matching task. If the creation reply includes a task ID it must agree before a configured pause. A failed pause or a lost create reply is an unknown outcome. Recovery finds the hash and source marker without submitting again. Finding them in scope makes the receipt `observed`, so it is imported (see [receipt recovery](rss.md)).
 
 ## Destination folders
 

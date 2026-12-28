@@ -313,11 +313,21 @@ async fn interrupted_receipt_reconciles_only_the_published_inode_and_bytes_after
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["hash"], id);
         assert_eq!(items[0]["completed"], false);
+        worker
+            .db
+            .connect()
+            .await
+            .unwrap()
+            .execute("DROP TRIGGER lose_handoff_ack", ())
+            .await
+            .unwrap();
         assert!(worker.driver.step().await.unwrap());
         let result = worker.post("release-push", &push, 200).await;
         assert_eq!(result["id"], receipt);
-        assert_eq!(result["status"], "needs_attention", "{result}");
-        assert_eq!(result["error_code"], "presence_unconfirmed");
+        // Reasoning: was presence_unconfirmed. The claim binds this receipt to the exact inode
+        // and bytes it published, so finding them confirms the handoff.
+        assert_eq!(result["status"], "observed", "{result}");
+        assert!(result["error_code"].is_null(), "{result}");
         assert_eq!(result["client_attempts"].as_array().unwrap().len(), 1);
         assert_eq!(payload.metadata().unwrap().ino(), inode);
         assert_eq!(fs::read_to_string(&payload).unwrap(), contents);

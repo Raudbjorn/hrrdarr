@@ -1328,6 +1328,7 @@ impl RefreshClient {
         provider_id: &str,
         revision: i64,
         indexer: (Uuid, i64),
+        receipt: Uuid,
         prepared: download::PreparedSubmission,
     ) -> std::result::Result<qbittorrent::AddOutcome, AutomationError> {
         fn before_add(mut error: AutomationError) -> AutomationError {
@@ -1361,6 +1362,7 @@ impl RefreshClient {
             .operation(provider.id)
             .map_err(|e| before_add(refresh_error(http_error(e).0)))?;
         operation.guard_revision(&context.db, &provider, Some(indexer));
+        operation.journal_add(receipt);
         let work = async {
             let result = match (&provider.settings, prepared) {
                 (settings, download::PreparedSubmission::Blackhole(prepared))
@@ -3392,6 +3394,23 @@ async fn check_dispatch_revision(
     {
         return Err(conflict());
     }
+    Ok(())
+}
+/// Durable evidence that the add for `receipt` was reached, so its adapter had just found the
+/// download absent. Repeated sends within one add keep the first row.
+async fn journal_add_dispatch(db: &Database, provider: &Provider, receipt: Uuid) -> Result<()> {
+    db.connect()
+        .await?
+        .execute(
+            "INSERT INTO rss_add_dispatches(candidate_id,client_id,client_revision,dispatched_at)
+             VALUES(?,?,?,unixepoch()) ON CONFLICT(candidate_id) DO NOTHING",
+            params![
+                receipt.to_string(),
+                provider.id.to_string(),
+                provider.revision
+            ],
+        )
+        .await?;
     Ok(())
 }
 async fn record_test(

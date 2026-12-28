@@ -187,7 +187,7 @@ impl Fixture {
                 json!(true)
             }
             (Method::GET, "downloads/11/files") => json!([
-                {"filepath":STANDARD.encode("film.mkv"),"priority":"normal","size":100,"rx":100}
+                {"filepath":STANDARD.encode("Harbor.2020.1080p.WEB-DL.mkv"),"priority":"normal","size":100,"rx":100}
             ]),
             (Method::DELETE, "downloads/11" | "downloads/10/erase") => {
                 let id = if path.ends_with("erase") { 10 } else { 11 };
@@ -465,7 +465,7 @@ async fn freebox_app_auth_and_torrent_lifecycle_preserve_both_scopes() {
     let auth = Some(&credentials);
     let scratch = Scratch::new();
     let tv_source = scratch.0.join("episode.mkv");
-    let movie_source = scratch.0.join("film.mkv");
+    let movie_source = scratch.0.join("Harbor.2020.1080p.WEB-DL.mkv");
     state.lock().unwrap().sources =
         BTreeMap::from([(10, tv_source.clone()), (11, movie_source.clone())]);
     let client = HttpClient::new().unwrap();
@@ -570,7 +570,7 @@ async fn freebox_app_auth_and_torrent_lifecycle_preserve_both_scopes() {
         .await
         .unwrap()
         .files;
-    assert_eq!(files[0].name, "film.mkv");
+    assert_eq!(files[0].name, "Harbor.2020.1080p.WEB-DL.mkv");
     assert_eq!(
         control(
             &op(),
@@ -711,7 +711,7 @@ async fn post(base: &str, path: &str, input: &Value, expected: u16) -> Value {
 }
 
 #[tokio::test]
-async fn freebox_lost_reply_restart_replay_and_mapped_manual_import_are_single_effects() {
+async fn freebox_lost_reply_restart_replay_and_mapped_import_are_single_effects() {
     let root = Scratch::new();
     let incoming = root.0.join("incoming");
     let movies = root.0.join("movies");
@@ -722,7 +722,7 @@ async fn freebox_lost_reply_restart_replay_and_mapped_manual_import_are_single_e
     let (endpoint, state, _remote) = freebox().await;
     let accepted = Arc::new(Notify::new());
     let peer = task(10, TV, "/disk/downloads/tv");
-    let source = incoming.join("film.mkv");
+    let source = incoming.join("Harbor.2020.1080p.WEB-DL.mkv");
     let other = incoming.join("other.mkv");
     fs::write(&other, b"another download").unwrap();
     {
@@ -741,6 +741,9 @@ async fn freebox_lost_reply_restart_replay_and_mapped_manual_import_are_single_e
     )
     .await
     .unwrap();
+    c.execute("UPDATE quality_definitions SET min_size=0", ())
+        .await
+        .unwrap();
     c.execute(
         "UPDATE series SET path=? WHERE id=1",
         [tv.to_str().unwrap()],
@@ -841,8 +844,10 @@ async fn freebox_lost_reply_restart_replay_and_mapped_manual_import_are_single_e
         }
     }
     let replay = post(&base, "release-push", &input, 200).await;
-    assert_eq!(replay["status"], "needs_attention", "{replay}");
-    assert_eq!(replay["error_code"], "presence_unconfirmed");
+    // Reasoning: was presence_unconfirmed followed by a manual import. The add was journaled as
+    // sent before its reply was lost, so the receipt owns the task and imports by itself.
+    assert_eq!(replay["status"], "observed", "{replay}");
+    assert!(replay["error_code"].is_null(), "{replay}");
     let http = HttpClient::new().unwrap();
     let op = http.operation(Uuid::new_v4()).unwrap();
     let detail = details(
@@ -865,26 +870,36 @@ async fn freebox_lost_reply_restart_replay_and_mapped_manual_import_are_single_e
     )
     .await;
     assert_eq!(mapping["resolution"]["output"], source.to_str().unwrap());
-    // Presence alone cannot authorize an import. The operator previews the mapped
-    // file and explicitly executes this same operation again after a lost reply.
-    let destination = movies.join("film.mkv");
+    let destination = movies.join("Harbor.2020.1080p.WEB-DL.mkv");
     assert!(!destination.exists());
-    let preview = post(
+    post(
         &base,
-        "imports",
-        &json!({
-            "target":{"media_type":"movie","id":1},"source":mapping["resolution"]["output"],
-            "destination":destination,"mode":"copy"
-        }),
+        "commands",
+        &json!({"name":"refresh_downloads","target":{"provider_id":id,"media_type":"movies"},
+            "provider_revision":1,"priority":"high"}),
         202,
     )
     .await;
-    let path = format!("imports/{}/execute", preview["id"].as_str().unwrap());
-    for _ in 0..2 {
-        let done = post(&base, &path, &Value::Null, 200).await;
-        assert_eq!(done["id"], preview["id"]);
-        assert_eq!(done["status"], "complete");
-    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            restart.step().await.unwrap();
+            let mut rows = c
+                .query("SELECT status,reasons_json FROM download_processing", ())
+                .await
+                .unwrap();
+            if let Some(row) = rows.next().await.unwrap() {
+                let status: String = row.get(0).unwrap();
+                let reasons: String = row.get(1).unwrap();
+                assert_ne!(status, "blocked", "{reasons}");
+                if status == "imported" {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the recovered task must be imported");
     let mut history = c
         .query(
             "SELECT operation_id, media_type, destination FROM import_history",
@@ -893,7 +908,6 @@ async fn freebox_lost_reply_restart_replay_and_mapped_manual_import_are_single_e
         .await
         .unwrap();
     let row = history.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<String>(0).unwrap(), preview["id"]);
     assert_eq!(row.get::<String>(1).unwrap(), "movie");
     assert_eq!(row.get::<String>(2).unwrap(), destination.to_str().unwrap());
     assert!(history.next().await.unwrap().is_none());
