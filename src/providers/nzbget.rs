@@ -13,7 +13,7 @@ use super::{
         SubmissionError, SubmissionIdentity, digest_hex, endpoint_locality, remote_root,
         target_domain,
     },
-    sabnzbd::{UsenetJob, fetch_nzb_url, name_has_token, output_path},
+    sabnzbd::{UsenetJob, fetch_nzb_url, is_job_folder, name_has_token, output_path},
     transmission::base64,
 };
 use crate::{api::MediaDomain, db::MediaTarget};
@@ -1340,6 +1340,8 @@ pub async fn job(
             matches.push(UsenetJob {
                 item: entry.item,
                 storage: None,
+                own_folder: false,
+                single_file: false,
             });
         }
     }
@@ -1354,7 +1356,11 @@ pub async fn job(
         };
         matches.push(UsenetJob {
             item: entry.item,
+            own_folder: storage
+                .as_deref()
+                .is_some_and(|s| is_job_folder(s, &entry.raw_name)),
             storage,
+            single_file: false,
         });
     }
     match matches.len() {

@@ -787,7 +787,7 @@
           {#if dirty}<p>Save or reload changes to test the saved revision.</p>{/if}
           {#if reportsFailures(selected)}
             <h3>Failed downloads</h3>
-            <p>{protocolOf(selected.settings.implementation) === 'torrent' ? 'When you mark a download failed in Activity,' : 'On confirmed failures,'} block matching titles or search for another release on the original indexer. The failed release is always excluded. Editing the provider resets these permissions.</p>
+            <p>{protocolOf(selected.settings.implementation) === 'torrent' ? 'When you mark a download failed in Activity,' : 'When a download fails,'} hrrdarr blocks its title and searches the same indexer for another release, unless you turn that off here. The failed release is always excluded, and its episode or movie is free for other releases either way.</p>
             {#key selected.id + ':' + selected.revision}
               {#each domains as media}
                 {#if selected.settings[media]}

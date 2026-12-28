@@ -5,7 +5,7 @@
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
   import {savedQueueView, type QueueView} from './saved-views';
-  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients, processDownloads } from './api';
+  import { failurePolicy, markQueueFailed, recoverDownloadFailure, getQueueSnapshot, listQueueClients, processDownloads } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot, RefreshSchedule } from './api.generated';
   import { hashFor, receiptHash } from './routes';
   import { targetLabel } from './target-label';
@@ -36,7 +36,7 @@
       }
       const actions = [
         policy.data.blocklist ? 'Block this title.' : 'Leave the title unblocked.',
-        policy.data.retry ? 'Request an automatic replacement search.' : 'Keep the target reserved without searching.'
+        policy.data.retry ? 'Request an automatic replacement search.' : 'Do not search. Another release can still be downloaded later.'
       ];
       if (!window.confirm(`Mark ${item.download.name} (${targetLabel(item.association, item.association_name)}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`)) return;
       const result = await markQueueFailed({
@@ -46,6 +46,27 @@
       });
       if (result.ok) markNotice = 'Download marked failed. Client job and files retained.';
       else markError = result.error + ' Check the refreshed queue and failure history before retrying.';
+      refresh++;
+    } finally { marking = false; }
+  }
+  async function replace(snapshot: QueueSnapshot, item: QueueObservation) {
+    if (marking || !item.can_replace || !item.receipt_id || !item.association || !snapshot.command_id) return;
+    marking = true;
+    markNotice = markError = '';
+    try {
+      const { provider_id, media_type } = snapshot.target;
+      const policy = await failurePolicy(provider_id, media_type);
+      if (!policy.ok) { markError = policy.error; return; }
+      const result = await recoverDownloadFailure({
+        action: 'retry',
+        receipt: {
+          receipt_id: item.receipt_id, target: item.association, command_id: snapshot.command_id,
+          provider_id, media_type, provider_revision: snapshot.provider_revision,
+          policy_revision: policy.data.revision, confirm: true
+        }
+      });
+      if (result.ok) markNotice = `Searching for a replacement for ${item.download.name}.`;
+      else markError = `A replacement search for ${item.download.name} was not confirmed: ${result.error} Check the refreshed failure history before trying again.`;
       refresh++;
     } finally { marking = false; }
   }
@@ -185,6 +206,12 @@
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.processing === 'blocked' && !item.failed}
                     <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                  {/if}
+                  {#if item.failed}
+                    <small>This failed download no longer holds its target. <a href={hashFor('providers')}>Failure settings</a></small>
+                  {/if}
+                  {#if item.can_replace}
+                    <button type="button" disabled={disabled || busy || marking} aria-label={`Search for a replacement for ${item.download.name}`} onclick={() => replace(snapshot,item)}>Search for replacement</button>
                   {/if}
                   {#if item.can_mark_failed}
                     <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>

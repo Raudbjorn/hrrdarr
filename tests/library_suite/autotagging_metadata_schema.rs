@@ -325,7 +325,7 @@ async fn upgrade_witness(
         name IN ({predecessor_names}) AND
         NOT (type='table' AND name IN ('providers','provider_scopes','movie_collections','movie_collection_members')) AND
         name NOT IN ('cdh_scope_authority','provider_client_options_insert','provider_client_options_update','provider_scope_options_insert','provider_scope_options_update','provider_test_insert_owner','provider_test_update_owner') AND
-        NOT (type='table' AND name IN ('import_journal','download_processing')) AND
+        NOT (type='table' AND name IN ('import_journal','download_processing','download_processing_policies')) AND
         name NOT IN ('processing_transition','rss_movie_target_owned','rss_episode_target_owned','same_path_admit','replaced_episode_file_path','processing_admit') AND
         tbl_name NOT IN ('download_client_tags','rss_client_attempts') AND name NOT IN (
         'rss_commands','search_commands','rss_schedules','rss_candidates',
@@ -376,6 +376,8 @@ async fn upgrade_witness(
     // Its dedicated migration tests exercise those changed guards; retain every
     // predecessor processing column definition here rather than dropping its shape.
     result.push(rows(c, "SELECT * FROM pragma_table_info('download_processing') WHERE name!='scan_command_id' ORDER BY cid").await?);
+    // 0236 appends mode_override.
+    result.push(rows(c, "SELECT * FROM pragma_table_info('download_processing_policies') WHERE name NOT IN ('enabled_override','mode_override') ORDER BY cid").await?);
     // Compare every predecessor journal column definition exactly despite the additive column.
     result.push(rows(c, "SELECT * FROM pragma_table_info('import_journal') WHERE name!='path_failure_code' ORDER BY cid").await?);
     // 0077 adds origin/revision and 0106 adds release status. Preserve every schema 44 column.

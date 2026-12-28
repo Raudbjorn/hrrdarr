@@ -1084,3 +1084,98 @@ async fn restriction_cohort_batch_keeps_evidence_and_fresh_writer_retries() {
     server.abort();
     let _ = server.await;
 }
+
+/// #441: a pack overlaps releases that do not overlap each other, so following the winner leaves
+/// the first cohort. It has to end, and every release it meets has to be warmed before the writer.
+#[tokio::test]
+async fn following_a_pack_ends_and_warms_releases_outside_the_first_cohort() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-pack-walk-{}", Uuid::new_v4())));
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch("INSERT INTO series(id,title,path)VALUES(1,'Harbor','/fictional-tv'); INSERT INTO seasons(series_id,number)VALUES(1,1); INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)VALUES(1,1,1,1,'Pilot',45,'2020-01-01 00:00:00'); INSERT INTO movie_metadata(id,title,year,runtime,digital_release)VALUES(1,'Harbor',2020,100,'2020-01-01 00:00:00'); INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/fictional-movie'); INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',3,0,1),(2,'movies',3,0,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1); INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)VALUES('tv',1,1,'standard',0); INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)VALUES('movies',1,2,'released'); INSERT INTO release_delay_policies VALUES('tv',60,60,0),('movies',60,60,0); UPDATE quality_definitions SET min_size=0,max_size=NULL WHERE quality_id=3;").await.unwrap();
+    c.execute_batch("INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)VALUES(2,1,1,2,'Next',45,'2020-01-08 00:00:00')").await.unwrap();
+    let key = Arc::new(crate::providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
+    let (_, client) = crate::providers::router_with_refresh(db.clone(), Some(key));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = crate::delay_profiles::router(db.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    full_delay(&base, MediaDomain::Tv, 60).await;
+    c.execute(
+        "UPDATE release_delay_policies SET torrent_delay_minutes=0 WHERE media_type='tv'",
+        (),
+    )
+    .await
+    .unwrap();
+    let command = cohort_command(&c, MediaDomain::Tv, &base).await;
+    let timestamp = now().unwrap();
+    let mut ids = Vec::new();
+    for (title, age, usenet) in [
+        ("Harbor.S01E01.1080p.WEB-DL", 7200, false),
+        ("Harbor.S01.PROPER.1080p.WEB-DL", 0, false),
+        ("Harbor.S01E02.REPACK2.1080p.WEB-DL", 0, true),
+    ] {
+        let mut item = captured(MediaDomain::Tv, timestamp - age);
+        item.title = title.into();
+        item.release.metadata.title = Some(title.into());
+        if usenet {
+            item.release.facts.torrent = None;
+        }
+        ids.push(item.id);
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        insert_captured(
+            &tx,
+            &client,
+            CaptureSource::Feed(&command),
+            item,
+            timestamp,
+            &mut crate::release_profile_terms::OperationEvidence::default(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let [first, pack, next] = ids[..] else {
+        panic!("three releases")
+    };
+    // New terms: nothing has matched these titles yet.
+    c.execute_batch("INSERT INTO release_profiles(id,media_type,name,enabled,required_json,ignored_json,air_date_restriction,air_date_grace_period_days,allow_season_pack_without_all_episodes_aired)VALUES(100,'tv','Walk',1,'[\"WEB\"]','[]',0,0,0)").await.unwrap();
+    let select = async |id: Uuid| {
+        let work = candidate(&c, id).await.unwrap();
+        let mut evidence = crate::release_profile_terms::OperationEvidence::default();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            pending::select_work(&db, &client, work, &mut evidence),
+        )
+        .await
+        .expect("following winners must end")
+        .unwrap()
+        .public
+        .id
+    };
+    // The old single makes the pack's cohort old, but not the delayed Usenet single's own.
+    for id in [first, pack, next] {
+        assert_eq!(select(id).await, pack);
+    }
+    // Once its delay is over, the better single is reached through the pack.
+    c.execute(
+        "UPDATE release_delay_policies SET usenet_delay_minutes=0 WHERE media_type='tv'",
+        (),
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE release_profiles SET required_json='[\"1080p\"]' WHERE id=100",
+        (),
+    )
+    .await
+    .unwrap();
+    assert_eq!(select(first).await, next);
+    server.abort();
+    let _ = server.await;
+}

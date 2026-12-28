@@ -70,7 +70,7 @@ pub(crate) async fn request(c: &Connection, id: Uuid, media: MediaDomain) -> Res
     }
     if p.status != "pending"
         || !matches!(p.origin, super::super::search::CandidateOrigin::Rss)
-        || !singleton(&p.target)
+        || !dispatchable(&p.target)
         || !p.client_attempts.is_empty()
         || p.attempts != 0
         || work.identity.is_some()

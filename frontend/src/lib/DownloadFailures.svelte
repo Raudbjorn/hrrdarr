@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { downloadFailures, failurePolicy, recoverDownloadFailure } from './api';
   import { targetLabel } from './target-label';
-  import type { ApiPage, DownloadFailure, DownloadFailurePolicy, FailureRecoveryAction, MediaDomain, Provider } from './api.generated';
+  import type { ApiPage, DownloadFailure, DownloadFailurePolicy, MediaDomain, Provider } from './api.generated';
 
   let { provider, media, locked, onbusy }: {
     provider: Provider;
@@ -33,19 +33,17 @@
   }
   onMount(() => { void read(); });
 
-  async function recover(item: DownloadFailure, action: FailureRecoveryAction) {
+  async function recover(item: DownloadFailure) {
     if (!policy || locked || reading || writing || item.provider_revision !== provider.revision ||
         policy.provider_revision !== provider.revision || !item.snapshot_command_id) return;
-    const description = action === 'retry'
-      ? 'Request one background replacement search on the original indexer and client'
-      : 'Release the target for future grabs without starting a search';
+    const description = 'Request one background replacement search on the original indexer and client';
     if (!window.confirm(`${description} for ${item.title} (${targetLabel(item.target, item.target_name)}) on ${provider.name}? This is a one-time choice. Blocking, client jobs and files will stay unchanged.`)) return;
     const offset = page?.offset ?? 0;
     writing = true;
     onbusy(true);
     notice = error = '';
     const result = await recoverDownloadFailure({
-      action,
+      action: 'retry',
       receipt: {
         provider_id: provider.id, provider_revision: provider.revision, media_type: media,
         target: item.target, receipt_id: item.receipt_id, command_id: item.snapshot_command_id,
@@ -58,14 +56,17 @@
     if (!result.ok) {
       error = `${result.error} Check the client snapshot, current policy and target eligibility before trying again.`;
     } else if (!error) {
-      notice = action === 'retry' ? 'Background replacement search requested.' : 'Target released for future grabs.';
+      notice = 'Background replacement search requested.';
     }
   }
 
   async function toggle(key: 'retry' | 'blocklist') {
     if (!policy || locked || reading || writing || policy.provider_revision !== provider.revision) return;
+    // Until the settings are saved once, a failed title is blocked only at the indexer it came from.
+    const widens = policy.revision === null && (key === 'blocklist' ? !policy.blocklist : policy.blocklist)
+      ? ' From then on, a failed title is blocked at every indexer, not only at the one it came from.' : '';
     const action = key === 'retry' ? 'automatic replacement searches' : 'title blocklisting';
-    if (!window.confirm(`${policy[key] ? 'Disable' : 'Enable'} ${action} for future ${media === 'tv' ? 'TV' : 'movie'} failures on ${provider.name}?`)) return;
+    if (!window.confirm(`${policy[key] ? 'Disable' : 'Enable'} ${action} for future ${media === 'tv' ? 'TV' : 'movie'} failures on ${provider.name}?${widens}`)) return;
     writing = true;
     onbusy(true);
     notice = error = '';
@@ -115,8 +116,7 @@
                 <small>Refresh the client queue to verify the original job.</small>
               {:else}
                 <div class="actions">
-                  <button type="button" disabled={locked || reading || writing || policy?.provider_revision !== provider.revision} onclick={() => recover(item, 'retry')}>Search for replacement</button>
-                  <button type="button" disabled={locked || reading || writing || policy?.provider_revision !== provider.revision} onclick={() => recover(item, 'release')}>Release target without search</button>
+                  <button type="button" disabled={locked || reading || writing || policy?.provider_revision !== provider.revision} onclick={() => recover(item)}>Search for replacement</button>
                 </div>
               {/if}
             {/if}

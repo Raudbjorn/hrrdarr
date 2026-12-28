@@ -317,6 +317,74 @@ fn optional(dir: &File, name: &str) -> Result<Option<File>> {
 fn sync(dir: &File) -> Result<()> {
     dir.sync_all().map_err(io)
 }
+/// The transfer that works for this file. An automatic import must not fail because a link cannot be
+/// made or a source cannot be removed, so it copies instead. Device numbers do not tell: two mounts
+/// of one filesystem share them and refuse links, and so does a file of another user. A link is
+/// therefore tried once, before anything is recorded. Any other error is left to the import.
+pub(super) fn usable_mode(mode: Mode, source: &str, destination: &str, id: &str) -> Mode {
+    use rustix::io::Errno;
+    let refused = match mode {
+        Mode::Copy => false,
+        Mode::Move => Path::new(source).parent().is_some_and(|p| {
+            !p.to_str().is_some_and(can_remove_from) || held_by_sticky_folder(p, Path::new(source))
+        }),
+        Mode::Hardlink => {
+            let attempt = || {
+                let (from, name) = parts(source)?;
+                let (to, _) = parts(destination)?;
+                let (from, to) = (directory(from)?, directory(to)?);
+                let probe = format!(".hrrdarr-link-{id}");
+                let linked = fs::linkat(&from, name, &to, probe.as_str(), AtFlags::empty());
+                if linked.is_ok() {
+                    fs::unlinkat(&to, probe.as_str(), AtFlags::empty()).map_err(io)?;
+                }
+                // Some layered filesystems link a file whose device differs from its new folder's.
+                // The import checks devices, so such a file is copied.
+                let device = std::fs::symlink_metadata(source).map_err(io)?.dev();
+                if linked.is_ok() && device != Identity::read(&to)?.dev {
+                    return Ok(Err(Errno::XDEV));
+                }
+                Ok::<_, Error>(linked)
+            };
+            matches!(
+                attempt(),
+                Ok(Err(Errno::XDEV
+                    | Errno::PERM
+                    | Errno::ACCESS
+                    | Errno::OPNOTSUPP
+                    | Errno::NOSYS
+                    | Errno::MLINK))
+            )
+        }
+    };
+    if refused { Mode::Copy } else { mode }
+}
+/// In a sticky folder, such as `/tmp`, only the owner of the file or of the folder can remove it.
+fn held_by_sticky_folder(folder: &Path, file: &Path) -> bool {
+    let (Ok(folder), Ok(file)) = (std::fs::metadata(folder), std::fs::symlink_metadata(file))
+    else {
+        return false;
+    };
+    let user = rustix::process::geteuid().as_raw();
+    sticky_refuses(folder.mode(), folder.uid(), file.uid(), user)
+}
+pub(super) fn sticky_refuses(folder_mode: u32, folder_owner: u32, owner: u32, user: u32) -> bool {
+    const STICKY: u32 = 0o1000;
+    folder_mode & STICKY != 0 && user != 0 && user != folder_owner && user != owner
+}
+/// Whether files can be removed from a folder. A missing folder is not a refusal.
+fn can_remove_from(folder: &str) -> bool {
+    use rustix::{fs::Access, io::Errno};
+    !matches!(
+        fs::accessat(
+            fs::CWD,
+            folder,
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS
+        ),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS)
+    )
+}
 impl Plan {
     pub fn preview(
         owner_id: i64,
@@ -630,6 +698,16 @@ impl Plan {
         })()
         .map_err(|e: Error| e.at(PathRole::Source))
     }
+    /// Whether the imported file is still at its original path.
+    pub fn source_in_place(&self, stage: &Stage) -> bool {
+        !stage.source_retired
+            && (|| {
+                let (folder, name) = parts(&self.source)?;
+                let file = child(&directory(folder)?, name, OFlags::RDONLY)?;
+                check(self.source_identity.content(&Identity::read(&file)?))
+            })()
+            .is_ok()
+    }
     pub fn retire_source(&self, mut stage: Stage) -> Result<Stage> {
         (|| {
             if self.mode != Mode::Move || stage.source_retired {
@@ -746,7 +824,9 @@ pub(crate) fn digest_of(file: &mut File) -> Result<String> {
     }
 }
 /// Links or renames open files. That changes their change time but not their contents, so what is
-/// known about them is kept.
+/// known about them is kept. A writer that changes a file between the two looks around this one
+/// call, and also restores its size and modification time, is not noticed. Reading the file again
+/// would leave the same gap after that read.
 fn relink(
     files: &[&File],
     operation: impl FnOnce() -> rustix::io::Result<()>,

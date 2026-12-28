@@ -1187,7 +1187,7 @@ async fn scoped_targets(
           AND ((?4 IS NOT NULL AND e.id=?4) OR (?4 IS NULL AND NOT EXISTS(
             SELECT 1 FROM rss_candidate_episodes ce JOIN rss_candidates owner ON owner.id=ce.candidate_id
             WHERE ce.episode_id=e.id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention')
-              AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id AND f.replacement IN ('admitted','released'))
+              AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id)
               AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete')
               AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))))
         {order} LIMIT ?5");

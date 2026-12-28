@@ -3,8 +3,8 @@
 import type { Result } from './api';
 import { isDownloadClient } from './provider-draft.ts';
 import type {
-  CommandPriority, CommandStatus, DownloadedScanCommand, DownloadedScanInput, MediaDomain, Provider,
-  ScanChild, ScanChildResumeInput, ScanCleanup, ScanCleanupPhase, ScanCleanupResumeInput, ScanCleanupState, ScanCoverage,
+  CommandPriority, CommandStatus, DownloadedScanCommand, DownloadedScanInput, EpisodeName, MediaDomain, Provider,
+  ScanChild, ScanChildMember, ScanChildResumeInput, ScanCleanup, ScanCleanupPhase, ScanCleanupResumeInput, ScanCleanupState, ScanCoverage,
   ScanCoverageState, ScanMode, ScanPhase, ScanSource, ScanTracked, ScanTracking,
 } from './api.generated';
 
@@ -341,8 +341,14 @@ export function cleanupResumeRequest(parent: DownloadedScanCommand): ScanCleanup
   return { inventory_revision: 1, expected_cleanup_resume_generation: parent.cleanup.resume_generation };
 }
 const REASON_TEXT: Record<string, string> = {
+  download_without_folder: 'The files of this download lie loose in a folder it shares with others. Scan them yourself with Scan downloaded files',
+  not_in_download: 'Not one of the files the download client listed for this download',
+  download_partly_selected: 'Some video files of this download were not selected in the client and are unfinished',
   directory: 'Folder; its files are listed separately', symlink_not_followed: 'Links are not followed', special_file: 'Not a regular file',
-  unsupported_file_type: 'Not a supported media file', excluded_media_path: 'Extras, samples and trailers are not imported',
+  unsupported_file_type: 'Not a supported media file',
+  extra_files_off: 'Skipped: Import extra files is off in Settings → Media management',
+  extra_file: 'Extra file: it is imported with the video it belongs to, if that video is imported',
+  excluded_media_path: 'Extras, samples and trailers are not imported',
   filename_target_mismatch: 'The file or its release folder names a different title or year', folder_target_mismatch: 'The release folder names different episodes than the file',
   release_target_mismatch: 'The file is not part of the tracked download', no_library_match: 'No title in the library matches this name',
   ambiguous_library_match: 'More than one title in the library matches this name', missing_owner_identification: 'Neither the file nor its folder names a title',
@@ -354,6 +360,61 @@ const REASON_TEXT: Record<string, string> = {
 };
 /** Plain-language reason for one entry; an unlisted code is shown as is rather than guessed. */
 export const scanReasonText = (code: string): string => REASON_TEXT[code] ?? code;
+
+/** What became of one file of a scan. */
+export const scanFileState = (file: ScanChild): string => file.disposition === 'imported' ? 'Imported'
+  : file.disposition === 'already_imported' ? 'Already imported'
+  : file.disposition === 'ready' ? 'Waiting' : file.disposition === 'importing' ? 'Importing'
+  : file.disposition === 'failed' ? 'Failed'
+  : file.reasons.includes('coverage_already_credited') ? 'Already imported' : 'Not imported';
+export const scanFileReason = (file: ScanChild): string =>
+  [...file.reasons, ...(file.error_code ? [file.error_code] : [])].map(scanReasonText).join('. ');
+
+const EPISODE_NUMBERS = /s(\d{1,4})[ ._]?((?:[ ._]?-?[ex]?\d{1,4}(?!\d|p\b))+)/i;
+// `1x02`. The server takes at most two season digits, so that 1920x1080 is not an episode.
+const CROSS_NUMBERS = /(?<![\da-z])(\d{1,2})(x\d{1,4}(?!\d|p\b)(?:-?[ex]?\d{1,4}(?!\d|p\b))*)/i;
+function episodeNumbers(path: string): RegExpExecArray | null {
+  const name = path.split('/').pop() ?? '';
+  const standard = EPISODE_NUMBERS.exec(name);
+  return standard && /^[ ._]?e/i.test(standard[2]!) ? standard : CROSS_NUMBERS.exec(name);
+}
+/** A refused file has no confirmed episodes, only the numbers in its name. */
+function namesEpisode(path: string, season: number, number: number): boolean {
+  const found = episodeNumbers(path);
+  if (!found || Number(found[1]) !== season) return false;
+  const numbers = [...found[2]!.matchAll(/\d+/g)].map(match => Number(match[0]));
+  if (numbers.length === 2 && found[2]!.includes('-')) return numbers[0]! <= number && number <= numbers[1]!;
+  return numbers.includes(number);
+}
+
+export type EpisodeOutcome = { episode: EpisodeName; state: string; reason: string };
+const OUTCOME_ORDER: readonly ScanChild['disposition'][] = ['imported', 'already_imported', 'importing', 'ready', 'failed', 'cancelled', 'rejected'];
+/** The outcome of each episode of a download, from the best file that covers it. */
+export function episodeOutcomes(episodes: readonly EpisodeName[], files: readonly ScanChild[],
+  members: ReadonlyMap<string, readonly ScanChildMember[]>, scan: Pick<DownloadedScanCommand, 'inventory_revision' | 'completed_at' | 'coverage' | 'supersedes_command_id'>,
+  complete = true): EpisodeOutcome[] {
+  // A file that an earlier scan imported has no episodes here, and a date or an absolute number does not tell which it is.
+  const unplaced = files.some(file => file.disposition === 'already_imported' && !members.has(file.id)
+    && !episodeNumbers(file.relative_path || file.source_path));
+  return episodes.map(episode => {
+    const [file] = files.filter(item => {
+      const known = members.get(item.id);
+      return known ? known.some(member => member.season_number === episode.season && member.episode_number === episode.number)
+        : !item.selected && namesEpisode(item.relative_path || item.source_path, episode.season, episode.number);
+    }).sort((a, b) => OUTCOME_ORDER.indexOf(a.disposition) - OUTCOME_ORDER.indexOf(b.disposition));
+    const done = file?.disposition === 'imported' || file?.disposition === 'already_imported';
+    // A scan of the remaining files does not list what the scan before it imported.
+    if (!done && scan.supersedes_command_id && scan.coverage.state === 'complete') return { episode, state: 'Imported', reason: 'An earlier scan of this download imported it' };
+    // A refused or failed file decides nothing while a file that was not read may hold the episode.
+    const refused = file && !done && file.disposition !== 'importing' && file.disposition !== 'ready';
+    if (file && (complete || !refused)) return { episode, state: scanFileState(file), reason: scanFileReason(file) };
+    if (scan.inventory_revision === 0 && scan.completed_at === null) return { episode, state: 'Waiting', reason: '' };
+    if (!complete) return { episode, state: 'Unknown', reason: 'This scan has more files than this page reads. Open the scan to see them all' };
+    if (scan.supersedes_command_id) return { episode, state: 'Unknown', reason: 'An earlier scan of this download may have imported it. Open that scan to see its files' };
+    if (unplaced) return { episode, state: 'Unknown', reason: 'A file that was imported before does not say which episode it is. Open the scan to see it' };
+    return { episode, state: 'Missing', reason: 'No file in this download was recognized as this episode' };
+  });
+}
 
 export const scanPhaseText = (phase: ScanPhase) => PHASE_TEXT[phase] ?? phase;
 
@@ -375,13 +436,13 @@ export function describeScan(parent: DownloadedScanCommand): string {
 
 /**
  * The reviewed "Scan remaining files" request for a settled tracked scan with incomplete
- * coverage: a NEW identity with the same path, mode, priority and tracked receipt, explicitly
- * naming the settled scan. Never reopens the original inventory. Null when not offered.
+ * coverage: a NEW identity with the same path, priority and tracked receipt, explicitly naming the
+ * settled scan. A tracked auto scan copies, or links if the settled scan did, so auto repeats copy. Never reopens the original inventory. Null when not offered.
  */
 export function successorRequest(parent: DownloadedScanCommand, id: string): Result<PendingScan> | null {
   if (!parent.successor_allowed || !isTerminalScan(parent.status) || parent.coverage.state !== 'incomplete' || !parent.tracked) return null;
   return createPendingScan(parent.media_type, id, {
-    path: parent.path, mode: parent.mode, priority: parent.priority,
+    path: parent.path, mode: parent.mode === 'copy' ? 'auto' : parent.mode, priority: parent.priority,
     providerId: parent.tracked.provider_id, remoteId: parent.tracked.remote_id,
   }, parent.id);
 }

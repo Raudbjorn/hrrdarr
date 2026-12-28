@@ -631,7 +631,7 @@ async fn provider_scope_lifecycle_preserves_intent_and_failed_credentials_are_at
             assert_eq!(code, 200, "{v}");
             provider = v;
             // Removed scopes retain intentional off/suppression; re-add cannot infer opt-in.
-            assert_eq!(scalar(&c,"SELECT count(*) FROM download_processing_policies WHERE enabled=0 AND enabled_override=0 AND mode='hardlink'").await,2);
+            assert_eq!(scalar(&c,"SELECT count(*) FROM download_processing_policies WHERE enabled=0 AND enabled_override=0 AND mode_override='hardlink'").await,2);
             assert_eq!(scalar(&c,&format!("SELECT count(*) FROM download_refresh_schedules WHERE media_type='{suppressed}' AND intent='suppressed' AND enabled=0")).await,1);
             assert_eq!(scalar(&c,&format!("SELECT count(*) FROM download_refresh_schedules WHERE media_type='{explicit}' AND intent='explicit' AND requested_enabled=0 AND enabled=0 AND interval_seconds=777")).await,1);
         }

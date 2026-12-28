@@ -727,6 +727,7 @@ fn the_nearest_release_folder_identifies_a_file_and_a_container_never_does() {
     let show = "Harbor.S01E05.720p.HDTV.x264-GRP";
     let file = format!("{show}/{show}.mkv");
     let nested = format!("tv/{show}/Subs/{show}.mkv");
+    let token = "0123456789abcdef".repeat(4);
     for (relative, root, tracked, titled, expected) in [
         // The scanned folder is a container: the file's own release folder speaks for it.
         (file.as_str(), "downloads", false, true, Some(show)),
@@ -770,6 +771,16 @@ fn the_nearest_release_folder_identifies_a_file_and_a_container_never_does() {
         (
             file.as_str(),
             "Harbor.S01.1080p.WEB-DL",
+            true,
+            true,
+            Some("Harbor.S01.1080p.WEB-DL"),
+        ),
+        // An id folder of the client names no release; a folder inside it can.
+        ("Harbor.S01E02.mkv", token.as_str(), true, true, None),
+        ("a.mkv", token.as_str(), true, false, None),
+        (
+            "Harbor.S01.1080p.WEB-DL/Harbor.S01E02.mkv",
+            token.as_str(),
             true,
             true,
             Some("Harbor.S01.1080p.WEB-DL"),
