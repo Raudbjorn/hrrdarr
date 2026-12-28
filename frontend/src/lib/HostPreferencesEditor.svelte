@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import { canManageProcess, getHostPreferences, saveHostPreferences } from './api';
   import type { HostPreferences, HostValues } from './api.generated';
@@ -90,6 +91,7 @@
     return () => { mounted = false; };
   });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, !!dirty)} />
 
 <section aria-label="Host preferences" aria-busy={!!busy}>
   <h2>Host preferences</h2>

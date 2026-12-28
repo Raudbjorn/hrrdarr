@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload } from './confirmation';
   // Movie collections: browse, monitor, edit the add-policy and refresh from the metadata service.
   // Superseded reads are ignored, writes are serialised through one write state, and the
   // refresh poll never overlaps itself and stops on unmount.
@@ -223,6 +224,7 @@
     return () => { alive = false; ++listVersion; ++detailVersion; stopPolling(); };
   });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || write !== 'idle')} />
 
 <section aria-label="Collections" aria-busy={loading}>
   <h2>Collections</h2>

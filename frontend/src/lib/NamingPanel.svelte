@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import type { ColonReplacement, MediaDomain, MovieNamingConfig, MovieNamingUpdate, TvNamingConfig, TvNamingUpdate, TvNamingExamples, MultiEpisodeNamingExample } from './api.generated';
   import { getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from './api';
@@ -61,7 +62,8 @@
   }
   function changeDomain(next: MediaDomain) {
     if (busy || loading || domain === next) return;
-    domain = next; void load();
+    if ((dirty || uncertain) && !window.confirm('Discard unsaved naming changes?')) return;
+    dirty = false; domain = next; void load();
   }
 
   function schedulePreview() { clearTimeout(previewTimer); ++previewVersion; multiExamples = []; previewTimer = setTimeout(() => void loadPreview(), 400); }
@@ -148,6 +150,7 @@
 
   onMount(() => { alive = true; void load(); return () => { alive = false; ++loadVersion; ++previewVersion; clearTimeout(previewTimer); }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-labelledby="naming-heading" class="naming-panel">
   <div class="heading">
