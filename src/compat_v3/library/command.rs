@@ -1,5 +1,6 @@
 //! Native command families share a domain-scoped V3 command namespace.
 mod batch;
+mod batches;
 mod rescan;
 mod search;
 use super::*;
@@ -11,8 +12,22 @@ use crate::v3::ids::{self, Resource};
 use axum::http::{HeaderName, header::LOCATION};
 use libsql::{Connection, TransactionBehavior, params};
 
+/// Native command errors carry only a code; the frequent refusals get a sentence people can use.
 fn failure(e: commands::Error) -> Failure {
-    Failure::native(e)
+    let message = match e.1 {
+        "search_source_unavailable" => {
+            "No enabled indexer with a matching download client can search this title"
+        }
+        "search_source_outage" => {
+            "The indexers or download clients for this title are not available now; try again later"
+        }
+        "search_target_not_found" | "rename_target_not_found" => {
+            "One of the titles is not in the library"
+        }
+        "command_history_full" => "Too many commands are waiting; try again later",
+        _ => return Failure::native(e),
+    };
+    Failure::because(e.0, e.1, message, None)
 }
 fn timestamp(seconds: i64) -> Result<String> {
     chrono::DateTime::from_timestamp(seconds, 0)
@@ -97,6 +112,7 @@ pub(in crate::v3) async fn start(
     State(app): State<Application>,
     raw: RawQuery,
     client: Option<axum::Extension<crate::providers::RefreshClient>>,
+    checker: Option<axum::Extension<Arc<crate::diagnostics::releases::Checker>>>,
     operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
     headers: axum::http::HeaderMap,
     input: Body,
@@ -137,10 +153,21 @@ pub(in crate::v3) async fn start(
     if app.is_tv() {
         let season = name.eq_ignore_ascii_case("SeasonSearch");
         if season || name.eq_ignore_ascii_case("SeriesSearch") {
-            return search::start(&app, fields, season, client)
-                .await
-                .map(IntoResponse::into_response);
+            return search::start(&app, fields, season, client).await;
         }
+    }
+    // An archive holds both libraries and the administrator's password hash, and manual archives
+    // are never pruned. Like the other backup writes, an application key alone is not enough.
+    if name.eq_ignore_ascii_case("Backup") && operator.is_none() {
+        return Err(Failure::because(
+            StatusCode::FORBIDDEN,
+            "operator_required",
+            "Only the signed-in administrator can start a backup",
+            Some("name"),
+        ));
+    }
+    if let Some(response) = batches::start(&app, &name, fields.clone(), client, checker).await {
+        return response;
     }
     if name.eq_ignore_ascii_case(if app.is_tv() {
         "RescanSeries"
@@ -153,7 +180,35 @@ pub(in crate::v3) async fn start(
     }
     let (expected, _, key) = refresh_fields(&app);
     if !name.eq_ignore_ascii_case(expected) {
-        return Err(invalid());
+        let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
+        return Err(Failure::because(
+            StatusCode::BAD_REQUEST,
+            "unsupported_command",
+            format!("Unsupported command '{name}'"),
+            Some("name"),
+        ));
+    }
+    // Without a title, or with an empty list, both applications refresh the whole library.
+    let everything = !fields.contains_key("seriesId")
+        && fields
+            .get(key)
+            .is_none_or(|ids| ids.is_null() || ids.as_array().is_some_and(Vec::is_empty));
+    if everything {
+        fields.remove(key);
+        if !fields.is_empty() {
+            return Err(Failure::unknown("field", fields.keys()));
+        }
+        let c = commands::connection(&app.db).await.map_err(failure)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let admission = commands::compat::refresh_all(&tx, app.domain)
+            .await
+            .map_err(failure)?;
+        let body = Fields::from_iter([("name".to_owned(), json!(expected))]);
+        let response = batches::save(&tx, &app, body, admission).await?;
+        tx.commit().await?;
+        return Ok(response);
     }
     let owners = if app.is_tv() && fields.contains_key("seriesId") {
         vec![id_field(fields.remove("seriesId").ok_or_else(invalid)?)?]
@@ -243,6 +298,14 @@ pub(in crate::v3) async fn list(State(app): State<Application>, raw: RawQuery) -
             group.resource(&app)?,
         ));
     }
+    for group in batches::read(&c, &app, None).await? {
+        items.push((
+            group.status(),
+            CommandPriority::Normal,
+            group.created,
+            group.resource(&app)?,
+        ));
+    }
     rescan::append(&c, &app, &mut items).await?;
     search::append(&c, &app, &mut items).await?;
     // Order all command families together, with active work first.
@@ -301,6 +364,9 @@ pub(in crate::v3) async fn one(
     if let Some(group) = batch::read(&c, &app, Some(id)).await?.pop() {
         return Ok(Json(group.resource(&app)?));
     }
+    if let Some(group) = batches::read(&c, &app, Some(id)).await?.pop() {
+        return Ok(Json(group.resource(&app)?));
+    }
     if let Some(cmd) = rescan::lookup(&c, &app, id).await? {
         return Ok(Json(rescan::resource(id, &cmd)?));
     }
@@ -330,6 +396,10 @@ pub(in crate::v3) async fn cancel(
             params![commands::now().map_err(failure)?, app.media(), id],
         )
         .await?;
+    } else if batches::read(&tx, &app, Some(id)).await?.pop().is_some() {
+        commands::compat::cancel(&tx, i64::from(id))
+            .await
+            .map_err(failure)?;
     } else if let Some(cmd) = rescan::lookup(&tx, &app, id).await? {
         rescan::cancel(&tx, &app, &cmd).await?;
     } else if let Some(group) = search::lookup(&tx, &app, id).await? {

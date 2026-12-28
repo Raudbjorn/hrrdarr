@@ -47,9 +47,10 @@ pub(super) async fn write(request: reqwest::RequestBuilder, body: Value, code: u
         .send()
         .await
         .unwrap();
-    assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
-    let url = reply.url().clone();
-    let answer: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+    let (status, url) = (reply.status().as_u16(), reply.url().clone());
+    let text = reply.text().await.unwrap();
+    assert_eq!(status, code, "{url}: {text}");
+    let answer: Value = serde_json::from_str(&text).unwrap();
     states_reason(url.path(), code, &answer);
     answer
 }

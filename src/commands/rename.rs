@@ -250,7 +250,11 @@ async fn naming_revision(c: &Connection, media: MediaDomain) -> Result<i64> {
     .ok_or_else(bad)?
     .get(0)?)
 }
-async fn admit(c: &Connection, input: &RenameInput, timestamp: i64) -> Result<RenameCommand> {
+pub(super) async fn admit(
+    c: &Connection,
+    input: &RenameInput,
+    timestamp: i64,
+) -> Result<RenameCommand> {
     let t = &input.target;
     let tv = t.media_type == MediaDomain::Tv;
     let (owners, other) = if tv {

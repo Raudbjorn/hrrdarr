@@ -26,6 +26,7 @@ pub mod blocklist;
 pub mod client_control;
 pub mod collection_refresh;
 mod collection_search;
+pub(crate) mod compat;
 mod diagnostic;
 pub mod discovery_refresh;
 pub mod downloaded_scan;
@@ -177,7 +178,7 @@ impl CommandPriority {
         }
     }
 }
-#[derive(Clone, Copy, Deserialize, Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Deserialize, Serialize, ts_rs::TS, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandStatus {
     Queued,

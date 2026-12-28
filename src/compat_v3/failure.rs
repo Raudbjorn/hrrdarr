@@ -99,6 +99,13 @@ impl Failure {
         }
         self
     }
+    /// Say which part of a larger body the reason is about.
+    pub(super) fn within(mut self, part: &str) -> Self {
+        if let Some(reason) = &mut self.reason {
+            reason.message = format!("{part}: {}", reason.message);
+        }
+        self
+    }
     /// A selector or body field this route does not support.
     pub(super) fn unknown<'a>(kind: &str, mut names: impl Iterator<Item = &'a String>) -> Self {
         let name = names.next().map_or("", String::as_str);

@@ -39,6 +39,8 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
         client.lookup_movie(term).await
     }
     .map_err(Failure::native)?;
+    let ids = entries.iter().map(|entry| entry.external_id).collect();
+    let mut owned = owned(app, ids).await?;
     let mut out = Output::default();
     for entry in entries {
         if entry.media_type != app.domain {
@@ -72,12 +74,38 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
                     "ratings":v3_ratings(&facts.ratings)})
             },
         )?;
+        // A title that is already in the library keeps its own id, path, files and choices, so
+        // clients update it instead of adding it again. Unknown library facts stay the catalog's.
+        if let Some(mut row) = owned.remove(&entry.external_id) {
+            if let Some(row) = row.as_object_mut() {
+                row.retain(|_, value| !value.is_null());
+            }
+            titles::merge(&mut item, row)?;
+        }
         out.push(item)?;
     }
     if one {
         return Ok(Json(out.items.pop().ok_or_else(missing)?));
     }
     out.finish(None)
+}
+
+/// Library resources by catalog id.
+async fn owned(app: &Application, ids: Vec<i64>) -> Result<BTreeMap<i64, Value>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let (column, key) = if app.is_tv() {
+        ("r.tvdb_id", "tvdbId")
+    } else {
+        ("m.tmdb_id", "tmdbId")
+    };
+    let Json(Value::Array(rows)) = membership_output(app, select(column, ids), None).await? else {
+        return Err(unavailable());
+    };
+    rows.into_iter()
+        .map(|row| Ok((row[key].as_i64().ok_or_else(unavailable)?, row)))
+        .collect()
 }
 
 /// What a client asks for beyond the stored settings when it adds a title.
@@ -168,7 +196,7 @@ pub(super) async fn search_added(
         if app.is_tv() {
             groups::admit(&tx, client, None, id, None).await?;
         } else {
-            groups::admit_movie(&tx, client, id, true).await?;
+            groups::admit_title(&tx, client, &crate::db::MediaTarget::Movie(id), true).await?;
         }
         tx.commit().await?;
         Ok::<_, commands::Error>(())

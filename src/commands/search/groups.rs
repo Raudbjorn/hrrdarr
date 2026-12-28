@@ -258,33 +258,44 @@ async fn source(
     Err(Error(StatusCode::CONFLICT, "search_source_unavailable"))
 }
 
-/// Queue one automatic search for a movie with the source selection series searches use.
+/// Queue one automatic search for a title with the source selection series searches use.
 /// `background` applies the rules of a search nobody asked for by hand: an unmonitored or not yet
 /// available movie is skipped. Returns the active search when there already is one.
-pub(crate) async fn admit_movie(
+pub(crate) async fn admit_title(
     c: &Connection,
     client: &RefreshClient,
-    movie: i64,
+    target: &MediaTarget,
     background: bool,
 ) -> Result<Option<Uuid>> {
-    if !(1..=MAX_REVISION).contains(&movie) {
+    let id = target_id(target);
+    if !(1..=MAX_REVISION).contains(&id) {
         return Err(bad());
     }
     let timestamp = now()?;
-    let row = c
-        .query(
-            "SELECT m.monitored,l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release
+    let (media, column, sql) = match target {
+        MediaTarget::Episode(_) => (
+            "tv",
+            "requested_episode_id",
+            "SELECT series_id,1,NULL,NULL,NULL,NULL FROM episodes WHERE id=?",
+        ),
+        MediaTarget::Movie(_) => (
+            "movies",
+            "requested_movie_id",
+            "SELECT m.id,m.monitored,l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release
              FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id
              LEFT JOIN library_settings l ON l.movie_id=m.id WHERE m.id=?",
-            [movie],
-        )
+        ),
+    };
+    let row = c
+        .query(sql, [id])
         .await?
         .next()
         .await?
         .ok_or(Error(StatusCode::NOT_FOUND, "search_target_not_found"))?;
+    let owner = row.get::<i64>(0)?;
     if background {
         let text = |i| row.get::<Option<String>>(i);
-        let (minimum, cinema, digital, physical) = (text(1)?, text(2)?, text(3)?, text(4)?);
+        let (minimum, cinema, digital, physical) = (text(2)?, text(3)?, text(4)?, text(5)?);
         let facts = crate::search::MovieReleaseFacts {
             minimum: minimum.as_deref(),
             cinema: cinema.as_deref(),
@@ -294,15 +305,21 @@ pub(crate) async fn admit_movie(
         let delay = crate::search::movie_availability_delay(c)
             .await
             .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"))?;
-        if row.get::<i64>(0)? != 1 || !crate::search::movie_available(&facts, timestamp, delay) {
+        let movie = matches!(target, MediaTarget::Movie(_));
+        if row.get::<i64>(1)? != 1
+            || (movie && !crate::search::movie_available(&facts, timestamp, delay))
+        {
             return Ok(None);
         }
     }
+    drop(row);
     if let Some(active) = c
         .query(
-            "SELECT id FROM search_commands WHERE media_type='movies' AND requested_movie_id=? AND mode='automatic'
-             AND status IN ('queued','running','retry_wait') ORDER BY created_at LIMIT 1",
-            [movie],
+            &format!(
+                "SELECT id FROM search_commands WHERE media_type=? AND {column}=? AND mode='automatic'
+             AND status IN ('queued','running','retry_wait') ORDER BY created_at LIMIT 1"
+            ),
+            params![media, id],
         )
         .await?
         .next()
@@ -310,18 +327,17 @@ pub(crate) async fn admit_movie(
     {
         return Ok(Some(uuid(active.get(0)?)?));
     }
-    let target = MediaTarget::Movie(movie);
-    let (source, _) = source(c, client, movie, &target, timestamp).await?;
+    let (source, _) = source(c, client, owner, target, timestamp).await?;
     if command_capacity(c).await? >= MAX_COMMANDS {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
     }
     let id = Uuid::new_v4();
-    let captured = identity(c, &target).await?;
+    let captured = identity(c, target).await?;
     insert(
         c,
         id,
         SearchMode::Automatic,
-        &target,
+        target,
         &captured,
         source,
         CommandPriority::Normal,

@@ -33,7 +33,8 @@ pub(super) async fn start(
     mut fields: Fields,
     season_search: bool,
     client: Option<axum::Extension<crate::providers::RefreshClient>>,
-) -> Result<(StatusCode, [(HeaderName, String); 1], Json<Value>)> {
+) -> Result<axum::response::Response> {
+    let body = fields.clone();
     let series = id_field(fields.remove("seriesId").ok_or_else(invalid)?)?;
     let season = if season_search {
         Some(
@@ -60,15 +61,49 @@ pub(super) async fn start(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let group = groups::admit(&tx, &client, request, series, season)
-        .await
-        .map_err(failure)?;
+    let group = match groups::admit(&tx, &client, request, series, season).await {
+        Ok(group) => group,
+        // Both applications accept the search and leave unmonitored or complete episodes out.
+        Err(commands::Error(_, "no_eligible_episodes")) => {
+            let monitored = tx
+                .query("SELECT monitored FROM series WHERE id=?", [series])
+                .await?
+                .next()
+                .await?
+                .ok_or_else(missing)?
+                .get::<i64>(0)?
+                != 0;
+            let mut body = body;
+            body.remove("requestId");
+            let name = if season_search {
+                "SeasonSearch"
+            } else {
+                "SeriesSearch"
+            };
+            body.insert("name".into(), json!(name));
+            let admission = commands::compat::Admission {
+                members: vec![],
+                message: Some(
+                    if monitored {
+                        "No monitored episode needs a search"
+                    } else {
+                        "The series is not monitored, so nothing was searched"
+                    }
+                    .into(),
+                ),
+            };
+            let response = batches::save(&tx, app, body, admission).await?;
+            tx.commit().await?;
+            return Ok(response);
+        }
+        Err(error) => return Err(failure(error)),
+    };
     let assigned = ids::resolve_in(&tx, app, Resource::Command, &[key(&group)?]).await?;
     let id = *assigned.first().ok_or_else(unavailable)?;
     let row = resource(id, &group)?;
     let location = format!("{}/api/v3/command/{id}", app.prefix());
     tx.commit().await?;
-    Ok((StatusCode::CREATED, [(LOCATION, location)], Json(row)))
+    Ok((StatusCode::CREATED, [(LOCATION, location)], Json(row)).into_response())
 }
 
 pub(super) async fn append(
