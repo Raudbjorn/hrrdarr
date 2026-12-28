@@ -1937,19 +1937,21 @@ async fn default_transfer(ctx: &Ctx, media: &str) -> Value {
 }
 
 /// #454: torrents are linked and keep seeding, Usenet downloads are moved, and what cannot be
-/// linked or removed is copied.
+/// linked or removed is copied. The client reports its path, so only a job folder hrrdarr named is
+/// moved.
 #[tokio::test]
 async fn completed_downloads_link_torrents_and_move_usenet_by_default() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let shm = std::path::Path::new("/dev/shm");
     for movie in [false, true] {
         let media = if movie { "movies" } else { "tv" };
-        for (usenet, hardlinks, obstacle, mode) in [
-            (false, true, false, "hardlink"),
-            (false, true, true, "copy"),
-            (false, false, false, "copy"),
-            (true, true, false, "move"),
-            (true, true, true, "copy"),
+        for (usenet, hardlinks, obstacle, job_folder, mode) in [
+            (false, true, false, false, "hardlink"),
+            (false, true, true, false, "copy"),
+            (false, false, false, false, "copy"),
+            (true, true, false, true, "move"),
+            (true, true, true, true, "copy"),
+            (true, true, false, false, "copy"),
         ] {
             let ctx = naming_ctx(movie, "standard", None).await;
             let c = ctx.db.connect().await.unwrap();
@@ -1958,6 +1960,26 @@ async fn completed_downloads_link_torrents_and_move_usenet_by_default() {
             if usenet {
                 // The fixture has one download client; what matters here is only its protocol.
                 c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent';").await.unwrap();
+                if job_folder {
+                    let job = format!("Harbor.hrrdarr-{}", "0a".repeat(20));
+                    let job = ctx.scratch.0.join(job);
+                    std::fs::rename(
+                        if movie {
+                            &source
+                        } else {
+                            source.parent().unwrap()
+                        },
+                        &job,
+                    )
+                    .unwrap();
+                    c.execute(
+                        "UPDATE remote_path_mappings SET local_path=?,revision=revision+1",
+                        [job.to_str().unwrap()],
+                    )
+                    .await
+                    .unwrap();
+                    source = if movie { job } else { job.join("batch") };
+                }
             } else if obstacle {
                 let device = |p: &std::path::Path| std::fs::metadata(p).unwrap().dev();
                 if !shm.is_dir() || device(shm) == device(&ctx.scratch.0) {
