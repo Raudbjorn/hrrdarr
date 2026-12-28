@@ -1985,7 +1985,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_reconciliation;
         let previous_tracking;
         let undo = match name.as_str() {
-            // 0185 only widens two triggers; restore 0028's and 0054's.
+            // 0186 only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
                     let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
