@@ -722,10 +722,6 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0221_autotagging_tested_tags.sql"),
     ),
     (
-        "rescan_unmatched_files",
-        include_str!("../../migrations/0222_rescan_unmatched_files.sql"),
-    ),
-    (
         "scan_client_files",
         include_str!("../../migrations/0233_scan_client_files.sql"),
     ),
@@ -744,5 +740,9 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     (
         "import_extra_files",
         include_str!("../../migrations/0237_import_extra_files.sql"),
+    ),
+    (
+        "rescan_unmatched_files",
+        include_str!("../../migrations/0240_rescan_unmatched_files.sql"),
     ),
 ];
