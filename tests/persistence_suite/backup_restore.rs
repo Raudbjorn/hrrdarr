@@ -1983,7 +1983,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_download_events;
         let previous_reconciliation;
         let previous_tracking;
+        let previous_push;
         let undo = match name.as_str() {
+            // This only widens one trigger; restore 0111's.
+            "release_push_packs" => {
+                let source = include_str!("../../migrations/0111_release_push.sql");
+                let start = source.find("CREATE TRIGGER release_push_episode ").unwrap();
+                let end = start + source[start..].find("END;").unwrap() + "END;".len();
+                previous_push = format!("DROP TRIGGER release_push_episode; {}", &source[start..end]);
+                previous_push.as_str()
+            }
             "scan_client_files" => {
                 "ALTER TABLE downloaded_scan_commands DROP COLUMN client_files_json;"
             }

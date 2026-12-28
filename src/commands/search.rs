@@ -217,6 +217,39 @@ pub(crate) async fn identity(c: &Connection, target: &MediaTarget) -> Result<Str
     };
     serde_json::to_string(&value).map_err(|_| bad())
 }
+/// What a pushed release captured. One for several episodes also records each member's number.
+pub(crate) async fn push_identity(
+    c: &Connection,
+    target: &crate::search::ReleaseTarget,
+) -> Result<String> {
+    let ids = match target {
+        crate::search::ReleaseTarget::Movies { movie_id } => {
+            return identity(c, &MediaTarget::Movie(*movie_id)).await;
+        }
+        crate::search::ReleaseTarget::Tv { episode_ids, .. } => episode_ids,
+    };
+    let first = identity(c, &MediaTarget::Episode(*ids.first().ok_or_else(bad)?)).await?;
+    if ids.len() == 1 {
+        return Ok(first);
+    }
+    let mut rows = c
+        .query(
+            "SELECT season,number FROM episodes WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            [serde_json::to_string(ids).map_err(|_| bad())?],
+        )
+        .await?;
+    let mut members = Vec::new();
+    while let Some(row) = rows.next().await? {
+        members.push((row.get::<i64>(0)?, row.get::<i64>(1)?));
+    }
+    if members.len() != ids.len() {
+        return Err(Error(StatusCode::CONFLICT, "target_changed"));
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&first).map_err(|_| bad())?;
+    value["episode_ids"] = serde_json::json!(ids);
+    value["members"] = serde_json::json!(members);
+    serde_json::to_string(&value).map_err(|_| bad())
+}
 async fn require_tags(c: &Connection, indexer: Uuid, target: &MediaTarget) -> Result<()> {
     let media = target_parts(target).0;
     let owner = crate::providers::search_owner(c, media, target_id(target))
@@ -291,15 +324,19 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
                 let value: serde_json::Value =
                     serde_json::from_str(&captured).map_err(|_| bad())?;
                 let target = match value["media_type"].as_str() {
-                    Some("movies") => {
-                        MediaTarget::Movie(value["movie_id"].as_i64().ok_or_else(bad)?)
-                    }
-                    Some("tv") => {
-                        MediaTarget::Episode(value["episode_id"].as_i64().ok_or_else(bad)?)
-                    }
+                    Some("movies") => crate::search::ReleaseTarget::Movies {
+                        movie_id: value["movie_id"].as_i64().ok_or_else(bad)?,
+                    },
+                    Some("tv") => crate::search::ReleaseTarget::Tv {
+                        series_id: value["series_id"].as_i64().ok_or_else(bad)?,
+                        episode_ids: match value.get("episode_ids") {
+                            Some(ids) => serde_json::from_value(ids.clone()).map_err(|_| bad())?,
+                            None => vec![value["episode_id"].as_i64().ok_or_else(bad)?],
+                        },
+                    },
                     _ => return Err(bad()),
                 };
-                if identity(c, &target).await? != captured {
+                if push_identity(c, &target).await? != captured {
                     return Err(Error(StatusCode::CONFLICT, "target_changed"));
                 }
             }
