@@ -529,7 +529,8 @@ async function verifyDownloadProcessing() {
       await page.getByLabel('Enable completed-download handling',{exact:true}).check();await page.getByRole('button',{name:'Save completed-download handling',exact:true}).click();await page.getByText('Completed-download domain setting saved.',{exact:true}).waitFor();
     } else await poll(timeout=>processing(domain,timeout),rows=>rows.some(r=>r.status==='imported'),'TV import');
     await panel.getByRole('button',{name:'Check processing status',exact:true}).click();
-    await panel.getByText(domain==='tv'?'Episode 2: imported':'Movie 1: imported',{exact:true}).waitFor();
+    // Match the imported receipt because the UI now uses the library title (#326).
+    await panel.getByRole('listitem').filter({hasText:`Receipt ${receipt.id}`}).locator('strong').filter({hasText:/: imported$/}).waitFor();
     if(domain==='movies')await panel.getByText('Previous file retained in a private recovery location. Recovery bytes are not automatically deleted.',{exact:true}).waitFor();
     await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Completed import feedback must fit mobile');await page.setViewportSize({width:1280,height:720});
     const filename=domain==='tv'?'Refreshed.series.S01E02.1080p.WEB-DL.mkv':'Refreshed.movie.2021.1080p.WEB-DL.mkv';

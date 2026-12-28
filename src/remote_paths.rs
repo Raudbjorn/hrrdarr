@@ -465,17 +465,13 @@ pub(crate) fn loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 pub(crate) async fn exists_unmapped(host: &str, path: &str) -> bool {
-    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
     if !loopback(host) || path.starts_with("//") {
         return false;
     }
     let Some(path) = crate::library::normalized_path(path) else {
         return false;
     };
-    matches!(
-        tokio::time::timeout(LIMIT, tokio::fs::symlink_metadata(path)).await,
-        Ok(Ok(_))
-    )
+    crate::root_folders::observe_path(move || std::fs::symlink_metadata(path).is_ok()).await
 }
 /// Whether `path` would still be translated the same way. Without a mapping, a new one that
 /// covers the path would redirect it.
