@@ -1266,7 +1266,8 @@ CREATE TABLE metadata_refresh_commands (
  started_at INTEGER CHECK(started_at IS NULL OR (typeof(started_at)='integer' AND started_at BETWEEN 0 AND 9007199254740991)),
  completed_at INTEGER CHECK(completed_at IS NULL OR (typeof(completed_at)='integer' AND completed_at BETWEEN 0 AND 9007199254740991)),
  error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','storage_error','metadata_not_found','metadata_unavailable','metadata_busy','metadata_rate_limited','invalid_metadata_response','target_changed','metadata_conflict')),
- records_updated INTEGER NOT NULL DEFAULT 0 CHECK(typeof(records_updated)='integer' AND records_updated BETWEEN 0 AND 11001),
+ records_updated INTEGER NOT NULL DEFAULT 0 CHECK(typeof(records_updated)='integer' AND records_updated BETWEEN 0 AND 11001), response_too_large INTEGER NOT NULL DEFAULT 0
+    CHECK(response_too_large = 0 OR (response_too_large = 1 AND status='failed' AND error_code IS 'invalid_metadata_response')),
  CHECK((name='refresh_series' AND media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL AND metadata_id IS NULL) OR (name='refresh_movie' AND media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL AND metadata_id IS NOT NULL)),
  CHECK((status IN ('queued','running','retry_wait') AND completed_at IS NULL) OR (status IN ('succeeded','failed','cancelled') AND completed_at IS NOT NULL)),
  CHECK(status!='queued' OR (attempts=0 AND started_at IS NULL)),
@@ -2168,6 +2169,12 @@ CREATE TABLE rss_hash_claims (
  candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
  PRIMARY KEY(client_id,hash)
 );
+CREATE TABLE rss_rejected_matches (
+    candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
+    episode_id INTEGER REFERENCES episodes(id) ON DELETE CASCADE,
+    movie_id INTEGER REFERENCES movies(id) ON DELETE CASCADE,
+    CHECK ((episode_id IS NULL) <> (movie_id IS NULL))
+);
 CREATE TABLE rss_schedules (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -2319,7 +2326,10 @@ CREATE TABLE series (
  CHECK(runtime IS NULL OR (typeof(runtime)='integer' AND runtime BETWEEN 0 AND 2147483647)), original_language INTEGER
  CHECK(original_language IS NULL OR (typeof(original_language)='integer' AND original_language BETWEEN 0 AND 53)), imdb_id TEXT CHECK (imdb_id IS NULL OR (
     length(imdb_id) BETWEEN 9 AND 12 AND substr(imdb_id,1,2)='tt'
-    AND substr(imdb_id,3) NOT GLOB '*[^0-9]*' AND substr(imdb_id,3) GLOB '*[1-9]*')));
+    AND substr(imdb_id,3) NOT GLOB '*[^0-9]*' AND substr(imdb_id,3) GLOB '*[1-9]*')), overview TEXT CHECK(overview IS NULL OR
+    (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), first_aired TEXT CHECK(first_aired IS NULL OR
+    (length(first_aired)=10 AND date(first_aired,'+0 days') IS first_aired AND substr(first_aired,1,4)<>'0000')), certification TEXT CHECK(certification IS NULL OR
+    (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 1024 AND instr(certification,char(0))=0)), rating REAL CHECK(rating IS NULL OR (typeof(rating)='real' AND rating BETWEEN 0 AND 10)), tmdb_id INTEGER CHECK(tmdb_id IS NULL OR (typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 9007199254740991)));
 CREATE TABLE series_tags (
  series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
@@ -2772,6 +2782,8 @@ CREATE INDEX rss_movie_claims ON rss_candidates(movie_id,id)
  WHERE status IN ('prepared','submitting','reconciling','observed','needs_attention');
 CREATE UNIQUE INDEX rss_observed_remote_owned ON rss_candidates(client_id,observed_hash) WHERE observed_hash IS NOT NULL;
 CREATE INDEX rss_payload_live ON rss_candidates(length(private_payload)) WHERE private_payload IS NOT NULL;
+CREATE INDEX rss_rejected_by_episode ON rss_rejected_matches(episode_id);
+CREATE INDEX rss_rejected_by_movie ON rss_rejected_matches(movie_id);
 CREATE INDEX rss_retired_episode_file ON rss_candidate_imports(old_episode_file_id,retirement_state);
 CREATE INDEX rss_schedules_due ON rss_schedules(enabled,next_run_at);
 CREATE UNIQUE INDEX rss_schedules_selection ON rss_schedules(indexer_id,selection_kind,coalesce(client_id,''),media_type);
@@ -5315,6 +5327,13 @@ WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidates owner WHERE o
 BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
 CREATE TRIGGER rss_provider_changed AFTER UPDATE ON providers BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE indexer_id=OLD.id OR client_id=OLD.id;
+END;
+CREATE TRIGGER rss_rejected_match_admit BEFORE INSERT ON rss_rejected_matches BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND status='rejected'
+          AND command_id IS NOT NULL AND series_id IS NULL AND movie_id IS NULL
+          AND media_type=CASE WHEN NEW.movie_id IS NULL THEN 'tv' ELSE 'movies' END
+    ) THEN RAISE(ABORT,'invalid rejected RSS match') END;
 END;
 CREATE TRIGGER rss_schedule_bind AFTER INSERT ON rss_commands
 BEGIN

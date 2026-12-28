@@ -658,7 +658,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0175_series_document_facts.sql"),
     ),
     (
+        "metadata_response_size",
+        include_str!("../../migrations/0176_metadata_response_size.sql"),
+    ),
+    (
         "reconciled_downloads",
-        include_str!("../../migrations/0176_reconciled_downloads.sql"),
+        include_str!("../../migrations/0177_reconciled_downloads.sql"),
     ),
 ];

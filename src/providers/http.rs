@@ -108,6 +108,7 @@ struct RevisionGuard<'a> {
 }
 
 pub struct HttpOperation<'a> {
+    max_response_bytes: usize,
     client: &'a HttpClient,
     issued: Option<&'a AtomicBool>,
     revision_guard: Option<RevisionGuard<'a>>,
@@ -211,6 +212,7 @@ impl HttpClient {
             }
         }
         Ok(HttpOperation {
+            max_response_bytes: MAX_BODY_BYTES,
             client: self,
             issued: None,
             revision_guard: None,
@@ -222,6 +224,11 @@ impl HttpClient {
     }
 }
 impl<'a> HttpOperation<'a> {
+    pub(crate) fn with_response_limit(mut self, bytes: usize) -> Self {
+        self.max_response_bytes = bytes;
+        self
+    }
+
     /// No local validation, unsupported operation or cancelled pacing wait counts as a send.
     pub(super) fn observe_dispatch(&mut self, issued: &'a AtomicBool) {
         self.issued = Some(issued);
@@ -672,7 +679,7 @@ impl<'a> HttpOperation<'a> {
             }
             if response
                 .content_length()
-                .is_some_and(|n| n > MAX_BODY_BYTES as u64)
+                .is_some_and(|n| n > self.max_response_bytes as u64)
             {
                 return Err(HttpError::ResponseTooLarge);
             }
@@ -703,7 +710,7 @@ impl<'a> HttpOperation<'a> {
             };
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(classify)? {
-                if chunk.len() > MAX_BODY_BYTES - bytes.len() {
+                if chunk.len() > self.max_response_bytes - bytes.len() {
                     return Err(HttpError::ResponseTooLarge);
                 }
                 bytes.extend_from_slice(&chunk);
