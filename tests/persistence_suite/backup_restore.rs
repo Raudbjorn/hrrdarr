@@ -1632,8 +1632,16 @@ async fn restored_scheduled_backup_is_recorded_as_succeeded_and_not_repeated() -
             "the next backup is dated from the restart"
         );
     }
+    let before = unix_now();
     let a = Instance::start(&files.db(), ApiLimits::default()).await;
     a.driver.step().await.unwrap();
+    // No duplicate alone could also mean the scheduler stopped after restore.
+    let scheduled_from = scalar(
+        &a.db,
+        "SELECT next_backup_at - interval_days * 86400 FROM backup_settings",
+    )
+    .await;
+    assert!((before..=unix_now()).contains(&scheduled_from));
     let (_, commands) = call(&a.origin(), "GET", "/api/v1/system/backup-commands", None).await;
     assert_eq!(commands["total"], 1, "{commands}");
     assert_eq!(commands["items"][0]["status"], "succeeded", "{commands}");
