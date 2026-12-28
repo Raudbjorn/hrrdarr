@@ -973,6 +973,16 @@ async fn rejected_feed_matches_are_display_only() {
         } else {
             assert_eq!(row["target"]["movie_id"], 1);
         }
+        // Housekeeping removes the candidate; the run still rejected it.
+        case.c
+            .execute("DELETE FROM rss_candidates WHERE media_type=?", [media])
+            .await
+            .unwrap();
+        let path = format!("/api/v1/rss/commands/{}", command["id"].as_str().unwrap());
+        let (_, pruned) = request(&case.base, "GET", &path, Value::Null).await;
+        for count in ["fetched", "evaluated", "rejected", "pending", "observed"] {
+            assert_eq!(pruned[count], command[count], "{count}: {pruned}");
+        }
     }
     assert!(case.remote.adds.lock().unwrap().is_empty());
     assert_eq!(scalar(&case.c,"SELECT count(*) FROM rss_candidates WHERE private_payload IS NOT NULL OR series_id IS NOT NULL OR movie_id IS NOT NULL").await,0);

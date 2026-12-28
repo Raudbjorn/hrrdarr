@@ -193,7 +193,10 @@ pub struct RssSchedule {
     pub error_code: Option<String>,
     pub created_at: i64,
 }
-const COLUMNS: &str = "id,media_type,indexer_id,indexer_revision,client_id,client_revision,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,fetched,evaluated,(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('rejected','cancelled')),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='pending'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='observed'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('submitting','reconciling','needs_attention')),fetch_complete,selection_kind";
+// Candidates keep changing after their command settles, so outcomes are counted live. Only rejected
+// and cancelled candidates can be pruned; what the settled totals have beyond the remaining rows is
+// therefore still counted as rejected.
+const COLUMNS: &str = "id,media_type,indexer_id,indexer_revision,client_id,client_revision,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,fetched,evaluated,(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('rejected','cancelled'))+max(0,rejected+pending+observed+uncertain-(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id)),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='pending'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status='observed'),(SELECT count(*) FROM rss_candidates rc WHERE rc.command_id=rss_commands.id AND rc.status IN ('submitting','reconciling','needs_attention')),fetch_complete,selection_kind";
 fn target_row(r: &libsql::Row, start: i32, kind: i32) -> Result<RssTarget> {
     Ok(RssTarget {
         media_type: MediaDomain::parse(&r.get::<String>(start)?).map_err(|_| bad())?,
