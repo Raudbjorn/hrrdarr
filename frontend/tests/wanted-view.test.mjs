@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultOptions,sortChoices,wantedQuery,episodeLabel,formatDate,formatDateTime,lastSearchLabel,searchBody,selectedIds,receiptSummary,retainVisible,sameWantedWork,cutoffLabel,monitoredLabel,availabilityLabel} from '../src/lib/wanted-view.ts';
+import {defaultOptions,sortChoices,wantedQuery,episodeLabel,formatDate,lastSearchLabel,searchBody,selectedIds,receiptSummary,retainVisible,sameWantedWork,cutoffLabel,monitoredLabel,availabilityLabel} from '../src/lib/wanted-view.ts';
+import { showTimesIn } from '../src/lib/instant.ts';
+// Fixed zone and preferences: these labels follow the saved display settings now.
+process.env.TZ = 'UTC';
+showTimesIn({locale:'en-GB',time_zone:'UTC',date_style:'medium',time_style:'twenty_four'});
 
 const episode={target:{media_type:'episode',id:7},series_id:1,series_title:'Harbor',series_monitored:true,series_type:'standard',season:1,season_monitored:true,number:2,absolute_episode_number:14,scene_season_number:null,scene_episode_number:null,scene_absolute_episode_number:null,title:'Pilot',monitored:true,effective_monitored:true,air_date:null,air_date_utc:'2020-01-01T00:00:00Z',aired_end_at:1577838600,last_search_time:null,last_search_source:null,profile_id:1,file:null,cutoff:null};
 
@@ -33,8 +37,8 @@ test('episode labels preserve specials, anime absolute and scene numbering',()=>
 });
 
 test('dates render as UTC days and unknown stays unknown',()=>{
-  assert.equal(formatDate('2020-01-01T23:30:00Z'),'2020-01-01');
-  assert.equal(formatDate('2020-01-01 23:30:00'),'2020-01-01');
+  assert.equal(formatDate('2020-01-01T23:30:00Z'),'1 Jan 2020');
+  assert.equal(formatDate('2020-01-01 23:30:00'),'1 Jan 2020');
   assert.equal(formatDate(null),'Unknown');
   assert.equal(formatDate('garbage'),'Unknown');
 });
@@ -71,12 +75,11 @@ test('receipt summaries state counts and replay honestly',()=>{
   assert.equal(receiptSummary({request_id:'r',media_type:'movies',kind:'cutoff',replayed:true,matched:null,skipped_active:null,admitted:1,commands:[]}),'Earlier identical request read back: 1 movie already queued for search.');
 });
 
-test('last search labels distinguish never, native and imported facts in UTC',()=>{
+test('last search labels distinguish never, native and imported facts',()=>{
   assert.equal(lastSearchLabel(episode),'Never searched');
-  assert.equal(lastSearchLabel({...episode,last_search_time:'2023-11-14T22:13:20Z',last_search_source:'native'}),'2023-11-14 22:13 UTC');
-  assert.equal(lastSearchLabel({...episode,last_search_time:'2024-01-01T00:00:00Z',last_search_source:'imported'}),'2024-01-01 00:00 UTC (imported)');
+  assert.equal(lastSearchLabel({...episode,last_search_time:'2023-11-14T22:13:20Z',last_search_source:'native'}),'14 Nov 2023, 22:13:20');
+  assert.equal(lastSearchLabel({...episode,last_search_time:'2024-01-01T00:00:00Z',last_search_source:'imported'}),'1 Jan 2024, 00:00:00 (imported)');
   assert.equal(lastSearchLabel({...episode,last_search_time:'garbage',last_search_source:'native'}),'Never searched');
-  assert.equal(formatDateTime(null),null);
   assert.equal(new URLSearchParams(wantedQuery('movies','cutoff',{...defaultOptions('movies'),sort:'last_search',direction:'desc'})).get('sort'),'last_search');
 });
 

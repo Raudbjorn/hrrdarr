@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import { formatSeconds } from './instant';
   import type { SearchCommandInput } from './api.generated';
   // A keyed panel can unmount while a write is in flight. Keep only its readback identity
   // and, for creation, the original idempotent request. Never persist provider credentials.
@@ -28,7 +29,7 @@
   const boundClientId=$derived(indexerScope(indexer,domain)?.download_client_id);
   // The client can be on another page of providers; its ID is then all this form knows.
   const boundClientName=$derived.by(()=>providers?.items.find(p=>p.id===boundClientId)?.name??boundClientId);
-  const when=(seconds:number)=>new Date(seconds*1000).toLocaleString();
+  const when=(seconds:number)=>formatSeconds(seconds);
   const selectionReady=$derived.by(()=>!!indexer?.enabled&&!!indexerScope(indexer,domain)&&(!clientId||eligibleDownloadClient(client,domain,indexer)));
   const eligible=(p:Provider)=>{
     const scope=indexerScope(p,domain);
@@ -238,7 +239,7 @@
     {#if results}
       <RankedReleases items={results}>{#snippet children(result)}
       {@render releaseSummary(result,result.indexer)}
-      {#if result.selected_candidate_id}<p>Selected for download.</p>{:else}<p>Offer expires {new Date(result.expires_at*1000).toLocaleString()}.</p>{/if}
+      {#if result.selected_candidate_id}<p>Selected for download.</p>{:else}<p>Offer expires {formatSeconds(result.expires_at)}.</p>{/if}
       {#if result.command.mode==='interactive'&&result.command.status==='succeeded'&&result.decision.disposition==='accept'}<button disabled={reading||saving||uncertain||pending!==null||result.command.selected_candidate_id!==null||result.expires_at*1000<=Date.now()} onclick={()=>act('grab',result.id,result.command)}>Download {result.metadata.title??'release'}</button>{/if}
       {/snippet}</RankedReleases>
       {#if !results.length}<p>{!batchActive&&selected.fetch_complete?selected.fetched===0?'No releases found.':'No retained offers. Unselected offers expire after 30 minutes.':'Results appear after the complete search finishes.'}</p>{/if}

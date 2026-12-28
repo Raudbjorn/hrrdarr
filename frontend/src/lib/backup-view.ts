@@ -1,4 +1,5 @@
 // Pure helpers for System → Backup. No DOM or network access; the server remains the authority.
+import { formatSeconds } from './instant.ts';
 import type { BackupCommand, BackupFile, BackupSettingsUpdate, BackupType, PendingRestore } from './api.generated';
 
 export const MIN_INTERVAL_DAYS = 1;
@@ -47,7 +48,7 @@ export function formatBytes(bytes: number): string {
 
 export function formatTime(unixSeconds: number | null | undefined): string {
   if (typeof unixSeconds !== 'number' || !Number.isSafeInteger(unixSeconds) || unixSeconds < 0) return 'unknown time';
-  return new Date(unixSeconds * 1000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+  return formatSeconds(unixSeconds);
 }
 
 export function typeLabel(type: BackupType): string {
