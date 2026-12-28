@@ -5,6 +5,7 @@
   import type { MovieFacts } from './api.generated';
   import { getMovieFacts } from './api';
   import ArtworkImage from './ArtworkImage.svelte';
+  import { thumbnailPath } from './artwork';
   import { artworkSrc, ratingsLabel, titleLines } from './collections-view';
 
   import { parseLocalDate, type calendarClock } from './calendar-view';
@@ -40,7 +41,7 @@
   {:else if facts && lines}
     <div class="facts">
       <!-- ArtworkImage sends an installed session's tab proof, which a plain <img src> cannot. -->
-      <span class="poster"><ArtworkImage path={artworkSrc(facts.poster)} alt={`${lines.primary} poster`} fallback="No poster" /></span>
+      <span class="poster"><ArtworkImage path={thumbnailPath(artworkSrc(facts.poster))} alt={`${lines.primary} poster`} fallback="No poster" /></span>
       <dl>
         <dt>Title</dt><dd data-fact="title">{lines.primary}</dd>
         {#each lines.secondary as line}<dt class="sr-only">Also known as</dt><dd>{line}</dd>{/each}

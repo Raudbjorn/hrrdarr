@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { staleWarning } from './queue-refresh';
   import type { Snippet } from 'svelte';
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
@@ -170,6 +171,8 @@
       {#if scope.error}<p role="alert">{label} unavailable: {scope.error}</p>
       {:else if !snapshot}<p>{label}: no successful observation yet.</p>
       {:else}
+        {@const warning = staleWarning(snapshot)}
+        {#if warning}<p role="alert">{label} · {warning}</p>{/if}
         {#if snapshot.items.length}
           <p role="status">Showing {snapshot.offset+1}–{snapshot.offset+snapshot.items.length} of {snapshot.total} {term?'matching ':''}downloads.</p>
           <table aria-label={label}>

@@ -1986,6 +1986,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let undo = match name.as_str() {
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            "queue_refresh_failure" => "DROP TRIGGER queue_refresh_failure;
+                DROP TRIGGER queue_refresh_recovered; DROP TABLE queue_refresh_failures;",
             "member_search" => {
                 let (_, original) = include_str!("../../migrations/0164_movie_discovery_feed.sql")
                     .split_once("DROP TRIGGER collection_search_requests_insert;").unwrap();
