@@ -47,10 +47,12 @@
   function tokenStatus(admission:HealthAdmission){
     if(!snapshot||snapshotError)return 'Unverified — refresh the requested checks.';
     if(requestReadError)return `Unverified — ${requestReadError}`;
-    const {waiting,failed}=healthRequestProgress(admission,requestObservation,snapshot.lifecycle.epoch);
+    const {waiting,cancelled,failed}=healthRequestProgress(admission,requestObservation,snapshot.lifecycle.epoch);
     if(waiting)return `Not yet verified — ${waiting} of ${admission.selection.length} requested checks have no result yet.`;
+    const stopped=cancelled?`Cancelled. ${cancelled} of ${admission.selection.length} requested checks didn't run and keep their earlier results.`:'';
+    if(stopped&&!failed.length)return stopped;
     if(!failed.length)return 'Requested generations observed in the current epoch.';
-    return `Finished. ${failed.length===1?'1 check':`${failed.length} checks`} couldn't run: ${failed.map(token=>checkName(token.identity)).join(', ')}.`;
+    return `${stopped||'Finished.'} ${failed.length===1?'1 check':`${failed.length} checks`} couldn't run: ${failed.map(token=>checkName(token.identity)).join(', ')}.`;
   }
   function stopReading(){
     ++version;
