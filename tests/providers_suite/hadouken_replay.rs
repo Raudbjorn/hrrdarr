@@ -321,65 +321,40 @@ async fn until(api: &Api, worker: &Driver, path: &str, status: &str) -> Value {
 }
 
 #[tokio::test]
-async fn lost_add_reopens_read_only_and_explicit_import_replays_once() {
+async fn lost_add_reopens_read_only_and_imports_once() {
     let (case, api) = Case::new("webui.addTorrent").await;
     let worker = driver(&api).await;
     let receipt = api.request("POST", PUSH, case.push.clone(), 202).await;
     assert_eq!(receipt["status"], "pending", "{receipt}");
+    let id = receipt["id"].as_str().unwrap();
     let (api, worker) = case.interrupt(worker, api).await;
-    let path = format!("/api/v1/rss/candidates/{}", receipt["id"].as_str().unwrap());
-    let observed = until(&api, &worker, &path, "needs_attention").await;
-    assert_eq!(observed["error_code"], "presence_unconfirmed");
+    // Reasoning: this ended in presence_unconfirmed and needed an explicit manual import. The
+    // add was journaled as sent before the reply was lost, so the receipt now owns the job.
+    let path = format!("/api/v1/rss/candidates/{id}");
+    let observed = until(&api, &worker, &path, "observed").await;
+    assert!(observed["error_code"].is_null(), "{observed}");
     assert_eq!(observed["target"], case.push["target"]);
-    assert_eq!(observed["client_attempts"][0]["state"], "unknown");
+    assert_eq!(observed["client_attempts"][0]["state"], "observed");
+    assert!(!case.destination().exists());
     let page = case.refresh(&api, &worker).await;
     let job = entry(&page, OWN);
     assert_eq!(job["download"]["category"], "radarr");
-    assert_eq!(job["download"]["completed"], true);
-    assert!(job["receipt_id"].is_null() && job["association"].is_null());
-    assert_eq!(job["client_actions"], json!([]));
-    assert_eq!(
-        api.count(
-            "SELECT count(*) FROM rss_hash_claims h JOIN rss_candidates c ON c.id=h.candidate_id
-         AND c.client_id=h.client_id WHERE c.status='needs_attention' AND c.movie_id=1
-         AND h.hash=json_extract(c.submission_identity_json,'$.hashes[0]')"
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        api.count("SELECT count(*) FROM download_processing").await,
-        0
-    );
-    assert!(!case.destination().exists());
-
-    // Presence alone never grants ownership. The operator explicitly selects
-    // the correct mapped source and the movie, not the same-number episode.
-    let preview = api
-        .request(
-            "POST",
-            "/api/v1/imports",
-            json!({
-                "target":{"media_type":"movie","id":1},"mode":"copy",
-                "source":case.remote.source(),"destination":case.destination()
-            }),
-            202,
-        )
-        .await;
-    let execute = format!(
-        "/api/v1/imports/{}/execute",
-        preview["id"].as_str().unwrap()
-    );
-    for _ in 0..2 {
-        let done = api.request("POST", &execute, Value::Null, 200).await;
-        assert_eq!(done["id"], preview["id"]);
-        assert_eq!(done["status"], "complete");
-        let replay = api.request("POST", PUSH, case.push.clone(), 200).await;
-        assert_eq!(replay["id"], receipt["id"]);
-        assert_eq!(replay["status"], "needs_attention");
-    }
+    assert_eq!(job["receipt_id"], id);
+    let path = format!("/api/v1/download-processing/{id}");
+    let imported = until(&api, &worker, &path, "imported").await;
+    assert_eq!(imported["remote_id"], OWN);
+    let (api, worker) = {
+        drop(worker);
+        drop(api);
+        let api = Api::open(&case.root).await;
+        let worker = driver(&api).await;
+        (api, worker)
+    };
+    case.refresh(&api, &worker).await;
+    let replay = api.request("POST", PUSH, case.push.clone(), 200).await;
+    assert_eq!(replay["id"], receipt["id"]);
+    assert_eq!(replay["status"], "observed");
     case.assert_one_movie(&api).await;
-    assert_eq!(fs::read(case.remote.source()).unwrap(), vec![6; SIZE]);
     assert_eq!(*case.remote.writes.lock().unwrap(), [add_params()]);
 }
 

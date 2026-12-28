@@ -59,7 +59,7 @@ Submission runs these steps in order:
 5. Follow-ups: `torrent-set` for seed ratio (`seedRatioLimit`, mode 1) and seed idle minutes (`seedIdleLimit`, mode 1) when the indexer requests them, and `queue-move-top` when the applicable priority is `first`. Transmission has no elapsed seed-time limit; an idle limit is not a guarantee of total seed time.
 6. Verify the torrent by hash: placement, paused state, seed values, queue position 0 when moved, and the label.
 
-An authentication failure before `torrent-add` is a definite non-submission. Any failure after `torrent-add` was dispatched is `MutationUnknown` and is never retried automatically. Reconciliation looks the hash up again; it never resubmits. Because the durable journal does not allow `reconciling → observed`, a lost response whose torrent is later found becomes `needs_attention` / `presence_unconfirmed`, and repeated RSS for the same release is suppressed by the hash claim.
+An authentication failure before `torrent-add` is a definite non-submission. Any failure after `torrent-add` was dispatched is `MutationUnknown` and is never retried automatically. Reconciliation looks the hash up again; it never resubmits. A lost response whose torrent is later found in scope becomes `observed` and is imported (see [receipt recovery](rss.md)). A `torrent-duplicate` reply never does: it settles as `preexisting_download`, even if the following lookup fails. Repeated RSS for the same release is suppressed by the hash claim.
 
 ## Refresh and completed handoff
 

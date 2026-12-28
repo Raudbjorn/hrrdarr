@@ -38,7 +38,7 @@ Refresh reads `core.get_torrents_status` and keeps this domain's active and impo
 3. Declare and re-read a missing label before adding. Failure here means the torrent was not submitted.
 4. Submit once via `core.add_torrent_magnet` or `core.add_torrent_file`. Both use `add_paused`, `remove_at_ratio=false`, and the configured `download_location`, move-on-completion options and stop ratio.
 5. Only after acknowledgement of this exact hash, check its location and label before `label.set_torrent`. Re-read the configured ratio and stop/remove flags after labelling, since plugin rules can override torrent options. `first` requests `core.queue_top`. Read back label, location and paused state.
-6. A lost add reply is not permission to adopt an unlabelled torrent. A lost label reply can leave a matching labelled torrent, but reconciliation still requires operator attention rather than silently confirming the submission. Neither case repeats the add.
+6. A lost add reply is not permission to adopt an unlabelled torrent. A lost label reply can leave a matching labelled torrent, which reconciliation adopts and imports (see [receipt recovery](rss.md)). Neither case repeats the add.
 
 ## Controls
 
