@@ -715,14 +715,14 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "scan_client_files",
-        include_str!("../../migrations/0191_scan_client_files.sql"),
+        include_str!("../../migrations/0211_scan_client_files.sql"),
     ),
     (
         "release_push_packs",
-        include_str!("../../migrations/0192_release_push_packs.sql"),
+        include_str!("../../migrations/0212_release_push_packs.sql"),
     ),
     (
         "import_transfer_default",
-        include_str!("../../migrations/0196_import_transfer_default.sql"),
+        include_str!("../../migrations/0214_import_transfer_default.sql"),
     ),
 ];
