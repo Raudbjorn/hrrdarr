@@ -2060,7 +2060,7 @@ CREATE TABLE rescan_commands (
  error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','storage_error','target_changed')),
  skip_reason TEXT CHECK(skip_reason IS NULL OR skip_reason IN ('root_missing','root_empty')),
  files_adopted INTEGER CHECK(files_adopted IS NULL OR (typeof(files_adopted)='integer' AND files_adopted BETWEEN 0 AND 9007199254740991)),
- files_removed INTEGER CHECK(files_removed IS NULL OR (typeof(files_removed)='integer' AND files_removed BETWEEN 0 AND 9007199254740991)),
+ files_removed INTEGER CHECK(files_removed IS NULL OR (typeof(files_removed)='integer' AND files_removed BETWEEN 0 AND 9007199254740991)), files_unmatched INTEGER CHECK(files_unmatched IS NULL OR (typeof(files_unmatched)='integer' AND files_unmatched BETWEEN 0 AND 9007199254740991 AND status='succeeded')), unmatched_files TEXT CHECK(unmatched_files IS NULL OR (json_valid(unmatched_files) AND json_type(unmatched_files)='array' AND files_unmatched IS NOT NULL)),
  CHECK((media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL) OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL)),
  CHECK((status IN ('queued','running','retry_wait') AND completed_at IS NULL) OR (status IN ('succeeded','skipped','failed','cancelled') AND completed_at IS NOT NULL)),
  CHECK(status!='queued' OR (attempts=0 AND started_at IS NULL)),

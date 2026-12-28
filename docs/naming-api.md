@@ -137,9 +137,11 @@ create or delete.
 | GET `/api/v1/movies/config/naming/examples` | Live preview against a fixed example movie |
 | GET `/api/v1/movies/config/naming/title-folder` | `?title=…&year=…`: the same for the movie folder format |
 
-`title-folder` answers `{"folder": "…"}`. It is `null` when no folder format is saved, when a legacy format fails validation, or when the
-format nests folders, because adding a title creates one directory and never its parents. The Add
-form then suggests `Title (Year)`.
+`title-folder` answers `{"folder": "…"}`. Lists, collections, Discover and V3 additions that name only a root folder use the
+same code. The default, `Title (Year)` for movies and `Title` for series, replaces a missing format
+and a legacy one that fails validation. Brackets around an unknown year are left out, and characters a folder cannot contain are always removed. `folder` is
+`null` when the title gives no usable name or the format nests folders, because adding a title
+creates one directory and never its parents. The Add form then suggests `Title (Year)`.
 
 `PUT` is a full replacement, not a patch: every field must be present (formats
 may be explicit `null`). It follows the same optimistic-concurrency shape as

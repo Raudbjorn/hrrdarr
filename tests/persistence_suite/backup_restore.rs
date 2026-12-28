@@ -1989,6 +1989,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_transfer;
         let previous_owners;
         let undo = match name.as_str() {
+            "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
+                ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
             // This only narrows two triggers; restore 0102's.

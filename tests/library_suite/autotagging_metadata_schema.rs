@@ -371,6 +371,18 @@ async fn upgrade_witness(
             "",
         );
     }
+    // 0240 appends two columns to this table. Strip exactly their definitions.
+    for object in result
+        .iter_mut()
+        .flatten()
+        .filter(|s| s.contains("CREATE TABLE rescan_commands"))
+    {
+        for line in include_str!("../../migrations/0240_rescan_unmatched_files.sql").lines() {
+            if let Some((_, column)) = line.split_once(" ADD COLUMN ") {
+                *object = object.replace(&format!(", {}", column.trim_end_matches(';')), "");
+            }
+        }
+    }
     // 0054 adds new producer objects (outside the actual44 object set), extends only
     // the exact capacity term above, and rebuilds processing / ownership guards.
     // Its dedicated migration tests exercise those changed guards; retain every

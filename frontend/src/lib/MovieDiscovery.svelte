@@ -227,9 +227,10 @@
             <dl>{#each preview as row}<dt>{row.label}</dt><dd>{row.value}</dd>{/each}</dl>
           </section>
           <p>{canSearch(defaults)
-            ?'Adding records the paths below. No folders are created. After each movie’s metadata refreshes, a background search starts for it.'
-            :'Adding records the paths below. No folders are created and no search starts.'}</p>
-          {#if directory}<ul>{#each selected as movie}<li>{directory.replace(/\/$/,'')}/{movie.folder}</li>{/each}</ul>{/if}
+            ?'Adding records the paths below, with the TMDb ID added if another title uses that folder. No folders are created. After each movie’s metadata refreshes, a background search starts for it.'
+            :'Adding records the paths below, with the TMDb ID added if another title uses that folder. No folders are created and no search starts.'}</p>
+          {#if directory}<ul>{#each selected as movie}<li>{directory.replace(/\/$/,'')}/{movie.folder}{movie.folder_final?'':' (suggested by a list)'}</li>{/each}</ul>
+            {#if selected.some(movie=>!movie.folder_final)}<p>A folder suggested by a list can change: adding the movie looks up its title and year first.</p>{/if}{/if}
           <button disabled={!root||!profile||!directory} onclick={()=>apply('add')}>Add selected movies</button>
           <button onclick={()=>apply('exclude')}>Exclude selected movies</button>
         </fieldset>

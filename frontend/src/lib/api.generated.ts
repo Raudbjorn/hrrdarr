@@ -478,7 +478,12 @@ stale: boolean,
  */
 refresh: DiscoveryRefreshCommand | null, };
 
-export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string, list_count: number,
+export type DiscoveryMovie = { tmdb_id: number, title: string, year: number | null, imdb_id: string | null, folder: string,
+/**
+ * False when only a list knows the movie: `folder` then follows the list's title and year, and
+ * adding the movie names it from the catalog.
+ */
+folder_final: boolean, list_count: number,
 /**
  * Remote sources that currently offer this movie, from the feed snapshot.
  */
@@ -1789,7 +1794,15 @@ export type RenameTarget = { media_type: MediaDomain, series_ids: Array<number>,
 
 export type RescanBatch = { commands: Array<RescanCommand>, busy_target_ids: Array<number>, };
 
-export type RescanCommand = { id: string, media_type: MediaDomain, series_id: number | null, movie_id: number | null, priority: CommandPriority, status: RescanStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, skip_reason: string | null, files_adopted: number | null, files_removed: number | null, };
+export type RescanCommand = { id: string, media_type: MediaDomain, series_id: number | null, movie_id: number | null, priority: CommandPriority, status: RescanStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, skip_reason: string | null, files_adopted: number | null, files_removed: number | null,
+/**
+ * Video files left on disk that the library does not use. Unknown for older scans.
+ */
+files_unmatched: number | null,
+/**
+ * The first of those files. Lists of commands leave this empty; read one command for it.
+ */
+unmatched_files: Array<UnmatchedFile>, };
 
 export type RescanInput = { target_id?: number, priority: CommandPriority, };
 
@@ -2084,6 +2097,14 @@ export type TvWantedItem = { target: MediaTarget, series_id: number, series_titl
 export type UiSettings = { certification_country?: string, color_impaired_domains?: Array<MediaDomain>, revision: number, library: LibraryPreferences, };
 
 export type UnmappedFolder = { name: string, path: string, relative_path: string, };
+
+export type UnmatchedFile = {
+/**
+ * Relative to the folder of the series or movie.
+ */
+path: string, reason: UnmatchedReason, };
+
+export type UnmatchedReason = "no_episode_number" | "named_by_date" | "episode_not_found" | "several_episodes" | "episode_has_file" | "no_release_year" | "movie_has_file" | "other_title" | "no_title" | "unclear_name" | "unsupported_format";
 
 export type UpdateStatus = { version: string, operator_managed: boolean, installable: boolean, observations: Array<VersionObservation>, };
 

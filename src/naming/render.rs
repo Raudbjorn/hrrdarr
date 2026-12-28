@@ -350,6 +350,26 @@ impl Template {
         };
         (!identified).then_some(needs)
     }
+    /// The template for the folder of a new title. Fixed text follows the same character rules as a
+    /// title. A year that is not known takes the brackets around it along, and a level that held
+    /// nothing else is left out.
+    pub(super) fn for_new_folder(mut self, year_known: bool) -> Self {
+        for text in self.components.iter_mut().flatten() {
+            if let Segment::Literal(text) = text {
+                *text = replace_illegal(text, true).unwrap_or_default();
+            }
+        }
+        if !year_known {
+            self.components.iter_mut().for_each(drop_year_brackets);
+            self.components.retain(|level| {
+                !level.iter().all(|segment| match segment {
+                    Segment::Literal(text) => trim_edges(text).is_empty(),
+                    Segment::Token(token) => *token == Token::ReleaseYear,
+                })
+            });
+        }
+        self
+    }
     pub(super) fn uses_movie_title(&self) -> bool {
         self.components
             .iter()
@@ -391,6 +411,39 @@ impl Template {
             .iter()
             .flatten()
             .any(|s| matches!(s, Segment::Token(Token::CustomFormats { .. })))
+    }
+}
+
+/// Turns `Title (YEAR) end` into `Title end`: the brackets around a year become plain text.
+fn drop_year_brackets(level: &mut Vec<Segment>) {
+    let mut at = 1;
+    while at + 1 < level.len() {
+        let joined = match &level[at - 1..=at + 1] {
+            [
+                Segment::Literal(before),
+                Segment::Token(Token::ReleaseYear),
+                Segment::Literal(after),
+            ] => [('(', ')'), ('[', ']'), ('{', '}')]
+                .into_iter()
+                .find_map(|(open, close)| {
+                    let before = before.trim_end().strip_suffix(open)?;
+                    let after = after.trim_start().strip_prefix(close)?;
+                    let after = if before.is_empty() || before.ends_with(' ') {
+                        after.trim_start()
+                    } else {
+                        after
+                    };
+                    Some(format!("{before}{after}"))
+                }),
+            _ => None,
+        };
+        match joined {
+            // The joined text can stand before another year, so this position is read again.
+            Some(text) => {
+                level.splice(at - 1..=at + 1, [Segment::Literal(text)]);
+            }
+            None => at += 1,
+        }
     }
 }
 

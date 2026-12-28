@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {ALL_SOURCES,ageLabel,batchFor,canSearch,defaultsPreview,discoveryParams,freshnessLabel,posterPath,refreshActive,sourceBadges} from '../src/lib/discovery-view.ts';
 
 const defaults={root:8,rootPath:'/films',profile:9,profileName:'HD',monitored:true,availability:'announced',tags:[5,3,5],tagLabels:new Map([[3,'kids'],[5,'4k']]),search:true};
-const movie={tmdb_id:1,title:'One',year:2001,folder:'One (2001)',imdb_id:null,list_count:2,trending:true,popular:false,recommended:true,recommended_by:3};
+const movie={tmdb_id:1,title:'One',year:2001,folder:'One (2001)',folder_final:true,imdb_id:null,list_count:2,trending:true,popular:false,recommended:true,recommended_by:3};
 
 test('query sends only disabled sources and the first page revision', () => {
   assert.equal(discoveryParams({q:'x',sort:'rank',offset:25,limit:25,...ALL_SOURCES,revision:4}).toString(),'sort=rank&offset=25&limit=25&q=x&revision=4');

@@ -377,8 +377,10 @@ import type { DiscoveryQuery, DiscoveryBatch, DiscoveryResult, DiscoveryPage, Di
 import { discoveryParams } from './discovery-view.ts';
 export const discoverMovies=(query:DiscoveryQuery)=>
   request<DiscoveryPage>(`/api/v1/movies/discover?${discoveryParams(query)}`,undefined,undefined,true);
+// Adding 25 movies that only lists know takes three metadata requests of at most 30 seconds each.
+const DISCOVERY_ADD_TIMEOUT_MS=100_000;
 export const applyDiscovery=(input:DiscoveryBatch)=>
-  request<DiscoveryResult>('/api/v1/movies/discover',input,'POST',true);
+  request<DiscoveryResult>('/api/v1/movies/discover',input,'POST',true,DISCOVERY_ADD_TIMEOUT_MS);
 const DISCOVERY_REFRESH='/api/v1/movies/discover/refresh-commands';
 export const startDiscoveryRefresh=()=>request<DiscoveryRefreshCommand>(DISCOVERY_REFRESH,{},'POST',true);
 export const getDiscoveryRefresh=(id:string)=>

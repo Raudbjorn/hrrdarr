@@ -749,4 +749,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "system_health_scope",
         include_str!("../../migrations/0239_system_health_scope.sql"),
     ),
+    (
+        "rescan_unmatched_files",
+        include_str!("../../migrations/0240_rescan_unmatched_files.sql"),
+    ),
 ];

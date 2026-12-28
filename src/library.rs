@@ -494,10 +494,7 @@ pub fn router(db: Arc<Database>) -> Router {
             "/api/v1/movies/custom-filters/{id}",
             put(filters::save).delete(filters::remove),
         )
-        .route(
-            "/api/v1/movies/discover",
-            get(discovery::page).post(discovery::change),
-        )
+        .route("/api/v1/movies/discover", get(discovery::page))
         .route("/api/v1/movies/statistics", get(statistics))
         .route("/api/v1/movies", get(list::<false>).post(create))
         .route("/api/v1/movies/bulk", put(bulk).delete(removal::handle))
@@ -2065,6 +2062,24 @@ fn validate_create(d: Domain, req: &Create) -> Result<String> {
     Ok(path)
 }
 
+/// The path of a title that is added below `root` without a person choosing its folder.
+pub(crate) async fn title_path(
+    c: &Connection,
+    domain: Domain,
+    root: &str,
+    title: &str,
+    year: Option<i64>,
+    external: i64,
+) -> Result<String> {
+    let named = async {
+        crate::naming::plan::TitleFolders::read(c, domain)
+            .await?
+            .path(c, root, title, year, external)
+            .await
+    };
+    named.await.map_err(|e| Error(e.0, e.1, e.2))
+}
+
 async fn check_path(c: &Connection, path: &str) -> Result<()> {
     let sql = format!("SELECT 1 FROM (
         SELECT {STORED_PATH} AS path FROM (SELECT path FROM series UNION ALL SELECT path FROM movies) r
@@ -2331,6 +2346,10 @@ pub fn metadata_router(db: Arc<Database>, client: Arc<crate::metadata::MetadataC
                     get(metadata_search).post(selected_movie),
                 )
                 .route("/api/v1/movies/lookup/{id}", get(metadata_detail))
+                .route(
+                    "/api/v1/movies/discover",
+                    axum::routing::post(discovery::change),
+                )
                 .with_state(MetadataContext {
                     db,
                     client,
@@ -2627,7 +2646,8 @@ pub enum AddFailure {
 }
 
 /// The one catalog-backed add path: manual "add selected result" and import-list sync both land
-/// here. Every external request completes before the write transaction opens.
+/// here. Every external request completes before the write transaction opens. A list add passes the
+/// root folder as `rawpath`; the title's folder below it is named from the catalog facts.
 pub async fn add_from_catalog(
     db: &Arc<Database>,
     client: &crate::metadata::MetadataClient,
@@ -2825,17 +2845,10 @@ async fn add_inner(
         .await
         .map_err(|error| Error::from(error).into_response())?;
     if selection.as_ref().is_some_and(|s| s.under_root) {
-        let tv = domain == Domain::Tv;
-        let title = req.title.clone().unwrap_or_default();
-        // An unset format falls back to the default both reference applications ship.
-        let fallback = match req.year {
-            Some(year) if !tv => format!("{title} ({year})"),
-            _ => title.clone(),
-        };
-        let name = crate::naming::new_title_folder(&c, tv, title, req.year)
+        let name = crate::naming::plan::TitleFolders::read(&c, domain)
             .await
-            .map_err(IntoResponse::into_response)?
-            .unwrap_or_else(|| fallback.replace(['/', '\\', '\0'], " "));
+            .and_then(|folders| folders.name(req.title.as_deref().unwrap_or_default(), req.year))
+            .map_err(|e| Error(e.0, e.1, e.2).into_response())?;
         req.path = format!("{}/{name}", path.trim_end_matches('/'));
     }
     path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
@@ -2886,7 +2899,14 @@ async fn add_inner(
                 "Collection membership changed. Reload the collection.",
             ));
         }
-        let item = create_record(&tx, domain, &mut req, &path).await?;
+        let named = match (&list, &req.title) {
+            (Some(_), Some(title)) => {
+                Some(title_path(tx, domain, &path, title, req.year, external_id).await?)
+            }
+            _ => None,
+        };
+        let path = named.as_ref().unwrap_or(&path);
+        let item = create_record(&tx, domain, &mut req, path).await?;
         if selection
             .as_ref()
             .is_some_and(|expected| item.id > expected.max_id)

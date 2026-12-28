@@ -1119,7 +1119,14 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
  ).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let router = library::router(db.clone()).nest("/radarr", v3::router(db, MediaDomain::Movies));
+    // The metadata service is unreachable.
+    let client = hrrdarr::metadata::MetadataClient::with_origins(
+        "http://127.0.0.1:9/",
+        "http://127.0.0.1:9/",
+    )?;
+    let router = library::router(db.clone())
+        .merge(library::metadata_router(db.clone(), Arc::new(client)))
+        .nest("/radarr", v3::router(db, MediaDomain::Movies));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let feed = "/api/v1/movies/discover";
     let wire = "/radarr/api/v3/importlist/movie";
@@ -1220,9 +1227,19 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
         (),
     )
     .await?;
+    // A folder is named from the catalog, so a movie only a list knows needs the metadata service.
+    let (status, failed) = request(addr, "POST", feed, &add.to_string()).await;
+    assert!(status >= 500, "{status} {failed}");
+    assert_eq!(request(addr, "GET", feed, "").await.1["total"], 2);
+    c.execute(
+        "INSERT INTO movie_discovery_candidates(tmdb_id,title,year,popular_rank) VALUES(1,'First',2000,0)",
+        (),
+    )
+    .await?;
+    // The folder and its fallback with the ID are both taken (#452).
     // A conflict on the second movie must roll back the first membership too.
     c.execute(
-        "INSERT INTO series(title,path) VALUES('Clash','/films/Second (2020)')",
+        "INSERT INTO series(title,path) VALUES('Clash','/films/Second (2020)'),('Clash','/films/Second (2020) [tmdb-2]')",
         (),
     )
     .await?;
