@@ -278,6 +278,7 @@ pub(super) async fn addresses(client: &reqwest::Client, base: &str, api: &str, t
             json!("/api"),
         ),
         ("/3fA9c2/", json!("/api"), "", json!("********")),
+        ("/secrettoken/", json!("/api"), "", json!("********")),
         ("/123456/", json!("/api"), "", json!("********")),
         ("/a1b2c3/", json!("/api"), "", json!("********")),
         ("/abcdefghijklmnopqrst", json!(null), "", json!("********")),

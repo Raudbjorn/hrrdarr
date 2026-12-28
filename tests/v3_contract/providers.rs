@@ -1103,6 +1103,13 @@ async fn check(tv: bool) -> Result<(), Error> {
         .await;
         let mut redirected = saved.clone();
         redirected["fields"][0]["value"] = if route == "indexer" {
+            // Supply an explicit path so the credential redirect guard runs after mask validation.
+            redirected["fields"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|field| field["name"] == "apiPath")
+                .unwrap()["value"] = json!("/api");
             json!("http://127.0.0.1:1/other")
         } else {
             json!("localhost")

@@ -546,16 +546,19 @@ pub(in crate::v3) fn default_path(key: &str) -> &'static str {
     }
 }
 
-/// Words, versions and small numbers name a proxy or an indexer. Anything else, including short
-/// mixes of letters and digits, may be a private token.
-fn ordinary(segment: &str) -> bool {
-    let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit() || c == b'.');
-    let word = |c: u8| c.is_ascii_lowercase() || b"-._".contains(&c);
-    match segment.strip_prefix('v') {
-        Some(version) if version.len() <= 4 && digits(version) => true,
-        _ if segment.len() <= 4 && digits(segment) => true,
-        _ => segment.len() <= 16 && segment.bytes().all(word),
+// Unknown prefixes can be bearer tokens even when they look like ordinary words.
+fn public_route(path: &str) -> bool {
+    let base = path
+        .strip_suffix("/api")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if matches!(base, "/nz" | "/tz" | "/proxy/api" | "/indexers/v2.0") {
+        return true;
     }
+    let id = base
+        .strip_prefix("/prowlarr/")
+        .or_else(|| base.strip_prefix('/'));
+    id.is_some_and(|id| (1..=4).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `baseUrl` and `apiPath` of a stored endpoint. A path that may hold a private token is replaced
@@ -563,12 +566,11 @@ fn ordinary(segment: &str) -> bool {
 fn address(key: &str, url: &url::Url) -> (String, Option<String>) {
     let origin = url.origin().ascii_serialization();
     let path = url.path();
-    let shown = path.split('/').skip(1).all(ordinary);
     if matches!(key, "newznab" | "torznab") {
         return match path {
             "/api" | "/api/v1/api" => (origin, Some(path.into())),
             "/" => (origin, None),
-            _ if !shown => (origin, Some(transport::MASK.into())),
+            _ if !public_route(path) => (origin, Some(transport::MASK.into())),
             // Prowlarr recognises its own indexers by the `/<id>/` that ends the base.
             _ => match path.strip_suffix("/api") {
                 // A client that joins the two parts must not drop the second of two equal ends.

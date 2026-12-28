@@ -90,16 +90,11 @@ pub(super) fn apply(
             return if same {
                 Ok(())
             } else {
-                Err(Failure::because(
-                    StatusCode::BAD_REQUEST,
-                    "endpoint_path_withheld",
-                    "The path of this address was withheld because it may contain a private token; send the full address",
-                    Some(if raw.len() < value.as_str().map_or(0, str::len) {
-                        "baseUrl"
-                    } else {
-                        "apiPath"
-                    }),
-                ))
+                Err(Failure::WithheldPath(if value.as_str() == Some(raw) {
+                    "apiPath"
+                } else {
+                    "baseUrl"
+                }))
             };
         }
         if raw.trim() != raw || raw.contains('\\') || raw.chars().any(char::is_control) {
