@@ -7,7 +7,7 @@
     SCAN_CHILD_PAGE, SCAN_OWNER_READ_LIMIT, SCAN_PARENT_PAGE, SCAN_PENDING_KEY, SCAN_PENDING_LIMIT,
     addPendingScan, admissionFailureMessage, canCancelScan, classifyAdmission, cleanupResumeFailureMessage, cleanupResumeRequest, describeCleanup, describeCoverage, classifyReadback, completionOwners, createPendingScan,
     decodePendingScans, describeScan, encodePendingScans, isTerminalScan, pollDelay, removePendingScan,
-    resumeFailureMessage, resumeRequest, scanPhaseText, shouldPoll, successorConfirmation, successorRequest, trackingProviders, validScanChild, validScanCommand, validateScanForm,
+    resumeFailureMessage, resumeRequest, scanPhaseText, scanReasonText, shouldPoll, successorConfirmation, successorRequest, trackingProviders, validScanChild, validScanCommand, validateScanForm,
   } from './downloaded-scan-state';
   import type { PendingScan } from './downloaded-scan-state';
   import { scanHash } from './routes';
@@ -345,7 +345,7 @@
   <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
     <h3>New {label(scope)} scan</h3>
     <label>Downloaded file or folder<input aria-label="Downloaded file or folder" bind:value={path} required maxlength="4096" autocomplete="off" spellcheck="false" placeholder="/downloads/Release.Name" disabled={busy} aria-describedby="scan-path-help" /></label>
-    <p id="scan-path-help" class="muted">An absolute server path. A path that does not exist finishes without importing anything.</p>
+    <p id="scan-path-help" class="muted">An absolute server path: one release, or a folder of releases such as a completed-downloads folder. A path that does not exist finishes without importing anything.</p>
     <label>Scan transfer mode<select aria-label="Scan transfer mode" bind:value={mode} disabled={busy} aria-describedby="scan-mode-help">
       <option value="copy">Copy (keep the downloaded file)</option>
       <option value="move">Move (remove the downloaded file after import)</option>
@@ -403,7 +403,7 @@
         {#each page.items as parent (parent.id)}
           <li><button type="button" aria-current={selectedId === parent.id ? 'true' : undefined} onclick={() => select(parent.id)}>
             <span class="path">{parent.path}</span>
-            <small>{parent.status} · {scanPhaseText(parent.phase)}{parent.outcome ? ` · ${parent.outcome}` : ''} · {parent.counts.imported} imported · {parent.counts.rejected} rejected · {parent.counts.failed} failed</small>
+            <small>{describeScan(parent)}</small>
           </button></li>
         {/each}
       </ol>
@@ -418,7 +418,7 @@
     <article class="detail" aria-label="Scan detail">
       <h3>Scan of {parent.path}</h3>
       <dl>
-        <dt>Status</dt><dd>{parent.status} · {scanPhaseText(parent.phase)}{parent.outcome ? ` · outcome ${parent.outcome}` : ''}</dd>
+        <dt>Status</dt><dd>{parent.status === 'succeeded' ? 'Scan finished' : `${parent.status} · ${scanPhaseText(parent.phase)}`}</dd>
         <dt>Summary</dt><dd>{describeScan(parent)}</dd>
         <dt>Mode</dt><dd>{parent.mode} · {parent.priority} priority</dd>
         <dt>Entries</dt><dd>{parent.counts.entries} found · {parent.counts.ready} ready · {parent.counts.importing} importing · {parent.counts.imported} imported · {parent.counts.already_imported} already imported · {parent.counts.rejected} rejected · {parent.counts.failed} failed · {parent.counts.cancelled} cancelled</dd>
@@ -465,7 +465,7 @@
               <h5 class="path">{child.relative_path}{child.kind !== 'file' ? ` (${child.kind})` : ''}</h5>
               <dl>
                 <dt>Result</dt><dd>{child.disposition.replace('_', ' ')}{child.error_code ? ` · ${child.error_code}` : ''}</dd>
-                {#if child.reasons.length}<dt>Reasons</dt><dd>{#each child.reasons as reason, index (index)}<code>{reason}</code>{index < child.reasons.length - 1 ? ', ' : ''}{/each}</dd>{/if}
+                {#if child.reasons.length}<dt>Reasons</dt><dd>{#each child.reasons as reason, index (index)}{scanReasonText(reason)}{index < child.reasons.length - 1 ? '; ' : ''}{/each}</dd>{/if}
                 {#if child.destination}<dt>Destination</dt><dd>{child.destination}{child.resolved_mode ? ` (${child.resolved_mode})` : ''}</dd>{/if}
                 {#if child.member_count > 1}<dt>Episodes</dt><dd>{child.member_count}</dd>{/if}
                 {#if child.operation_phase}<dt>Import phase</dt><dd>{child.operation_phase}{child.path_failure_code ? ` · ${child.path_failure_code}` : ''}</dd>{/if}

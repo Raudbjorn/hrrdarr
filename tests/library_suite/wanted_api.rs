@@ -401,7 +401,7 @@ async fn missing_and_cutoff_lists_classify_both_domains_without_writes() {
     assert_eq!(movie_cutoff["items"][1]["file"]["quality_id"], 1);
     assert_eq!(movie_cutoff["items"][0]["cutoff"]["threshold_rank"], 2);
 
-    // Ungated: with no persisted movie availability policy, background applies no veto.
+    // Without a saved adjustment each movie is still rated by its own minimum availability (#337).
     observer
         .execute(
             "DELETE FROM release_delay_policies WHERE media_type='movies'",
@@ -409,11 +409,11 @@ async fn missing_and_cutoff_lists_classify_both_domains_without_writes() {
         )
         .await
         .unwrap();
-    let ungated = get(base, "/api/v1/movies/wanted/missing").await;
-    assert_eq!(ungated["items"][1]["availability"], "ungated");
+    let unsaved = get(base, "/api/v1/movies/wanted/missing").await;
+    assert_eq!(unsaved["items"], movies["items"]);
     assert_eq!(
         ids(&get(base, "/api/v1/movies/wanted/missing?availability=available").await),
-        [1, 2]
+        [1] // Movie 2 has not reached its minimum availability even without a saved adjustment.
     );
     observer
         .execute(
@@ -800,7 +800,7 @@ async fn wanted_searches_admit_typed_existing_search_commands_atomically() {
 }
 
 #[tokio::test]
-async fn search_all_refuses_whole_requests_over_target_or_pool_capacity() {
+async fn search_all_batches_oldest_targets_and_explicit_requests_stay_atomic() {
     let app = app().await;
     let base = &app.base;
     let grouped = profile(
@@ -842,22 +842,40 @@ async fn search_all_refuses_whole_requests_over_target_or_pool_capacity() {
             &client,
         )
     };
-    let (status, error) = request(
+    // A large list admits the oldest batch. Replay must not recapture the remaining member.
+    let body = all(&uuid::Uuid::new_v4().to_string());
+    for replay in [false, true] {
+        let (status, receipt) =
+            request(base, "POST", "/api/v1/tv/wanted/search", Some(body.clone())).await;
+        assert_eq!(status, 202, "{receipt}");
+        assert_eq!(receipt["replayed"], replay);
+        assert_eq!(receipt["admitted"], 1024);
+        assert_eq!(receipt["deferred"], 1);
+        assert_eq!(command_targets(&receipt).last().unwrap().1, 1024);
+        assert_eq!(search_rows(&c).await, 1024);
+    }
+    // Simulate completed dispatch timestamps with the command pool cleared.
+    c.execute_batch(
+        "UPDATE search_commands SET status='cancelled',completed_at=unixepoch();
+        DELETE FROM search_commands; UPDATE episodes SET native_last_search_at=1 WHERE id<=1024;",
+    )
+    .await
+    .unwrap();
+    let (status, next) = request(
         base,
         "POST",
         "/api/v1/tv/wanted/search",
         Some(all(&uuid::Uuid::new_v4().to_string())),
     )
     .await;
-    assert_eq!(
-        (status, error["error"]["code"].as_str()),
-        (413, Some("wanted_search_target_limit"))
-    );
-    assert_eq!(
-        search_rows(&c).await,
-        0,
-        "over-bound capture admits nothing"
-    );
+    assert_eq!(status, 202);
+    assert_eq!(command_targets(&next)[0].1, 1025);
+    c.execute_batch(
+        "UPDATE search_commands SET status='cancelled',completed_at=unixepoch();
+        DELETE FROM search_commands; UPDATE episodes SET native_last_search_at=NULL;",
+    )
+    .await
+    .unwrap();
 
     // Oldest-searched-first under the bound: the capture order is total (never searched, then
     // oldest instant, then ID), so a bounded read and the admission order are deterministic.
@@ -1325,7 +1343,7 @@ async fn expired_empty_receipt_outside_sweep_can_be_readmitted() {
             [timestamp],
         ).await.unwrap();
         c.execute(
-            "INSERT INTO wanted_search_receipts VALUES(?,?,zeroblob(32),0,0,0,?,?)",
+            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at) VALUES(?,?,zeroblob(32),0,0,0,?,?)",
             libsql::params![
                 id,
                 if path == TV { "tv" } else { "movies" },

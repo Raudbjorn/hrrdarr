@@ -135,6 +135,12 @@ async fn blocklist_clear_schema22_upgrade_rollback_reopen_scopes_and_shared_capa
                 ]);
             }
         }
+        if *table == "metadata_refresh_commands" {
+            // 0176 appends the oversized-response marker, off for every earlier command.
+            for row in &mut expected {
+                row.push(libsql::Value::Integer(0));
+            }
+        }
         if *table == "snapshot_imports" {
             // Migrations36 through41,45,55,56,77 and78 append eleven inactive metadata markers.
             // Preserve every predecessor field and assert both new activation markers start at0.

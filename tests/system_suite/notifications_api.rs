@@ -2213,8 +2213,44 @@ async fn create_script_notification(h: &Harness, name: &str, script: &std::path:
             ),
         )
         .await;
-    // Saving an unlisted path succeeds; only running it is refused.
+    // An operator can provision another worker later, but this worker must warn on save.
+    assert_eq!(n["script_warning"], "script_not_allowed");
     assert_eq!(code, 201, "{n}");
+}
+
+#[tokio::test]
+async fn script_readiness_rechecks_listed_paths_without_executing() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness().await;
+    let path = h._dir.join("hook.sh");
+    let input = input(
+        "Check",
+        "custom_script",
+        json!({"path":path}),
+        json!({}),
+        tv_only(json!({"on_series_add":true})),
+    );
+    let (code, n) = h.call("POST", "/api/v1/notifications", input).await;
+    assert_eq!(code, 201, "{n}");
+    assert_eq!(n["script_warning"], "script_unavailable");
+    let url = format!("/api/v1/notifications/{}", n["id"].as_str().unwrap());
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        h.call("GET", &url, Value::Null).await.1["script_warning"],
+        "script_unavailable"
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, "#!/bin/sh\ntouch invoked").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        h.call("GET", &url, Value::Null).await.1["script_warning"],
+        "script_unavailable"
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (code, ready) = h.call("GET", &url, Value::Null).await;
+    assert_eq!(code, 200);
+    assert_eq!(ready["script_warning"], Value::Null);
+    assert!(!h._dir.join("invoked").exists());
 }
 
 #[tokio::test]
@@ -2244,6 +2280,12 @@ async fn unlisted_script_deliveries_are_held_without_blocking_and_run_once_after
     let held = "SELECT count(*) FROM notification_deliveries WHERE state='pending' AND attempts=0 AND last_error='script_not_allowed' AND lease_until=0 AND lease_owner IS NULL AND completed_at IS NULL";
     assert_eq!(h.count(held).await, 17, "held, no attempt spent");
     assert!(runs(&runs_file).is_empty(), "an unlisted script never runs");
+    // The row counts the entire backlog independently of the recent deliveries page.
+    let (_, list) = h.call("GET", "/api/v1/notifications", Value::Null).await;
+    let row = &list["items"][0];
+    assert_eq!(row["held_count"], 17);
+    assert!(row["oldest_held_at"].as_i64().unwrap() > 0);
+    assert_eq!(row["script_warning"], "script_not_allowed");
     // Held rows are skipped, not re-claimed every poll.
     for _ in 0..3 {
         assert_eq!(refusing.deliver_due().await.unwrap(), 0);

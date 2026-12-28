@@ -673,7 +673,8 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
             ("release_profile_domains", "release_profile_storage_error"),
             ("delay_profile_domains", "delay_profile_storage_error"),
             ("revision_policies", "revision_policy_storage_error"),
-            // Reading the candidate itself joins its episodes, for the name it is shown under.
+            // Loading the receipt now joins episode names before release evaluation.
+            // Keep checking the precise transient class and unchanged retry state.
             ("episodes", "command_storage_error"),
             ("quality_profile_items", "release_storage_error"),
             ("custom_formats", "release_storage_error"),
@@ -699,7 +700,7 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
             ))
             .await
             .unwrap();
-            assert_eq!(outcome.unwrap_err().1, code);
+            assert_eq!(outcome.unwrap_err().1, code, "{table}");
             assert_eq!(bytes(&c, young).await, before);
             assert_eq!(bytes(&c, old).await, before_old);
             assert_eq!(

@@ -237,7 +237,20 @@ async fn recycled_upgrade_both_domains() {
             "same-device recycling is one rename of the original inode"
         );
         assert!(!Path::new(&case.oldpath).exists());
-        assert!(!case.artifact().exists(), "no library copy remains");
+        assert!(
+            !case.artifact().parent().unwrap().exists(),
+            "neither a library copy nor its private directory remains"
+        );
+        if !movie {
+            // The retired record is a receipt, not a file to rename.
+            let c = case.c().await;
+            let series = scalar(&c, "SELECT series_id FROM episode_files WHERE id=1").await;
+            let plan = crate::naming::plan::compute_tv(&case.db, vec![series], None, None, true)
+                .await
+                .unwrap();
+            let planned: Vec<i64> = plan.files.iter().map(|file| file.file_id).collect();
+            assert!(!planned.is_empty() && !planned.contains(&1), "{planned:?}");
+        }
         assert_eq!(
             std::fs::read(&case.destination).unwrap(),
             b"new-media-content"

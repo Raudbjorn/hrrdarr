@@ -43,13 +43,13 @@
   }
   async function loadProviders(offset=0,reload=false){
     if(providerBusy||saving)return;providerBusy=true;providerError='';
-    const response=await listProviders(offset);if(!alive)return;
+    const response=await listProviders(offset,target);if(!alive)return;
     if(response.ok){
       providers=response.data;
       for(const choice of [indexer,client]){
         if(!choice)continue;
         let current=providers.items.find(p=>p.id===choice.id);
-        if(!current&&reload){
+        if(!current&&reload&&choice===client){
           const detail=await getProvider(choice.id);
           if(!alive)return;
           if(detail.ok)current=detail.data;else providerError=detail.error;
