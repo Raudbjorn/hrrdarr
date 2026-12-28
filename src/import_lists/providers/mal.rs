@@ -33,7 +33,7 @@ pub fn implementation() -> Implementation {
         // Sonarr's MinRefreshInterval for MyAnimeList (6 h).
         min_interval_minutes: 360,
         fields: fields,
-        available: true,
+        discontinued: None,
     }
 }
 fn fields() -> Vec<Field> {
