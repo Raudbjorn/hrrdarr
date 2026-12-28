@@ -225,4 +225,5 @@ No list provider has been validated against a live service.
 [i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
 [i400]: https://github.com/Raudbjorn/hrrdarr/issues/400
+[i409]: https://github.com/Raudbjorn/hrrdarr/issues/409
 [i417]: https://github.com/Raudbjorn/hrrdarr/issues/417
