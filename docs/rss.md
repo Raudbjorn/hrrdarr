@@ -38,10 +38,10 @@ A local provider database read failure is distinct from a release or client fail
 
 After an add may have been dispatched, the boundary is irrevocable. Timeout, disconnect, cancellation after dispatch, follow-up option failure or restart permits only read-only reconciliation against the original client, at most three observations. Private release payloads are erased when uncertainty settles; immutable attempts and hash ownership remain. `NotObserved` never authorizes another POST. An already-present download becomes `needs_attention/preexisting_download`, without a trusted association. The receipt and its typed target form the native grab history for this unit; this is not an import event.
 
-A `reconciling` receipt whose own submitted identity is found in the configured scope becomes `observed`, and normal download processing then imports it. This holds because three facts together show that the download is ours:
+A `reconciling` receipt whose own submitted identity is found in the configured scope becomes `observed`, and normal download processing then imports it. Recovery requires three observations.
 
 - **It was absent.** Each adapter looks the identity up immediately before its add and stops with `preexisting_download` if it is there.
-- **Our add was sent.** `rss_add_dispatches` (migration 0174) gets a row just before the add request leaves, after that lookup. An add that cannot be journaled is not sent. `submitting` alone is not enough: it is committed before the adapter connects, so a crash or timeout before the lookup would otherwise adopt a torrent someone else added. The database refuses `reconciling → observed` without the row, and a later attempt never inherits the row of a refused one.
+- **The adapter reached dispatch.** `rss_add_dispatches` (migration 0176) gets a row just before the add request leaves, after that lookup. An add that cannot be journaled is not sent. `submitting` alone is not enough: it is committed before the adapter connects, so a crash or timeout before the lookup would otherwise adopt a torrent someone else added. The database refuses `reconciling → observed` without the row, and a later attempt never inherits the row of a refused one.
 - **The identity is exact.** It is an info hash, or for Usenet a marker derived from the client, its settings, the target and the release URL. The lookup accepts only the configured category, label or directory.
 
 The blackhole clients send no request and need no row. Their claim file is created without replacing anything and binds the published inode and bytes.
@@ -56,7 +56,7 @@ The other outcomes stay in `needs_attention`:
 
 Recovery confirms presence, not options: a lost reply can leave the initial state, queue position, tags or seed limits unapplied. It does not ease client backoff, which only a fresh accepted add does. Two cases remain possible: someone adds the same torrent to the same category between our lookup and our add, or after an add that never arrived and before the last observation. Either is adopted for this receipt's target.
 
-Receipts that were already `needs_attention/presence_unconfirmed` before migration 0174 are left unchanged, because nothing recorded whether their add was sent. Receipts that were `reconciling` during that upgrade also settle there. Check the client and import those manually.
+Receipts that were already `needs_attention/presence_unconfirmed` before migration 0176 are left unchanged, because nothing recorded whether their add was sent. Receipts that were `reconciling` during that upgrade also settle there. Check the client and import those manually.
 
 Client/hash ownership and typed target ownership prevent another release from acquiring the same target, even through another client. Owned receipts and hash claims are retained. Completed owned imports release the corresponding target-admission fence through validated import provenance; retained receipts and hash claims remain durable. Uncertainty evidence is not automatically deleted to free capacity.
 

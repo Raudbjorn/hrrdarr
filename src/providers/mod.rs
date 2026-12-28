@@ -56,7 +56,9 @@ mod tests;
 pub(crate) use crate::api::MAX_DOMAIN_CLIENTS;
 pub use dto::*;
 pub(crate) use error::{Error, Result};
-use error::{bad, capacity, conflict, corrupt, locked, missing};
+use error::{
+    bad, bad_endpoint, capacity, conflict, corrupt, credentials_required, invalid, locked, missing,
+};
 pub use scopes::*;
 pub use settings::*;
 
@@ -1864,20 +1866,28 @@ fn validate(input: &ProviderInput) -> Result<()> {
     if input.name.trim().is_empty()
         || input.name.len() > 128
         || input.name.chars().any(char::is_control)
-        || !(1..=100).contains(&input.priority)
     {
-        return Err(bad());
+        return Err(invalid(
+            "Name: use 1 to 128 bytes without control characters",
+        ));
+    }
+    if !(1..=100).contains(&input.priority) {
+        return Err(invalid("Priority: use a number from 1 to 100"));
     }
     input.settings.validate()?;
     // Older versions accepted an ignored queue position. Keep those configurations
     // readable so they can be corrected, but refuse to save or test them anew.
     if !label_client::supports_priorities(&input.settings) {
-        return Err(bad());
+        return Err(invalid(
+            "Queue priority: this client cannot set one; choose Last",
+        ));
     }
     if let Change::Value(c) = &input.credentials
         && !c.valid(input.settings.implementation())
     {
-        return Err(bad());
+        return Err(invalid(
+            "Credentials: incomplete, too long or not the kind this provider uses",
+        ));
     }
     Ok(())
 }
@@ -2887,6 +2897,52 @@ pub(crate) async fn create(
     )
     .await
 }
+fn name_conflict() -> Error {
+    Error::Plain(
+        StatusCode::CONFLICT,
+        "provider_name_conflict",
+        "Name: another provider already uses this name",
+    )
+}
+
+/// Indexers and download clients are picked and reported by name, so each kind keeps its own
+/// unique names. Older databases may hold duplicates, which is why storage does not enforce it.
+/// V3 checks only the mounted domain: one manager may sync the same name to both
+/// applications, and neither application can see the other's entry.
+async fn name_available(
+    context: &Context,
+    conn: &Connection,
+    id: &str,
+    implementation: &str,
+    name: &str,
+) -> Result<()> {
+    let taken: i64 = conn
+        .query(
+            "SELECT EXISTS(
+                SELECT 1 FROM providers p JOIN provider_implementations i USING(implementation)
+                WHERE p.id<>?1 AND trim(p.name)=trim(?3) COLLATE NOCASE
+                AND i.kind=(SELECT kind FROM provider_implementations WHERE implementation=?2)
+                AND (?4 IS NULL OR EXISTS(
+                    SELECT 1 FROM provider_scopes WHERE provider_id=p.id AND media_type=?4
+                ))
+            )",
+            params![
+                id,
+                implementation,
+                name,
+                context.mounted_scopes().map(|(media, _)| media)
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    if taken != 0 {
+        return Err(name_conflict());
+    }
+    Ok(())
+}
 pub(crate) async fn create_with_options(
     context: Context,
     input: ProviderInput,
@@ -2907,6 +2963,7 @@ pub(crate) async fn create_with_options(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
+    name_available(&context, &tx, &id, input.settings.implementation(), &input.name).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
@@ -2957,6 +3014,10 @@ pub(crate) async fn update_with_options(
     {
         return Err(conflict());
     }
+    // Entries that already share a name stay editable; only a new name has to be free.
+    if !old.name.trim_matches(' ').eq_ignore_ascii_case(input.config.name.trim_matches(' ')) {
+        name_available(&context, &tx, &id, old.settings.implementation(), &input.config.name).await?;
+    }
     let secret = credentials(
         &context,
         &id,
@@ -2973,11 +3034,34 @@ pub(crate) async fn update_with_options(
     }
     write_scopes(&tx, &id, &input.config.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
+    if matches!(input.config.credentials, Change::Missing) {
+        keep_test(&tx, &id, &old).await?;
+    }
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
     changes.mark(&tx).await?;
     bounded(read(&tx, &id).await?.0)
     }.await;
     finish(tx, outcome).await
+}
+/// Every edit starts a new revision, and saved tests are bound to one. When the edit left the
+/// settings and credentials as they were tested (a rename, a priority, enabling), the last test
+/// still describes them: move it to the new revision instead of reporting "never tested".
+async fn keep_test(tx: &Connection, id: &str, old: &Provider) -> Result<()> {
+    let Some(test) = &old.last_test else {
+        return Ok(());
+    };
+    let (new, _) = read(tx, id).await?;
+    let text = |settings: &ProviderSettings| serde_json::to_string(settings).map_err(|_| corrupt());
+    if text(&new.settings)? != text(&old.settings)? {
+        return Ok(());
+    }
+    let status = match test.status {
+        TestStatus::Success => "success",
+        TestStatus::Failure => "failure",
+        TestStatus::NeverTested => return Ok(()),
+    };
+    tx.execute("INSERT INTO provider_tests(provider_id,config_revision,tested_at,status,error_code) VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET config_revision=excluded.config_revision,tested_at=excluded.tested_at,status=excluded.status,error_code=excluded.error_code",params![id,new.revision,test.tested_at,status,test.error_code.clone()]).await?;
+    Ok(())
 }
 async fn detail(
     State(context): State<Context>,
@@ -3274,6 +3358,14 @@ fn indexer_error(
         I::RateLimited {
             retry_after_seconds,
         } => http_error(operation.rate_limit(retry_after_seconds)),
+        I::TooManyItems => (
+            Error::Plain(
+                StatusCode::BAD_GATEWAY,
+                "response_too_large",
+                "Indexer response exceeds the 500-item limit",
+            ),
+            "response_too_large",
+        ),
         I::InvalidResponse => http_error(http::HttpError::InvalidResponse),
         I::Transport(error) => http_error(error),
     }
@@ -3404,6 +3496,9 @@ async fn probe(
     settings: &ProviderSettings,
     credentials: &Option<Credentials>,
 ) -> std::result::Result<ProviderTestOutcome, (Error, &'static str)> {
+    if credentials.is_none() && settings.requires_credentials() {
+        return Err((credentials_required(), "invalid_request"));
+    }
     if settings.is_blackhole() {
         blackhole::test(settings)
             .await

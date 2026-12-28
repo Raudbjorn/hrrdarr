@@ -1,11 +1,11 @@
 <script lang="ts">
   import type { EpisodeMonitoringPreset } from './api.generated';
-  let { value = $bindable(), disabled = false }: { value: EpisodeMonitoringPreset | ''; disabled?: boolean } = $props();
+  let { value = $bindable(), disabled = false, adding = false }: { value: EpisodeMonitoringPreset | ''; disabled?: boolean; adding?: boolean } = $props();
 </script>
 <label>Episode monitoring
   <select bind:value {disabled}>
-    <option value="">Keep default or existing choices</option>
-    <option value="all">All regular episodes</option>
+    <option value="">{adding ? 'All regular episodes, no specials (default)' : 'Keep existing choices'}</option>
+    {#if !adding}<option value="all">All regular episodes</option>{/if}
     <option value="future">Future and undated episodes</option>
     <option value="recent">Last 90 days, future and undated episodes</option>
     <option value="missing">Missing episodes</option>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import { parseCustomFormatDraft, parseCommunityCustomFormat, exportCommunityCustomFormat, exportNativeCustomFormat } from './custom-format-draft';
   import type { CustomFormat, CustomFormatInput, CustomFormatSchema, CustomFormatSpecification, MediaDomain } from './api.generated';
@@ -7,7 +8,8 @@
   let formats: CustomFormat[] = $state([]), schema: CustomFormatSchema | null = $state(null);
   let draft: CustomFormatInput | null = $state(null), selected: number | null = $state(null);
   let loading = $state(false), busy = $state(false), uncertain = $state(false), confirming = $state(false);
-  let jsonText = $state('');
+  let jsonText = $state(''), appliedJson = $state(''), baseline = $state('');
+  const dirty = $derived((draft !== null && JSON.stringify(draft) !== baseline) || (jsonText !== '' && jsonText !== appliedJson));
   let jsonFormat = $state<'native' | 'community'>('native');
   let error = $state(''), notice = $state(''), kind = $state('release_title');
   let alive = true, generation = 0;
@@ -26,11 +28,13 @@
   }
   function changeDomain(next: MediaDomain) {
     if (busy || next === domain) return;
-    domain = next; notice = ''; jsonText = ''; void load();
+    if ((dirty || uncertain) && !window.confirm('Discard unsaved custom format changes and JSON?')) return;
+    domain = next; notice = ''; jsonText = appliedJson = ''; void load();
   }
   function edit(format?: CustomFormat) {
     selected = format?.id ?? null;
     draft = format ? copy({ name: format.name, include_when_renaming: format.include_when_renaming, specifications: format.specifications }) : { name: '', include_when_renaming: false, specifications: [] };
+    baseline = JSON.stringify(draft);
     confirming = false; error = ''; notice = '';
   }
   function add(specification?: CustomFormatSpecification) {
@@ -58,17 +62,17 @@
     if (!schema) return;
     const result = jsonFormat === 'community' ? parseCommunityCustomFormat(jsonText, schema) : parseCustomFormatDraft(jsonText, schema);
     if (!result.ok) { error = result.error; return; }
-    draft = result.data; selected = null; confirming = false; error = ''; notice = 'JSON applied to a new draft. Review it before saving.';
+    appliedJson = jsonText; baseline = ''; draft = result.data; selected = null; confirming = false; error = ''; notice = 'JSON applied to a new draft. Review it before saving.';
   }
   function exportJson() {
     if (!draft || !schema) return;
     const result = jsonFormat === 'native' ? exportNativeCustomFormat(copy(draft), schema) : exportCommunityCustomFormat(copy(draft), schema);
     if (!result.ok) { error = result.error; return; }
-    jsonText = result.data; error = '';
+    appliedJson = jsonText = result.data; error = '';
   }
   function cloneFormat() {
     if (!draft) return;
-    draft = copy(draft); selected = null; confirming = false; notice = 'Format copied. Choose a unique name before saving.';
+    baseline = ''; draft = copy(draft); selected = null; confirming = false; notice = 'Format copied. Choose a unique name before saving.';
   }
   async function remove() {
     if (selected === null || busy || !confirming || uncertain) return;
@@ -84,6 +88,7 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++generation; }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-labelledby="custom-formats-heading">
   <h1 id="custom-formats-heading">Custom formats</h1>
@@ -95,11 +100,11 @@
   <button disabled={busy} onclick={() => { notice = ''; void load(); }}>Reload custom formats</button>
   {#if loading}<p role="status">Loading custom formats…</p>{:else if schema}
     {#if formats.length === 0}<p>No custom formats in this library.</p>{/if}
-    <ul>{#each formats as format (format.id)}<li><button disabled={busy || uncertain} aria-pressed={selected === format.id} onclick={() => edit(format)}>{format.name}</button><span>{format.specifications.length} conditions</span></li>{/each}</ul>
+    <ul>{#each formats as format (format.id)}<li><button disabled={busy || uncertain} aria-pressed={selected === format.id} onclick={() => edit(format)}>{format.name}</button><span>{format.specifications.length} {format.specifications.length === 1 ? 'condition' : 'conditions'}</span></li>{/each}</ul>
     <button disabled={busy || uncertain || formats.length >= schema.max_formats} onclick={() => edit()}>New custom format</button>
     <details><summary>Import or export JSON</summary>
       <label>JSON format<select aria-label="JSON format" bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">Native</option><option value="community">Sonarr / Radarr community</option></select></label>
-      <label>Custom format JSON<textarea aria-label="Custom format JSON" rows="8" maxlength="73728" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
+      <label>Custom format JSON<textarea aria-label="Custom format JSON" rows="8" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
       <p>Choose the document format and library domain explicitly. Up to 72 KiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.</p>
       <button disabled={busy || uncertain} onclick={applyJson}>Apply JSON to new draft</button>
       <button disabled={busy || uncertain || !draft} onclick={exportJson}>Export draft as JSON</button>
@@ -151,5 +156,5 @@
   section { max-width: 65rem; } nav, li { display: flex; gap: .75rem; align-items: center; }
   ul { padding-left: 1rem; } fieldset { margin: 1rem 0; padding: 1rem; border: 1px solid #8885; }
   label { display: block; margin: .65rem 0; } input:not([type=checkbox]), select { display: block; width: min(100%, 42rem); box-sizing: border-box; padding: .45rem; }
-  button { margin: .25rem; padding: .45rem .7rem; } [role=alert] { color: #d84949; } .condition { background: #8881; }
+  button { margin: .25rem; padding: .45rem .7rem; } [role=alert] { color:var(--danger, #d84949); } .condition { background: #8881; }
 </style>

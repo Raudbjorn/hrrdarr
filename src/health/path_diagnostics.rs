@@ -105,7 +105,7 @@ fn path_code(code: &str, prepare: bool) -> Result<Finding> {
                     "An import recorded denied access to its source. Check access for the hrrdarr service identity, then explicitly retry the operation."
                 }
                 "root" => {
-                    "An import recorded denied access to its library root. Check mount and service access, then explicitly retry the operation."
+                    "An import recorded denied access to its title folder or the root folder above it. Check mount and service access, then explicitly retry the operation."
                 }
                 "destination" => {
                     "An import recorded denied access to its destination. Check service access, then explicitly retry the operation."
@@ -148,7 +148,7 @@ fn path_code(code: &str, prepare: bool) -> Result<Finding> {
                 "An import could not prepare or access its reported source. Check download output and mappings before explicitly retrying; this does not establish that an approved file was removed."
             }
             "root" => {
-                "An import could not use its library root. Check the mount, directory identity and service access before explicitly retrying."
+                "An import could not use its title folder or the root folder above it. Check that the root folder is mounted and that the service can write to it before explicitly retrying."
             }
             "destination" => {
                 "An import could not use its destination. Check the directory and retained files before explicitly retrying."

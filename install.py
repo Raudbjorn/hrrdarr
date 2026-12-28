@@ -223,6 +223,8 @@ def save_port(layout: Layout, port: int) -> None:
 
 
 def unit_text(layout: Layout) -> str:
+    # Imported media must be readable by a media server running as another user. The data and
+    # settings directories are 0700, so nothing private depends on the umask.
     return f"""[Unit]
 Description=hrrdarr media library
 StartLimitIntervalSec=300
@@ -232,7 +234,7 @@ StartLimitBurst=5
 ExecStart={layout.app}/hrrdarr --supervise
 WorkingDirectory={layout.data}
 EnvironmentFile={layout.env}
-UMask=0077
+UMask=0022
 NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=5s

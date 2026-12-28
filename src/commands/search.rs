@@ -50,7 +50,10 @@ pub struct SearchCommand {
     pub id: Uuid,
     pub mode: SearchMode,
     pub target: MediaTarget,
+    // The captured identity names a target that has since left the library.
+    pub target_name: Option<names::TargetName>,
     pub source: rss::RssTarget,
+    pub indexer_name: Option<String>,
     pub priority: CommandPriority,
     pub status: CommandStatus,
     pub attempts: u8,
@@ -62,6 +65,7 @@ pub struct SearchCommand {
     pub fetched: u32,
     pub fetch_complete: bool,
     pub selected_client_id: Option<Uuid>,
+    pub selected_client_name: Option<String>,
     pub selected_client_attempts: Vec<rss::ClientAttempt>,
     pub selected_candidate_id: Option<Uuid>,
     pub selected_candidate_status: Option<String>,
@@ -121,7 +125,11 @@ pub(crate) struct Context {
     pub(crate) db: Arc<Database>,
     pub(crate) client: RefreshClient,
 }
-const COLUMNS: &str = "c.id,c.mode,c.media_type,c.requested_episode_id,c.requested_movie_id,c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,c.priority,c.status,c.attempts,c.next_attempt_at,c.created_at,c.started_at,c.completed_at,c.error_code,c.fetched,c.fetch_complete,(SELECT selected_candidate_id FROM search_results WHERE command_id=c.id AND selected_candidate_id IS NOT NULL),(SELECT r.status FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.error_code FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.decision_reasons_json FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),c.selection_kind,(SELECT r.client_id FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),coalesce((SELECT json_group_array(json_object('ordinal',a.ordinal,'selection_round',a.selection_round,'client_id',a.client_id,'client_revision',a.client_revision,'state',a.state,'error_code',a.error_code,'created_at',a.created_at,'updated_at',a.updated_at)) FROM (SELECT a.* FROM rss_client_attempts a JOIN search_results s ON s.selected_candidate_id=a.candidate_id WHERE s.command_id=c.id ORDER BY a.ordinal) a),'[]'),c.dispatch_completed_at";
+const COLUMNS: &str = concat!(
+    "c.id,c.mode,c.media_type,c.requested_episode_id,c.requested_movie_id,c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,c.priority,c.status,c.attempts,c.next_attempt_at,c.created_at,c.started_at,c.completed_at,c.error_code,c.fetched,c.fetch_complete,(SELECT selected_candidate_id FROM search_results WHERE command_id=c.id AND selected_candidate_id IS NOT NULL),(SELECT r.status FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.error_code FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.decision_reasons_json FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),c.selection_kind,(SELECT r.client_id FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),coalesce((SELECT json_group_array(json_object('ordinal',a.ordinal,'selection_round',a.selection_round,'client_id',a.client_id,'client_name',(SELECT name FROM providers WHERE id=a.client_id),'client_revision',a.client_revision,'state',a.state,'error_code',a.error_code,'created_at',a.created_at,'updated_at',a.updated_at)) FROM (SELECT a.* FROM rss_client_attempts a JOIN search_results s ON s.selected_candidate_id=a.candidate_id WHERE s.command_id=c.id ORDER BY a.ordinal) a),'[]'),c.dispatch_completed_at,(SELECT name FROM providers WHERE id=c.indexer_id),(SELECT p.name FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id JOIN providers p ON p.id=r.client_id WHERE s.command_id=c.id),coalesce(",
+    names::target_name_sql!("c.requested_movie_id", "=c.requested_episode_id"),
+    ",CASE WHEN json_type(c.captured_target_json,'$.title')='text' THEN json_object('title',json_extract(c.captured_target_json,'$.title'),'year',json_extract(c.captured_target_json,'$.year'),'episodes',CASE c.media_type WHEN 'tv' THEN json_array(json_object('season',json_extract(c.captured_target_json,'$.season'),'number',json_extract(c.captured_target_json,'$.number'),'title',NULL)) ELSE json_array() END) END)"
+);
 fn parse_mode(s: &str) -> Result<SearchMode> {
     match s {
         "automatic" => Ok(SearchMode::Automatic),
@@ -147,6 +155,9 @@ fn command_row(r: libsql::Row) -> Result<SearchCommand> {
             MediaDomain::Tv => MediaTarget::Episode(r.get(3)?),
             MediaDomain::Movies => MediaTarget::Movie(r.get(4)?),
         },
+        target_name: names::target(&r, 29)?,
+        indexer_name: r.get(27)?,
+        selected_client_name: r.get(28)?,
         source: rss::RssTarget {
             media_type: media,
             indexer_id: uuid(r.get(5)?)?,

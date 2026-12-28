@@ -219,7 +219,8 @@ pub(super) async fn claim_due(c: &Connection, timestamp: i64) -> Result<Option<B
     Ok(Some(read(c, id).await?))
 }
 /// A running backup never survives an iteration; its staging is removed by the engine or the
-/// next run. It is failed rather than retried (including the row captured by a restored snapshot).
+/// next run. It is failed rather than retried. A restored snapshot does not reach this: staging the
+/// restore settles the command that produced it.
 pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Result<()> {
     let code = if code == "storage_error" {
         "storage_error"

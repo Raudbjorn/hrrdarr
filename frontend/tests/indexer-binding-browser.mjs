@@ -46,7 +46,8 @@ async function add(domain){
 async function openSearch(domain){
  await navigate(page, 'Library');
  await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
- await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^Fixture ${domain==='tv'?'series':'movie'}`)}).click();
+ // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+ await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:new RegExp(`^Fixture ${domain==='tv'?'series':'movie'}`)}).click();
  await page.getByRole('button',{name:domain==='tv'?'Search releases for Pilot':'Search movie releases',exact:true}).click();
  await ready(search.getByLabel(/^Download search indexer/));
 }
@@ -129,6 +130,21 @@ try{
   assert.equal(stored.settings[domain].download_client_id,null);
   assert.equal(await editor.getByLabel(new RegExp(`^${prefix} bound download client`)).inputValue(),'');
  }
+ // Only the receipt response is synthetic here. Rejections are terminal even with a delay timestamp.
+ await page.route('**/api/v1/rss/candidates?**',route=>route.fulfill({json:{total:1,offset:0,limit:25,items:[{
+  id:'rejected-match',title:'Harbor.S01E01',origin:{kind:'rss'},status:'rejected',source:{client_id:null},client_attempts:[],
+  target:{media_type:'tv',series_id:1,episode_ids:[1]},target_name:{title:'Harbor',year:null,episodes:[{season:1,number:1,title:'Pilot'}]},
+  reasons:['cutoff_met','release_policy_unconfigured'],not_before:123,
+ }]}}));
+ await openRss('tv');
+ const rejected=rss.getByRole('listitem').filter({hasText:'rejected-match'});
+ await rejected.getByText(/Harbor · S01E01/).waitFor();
+ assert.match(await rejected.innerText(),/The existing file meets the cutoff.*No background delay policy/);
+ assert.doesNotMatch(await rejected.innerText(),/Awaiting|Next check|cutoff_met/);
+ await rejected.getByText('Decision codes').click();
+ await rejected.getByText(/cutoff_met/).waitFor();
+ await rss.getByRole('button',{name:'Configure TV delay profiles'}).click();
+ await page.getByRole('region',{name:'Delay profiles',exact:true}).waitFor();
  assert.deepEqual(errors,[]);
  console.log('PASS real TV/movie indexer binding and policy editor roundtrip; RSS schedule/search admission persist default intent; disabled/removed client retains saved binding while explicit alternatives remain selectable; user can explicitly clear both removed-client bindings.');
 }finally{await browser.close();}

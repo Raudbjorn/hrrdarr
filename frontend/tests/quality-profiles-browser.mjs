@@ -62,6 +62,18 @@ try {
   const duplicateResponse=page.waitForResponse(r=>r.url().endsWith(`/api/v1/${domain}/quality-profiles`) && r.request().method()==='POST');
   await panel.getByRole('button',{name:'Save profile',exact:true}).click();const copied=await duplicateResponse;assert.equal(copied.status(),201);const duplicate=await copied.json();
   assert.deepEqual(duplicate.items,saved.items);assert.deepEqual(duplicate.policy,saved.policy);
+  // The persisted name identifies what would be lost even with an unsaved rename.
+  const deletes=[];
+  const recordDelete=request=>{if(request.method()==='DELETE')deletes.push(request.url());};
+  page.on('request',recordDelete);
+  await panel.getByLabel('Profile name',{exact:true}).fill('Unsaved rename');
+  await panel.getByRole('button',{name:'Delete profile',exact:true}).click();
+  await panel.getByText(`Delete quality profile “${duplicate.name}”? This cannot be undone.`).waitFor();
+  await panel.getByRole('button',{name:'Cancel deletion',exact:true}).click();
+  assert.equal(await panel.getByLabel('Profile name',{exact:true}).inputValue(),'Unsaved rename');
+  assert.equal((await read(`${domain}/quality-profiles/${duplicate.id}`)).name,duplicate.name);
+  assert.deepEqual(deletes,[]);
+  page.off('request',recordDelete);
   // A pending read cancels deletion intent before any response can change the editor.
   await panel.getByRole('button',{name:'Delete profile',exact:true}).click();
   let captured;

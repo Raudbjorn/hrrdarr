@@ -549,7 +549,9 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
         request(address, "PUT", "/api/v1/providers/bulk", &patch.to_string()).await;
     assert_eq!(code, 200, "{updated}");
     first = updated["items"][0].clone();
-    assert_eq!(first["test_status"], "never_tested");
+    // A priority-only edit preserves the completed connection test.
+    assert_eq!(first["test_status"], "success");
+    assert_eq!(first["last_test"]["revision"], 2);
     second = updated["items"][1].clone();
     assert_eq!(first["settings"], original_settings);
     assert_eq!(first["revision"], 2);
@@ -847,7 +849,9 @@ async fn native_administration_is_atomic_scoped_bounded_and_secret_safe() -> Res
     .await
     .1;
     assert_eq!(after_edit["revision"], 3);
-    assert_eq!(after_edit["test_status"], "never_tested");
+    // Disabling keeps the last success, never the stale batch result.
+    assert_eq!(after_edit["test_status"], "success");
+    assert_eq!(after_edit["last_test"]["revision"], 3);
     remote_state.blocked.store(false, Ordering::SeqCst);
     // Stale deletion preflight leaves all selected rows; late delete failure rolls back an earlier delete.
     let selected = selection(&[first.clone(), second.clone()], "tv", "download_client");

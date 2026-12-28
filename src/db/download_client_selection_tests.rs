@@ -691,7 +691,7 @@ async fn selection_retry_rounds_retain_exact_unknown_and_observed_hash_ownership
     Ok(())
 }
 
-/// Migration 0174: a receipt leaves `reconciling` for `observed` only for the attempt whose add
+/// Migration 0176: a receipt leaves `reconciling` for `observed` only for the attempt whose add
 /// was journaled as sent, and an earlier refused add never vouches for a later one.
 #[tokio::test]
 async fn reconciled_receipt_needs_the_dispatch_record_of_its_own_attempt() -> Result<(), Error> {

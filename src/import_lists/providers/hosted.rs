@@ -31,14 +31,15 @@ pub fn stevenlu() -> Implementation {
         description: "Standard or score-filtered StevenLu chart through Radarr metadata.",
         fields: || {
             vec![
-                field(
-                    "source",
-                    "Rating source",
-                    FieldKind::Number,
-                    "0 standard, 1 IMDb, 2 Metacritic, 3 Rotten Tomatoes",
-                )
-                .range(0, 3)
-                .with_default(SettingValue::Int(0)),
+                field("source", "Rating source", FieldKind::Number, "")
+                    .range(0, 3)
+                    .options(&[
+                        ("0", "Standard"),
+                        ("1", "IMDb"),
+                        ("2", "Metacritic"),
+                        ("3", "Rotten Tomatoes"),
+                    ])
+                    .with_default(SettingValue::Int(0)),
                 field(
                     "min_score",
                     "Minimum score",

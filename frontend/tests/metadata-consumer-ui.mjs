@@ -26,18 +26,23 @@ export async function exportMetadata(page, item, writer = item.category === 'tv'
   if (writer === 'plex') await label('Include episode mappings').check();
   else assert.equal(await label('Include episode mappings').count(), 0);
   async function discardResponse(path, method, submit, expected) {
+    const blocksUnload = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    let guarded;
     let writes = 0,
       response;
     const pattern = '**' + path;
     await page.route(pattern, async (route) => {
       if (route.request().method() !== method) return route.fallback();
       writes++;
+      guarded = await blocksUnload();
       response = await route.fetch();
       return route.abort('failed');
     });
     await submit.click();
     await button('Check metadata outcome').waitFor();
     assert.ok(response.ok());
+    assert.equal(guarded, true, 'in-flight metadata write');
+    assert.equal(await blocksUnload(), true, 'unknown metadata write outcome');
     assert.equal(await submit.isDisabled(), true);
     await navigate(page, 'Settings');
     await navigate(page, 'Metadata');
