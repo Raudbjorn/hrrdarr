@@ -874,6 +874,7 @@
   .shell main{margin:0 auto;width:100%;min-width:0;overflow-wrap:anywhere}
   .skip{position:absolute;left:1rem;top:-8rem;background:#fff;padding:.75rem;z-index:10}
   .skip:focus{top:1rem}
+  :global(#app :is(input[type="checkbox"],input[type="radio"],summary)){min-width:24px;min-height:24px}
   .shell :global(input[type="checkbox"]),.shell :global(input[type="radio"]){width:1.1rem;height:1.1rem;flex-shrink:0;padding:0;margin:.15rem;accent-color:#245ba8}
   .shell :global(label:has(>input[type="checkbox"])),.shell :global(label:has(>input[type="radio"])){display:flex;gap:.45rem;align-items:center}
   .shell :global(input),.shell :global(select),.shell :global(textarea){max-width:100%;min-width:0}
