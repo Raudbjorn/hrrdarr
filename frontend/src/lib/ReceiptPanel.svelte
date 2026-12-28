@@ -1,20 +1,23 @@
 <script lang="ts">
-  import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, processDownloads } from './api';
-  import type { DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild } from './api.generated';
+  import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, listDownloadedScanMembers, processDownloads } from './api';
+  import type { DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild, ScanChildMember } from './api.generated';
   import { formatInstant, formatSeconds } from './instant';
   import { formatBytes } from './backup-view';
   import { HISTORY_DEFAULT_LIMIT } from './history-view';
   import { canResumeProcessing, processingDiagnostic } from './pathDiagnostics';
   import { clientAttemptLabel } from './provider-draft';
-  import { describeCoverage, scanReasonText } from './downloaded-scan-state';
+  import { describeCoverage, episodeOutcomes, scanFileReason, scanFileState, scanReasonText } from './downloaded-scan-state';
   import { hashFor, libraryHash, receiptHash, scanHash } from './routes';
   import { providerLabel, targetLabel } from './target-label';
+  import { episodeCode } from './wanted-view';
 
   let { id }: { id: string } = $props();
   let receipt = $state<RssCandidate | null>(null), processing = $state<DownloadProcessing | null>(null);
   let imported = $state<NativeHistoryEvent | null>(null);
   // A pack is imported by a scan, one file at a time.
   let scan = $state<DownloadedScanCommand | null>(null), scanFiles = $state<ScanChild[]>([]);
+  // The episodes of a selected file never change, so they are read once.
+  let members = $state.raw(new Map<string, ScanChildMember[]>());
   let loading = $state(true), error = $state(''), refresh = $state(0);
   let retrying = $state(false), retryError = $state('');
   const retryable = $derived(processing && !processing.scan_reserved && ['blocked', 'cancelled'].includes(processing.status) ? processing : null);
@@ -31,10 +34,7 @@
   const diagnostic = $derived(processing && processingDiagnostic(processing));
   const reasons = $derived([...new Set([processing?.error_code, receipt?.error_code, ...(processing?.reasons ?? []), ...(receipt?.reasons ?? [])].filter(Boolean))]);
   const SCAN_FILES = 100;
-  const fileState = (file: ScanChild) => file.disposition === 'imported' ? 'Imported'
-    : file.disposition === 'already_imported' ? 'Already imported'
-    : file.disposition === 'ready' ? 'Waiting' : file.disposition === 'importing' ? 'Importing'
-    : file.disposition === 'failed' ? 'Failed' : 'Not imported';
+  const episodes = $derived(scan && receipt?.target_name ? episodeOutcomes(receipt.target_name.episodes, scanFiles, members, scan) : []);
   const date = (seconds: number) => formatSeconds(seconds);
 
   function matches(candidate: RssCandidate, row: DownloadProcessing) {
@@ -61,7 +61,7 @@
     const key = id.toLowerCase();
     refresh;
     let stopped = false, reading = false, timer: ReturnType<typeof setTimeout> | undefined;
-    receipt = null; processing = null; imported = null; scan = null; scanFiles = []; error = '';
+    receipt = null; processing = null; imported = null; scan = null; scanFiles = []; members = new Map(); error = '';
 
     function finish(poll: boolean, message = '') {
       reading = false; loading = false; stopped = !poll; error = message;
@@ -95,8 +95,17 @@
           listDownloadedScanChildren(media, row.scan_command_id, { limit: SCAN_FILES })]);
         if (stopped) return;
         if (!parent.ok || !files.ok) return finish(false, `Could not read the files of this download: ${parent.ok ? files.ok ? '' : files.error : parent.error}`);
+        const listed = files.data.items.filter(file => file.kind === 'file');
+        const known = new Map(members), unread = media === 'tv' ? listed.filter(file => file.selected && !known.has(file.id)) : [];
+        for (const file of unread) {
+          const covered = await listDownloadedScanMembers(media, row.scan_command_id, file.id, { limit: 100 });
+          if (stopped) return;
+          if (!covered.ok) return finish(false, `Could not read the episodes of this download: ${covered.error}`);
+          known.set(file.id, covered.data.items);
+        }
+        members = known;
         scan = parent.data;
-        scanFiles = files.data.items.filter(file => file.kind === 'file');
+        scanFiles = listed;
       }
       if (row.status === 'imported' && row.operation_id) {
         if (document.hidden) return finish(true);
@@ -127,7 +136,7 @@
     <div role="status">
       {#if processing}
         {#if canResumeProcessing(processing)}<strong>{processing.error_code === 'import_failed' ? 'Import failed.' : 'Import needs attention.'}</strong> Review the existing operation in Queue before resuming it.
-        {:else if processing.status === 'blocked' && scan && scan.counts.imported > 0}<strong>Partly imported.</strong> Some episodes are still missing. See the files below.
+        {:else if processing.status === 'blocked' && scan && scan.counts.imported > 0}<strong>Partly imported.</strong> Some episodes are still missing. See the episodes below.
         {:else if processing.status === 'blocked'}<strong>Import blocked.</strong> Correct the reason below, then retry the import.
         {:else if processing.status === 'cancelled'}<strong>Import cancelled.</strong> This did not cancel the download.
         {:else if processing.status === 'imported'}<strong>Imported.</strong> The import is recorded in the library.
@@ -157,6 +166,16 @@
     {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>Remote path mappings in Providers</a>. Saving the mapping retries this import.</p>{/if}
     {#each (processing?.reasons ?? []).filter(reason => reason === 'minimum_free_space' || reason === 'working_folder') as reason}<p>{scanReasonText(reason)}. See Import policy in <a href={hashFor('media-management')}>Media management</a>.</p>{/each}
     {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>Retry import</button>{/if}
+    {#if episodes.length}
+      <section aria-label="Episodes in this download">
+        <h3>Episodes in this download</h3>
+        <ul>
+          {#each episodes as { episode, state, reason } (`${episode.season}/${episode.number}`)}
+            <li><strong>{state}</strong> · {episodeCode(episode.season, episode.number)}{episode.title ? ` “${episode.title}”` : ''}{#if reason}<small>{reason}</small>{/if}</li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     {#if scan}
       {@const coverage = describeCoverage(scan.coverage)}
       <section aria-label="Files in this download">
@@ -164,7 +183,8 @@
         {#if coverage}<p>{coverage}</p>{/if}
         <ul>
           {#each scanFiles as file (file.id)}
-            <li><strong>{fileState(file)}</strong> · {file.relative_path || file.source_path.split('/').pop()}{#if file.reasons.length || file.error_code}<small>{[...file.reasons, ...(file.error_code ? [file.error_code] : [])].map(scanReasonText).join('. ')}</small>{/if}</li>
+            {@const reason = scanFileReason(file)}
+            <li><strong>{scanFileState(file)}</strong> · {file.relative_path || file.source_path.split('/').pop()}{#if reason}<small>{reason}</small>{/if}</li>
           {/each}
         </ul>
         {#if scan.counts.entries > SCAN_FILES}<p>Only the first {SCAN_FILES} entries are listed here.</p>{/if}
