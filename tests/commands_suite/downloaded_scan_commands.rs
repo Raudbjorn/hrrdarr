@@ -1346,6 +1346,12 @@ async fn failed_replacement_keeps_every_original_and_explicit_resume_is_generati
 async fn cancel_between_children_stops_after_current_and_never_transfers_the_next() {
     let mut h = Harness::new().await;
     let (tv_root, _) = h.library().await;
+    // Renaming is on without a standard format, so imports keep their original names.
+    let c = h.db.connect().await.unwrap();
+    c.execute("UPDATE naming_settings SET rename_enabled=1,standard_episode_format=NULL,revision=revision+1 WHERE domain='tv'", ())
+        .await
+        .unwrap();
+    drop(c);
     let source = h.dir("cancel").join("Harbor.S01.1080p.WEB-DL");
     let first = source.join("Harbor.S01E01.1080p.WEB-DL.flv");
     let second = source.join("Harbor.S01E02.1080p.WEB-DL.flv");
@@ -1381,8 +1387,14 @@ async fn cancel_between_children_stops_after_current_and_never_transfers_the_nex
         children["Harbor.S01E01.1080p.WEB-DL.flv"]["disposition"],
         "imported"
     );
+    // Only the finished import explains its name; the cancelled child never got one (#447).
+    assert_eq!(
+        children["Harbor.S01E01.1080p.WEB-DL.flv"]["reasons"],
+        json!(["original_name_kept_no_format"])
+    );
     let skipped = &children["Harbor.S01E02.1080p.WEB-DL.flv"];
     assert_eq!(skipped["disposition"], "cancelled");
+    assert_eq!(skipped["reasons"], json!([]));
     assert_eq!(skipped["operation_id"], Value::Null, "never prepared");
     // The in-flight child completed; the next child never transferred.
     assert_eq!(

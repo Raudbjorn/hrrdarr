@@ -595,6 +595,30 @@ async fn settle_journal(
     .await?;
     Ok(())
 }
+/// A constraint refuses the same write every time, so the caller must restore the files. Any other
+/// storage failure may pass, and is retried from the journal.
+fn refusal(error: &libsql::Error) -> &'static str {
+    const SQLITE_CONSTRAINT: i32 = 19;
+    let (constraint, message) = match error {
+        libsql::Error::SqliteFailure(code, message)
+        | libsql::Error::RemoteSqliteFailure(_, code, message) => {
+            (code & 0xff == SQLITE_CONSTRAINT, message.clone())
+        }
+        // A remote database answers over HTTP, with the code's name in the text.
+        libsql::Error::Hrana(error) => {
+            let text = error.to_string();
+            (text.contains("SQLITE_CONSTRAINT"), text)
+        }
+        _ => return "storage_error",
+    };
+    if message.contains("UNIQUE constraint failed") {
+        "destination_in_use"
+    } else if constraint {
+        "library_state_conflict"
+    } else {
+        "storage_error"
+    }
+}
 /// Commit: DB paths, journal state, event row and counters together.
 async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, &'static str> {
     let c = connection(db).await.map_err(|_| "storage_error")?;
@@ -605,8 +629,9 @@ async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, 
     let result: std::result::Result<RenameEvent, &'static str> = async {
         let tv = j.series_id.is_some();
         let owned = |e: libsql::Error| -> &'static str {
-            let text = format!("{e:?}");
-            if text.contains("UNIQUE") { "destination_in_use" } else { "storage_error" }
+            // Only the database's own message: a constraint or trigger name, never a value.
+            eprintln!("event=rename_commit_refused journal_id={} detail={:?}", j.id, e.to_string());
+            refusal(&e)
         };
         if !current_target(&tx, j).await.map_err(|_| "storage_error")? {
             return Err("target_changed");
@@ -632,15 +657,18 @@ async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, 
             if n != 1 { return Err("target_changed"); }
             tx.execute("UPDATE movie_files SET path=?1||substr(path,length(?2)+1) WHERE movie_id=?3 AND substr(path,1,length(?2)+1)=?2||'/'", params![j.new.clone(), j.old.clone(), id]).await.map_err(owned)?;
         }
-        let n = tx.execute("UPDATE rename_items SET state='committed',error_code=NULL WHERE id=? AND state='planned'", [j.id]).await.map_err(owned)?;
+        // The library accepted the paths. Its receipts are hrrdarr's own rows, so a failure here is
+        // retried from the journal instead of undoing the rename.
+        let receipt = |_| "storage_error";
+        let n = tx.execute("UPDATE rename_items SET state='committed',error_code=NULL WHERE id=? AND state='planned'", [j.id]).await.map_err(receipt)?;
         if n != 1 { return Err("target_changed"); }
         let event_id = Uuid::new_v4().to_string();
         tx.execute("INSERT INTO rename_events(id,kind,media_type,series_id,movie_id,file_id,command_id,old_path,new_path,sidecar_count) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            params![event_id.clone(), if j.kind == Kind::Dir {"folder"} else {"file"}, if tv {"tv"} else {"movies"}, j.series_id, j.movie_id, j.file_id, j.command_id.clone(), j.old.clone(), j.new.clone(), j.sidecars.len() as i64]).await.map_err(owned)?;
-        tx.execute("UPDATE rename_commands SET items_renamed=items_renamed+1 WHERE id=?", [j.command_id.clone()]).await.map_err(owned)?;
-        let r = tx.query(&format!("SELECT {} FROM rename_events WHERE id=?", events::COLUMNS), [event_id]).await.map_err(owned)?.next().await.map_err(owned)?.ok_or("storage_error")?;
+            params![event_id.clone(), if j.kind == Kind::Dir {"folder"} else {"file"}, if tv {"tv"} else {"movies"}, j.series_id, j.movie_id, j.file_id, j.command_id.clone(), j.old.clone(), j.new.clone(), j.sidecars.len() as i64]).await.map_err(receipt)?;
+        tx.execute("UPDATE rename_commands SET items_renamed=items_renamed+1 WHERE id=?", [j.command_id.clone()]).await.map_err(receipt)?;
+        let r = tx.query(&format!("SELECT {} FROM rename_events WHERE id=?", events::COLUMNS), [event_id]).await.map_err(receipt)?.next().await.map_err(receipt)?.ok_or("storage_error")?;
         Ok(RenameEvent {
-            id: r.get(0).map_err(owned)?,
+            id: r.get(0).map_err(receipt)?,
             event_type: "rename",
             kind: if j.kind == Kind::Dir { RenameEventKind::Folder } else { RenameEventKind::File },
             owner: if tv { RenameOwner::Tv(j.series_id.unwrap_or(0)) } else { RenameOwner::Movies(j.movie_id.unwrap_or(0)) },
@@ -649,7 +677,7 @@ async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, 
             old_path: j.old.clone(),
             new_path: j.new.clone(),
             sidecar_count: j.sidecars.len() as i64,
-            occurred_at: r.get(10).map_err(owned)?,
+            occurred_at: r.get(10).map_err(receipt)?,
             dispatched: false,
         })
     }.await;
@@ -1296,6 +1324,43 @@ pub(super) async fn run(db: &Arc<Database>, command: RenameCommand) -> Result<()
     }
 }
 
+#[cfg(test)]
+#[test]
+fn constraints_are_told_from_passing_failures_on_every_backend() {
+    use libsql::Error::{Hrana, RemoteSqliteFailure, SqliteFailure};
+    let unique = "UNIQUE constraint failed: episode_files.path".to_owned();
+    let trigger = "replaced episode path requires retirement checkpoint".to_owned();
+    let http = |message: &str, code: &str| {
+        Hrana(format!("stream error: `Error {{ message: {message:?}, code: {code:?} }}`").into())
+    };
+    for (error, expected) in [
+        (SqliteFailure(2067, unique.clone()), "destination_in_use"),
+        (
+            SqliteFailure(1811, trigger.clone()),
+            "library_state_conflict",
+        ),
+        (
+            SqliteFailure(5, "database is locked".into()),
+            "storage_error",
+        ),
+        (
+            RemoteSqliteFailure(19, 2067, unique.clone()),
+            "destination_in_use",
+        ),
+        (
+            RemoteSqliteFailure(19, 1811, trigger.clone()),
+            "library_state_conflict",
+        ),
+        (http(&unique, "SQLITE_CONSTRAINT"), "destination_in_use"),
+        (
+            http(&trigger, "SQLITE_CONSTRAINT"),
+            "library_state_conflict",
+        ),
+        (http("database is locked", "SQLITE_BUSY"), "storage_error"),
+    ] {
+        assert_eq!(refusal(&error), expected, "{error}");
+    }
+}
 #[cfg(test)]
 #[tokio::test]
 async fn stalled_startup_returns_before_blocking_work_releases_its_permit() {

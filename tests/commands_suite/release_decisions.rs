@@ -725,6 +725,42 @@ async fn both_domain_decisions_and_real_search_consumer() {
         .reasons
         .contains(&"cutoff_met".into())
     );
+    // An existing file whose quality is unknown, not in the profile or not recorded at all ranks
+    // below every allowed quality. Upgrades still have to be on.
+    for (change, allowed) in [
+        ("UPDATE file_metadata SET quality_id=NULL", true),
+        ("UPDATE file_metadata SET quality_id=1", true),
+        ("DELETE FROM file_metadata", true),
+        (
+            "UPDATE quality_profile_policies SET upgrade_allowed=0",
+            false,
+        ),
+        (
+            "UPDATE quality_profile_policies SET upgrade_allowed=1",
+            true,
+        ),
+    ] {
+        c.execute(change, ()).await.unwrap();
+        let decision = search::evaluate(
+            &c,
+            MediaDomain::Tv,
+            fixture_indexer_id,
+            &tv,
+            SearchContext::UserSearch,
+            now,
+        )
+        .await
+        .unwrap();
+        let expected: &[&str] = if allowed { &[] } else { &["upgrades_disabled"] };
+        assert_eq!(decision.reasons, expected, "{change}");
+    }
+    // Later assertions change this row's quality again.
+    c.execute(
+        "INSERT INTO file_metadata(media_type,episode_file_id,quality_id) VALUES('tv',1,3)",
+        (),
+    )
+    .await
+    .unwrap();
     c.execute("UPDATE episodes SET episode_file_id=NULL", ())
         .await
         .unwrap();

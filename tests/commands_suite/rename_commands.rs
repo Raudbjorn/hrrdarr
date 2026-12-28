@@ -1482,6 +1482,63 @@ async fn folder_rename_recovery_rechecks_declarations_before_committing() -> R {
     Ok(())
 }
 
+#[tokio::test]
+async fn folder_rename_restores_the_folder_when_the_library_refuses_the_new_path() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    naming_tv(
+        &c,
+        true,
+        "{Series Title} - S{season:00}E{episode:00}",
+        Some("Season {season}"),
+        Some(0),
+    )
+    .await;
+    seed_series(&c, 1, "Target", &s.s("lib/old"), None).await;
+    seed_file(&c, 1, 1, &s.s("lib/old/media.mkv")).await;
+    s.write("lib/old/media.mkv");
+    // Stands in for any constraint that refuses a file's new path.
+    c.execute_batch(
+        "CREATE TRIGGER refuse_path BEFORE UPDATE OF path ON episode_files
+         BEGIN SELECT RAISE(ABORT,'refused'); END;",
+    )
+    .await?;
+    let runtime = worker(&db, &api).await;
+    let done = command(
+        &api,
+        json!({"name":"rename_series_folder","target":{"media_type":"tv","series_ids":[1]},"priority":"normal"}),
+    )
+    .await;
+    assert_eq!(done["status"], "failed", "{done}");
+    assert_eq!(done["items_failed"], 1, "{done}");
+    assert_eq!(done["items_renamed"], 0, "{done}");
+    let row = c
+        .query("SELECT state,error_code FROM rename_items", ())
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(row.get::<String>(0)?, "rolled_back");
+    assert_eq!(row.get::<String>(1)?, "library_state_conflict");
+    drop(row); // An open row keeps this connection on its old snapshot.
+    assert!(s.exists("lib/old/media.mkv") && !s.exists("lib/Target"));
+    assert_eq!(path_of(&c, "series", 1).await, s.s("lib/old"));
+    assert_eq!(
+        path_of(&c, "episode_files", 1).await,
+        s.s("lib/old/media.mkv")
+    );
+    // Without the constraint the same request succeeds.
+    c.execute_batch("DROP TRIGGER refuse_path").await?;
+    let done = run_rename(&api, "rename_series_folder", "series_ids", 1).await;
+    assert_eq!(done["items_renamed"], 1, "{done}");
+    assert_eq!(
+        path_of(&c, "episode_files", 1).await,
+        s.s("lib/Target/media.mkv")
+    );
+    assert!(s.exists("lib/Target/media.mkv") && !s.exists("lib/old"));
+    runtime.shutdown().await;
+    Ok(())
+}
+
 // ---- Real case-insensitive filesystem (issue #49) ----
 //
 // Reasoning: the unit tests above simulate alias lookups on a case-sensitive filesystem. These
@@ -2673,6 +2730,51 @@ async fn library_moves_recheck_bulk_consent_and_recover_publication() -> R {
 }
 
 #[tokio::test]
+async fn library_moves_same_root_confirmed_movie_name() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    s.write("old/Film/Film.mkv");
+    seed_movie(
+        &c,
+        1,
+        "Film",
+        &s.s("old/Film"),
+        Some((1, &s.s("old/Film/Film.mkv"))),
+    )
+    .await;
+    c.execute(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(1,'movies',?)",
+        [s.s("old")],
+    )
+    .await?;
+    let base = "/api/v1/movies/library-moves";
+    let input = json!({"owner_ids":[1],"destination_root_id":1,"apply_naming":false,"folder_name":"Film (2020)"});
+    let plan = api
+        .ok("POST", &format!("{base}/preview"), Some(input), 200)
+        .await;
+    assert!(s.exists("old/Film/Film.mkv"));
+    api.ok(
+        "POST",
+        base,
+        Some(json!({"confirm":true,"preview_id":plan["id"]})),
+        202,
+    )
+    .await;
+    let driver = commands::start_driven(db, api.client.clone()).await?;
+    driver.step().await.unwrap();
+    assert!(s.exists("old/Film (2020)/Film.mkv"));
+    assert_eq!(
+        c.query("SELECT path FROM movie_files WHERE id=1", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<String>(0)?,
+        s.s("old/Film (2020)/Film.mkv")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn library_moves_block_links_and_revalidate_the_exact_tree() -> R {
     let (_lock, s, db, c, api) = setup().await?;
     s.write("old/show/sample.mkv");
@@ -2685,6 +2787,25 @@ async fn library_moves_block_links_and_revalidate_the_exact_tree() -> R {
     .await?;
     let input = json!({"owner_ids":[1],"destination_root_id":1,"apply_naming":false});
     let preview = "/api/v1/tv/library-moves/preview";
+    let mut same = input.clone();
+    same["destination_root_id"] = json!(2);
+    let blocked = api.ok("POST", preview, Some(same.clone()), 200).await;
+    let item = &blocked["items"][0];
+    assert_eq!(item["source"], s.s("old/show"));
+    assert_eq!(item["destination"], item["source"]);
+    assert_eq!(item["error_code"], "already_in_folder");
+    same["apply_naming"] = json!(true);
+    let fallback = api.ok("POST", preview, Some(same.clone()), 200).await;
+    assert_eq!(fallback["items"][0]["error_code"], "already_in_folder");
+    same["apply_naming"] = json!(false);
+    for invalid in ["../outside", "nested/name", ".hidden", ""] {
+        same["folder_name"] = json!(invalid);
+        api.ok("POST", preview, Some(same.clone()), 400).await;
+    }
+    same["folder_name"] = json!("Show (2020)");
+    let renamed = api.ok("POST", preview, Some(same), 200).await;
+    assert_eq!(renamed["items"][0]["destination"], s.s("old/Show (2020)"));
+    assert_eq!(renamed["items"][0]["phase"], "preview");
     let link = s.s("old/show/link");
     std::os::unix::fs::symlink(s.s("db"), &link)?;
     let blocked = api.ok("POST", preview, Some(input.clone()), 200).await;

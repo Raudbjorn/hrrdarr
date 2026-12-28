@@ -153,9 +153,17 @@ async fn remote(
         } else {
             format!("magnet:?xt=urn:btih:{hash}")
         };
+        let (suffix, flags) = if s.mode.load(Ordering::SeqCst) == 13 {
+            (
+                ".REPACK-FAKE",
+                r#"<torznab:attr name="downloadvolumefactor" value="0"/>"#,
+            )
+        } else {
+            ("", "")
+        };
         let entry = if offset < 2 {
             format!(
-                r#"<item><title>{identity}.{quality}.WEB-DL</title><guid>PRIVATE_RSS_GUID-{hash}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{locator}</link><torznab:attr name="category" value="{cat}"/><torznab:attr name="size" value="1073741824"/></item>"#
+                r#"<item><title>{identity}.{quality}.WEB-DL{suffix}</title>{flags}<guid>PRIVATE_RSS_GUID-{hash}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{locator}</link><torznab:attr name="category" value="{cat}"/><torznab:attr name="size" value="1073741824"/></item>"#
             )
         } else {
             String::new()

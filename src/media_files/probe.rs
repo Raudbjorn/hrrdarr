@@ -14,21 +14,25 @@ pub(crate) struct ProbedMedia {
     pub runtime_ticks: Option<i64>,
     /// Available only after a complete, typed stream inventory was parsed.
     pub audio_stream_count: usize,
-    #[allow(
-        dead_code,
-        reason = "parsed ffprobe dimensions; asserted by tests, no consumer yet"
-    )]
     pub video_width: Option<i64>,
-    #[allow(
-        dead_code,
-        reason = "parsed ffprobe dimensions; asserted by tests, no consumer yet"
-    )]
     pub video_height: Option<i64>,
     common: Map<String, Value>,
     audio: Vec<Value>,
     subtitles: Vec<Value>,
 }
 impl ProbedMedia {
+    /// The quality upstream assumes from the picture size alone, when no name gives one. With no
+    /// known source that is the television quality of the resolution.
+    pub fn assumed_quality(&self) -> Option<&'static str> {
+        let (width, height) = (self.video_width?, self.video_height?);
+        Some(match () {
+            () if width >= 3200 || height >= 2100 => "HDTV-2160p",
+            () if width >= 1800 || height >= 1000 => "HDTV-1080p",
+            () if width >= 1200 || height >= 700 => "HDTV-720p",
+            () if width > 0 && height > 0 => "SDTV",
+            () => return None,
+        })
+    }
     /// Existing stored DTO validation is authoritative. TV retains individual audio
     /// and subtitle facts; the existing movie DTO exposes first-audio/all-language
     /// summaries and cannot retain individual subtitle dispositions.

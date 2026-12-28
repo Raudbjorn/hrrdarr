@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onDestroy,tick} from 'svelte';
-  import {listMoves,listRootFolders,previewMove,readMove,submitMove,validUuid} from './api';
+  import {getFolderRenamePreview,listMoves,listRootFolders,previewMove,readMove,submitMove,validUuid} from './api';
   import type {ApiPage,LibraryItem,MediaDomain,MoveBatch,RootFolder} from './api.generated';
   import {formatBytes} from './backup-view';
 
@@ -12,6 +12,7 @@
   let panel:HTMLDetailsElement;
   let heading:HTMLElement;
   let open=$state(false),busy=$state(false),loadingRoots=$state(false),loadingHistory=$state(false);
+  let folderName=$state(''),suggestion=$state('');
   let owners=$state<LibraryItem[]>([]);
   let roots=$state<ApiPage<RootFolder>|null>(null);
   let root=$state<number|null>(null),naming=$state(false),consent=$state(false);
@@ -39,10 +40,22 @@
     owners=items.slice();
     root=null;
     naming=false;
+    folderName=items.length===1?items[0].path.split('/').at(-1)??'':'';
+    suggestion=folderName;
     reset();
     panel.open=true;
     await tick();
     if(alive)heading.focus();
+    if(items.length!==1)return;
+    const selection=owners;
+    const result=await getFolderRenamePreview(domain,[items[0].id]);
+    if(!alive||selection!==owners||busy||batch||!result.ok)return;
+    const proposed=result.data.items.find(item=>item.existing_path===items[0].path)?.new_path;
+    if(proposed&&result.data.folder_format){
+      const untouched=folderName===suggestion;
+      suggestion=proposed.split('/').at(-1)??suggestion;
+      if(untouched){folderName=suggestion;naming=true;}
+    }
   }
   function reset(){
     consent=false;
@@ -89,7 +102,8 @@
     if(locked||busy||root===null||!owners.length)return;
     reset();
     busy=true;
-    const result=await previewMove(domain,{owner_ids:owners.map(item=>item.id),destination_root_id:root,apply_naming:naming});
+    const result=await previewMove(domain,{owner_ids:owners.map(item=>item.id),destination_root_id:root,apply_naming:naming,
+      ...(owners.length===1&&!naming?{folder_name:folderName}:{})});
     if(!alive)return;
     busy=false;
     if(!result.ok){error=result.error;return;}
@@ -161,8 +175,17 @@
           {/if}
         {:else}<p>No destination roots. Add a writable root for {label} in Media Management.</p>{/if}
         <button onclick={()=>loadRoots()}>Reload roots</button>
-        <label><input type="checkbox" bind:checked={naming} onchange={reset} /> Use configured folder naming</label>
-        <button disabled={root===null} onclick={plan}>Preview move</button>
+        <label><input type="checkbox" checked={naming} onchange={event=>{
+          naming=event.currentTarget.checked;
+          folderName=naming?suggestion:owners[0].path.split('/').at(-1)??'';
+          reset();
+        }} /> Use configured folder naming</label>
+        {#if owners.length===1}
+          <label>Destination folder name
+            <input bind:value={folderName} oninput={()=>{naming=false;reset();}} />
+          </label>
+        {/if}
+        <button disabled={root===null||(owners.length===1&&!folderName.trim())} onclick={plan}>Preview move</button>
       </fieldset>
       {#if locked && !busy}<p>Finish pending edits before moving folders.</p>{/if}
     {/if}
@@ -180,7 +203,11 @@
             <div>From <code>{item.source||'Unavailable'}</code></div>
             <div>To <code>{item.destination||'Unavailable'}</code></div>
             {#if item.recovery}<p>Cross-device copy. The destination needs free space for the copy. After publication the original remains at <code>{item.recovery}</code>.</p>{/if}
-            {#if item.error_code}<strong>{item.error_code}</strong>{/if}
+            {#if item.error_code}<strong>{item.error_code==='already_in_folder'
+              ? (domain==='tv'?'The series is already in this folder.':'The movie is already in this folder.')
+              : item.error_code==='source_destination_or_activity_conflict'
+                ? 'Check both folder paths, existing files and active file operations.'
+                : item.error_code}</strong>{/if}
           </li>
         {/each}
       </ul>
