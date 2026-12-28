@@ -1974,6 +1974,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         // migration as latest, so 0092 (download_client_capacity) broke it; each new migration
         // now adds the SQL that removes its own objects here.
         let previous_bounds;
+        let previous_scan_transition;
         let previous_ownership;
         let previous_identity;
         let previous_placement;
@@ -1982,6 +1983,18 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_download_events;
         let previous_reconciliation;
         let undo = match name.as_str() {
+            // 0180 only redefines the scan transition trigger; restore 0057's.
+            "scan_multiple_owners" => {
+                let source = include_str!("../../migrations/0057_scan_media.sql");
+                let start = source
+                    .find("DROP TRIGGER downloaded_scan_transition;")
+                    .unwrap();
+                let end = source.find("-- The current-byte view includes").unwrap();
+                previous_scan_transition = &source[start..end];
+                previous_scan_transition
+            }
+            // 0179 only adds the count outside the admitted Wanted batch.
+            "wanted_deferred" => "ALTER TABLE wanted_search_receipts DROP COLUMN deferred;",
             // 0178 adds the dispatch journal and widens two transition guards; drop the journal
             // and restore the guards from 0146 and 0052.
             "reconciled_downloads" => {

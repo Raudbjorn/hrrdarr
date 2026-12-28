@@ -669,4 +669,12 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "reconciled_downloads",
         include_str!("../../migrations/0178_reconciled_downloads.sql"),
     ),
+    (
+        "wanted_deferred",
+        include_str!("../../migrations/0179_wanted_deferred.sql"),
+    ),
+    (
+        "scan_multiple_owners",
+        include_str!("../../migrations/0180_scan_multiple_owners.sql"),
+    ),
 ];

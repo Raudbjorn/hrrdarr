@@ -8,6 +8,7 @@ const reasonText:Record<string,string>={
     custom_format_minimum_score:'The custom format score is too low',
     not_quality_upgrade:'This release would not improve quality',
     upgrades_disabled:'Upgrades are disabled for this profile',
+    tag_mismatch:'The indexer tags do not match this title',
     release_required_term_missing:'A required release term is missing',
     release_policy_unconfigured:'No background delay policy was saved for this media type',
     download_client_unavailable:'No eligible download client is available',

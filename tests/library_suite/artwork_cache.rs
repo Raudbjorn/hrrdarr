@@ -747,8 +747,8 @@ async fn a_cached_copy_is_answered_while_every_download_slot_is_busy() -> TestRe
     env.record(owner, &[(CoverType::Poster, POSTER)]).await;
     env.image("/api/v1/artwork/collection/10/poster", &gif(1))
         .await;
-    // An unchanged source marks the copy due for revalidation.
-    assert!(!env.record(owner, &[(CoverType::Poster, POSTER)]).await);
+    let thumb = "/api/v1/artwork/collection/10/thumbnail";
+    let cached = env.get(thumb).await.bytes().await?;
     let mut busy = Vec::new();
     for id in 31..35_i64 {
         let source = format!("https://image.tmdb.org/t/p/original/slow{id}.gif");
@@ -757,22 +757,34 @@ async fn a_cached_copy_is_answered_while_every_download_slot_is_busy() -> TestRe
             Reply::Trickle(gif(id as u8)),
         );
         env.record(
-            ArtworkOwner::movie(id).unwrap(),
+            ArtworkOwner::collection(id).unwrap(),
             &[(CoverType::Poster, source.as_str())],
         )
         .await;
         let (client, url) = (
             env.client.clone(),
-            format!("{}/api/v1/artwork/movie/{id}/poster", env.base),
+            format!(
+                "{}/api/v1/artwork/collection/{id}/{}",
+                env.base,
+                if id < 33 { "thumbnail" } else { "poster" }
+            ),
         );
         busy.push(tokio::spawn(
             async move { client.get(url).send().await.is_ok() },
         ));
     }
-    // The four downloads have reached the provider and hold every slot.
-    while env.fixture.total() < 5 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // Both thumbnail slots must be busy. The other two requests occupy ordinary download slots.
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while env.fixture.total() < 5 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    tokio::time::timeout(Duration::from_secs(3), env.image(thumb, &cached)).await?;
+
+    // An unchanged source marks the copy due for revalidation.
+    assert!(!env.record(owner, &[(CoverType::Poster, POSTER)]).await);
     let started = std::time::Instant::now();
     env.image("/api/v1/artwork/collection/10/poster", &gif(1))
         .await;
@@ -1077,5 +1089,48 @@ async fn a_source_replaced_during_its_download_is_not_served() -> TestResult {
     assert!(env.cache_files().is_empty());
     assert_eq!(env.scalar("SELECT count(*) FROM artwork_cache").await, 0);
     env.image("/api/v1/artwork/movie/60/poster", &gif(61)).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn collection_thumbnail_preserves_the_original_and_tracks_content() -> TestResult {
+    let env = Env::new().await?;
+    let owner = ArtworkOwner::collection(10).unwrap();
+    let image = image::RgbImage::from_fn(640, 960, |x, y| {
+        image::Rgb([x as u8, y as u8, (x * y) as u8])
+    });
+    let mut original = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut original, image::ImageFormat::WebP)
+        .unwrap();
+    let original = original.into_inner();
+    env.fixture.set(
+        POSTER_PATH,
+        Reply::Image {
+            mime: "image/webp",
+            bytes: original.clone(),
+            etag: None,
+        },
+    );
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    let path = "/api/v1/artwork/collection/10/thumbnail";
+    let response = env.get(path).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    let etag = response.headers()["etag"].clone();
+    let bytes = response.bytes().await.unwrap();
+    assert!(bytes.len() < original.len());
+    let decoded = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (64, 96));
+    env.image(path, &bytes).await;
+    let full = env
+        .image("/api/v1/artwork/collection/10/poster", &original)
+        .await;
+    assert_ne!(full["etag"], etag);
+    assert_eq!(env.fixture.hits(POSTER_PATH), 1);
+    env.fixture.image(POSTER_PATH, gif(2));
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    assert_ne!(env.get(path).await.headers()["etag"], etag);
+    assert_eq!(env.status("/api/v1/artwork/movie/10/thumbnail").await, 404);
     Ok(())
 }

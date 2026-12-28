@@ -152,7 +152,8 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         // episodes/movies.native_last_search_at after this predecessor; every predecessor column
         // stays in the witness and only those appended columns are excluded.
         // 0101 reorders language. 0113 and 0144 add certification and IMDb ID, and 0166
-        // adds the movie original title, overview, ratings and translations.
+        // adds the movie original title, overview, ratings and translations. 0175 adds the series
+        // overview, first air date, rating and TMDb ID.
         // Compare all schema 56 fields by name.
         let columns = if matches!(
             table,
@@ -160,7 +161,7 @@ async fn witness(c: &Connection) -> Result<Vec<Vec<Vec<Value>>>, Error> {
         ) {
             let mut names = Vec::new();
             let mut rows = c
-                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification') AND ('{table}'!='series' OR name!='imdb_id') AND ('{table}'!='movie_metadata' OR name NOT IN ('original_title','overview','ratings_json','translations_json')) ORDER BY name"), ())
+                .query(&format!("SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('collection_version','provider_authority_version','native_last_search_at','certification') AND ('{table}'!='series' OR name NOT IN ('imdb_id','overview','first_aired','rating','tmdb_id')) AND ('{table}'!='movie_metadata' OR name NOT IN ('original_title','overview','ratings_json','translations_json')) ORDER BY name"), ())
                 .await?;
             while let Some(row) = rows.next().await? {
                 names.push(row.get::<String>(0)?);
@@ -255,10 +256,15 @@ async fn schema57_actual56_preserves_published_rows_rollback_backup_and_reopen()
         .get(0)?;
     let delta = "+coalesce(length(CAST(NEW.inventory_json AS BLOB)),0)-coalesce(length(CAST(OLD.inventory_json AS BLOB)),0)";
     assert_eq!(transition.matches(delta).count(), 2);
+    // 0180 (#309) limits the single-owner rule to scans with a captured receipt, so an untracked
+    // downloads folder can hold several titles. That clause is the only other permitted change.
+    let owners = "(SELECT count(DISTINCT coalesce(series_id,movie_id)) FROM downloaded_scan_children WHERE command_id=NEW.id AND selected=1)>1)";
+    let scoped = format!("(NEW.candidate_id IS NOT NULL AND {owners})");
+    assert_eq!(transition.matches(&scoped).count(), 1);
     assert_eq!(
-        transition.replace(delta, ""),
+        transition.replace(delta, "").replace(&scoped, owners),
         original_transition,
-        "only pending-envelope accounting changes the original transition authority"
+        "only envelope accounting and receipt-scoped ownership change the transition authority"
     );
     // The immutable historical publication count stays exact; current retained bytes now include its envelope.
     let old_bytes = scalar(&c, "SELECT inventory_bytes FROM downloaded_scan_commands").await?;

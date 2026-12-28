@@ -26,6 +26,13 @@ writeFileSync(`${tvPath}/Second Fixture Show/Second.Fixture.Show.S01E01.mkv`, Bu
 mkdirSync(`${moviePath}/Fixture movie (2021)`, { recursive: true });
 writeFileSync(`${moviePath}/Fixture movie (2021)/Fixture.Import.Movie.2021.1080p.WEB-DL.mkv`, Buffer.alloc(65536));
 
+// Installed servers seed built-in profiles; this fixture has none, so add the one the wizard prefers.
+const seeded = await fetch(`${origin}/api/v1/tv/quality-profiles`, {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ name: 'HD - 720p/1080p', items: [{ kind: 'quality', quality_id: 4, allowed: true }] }),
+});
+assert.equal(seeded.status, 201, await seeded.text());
+
 const browser = await launchChromium();
 const page = await browser.newPage();
 page.setDefaultTimeout(15000);
@@ -73,6 +80,9 @@ await matchFolder('Second Fixture Show', 'Fixture series');
 await panel.getByRole('button', { name: /^Review 2 selected folder/ }).click();
 await panel.getByText('2 folder(s) will be created', { exact: false }).waitFor();
 await panel.getByText('Another selected folder matches the same title', { exact: false }).first().waitFor();
+// Imported titles need a quality profile to ever download anything, so one is preselected.
+await panel.getByLabel('Quality profile for imported titles').locator('option:checked')
+  .filter({ hasText: 'HD - 720p/1080p' }).waitFor({ state: 'attached' });
 await panel.getByRole('button', { name: 'Start import', exact: true }).click();
 
 // First row must actually adopt its on-disk episode file.
@@ -80,6 +90,8 @@ const successRow = panel.locator('li.row').filter({ hasText: 'Fixture Import Sho
 await successRow.getByText('Done', { exact: true }).waitFor({ timeout: 20000 });
 await successRow.getByText(/file\(s\) adopted/).waitFor();
 assert.match(await successRow.innerText(), /1 file\(s\) adopted, 0 removed/);
+const imported = (await (await page.request.get(`${origin}/api/v1/tv/series`)).json()).items.find(i => i.path.endsWith('/Fixture Import Show'));
+assert.equal(imported.settings.profile_name, 'HD - 720p/1080p');
 
 // Second row (same tvdb id, different path) must fail as a definite conflict, not silently, and
 // must not have blocked the first row above from completing.

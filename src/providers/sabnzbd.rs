@@ -100,6 +100,8 @@ pub enum SabnzbdTestWarning {
 }
 #[derive(Serialize, ts_rs::TS, Debug)]
 pub struct SabnzbdTest {
+    #[serde(skip)]
+    pub(super) folders: Vec<(MediaDomain, Option<String>)>,
     pub sabnzbd_version: String,
     pub domains: Vec<MediaDomain>,
     pub warnings: Vec<SabnzbdTestWarning>,
@@ -880,6 +882,7 @@ pub async fn test_connection(
         .and_then(Value::as_array)
         .ok_or(QbitError::InvalidResponse)?;
     let mut domains = Vec::new();
+    let mut folders = Vec::new();
     for domain in [MediaDomain::Tv, MediaDomain::Movies] {
         let Ok(configured) = scope(settings, domain) else {
             continue;
@@ -914,12 +917,19 @@ pub async fn test_connection(
                 return Err(QbitError::ScopeConflict.into());
             }
         }
+        let folder = misc
+            .get("complete_dir")
+            .and_then(Value::as_str)
+            .and_then(|base| remote_root(base, category.get("dir").and_then(Value::as_str)).ok())
+            .map(|(path, _)| api.redact(path));
+        folders.push((domain, folder));
         domains.push(domain);
     }
     if removes_completed_downloads(misc)? {
         warnings.push(SabnzbdTestWarning::RemovesCompletedDownloads);
     }
     Ok(SabnzbdTest {
+        folders,
         sabnzbd_version: api.redact(raw_version),
         domains,
         warnings,

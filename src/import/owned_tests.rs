@@ -197,8 +197,10 @@ pub(super) async fn fixture_at(dir: &Scratch, c: &Connection, movie: bool, id: i
         edition: None,
         policy_revision: 1,
         total_preflight_attempts: 1,
-        mapping_id: c.last_insert_rowid(),
-        mapping_revision: 1,
+        mapping: Some(crate::remote_paths::MappingRef {
+            id: c.last_insert_rowid(),
+            revision: 1,
+        }),
         host: "fixture.invalid".into(),
     }
 }
@@ -359,8 +361,7 @@ pub(super) async fn replacements() {
             edition: None,
             policy_revision: input.policy_revision,
             total_preflight_attempts: input.total_preflight_attempts,
-            mapping_id: input.mapping_id,
-            mapping_revision: input.mapping_revision,
+            mapping: input.mapping,
             host: input.host.clone(),
         };
         let op = prepare_owned(db.clone(), input)

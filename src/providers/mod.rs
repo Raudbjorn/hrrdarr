@@ -1079,15 +1079,20 @@ impl RefreshClient {
     }
     // Resolve private locators on the indexer's own lane. Only metainfo bytes cross into
     // client preparation; neither the feed query nor its secret headers are client options.
-    async fn prepare_indexer_torrent(
+    async fn prepare_indexer_source(
         &self,
         transport: &http::HttpClient,
         owner: download::LocatorOwner,
         target: &crate::db::MediaTarget,
-        source: &mut qbittorrent::AddSource,
+        release: &mut download::ReleaseSource,
     ) -> std::result::Result<(), PreparationError> {
-        let qbittorrent::AddSource::Url(locator) = source else {
-            return Ok(());
+        let locator = match release {
+            download::ReleaseSource::Usenet { url, .. } => url,
+            download::ReleaseSource::Torrent {
+                source: qbittorrent::AddSource::Url(url),
+                ..
+            } => url,
+            _ => return Ok(()),
         };
         let lookup = |error| {
             let mut failure = PreparationError::lookup(error);
@@ -1105,6 +1110,14 @@ impl RefreshClient {
         {
             return Err(lookup(conflict()));
         }
+        let invalid = || preparation_error(qbittorrent::QbitError::InvalidRequest);
+        let url = url::Url::parse(locator).map_err(|_| invalid())?;
+        let endpoint = url::Url::parse(indexer.settings.endpoint()).map_err(|_| invalid())?;
+        http::restrict_locator(&endpoint, &url).map_err(|_| invalid())?;
+        // NZB clients retain the validated URL for identity and fetch it at submission.
+        let download::ReleaseSource::Torrent { source, .. } = release else {
+            return Ok(());
+        };
         let headers = match (&indexer.settings, credentials) {
             (
                 ProviderSettings::Torrentrss { .. } | ProviderSettings::Iptorrents { .. },
@@ -1115,14 +1128,8 @@ impl RefreshClient {
                 Some(Credentials::UsernamePassword { username, password }),
             ) => vec![("apiuser".into(), username), ("apikey".into(), password)],
             (ProviderSettings::Passthepopcorn { .. }, _) => return Err(lookup(locked())),
-            _ => return Ok(()),
+            _ => Vec::new(),
         };
-        let invalid = || preparation_error(qbittorrent::QbitError::InvalidRequest);
-        let url = url::Url::parse(locator).map_err(|_| invalid())?;
-        let endpoint = url::Url::parse(indexer.settings.endpoint()).map_err(|_| invalid())?;
-        if url.origin() != endpoint.origin() {
-            return Err(invalid());
-        }
         let mut operation = if matches!(indexer.settings, ProviderSettings::Torrentrss { .. }) {
             transport.operation(indexer.id)
         } else {
@@ -1234,10 +1241,8 @@ impl RefreshClient {
             .map_err(|e| PreparationError::release(refresh_error(http_error(e).0)))?;
         let work = async {
             // Tribler accepts only magnets and must reject a URL before any fetch.
-            if let Some(owner) = owner
-                && let download::ReleaseSource::Torrent { source, .. } = &mut source
-            {
-                self.prepare_indexer_torrent(transport, owner, &target, source)
+            if let Some(owner) = owner {
+                self.prepare_indexer_source(transport, owner, &target, &mut source)
                     .await?;
             }
             let prepared = match source {
@@ -1771,7 +1776,8 @@ async fn refresh_items(
 }
 impl RefreshClient {
     /// SABnzbd reports only a completed job's final folder. The files beneath it are listed from
-    /// the explicitly mapped local path; an unmapped output is a visible blocker, never a guess.
+    /// the mapped local path, or the same path when no mapping covers it and this host has it.
+    /// Any other unmapped output is a visible blocker, never a guess.
     async fn usenet_details(
         &self,
         job: sabnzbd::UsenetJob,
@@ -1807,7 +1813,9 @@ impl RefreshClient {
         .await
         .map_err(|_| RefreshError::new("path_mapping_missing", false))?;
         drop(connection);
-        if resolution.mapping_id.is_none() {
+        if resolution.mapping_id.is_none()
+            && !crate::remote_paths::exists_unmapped(host, &resolution.output).await
+        {
             return Err(RefreshError::new("path_mapping_missing", false));
         }
         let local = local_download_root(&resolution.output)
@@ -3074,6 +3082,53 @@ async fn detail(
     tx.commit().await?;
     bounded(result)
 }
+// Bind ?1 to the domain, ?2 to the series or movie ID. The provider alias is p.
+pub(crate) fn indexer_tag_filter(media: MediaDomain) -> String {
+    let (table, key) = match media {
+        MediaDomain::Tv => ("series_tags", "series_id"),
+        MediaDomain::Movies => ("movie_tags", "movie_id"),
+    };
+    format!(
+        "(NOT EXISTS(SELECT 1 FROM provider_scope_tags WHERE provider_id=p.id AND media_type=?1)
+        OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN {table} t ON t.tag_id=pt.tag_id
+            WHERE pt.provider_id=p.id AND pt.media_type=?1 AND t.{key}=?2))"
+    )
+}
+
+pub(crate) async fn indexer_matches_owner(
+    c: &Connection,
+    indexer: uuid::Uuid,
+    media: MediaDomain,
+    owner: i64,
+) -> libsql::Result<bool> {
+    let filter = indexer_tag_filter(media);
+    Ok(c.query(
+        &format!("SELECT 1 FROM (SELECT ?3 AS id) p WHERE {filter}"),
+        params![crate::search::domain(media), owner, indexer.to_string()],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
+}
+
+pub(crate) async fn search_owner(
+    c: &Connection,
+    media: MediaDomain,
+    target: i64,
+) -> libsql::Result<Option<i64>> {
+    let sql = match media {
+        MediaDomain::Tv => "SELECT series_id FROM episodes WHERE id=?",
+        MediaDomain::Movies => "SELECT id FROM movies WHERE id=?",
+    };
+    c.query(sql, [target])
+        .await?
+        .next()
+        .await?
+        .map(|row| row.get(0))
+        .transpose()
+}
+
 async fn list(
     State(context): State<Context>,
     query: std::result::Result<Query<ProviderQuery>, QueryRejection>,
@@ -3088,15 +3143,23 @@ async fn list(
     });
     let conn = context.db.connect().await?;
     let tx = conn.transaction().await?;
-    let filter = "FROM providers p WHERE
+    let (owner, tags) = match (query.media_type, query.search_target_id) {
+        (Some(media), Some(id)) if id > 0 => (
+            Some(search_owner(&tx, media, id).await?.ok_or_else(bad)?),
+            indexer_tag_filter(media),
+        ),
+        (_, Some(_)) => return Err(bad()),
+        (_, None) => (None, "?2 IS NULL".to_owned()),
+    };
+    let filter = format!("FROM providers p WHERE {tags} AND
         (?1 IS NULL OR EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?1))
-        AND (?2=0 OR (p.enabled=1 AND p.implementation IN
-            (SELECT implementation FROM provider_implementations WHERE kind='download_client')))";
+        AND (?3=0 OR (p.enabled=1 AND p.implementation IN
+            (SELECT implementation FROM provider_implementations WHERE kind='download_client')))");
     let clients = i64::from(query.enabled_clients);
     let total = tx
         .query(
             &format!("SELECT count(*) {filter}"),
-            params![domain, clients],
+            params![domain, owner, clients],
         )
         .await?
         .next()
@@ -3108,6 +3171,7 @@ async fn list(
             &format!("SELECT p.id {filter} ORDER BY p.priority,p.name,p.id LIMIT ? OFFSET ?"),
             params![
                 domain,
+                owner,
                 clients,
                 i64::from(query.limit),
                 i64::from(query.offset)
@@ -3562,6 +3626,42 @@ async fn probe(
         .map_err(|e| indexer_error(e, operation))
     }
 }
+async fn unresolved_folders(
+    db: &Database,
+    settings: &ProviderSettings,
+    result: &ProviderTestOutcome,
+) -> Result<Vec<(MediaDomain, Option<String>)>> {
+    let folders = match result {
+        ProviderTestOutcome::DownloadClient(test) => &test.folders,
+        ProviderTestOutcome::UsenetClient(test) => &test.folders,
+        ProviderTestOutcome::NzbgetClient(test) => &test.folders,
+        _ => return Ok(Vec::new()),
+    };
+    let endpoint = url::Url::parse(settings.endpoint()).map_err(|_| bad())?;
+    let host =
+        crate::remote_paths::host(endpoint.host_str().ok_or_else(bad)?).map_err(|_| bad())?;
+    let mut warnings = Vec::new();
+    for (domain, folder) in folders {
+        if let Some(path) = folder {
+            let input = crate::remote_paths::ResolveInput {
+                host: host.clone(),
+                path: path.clone(),
+                direction: crate::remote_paths::Direction::RemoteToLocal,
+            };
+            let mapped = crate::remote_paths::resolve(&db.connect().await?, *domain, input).await;
+            if let Ok(mapped) = mapped
+                && (mapped.mapping_id.is_some() || crate::remote_paths::loopback(&host))
+                && let Some(local) = local_download_root(&mapped.output)
+                && crate::health::accessible_output(local).await
+            {
+                continue;
+            }
+        }
+        warnings.push((*domain, folder.clone()));
+    }
+    Ok(warnings)
+}
+
 async fn run_test(
     context: &Context,
     mut provider: Provider,
@@ -3826,6 +3926,8 @@ async fn run_test(
         operation.ensure_active().map_err(|e| http_error(e).0)?;
         match result {
             Ok(result) => {
+                let unresolved_folders =
+                    unresolved_folders(&context.db, &provider.settings, &result).await?;
                 let tested_at = record_test(
                     &context.db,
                     &provider,
@@ -3837,6 +3939,7 @@ async fn run_test(
                 )
                 .await?;
                 bounded(ProviderTestResult {
+                    unresolved_folders,
                     provider_id: provider.id,
                     revision: provider.revision,
                     tested_at,

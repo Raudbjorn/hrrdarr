@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import type { FolderRenamePreview, RenameCommand, RenameCommandDetail, TvRenamePreview } from './api.generated';
   import { getFolderRenamePreview, getTvRenamePreview } from './api';
-  import { cancelRename, changeIds, isTerminal, reasonText, runRename, summarize, selectedChangeIds } from './rename-state';
+  import { renameFailures, cancelRename, changeIds, isTerminal, reasonText, runRename, summarize, selectedChangeIds } from './rename-state';
   let { seriesId, onrenamed }: { seriesId: number; onrenamed?: () => void } = $props();
   let loading = $state(false), opened = $state(false), error = $state('');
   let result: TvRenamePreview | null = $state(null);
@@ -108,7 +108,7 @@
   {#if command}
     <p role="status">{summarize(command as RenameCommandDetail)}</p>
     {#if running && !isTerminal(command)}<button type="button" onclick={() => void cancel()}>Cancel rename</button>{/if}
-    {#if 'items' in command}{#each command.items.filter(i => i.state !== 'committed') as item}<p class="reason">Not renamed: {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}{/if}
+    {#each renameFailures(command) as item}<p class="reason">Not renamed: {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}
   {/if}
   {#if runError}<p class="error" role="alert">{runError}</p>{/if}
 </section>
