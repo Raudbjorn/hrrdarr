@@ -83,7 +83,7 @@ impl MetadataCommand {
         }
     }
 }
-const COLUMNS: &str = "id,name,media_type,series_id,movie_id,external_id,metadata_id,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,error_code,records_updated";
+const COLUMNS: &str = "id,name,media_type,series_id,movie_id,external_id,metadata_id,priority,status,attempts,next_attempt_at,created_at,started_at,completed_at,CASE WHEN response_too_large THEN 'metadata_response_too_large' ELSE error_code END,records_updated";
 // Used only with the concrete command table, never ambiguous library integer IDs.
 pub(crate) const CURRENT: &str = "((media_type='tv' AND EXISTS(SELECT 1 FROM series s WHERE s.id=metadata_refresh_commands.series_id AND s.tvdb_id=metadata_refresh_commands.external_id)) OR (media_type='movies' AND EXISTS(SELECT 1 FROM movies m JOIN movie_metadata mm ON mm.id=m.metadata_id WHERE m.id=metadata_refresh_commands.movie_id AND m.metadata_id=metadata_refresh_commands.metadata_id AND mm.tmdb_id=metadata_refresh_commands.external_id)))";
 fn row(r: libsql::Row) -> Result<MetadataCommand> {
@@ -564,6 +564,7 @@ fn remote_failure(error: MetadataError) -> Failure {
         MetadataError::InvalidInput | MetadataError::InvalidResponse => {
             ("invalid_metadata_response", false, None)
         }
+        MetadataError::ResponseTooLarge => ("metadata_response_too_large", false, None),
         MetadataError::Unavailable => ("metadata_unavailable", true, None),
         MetadataError::Busy => ("metadata_busy", true, None),
         MetadataError::RateLimited(delay) => ("metadata_rate_limited", true, delay),
@@ -580,7 +581,13 @@ async fn failure(c: &Connection, command: &MetadataCommand, error: Failure) -> R
     let retry = error.retryable && command.attempts < 3;
     let delay = ((1i64 << command.attempts) + i64::from(Uuid::new_v4().as_bytes()[0] % 3))
         .max(i64::from(error.retry_after.unwrap_or(0).min(86400)));
-    c.execute("UPDATE metadata_refresh_commands SET status=?,next_attempt_at=?,completed_at=?,error_code=? WHERE id=?",params![if retry{"retry_wait"}else{"failed"},timestamp+delay,if retry{None}else{Some(timestamp)},error.code,command.id.to_string()]).await?;
+    let oversized = error.code == "metadata_response_too_large";
+    let code = if oversized {
+        "invalid_metadata_response"
+    } else {
+        error.code
+    };
+    c.execute("UPDATE metadata_refresh_commands SET status=?,next_attempt_at=?,completed_at=?,error_code=?,response_too_large=? WHERE id=?",params![if retry{"retry_wait"}else{"failed"},timestamp+delay,if retry{None}else{Some(timestamp)},code,i64::from(oversized),command.id.to_string()]).await?;
     Ok(())
 }
 pub(super) async fn run(
