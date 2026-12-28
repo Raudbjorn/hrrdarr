@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { confirmation } from './confirmation';
  import {onMount,untrack} from 'svelte';
  import type {MediaDomain,ReleaseProfileCatalog,ReleaseProfile,Provider,Tag,ApiPage} from './api.generated';
  import type {Result,SettingsWriteState} from './api';
@@ -72,5 +73,5 @@
 </fieldset><button disabled={referenceError}>Save release profile</button><button type="button" onclick={()=>{if(discard()){draft=null;id=null;dirty=false;replacement=null;}}}>Cancel release edit</button>
 </fieldset></form>{/if}
 {#if referenceLoading}<p role="status">Loading indexer references…</p>{/if}
-{#if deleting}<div role="group" aria-label="Confirm release profile deletion"><p>Delete “{label(deleting)}”? Its restrictions will no longer apply.</p><button disabled={blocked} onclick={remove}>Confirm delete release profile</button><button disabled={busy} onclick={()=>deleting=null}>Cancel release deletion</button></div>{/if}
+{#if deleting}<div role="group" aria-label="Confirm release profile deletion" {@attach confirmation(()=>{if(!busy)deleting=null;})}><p>Delete “{label(deleting)}”? Its restrictions will no longer apply.</p><button disabled={blocked} onclick={remove}>Confirm delete release profile</button><button disabled={busy} onclick={()=>deleting=null}>Cancel release deletion</button></div>{/if}
 </section>

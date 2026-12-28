@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   // Wanted lists: read-only pages from the native Wanted API plus explicit search admission.
   // Nothing here retries a write automatically; an uncertain search is resent only as the SAME
   // request after the user asks, which the server reads back instead of admitting twice.
@@ -328,7 +329,7 @@
       </div>
     </fieldset>
     {#if confirmAll && page}
-      <div role="alertdialog" aria-labelledby="wanted-confirm-title" aria-describedby="wanted-confirm-body" class="confirm">
+      <div role="alertdialog" aria-labelledby="wanted-confirm-title" aria-describedby="wanted-confirm-body" class="confirm" tabindex="-1" {@attach confirmation(() => { confirmAll = false; })}>
         <h3 id="wanted-confirm-title">Search all {listName.toLowerCase()}?</h3>
         <p id="wanted-confirm-body">This queues an automatic search for every current {page.monitored === 'all' ? '' : `${page.monitored} `}member of this list ({page.total} now; at most {MAX_WANTED_SEARCH_TARGETS}), not only this page, oldest-searched first (never-searched targets first). Targets already being searched are skipped. Requests larger than the limit or the free command capacity are refused as a whole.</p>
         <button class="primary" disabled={!searchReady} onclick={searchAll}>Confirm search all</button><button onclick={() => { confirmAll = false; }}>Cancel search all</button>

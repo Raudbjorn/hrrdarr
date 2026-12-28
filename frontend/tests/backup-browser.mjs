@@ -99,7 +99,15 @@ try{
  assert.deepEqual((await api('get','/api/v1/system/backups')).items.map(b=>b.name),[first]);
 
  // Restore by id: explicit confirmation, validated and staged, applies only on restart.
- await table.getByRole('button',{name:`Restore ${first}`,exact:true}).click();
+ const restoreTrigger=table.getByRole('button',{name:`Restore ${first}`,exact:true});
+ await restoreTrigger.press('Enter');
+ const restoreConfirm=panel.getByRole('button',{name:'Confirm restore',exact:true});
+ await restoreConfirm.waitFor();
+ assert.ok(await restoreConfirm.evaluate(node=>node===document.activeElement));
+ await page.keyboard.press('Escape');
+ await restoreConfirm.waitFor({state:'hidden'});
+ assert.ok(await restoreTrigger.evaluate(node=>node===document.activeElement));
+ await restoreTrigger.click();
  dialog=panel.getByRole('alertdialog',{name:`Restore backup ${first}?`});
  await dialog.getByText('replaces the current database the next time hrrdarr restarts',{exact:false}).waitFor();
  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();

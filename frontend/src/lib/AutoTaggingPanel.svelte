@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   import { onMount, untrack } from 'svelte';
   import type { AutoTag, AutoTagPreview, AutoTagSchemaEntry, MediaDomain, Tag } from './api.generated';
   import { previewAutoTagReapply, reapplyAutoTags, listAutoTags, getAutoTagSchema, createAutoTag, updateAutoTag, deleteAutoTag, listTags } from './api';
@@ -348,7 +349,7 @@
     </fieldset>
   {/if}
   {#if deleting}
-    <div role="group" aria-label="Confirm rule deletion">
+    <div role="group" aria-label="Confirm rule deletion" {@attach confirmation(() => { if (!busy) deleting = null; })}>
       <p>Delete rule “{deleting.name}”? Tags it already applied stay on library items.</p>
       <button disabled={blocked} onclick={remove}>Confirm delete rule</button>
       <button disabled={busy} onclick={() => { deleting = null; }}>Cancel rule deletion</button>

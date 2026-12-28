@@ -1,5 +1,6 @@
 <script lang="ts">
-  import {onMount,tick} from 'svelte';
+  import {confirmation} from './confirmation';
+  import {onMount} from 'svelte';
   import type {BackupFile,BackupSettings,BackupCommand,PendingRestore} from './api.generated';
   import {downloadFile,installedFiles,listBackups,deleteBackup,restoreBackup,uploadRestore,getPendingRestore,cancelPendingRestore,getBackupSettings,updateBackupSettings,createBackupCommand,listBackupCommands,getBackupCommand,type SettingsWriteState} from './api';
   import {backupSettingsUpdate,describeBackupCommand,describePending,restoreErrorMessage,checkUploadFile,formatBytes,formatTime,typeLabel,pageSummary,downloadPath,BACKUP_PAGE_SIZE,MIN_INTERVAL_DAYS,MAX_INTERVAL_DAYS,MIN_RETENTION_DAYS,MAX_RETENTION_DAYS,type BackupSettingsDraft} from './backup-view';
@@ -14,7 +15,6 @@
   let file=$state<File|null>(null),fileInput=$state<HTMLInputElement|null>(null);
   let saved=$state<BackupSettings|null>(null),draft=$state<BackupSettingsDraft>({folder:'',interval_days:7,retention_days:28});
   let write=$state<SettingsWriteState>('idle'),settingsLoading=$state(false),dirty=$state(false),stale=$state(false),settingsError=$state(''),settingsNotice=$state('');
-  let confirmButton=$state<HTMLButtonElement|null>(null);
   let alive=true,listEpoch=0,commandEpoch=0;
 
   let downloading = $state(false);
@@ -96,7 +96,7 @@
     running=false;
     if(command?.status==='succeeded')await loadList(0);
   }
-  async function ask(next:Confirm){if(acting||(next.kind!=='delete'&&(pendingLoading||pendingUncertain||pending)))return;actionError='';notice='';confirm=next;await tick();confirmButton?.focus();}
+  function ask(next:Confirm){if(acting||(next.kind!=='delete'&&(pendingLoading||pendingUncertain||pending)))return;actionError='';notice='';confirm=next;}
   function closeConfirm(){confirm=null;actionError='';}
   async function confirmAction(){
     const current=confirm;
@@ -215,15 +215,15 @@
   </section>
 
   {#if confirm}
-    <div role="alertdialog" aria-modal="false" aria-labelledby="backup-confirm-title" aria-describedby="backup-confirm-body" class="confirm" tabindex="-1" onkeydown={event=>{if(event.key==='Escape'&&!acting)closeConfirm();}}>
+    <div role="alertdialog" aria-modal="false" aria-labelledby="backup-confirm-title" aria-describedby="backup-confirm-body" class="confirm" tabindex="-1" {@attach confirmation(()=>{if(!acting)closeConfirm();})}>
       {#if confirm.kind==='delete'}
         <h3 id="backup-confirm-title">Delete backup {confirm.backup.name}?</h3>
         <p id="backup-confirm-body">This permanently removes this archive from the backup folder. Other backups and the live database are not affected.</p>
-        <button bind:this={confirmButton} class="danger" disabled={acting} onclick={confirmAction}>Confirm delete</button>
+        <button class="danger" disabled={acting} onclick={confirmAction}>Confirm delete</button>
       {:else}
         <h3 id="backup-confirm-title">Restore {confirm.kind==='restore'?`backup ${confirm.backup.name}`:`from ${confirm.file.name}`}?</h3>
         <p id="backup-confirm-body">The archive is validated now (checksums, schema version and database integrity) and staged. It replaces the current database the next time hrrdarr restarts; nothing changes before then. Everything recorded after this backup was taken is lost on restart, but the current database is kept beside it as a recoverable original. Media files are not changed.</p>
-        <button bind:this={confirmButton} class="danger" disabled={acting} onclick={confirmAction}>Confirm restore</button>
+        <button class="danger" disabled={acting} onclick={confirmAction}>Confirm restore</button>
       {/if}
       <button disabled={acting} onclick={closeConfirm}>Cancel</button>
       {#if acting}<p role="status">{confirm.kind==='delete'?'Deleting backup…':'Validating and staging the restore…'}</p>{/if}
