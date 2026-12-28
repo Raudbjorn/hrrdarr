@@ -714,11 +714,15 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0189_metadata_writer_sources.sql"),
     ),
     (
+        "v3_command_batches",
+        include_str!("../../migrations/0207_v3_command_batches.sql"),
+    ),
+    (
         "scan_client_files",
-        include_str!("../../migrations/0191_scan_client_files.sql"),
+        include_str!("../../migrations/0211_scan_client_files.sql"),
     ),
     (
         "release_push_packs",
-        include_str!("../../migrations/0192_release_push_packs.sql"),
+        include_str!("../../migrations/0212_release_push_packs.sql"),
     ),
 ];

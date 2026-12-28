@@ -65,14 +65,16 @@ fn read_file(folder: &str, filename: &str, mime: &str) -> Result<Vec<u8>> {
     }
     let length = u64::try_from(opened.st_size).map_err(|_| unavailable())?;
     if length > MAX_IMAGE_BYTES {
-        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let mut content = Vec::with_capacity(length as usize);
     file.take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut content)
         .map_err(|_| unavailable())?;
     if content.len() as u64 != length {
-        return Err(Failure(StatusCode::CONFLICT));
+        return Err(Failure::conflict(
+            "The image changed while it was read; try again",
+        ));
     }
     let valid = match mime {
         "image/png" => {
@@ -126,7 +128,7 @@ pub(super) async fn read(
     let id = positive(&raw)?;
     let filename = original_name(&filename);
     match (local(&app, id, &filename).await, artwork) {
-        (Err(Failure(StatusCode::NOT_FOUND)), Some(axum::Extension(service))) => {
+        (Err(failure), Some(axum::Extension(service))) if failure.is(StatusCode::NOT_FOUND) => {
             remote(&app, &service, id, &filename, &headers).await
         }
         (result, _) => result,
@@ -151,7 +153,7 @@ async fn remote(
         .serve_title(app.domain, i64::from(id), cover)
         .await
         .map(|image| image.respond(headers))
-        .map_err(|f| Failure(f.status()))
+        .map_err(Failure::native)
 }
 
 async fn local(app: &Application, id: i32, filename: &str) -> Result<Response> {

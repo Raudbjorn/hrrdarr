@@ -47,7 +47,7 @@ pub(super) async fn start(
     let field = if app.is_tv() { "seriesId" } else { "movieId" };
     let target = id_field(fields.remove(field).ok_or_else(invalid)?)?;
     if !fields.is_empty() {
-        return Err(invalid());
+        return Err(Failure::unknown("field", fields.keys()));
     }
     let c = commands::connection(&app.db).await.map_err(failure)?;
     let tx = c

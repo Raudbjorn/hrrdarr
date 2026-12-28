@@ -26,7 +26,10 @@ pub(super) async fn check(
     write(client.post(&base), body.clone(), 409).await;
     let mut edit = created.clone();
     edit["localPath"] = json!(root.join("unmounted"));
-    write(client.put(&path), edit.clone(), 422).await;
+    // The pinned clients read validation failures from a 400 array, never from a 422 (#398).
+    let refused = write(client.put(&path), edit.clone(), 400).await;
+    assert_eq!(refused[0]["severity"], "error");
+    assert!(!refused[0]["errorMessage"].as_str().unwrap().is_empty());
     assert_eq!(response(client, &path, 200).await, created);
     edit["localPath"] = json!(local);
     edit["remotePath"] = json!("/remote/moved");

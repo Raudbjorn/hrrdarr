@@ -252,7 +252,8 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         "?protocols=999",
         "?sort=quality",
         "?limit=101",
-        "?offset=10001",
+        // V3 clients page deeper than the former 10,000 row bound (#334).
+        "?offset=100001",
         "?unknown=1",
     ] {
         assert_eq!(
