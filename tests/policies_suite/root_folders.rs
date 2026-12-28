@@ -540,3 +540,54 @@ async fn root_snapshot_mapping_is_offline_atomic_and_replay_safe() -> Result<(),
     assert_eq!(std::fs::read(tvpath)?, tv);
     Ok(())
 }
+
+#[tokio::test]
+async fn usage_names_what_depends_on_a_path_within_its_domain() -> Result<(), Error> {
+    let s = Sandbox::new();
+    let db = Arc::new(Database::open_local(s.0.join("db")).await?);
+    let c = db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO root_folders(id,media_type,path) VALUES(1,'tv','/media/tv'),(2,'movies','/media/tv'),(3,'movies','/media/movies');
+         INSERT INTO series(title,path) VALUES('Expanse','/media//tv/Expanse/'),('Other','/media/tv2/Other');
+         INSERT INTO movie_metadata(id,title) VALUES(1,'Film');
+         INSERT INTO movies(metadata_id,path) VALUES(1,'/media/movies/Film');
+         INSERT INTO import_lists(id,media_type,name,implementation,root_folder_id,minimum_availability,settings_json,created_at,updated_at)
+          VALUES('00000000-0000-4000-8000-000000000001','movies','Popular','stevenlu',3,'released','{}',1,1);
+         INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,9,'Saga');
+         INSERT INTO movie_collection_settings(collection_id,root_folder_id) VALUES(1,3)
+          ON CONFLICT(collection_id) DO UPDATE SET root_folder_id=3,settings_revision=settings_revision+1;",
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn({
+        let app = root_folders::router(db.clone());
+        async move { axum::serve(listener, app).await.unwrap() }
+    });
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let usage = async |domain: &str, path: &str| {
+        let url = format!("/{domain}/root-folders/usage?path={path}");
+        request(&client, &base, "GET", &url, Value::Null).await
+    };
+    // A sibling that only shares a name prefix is not inside the root.
+    assert_eq!(
+        usage("tv", "/media//tv/").await,
+        (
+            200,
+            json!({"media_type":"tv","path":"/media/tv","titles":1,"title_folder":null,
+                "overlapping_root":null,"import_lists":[],"collections":[]})
+        )
+    );
+    let (_, inside) = usage("tv", "/media/tv/Expanse").await;
+    assert_eq!(inside["title_folder"], "Expanse");
+    assert_eq!(inside["overlapping_root"], "/media/tv");
+    let (_, above) = usage("movies", "/media").await;
+    assert_eq!(above["overlapping_root"], "/media/tv");
+    assert_eq!(above["titles"], 1);
+    let (_, movies) = usage("movies", "/media/movies").await;
+    assert_eq!(movies["import_lists"], json!(["Popular"]));
+    assert_eq!(movies["collections"], json!(["Saga"]));
+    assert_eq!(usage("movies", "relative").await.0, 400);
+    server.abort();
+    Ok(())
+}

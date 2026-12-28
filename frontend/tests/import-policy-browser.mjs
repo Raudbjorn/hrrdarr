@@ -12,7 +12,7 @@ async function read(domain){const response=await page.request.get(`${origin}/api
 async function ready(){await page.waitForFunction(()=>{const fieldset=document.querySelector('section[aria-label="Import policy"] fieldset');return fieldset&&!fieldset.disabled;});}
 try {
   await page.goto(origin);await navigate(page, 'Media management');await ready();
-  await panel.getByText('Import workers do not use these settings yet',{exact:false}).waitFor();
+  await panel.getByText('These settings apply to every import',{exact:false}).waitFor();
   for(const domain of ['tv','movies']) {
     if(domain==='movies'){await panel.getByRole('button',{name:'Movies',exact:true}).click();await ready();}
     const other=domain==='tv'?'movies':'tv',untouched=await read(other);

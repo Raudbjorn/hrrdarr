@@ -7,6 +7,7 @@
   import ReleaseProfilesPanel from './lib/ReleaseProfilesPanel.svelte';
   import DelayProfilesPanel from './lib/DelayProfilesPanel.svelte';
   import RevisionPolicyPanel from './lib/RevisionPolicyPanel.svelte';
+  import RootFoldersPanel from './lib/RootFoldersPanel.svelte';
   import ImportPolicyPanel from './lib/ImportPolicyPanel.svelte';
   import RecycleBinPanel from './lib/RecycleBinPanel.svelte';
   import MetadataConsumers from './lib/MetadataConsumers.svelte';
@@ -821,7 +822,7 @@
   {#if visited['custom-formats']}<div hidden={view !== 'custom-formats'}><CustomFormatPanel /></div>{/if}
   {#if visited.qualities}<div hidden={view !== 'qualities'}><QualityDefinitionsPanel relatedWrites={profileWrites} onwritestate={(scope,state) => {qualityWrites[scope]=state;}} onchange={(scope) => {qualityCatalogVersions[scope]++;}} /></div>{/if}
   {#if visited.profiles}<div hidden={view !== 'profiles'}><nav aria-label="Profile sections"><button aria-pressed={profileSection==='quality'} onclick={()=>profileSection='quality'}>Quality profiles</button><button aria-pressed={profileSection==='delay'} onclick={()=>{profileTabVisited.delay=true;profileSection='delay';}}>Delay profiles</button><button aria-pressed={profileSection==='release'} onclick={()=>{profileTabVisited.release=true;profileSection='release';}}>Release profiles</button></nav><div hidden={profileSection!=='quality'}><QualityProfilesPanel relatedWrites={qualityWrites} onwritestate={(scope,state) => {profileWrites[scope]=state;}} catalogVersions={qualityCatalogVersions} onchange={(scope) => {if(scope===domain) {void loadProfiles(); void load(page?.offset ?? 0);}}} /></div>{#if profileTabVisited.delay}<div hidden={profileSection!=='delay'}><DelayProfilesPanel request={delayRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>delayWrites={...delayWrites,[scope]:state}} onchange={scope=>delayUsageVersion={...delayUsageVersion,[scope]:delayUsageVersion[scope]+1}} /></div>{/if}{#if profileTabVisited.release}<div hidden={profileSection!=='release'}><ReleaseProfilesPanel request={releaseRequest} tagVersions={tagVersions} relatedWrites={tagWrites} onwrite={(scope,state)=>releaseWrites={...releaseWrites,[scope]:state}} onchange={scope=>releaseUsageVersion={...releaseUsageVersion,[scope]:releaseUsageVersion[scope]+1}} /></div>{/if}</div>{/if}
-  {#if visited['media-management']}<div hidden={view!=='media-management'}><h1>Media management</h1><RevisionPolicyPanel /><ImportPolicyPanel /><RecycleBinPanel /></div>{/if}
+  {#if visited['media-management']}<div hidden={view!=='media-management'}><h1>Media management</h1><RootFoldersPanel /><RevisionPolicyPanel /><ImportPolicyPanel /><RecycleBinPanel /></div>{/if}
   {#if visited.history}<div hidden={view!=='history'}><HistoryPanel /></div>{/if}
   {#if visited.general}<div hidden={view!=='general'}><GeneralSettingsPanel showKeys={view === 'general' && !!account} /></div>{/if}
   {#if view === 'naming'}<NamingPanel />{/if}
