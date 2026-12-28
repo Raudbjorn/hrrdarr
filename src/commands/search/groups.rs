@@ -168,17 +168,22 @@ pub(crate) async fn read_group(c: &Connection, id: Uuid) -> Result<Group> {
     Ok(group)
 }
 
-// Select the first compatible source for the whole series and record every configured
-// indexer that could not serve it. Client eligibility depends on the series tags and
+// Select the first compatible source for the whole title and record every configured
+// indexer that could not serve it. Client eligibility depends on the title's tags and
 // protocol, never on an individual episode number.
 async fn source(
     c: &Connection,
     client: &RefreshClient,
-    series: i64,
-    episode: i64,
+    owner: i64,
+    target: &MediaTarget,
     now: i64,
 ) -> Result<(rss::RssTarget, Vec<Skipped>)> {
-    let sources = list_sources(c, MediaDomain::Tv, MAX_SOURCES + 1).await?;
+    let (media, _, _) = target_parts(target);
+    let owned = match media {
+        MediaDomain::Tv => "SELECT 1 FROM series_tags WHERE series_id=?3 AND tag_id=pt.tag_id",
+        MediaDomain::Movies => "SELECT 1 FROM movie_tags WHERE movie_id=?3 AND tag_id=pt.tag_id",
+    };
+    let sources = list_sources(c, media, MAX_SOURCES + 1).await?;
     if sources.len() > MAX_SOURCES as usize {
         return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_source_limit"));
     }
@@ -194,9 +199,14 @@ async fn source(
             continue;
         }
         if c.query(
-            "SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type='tv'
+            "SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type=?4
             AND config_revision=?2 AND disabled_until>?3",
-            params![indexer.to_string(), source.indexer_revision, now],
+            params![
+                indexer.to_string(),
+                source.indexer_revision,
+                now,
+                domain(media)
+            ],
         )
         .await?
         .next()
@@ -206,9 +216,19 @@ async fn source(
             skipped.push(skip("indexer_backoff"));
             continue;
         }
-        if c.query("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM provider_scope_tags WHERE provider_id=?1 AND media_type='tv')
-            OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
-                WHERE pt.provider_id=?1 AND pt.media_type='tv' AND st.series_id=?2)",params![indexer.to_string(),series]).await?.next().await?.is_none() {
+        if c
+            .query(
+                &format!(
+                    "SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM provider_scope_tags WHERE provider_id=?1 AND media_type=?2)
+            OR EXISTS(SELECT 1 FROM provider_scope_tags pt WHERE pt.provider_id=?1 AND pt.media_type=?2 AND EXISTS({owned}))"
+                ),
+                params![indexer.to_string(), domain(media), owner],
+            )
+            .await?
+            .next()
+            .await?
+            .is_none()
+        {
             skipped.push(skip("tag_mismatch"));
             continue;
         }
@@ -216,7 +236,7 @@ async fn source(
             .selection_plan(
                 c,
                 source.indexer_id,
-                &MediaTarget::Episode(episode),
+                target,
                 crate::providers::ClientSelection::Default {},
                 true,
                 now,
@@ -244,7 +264,7 @@ async fn source(
         }
     }
     // Every configured indexer was refused. A reason that clears on its own makes this an
-    // outage to retry; permanent reasons cannot serve this series at all.
+    // outage to retry; permanent reasons cannot serve this title at all.
     if skipped.iter().any(|s| transient(&s.reason)) {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -252,6 +272,81 @@ async fn source(
         ));
     }
     Err(Error(StatusCode::CONFLICT, "search_source_unavailable"))
+}
+
+/// Queue one automatic search for a movie with the source selection series searches use.
+/// `background` applies the rules of a search nobody asked for by hand: an unmonitored or not yet
+/// available movie is skipped. Returns the active search when there already is one.
+pub(crate) async fn admit_movie(
+    c: &Connection,
+    client: &RefreshClient,
+    movie: i64,
+    background: bool,
+) -> Result<Option<Uuid>> {
+    if !(1..=MAX_REVISION).contains(&movie) {
+        return Err(bad());
+    }
+    let timestamp = now()?;
+    let row = c
+        .query(
+            "SELECT m.monitored,l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release
+             FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id
+             LEFT JOIN library_settings l ON l.movie_id=m.id WHERE m.id=?",
+            [movie],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::NOT_FOUND, "search_target_not_found"))?;
+    if background {
+        let text = |i| row.get::<Option<String>>(i);
+        let (minimum, cinema, digital, physical) = (text(1)?, text(2)?, text(3)?, text(4)?);
+        let facts = crate::search::MovieReleaseFacts {
+            minimum: minimum.as_deref(),
+            cinema: cinema.as_deref(),
+            digital: digital.as_deref(),
+            physical: physical.as_deref(),
+        };
+        let delay = crate::search::movie_availability_delay(c)
+            .await
+            .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"))?;
+        if row.get::<i64>(0)? != 1
+            || delay.is_some_and(|days| !crate::search::movie_available(&facts, timestamp, days))
+        {
+            return Ok(None);
+        }
+    }
+    if let Some(active) = c
+        .query(
+            "SELECT id FROM search_commands WHERE media_type='movies' AND requested_movie_id=? AND mode='automatic'
+             AND status IN ('queued','running','retry_wait') ORDER BY created_at LIMIT 1",
+            [movie],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        return Ok(Some(uuid(active.get(0)?)?));
+    }
+    let target = MediaTarget::Movie(movie);
+    let (source, _) = source(c, client, movie, &target, timestamp).await?;
+    if command_capacity(c).await? >= MAX_COMMANDS {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+    }
+    let id = Uuid::new_v4();
+    let captured = identity(c, &target).await?;
+    insert(
+        c,
+        id,
+        SearchMode::Automatic,
+        &target,
+        &captured,
+        source,
+        CommandPriority::Normal,
+        timestamp,
+    )
+    .await?;
+    Ok(Some(id))
 }
 
 pub(crate) async fn admit(
@@ -291,7 +386,8 @@ pub(crate) async fn admit(
         return Ok(group);
     }
     let first=c.query("SELECT id FROM episodes WHERE series_id=?1 AND (?2 IS NULL OR season=?2) ORDER BY id LIMIT 1",params![series,season]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_target_not_found"))?.get::<i64>(0)?;
-    let (source, skipped) = source(c, client, series, first, timestamp).await?;
+    let (source, skipped) =
+        source(c, client, series, &MediaTarget::Episode(first), timestamp).await?;
     let mut active = std::collections::BTreeSet::new();
     let mut rows=c.query("SELECT requested_episode_id FROM search_commands WHERE media_type='tv' AND status IN ('queued','running','retry_wait') LIMIT ?",[MAX_COMMANDS+1]).await?;
     while let Some(r) = rows.next().await? {

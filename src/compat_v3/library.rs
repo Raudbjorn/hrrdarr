@@ -891,61 +891,219 @@ fn settings(mut fields: Fields, editor: bool) -> Result<native::Patch> {
     serde_json::from_value(Value::Object(patch)).map_err(Failure::value)
 }
 
-fn create_input(
-    app: &Application,
-    mut fields: Fields,
-    provider: bool,
-) -> Result<(native::Create, i64)> {
-    if fields.remove("id").is_some_and(|value| value != 0) {
-        return Err(invalid());
-    }
-    let path = fields
-        .remove("path")
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .ok_or_else(invalid)?;
-    let title = fields
-        .remove("title")
-        .map(|value| value.as_str().map(str::to_owned).ok_or_else(invalid))
-        .transpose()?;
-    let year = fields
-        .remove("year")
-        .map(|value| value.as_i64().ok_or_else(invalid))
-        .transpose()?;
-    let tvdb_id = fields.remove("tvdbId").map(id_field).transpose()?;
-    let tmdb_id = fields.remove("tmdbId").map(id_field).transpose()?;
-    let imdb_id = fields
-        .remove("imdbId")
-        .map(|value| value.as_str().map(str::to_owned).ok_or_else(invalid))
-        .transpose()?;
-    if !fields.contains_key("qualityProfileId") {
-        return Err(invalid());
-    }
-    let external = match (app.domain, tvdb_id, tmdb_id) {
-        (MediaDomain::Tv, Some(id), None) | (MediaDomain::Movies, None, Some(id)) => id,
-        _ => return Err(invalid()),
+/// Resource fields clients echo from a lookup. The catalog supplies the facts and the server
+/// computes the rest, so a submitted value never has an effect.
+const READ_ONLY: [&str; 24] = [
+    "added",
+    "alternateTitles",
+    "certification",
+    "cleanTitle",
+    "folder",
+    "genres",
+    "images",
+    "keywords",
+    // Both profile fields come from older API versions.
+    "languageProfileId",
+    "lastSearchTime",
+    "originalLanguage",
+    "originalTitle",
+    "overview",
+    "popularity",
+    "profileId",
+    "profileName",
+    "ratings",
+    "remotePoster",
+    "runtime",
+    "sortTitle",
+    "statistics",
+    "status",
+    "titleSlug",
+    "website",
+];
+const TV_READ_ONLY: [&str; 14] = [
+    "airTime",
+    "aniListIds",
+    "ended",
+    "episodesChanged",
+    "firstAired",
+    "lastAired",
+    "malIds",
+    "network",
+    "nextAiring",
+    "previousAiring",
+    "tmdbId",
+    "tvMazeId",
+    "tvRageId",
+    "seasonCount",
+];
+const MOVIE_READ_ONLY: [&str; 16] = [
+    "collection",
+    "digitalRelease",
+    "folderName",
+    "hasFile",
+    "inCinemas",
+    "isAvailable",
+    "movieFile",
+    "movieFileId",
+    "physicalRelease",
+    "physicalReleaseNote",
+    "releaseDate",
+    "secondaryYear",
+    "secondaryYearSourceId",
+    "sizeOnDisk",
+    "studio",
+    "youTubeTrailerId",
+];
+
+/// A title to add. `under_root` marks a path that is only the root folder.
+struct Addition {
+    request: native::Create,
+    external: i64,
+    under_root: bool,
+    options: lookup::AddOptions,
+}
+
+fn create_input(app: &Application, mut fields: Fields, provider: bool) -> Result<Addition> {
+    let refuse = |property: &str, message: &str| {
+        Failure::because(
+            StatusCode::BAD_REQUEST,
+            "invalid_field",
+            message,
+            Some(property),
+        )
     };
+    let own: &[&str] = if app.is_tv() {
+        &TV_READ_ONLY
+    } else {
+        &MOVIE_READ_ONLY
+    };
+    for key in READ_ONLY.iter().chain(own) {
+        fields.remove(*key);
+    }
+    if app.is_tv()
+        && let Some(seasons) = fields.get_mut("seasons").and_then(Value::as_array_mut)
+    {
+        for season in seasons.iter_mut().filter_map(Value::as_object_mut) {
+            season.remove("images");
+        }
+    }
+    if fields.remove("id").is_some_and(|value| value != 0) {
+        return Err(refuse("id", "A new title cannot have an id"));
+    }
+    let mut text = |key: &str| match fields.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(refuse(key, "Expected text")),
+    };
+    let path = text("path")?.filter(|path| !path.trim().is_empty());
+    let root = text("rootFolderPath")?.filter(|path| !path.trim().is_empty());
+    let title = text("title")?;
+    let imdb_id = text("imdbId")?.filter(|id| !id.is_empty());
+    let (path, under_root) = match (path, root) {
+        (Some(path), _) => (path, false),
+        // Only the catalog names the folder, so a declaration without a provider needs a path.
+        (None, Some(root)) if provider => (root, true),
+        _ => {
+            return Err(refuse(
+                if provider { "rootFolderPath" } else { "path" },
+                "Send the root folder or the full path of the title",
+            ));
+        }
+    };
+    let year = match fields.remove("year") {
+        None | Some(Value::Null) => None,
+        // Upstream sends 0 for a title without a known year.
+        Some(value) => Some(
+            value
+                .as_i64()
+                .ok_or_else(|| refuse("year", "Expected a year"))?,
+        )
+        .filter(|year| *year != 0),
+    };
+    let key = if app.is_tv() { "tvdbId" } else { "tmdbId" };
+    let external = id_field(
+        fields
+            .remove(key)
+            .ok_or_else(|| refuse(key, "This id is required"))?,
+    )?;
+    if !fields.contains_key("qualityProfileId") {
+        return Err(refuse("qualityProfileId", "A quality profile is required"));
+    }
     let options = if provider {
         fields.remove("addOptions")
     } else {
         None
     };
     let mut patch = settings(fields, false)?;
-    if let Some(options) = options {
-        lookup::add_options(app, options, &mut patch)?;
-    }
-    Ok((
-        native::Create {
+    let options = match options {
+        Some(options) => lookup::add_options(app, options, &mut patch)?,
+        None => lookup::AddOptions::default(),
+    };
+    Ok(Addition {
+        request: native::Create {
             path,
             title,
             year,
-            tvdb_id,
-            tmdb_id,
+            tvdb_id: app.is_tv().then_some(external),
+            tmdb_id: (!app.is_tv()).then_some(external),
             imdb_id,
             metadata_id: None,
             settings: patch,
         },
         external,
-    ))
+        under_root,
+        options,
+    })
+}
+
+/// Refuse a known duplicate and an unknown root folder before asking the catalog, with the
+/// messages the pinned clients show to people.
+async fn check_addition(app: &Application, addition: &mut Addition) -> Result<()> {
+    let c = app.db.connect().await?;
+    let (sql, code, message, property) = if app.is_tv() {
+        (
+            "SELECT 1 FROM series WHERE tvdb_id=?",
+            "SeriesExistsValidator",
+            "This series has already been added",
+            "tvdbId",
+        )
+    } else {
+        (
+            "SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?",
+            "MovieExistsValidator",
+            "This movie has already been added",
+            "tmdbId",
+        )
+    };
+    let known = c.query(sql, [addition.external]).await?.next().await?;
+    if known.is_some() {
+        return Err(Failure::because(
+            StatusCode::BAD_REQUEST,
+            code,
+            message,
+            Some(property),
+        ));
+    }
+    if addition.under_root {
+        addition.request.path = c
+            .query(
+                "SELECT path FROM root_folders WHERE media_type=?1 AND rtrim(path,'/')=rtrim(?2,'/')",
+                libsql::params![app.media(), addition.request.path.trim()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(|| {
+                Failure::because(
+                    StatusCode::BAD_REQUEST,
+                    "RootFolderExistsValidator",
+                    "Root folder does not exist",
+                    Some("rootFolderPath"),
+                )
+            })?
+            .get(0)?;
+    }
+    Ok(())
 }
 
 async fn import_memberships(
@@ -960,7 +1118,7 @@ async fn import_memberships(
     }
     let requests = rows
         .into_iter()
-        .map(|row| create_input(&app, row, false).map(|(request, _)| request))
+        .map(|row| create_input(&app, row, false).map(|added| added.request))
         .collect::<Result<Vec<_>>>()?;
     let items = native::add_memberships(&app.db, app.domain, requests, i64::from(i32::MAX))
         .await
@@ -976,17 +1134,32 @@ async fn import_memberships(
 async fn add(
     State(app): State<Application>,
     client: lookup::Client,
+    searches: Option<axum::Extension<crate::providers::RefreshClient>>,
     raw: RawQuery,
     input: Body,
 ) -> Result<(StatusCode, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
-    let (request, external) = create_input(&app, body(input)?, client.is_some())?;
+    let mut addition = create_input(&app, body(input)?, client.is_some())?;
+    check_addition(&app, &mut addition).await?;
+    let Addition {
+        request,
+        external,
+        under_root,
+        options,
+    } = addition;
+    let searches = match searches.filter(|client| client.0.matches_database(&app.db)) {
+        // Say so before saving anything: this router has nothing to search with.
+        None if options.search => return Err(unavailable()),
+        client => client.filter(|_| options.search),
+    };
     let item = if let Some(axum::Extension(client)) = client {
         let selection = native::CatalogSelection {
             title: request.title,
             year: request.year,
             imdb_id: request.imdb_id,
             max_id: i64::from(i32::MAX),
+            under_root,
+            collection: options.collection,
         };
         native::add_selected(
             &app.db,
@@ -1006,6 +1179,9 @@ async fn add(
             .await
             .map_err(Failure::native)?
     };
+    if let Some(axum::Extension(client)) = searches {
+        lookup::search_added(&app, &client, item.id).await;
+    }
     let row =
         membership_output(&app, select("r.id", vec![item.id]), Some(wire_id(item.id)?)).await?;
     Ok((StatusCode::CREATED, row))
