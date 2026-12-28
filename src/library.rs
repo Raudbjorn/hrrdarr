@@ -383,8 +383,20 @@ pub struct Season {
     pub statistics: Statistics,
 }
 #[derive(Debug, Serialize, ts_rs::TS)]
+pub struct SeriesFacts {
+    pub overview: Option<String>,
+    pub first_aired: Option<String>,
+    pub next_airing: Option<String>,
+    pub network: Option<String>,
+    pub status: Option<String>,
+    pub genres: Vec<String>,
+}
+#[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "LibraryItem")]
 pub struct LibraryItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub series_facts: Option<SeriesFacts>,
     pub runtime: Option<i64>,
     pub tag_ids: Vec<i64>,
     pub id: i64,
@@ -1223,7 +1235,7 @@ async fn detail(
     let id = positive(raw.parse().map_err(|_| bad("Invalid library id"))?)?;
     let c = ctx.db.connect().await?;
     let tx = c.transaction().await?;
-    let item = fetch(
+    let mut item = fetch(
         &tx,
         ctx.domain,
         "r.id=?",
@@ -1236,6 +1248,34 @@ async fn detail(
     .await?
     .pop()
     .ok_or_else(missing)?;
+    if ctx.domain == Domain::Tv {
+        let row = tx.query(
+            "SELECT overview,first_aired,network,status,genres_json,imdb_id,
+             (SELECT air_date_utc FROM episodes WHERE series_id=?1 AND julianday(air_date_utc)>julianday('now')
+              ORDER BY julianday(air_date_utc),id LIMIT 1) FROM series WHERE id=?1",
+            [id],
+        ).await?.next().await?.ok_or_else(missing)?;
+        item.imdb_id = row.get(5)?;
+        item.series_facts = Some(SeriesFacts {
+            overview: row.get(0)?,
+            first_aired: row.get(1)?,
+            network: row.get(2)?,
+            status: row.get(3)?,
+            genres: row
+                .get::<Option<String>>(4)?
+                .map(|json| serde_json::from_str(&json))
+                .transpose()
+                .map_err(|_| {
+                    Error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "invalid_series_genres",
+                        "Invalid stored series genres",
+                    )
+                })?
+                .unwrap_or_default(),
+            next_airing: row.get(6)?,
+        });
+    }
     tx.commit().await?;
     Ok(Json(item))
 }
@@ -1354,6 +1394,7 @@ pub(crate) async fn fetch(
     let mut bytes = 1024;
     while let Some(r) = rows.next().await? {
         let item = LibraryItem {
+            series_facts: None,
             runtime: r.get(18)?,
             tag_ids: crate::tags::assigned(c, d, r.get(0)?)
                 .await

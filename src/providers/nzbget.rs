@@ -57,6 +57,8 @@ pub enum NzbgetTestWarning {
 }
 #[derive(Serialize, ts_rs::TS, Debug)]
 pub struct NzbgetTest {
+    #[serde(skip)]
+    pub(super) folders: Vec<(MediaDomain, Option<String>)>,
     pub nzbget_version: String,
     pub domains: Vec<MediaDomain>,
     pub warnings: Vec<NzbgetTestWarning>,
@@ -999,17 +1001,24 @@ pub async fn test_connection(
     if days > MAX_KEEP_HISTORY_DAYS {
         return Err(problem(NzbgetProblem::KeepHistoryOverMax));
     }
+    let mut folders = Vec::new();
     let mut domains = Vec::new();
     for domain in [MediaDomain::Tv, MediaDomain::Movies] {
         let Ok(configured) = scope(settings, domain) else {
             continue;
         };
-        if !listed
+        let Some(category) = listed
             .iter()
-            .any(|c| same_category(&c.name, &configured.category))
-        {
+            .find(|c| same_category(&c.name, &configured.category))
+        else {
             return Err(problem(NzbgetProblem::CategoryMissing));
-        }
+        };
+        folders.push((
+            domain,
+            remote_root(&category.dest_dir, None)
+                .ok()
+                .map(|(path, _)| rpc.redact(path)),
+        ));
         domains.push(domain);
     }
     // Authentication must also authorize reading jobs, and the lists must be within bounds.
@@ -1020,6 +1029,7 @@ pub async fn test_connection(
         warnings.push(NzbgetTestWarning::ShortHistoryRetention);
     }
     Ok(NzbgetTest {
+        folders,
         nzbget_version: rpc.redact(raw_version),
         domains,
         warnings,

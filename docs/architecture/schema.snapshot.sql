@@ -2597,7 +2597,8 @@ CREATE TABLE wanted_search_receipts (
  skipped_active INTEGER NOT NULL CHECK(typeof(skipped_active)='integer' AND skipped_active BETWEEN 0 AND 1024),
  admitted INTEGER NOT NULL CHECK(typeof(admitted)='integer' AND admitted BETWEEN 0 AND 1024),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
- expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991),
+ expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991), deferred INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(deferred)='integer' AND deferred BETWEEN 0 AND 4294967295),
  CHECK(matched=admitted+skipped_active),
  CHECK(expires_at>created_at)
 );
