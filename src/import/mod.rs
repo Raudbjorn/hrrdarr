@@ -728,19 +728,25 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     tx.commit().await?;
     status(db, &text).await
 }
-/// Applies the import policy to a manual import, whose file is chosen by the user.
-async fn policy_allows(c: &Connection, target: &MediaTarget, plan: &Plan) -> Result<()> {
+/// The import policy's reasons against the file of one planned import.
+async fn plan_vetoes(
+    c: &Connection,
+    target: &MediaTarget,
+    plan: &Plan,
+) -> Result<Vec<&'static str>> {
     let policy = crate::import_policy::read(c, media(target))
         .await
         .map_err(|_| Error::unavailable("import_policy_unavailable"))?;
-    let reasons = scan::policy_reasons(
+    scan::policy_reasons(
         policy,
         plan.source.clone(),
         plan.root.clone(),
         plan.source_size(),
     )
-    .await?;
-    match reasons.first() {
+    .await
+}
+async fn policy_allows(c: &Connection, target: &MediaTarget, plan: &Plan) -> Result<()> {
+    match plan_vetoes(c, target, plan).await?.first() {
         None => Ok(()),
         Some(&"working_folder") => Err(Error::conflict(
             "working_folder",
@@ -750,6 +756,15 @@ async fn policy_allows(c: &Connection, target: &MediaTarget, plan: &Plan) -> Res
             "minimum_free_space",
             "The library's filesystem would keep less free space than the import policy requires",
         )),
+    }
+}
+/// The import policy's reasons against starting a prepared import. An import that has already
+/// started has none.
+pub(crate) async fn start_vetoes(c: &Connection, opid: &str) -> Result<Vec<&'static str>> {
+    let rec = load(c, opid).await?;
+    match (rec.phase.as_str(), &rec.plan) {
+        ("preview", Some(plan)) => plan_vetoes(c, &rec.target, plan).await,
+        _ => Ok(Vec::new()),
     }
 }
 fn checked_text(row: &libsql::Row, index: i32, limit: usize) -> Result<Option<String>> {
@@ -1275,9 +1290,9 @@ async fn arm(db: &Database, opid: &str) -> Result<Record> {
             ));
         }
         owned::available(&c, opid, &rec.target, plan).await?;
-        // Earlier files of the same batch may have used the space since the preview. Downloads and
-        // scans have just checked their own policy.
-        if owned::facts(&c, opid).await?.is_none() && !scan_owned::is_scan(&c, opid).await? {
+        // Other imports may have used the space since the preview. Only the import that holds the
+        // permit measures what is really left. A scan has just checked its own policy.
+        if !scan_owned::is_scan(&c, opid).await? {
             policy_allows(&c, &rec.target, plan).await?;
         }
         // Reserve the non-preview phase with the marker so no rescan can enter after admission.

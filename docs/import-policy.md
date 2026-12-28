@@ -36,6 +36,9 @@ continues. The check is the same for copy, move and hardlink, as in Sonarr and R
 - Downloaded-folder scans reject the file and list the reason.
 - A completed download is blocked with `quality_rejected` and the reason. Its receipt page explains
   it. Retry the import after making space or changing the policy.
+  The policy is checked again when the import starts, because other imports may have used the space
+  while it waited. If it no longer fits, the import stays prepared, its receipt shows the reason, and
+  it is checked again every minute.
 - A manual import is refused with 409 and the reason as its code, at preview and again when it
   starts, because earlier files of the same batch may have used the space. The preview stays valid
   and can be started later.
