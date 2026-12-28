@@ -599,14 +599,24 @@ async fn settle_journal(
 /// storage failure may pass, and is retried from the journal.
 fn refusal(error: &libsql::Error) -> &'static str {
     const SQLITE_CONSTRAINT: i32 = 19;
-    match error {
-        libsql::Error::SqliteFailure(_, message) if message.contains("UNIQUE") => {
-            "destination_in_use"
+    let (constraint, message) = match error {
+        libsql::Error::SqliteFailure(code, message)
+        | libsql::Error::RemoteSqliteFailure(_, code, message) => {
+            (code & 0xff == SQLITE_CONSTRAINT, message.clone())
         }
-        libsql::Error::SqliteFailure(code, _) if code & 0xff == SQLITE_CONSTRAINT => {
-            "library_state_conflict"
+        // A remote database answers over HTTP, with the code's name in the text.
+        libsql::Error::Hrana(error) => {
+            let text = error.to_string();
+            (text.contains("SQLITE_CONSTRAINT"), text)
         }
-        _ => "storage_error",
+        _ => return "storage_error",
+    };
+    if message.contains("UNIQUE constraint failed") {
+        "destination_in_use"
+    } else if constraint {
+        "library_state_conflict"
+    } else {
+        "storage_error"
     }
 }
 /// Commit: DB paths, journal state, event row and counters together.
@@ -1313,6 +1323,43 @@ pub(super) async fn run(db: &Arc<Database>, command: RenameCommand) -> Result<()
     }
 }
 
+#[cfg(test)]
+#[test]
+fn constraints_are_told_from_passing_failures_on_every_backend() {
+    use libsql::Error::{Hrana, RemoteSqliteFailure, SqliteFailure};
+    let unique = "UNIQUE constraint failed: episode_files.path".to_owned();
+    let trigger = "replaced episode path requires retirement checkpoint".to_owned();
+    let http = |message: &str, code: &str| {
+        Hrana(format!("stream error: `Error {{ message: {message:?}, code: {code:?} }}`").into())
+    };
+    for (error, expected) in [
+        (SqliteFailure(2067, unique.clone()), "destination_in_use"),
+        (
+            SqliteFailure(1811, trigger.clone()),
+            "library_state_conflict",
+        ),
+        (
+            SqliteFailure(5, "database is locked".into()),
+            "storage_error",
+        ),
+        (
+            RemoteSqliteFailure(19, 2067, unique.clone()),
+            "destination_in_use",
+        ),
+        (
+            RemoteSqliteFailure(19, 1811, trigger.clone()),
+            "library_state_conflict",
+        ),
+        (http(&unique, "SQLITE_CONSTRAINT"), "destination_in_use"),
+        (
+            http(&trigger, "SQLITE_CONSTRAINT"),
+            "library_state_conflict",
+        ),
+        (http("database is locked", "SQLITE_BUSY"), "storage_error"),
+    ] {
+        assert_eq!(refusal(&error), expected, "{error}");
+    }
+}
 #[cfg(test)]
 #[tokio::test]
 async fn stalled_startup_returns_before_blocking_work_releases_its_permit() {
