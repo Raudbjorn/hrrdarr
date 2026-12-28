@@ -319,12 +319,14 @@ async fn upgrade_witness(
     // 0059 resolves client kind through provider_implementations: map only that predicate back
     // to the qBittorrent literal, and exclude the provider tables/guards it rebuilds (their rows
     // and constraints are covered by db::download_client_registry_tests).
+    // 0182 rebuilds processing_admit for tracking revisions, and 0188 rebuilds
+    // replaced_episode_file_path, so that a retained original follows its series.
     let mut result = witness_with_schema(c, &format!("SELECT type,name,tbl_name,replace(replace(replace(replace(replace(sql,'+(SELECT count(*) FROM rename_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),'+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),'+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),' IN (SELECT implementation FROM provider_implementations WHERE kind=''download_client'')','=''qbittorrent'''),', native_last_search_at INTEGER CHECK(native_last_search_at IS NULL OR (typeof(native_last_search_at)=''integer'' AND native_last_search_at BETWEEN 0 AND 9007199254740991))','') AS sql FROM ({PRESERVED_SCHEMA}) WHERE
         name IN ({predecessor_names}) AND
         NOT (type='table' AND name IN ('providers','provider_scopes','movie_collections','movie_collection_members')) AND
         name NOT IN ('cdh_scope_authority','provider_client_options_insert','provider_client_options_update','provider_scope_options_insert','provider_scope_options_update','provider_test_insert_owner','provider_test_update_owner') AND
         NOT (type='table' AND name IN ('import_journal','download_processing')) AND
-        name NOT IN ('processing_transition','rss_movie_target_owned','rss_episode_target_owned','same_path_admit') AND
+        name NOT IN ('processing_transition','rss_movie_target_owned','rss_episode_target_owned','same_path_admit','replaced_episode_file_path','processing_admit') AND
         tbl_name NOT IN ('download_client_tags','rss_client_attempts') AND name NOT IN (
         'rss_commands','search_commands','rss_schedules','rss_candidates',
         'rss_commands_active','rss_candidate_selection_identity','rss_schedules_selection',
@@ -620,7 +622,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         upgrade_before
     );
     // 0141 replaces single-episode admission with pack membership, and 0148
-    // extends client identity. Check their exact replacements separately.
+    // extends client identity. Check their exact replacements separately, with those of 0182 and 0188.
     assert_eq!(
         scalar(
             &c,
@@ -637,6 +639,14 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         (
             "rss_identity_closed",
             include_str!("../../migrations/0148_client_identity_facts.sql"),
+        ),
+        (
+            "processing_admit",
+            include_str!("../../migrations/0182_client_tracking.sql"),
+        ),
+        (
+            "replaced_episode_file_path",
+            include_str!("../../migrations/0188_retired_files_follow_series.sql"),
         ),
     ] {
         let sql: String = c

@@ -789,3 +789,23 @@ async fn an_interrupted_refresh_recovers_without_a_partial_snapshot() -> Result<
     assert_eq!(h.scalar(terminal).await, 20);
     Ok(())
 }
+
+#[tokio::test]
+async fn title_sort_ignores_leading_articles() -> Result<(), Error> {
+    let h = harness().await?;
+    seed(&h).await?;
+    let c = h.db.connect().await?;
+    c.execute_batch(&format!(
+        "INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at) VALUES
+           ('{LIST}','tmdb:601',601,601,'The Aardvark',2010,1),
+           ('{LIST}','tmdb:602',602,602,'A Zebra',2010,1);"
+    ))
+    .await?;
+    let ids = H::ids(&h.get("/api/v1/movies/discover?sort=title").await);
+    assert_eq!(
+        (ids.first(), ids.last()),
+        (Some(&601), Some(&602)),
+        "{ids:?}"
+    );
+    Ok(())
+}

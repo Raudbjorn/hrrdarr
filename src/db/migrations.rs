@@ -718,7 +718,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0207_v3_command_batches.sql"),
     ),
     (
+        "autotagging_tested_tags",
+        include_str!("../../migrations/0221_autotagging_tested_tags.sql"),
+    ),
+    (
         "system_health_scope",
-        include_str!("../../migrations/0217_system_health_scope.sql"),
+        include_str!("../../migrations/0239_system_health_scope.sql"),
     ),
 ];

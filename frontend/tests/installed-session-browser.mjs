@@ -133,7 +133,7 @@ async function check(origin, operation, application) {
     phase = 'sign out and reload';
     await button('Sign out').click();
     await button('Sign in').waitFor();
-    assert.ok(await page.evaluate(() => !sessionStorage.getItem('hrrdarr.session-proof')));
+    assert.ok(await page.evaluate(() => !localStorage.getItem('hrrdarr.session-proof')));
     await page.reload();
     await button('Sign in').waitFor();
   };
@@ -204,7 +204,7 @@ async function check(origin, operation, application) {
         headers: {
           Origin: origin,
           'X-Api-Key': clientKeys.get(application),
-          'X-CSRF-Token': await page.evaluate(() => sessionStorage.getItem('hrrdarr.session-proof')),
+          'X-CSRF-Token': await page.evaluate(() => localStorage.getItem('hrrdarr.session-proof')),
         },
         timeout: 10000, maxRedirects: 0,
       });
@@ -228,8 +228,23 @@ async function check(origin, operation, application) {
   }
   const library = page.getByLabel('Starting library');
   if (firstRun) {
-    phase = 'isolate tab state between two loopback origins';
-    const hasProof = () => page.evaluate(() => sessionStorage.getItem('hrrdarr.session-proof') !== null);
+    phase = 'share the session with a second tab';
+    const second = await context.newPage();
+    const inSecond = name => second.getByRole('button', { name, exact: true });
+    await second.goto(origin + '/#/settings/ui');
+    await inSecond('Sign out').waitFor();
+    assert.equal(await button('Sign out').isVisible(), true);
+    await inSecond('Sign out').click();
+    await button('Sign in').waitFor();
+    await page.getByRole('alert').filter({ hasText: 'Your session ended in another tab.' }).waitFor();
+    await field('Username').fill('owner');
+    await field('Password').fill(password);
+    await button('Sign in').click();
+    await inSecond('Sign out').waitFor();
+    await button('Sign out').waitFor();
+    await second.close();
+    phase = 'isolate the session proof between two loopback origins';
+    const hasProof = () => page.evaluate(() => localStorage.getItem('hrrdarr.session-proof') !== null);
     assert.equal(await hasProof(), true);
     const blank = createServer((_req, res) => res.writeHead(200, {'content-type':'text/html'}).end('<title>Other port</title>'));
     blank.listen(0, '127.0.0.1');

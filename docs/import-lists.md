@@ -258,14 +258,14 @@ connect / 5 s read timeouts, responses capped at 4 MiB (`resource_limit`), link-
 multicast address ranges refused at validation and again for every resolved address (DNS
 rebinding), at most 8 concurrent requests, 25 requests per fetch and a 90 s deadline for a whole
 fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `timeout`,
-`transport`, `server_error`, `rejected`, `redirect`, `host_denied`, `invalid_response`,
+`transport`, `server_error`, `rejected`, `redirect`, `host_denied`, `discontinued`, `invalid_response`,
 `resource_limit`, `unsupported`.
 
 | Implementation | Domains | Source |
 | --- | --- | --- |
 | `custom` | TV, movies | Any URL returning a JSON array of objects (`tvdb_id`/`tmdb_id`/`imdb_id`/`title`/`year`, snake_case or camelCase); optional bearer token. A non-array document or a present-but-malformed id fails the fetch. TV items without a TVDB id resolve by TMDb, then IMDb, through the catalog, never by title; ids that disagree stay unresolved. Items are keyed by their external id, so same-titled entries stay distinct. Six-hour minimum. |
 | `radarr_custom` | movies | A JSON movie list with a positive numeric TMDb `id` on every entry. Conflicting IDs or TV rows reject the feed. Twelve-hour minimum. |
-| `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. Movie lists may use an IMDb list (`ls…`) or watchlist (`ur…`) preset, which builds the `rss.imdb.com` URL and takes each IMDb id from the item title or link only; TV-titled items are skipped. DTDs are refused; size, nesting and node counts are bounded. Six-hour minimum for TV, twelve hours for movies (Radarr `RSSImport`). |
+| `rss` | TV, movies | RSS 2.0 / Atom feed. Release-style titles (`Show.Name.S01E01…`, `Movie.2020.1080p…`) are parsed to name+year; `Name (2020)` is split; an IMDb id in the link/guid/description becomes the identity. TV-titled items are skipped in movie lists. The `imdb_list` and `imdb_watchlist` presets are discontinued. DTDs are refused; size, nesting and node counts are bounded. Six-hour minimum for TV, twelve hours for movies (Radarr `RSSImport`). |
 | `trakt` | TV, movies | `popular`, `trending`, `anticipated`, `watched`, `recommended`, `boxoffice` (movies), user watchlist (with sort), watched history (TV: all, in progress or completed), collection, user list and `smart_list`. Watched and recommended take a weekly, monthly or all-time period; charts take years, rating, genre and (movies) certification filters, and TV user and named lists take years, rating and genres. Invalid combinations are refused on save and before each fetch. A full page that brings no new title fails the fetch. Smart Lists require a lowercase slug and an authorized list or static token. Every list polls at most every 12 hours. `client_id` (header `trakt-api-key`) plus, for private lists, either a device-authorized connection with automatic refresh or a **static** access token (`Authorization: Bearer`); see [Trakt authorization](#trakt-authorization). Optional `client_secret` (a secret) is sent to Trakt's authorization endpoints only: device-code creation, device polls and refreshes. Optional `redirect_uri` (default `urn:ietf:wg:oauth:2.0:oob`) is sent with refreshes only. Neither reaches the list API. |
 | `tmdb_tv_list` | TV | Choose exactly one public or account list ID. Mixed lists skip movies. Six-hour minimum. |
 | `tmdb_tv_discover` | TV | Filter by rolling air dates, genres, language, votes and networks. Six-hour minimum. |
@@ -273,7 +273,7 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | `tmdb_tv_account` | TV | TMDb v4 account favorites (0), rated (1), recommendations (2), watchlist (3). Six-hour minimum. |
 | `tmdb_movie_user` | movies | TMDb v4 user watchlist (1), recommendations (2), rated (3), favorites (4). Twelve-hour minimum. |
 | `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. Charts take minimum rating and votes, a US certification, genre include/exclude and original language; any filter switches to `/3/discover/movie` with rating or popularity sorting and three-month release windows for now playing and upcoming. Discover pages must echo their page number with stable totals; empty or repeated pages fail. v4 read token as bearer; at most 500 items (20 per page, 25 requests). Twelve-hour minimum. |
-| `imdb` | movies | The public CSV export of an `ls…` list (bounded RFC 4180 parser; TV rows skipped). Resolved to TMDb through the metadata catalog by IMDb id. Twelve-hour minimum. |
+| `imdb` | movies | Discontinued: IMDb closed its list export to other programs. |
 | `couchpotato` | movies | Peer origin, port, optional URL base and encrypted API key. Only active by default. Done and seeding releases are excluded. 30 minute minimum. |
 | `imdb_hosted` | movies | Radarr metadata charts (popular, top250) or public user watchlist (ur ID), 12 hour minimum. |
 | `stevenlu_hosted` | movies | Radarr metadata standard chart or IMDb, Metacritic or Rotten Tomatoes scores. 5 through 8, scaled to tens for the latter two. 12 hour minimum. |
@@ -284,6 +284,13 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | `anilist` | TV | A public user's anime list (GraphQL, no auth). Several list statuses combine in one query and each entry is rechecked; airing filters (finished, releasing, not yet released, cancelled, hiatus) default as upstream, and entries without an airing status are dropped. Movies/music formats skipped; resolved by exact title, and an ambiguous title stays unresolved. Twelve-hour minimum. |
 | `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token from PIN sign-in or a static token); TVDB/TMDb ids carried. The `anime` catalog keeps TV, ONA, OVA and special entries for TV lists and films for movie lists; an anime film without a TMDb id stays unresolved, as in Radarr. A series row's TMDb id is never used. Six-hour minimum. |
 | `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. A Sonarr list may copy each series' per-season monitoring from the source (`sync_season_monitoring`, read when the series is added; a source series with no seasons falls back to the list monitor). |
+
+A type or preset whose service closed has a `discontinued` reason in the schema, or is in its field's
+`discontinued_options`. A new list cannot use it (400 `import_list_discontinued`). A saved one can still be
+edited, disabled and removed; each sync and test fails with `discontinued` without a request, and what it
+added stays. IMDb closed `www.imdb.com/list/{id}/export` and `rss.imdb.com` (403 and 404 on 2026-12-28).
+Radarr dropped `ls…` lists for the same reason. `imdb_hosted` reads charts and watchlists through
+Radarr's metadata service instead.
 
 TV lists from TMDb keep the source TMDb ID and look up the TVDB ID for each title.
 A missing TVDB match leaves the title unresolved. If separate shows have the same
@@ -491,7 +498,7 @@ nav button and is mounted lazily.
 * The form shows a field only for the presets, list types and statuses that use it: the RSS feed URL
   or IMDb ID, the Trakt period, sorting, progress, filter, user and Smart List fields, the TMDb
   target ID or chart filters, and the AniList list statuses ticked for `multiple`. TV lists are not
-  offered the RSS IMDb presets or the Trakt box office. A hidden field keeps its value while the
+  offered the Trakt box office. A hidden field keeps its value while the
   form is open, but is not submitted, so saving an edit drops a stored value its list type ignores.
 * TV and movie tags load independently. If one catalog fails or contains invalid entries, the
   editor offers Retry for that domain, marks previously loaded choices as stale and shows any
@@ -560,8 +567,8 @@ are exercised in the browser only through Custom.
 * **No real third-party service was contacted.** Every provider is tested against an in-process
   fake that implements the request/response shape this code expects from each service's public
   API as understood by the implementer (not captured from the live service). Real-service drift
-  (field names, paging, rate limits, anti-bot measures — IMDb in particular may refuse the CSV
-  export to non-browser clients) is unobserved.
+  (field names, paging, rate limits, anti-bot measures) is unobserved, except that IMDb was seen to
+  refuse its list export and feeds.
 * **Plex, Simkl and MyAnimeList sign-in are verified against owned fakes only.** Assumed from
   service documentation, not observed: Simkl's PIN response and error shapes, MyAnimeList's token
   form fields, its plain-only PKCE and refresh-token rotation, and plex.tv's PIN expiry (`404`,
@@ -571,7 +578,7 @@ are exercised in the browser only through Custom.
   `original_language` accepts any two lowercase letters (Radarr uses a fixed list). Custom TV items
   resolve TMDb before IMDb and require both ids to agree (Sonarr tries IMDb first and takes the first
   match). A source Sonarr's season monitoring is read when a series is added, not stored in the
-  fetch snapshot. The RSS IMDb presets and `rss.imdb.com` were not checked live.
+  fetch snapshot.
 * **Trakt authorization is verified against an owned fake, not live Trakt.** The device flow,
   status codes and refresh rotation are implemented from Trakt's published OpenAPI document and
   authentication guide and exercised against an in-process fake that enforces single-use refresh
