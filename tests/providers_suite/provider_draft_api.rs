@@ -532,7 +532,9 @@ async fn draft_tests_preserve_state_bind_credentials_and_cover_all_providers() -
     )
     .await;
     assert_eq!(after["revision"], 2);
-    assert_eq!(after["test_status"], "never_tested");
+    // The rename retains the saved success while the bound draft is rejected.
+    assert_eq!(after["test_status"], "success");
+    assert_eq!(after["last_test"]["revision"], 2);
     // A protocol authentication failure cannot hide deletion of its revision-bound source while in flight.
     tokio::time::sleep(Duration::from_millis(110)).await;
     state.blocked.store(true, Ordering::SeqCst);
@@ -647,5 +649,98 @@ async fn movie_binding_to_tribler_is_rejected_before_an_indexer_probe() -> Resul
     assert_eq!(result["result"]["domains"], json!(["tv"]));
     server.abort();
     upstream.abort();
+    Ok(())
+}
+
+/// #289: a refused draft names the field and its rule, never the entered value.
+#[tokio::test]
+async fn refused_client_settings_name_the_field() -> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let key = Arc::new(providers::CredentialKey::from_hex(&"12".repeat(32)).unwrap());
+    let (address, server) = serve(db, Some(key)).await;
+    const LOCAL: &str = "http://127.0.0.1:9";
+    let client = |implementation: &str, endpoint: &str, tv: Value, movies: Value| json!({"implementation":implementation,"endpoint":endpoint,"tv":tv,"movies":movies});
+    let named = |category: &str| json!({"category":category});
+    let forced = |category: &str| json!({"category":category,"recent_priority":"force"});
+    let folders = |handoff: &str, watch: &str| json!({"implementation":"usenetblackhole","handoff_folder":handoff,"watch_folder":watch,"tv":named("tv"),"movies":null});
+    let none = || Value::Null;
+    let remote = "http://nas.example";
+    for (settings, field) in [
+        (
+            client("sabnzbd", LOCAL, named("5030,5040"), none()),
+            "TV download category:",
+        ),
+        (
+            client("sabnzbd", LOCAL, named("tv"), named("*")),
+            "Movie download category:",
+        ),
+        (
+            client("nzbget", LOCAL, named("a/b"), none()),
+            "TV download category:",
+        ),
+        (
+            client("nzbget", LOCAL, named("Media"), named("media")),
+            "Download category:",
+        ),
+        (
+            client("sabnzbd", LOCAL, named("same"), named("SAME")),
+            "Download category:",
+        ),
+        (
+            client("usenetdownloadstation", LOCAL, none(), named("Films")),
+            "Movie download category:",
+        ),
+        (
+            client("usenetdownloadstation", LOCAL, forced("tv"), none()),
+            "Priority:",
+        ),
+        (
+            client("nzbvortex", remote, named("tv"), none()),
+            "Endpoint:",
+        ),
+        (
+            client("nzbvortex", LOCAL, forced("tv"), none()),
+            "Priority:",
+        ),
+        (
+            client("sabnzbd", "ftp://nas.example", named("tv"), none()),
+            "Endpoint:",
+        ),
+        (client("sabnzbd", LOCAL, none(), none()), "Scopes:"),
+        (folders("/media/drop", "/media/drop/done"), "Folders:"),
+    ] {
+        let config = json!({"name":"Draft","enabled":false,"priority":1,"settings":settings});
+        for (path, body) in [
+            ("/api/v1/providers", config.clone()),
+            ("/api/v1/providers/test-draft", draft(config.clone(), None)),
+        ] {
+            let (code, error) = request(address, "POST", path, &body.to_string()).await;
+            assert_eq!(code, 400, "{error}");
+            assert_eq!(error["error"]["code"], "invalid_provider_config");
+            let message = error["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with(field), "{field} {message}");
+        }
+    }
+    // These clients always sign in, so a test without credentials says so before any request.
+    for implementation in [
+        "deluge",
+        "utorrent",
+        "downloadstation",
+        "usenetdownloadstation",
+        "hadouken",
+        "nzbvortex",
+    ] {
+        let settings = client(implementation, LOCAL, named("tv"), none());
+        let config = json!({"name":"Draft","enabled":false,"priority":1,"settings":settings});
+        let body = draft(config, None).to_string();
+        let (code, error) = request(address, "POST", "/api/v1/providers/test-draft", &body).await;
+        assert_eq!(code, 400, "{implementation} {error}");
+        assert_eq!(
+            error["error"]["code"], "provider_credentials_required",
+            "{implementation}"
+        );
+    }
+    server.abort();
     Ok(())
 }

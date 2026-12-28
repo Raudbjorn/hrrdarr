@@ -8,6 +8,7 @@ const origin=process.env.UI_URL;
 const fixture=JSON.parse(process.env.UI_FIXTURE_JSON);
 for(const url of [origin,fixture.api])assert.equal(new URL(url).hostname,'127.0.0.1');
 const token='browser-qbit-write-only-849';
+let rejectTest=false;
 const unexpected=[],reads=[];
 const server=createServer((request,response)=>{
   const url=new URL(request.url,'http://127.0.0.1');
@@ -24,7 +25,7 @@ const server=createServer((request,response)=>{
   if(request.method!=='GET'||!Object.hasOwn(replies,url.pathname)){
     unexpected.push([request.method,url.pathname]);return send(404,'Unsupported');
   }
-  if(request.headers.authorization!==`Bearer ${token}`)return send(403,'Authentication required');
+  if(rejectTest||request.headers.authorization!==`Bearer ${token}`)return send(403,'Authentication required');
   if(url.pathname==='/api/v2/torrents/info')reads.push(url.searchParams.get('category'));
   send(200,replies[url.pathname]);
 });
@@ -90,8 +91,18 @@ try {
   assert.equal(await field('Movie imported category').inputValue(),'done/films');
   assert.equal(await field('Movie prioritize first and last pieces').isChecked(),true);
   assert.equal(await select('TV initial state').inputValue(),'forced');
+  rejectTest=true;
+  await submit(button('Test saved provider'),'POST',`${itemPath}/test`,502);
+  await editor.getByText(/Saved test: failure/).waitFor();
+  rejectTest=false;
+  const failed=await get(itemPath);
+  const enabled=await submit(button('Save and enable'),'PUT',itemPath);
+  assert.equal(enabled.test_status,'failure');
+  assert.deepEqual(enabled.last_test,{...failed.last_test,revision:enabled.revision});
+  await page.getByText(/these settings failed their last test/).waitFor();
   await field('Movie imported category').fill('');
   const changed=await submit(button('Save and enable'),'PUT',itemPath);
+  assert.equal(changed.test_status,'never_tested','Changing the imported category invalidates the test');
   assert.deepEqual(changed.settings.tv,saved.settings.tv);
   assert.deepEqual(changed.settings.movies,{...saved.settings.movies,imported_category:null});assert.equal(changed.has_credentials,true);
   const probe=await submit(button('Test saved provider'),'POST',`${itemPath}/test`);

@@ -36,21 +36,22 @@
   const spec = $derived(clientSpec(clientKind));
   const clients = $derived(providers.filter(isDownloadClient));
   const indexers = $derived(providers.filter(isIndexer));
-  // One need for every library reads as one sentence; otherwise each names its own.
-  const missing = $derived.by(() => {
-    const needs = active.map(domain => ({ domain, need: missingForDownloads(providers, domain) }));
-    if (needs.length && needs.every(({ need }) => need === needs[0]?.need)) return needs[0]?.need ?? '';
-    return needs.filter(({ need }) => need).map(({ domain, need }) => `${need} for ${domainLabel(domain)}`).join(' and ');
-  });
 
   // Null until read, so the finish page never promises checks it has not seen.
   let schedules = $state<RssSchedule[] | null>(null);
-  const unchecked = $derived(schedules ? active.filter(domain => !checksReleases(providers, schedules ?? [], domain)) : []);
+  const unchecked = $derived(active.filter(domain => !checksReleases(providers, schedules ?? [], domain)));
+  // One need for every library reads as one sentence; otherwise each names its own.
+  const missing = $derived.by(() => {
+    const needs = unchecked.map(domain => ({ domain, need: missingForDownloads(providers, domain) }));
+    if (needs.length === active.length && needs.every(({ need }) => need === needs[0]?.need)) return needs[0]?.need ?? '';
+    return needs.filter(({ need }) => need).map(({ domain, need }) => `${need} for ${domainLabel(domain)}`).join(' and ');
+  });
   async function finish() {
     schedules = null;
     await go(4);
-    const found = await listRssSchedules();
-    if (!alive) return;
+    // Either may have changed in another tab since the wizard opened.
+    const [found, current] = await Promise.all([listRssSchedules(), loadProviders()]);
+    if (!alive || !current) return;
     if (found.ok) schedules = found.data; else error = `Could not read the release checks. ${found.error}`;
   }
 
@@ -346,14 +347,14 @@
       <dt>Download client</dt><dd>{clients.map(item => item.name).join(', ') || 'None yet'}</dd>
       <dt>Indexer</dt><dd>{indexers.map(item => item.name).join(', ') || 'None yet'}</dd>
     </dl>
-    {#if missing}
+    {#if !schedules}
+      <p>You can add titles now.</p>
+    {:else if missing}
       <p>You can add titles now. Downloads start once you have {missing}.</p>
     {:else if unchecked.length}
       <p>You can add titles now, but nothing checks for new {unchecked.map(domainLabel).join(' and ')} releases yet. Turn on a schedule under <a href={hashFor('rss')}>RSS</a>.</p>
-    {:else if schedules}
-      <p>Add a title and hrrdarr will download new releases as they appear.</p>
     {:else}
-      <p>You can add titles now.</p>
+      <p>Add a title and hrrdarr will download new releases as they appear.</p>
     {/if}
     <div class="actions">
       {#each active as domain, index (domain)}<button type="button" class:primary={index === 0} onclick={() => onclose(`#/add/${domain}`)}>{domain === 'tv' ? 'Add a series' : 'Add a movie'}</button>{/each}
@@ -368,9 +369,9 @@
 <style>
   .wizard{width:100%;max-width:42rem;margin:0 auto;padding:clamp(1rem,4vw,2rem);background:#fff;border:1px solid #cbd5de;border-radius:.5rem}
   h1{margin:0 0 .75rem;font-size:1.65rem;line-height:1.2}
-  .steps{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;margin:0 0 1.5rem;padding:0 0 .75rem;border-bottom:1px solid #d7e0e7;list-style-position:inside;color:#5b6e7c}
-  .steps [aria-current]{font-weight:700;color:#164f95}
-  .steps .done{color:#25633c}
+  .steps{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;margin:0 0 1.5rem;padding:0 0 .75rem;border-bottom:1px solid #d7e0e7;list-style-position:inside;color:var(--muted, #5b6e7c)}
+  .steps [aria-current]{font-weight:700;color:var(--link, #164f95)}
+  .steps .done{color:var(--success, #25633c)}
   form,.field{display:grid;gap:1rem;min-width:0}
   .field{gap:.4rem}
   label{display:grid;gap:.35rem;font-weight:600;min-width:0}
@@ -385,14 +386,14 @@
   .plain summary{cursor:pointer;font-weight:600;margin-bottom:.85rem}
   p{margin:0 0 1rem}
   form p{margin:0}
-  .hint{color:#455f72;font-size:.92rem}
+  .hint{color:var(--muted, #455f72);font-size:.92rem}
   .plain + .hint{margin-top:1rem}
-  .ok{color:#25633c;font-weight:600}
-  [role="alert"]{color:#9b271e}
+  .ok{color:var(--success, #25633c);font-weight:600}
+  [role="alert"]{color:var(--danger, #9b271e)}
   dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.5rem 1.25rem;margin:0 0 1.25rem}
   dt{font-weight:600}
   dd{margin:0;overflow-wrap:anywhere}
-  .skip-setup{margin:1.5rem 0 0;padding-top:.85rem;border-top:1px solid #d7e0e7;color:#455f72;font-size:.92rem}
-  .link{border:0;background:none;padding:.4rem .3rem .4rem 0;color:#164f95;text-decoration:underline}
+  .skip-setup{margin:1.5rem 0 0;padding-top:.85rem;border-top:1px solid #d7e0e7;color:var(--muted, #455f72);font-size:.92rem}
+  .link{border:0;background:none;padding:.4rem .3rem .4rem 0;color:var(--link, #164f95);text-decoration:underline}
   @media(max-width:480px){dl{grid-template-columns:minmax(0,1fr);gap:.15rem}dd{margin-bottom:.6rem}}
 </style>

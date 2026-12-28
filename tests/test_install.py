@@ -31,6 +31,9 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(installer.write_config(self.layout, None), 8760)
         self.assertEqual(installer.read_env(self.layout.env), first)
         self.assertEqual(installer.write_config(self.layout, 9000), 9000)
+        # The running service still uses the old port until the new files are in place.
+        self.assertEqual(installer.read_env(self.layout.env), first)
+        installer.save_port(self.layout, 9000)
         moved = installer.read_env(self.layout.env)
         self.assertEqual(moved, first | {"HRRDARR_BIND": "127.0.0.1:9000"})
         self.assertEqual(stat.S_IMODE(self.layout.env.stat().st_mode), 0o600)
@@ -63,6 +66,37 @@ class InstallTest(unittest.TestCase):
         ), self.assertRaises(OSError):
             installer.install(installer.parse(["--yes", "--no-open"]), self.layout)
         self.assertTrue(any("generated-secret" in line for line in said))
+
+    def test_a_failed_copy_leaves_the_running_port_recorded(self) -> None:
+        installer.write_config(self.layout, 8761)
+        with mock.patch.multiple(
+            installer,
+            check_host=mock.DEFAULT, check_port=mock.DEFAULT, build=mock.DEFAULT, quiet=lambda *_: True,
+            say=mock.DEFAULT, interview=mock.DEFAULT, install_files=mock.Mock(side_effect=OSError("disk full")),
+        ), self.assertRaises(OSError):
+            installer.install(installer.parse(["--yes", "--port", "9000"]), self.layout)
+        self.assertEqual(installer.configured_port(installer.read_env(self.layout.env)), 8761)
+
+    def test_a_rerun_without_an_administrator_is_not_reported_as_done(self) -> None:
+        self.layout.data.mkdir()
+        self.layout.database.touch()
+        api = mock.Mock(origin="http://127.0.0.1:1", wait=lambda: {"configured": False})
+        with mock.patch.multiple(
+            installer,
+            check_host=mock.DEFAULT, check_port=mock.DEFAULT, build=mock.DEFAULT, write_config=mock.DEFAULT,
+            install_files=mock.DEFAULT, save_port=mock.DEFAULT, start_service=mock.DEFAULT,
+            quiet=lambda *_: True, say=mock.DEFAULT, Api=lambda _: api,
+        ), self.assertRaisesRegex(installer.InstallError, "no administrator yet.*\\.setup"):
+            installer.install(installer.parse(["--yes"]), self.layout)
+
+    def test_a_lost_connection_does_not_stop_folder_registration(self) -> None:
+        said: list[str] = []
+        api = mock.Mock(call=mock.Mock(side_effect=[ConnectionRefusedError(), (201, {})]))
+        with mock.patch.object(installer, "say", said.append):
+            installer.register_media(api, self.root)
+        self.assertEqual(api.call.call_count, 2)
+        self.assertIn("did not answer", said[0])
+        self.assertTrue(said[1].startswith("  Movies:"))
 
     def test_a_library_without_its_key_is_refused(self) -> None:
         self.layout.data.mkdir()

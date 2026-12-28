@@ -108,6 +108,20 @@ test('community import rejects unknown semantics atomically, invalid values and 
  assert.equal(parseCommunityCustomFormat(JSON.stringify({name:'Wrong domain',specifications:[{name:'Pack',implementation:'ReleaseTypeSpecification',fields:{value:0}}]}),interchangeSchema('movies')).ok,false);
 });
 
+test('community import accepts the API list form of fields and still rejects unknown or repeated ones',()=>{
+ for(const media of ['tv','movies']) {
+  const contract=interchangeSchema(media);
+  for(const [implementation,condition,fields] of interchangeCases.filter(([,c])=>contract.conditions.some(x=>x.kind===c.kind))) {
+   const list=Object.entries(fields).map(([name,value],order)=>({order,name,label:'Label',value,type:'textbox',advanced:false}));
+   const result=parseCommunityCustomFormat(JSON.stringify({id:4,name:'API',specifications:[{name:'One',implementation,fields:list}]}),contract);
+   assert.equal(result.ok,true,`${media} ${implementation}: ${result.error}`);assert.deepEqual(result.data.specifications[0].condition,condition);
+  }
+  const attempt=fields=>parseCommunityCustomFormat(JSON.stringify({name:'API',specifications:[{name:'One',implementation:'SourceSpecification',fields}]}),contract);
+  assert.equal(attempt([{name:'value'}]).data.specifications[0].condition.value,0);
+  for(const fields of [[{name:'value',value:0},{name:'future',value:1}],[{name:'value',value:0},{name:'future'}],[{name:'value',value:0},{name:'value',value:1}],[{name:'value'},{name:'value',value:1}],[{value:0}],[null],['value'],[{name:'__proto__',value:{value:0}}]])assert.equal(attempt(fields).ok,false,JSON.stringify(fields));
+ }
+});
+
 test('community export rejects output expansion beyond the bounded interchange size',()=>{
  const many={name:'Bounded',include_when_renaming:false,specifications:Array.from({length:64},(_,i)=>({name:`Condition ${i}`,negate:false,required:false,condition:{kind:'release_title',pattern:'x'.repeat(1000)}}))};
  const exported=exportCommunityCustomFormat(many,interchangeSchema('tv'));

@@ -324,6 +324,29 @@ async fn fake_handler(
     if uri.path() == "/sync/collection" {
         return json!({"added":{"movies":1},"existing":{"movies":0},"updated":{"movies":0},"not_found":{"movies":[]}}).to_string().into_response();
     }
+    // Join and Pushsafer answer 2xx either way; the body decides (#293).
+    if uri.path() == "/_ah/api/messaging/v1/sendPush" {
+        let query = uri.query().unwrap_or_default();
+        let answer = if query.contains("apikey=bad-key") {
+            json!({"success":false,"errorMessage":"User Not Authenticated","userAuthError":false})
+        } else if query.contains("apikey=no-device") {
+            json!({"success":false,"errorMessage":"private-sentinel","userAuthError":false})
+        } else {
+            json!({"success":true})
+        };
+        return answer.to_string().into_response();
+    }
+    if uri.path() == "/api" {
+        let form = String::from_utf8_lossy(&body);
+        let (status, answer) = if form.contains("k=bad-key") {
+            (250, json!({"status":0,"error":"invalid key"}))
+        } else if form.contains("k=no-device") {
+            (250, json!({"status":0,"error":"private-sentinel"}))
+        } else {
+            (200, json!({"status":1,"success":"message transmitted"}))
+        };
+        return (StatusCode::from_u16(status).unwrap(), answer.to_string()).into_response();
+    }
     if uri.path().ends_with("/jsonrpc") {
         // HTTP 200 alone cannot distinguish a command acknowledgement from
         // an RPC error, or a receipt for another operation.
@@ -2681,6 +2704,15 @@ async fn email_refuses_cleartext_and_binds_saved_password_to_relay() {
             400
         );
     }
+    let mut invalid = draft.clone();
+    invalid["settings"]["cc"] = json!("hrr-test");
+    let (code, refused) = h.call("POST", "/api/v1/notifications", invalid).await;
+    assert_eq!(code, 400, "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "Cc: \"hrr-test\" is not an email address"
+    );
+    draft["settings"]["from"] = json!("hrrdarr <sender@example.com>");
     let (code, result) = h
         .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
         .await;
@@ -2783,6 +2815,35 @@ async fn media_server_tests_never_scan_and_validate_kodi_receipts() {
             .await;
         assert_eq!(result["results"][0]["error"], "invalid_receipt");
         assert!(!result.to_string().contains("private-sentinel"));
+    }
+}
+
+/// #293: a refusal inside an HTTP success is a failed delivery, not a delivered one.
+#[tokio::test]
+async fn push_services_that_refuse_with_a_success_status_fail() {
+    let h = harness().await;
+    for (implementation, secret) in [("join", "api_key"), ("pushsafer", "private_key")] {
+        for (key, expected) in [
+            ("bad-key", json!("authentication")),
+            ("no-device", json!("rejected")),
+            ("good-key", Value::Null),
+        ] {
+            let draft = input(
+                "Check",
+                implementation,
+                json!({}),
+                json!({ secret: key }),
+                json!({"movies":{}}),
+            );
+            let (code, result) = h
+                .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+                .await;
+            assert_eq!(code, 200, "{result}");
+            let row = &result["results"][0];
+            assert_eq!(row["error"], expected, "{implementation} {key}: {result}");
+            assert_eq!(row["status"] == "delivered", expected.is_null(), "{result}");
+            assert!(!result.to_string().contains("private-sentinel"));
+        }
     }
 }
 

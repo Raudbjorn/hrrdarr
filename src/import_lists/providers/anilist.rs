@@ -16,15 +16,15 @@ use serde_json::json;
 
 const ORIGIN: &str = "https://graphql.anilist.co";
 /// `multiple` imports the statuses ticked in [`LIST_STATUSES`].
-const STATUSES: &[&str] = &[
-    "all",
-    "current",
-    "planning",
-    "completed",
-    "paused",
-    "dropped",
-    "repeating",
-    "multiple",
+const STATUSES: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("current", "Current"),
+    ("planning", "Planning"),
+    ("completed", "Completed"),
+    ("paused", "Paused"),
+    ("dropped", "Dropped"),
+    ("repeating", "Repeating"),
+    ("multiple", "Multiple statuses"),
 ];
 /// (setting, list status, default) for `status = multiple`; defaults follow the reference.
 const LIST_STATUSES: &[(&str, &str, bool)] = &[
@@ -172,8 +172,8 @@ fn list_statuses(list: &ListRuntime) -> Result<Option<Vec<&'static str>>, FetchE
         }
         status => STATUSES
             .iter()
-            .find(|s| **s == status)
-            .map(|s| Some(vec![*s]))
+            .find(|(value, _)| *value == status)
+            .map(|(value, _)| Some(vec![*value]))
             .ok_or(FetchError::InvalidSettings),
     }
 }

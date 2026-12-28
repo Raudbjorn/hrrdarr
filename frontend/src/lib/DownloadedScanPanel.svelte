@@ -505,8 +505,8 @@
   .filter { display:flex;align-items:center;gap:.5rem;font-weight:600; }
   .filter select { width:auto; }
   .pagination { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem; }
-  .empty { color:#596b7b; }
+  .empty { color:var(--muted, #596b7b); }
   .tracked { display:grid;gap:.6rem;border:1px solid #cbd5de;padding:.75rem;min-width:0; }
-  dd a { color:#245ba8; }
+  dd a { color:var(--link, #245ba8); }
   @media(max-width:600px) { .scan-panel{padding:1rem;} dl{grid-template-columns:1fr;} dd{margin-bottom:.4rem;} article{padding:.75rem;} }
 </style>
