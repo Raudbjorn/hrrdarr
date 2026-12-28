@@ -22,7 +22,7 @@ use axum::{
 };
 use libsql::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 const SCAN_LIMIT: i64 = 10_000;
 const EPISODE_LIMIT: i64 = 1_000;
@@ -84,7 +84,7 @@ fn title_param(query: std::result::Result<Query<ParseQuery>, QueryRejection>) ->
     Ok(title)
 }
 
-#[derive(Debug, Serialize, ts_rs::TS)]
+#[derive(Clone, Debug, Serialize, ts_rs::TS)]
 pub struct MatchedSeries {
     pub id: i64,
     pub title: String,
@@ -102,7 +102,7 @@ pub struct TvParseResult {
     pub series: Option<MatchedSeries>,
     pub episodes: Vec<MatchedEpisode>,
 }
-#[derive(Debug, Serialize, ts_rs::TS)]
+#[derive(Clone, Debug, Serialize, ts_rs::TS)]
 pub struct MatchedMovie {
     pub id: i64,
     pub title: String,
@@ -115,34 +115,118 @@ pub struct MovieParseResult {
     pub movie: Option<MatchedMovie>,
 }
 
-/// Full-scan normalized-title match, same bounded-scan idiom as `search::decision`'s
-/// series match. Returns `None`, never an arbitrary pick, when zero or more than one
-/// series shares the normalized title (no alias/alternate-title data exists to
-/// disambiguate further; see docs/parse-api.md).
-async fn match_series(conn: &Connection, normalized_title: &str) -> Result<Option<MatchedSeries>> {
-    let mut rows = conn
-        .query("SELECT id,title FROM series ORDER BY id LIMIT 10001", ())
-        .await?;
-    let mut matches = Vec::new();
-    let mut scanned = 0i64;
-    while let Some(row) = rows.next().await? {
-        scanned += 1;
-        if scanned > SCAN_LIMIT {
-            return Err(scan_limit());
+/// The titles of one domain by their normalized form. Loading reads the whole bounded title
+/// list, so callers that match several releases load it once.
+pub(crate) struct Titles {
+    conn: Connection,
+    series: HashMap<String, Vec<MatchedSeries>>,
+    movies: HashMap<String, Vec<MatchedMovie>>,
+}
+impl Titles {
+    pub(crate) async fn load(db: &Database, tv: bool) -> std::result::Result<Self, Response> {
+        Self::read(db, tv)
+            .await
+            .map_err(IntoResponse::into_response)
+    }
+    async fn read(db: &Database, tv: bool) -> Result<Self> {
+        let mut titles = Self {
+            conn: db.connect().await?,
+            series: HashMap::new(),
+            movies: HashMap::new(),
+        };
+        let sql = if tv {
+            "SELECT id,title FROM series ORDER BY id LIMIT 10001"
+        } else {
+            "SELECT m.id,d.title,d.year FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id ORDER BY m.id LIMIT 10001"
+        };
+        let mut rows = titles.conn.query(sql, ()).await?;
+        let mut scanned = 0i64;
+        while let Some(row) = rows.next().await? {
+            scanned += 1;
+            if scanned > SCAN_LIMIT {
+                return Err(scan_limit());
+            }
+            let (id, title) = (row.get(0)?, row.get::<String>(1)?);
+            let key = parser::normalize(&title);
+            if tv {
+                let entry = titles.series.entry(key).or_default();
+                entry.push(MatchedSeries { id, title });
+            } else {
+                let year = row.get(2)?;
+                let entry = titles.movies.entry(key).or_default();
+                entry.push(MatchedMovie { id, title, year });
+            }
         }
-        let title: String = row.get(1)?;
-        if parser::normalize(&title) == normalized_title {
-            matches.push(MatchedSeries {
-                id: row.get(0)?,
-                title,
-            });
+        Ok(titles)
+    }
+    /// Returns `None`, never an arbitrary pick, when zero or more than one series shares the
+    /// normalized title (no alias/alternate-title data exists to disambiguate further; see
+    /// docs/parse-api.md).
+    fn match_series(&self, parsed: &ParsedRelease) -> Option<MatchedSeries> {
+        match self
+            .series
+            .get(&parser::normalize(&parsed.title))?
+            .as_slice()
+        {
+            [only] => Some(only.clone()),
+            _ => None,
         }
     }
-    Ok(if matches.len() == 1 {
-        matches.pop()
-    } else {
-        None
-    })
+    /// A single title match is returned regardless of year (a deliberate simplification versus
+    /// `search::decision`'s stricter `year`/`secondary_year` check on every candidate, see
+    /// docs/parse-api.md). When more than one title matches, `parsed.year` (always present on a
+    /// successful movie parse) disambiguates only if it selects exactly one of them; otherwise
+    /// the match stays ambiguous and `None` is returned rather than an arbitrary pick.
+    fn match_movie(&self, parsed: &ParsedRelease) -> Option<MatchedMovie> {
+        let matches = self.movies.get(&parser::normalize(&parsed.title))?;
+        if let [only] = matches.as_slice() {
+            return Some(only.clone());
+        }
+        let mut by_year = matches.iter().filter(|movie| movie.year == parsed.year);
+        let first = by_year.next()?;
+        by_year.next().is_none().then(|| first.clone())
+    }
+    async fn parse_tv(&self, title: String, parsed: ParsedRelease) -> Result<TvParseResult> {
+        let series = self.match_series(&parsed);
+        let mut episodes = Vec::new();
+        if let (Some(matched), Some(numbering)) = (&series, &parsed.numbering) {
+            episodes = match_episodes(&self.conn, matched.id, numbering).await?;
+        }
+        Ok(TvParseResult {
+            title,
+            parsed: Some(parsed),
+            series,
+            episodes,
+        })
+    }
+    pub(crate) async fn tv(&self, title: String) -> std::result::Result<TvParseResult, Response> {
+        match parser::parse(&title, true) {
+            Ok(parsed) => self
+                .parse_tv(title, parsed)
+                .await
+                .map_err(IntoResponse::into_response),
+            Err(_) => Ok(TvParseResult::unparsed(title)),
+        }
+    }
+    pub(crate) fn movie(&self, title: String) -> MovieParseResult {
+        let parsed = parser::parse(&title, false).ok();
+        let movie = parsed.as_ref().and_then(|parsed| self.match_movie(parsed));
+        MovieParseResult {
+            title,
+            parsed,
+            movie,
+        }
+    }
+}
+impl TvParseResult {
+    fn unparsed(title: String) -> Self {
+        Self {
+            title,
+            parsed: None,
+            series: None,
+            episodes: Vec::new(),
+        }
+    }
 }
 /// Resolves every numbering kind through the resolvers `search::decision` and the
 /// downloaded-file matcher already share, so this diagnostic cannot disagree with a real
@@ -265,53 +349,6 @@ async fn episodes_by_id(
     }
     Ok(result)
 }
-/// Full-scan normalized-title match against `movies`/`movie_metadata`, same bounded-scan
-/// idiom as above. A single title match is returned regardless of year (a deliberate
-/// simplification versus `search::decision`'s stricter `year`/`secondary_year` check on
-/// every candidate, see docs/parse-api.md). When more than one title matches, `parsed.year`
-/// (always present on a successful movie parse) disambiguates only if it selects exactly
-/// one of them; otherwise the match stays ambiguous and `None` is returned rather than an
-/// arbitrary pick.
-async fn match_movie(conn: &Connection, parsed: &ParsedRelease) -> Result<Option<MatchedMovie>> {
-    let normalized_title = parser::normalize(&parsed.title);
-    let mut rows = conn
-        .query(
-            "SELECT m.id,d.title,d.year FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id ORDER BY m.id LIMIT 10001",
-            (),
-        )
-        .await?;
-    let mut matches = Vec::new();
-    let mut scanned = 0i64;
-    while let Some(row) = rows.next().await? {
-        scanned += 1;
-        if scanned > SCAN_LIMIT {
-            return Err(scan_limit());
-        }
-        let title: String = row.get(1)?;
-        if parser::normalize(&title) == normalized_title {
-            matches.push(MatchedMovie {
-                id: row.get(0)?,
-                title,
-                year: row.get(2)?,
-            });
-        }
-    }
-    Ok(match matches.len() {
-        0 => None,
-        1 => matches.pop(),
-        _ => {
-            let mut by_year: Vec<_> = matches
-                .into_iter()
-                .filter(|m| m.year == parsed.year)
-                .collect();
-            if by_year.len() == 1 {
-                by_year.pop()
-            } else {
-                None
-            }
-        }
-    })
-}
 
 #[derive(Clone)]
 struct Context {
@@ -328,21 +365,15 @@ async fn parse_tv(
     query: std::result::Result<Query<ParseQuery>, QueryRejection>,
 ) -> Result<Json<TvParseResult>> {
     let title = title_param(query)?;
-    let parsed = parser::parse(&title, true).ok();
-    let mut series = None;
-    let mut episodes = Vec::new();
-    if let Some(parsed) = &parsed {
-        let conn = ctx.db.connect().await?;
-        series = match_series(&conn, &parser::normalize(&parsed.title)).await?;
-        if let (Some(matched), Some(numbering)) = (&series, &parsed.numbering) {
-            episodes = match_episodes(&conn, matched.id, numbering).await?;
+    // A title that does not parse needs no library read.
+    Ok(Json(match parser::parse(&title, true) {
+        Ok(parsed) => {
+            Titles::read(&ctx.db, true)
+                .await?
+                .parse_tv(title, parsed)
+                .await?
         }
-    }
-    Ok(Json(TvParseResult {
-        title,
-        parsed,
-        series,
-        episodes,
+        Err(_) => TvParseResult::unparsed(title),
     }))
 }
 async fn parse_movies(
@@ -350,37 +381,14 @@ async fn parse_movies(
     query: std::result::Result<Query<ParseQuery>, QueryRejection>,
 ) -> Result<Json<MovieParseResult>> {
     let title = title_param(query)?;
-    let parsed = parser::parse(&title, false).ok();
-    let movie = if let Some(parsed) = &parsed {
-        let conn = ctx.db.connect().await?;
-        match_movie(&conn, parsed).await?
-    } else {
-        None
-    };
-    Ok(Json(MovieParseResult {
-        title,
-        parsed,
-        movie,
+    Ok(Json(match parser::parse(&title, false) {
+        Ok(_) => Titles::read(&ctx.db, false).await?.movie(title),
+        Err(_) => MovieParseResult {
+            title,
+            parsed: None,
+            movie: None,
+        },
     }))
-}
-
-pub(crate) async fn tv_diagnostic(
-    db: Arc<Database>,
-    title: String,
-) -> std::result::Result<TvParseResult, StatusCode> {
-    parse_tv(State(Context { db }), Ok(Query(ParseQuery { title })))
-        .await
-        .map(|Json(v)| v)
-        .map_err(|e| e.0)
-}
-pub(crate) async fn movie_diagnostic(
-    db: Arc<Database>,
-    title: String,
-) -> std::result::Result<MovieParseResult, StatusCode> {
-    parse_movies(State(Context { db }), Ok(Query(ParseQuery { title })))
-        .await
-        .map(|Json(v)| v)
-        .map_err(|e| e.0)
 }
 
 #[cfg(test)]

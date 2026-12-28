@@ -2,6 +2,7 @@
 use super::{
     ClientRetryKind, Credentials, DownloadScope, ProviderSettings,
     http::{HttpError, HttpOperation, HttpRequestBody, HttpResponse},
+    seed_criteria::raised,
 };
 use crate::{api::MediaDomain, db::MediaTarget};
 use serde::{Deserialize, Serialize};
@@ -1858,6 +1859,10 @@ pub struct QbitOptions {
     pub ratio_limit: Option<f64>,
     pub seeding_minutes: Option<i64>,
     pub inactive_seeding_minutes: Option<i64>,
+    /// Limits of the indexer. They raise the release's own limits where the API has share
+    /// limits, and are left out where it has none.
+    pub preferred_ratio: Option<f64>,
+    pub preferred_minutes: Option<i64>,
 }
 /// A caller must persist target + identity + intent before invoking these external mutations.
 /// Category membership proves domain, not association with a particular episode/movie.
@@ -2889,7 +2894,7 @@ async fn submit_inner(
         identity,
         source,
         recent,
-        options,
+        mut options,
     } = prepared;
     let identities = identity.hashes;
     let mut session =
@@ -2900,6 +2905,15 @@ async fn submit_inner(
         configured.older_priority
     } == 1;
     session.validate_add_options(configured)?;
+    if session.version >= Version(2, 0, 1) {
+        options.ratio_limit = raised(options.ratio_limit, options.preferred_ratio);
+        let minutes = if configured.use_inactive_seeding_time {
+            &mut options.inactive_seeding_minutes
+        } else {
+            &mut options.seeding_minutes
+        };
+        *minutes = raised(*minutes, options.preferred_minutes);
+    }
     if (session.legacy && session.version < Version(1, 7, 0))
         || ((options.ratio_limit.is_some() || options.seeding_minutes.is_some())
             && session.version < Version(2, 0, 1))
