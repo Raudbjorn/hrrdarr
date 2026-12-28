@@ -22,7 +22,7 @@ use axum::{
     routing::{get, put},
 };
 use libsql::{Connection, Value, params};
-pub use removal::MembershipRemoval;
+pub use removal::{MembershipRemoval, RemovalOwner};
 pub(crate) use removal::{remove_memberships, retire_list_movie};
 use serde::{Deserialize, Serialize};
 use std::{

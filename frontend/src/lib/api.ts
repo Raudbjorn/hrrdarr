@@ -1330,3 +1330,22 @@ export async function cancelSystemTask(key: string, run: SystemTaskRun): Promise
   }
   return taskCommand(key + '/runs/' + run.id + '/cancel', {}, run.id);
 }
+
+export function removeLibrary(domain: MediaDomain, items: LibraryItem[], mode: FileDeletionMode | 'keep', exclude: boolean) {
+  const ids = items.map(item => item.id);
+  if (!fileDomain(domain) || !items.length || items.length > 200 || !ids.every(validId) ||
+      new Set(ids).size !== ids.length || items.some(item => item.media_type !== domain) ||
+      !['keep','recycle','permanent'].includes(mode)) return invalid<void>();
+  const owners = items.map(item => ({
+    id: item.id, path: item.path, external_id: domain === 'tv' ? item.tvdb_id : item.tmdb_id,
+    file_count: item.statistics.file_count,
+  }));
+  const files = owners.reduce((sum, item) => sum + item.file_count, 0);
+  if (mode !== 'keep' && (files < 1 || files > MAX_DELETE_FILES)) return invalidFiles<void>('Invalid file count.');
+  const body: import('./api.generated').MembershipRemoval = {
+    owners, exclude, delete_files: mode !== 'keep',
+    ...(mode === 'keep' ? {} : {mode}), ...(ids.length === 1 ? {} : {ids}),
+  };
+  return request<void>(`${collection(domain)}/${ids.length === 1 ? ids[0] : 'bulk'}`, body, 'DELETE', true,
+    mode === 'keep' ? REQUEST_TIMEOUT_MS : FILE_DELETE_TIMEOUT_MS * files);
+}

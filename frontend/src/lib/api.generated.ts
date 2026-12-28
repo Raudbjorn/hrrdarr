@@ -1143,7 +1143,7 @@ export type MediaInfoSubtitleStream = { language: string | null, format: string 
 
 export type MediaTarget = { "media_type": "episode", "id": number } | { "media_type": "movie", "id": number };
 
-export type MembershipRemoval = { delete_files: boolean, ids?: Array<number>, };
+export type MembershipRemoval = { delete_files: boolean, ids?: Array<number>, mode?: FileDeletionMode, exclude?: boolean, owners?: Array<RemovalOwner>, };
 
 export type MetadataCommand = { id: string, name: MetadataCommandName, target: MetadataRefreshTarget, external_id: number, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, records_updated: number, };
 
@@ -1676,6 +1676,8 @@ export type ReleaseSearchInput = { provider_id: string, provider_revision: numbe
 export type ReleaseSearchPage = { items: Array<EvaluatedRelease>, next_query: IndexerContinuation | null, };
 
 export type ReleaseTarget = { "media_type": "tv", series_id: number, episode_ids: Array<number>, } | { "media_type": "movies", movie_id: number, };
+
+export type RemovalOwner = { id: number, path: string, external_id: number | null, file_count: number, };
 
 export type RenameCommand = { id: string, name: RenameName, target: RenameTarget, expected_naming_revision: number | null, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, cancel_requested: boolean, items_renamed: number, items_unchanged: number, items_failed: number,
 /**
