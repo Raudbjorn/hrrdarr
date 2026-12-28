@@ -574,6 +574,7 @@ impl MetadataClient {
                 let id = parse_id(id)?;
                 return match self.series_in(id, language).await {
                     Ok(show) => Ok(vec![LookupResult {
+                        overview: excerpt(show.overview),
                         studio: show.network,
                         status: show.status,
                         images: show.images,
@@ -919,8 +920,6 @@ struct Show {
     title: String,
     first_aired: Option<String>,
     imdb_id: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    overview: Option<String>,
     seasons: Option<Vec<Season>>,
     episodes: Option<Vec<Episode>>,
     // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
