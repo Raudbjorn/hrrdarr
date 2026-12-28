@@ -976,8 +976,8 @@ struct TitleFolderQuery {
     title: String,
     year: Option<i64>,
 }
-/// The folder the saved format gives a title that is about to be added. `None` when no format is
-/// saved, or when it nests folders: adding a title creates one directory, never its parents.
+/// The folder that the saved format, or its default, gives a title that is about to be added. `None`
+/// when the format nests folders: adding a title creates one directory, never its parents.
 #[derive(Debug, Serialize, ts_rs::TS)]
 pub struct TitleFolder {
     pub folder: Option<String>,
@@ -1004,57 +1004,29 @@ async fn title_folder(
         return Err(bad("title must be 1 to 1024 bytes"));
     }
     let c = ctx.db.connect().await?;
-    let folder = new_title_folder(&c, tv, query.title, query.year).await?;
+    let domain = if tv {
+        crate::api::MediaDomain::Tv
+    } else {
+        crate::api::MediaDomain::Movies
+    };
+    let folder = plan::TitleFolders::read(&c, domain)
+        .await
+        .and_then(|folders| folders.name(&query.title, query.year));
+    let folder = match folder {
+        Ok(name) => Some(name),
+        Err(e) if e.1 == "title_folder_unavailable" => None,
+        Err(e) => {
+            return Err(Error {
+                status: e.0,
+                code: e.1,
+                message: e.2.into(),
+            });
+        }
+    };
     Ok(Json(TitleFolder {
         folder: folder.filter(|name| !name.contains('/')),
     }))
 }
-/// Render the saved folder format for a title that is not in the library yet. `None` when no
-/// usable format is saved; the result may name nested folders.
-pub(crate) async fn new_title_folder(
-    c: &Connection,
-    tv: bool,
-    title: String,
-    year: Option<i64>,
-) -> Result<Option<String>> {
-    let row = fetch(c, if tv { "tv" } else { "movies" }).await?;
-    // A legacy constant would suggest the same directory for every new title.
-    let (field, template) = if tv {
-        (TemplateField::SeriesFolder, &row.series_folder_format)
-    } else {
-        (TemplateField::MovieFolder, &row.movie_folder_format)
-    };
-    if validate_template(field, template).is_err() {
-        return Ok(None);
-    }
-    let colon = colon_from_db(&row.colon_replacement)?;
-    validate_common(colon, row.custom_colon_replacement.as_deref())?;
-    let config = RenderConfig {
-        replace_illegal_characters: row.replace_illegal_characters,
-        colon: colon_policy(colon, row.custom_colon_replacement.as_deref()),
-    };
-    if tv {
-        // Series folders take only title tokens, so the example's episode numbers never show.
-        let facts = render::EpisodeNamingFacts {
-            series_title: title,
-            ..example_episode_facts()
-        };
-        let format = row.series_folder_format.as_deref();
-        let facts = RenderFacts::Episode(&facts);
-        render_field(TemplateField::SeriesFolder, format, facts, &config)
-    } else {
-        let facts = render::MovieNamingFacts {
-            movie_title: title,
-            release_year: year,
-            edition: None,
-            ..example_movie_facts()
-        };
-        let format = row.movie_folder_format.as_deref();
-        let facts = RenderFacts::Movie(&facts);
-        render_field(TemplateField::MovieFolder, format, facts, &config)
-    }
-}
-
 async fn get_movies(State(ctx): State<Context>) -> Result<Json<MovieNamingConfig>> {
     let conn = ctx.db.connect().await?;
     Ok(Json(to_movie_resource(fetch(&conn, "movies").await?)?))

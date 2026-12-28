@@ -46,7 +46,7 @@ try {
           const q=url.searchParams.get('q')??'';
           const lists=url.searchParams.get('lists')!=='false';
           const items=current.filter(m=>m.title.includes(q)&&(lists||m.tmdb_id===3))
-            .map(m=>({...m,folder:m.title+' ('+m.year+')',list_count:m.tmdb_id===3?0:2,imdb_id:null,trending:m.tmdb_id!==2,popular:false,recommended:m.tmdb_id===3,recommended_by:m.tmdb_id===3?2:0}));
+            .map(m=>({...m,folder:m.title+' ('+m.year+')',folder_final:true,list_count:m.tmdb_id===3?0:2,imdb_id:null,trending:m.tmdb_id!==2,popular:false,recommended:m.tmdb_id===3,recommended_by:m.tmdb_id===3?2:0}));
           return route.fulfill({json:{items,total:items.length,limit:25,offset:0,feed:feed()}});
         }
         const body=request.postDataJSON();

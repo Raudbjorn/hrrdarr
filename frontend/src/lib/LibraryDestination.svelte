@@ -102,7 +102,7 @@
   // The parent's fields outlive this form: a late default must not land in the next title's.
   let alive=true;
   const join=(root:RootFolder,name:string)=>root.path.replace(/\/$/,'')+'/'+name;
-  // The saved folder format decides the name; until it answers, and without one, it is Title (Year).
+  // The saved folder format decides the name; until it answers, and for a nested format, it is Title (Year).
   async function applyFormat() {
     const named=await getTitleFolder(domain,title,year);
     if (!alive || !named.ok || !named.data.folder) return;

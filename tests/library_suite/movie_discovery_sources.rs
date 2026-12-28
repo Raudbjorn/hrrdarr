@@ -657,6 +657,37 @@ async fn discovery_batches_guard_revision_defaults_replays_and_searches() -> Res
         .await,
         0
     );
+
+    // A list can hold a stand-in title without a year. The folder follows the catalog (#452).
+    c.execute(
+        &format!("INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,updated_at) VALUES('{LIST}','tmdb:507',9,507,'TMDb 507',1)"),
+        (),
+    )
+    .await?;
+    let page = h.get(&format!("{feed}?q=TMDb%20507")).await;
+    assert_eq!(page["items"][0]["folder_final"], false, "{page}");
+    let listed = add(
+        json!([{"tmdb_id":507,"title":"TMDb 507","year":null}]),
+        json!({}),
+    );
+    let before = movies().await;
+    let (status, unknown) = h.call("POST", feed, Some(listed.clone())).await;
+    assert_eq!(
+        (status, &unknown["error"]["code"]),
+        (422, &json!("discovery_movie_unknown"))
+    );
+    assert_eq!(movies().await, before);
+    h.peer.lock().unwrap()["known"]["507"] = film(507, "Real: Name", 2007);
+    let (status, result) = h.call("POST", feed, Some(listed)).await;
+    assert_eq!(status, 200, "{result}");
+    let (_, item) = h
+        .call(
+            "GET",
+            &format!("/api/v1/movies/{}", result["added"][0]),
+            None,
+        )
+        .await;
+    assert_eq!(item["path"], "/films/2007 Real Name");
     Ok(())
 }
 

@@ -600,7 +600,7 @@ async fn formats_that_cannot_identify_an_item_are_refused_and_older_ones_reporte
         "",
     )
     .await;
-    assert_eq!((status, suggestion), (200, json!({"folder":null})));
+    assert_eq!((status, suggestion), (200, json!({"folder":"Arrival"})));
     server.abort();
     let _ = server.await;
 }
@@ -613,9 +613,23 @@ async fn title_folder_applies_the_saved_folder_format() {
     let folder = async |route: &str, query: &str| {
         request(address, "GET", &format!("{route}/title-folder?{query}"), "").await
     };
-    for route in [TV_ROUTE, MOVIES_ROUTE] {
-        let (status, unset) = folder(route, "title=Arrival").await;
-        assert_eq!((status, unset), (200, json!({"folder":null})));
+    // Without a saved format, the form suggests the folder that a list would use (#452).
+    for (route, dated) in [
+        (TV_ROUTE, "Mission Impossible"),
+        (MOVIES_ROUTE, "Mission Impossible (1996)"),
+    ] {
+        for (query, expected) in [
+            ("title=Mission%3A%20Impossible&year=1996", json!(dated)),
+            ("title=Mission%3A%20Impossible", json!("Mission Impossible")),
+            ("title=...", json!(null)),
+        ] {
+            let (status, unset) = folder(route, query).await;
+            assert_eq!(
+                (status, unset),
+                (200, json!({"folder":expected})),
+                "{query}"
+            );
+        }
     }
     let mut body = fresh_tv_body(1);
     body["series_folder_format"] = json!("{Series Title} [tv]");

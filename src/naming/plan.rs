@@ -802,18 +802,16 @@ fn series_folder_name(
     render::render(template, RenderFacts::Episode(&facts), config)
 }
 
-/// Folder names for titles that are added without a person choosing the path.
+/// The one source of folder names for titles that are not in the library yet.
 pub(crate) struct TitleFolders {
     domain: MediaDomain,
     template: Template,
-    /// Used for a movie without a year when no format is saved, so that no empty brackets remain.
-    undated: Option<Template>,
-    replace: bool,
     colon: super::ColonReplacement,
     custom: Option<String>,
 }
 impl TitleFolders {
-    /// Reads the saved folder format of a domain, or its default when none is saved.
+    /// Reads the saved folder format of a domain. The default replaces a missing format, and one from
+    /// an older version that would name every title the same.
     pub(crate) async fn read(c: &Connection, domain: MediaDomain) -> Result<Self> {
         let (scope, column, field, default) = match domain {
             MediaDomain::Tv => (
@@ -829,25 +827,26 @@ impl TitleFolders {
                 "{Movie Title} ({Release Year})",
             ),
         };
-        let row = c.query(&format!("SELECT {column},replace_illegal_characters,colon_replacement,custom_colon_replacement FROM naming_settings WHERE domain=?"), [scope]).await?.next().await?.ok_or_else(storage)?;
-        let format = row.get::<Option<String>>(0)?;
-        let colon = super::colon_from_db(&row.get::<String>(2)?).map_err(|_| config_error())?;
-        let custom = row.get::<Option<String>>(3)?;
+        let row = c.query(&format!("SELECT {column},colon_replacement,custom_colon_replacement FROM naming_settings WHERE domain=?"), [scope]).await?.next().await?.ok_or_else(storage)?;
+        let format = row
+            .get::<Option<String>>(0)?
+            .filter(|format| super::validate_template(field, &Some(format.clone())).is_ok());
+        let colon = super::colon_from_db(&row.get::<String>(1)?).map_err(|_| config_error())?;
+        let custom = row.get::<Option<String>>(2)?;
         super::validate_common(colon, custom.as_deref()).map_err(|_| config_error())?;
-        let parse = |format| render::parse(field, format).map_err(|_| config_error());
-        let undated = domain == MediaDomain::Movies && format.is_none();
+        let template = render::parse(field, format.as_deref().unwrap_or(default))
+            .map_err(|_| config_error())?;
         Ok(Self {
             domain,
-            template: parse(format.as_deref().unwrap_or(default))?,
-            undated: undated.then(|| parse("{Movie Title}")).transpose()?,
-            replace: row.get::<i64>(1)? == 1,
+            template,
             colon,
             custom,
         })
     }
     pub(crate) fn name(&self, title: &str, year: Option<i64>) -> Result<String> {
         let config = RenderConfig {
-            replace_illegal_characters: self.replace,
+            // Without replacement, a title such as "Who Framed Roger Rabbit?" could not be added.
+            replace_illegal_characters: true,
             colon: super::colon_policy(self.colon, self.custom.as_deref()),
         };
         let name = match self.domain {
@@ -861,12 +860,14 @@ impl TitleFolders {
                     revision: None,
                     custom_formats: vec![],
                 };
-                let undated = self.undated.as_ref().filter(|_| year.is_none());
-                let template = undated.unwrap_or(&self.template);
-                render::render(template, RenderFacts::Movie(&facts), &config)
+                render::render(&self.template, RenderFacts::Movie(&facts), &config)
             }
         };
-        name.map_err(|_| {
+        let name = name.ok().and_then(|name| match year {
+            None if self.domain == MediaDomain::Movies => without_empty_brackets(name),
+            _ => Some(name),
+        });
+        name.ok_or_else(|| {
             err(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "title_folder_unavailable",
@@ -906,6 +907,25 @@ impl TitleFolders {
         }
         Ok(path)
     }
+}
+
+/// Drops the brackets that a format puts around a year the catalog does not know.
+fn without_empty_brackets(name: String) -> Option<String> {
+    const EMPTY: [&str; 3] = ["()", "[]", "{}"];
+    if !EMPTY.iter().any(|pair| name.contains(pair)) {
+        return Some(name);
+    }
+    let levels: Vec<_> = name
+        .split('/')
+        .map(|level| {
+            let level = EMPTY
+                .iter()
+                .fold(level.to_owned(), |level, pair| level.replace(pair, ""));
+            level.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .filter(|level| !level.is_empty())
+        .collect();
+    (!levels.is_empty()).then(|| levels.join("/"))
 }
 
 /// Preview the saved template with a provider title, without creating a move plan.
@@ -1344,6 +1364,33 @@ mod title_folder_tests {
             assert_eq!(
                 folders.name("...", None).unwrap_err().1,
                 "title_folder_unavailable"
+            );
+        }
+        c.execute("UPDATE naming_settings SET replace_illegal_characters=0,revision=revision+1 WHERE domain='movies'", ()).await.unwrap();
+        let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        assert_eq!(folders.name("Who?", Some(1988)).unwrap(), "Who (1988)");
+        // A saved format leaves no empty brackets either, and a fixed name is never reused.
+        for (format, undated) in [
+            (
+                "{Movie Title} ({Release Year})",
+                Some("Avengers Infinity War"),
+            ),
+            (
+                "({Release Year}) {Movie Title} [film]",
+                Some("Avengers Infinity War [film]"),
+            ),
+            (
+                "[{Release Year}]/{Movie Title}",
+                Some("Avengers Infinity War"),
+            ),
+            ("Films", Some("Avengers Infinity War")),
+        ] {
+            c.execute("UPDATE naming_settings SET movie_folder_format=?,revision=revision+1 WHERE domain='movies'", [format]).await.unwrap();
+            let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+            assert_eq!(
+                folders.name(title, None).ok().as_deref(),
+                undated,
+                "{format}"
             );
         }
         c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Release Year} - {Movie Title}',colon_replacement='dash',revision=revision+1 WHERE domain='movies';

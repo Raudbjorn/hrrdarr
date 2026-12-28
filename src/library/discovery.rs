@@ -22,6 +22,9 @@ pub struct DiscoveryMovie {
     pub year: Option<i64>,
     pub imdb_id: Option<String>,
     pub folder: String,
+    /// False when only a list knows the movie: `folder` then follows the list's title and year, and
+    /// adding the movie names it from the catalog.
+    pub folder_final: bool,
     pub list_count: usize,
     /// Remote sources that currently offer this movie, from the feed snapshot.
     pub trending: bool,
@@ -32,6 +35,10 @@ pub struct DiscoveryMovie {
     #[serde(skip)]
     #[ts(skip)]
     pub(crate) lists: Vec<String>,
+    /// The catalog's title and year, when a library or feed record has them.
+    #[serde(skip)]
+    #[ts(skip)]
+    catalog: Option<(String, Option<i64>)>,
     #[serde(skip)]
     #[ts(skip)]
     pub(crate) existing: bool,
@@ -159,6 +166,8 @@ const FEED: &str = "WITH listed AS (
  SELECT x.tmdb_id, coalesce(d.title,i.title,f.title) AS title,
  CASE WHEN d.id IS NOT NULL THEN d.year WHEN i.list_id IS NOT NULL THEN i.year ELSE f.year END AS year,
  CASE WHEN d.id IS NOT NULL THEN d.imdb_id WHEN i.list_id IS NOT NULL THEN i.imdb_id ELSE f.imdb_id END AS imdb_id,
+ coalesce(d.title,f.title) AS catalog_title,
+ CASE WHEN d.id IS NOT NULL THEN d.year ELSE f.year END AS catalog_year,
  coalesce(g.lists,'') AS lists, coalesce(g.list_count,0) AS list_count,
  f.trending_rank IS NOT NULL AS trending, f.popular_rank IS NOT NULL AS popular,
  f.recommendation_rank IS NOT NULL AS recommended, coalesce(f.recommended_by,0) AS recommended_by,
@@ -201,7 +210,7 @@ async fn query(
         .map_err(|_| bad("Invalid movie selection"))?;
     let sql=format!("{FEED}, filtered AS (SELECT * FROM candidates WHERE (?6 OR (existing=0 AND excluded=0)) AND (?7 IS NULL OR instr(lower(title),lower(?7))>0)),
  page AS (SELECT *,row_number() OVER (ORDER BY {order}) AS position FROM filtered ORDER BY {order} LIMIT ?8 OFFSET ?9)
- SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists,p.trending,p.popular,p.recommended,p.recommended_by,p.existing,p.excluded
+ SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists,p.trending,p.popular,p.recommended,p.recommended_by,p.existing,p.excluded,p.catalog_title,p.catalog_year
  FROM (SELECT count(*) AS n FROM filtered) totals LEFT JOIN page p ON true ORDER BY p.position");
     let flag = |value: bool| i64::from(value);
     let mut rows = c
@@ -232,6 +241,14 @@ async fn query(
         };
         let title = row.get::<String>(2)?;
         let year = row.get(3)?;
+        let catalog = row
+            .get::<Option<String>>(12)?
+            .map(|title| Ok::<_, Error>((title, row.get(13)?)))
+            .transpose()?;
+        let folder = match &catalog {
+            Some((title, year)) => folders.name(title, *year),
+            None => folders.name(&title, year),
+        };
         let lists: Vec<_> = row
             .get::<String>(5)?
             .split(',')
@@ -240,7 +257,9 @@ async fn query(
             .collect();
         items.push(DiscoveryMovie {
             tmdb_id,
-            folder: folders.name(&title, year).unwrap_or_default(),
+            folder: folder.unwrap_or_default(),
+            folder_final: catalog.is_some(),
+            catalog,
             title,
             year,
             imdb_id: row.get(4)?,
@@ -421,7 +440,7 @@ pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec
             .map(|r| r.tmdb_id.ok_or_else(changed))
             .collect::<Result<Vec<_>>>()?;
         let rows = candidates(&tx, &ids).await?;
-        let added = insert(&tx, &rows, requests, i64::from(i32::MAX), false).await?;
+        let added = insert(&tx, &rows, requests, i64::from(i32::MAX), None).await?;
         let movies = added.iter().map(|item| item.id).collect::<Vec<_>>();
         record(&tx, &movies, false, revision(&tx).await?).await?;
         Ok(added)
@@ -438,12 +457,47 @@ pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec
         }
     }
 }
+/// Catalog titles and years by TMDb ID.
+type Named = BTreeMap<i64, (String, Option<i64>)>;
+/// Looks up the movies of a selection that only a list knows. A folder is never named after the
+/// text of a list, which can lack the year or hold a stand-in title. Runs before the write.
+async fn look_up(ctx: &MetadataContext, movies: &[DiscoverySelection]) -> LookupHttp<Named> {
+    let ids: Vec<_> = movies.iter().map(|movie| movie.tmdb_id).collect();
+    let rows = async { candidates(&ctx.db.connect().await?, &ids).await }
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let unknown: Vec<_> = rows
+        .values()
+        .filter(|movie| movie.catalog.is_none())
+        .map(|movie| movie.tmdb_id)
+        .collect();
+    if unknown.is_empty() {
+        return Ok(Named::new());
+    }
+    let found: Named = ctx
+        .client
+        .bulk_movies(&unknown)
+        .await
+        .map_err(IntoResponse::into_response)?
+        .into_iter()
+        .map(|movie| (movie.tmdb_id, (movie.title, movie.year)))
+        .collect();
+    if unknown.iter().any(|id| !found.contains_key(id)) {
+        return Err(Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "discovery_movie_unknown",
+            "The metadata service does not know one of the selected movies. No movies were added.",
+        )
+        .into_response());
+    }
+    Ok(found)
+}
 async fn insert(
     c: &Connection,
     rows: &BTreeMap<i64, DiscoveryMovie>,
     requests: Vec<Create>,
     max_id: i64,
-    name_folders: bool,
+    found: Option<&Named>,
 ) -> Result<Vec<LibraryItem>> {
     let mut added = Vec::new();
     for mut request in requests {
@@ -460,17 +514,14 @@ async fn insert(
             return Err(changed());
         }
         request.imdb_id = movie.imdb_id.clone();
-        if name_folders {
+        if let Some(found) = found {
+            let (title, year) = movie
+                .catalog
+                .as_ref()
+                .or_else(|| found.get(&movie.tmdb_id))
+                .ok_or_else(changed)?;
             let root = &request.path;
-            request.path = title_path(
-                c,
-                Domain::Movies,
-                root,
-                &movie.title,
-                movie.year,
-                movie.tmdb_id,
-            )
-            .await?;
+            request.path = title_path(c, Domain::Movies, root, title, *year, movie.tmdb_id).await?;
         }
         let path = validate_create(Domain::Movies, &request)?;
         let item = create_record(c, Domain::Movies, &mut request, &path).await?;
@@ -520,17 +571,39 @@ async fn record(c: &Connection, movies: &[i64], search: bool, revision: i64) -> 
     Ok(searches)
 }
 pub(super) async fn change(
-    State(ctx): State<Context>,
+    State(ctx): State<MetadataContext>,
     q: RawQuery,
     payload: std::result::Result<Json<DiscoveryBatch>, JsonRejection>,
+) -> LookupHttp<Json<DiscoveryResult>> {
+    no_query(q).map_err(IntoResponse::into_response)?;
+    let batch = body(payload).map_err(IntoResponse::into_response)?;
+    let found = match &batch {
+        DiscoveryBatch::Add {
+            movies, revision, ..
+        } => {
+            let current = async { self::revision(&ctx.db.connect().await?).await }.await;
+            // The write checks this again. A stale selection needs no lookup.
+            if current.map_err(IntoResponse::into_response)? != *revision {
+                return Err(feed_changed().into_response());
+            }
+            look_up(&ctx, movies).await?
+        }
+        DiscoveryBatch::Exclude { .. } => Named::new(),
+    };
+    commit(&ctx.db, batch, &found)
+        .await
+        .map_err(IntoResponse::into_response)
+}
+async fn commit(
+    db: &Database,
+    batch: DiscoveryBatch,
+    found: &Named,
 ) -> Result<Json<DiscoveryResult>> {
-    no_query(q)?;
-    let batch = body(payload)?;
-    let c = ctx.db.connect().await?;
+    let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let result = apply(&tx, batch).await;
+    let result = apply(&tx, batch, found).await;
     match result {
         Ok(output) => {
             tx.commit().await?;
@@ -542,7 +615,7 @@ pub(super) async fn change(
         }
     }
 }
-async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult> {
+async fn apply(c: &Connection, batch: DiscoveryBatch, found: &Named) -> Result<DiscoveryResult> {
     let (selected, expected) = match &batch {
         DiscoveryBatch::Add {
             movies, revision, ..
@@ -636,7 +709,7 @@ async fn apply(c: &Connection, batch: DiscoveryBatch) -> Result<DiscoveryResult>
                     },
                 })
                 .collect();
-            let added = insert(c, &rows, requests, i64::MAX, true)
+            let added = insert(c, &rows, requests, i64::MAX, Some(found))
                 .await?
                 .into_iter()
                 .map(|item| item.id)

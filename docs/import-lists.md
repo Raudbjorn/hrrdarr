@@ -167,7 +167,7 @@ added concurrently cannot be raced past) and so does the **provenance row**
 requested). Deleting a list keeps the library records and nulls only the link (the name stays).
 The folder below the root follows the movie or series folder format of Settings → Naming, filled in
 with the catalog's title and year, never the list's. Without a saved format it is `Title (Year)` for
-movies, or `Title` when the year is unknown, and `Title` for series. If another title already uses
+movies and `Title` for series. Brackets around an unknown year are left out, also with a saved format. If another title already uses
 that folder, ` [tmdb-ID]` or ` [tvdb-ID]` is added, so two titles never share one. A format that gives
 no usable name fails the item with `title_folder_unavailable`. No directory is created (library paths
 are declarations), and existing titles keep their folders. The TV season monitor mode is applied to the seasons the catalog
@@ -606,7 +606,7 @@ are exercised in the browser only through Custom.
   "tag existing items", list
   physical cleanup and per-run confirmation of whole-library changes, snapshot import of
   existing lists/exclusions and a Sonarr-V3-wire-compatible
-  route. Folder names do not use the naming templates.
+  route.
 * **Anime title resolution is exact-title only.** MAL/AniList/Simkl-without-TVDB items that the
   metadata catalog does not match by exact normalised title (and year when known) stay
   `unresolved`; there is no anime-id mapping table. Season-specific anime entries commonly will not
@@ -728,7 +728,10 @@ conflict rolls back the entire batch. Replaying a batch after a lost response
 adds nothing. It returns 409 `discovery_changed` because the movies are already in
 the library, or 409 `discovery_feed_changed` if the feed was refreshed in between,
 since the revision is checked first. Exclusions apply to every movie import list. Native additions use the
-movie folder format, as import lists do, below the selected root. No folders are
+movie folder format, as import lists do, below the selected root. The title and year come from the
+catalog. A movie that only a list knows is looked up before the write. If the metadata service
+fails or does not know it (422 `discovery_movie_unknown`), nothing is added. Until then `folder` in
+the feed follows the list's text and `folder_final` is false. No folders are
 checked or created and no media is transferred. Every discovery addition records
 its provenance and feed revision in `movie_discovery_additions`.
 

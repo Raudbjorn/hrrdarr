@@ -494,10 +494,7 @@ pub fn router(db: Arc<Database>) -> Router {
             "/api/v1/movies/custom-filters/{id}",
             put(filters::save).delete(filters::remove),
         )
-        .route(
-            "/api/v1/movies/discover",
-            get(discovery::page).post(discovery::change),
-        )
+        .route("/api/v1/movies/discover", get(discovery::page))
         .route("/api/v1/movies/statistics", get(statistics))
         .route("/api/v1/movies", get(list::<false>).post(create))
         .route("/api/v1/movies/bulk", put(bulk).delete(removal::handle))
@@ -2349,6 +2346,10 @@ pub fn metadata_router(db: Arc<Database>, client: Arc<crate::metadata::MetadataC
                     get(metadata_search).post(selected_movie),
                 )
                 .route("/api/v1/movies/lookup/{id}", get(metadata_detail))
+                .route(
+                    "/api/v1/movies/discover",
+                    axum::routing::post(discovery::change),
+                )
                 .with_state(MetadataContext {
                     db,
                     client,
@@ -2844,17 +2845,10 @@ async fn add_inner(
         .await
         .map_err(|error| Error::from(error).into_response())?;
     if selection.as_ref().is_some_and(|s| s.under_root) {
-        let tv = domain == Domain::Tv;
-        let title = req.title.clone().unwrap_or_default();
-        // An unset format falls back to the default both reference applications ship.
-        let fallback = match req.year {
-            Some(year) if !tv => format!("{title} ({year})"),
-            _ => title.clone(),
-        };
-        let name = crate::naming::new_title_folder(&c, tv, title, req.year)
+        let name = crate::naming::plan::TitleFolders::read(&c, domain)
             .await
-            .map_err(IntoResponse::into_response)?
-            .unwrap_or_else(|| fallback.replace(['/', '\\', '\0'], " "));
+            .and_then(|folders| folders.name(req.title.as_deref().unwrap_or_default(), req.year))
+            .map_err(|e| Error(e.0, e.1, e.2).into_response())?;
         req.path = format!("{}/{name}", path.trim_end_matches('/'));
     }
     path = validate_create(domain, &req).map_err(IntoResponse::into_response)?;
