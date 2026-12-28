@@ -10,10 +10,10 @@ use serde::Deserialize;
 use serde_json::Map;
 
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn error(e: crate::qualities::Error) -> Failure {
-    Failure(e.into_response().status())
+    Failure::native(e)
 }
 fn positive(raw: &str) -> Result<i32> {
     let id = parse_id(raw)?;
@@ -81,7 +81,7 @@ impl Specification {
             name: self.name,
             negate: self.negate,
             required: self.required,
-            condition: serde_json::from_value(Value::Object(object)).map_err(|_| invalid())?,
+            condition: serde_json::from_value(Value::Object(object)).map_err(Failure::value)?,
         })
     }
 }
@@ -133,11 +133,11 @@ fn output(rule: native::Rule) -> Result<Value> {
     let mut specs = Vec::new();
     for spec in rule.specifications {
         let condition = serde_json::to_value(spec.condition)
-            .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
+            .map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
         let entry = schema
             .iter()
             .find(|e| condition["implementation"] == e.implementation)
-            .ok_or(Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
+            .ok_or(Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
         specs.push(json!({"id":wire_id(spec.id)?,"name":spec.name,"implementation":entry.implementation,"implementationName":entry.label,"negate":spec.negate,"required":spec.required,"fields":fields(entry,&condition)}));
     }
     let tags = rule
@@ -166,7 +166,7 @@ pub(super) async fn save_tags(
     path: Option<Path<String>>,
     body: std::result::Result<Json<Rule>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(rule) = body.map_err(|_| invalid())?;
+    let Json(rule) = body.map_err(Failure::json)?;
     let id = checked_id(path, rule.id)?;
     let input = native::Input {
         name: rule.name,
@@ -219,7 +219,7 @@ pub(super) async fn save_filter(
     path: Option<Path<String>>,
     body: std::result::Result<Json<custom_filters::Filter>, JsonRejection>,
 ) -> Result<(StatusCode, Json<custom_filters::Filter>)> {
-    let Json(filter) = body.map_err(|_| invalid())?;
+    let Json(filter) = body.map_err(Failure::json)?;
     let id = checked_id(path, filter.id)?;
     let saved = custom_filters::save(&app.db, app.domain, id, filter)
         .await

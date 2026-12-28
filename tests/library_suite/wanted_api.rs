@@ -2094,10 +2094,12 @@ async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
         .0,
         400
     );
-    assert_eq!(
-        request(&wire, "POST", route, Some(season.clone())).await.0,
-        409
-    );
+    // Like the pinned server, a search that selects nothing completes instead of failing (#336).
+    let (status, nothing) = request(&wire, "POST", route, Some(season.clone())).await;
+    assert_eq!(status, 201, "{nothing}");
+    assert_eq!(nothing["status"], "completed");
+    assert_eq!(nothing["body"], season);
+    assert_eq!(nothing["message"], "No monitored episode needs a search");
     let (status, row) = request(&wire, "POST", route, Some(series.clone())).await;
     assert_eq!(status, 201, "{row}");
     assert_eq!(row["body"], series);
@@ -2114,7 +2116,7 @@ async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
         .await,
         (201, row.clone())
     );
-    assert_eq!(get(&wire, route).await, json!([row]));
+    assert_eq!(get(&wire, route).await, json!([row, nothing]));
     assert_eq!(get(&wire, "/radarr/api/v3/command").await, json!([]));
     let other = path.replace("sonarr", "radarr");
     assert_eq!(request(&wire, "DELETE", &other, None).await.0, 404);
@@ -2138,4 +2140,345 @@ async fn v3_tv_search_commands_share_native_members_and_never_cross_mounts() {
     assert_eq!(specials["body"], season);
     assert_ne!(specials["id"], row["id"]);
     assert_eq!(search_rows(&c).await, 5);
+}
+
+/// Both applications search a title right after a client adds it that way.
+#[tokio::test]
+async fn v3_additions_queue_the_requested_search() {
+    use axum::{Json, routing::get as route};
+    use hrrdarr::{api::MediaDomain, metadata::MetadataClient, v3};
+    let app = app().await;
+    let profiles = [
+        profile(
+            &app.base,
+            "tv",
+            "Shows",
+            false,
+            json!({"kind":"quality","quality_id":7}),
+        )
+        .await,
+        profile(
+            &app.base,
+            "movies",
+            "Films",
+            false,
+            json!({"kind":"quality","quality_id":7}),
+        )
+        .await,
+    ];
+    let (catalog, _catalog) = serve(
+        axum::Router::new()
+            .route("/shows/en/101", route(async || {
+                Json(json!({"tvdbId":101,"title":"Signal","firstAired":"2020-01-01","runtime":30,"seasons":[{"seasonNumber":1}],
+                    "episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Aired","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"},
+                        {"tvdbId":502,"seasonNumber":1,"episodeNumber":2,"title":"Later","airDate":"2099-01-01","airDateUtc":"2099-01-01T12:00:00Z"}]}))
+            }))
+            .route("/movie/{id}", route(async |axum::extract::Path(id): axum::extract::Path<i64>| {
+                // The second film is not out yet, so an unattended search must leave it alone.
+                let digital = if id == 101 { "2020-01-01T00:00:00Z" } else { "2099-01-01T00:00:00Z" };
+                Json(json!({"tmdbId":id,"title":format!("Film {id}"),"year":2020,"digitalRelease":digital}))
+            })),
+    )
+    .await;
+    let catalog = format!("{catalog}/");
+    let metadata = std::sync::Arc::new(MetadataClient::with_origins(&catalog, &catalog).unwrap());
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies))
+            .layer(axum::Extension(metadata))
+            .layer(axum::Extension(app.client.clone())),
+    )
+    .await;
+    let c = app.db.connect().await.unwrap();
+    c.execute(
+        "INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0)",
+        (),
+    )
+    .await
+    .unwrap();
+    let film = |id: i64| {
+        json!({"tmdbId":id,"qualityProfileId":profiles[1],"path":format!("/films/{id}"),"monitored":true,
+            "minimumAvailability":"released","addOptions":{"searchForMovie":true}})
+    };
+    // Without an indexer the title is still added; there is only nothing to search with.
+    let (status, row) = request(&wire, "POST", "/radarr/api/v3/movie", Some(film(103))).await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(search_rows(&c).await, 0);
+    providers(&app).await;
+    let series = json!({"tvdbId":101,"qualityProfileId":profiles[0],"path":"/tv/Signal","monitored":true,
+        "seriesType":"standard","addOptions":{"monitor":"all","searchForMissingEpisodes":true}});
+    let (status, row) = request(&wire, "POST", "/sonarr/api/v3/series", Some(series)).await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(
+        search_rows(&c).await,
+        1,
+        "only the aired episode is searched"
+    );
+    for (id, total) in [(101, 2), (102, 2)] {
+        let (status, row) = request(&wire, "POST", "/radarr/api/v3/movie", Some(film(id))).await;
+        assert_eq!(status, 201, "{row}");
+        assert_eq!(search_rows(&c).await, total, "film {id}");
+    }
+}
+
+/// Every command name the pinned clients send reaches its native operation, in its own domain.
+#[tokio::test]
+async fn v3_commands_start_the_native_operation_they_name() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = app().await;
+    seed(&app).await;
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies))
+            .layer(axum::Extension(app.client.clone())),
+    )
+    .await;
+    let c = app.db.connect().await.unwrap();
+    let send = async |mount: &str, body: Value| {
+        let route = format!("/{mount}/api/v3/command");
+        request(&wire, "POST", &route, Some(body)).await
+    };
+    // An unusable search names the reason instead of a storage-style message.
+    let (status, refused) = send("radarr", json!({"name":"MoviesSearch","movieIds":[1]})).await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["errorCode"], "search_source_unavailable");
+    assert!(refused["message"].as_str().unwrap().contains("indexer"));
+    providers(&app).await;
+
+    // Explicit searches cover unmonitored titles; episode 1 and movie 1 stay separate targets.
+    for (mount, body, count) in [
+        (
+            "sonarr",
+            json!({"name":"EpisodeSearch","episodeIds":[1,7]}),
+            2,
+        ),
+        ("radarr", json!({"name":"MoviesSearch","movieIds":[1,4]}), 4),
+    ] {
+        let (status, row) = send(mount, body.clone()).await;
+        assert_eq!(status, 201, "{row}");
+        assert_eq!(row["name"], body["name"]);
+        assert_eq!(row["body"], body);
+        assert_eq!(row["status"], "queued");
+        assert_eq!(search_rows(&c).await, count);
+        // A repeat follows the active searches, and only their own command cancels them.
+        let (status, repeat) = send(mount, body).await;
+        assert_eq!(status, 201, "{repeat}");
+        assert_eq!(search_rows(&c).await, count);
+        let path = |row: &Value| format!("/{mount}/api/v3/command/{}", row["id"]);
+        assert_eq!(request(&wire, "DELETE", &path(&repeat), None).await.0, 200);
+        assert_eq!(get(&wire, &path(&row)).await, row);
+        let other = path(&row).replace(
+            mount,
+            if mount == "sonarr" {
+                "radarr"
+            } else {
+                "sonarr"
+            },
+        );
+        assert_eq!(request(&wire, "GET", &other, None).await.0, 404);
+        assert_eq!(request(&wire, "DELETE", &path(&row), None).await.0, 200);
+        let cancelled = get(&wire, &path(&row)).await;
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(cancelled["ended"].is_string());
+    }
+
+    // Bulk searches select monitored, wanted and available titles only.
+    c.execute("DELETE FROM search_commands", ()).await.unwrap();
+    let targets = async |column: &str| {
+        let sql = format!(
+            "SELECT coalesce(group_concat(t,','),'') FROM (SELECT {column} AS t FROM search_commands WHERE {column} IS NOT NULL ORDER BY t)"
+        );
+        c.query(&sql, ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap()
+    };
+    let missing = json!({"name":"MissingEpisodeSearch","seriesId":4});
+    let (status, row) = send("sonarr", missing).await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(row["status"], "completed");
+    assert_eq!(row["message"], "No monitored title needs a search");
+    assert_eq!(targets("requested_episode_id").await, "");
+    let (status, row) = send("radarr", json!({"name":"MissingMoviesSearch"})).await;
+    assert_eq!(status, 201, "{row}");
+    // Movie 2 is not released, movie 3 has no year and movie 4 is not monitored.
+    assert_eq!(targets("requested_movie_id").await, "1");
+    // Movies without release dates are not available yet, so a wanted one needs a date.
+    c.execute(
+        "UPDATE movie_metadata SET digital_release='2018-06-01 00:00:00' WHERE id=5",
+        (),
+    )
+    .await
+    .unwrap();
+    for (mount, name) in [
+        ("sonarr", "MissingEpisodeSearch"),
+        ("sonarr", "CutoffUnmetEpisodeSearch"),
+        ("radarr", "CutoffUnmetMoviesSearch"),
+    ] {
+        let before = search_rows(&c).await;
+        let (status, row) = send(mount, json!({"name":name})).await;
+        assert_eq!(status, 201, "{name}: {row}");
+        assert_eq!(row["status"], "queued", "{name}: {row}");
+        assert!(search_rows(&c).await > before, "{name}");
+    }
+    // Queued TV searches carry their scope, so an episode that stops being wanted is skipped.
+    let unscoped = "SELECT count(*) FROM search_commands s WHERE s.media_type='tv' AND NOT EXISTS(SELECT 1 FROM wanted_tv_scopes w WHERE w.command_id=s.id)";
+    let mut found = c.query(unscoped, ()).await.unwrap();
+    let count: i64 = found.next().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(count, 0);
+    // An open cursor would pin this connection to the rows it saw first.
+    drop(found);
+
+    let rows = async |table: &str| {
+        c.query(&format!("SELECT count(*) FROM {table}"), ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap()
+    };
+    // Unmonitored series: accepted, nothing searched, and the answer says why.
+    let (status, row) = send("sonarr", json!({"name":"SeriesSearch","seriesId":2})).await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(
+        row["message"],
+        "The series is not monitored, so nothing was searched"
+    );
+    let (tv, movies) = ("sonarr", "radarr");
+    for (mount, body, table) in [
+        (
+            tv,
+            json!({"name":"RenameSeries","seriesIds":[1]}),
+            "rename_commands",
+        ),
+        (
+            movies,
+            json!({"name":"RenameMovie","movieIds":[1]}),
+            "rename_commands",
+        ),
+        (
+            tv,
+            json!({"name":"RenameFiles","seriesId":1,"files":[1]}),
+            "rename_commands",
+        ),
+        (
+            tv,
+            json!({"name":"DownloadedEpisodesScan","path":"/done/show"}),
+            "downloaded_scan_commands",
+        ),
+        (
+            movies,
+            json!({"name":"DownloadedMoviesScan","path":"/done/film","importMode":"Move"}),
+            "downloaded_scan_commands",
+        ),
+        // No schedule exists; the RSS switch of the indexer is enough.
+        (tv, json!({"name":"RssSync"}), "rss_commands"),
+        (movies, json!({"name":"RssSync"}), "rss_commands"),
+        (tv, json!({"name":"CheckHealth"}), "health_commands"),
+        (
+            movies,
+            json!({"name":"RefreshCollections"}),
+            "collection_refresh_commands",
+        ),
+        (tv, json!({"name":"RefreshSeries"}), "system_task_passes"),
+        (
+            movies,
+            json!({"name":"refreshmovie","movieIds":[]}),
+            "system_task_passes",
+        ),
+    ] {
+        let before = rows(table).await;
+        let (status, row) = send(mount, body.clone()).await;
+        assert_eq!(status, 201, "{body}: {row}");
+        assert_eq!(rows(table).await, before + 1, "{body}");
+        let path = format!("/{mount}/api/v3/command/{}", row["id"]);
+        assert_eq!(get(&wire, &path).await, row);
+        let listed = get(&wire, &format!("/{mount}/api/v3/command")).await;
+        assert!(listed.as_array().unwrap().contains(&row), "{body}");
+        if table == "rename_commands" {
+            // One title has at most one rename waiting, and no worker runs here to finish it.
+            assert_eq!(request(&wire, "DELETE", &path, None).await.0, 200);
+            assert_eq!(get(&wire, &path).await["status"], "cancelled", "{body}");
+        }
+    }
+    // Work both applications may wait for is shared rather than repeated.
+    let (_, shared) = send(movies, json!({"name":"CheckHealth"})).await;
+    assert_eq!(rows("health_commands").await, 1);
+    let path = format!("/{movies}/api/v3/command/{}", shared["id"]);
+    assert_eq!(request(&wire, "DELETE", &path, None).await.0, 200);
+    assert_eq!(get(&wire, &path).await["status"], shared["status"]);
+
+    // Asking for a refresh that already runs on schedule hurries it along. It stays the schedule's.
+    let refresh = json!({"name":"RefreshMonitoredDownloads"});
+    let (status, own) = send(tv, refresh.clone()).await;
+    assert_eq!((status, rows("commands").await), (201, 1), "{own}");
+    let path = format!("/{tv}/api/v3/command/{}", own["id"]);
+    assert_eq!(request(&wire, "DELETE", &path, None).await.0, 200);
+    assert_eq!(get(&wire, &path).await["status"], "cancelled");
+    let scheduled = uuid::Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO commands(id,name,provider_id,media_type,provider_revision,priority,status,attempts,next_attempt_at,created_at,items_observed,origin,manual_bypass)
+         SELECT ?,name,provider_id,media_type,provider_revision,priority,'queued',0,created_at,created_at,0,'automatic',0 FROM commands",
+        [scheduled.as_str()],
+    )
+    .await
+    .unwrap();
+    let (status, followed) = send(tv, refresh).await;
+    assert_eq!((status, rows("commands").await), (201, 2), "{followed}");
+    let path = format!("/{tv}/api/v3/command/{}", followed["id"]);
+    assert_eq!(request(&wire, "DELETE", &path, None).await.0, 200);
+    let mut found = c
+        .query(
+            "SELECT status,manual_bypass FROM commands WHERE id=?",
+            [scheduled],
+        )
+        .await
+        .unwrap();
+    let found = found.next().await.unwrap().unwrap();
+    assert_eq!(found.get::<String>(0).unwrap(), "queued");
+    assert_eq!(found.get::<i64>(1).unwrap(), 1);
+
+    // A backup needs the signed-in administrator, whom this router never has.
+    let (status, row) = send(tv, json!({"name":"backup"})).await;
+    assert_eq!(status, 403, "{row}");
+    assert_eq!(rows("backup_commands").await, 0);
+
+    // Nothing configured is a completed command, not an error.
+    c.execute("UPDATE provider_scopes SET enable_rss=0", ())
+        .await
+        .unwrap();
+    for name in ["ImportListSync", "RssSync"] {
+        let (status, row) = send(tv, json!({"name":name})).await;
+        assert_eq!(status, 201, "{row}");
+        assert_eq!(row["status"], "completed", "{row}");
+        assert!(row["message"].is_string());
+    }
+    for (mount, body, property) in [
+        (tv, json!({"name":"MoviesSearch","movieIds":[1]}), "name"),
+        (tv, json!({"name":"Unknown"}), "name"),
+        (tv, json!({"name":"EpisodeSearch"}), "episodeIds"),
+        (
+            tv,
+            json!({"name":"EpisodeSearch","episodeIds":[1,1]}),
+            "episodeIds",
+        ),
+        (movies, json!({"name":"RssSync","indexer":1}), "indexer"),
+        (movies, json!({"name":"DownloadedMoviesScan"}), "path"),
+    ] {
+        let (status, row) = send(mount, body.clone()).await;
+        assert_eq!(status, 400, "{body}: {row}");
+        assert_eq!(row[0]["propertyName"], property, "{body}");
+    }
+    let (_, row) = send(tv, json!({"name":"Unknown"})).await;
+    assert_eq!(row[0]["errorMessage"], "Unsupported command 'Unknown'");
 }

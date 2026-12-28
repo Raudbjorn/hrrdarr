@@ -53,7 +53,7 @@ async fn save(app: &Application, changes: Vec<(i64, Value)>) -> Result<()> {
     let domain = files::domain(app.media()).map_err(|_| unavailable())?;
     files::persist(&app.db, domain, changes)
         .await
-        .map_err(|e| Failure(e.into_response().status()))?;
+        .map_err(Failure::native)?;
     Ok(())
 }
 
@@ -80,7 +80,7 @@ async fn resources(app: &Application, rows: Vec<Fields>) -> Result<()> {
     let domain = files::domain(app.media()).map_err(|_| unavailable())?;
     files::persist_in(tx, domain, changes)
         .await
-        .map_err(|e| Failure(e.into_response().status()))?;
+        .map_err(Failure::native)?;
     Ok(())
 }
 
@@ -109,7 +109,7 @@ pub(super) async fn bulk(
     input: std::result::Result<Json<Vec<Fields>>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
     Selectors::new(query)?.finish()?;
-    let Json(rows) = input.map_err(|e| Failure(e.status()))?;
+    let Json(rows) = input.map_err(Failure::json)?;
     resources(&app, rows).await?;
     Ok(Json(Value::Null))
 }

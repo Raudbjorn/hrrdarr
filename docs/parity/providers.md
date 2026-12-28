@@ -208,6 +208,9 @@ No list provider has been validated against a live service.
 [i396]: https://github.com/Raudbjorn/hrrdarr/issues/396
 [i397]: https://github.com/Raudbjorn/hrrdarr/issues/397
 [i292]: https://github.com/Raudbjorn/hrrdarr/issues/292
+[i334]: https://github.com/Raudbjorn/hrrdarr/issues/334
+[i335]: https://github.com/Raudbjorn/hrrdarr/issues/335
+[i336]: https://github.com/Raudbjorn/hrrdarr/issues/336
 [i348]: https://github.com/Raudbjorn/hrrdarr/issues/348
 [i340]: https://github.com/Raudbjorn/hrrdarr/issues/340
 [i341]: https://github.com/Raudbjorn/hrrdarr/issues/341
@@ -221,3 +224,11 @@ No list provider has been validated against a live service.
 [i401]: https://github.com/Raudbjorn/hrrdarr/issues/401
 [i405]: https://github.com/Raudbjorn/hrrdarr/issues/405
 [i420]: https://github.com/Raudbjorn/hrrdarr/issues/420
+[i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
+[i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
+[i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
+[i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
+[i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
+[i400]: https://github.com/Raudbjorn/hrrdarr/issues/400
+[i409]: https://github.com/Raudbjorn/hrrdarr/issues/409
+[i417]: https://github.com/Raudbjorn/hrrdarr/issues/417

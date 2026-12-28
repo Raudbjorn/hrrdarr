@@ -48,7 +48,7 @@ pub enum HistoryOrigin {
     NativeDeletion,
     SourceSnapshot,
 }
-#[derive(Default, Deserialize, ts_rs::TS)]
+#[derive(Clone, Default, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct HistoryQuery {
@@ -158,7 +158,7 @@ pub struct SourceHistoryIdentity {
     pub fingerprint: String,
     pub source_id: i64,
 }
-#[derive(Deserialize, Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceHistoryEventType {
     Grabbed,
@@ -212,7 +212,7 @@ fn date(raw: &str) -> Result<DateTime<Utc>> {
     Ok(value)
 }
 fn filter(q: &HistoryQuery, download: Option<String>) -> Result<(String, Vec<Value>)> {
-    if !(1..=100).contains(&q.limit) || q.offset > 10000 {
+    if !(1..=100).contains(&q.limit) || q.offset > 100_000 {
         return Err(bad());
     }
     if [q.episode_id, q.movie_id, q.series_id]
@@ -656,10 +656,10 @@ fn ordered_page_sql(
             format!(
                 ", receipt_rows AS ({RECEIPT_ROWS}), grab_keys AS (
         SELECT h.candidate_id AS native_id,h.episode_id AS extra_id,h.grabbed_at AS event_at FROM receipt_rows h {grab_predicate}
-        ORDER BY h.grabbed_at DESC,h.candidate_id DESC,h.episode_id DESC LIMIT ?
+        ORDER BY h.grabbed_at {direction},h.candidate_id DESC,h.episode_id DESC LIMIT ?
     ), failure_keys AS (
         SELECT h.candidate_id AS native_id,h.episode_id AS extra_id,h.failed_at AS event_at FROM receipt_rows h {failure_filter}
-        ORDER BY h.failed_at DESC,h.candidate_id DESC,h.episode_id DESC LIMIT ?
+        ORDER BY h.failed_at {direction},h.candidate_id DESC,h.episode_id DESC LIMIT ?
     )"
             ),
             ",NULL AS extra_id".to_string(),
@@ -757,16 +757,21 @@ pub fn router(db: Arc<Database>) -> Router {
 }
 /// V3 activity feeds additionally expose retained native grab and failure
 /// receipts. The native HTTP contract keeps the three provenance origins.
+/// Bytes one V3 page may hold before it is rendered.
+const MAX_RANGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// One V3 page, up to the caller's own limit. It is read in one snapshot: smaller reads would
+/// repeat or skip events when something is recorded between them.
 pub(crate) async fn read_page_with_receipts(
     db: Arc<Database>,
     query: HistoryQuery,
     event_types: Option<Vec<i64>>,
     download: Option<String>,
-) -> std::result::Result<ApiPage<HistoryEvent>, StatusCode> {
+) -> std::result::Result<ApiPage<HistoryEvent>, axum::response::Response> {
     read(db, query, true, event_types.as_deref(), download)
         .await
         .map(|page| page.0)
-        .map_err(|error| error.0)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 
 async fn list(
@@ -784,7 +789,22 @@ async fn read(
     event_types: Option<&[i64]>,
     download: Option<String>,
 ) -> Result<Json<ApiPage<HistoryEvent>>> {
-    let (predicate, values) = filter(&q, download)?;
+    let (predicate, values) = if receipts {
+        filter(
+            &HistoryQuery {
+                limit: q.limit.min(100),
+                ..q.clone()
+            },
+            download,
+        )?
+    } else {
+        filter(&q, download)?
+    };
+    let max_bytes = if receipts {
+        MAX_RANGE_BYTES
+    } else {
+        MAX_RESPONSE_BYTES
+    };
     tokio::time::timeout(Duration::from_secs(5), async {
         let c = db.connect().await?;
         let tx = c
@@ -840,7 +860,7 @@ async fn read(
                 limit: q.limit,
                 offset: q.offset,
             };
-            bounded(page)
+            bounded(page, max_bytes)
         }
         .await;
         match result {
@@ -858,8 +878,8 @@ async fn read(
     .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "history_timeout"))?
 }
 
-fn bounded(page: ApiPage<HistoryEvent>) -> Result<Json<ApiPage<HistoryEvent>>> {
-    if serde_json::to_vec(&page).map_err(|_| storage())?.len() > MAX_RESPONSE_BYTES {
+fn bounded(page: ApiPage<HistoryEvent>, max_bytes: usize) -> Result<Json<ApiPage<HistoryEvent>>> {
+    if serde_json::to_vec(&page).map_err(|_| storage())?.len() > max_bytes {
         return Err(Error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "history_response_limit",
@@ -870,6 +890,18 @@ fn bounded(page: ApiPage<HistoryEvent>) -> Result<Json<ApiPage<HistoryEvent>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_origin_is_limited_in_the_requested_direction() {
+        // An origin limited to its newest rows would leave the oldest ones out of the page.
+        for (oldest_first, wrong) in [(true, "_at DESC"), (false, "_at ASC")] {
+            let q = HistoryQuery {
+                oldest_first: Some(oldest_first),
+                ..HistoryQuery::default()
+            };
+            let sql = ordered_page_sql("", true, None, &q);
+            assert!(!sql.contains(wrong), "{sql}");
+        }
+    }
     #[test]
     fn escaped_history_paths_respect_serialized_response_limit() {
         let page = |length| ApiPage {
@@ -895,10 +927,10 @@ mod tests {
             limit: 100,
             offset: 0,
         };
-        assert!(bounded(page(64)).is_ok());
+        assert!(bounded(page(64), MAX_RESPONSE_BYTES).is_ok());
         // Each path fits its storage byte limit; JSON escaping can still exceed the page limit.
         assert!(matches!(
-            bounded(page(4096)),
+            bounded(page(4096), MAX_RESPONSE_BYTES),
             Err(Error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "history_response_limit"

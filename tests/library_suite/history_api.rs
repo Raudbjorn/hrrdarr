@@ -285,7 +285,8 @@ async fn committed_import_history_is_typed_filtered_bounded_and_retained() {
     for query in [
         "?limit=0",
         "?limit=101",
-        "?offset=10001",
+        // V3 clients page deeper than the former 10,000 row bound (#334).
+        "?offset=100001",
         "?offset=-1",
         "?episode_id=0",
         "?movie_id=9007199254740992",

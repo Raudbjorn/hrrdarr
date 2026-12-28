@@ -134,6 +134,10 @@ pub struct LookupResult {
     #[serde(skip)]
     #[ts(skip)]
     pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
+    /// Descriptive facts for the compatibility lookups; never part of the native document.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub facts: Box<LookupFacts>,
 }
 impl LookupResult {
     fn new(
@@ -155,6 +159,7 @@ impl LookupResult {
             poster: None,
             library_id: None,
             images: None,
+            facts: Box::default(),
         }
     }
 }
@@ -168,6 +173,26 @@ fn excerpt(overview: Option<String>) -> Option<String> {
         short.push('…');
     }
     (!short.is_empty()).then_some(short)
+}
+/// What the catalog says about a title that may not be in the library. Never stored from here.
+#[derive(Clone, Debug, Default)]
+pub struct LookupFacts {
+    pub runtime: Option<i64>,
+    pub overview: Option<String>,
+    pub status: Option<String>,
+    pub genres: Vec<String>,
+    pub original_language: Option<i64>,
+    pub imdb_id: Option<String>,
+    pub network: Option<String>,
+    pub first_aired: Option<String>,
+    pub seasons: Vec<i64>,
+    pub studio: Option<String>,
+    pub original_title: Option<String>,
+    pub certification: Option<String>,
+    pub in_cinemas: Option<String>,
+    pub digital_release: Option<String>,
+    pub physical_release: Option<String>,
+    pub ratings: Vec<MovieRating>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct SeriesDetails {
@@ -495,6 +520,9 @@ impl MetadataClient {
         self.series_in(id, &language).await
     }
     pub(crate) async fn series_in(&self, id: i64, language: &str) -> Result<SeriesDetails> {
+        self.show_in(id, language).await?.details()
+    }
+    async fn show_in(&self, id: i64, language: &str) -> Result<Show> {
         input_id(id)?;
         if !tv_source::allowed(language) {
             return Err(MetadataError::InvalidInput);
@@ -518,7 +546,7 @@ impl MetadataClient {
         if wire.tvdb_id != id {
             return Err(MetadataError::InvalidResponse);
         }
-        wire.details()
+        Ok(wire)
     }
     pub async fn movie(&self, id: i64) -> Result<MovieDetails> {
         self.movie_for_country(id, "us").await
@@ -601,20 +629,25 @@ impl MetadataClient {
         if let Some((prefix, id)) = term.split_once(':') {
             if matches!(prefix.to_ascii_lowercase().as_str(), "tvdb" | "tvdbid") {
                 let id = parse_id(id)?;
-                return match self.series_in(id, language).await {
-                    Ok(show) => Ok(vec![LookupResult {
-                        overview: excerpt(show.overview),
-                        studio: show.network,
-                        status: show.status,
-                        images: show.images,
-                        ..LookupResult::new(
-                            crate::api::MediaDomain::Tv,
-                            show.tvdb_id,
-                            show.title,
-                            show.year,
-                            show.imdb_id,
-                        )
-                    }]),
+                return match self.show_in(id, language).await {
+                    Ok(show) => {
+                        let facts = Box::new(show.facts()?);
+                        let show = show.details()?;
+                        Ok(vec![LookupResult {
+                            overview: excerpt(show.overview),
+                            studio: show.network,
+                            status: show.status,
+                            images: show.images,
+                            facts,
+                            ..LookupResult::new(
+                                crate::api::MediaDomain::Tv,
+                                show.tvdb_id,
+                                show.title,
+                                show.year,
+                                show.imdb_id,
+                            )
+                        }])
+                    }
                     Err(MetadataError::NotFound) => Ok(vec![]),
                     Err(error) => Err(error),
                 };
@@ -978,15 +1011,38 @@ struct Episode {
     overview: Option<String>,
     finale_type: Option<String>,
 }
-fn series_status(value: String) -> String {
-    match value.to_lowercase().as_str() {
-        "ended" => "ended",
-        "upcoming" => "upcoming",
-        _ => "continuing",
-    }
-    .into()
+fn series_status(value: Option<String>) -> Result<Option<String>> {
+    Ok(
+        canonical_scalar(value)?.map(|value| match value.to_lowercase().as_str() {
+            "ended" => "ended".into(),
+            "upcoming" => "upcoming".into(),
+            _ => "continuing".into(),
+        }),
+    )
 }
 impl Show {
+    fn facts(&self) -> Result<LookupFacts> {
+        let seasons = self
+            .seasons
+            .iter()
+            .flatten()
+            .map(|season| season.season_number)
+            .collect::<BTreeSet<_>>();
+        Ok(LookupFacts {
+            runtime: self.runtime,
+            overview: self
+                .overview
+                .clone()
+                .filter(|value| text(value, 65536, true).is_ok()),
+            status: series_status(self.status.clone())?,
+            genres: canonical_set(self.genres.clone())?.unwrap_or_default(),
+            original_language: tv_original_language(self.original_language.clone())?,
+            network: canonical_scalar(self.network.clone())?,
+            first_aired: date(self.first_aired.clone())?,
+            seasons: seasons.into_iter().take(1000).collect(),
+            ..Default::default()
+        })
+    }
     fn summary(self) -> Result<LookupResult> {
         if self
             .runtime
@@ -994,10 +1050,11 @@ impl Show {
         {
             return Err(MetadataError::InvalidResponse);
         }
+        let facts = Box::new(self.facts()?);
         identity(self.tvdb_id)?;
         text(&self.title, 1024, false)?;
         let studio = canonical_scalar(self.network.clone())?;
-        let status = canonical_scalar(self.status.clone())?.map(series_status);
+        let status = series_status(self.status.clone())?;
         canonical_country(self.original_country.clone())?;
         canonical_set(self.genres.clone())?;
         tv_original_language(self.original_language.clone())?;
@@ -1015,6 +1072,7 @@ impl Show {
             studio,
             status,
             images: title_images(self.images),
+            facts,
             ..LookupResult::new(
                 crate::api::MediaDomain::Tv,
                 self.tvdb_id,
@@ -1078,7 +1136,7 @@ impl Show {
         let original_language = tv_original_language(self.original_language.take())?;
         let network = canonical_scalar(self.network.take())?;
         let original_country = canonical_country(self.original_country.take())?;
-        let status = canonical_scalar(self.status.take())?.map(series_status);
+        let status = series_status(self.status.take())?;
         let genres = canonical_set(self.genres.take())?;
         let runtime = self.runtime;
         let images = title_images(self.images.take());
@@ -1666,10 +1724,25 @@ impl MovieDetails {
     }
     fn summary(self) -> LookupResult {
         LookupResult {
-            overview: excerpt(self.description.overview),
-            studio: self.studio,
-            status: self.status,
+            overview: excerpt(self.description.overview.clone()),
+            studio: self.studio.clone(),
+            status: self.status.clone(),
             images: self.images,
+            facts: Box::new(LookupFacts {
+                runtime: self.runtime,
+                overview: self.description.overview,
+                status: self.status,
+                genres: self.genres.unwrap_or_default(),
+                original_language: self.original_language,
+                studio: self.studio,
+                original_title: self.description.original_title,
+                certification: self.certification,
+                in_cinemas: self.in_cinemas,
+                digital_release: self.digital_release,
+                physical_release: self.physical_release,
+                ratings: self.description.ratings.unwrap_or_default(),
+                ..Default::default()
+            }),
             ..LookupResult::new(
                 crate::api::MediaDomain::Movies,
                 self.tmdb_id,
