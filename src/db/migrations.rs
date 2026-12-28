@@ -665,4 +665,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "download_refresh_events",
         include_str!("../../migrations/0177_download_refresh_events.sql"),
     ),
+    (
+        "reconciled_downloads",
+        include_str!("../../migrations/0178_reconciled_downloads.sql"),
+    ),
 ];
