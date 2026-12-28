@@ -55,7 +55,7 @@ Submission runs these steps in order:
 4. With URL submission, `addurl` passes the locator as `name`. With `upload_nzb`, hrrdarr fetches the signed locator without SAB credentials, validates up to 1 MiB of UTF-8 XML containing an NZB file and nonempty segment, and sends `addfile` with the `name` multipart file (`application/x-nzb`). Both forms supply `nzbname`, `cat` and `priority`. A failed fetch or validation stops before dispatch; no URL fallback occurs.
 5. Exactly one `nzo_id` is required. Its queue or history entry must show both the configured category and exact marker.
 
-Any failure after dispatch is `MutationUnknown`, except a definite authentication failure. It is never retried automatically. Reconciliation searches by marker. If the job turns up in the other domain's category, that is `ScopeConflict`, never "absent". Because the durable journal does not allow `reconciling → observed`, a lost response whose job is later found becomes `needs_attention` / `presence_unconfirmed`, and is not resubmitted.
+Any failure after dispatch is `MutationUnknown`, except a definite authentication failure. It is never retried automatically. Reconciliation searches by marker. If the job turns up in the other domain's category, that is `ScopeConflict`, never "absent". A lost response whose job is later found in its own category becomes `observed` and is imported, without being resubmitted (see [receipt recovery](rss.md)).
 
 ## Refresh and completed handoff
 
