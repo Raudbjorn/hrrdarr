@@ -386,6 +386,8 @@ pub struct Service {
     fetcher: fetch::Fetcher,
     fetches: Semaphore,
     reads: Arc<Semaphore>,
+    thumbnails: Mutex<std::collections::VecDeque<(String, Vec<u8>)>>,
+    thumbnail_slots: Arc<Semaphore>,
     flights: Flights,
     failures: Failures,
 }
@@ -436,6 +438,8 @@ impl Service {
             db,
             fetches: Semaphore::new(MAX_CONCURRENT_FETCHES),
             reads: Arc::new(Semaphore::new(MAX_CONCURRENT_READS)),
+            thumbnails: Mutex::default(),
+            thumbnail_slots: Arc::new(Semaphore::new(2)),
             flights: Flights::default(),
             failures: Failures::default(),
         }))
@@ -462,6 +466,67 @@ impl Service {
             MediaDomain::Movies => ArtworkOwner::movie(id),
             MediaDomain::Tv => ArtworkOwner::series(id),
         }))
+    }
+
+    async fn thumbnail(&self, owner: ArtworkOwner) -> Result<Image, Failure> {
+        const MAX_THUMBNAILS: usize = 256;
+        // Bound original buffers as well as decoders, even when a request is cancelled.
+        let permit =
+            tokio::time::timeout(READ_BUDGET, self.thumbnail_slots.clone().acquire_owned())
+                .await
+                .map_err(|_| Failure::Unavailable)?
+                .map_err(|_| Failure::Unavailable)?;
+        let original = self.serve(owner, CoverType::Poster).await?;
+        let Origin::Remote { sha256 } = original.origin else {
+            return Err(Failure::Missing);
+        };
+        let cache = || {
+            self.thumbnails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let hit = cache()
+            .iter()
+            .find(|(key, _)| key == &sha256)
+            .map(|(_, bytes)| bytes.clone());
+        let bytes = if let Some(hit) = hit {
+            hit
+        } else {
+            let task = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let mut reader = image::ImageReader::new(std::io::Cursor::new(original.bytes))
+                    .with_guessed_format()
+                    .map_err(|_| Failure::Upstream)?;
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(8192);
+                limits.max_image_height = Some(8192);
+                limits.max_alloc = Some(64 * 1024 * 1024);
+                reader.limits(limits);
+                let decoded = reader.decode().map_err(|_| Failure::Upstream)?;
+                let mut output = std::io::Cursor::new(Vec::new());
+                decoded
+                    .thumbnail(64, 96)
+                    .write_to(&mut output, image::ImageFormat::Png)
+                    .map_err(|_| Failure::Unavailable)?;
+                Ok::<_, Failure>(output.into_inner())
+            });
+            let bytes = tokio::time::timeout(READ_BUDGET, task)
+                .await
+                .map_err(|_| Failure::Unavailable)?
+                .map_err(|_| Failure::Unavailable)??;
+            let mut cache = cache();
+            if cache.len() >= MAX_THUMBNAILS {
+                cache.pop_front();
+            }
+            cache.push_back((sha256, bytes.clone()));
+            bytes
+        };
+        let sha256 = crate::db::sha256_hex(&bytes);
+        Ok(Image {
+            mime: fetch::PNG,
+            bytes,
+            origin: Origin::Remote { sha256 },
+        })
     }
 
     /// Local title-folder artwork first (library movies and series), then the remote cache.
@@ -889,6 +954,15 @@ async fn read(
         let id = id.parse::<i64>().ok().filter(|n| n.to_string() == id)?;
         ArtworkOwner::new(domain, id)
     });
+    if cover == "thumbnail"
+        && let Some(owner) = owner
+        && owner.domain == ArtworkDomain::Collection
+    {
+        return match service.thumbnail(owner).await {
+            Ok(image) => image.respond(&headers),
+            Err(failure) => failure.into_response(),
+        };
+    }
     let cover = CoverType::ALL.into_iter().find(|c| c.as_str() == cover);
     let (Some(owner), Some(cover)) = (owner, cover) else {
         return Failure::Missing.into_response();

@@ -1079,3 +1079,46 @@ async fn a_source_replaced_during_its_download_is_not_served() -> TestResult {
     env.image("/api/v1/artwork/movie/60/poster", &gif(61)).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn collection_thumbnail_preserves_the_original_and_tracks_content() -> TestResult {
+    let env = Env::new().await?;
+    let owner = ArtworkOwner::collection(10).unwrap();
+    let image = image::RgbImage::from_fn(640, 960, |x, y| {
+        image::Rgb([x as u8, y as u8, (x * y) as u8])
+    });
+    let mut original = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut original, image::ImageFormat::WebP)
+        .unwrap();
+    let original = original.into_inner();
+    env.fixture.set(
+        POSTER_PATH,
+        Reply::Image {
+            mime: "image/webp",
+            bytes: original.clone(),
+            etag: None,
+        },
+    );
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    let path = "/api/v1/artwork/collection/10/thumbnail";
+    let response = env.get(path).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    let etag = response.headers()["etag"].clone();
+    let bytes = response.bytes().await.unwrap();
+    assert!(bytes.len() < original.len());
+    let decoded = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (64, 96));
+    env.image(path, &bytes).await;
+    let full = env
+        .image("/api/v1/artwork/collection/10/poster", &original)
+        .await;
+    assert_ne!(full["etag"], etag);
+    assert_eq!(env.fixture.hits(POSTER_PATH), 1);
+    env.fixture.image(POSTER_PATH, gif(2));
+    env.record(owner, &[(CoverType::Poster, POSTER)]).await;
+    assert_ne!(env.get(path).await.headers()["etag"], etag);
+    assert_eq!(env.status("/api/v1/artwork/movie/10/thumbnail").await, 404);
+    Ok(())
+}

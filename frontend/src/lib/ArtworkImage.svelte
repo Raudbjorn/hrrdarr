@@ -46,6 +46,7 @@
 
 <style>
   img, .artwork-fallback { display: block; width: 100%; height: 100%; border-radius: inherit; }
+  img:not([src]) { visibility: hidden; }
   img { object-fit: cover; }
   .artwork-fallback { display: grid; place-items: center; text-align: center; background: #edf1f4; color: #526574; font-size: .8rem; }
 </style>
