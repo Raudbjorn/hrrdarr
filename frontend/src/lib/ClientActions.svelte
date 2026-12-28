@@ -93,8 +93,8 @@
 
 <style>
   small,span{display:block;max-width:42ch;overflow-wrap:anywhere}
-  small{color:#485f72;font-size:.875rem}
-  [role="alert"],.destructive{color:#86232e}
+  small{color:var(--muted, #485f72);font-size:.875rem}
+  [role="alert"],.destructive{color:var(--danger, #86232e)}
   .destructive{border-color:#a12637}
   .actions{gap:.45rem}
   span + .actions{margin-top:.45rem}

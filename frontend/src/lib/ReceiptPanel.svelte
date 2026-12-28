@@ -156,7 +156,7 @@
 
 <style>
   .receipt{background:white;border:1px solid #cbd5de;padding:1.25rem;max-width:76ch;overflow-wrap:anywhere}
-  .actions{align-items:center;gap:1rem}a{color:#194a8e;text-underline-offset:.15em}
+  .actions{align-items:center;gap:1rem}a{color:var(--link, #194a8e);text-underline-offset:.15em}
   dl{border-top:1px solid #dce3e9;padding-top:1rem;grid-template-columns:8rem minmax(0,1fr)}
   summary{cursor:pointer;font-weight:600}
   @media(max-width:520px){.receipt{padding:1rem}dl{display:block}dd{margin-bottom:.7rem}}

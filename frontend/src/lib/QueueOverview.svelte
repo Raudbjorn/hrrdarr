@@ -195,10 +195,10 @@
 <style>
   section{background:white;border:1px solid #cbd5de;padding:clamp(.8rem,2vw,1.25rem);margin:1rem 0;overflow-wrap:anywhere}
   header,footer,div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem}footer,div{margin-top:1rem}
-  h2{margin:0}.scope{margin:1.25rem 0 .35rem}h3{margin:0;font-size:1rem}small{display:block;color:#485f72;font-weight:400}
+  h2{margin:0}.scope{margin:1.25rem 0 .35rem}h3{margin:0;font-size:1rem}small{display:block;color:var(--muted, #485f72);font-weight:400}
   label{min-width:0;max-width:100%}input,select{min-width:0;width:100%}
   table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:30%}th:last-child{width:32%}
-  a{color:#194a8e;text-underline-offset:.15em}[role=alert]{color:#86232e}
+  a{color:var(--link, #194a8e);text-underline-offset:.15em}[role=alert]{color:var(--danger, #86232e)}
   @media(max-width:740px){
     table{font-size:.9rem}
     tr{display:grid;grid-template-columns:36% 32% 32%}

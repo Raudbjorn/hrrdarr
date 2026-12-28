@@ -261,11 +261,11 @@
   .heading{display:flex;justify-content:space-between;align-items:start;gap:1rem;flex-wrap:wrap}
   .conflict{border-left:3px solid #a12637;padding:.8rem;background:#fff0f2;margin:1rem 0}
   .conflict button{margin-top:.5rem}
-  .preview{margin:0 0 .8rem;font-size:.85rem;color:#245ba8;min-height:1.2em}
-  .preview-status{font-size:.85rem;color:#596b7b;min-height:1.2em}
+  .preview{margin:0 0 .8rem;font-size:.85rem;color:var(--link, #245ba8);min-height:1.2em}
+  .preview-status{font-size:.85rem;color:var(--muted, #596b7b);min-height:1.2em}
   .multi-examples dt{font-weight:600;margin-top:.6rem;font-size:.85rem}
   .multi-examples dd{margin:.2rem 0 .8rem;overflow-wrap:anywhere;font-size:.85rem}
-  .muted{font-size:.85rem;color:#596b7b}
+  .muted{font-size:.85rem;color:var(--muted, #596b7b)}
   .token-reference{margin-top:2rem;background:#fff;border:1px solid #cbd5de;padding:1rem}
   .token-reference summary{cursor:pointer;font-weight:600}
   .token-reference h2{font-size:.95rem;margin:1rem 0 .3rem}

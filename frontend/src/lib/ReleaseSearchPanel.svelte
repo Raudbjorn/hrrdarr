@@ -117,5 +117,5 @@
 <style>
   .release-search{border-top:2px solid #245ba8;margin-top:1.5rem;padding-top:1rem;overflow-wrap:anywhere}
   ul{padding-left:1.25rem}li{border-bottom:1px solid #cbd5de;padding:.5rem 0}.actions{margin:.8rem 0}
-  select,label{min-width:0;max-width:100%}summary{cursor:pointer}.facts,summary{color:#435c72;font-variant-numeric:tabular-nums}
+  select,label{min-width:0;max-width:100%}summary{cursor:pointer}.facts,summary{color:var(--muted, #435c72);font-variant-numeric:tabular-nums}
 </style>

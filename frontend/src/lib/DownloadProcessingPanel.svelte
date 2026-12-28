@@ -114,5 +114,5 @@
 </section>
 
 <style>
-  .surface{background:white;border:1px solid #cbd5de;padding:1.25rem;margin:1rem 0}.surface h2{margin-top:0}fieldset{display:grid;gap:.8rem;border:1px solid #cbd5de;padding:1rem;min-width:0;margin-top:1rem}li{margin:1rem 0;overflow-wrap:anywhere}li p{margin:.4rem 0}[role=alert]{color:#a12637}.link{background:none;border:none;padding:0;color:#245ba8;text-decoration:underline;cursor:pointer;overflow-wrap:anywhere;text-align:left}.actions{display:flex;gap:.5rem;flex-wrap:wrap}@media(max-width:700px){.surface{padding:1rem}}
+  .surface{background:white;border:1px solid #cbd5de;padding:1.25rem;margin:1rem 0}.surface h2{margin-top:0}fieldset{display:grid;gap:.8rem;border:1px solid #cbd5de;padding:1rem;min-width:0;margin-top:1rem}li{margin:1rem 0;overflow-wrap:anywhere}li p{margin:.4rem 0}[role=alert]{color:var(--danger, #a12637)}.link{background:none;border:none;padding:0;color:var(--link, #245ba8);text-decoration:underline;cursor:pointer;overflow-wrap:anywhere;text-align:left}.actions{display:flex;gap:.5rem;flex-wrap:wrap}@media(max-width:700px){.surface{padding:1rem}}
 </style>

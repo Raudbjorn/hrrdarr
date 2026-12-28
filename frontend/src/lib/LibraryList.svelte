@@ -241,7 +241,7 @@
 </aside>
 <style>
   aside{container-type:inline-size;min-width:0;padding:1.25rem;border-inline-end:1px solid #d7e0e7}
-  h2{margin:0;font-size:1.2rem} a{color:#164f95;text-underline-offset:.2em} .row{display:flex;flex-wrap:wrap;align-items:end;gap:.65rem;max-width:none}
+  h2{margin:0;font-size:1.2rem} a{color:var(--link, #164f95);text-underline-offset:.2em} .row{display:flex;flex-wrap:wrap;align-items:end;gap:.65rem;max-width:none}
   .row:first-child{align-items:center;justify-content:space-between} .row label{flex:1 1 9rem;min-width:0}
   .actions{align-items:center} button{font-size:.9rem}
   input[type=checkbox]{width:1.25rem;height:1.25rem;padding:0}
@@ -249,7 +249,7 @@
   th,td{text-align:start;padding-block:.25rem}th:first-child,td:first-child{width:3.5rem;text-align:center}
   th:last-child,td:last-child{width:min(35%,8rem);text-align:end}td{border-top:1px solid #d7e0e7}
   .item{width:100%;border:0;text-align:start;font-size:1rem;padding:.65rem}
-  .name{font-weight:650;overflow-wrap:anywhere}.facts{font-size:.9rem}small{display:block;color:#4b6173;font-weight:400}
+  .name{font-weight:650;overflow-wrap:anywhere}.facts{font-size:.9rem}small{display:block;color:var(--muted, #4b6173);font-weight:400}
   .metadata{overflow-wrap:anywhere;font-size:.9rem}
   @container(max-width:36rem){.extra{display:none}}
   .posters{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,9rem),1fr));gap:.75rem}

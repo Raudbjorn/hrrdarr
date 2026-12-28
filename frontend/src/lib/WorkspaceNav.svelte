@@ -92,8 +92,8 @@
   summary { display:none; font-weight:650; padding:.65rem; cursor:pointer; }
   .section + .section { border-top:1px solid #e2e9ee; padding-top:.55rem; margin-top:.55rem; }
   strong, a { display:block; padding:.38rem .8rem; line-height:1.35; }
-  strong, a:first-child { color:#233747; font-weight:700; }
-  a { color:#425768; text-decoration:none; border-radius:4px; }
+  strong, a:first-child { color:var(--ink, #233747); font-weight:700; }
+  a { color:var(--muted, #425768); text-decoration:none; border-radius:4px; }
   a:not(:first-child) { padding-inline-start:1.35rem; }
   a:hover { background:#eff4f9; color:#183e76; text-decoration:underline; }
   a[aria-current] { background:#dfebfa; box-shadow:inset 3px 0 #245ba8; color:#143f79; font-weight:650; }
