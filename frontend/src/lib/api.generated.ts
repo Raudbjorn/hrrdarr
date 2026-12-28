@@ -1546,7 +1546,11 @@ export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, strin
 
 export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
-export type PushRelease = { guid: string, title: string, published_at: string, size_bytes: number, category: number, download_url: string, seeders?: number, languages?: Array<string>, };
+export type PushRelease = { guid: string, title: string, published_at: string,
+/**
+ * Leave it out when the size is unknown.
+ */
+size_bytes?: number, category: number, download_url: string, seeders?: number, languages?: Array<string>, };
 
 export type Quality = { id: number, name: string, source: string, resolution: number, modifier?: string, };
 
@@ -1637,7 +1641,7 @@ export type ReleaseCheckResult = { "state": "available", version: string, } | { 
 
 export type ReleaseChecks = { channel: string | null, target: string, unsupported: string | null, checking: boolean, history: Array<ReleaseCheck>, install_unavailable: string | null, installations: Array<ReleaseInstallation>, };
 
-export type ReleaseDecision = { indexer_flags?: number, target: ReleaseTarget | null, disposition: Disposition, reasons: Array<string>, not_before: number | null, quality_id: number | null, parsed: ParsedRelease | null, custom_formats: Score | null, };
+export type ReleaseDecision = { indexer_flags?: number, preference?: [[[number, number, number, number], boolean, number, number, number], string], target: ReleaseTarget | null, disposition: Disposition, reasons: Array<string>, not_before: number | null, quality_id: number | null, parsed: ParsedRelease | null, custom_formats: Score | null, };
 
 export type ReleaseInstallation = { version: string, previous_version: string, at: number, state: InstallationState, message: string, };
 

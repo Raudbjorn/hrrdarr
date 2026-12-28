@@ -463,8 +463,46 @@ scoped!(
     cancel_movies
 );
 
+// Resolve before journaling so retries and successor scans keep the canonical receipt identity.
+async fn resolve_tracking(
+    State(db): State<Arc<Database>>,
+    q: Q<Empty>,
+    body: J<ScanTracked>,
+) -> Result<Json<ScanTracked>> {
+    q.map_err(|_| bad())?;
+    let mut tracked = body.map_err(|_| bad())?.0;
+    let c = connection(&db).await?;
+    let implementation: String = c
+        .query(
+            "SELECT implementation FROM providers WHERE id=?",
+            [tracked.provider_id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    let id = &tracked.remote_id;
+    tracked.remote_id = match implementation.as_str() {
+        "sabnzbd" if (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic()) => {
+            crate::providers::sabnzbd::remote_id(id)
+        }
+        "nzbget" if id.bytes().all(|b| b.is_ascii_digit()) => {
+            let number = id
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (1..=crate::providers::nzbget::MAX_NZB_ID).contains(n))
+                .ok_or_else(bad)?;
+            crate::providers::nzbget::remote_id(number)
+        }
+        _ => return Err(bad()),
+    };
+    Ok(Json(tracked))
+}
+
 pub(super) fn router(db: Arc<Database>) -> Router {
     Router::new()
+        .route("/api/v1/downloaded-scan-tracking", post(resolve_tracking))
         .route(
             "/api/v1/tv/downloaded-scan-commands",
             get(list_tv).post(create_tv),
