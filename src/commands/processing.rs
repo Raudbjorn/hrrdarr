@@ -1052,6 +1052,7 @@ async fn preflight(
         return Err(Error(StatusCode::CONFLICT, "download_not_complete"));
     }
     let mut accepted = None;
+    let mut vetoes = Vec::new();
     let mut reasons = Vec::new();
     for file in &details.files {
         if file.priority == 0 {
@@ -1178,6 +1179,17 @@ async fn preflight(
                     ));
                 }
             };
+            let policy = crate::import_policy::read(&c, media(&item.target))
+                .await
+                .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"))?;
+            vetoes = crate::import::scan::policy_reasons(
+                policy,
+                mapped.output.clone(),
+                facts.root.clone(),
+                file.size_bytes,
+            )
+            .await
+            .map_err(|_| Error(StatusCode::CONFLICT, "import_conflict"))?;
             accepted = Some(crate::import::OwnedImport {
                 candidate_id: item.receipt_id.to_string(),
                 target: match target {
@@ -1214,6 +1226,11 @@ async fn preflight(
         blocked(&c, item, "quality_rejected", reasons, None).await?;
         return Ok(());
     };
+    // Settled only now, so that a second importable file is still reported as ambiguous.
+    if !vetoes.is_empty() {
+        let vetoes = vetoes.into_iter().map(str::to_owned).collect();
+        return blocked(&c, item, "quality_rejected", vetoes, None).await;
+    }
     // Recheck captured mapping facts inside failure persistence; old mapped failures cannot replace newer facts.
     let mapping = MappingFence {
         mapping: input.mapping,

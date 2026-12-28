@@ -43,6 +43,12 @@ pub(crate) enum SpaceObservation {
     },
 }
 
+impl SpaceObservation {
+    fn insufficient(&self) -> bool {
+        matches!(self, Self::Measured { available_bytes, required_bytes } if available_bytes < required_bytes)
+    }
+}
+
 pub(crate) struct Observed {
     pub media: MediaObservation,
     pub space: SpaceObservation,
@@ -151,24 +157,8 @@ pub(crate) fn observe(
             reasons.push("multipart_movie");
         }
     }
-    let reserve = eligible
-        .import_policy
-        .minimum_bytes()
-        .map_err(|_| invalid())?;
-    let space = if eligible.import_policy.skip_free_space_check_when_importing {
-        SpaceObservation::Skipped
-    } else {
-        // Both references observe the parent of the owner's library path. This
-        // observation reserves no bytes and cannot replace disk-full recovery.
-        let available = Path::new(&eligible.root)
-            .parent()
-            .and_then(|path| super::filesystem_directory(path).ok())
-            .and_then(|fd| rustix::fs::fstatvfs(&fd).ok())
-            .and_then(|stat| stat.f_bavail.checked_mul(stat.f_frsize));
-        space_observation(entry.size(), reserve, available)?
-    };
-    if matches!(space, SpaceObservation::Measured { available_bytes, required_bytes } if available_bytes < required_bytes)
-    {
+    let space = observe_space(&eligible.import_policy, &eligible.root, entry.size())?;
+    if space.insufficient() {
         reasons.push("minimum_free_space");
     }
     let (media, media_info) = match measured {
@@ -205,6 +195,47 @@ pub(crate) fn observe(
     })
 }
 
+/// Measures the filesystem that holds a title's folder. It is a blocking call, reserves no bytes and
+/// cannot replace disk-full recovery.
+fn observe_space(
+    policy: &crate::import_policy::Policy,
+    root: &str,
+    size: u64,
+) -> Result<SpaceObservation> {
+    let reserve = policy.minimum_bytes().map_err(|_| invalid())?;
+    if policy.skip_free_space_check_when_importing {
+        return Ok(SpaceObservation::Skipped);
+    }
+    // Both references observe the parent of the owner's library path.
+    let available = Path::new(root)
+        .parent()
+        .and_then(|path| super::filesystem_directory(path).ok())
+        .and_then(|fd| rustix::fs::fstatvfs(&fd).ok())
+        .and_then(|stat| stat.f_bavail.checked_mul(stat.f_frsize));
+    space_observation(size, reserve, available)
+}
+/// The import policy's reasons against importing one file, for imports without a scan inventory.
+pub(crate) async fn policy_reasons(
+    policy: crate::import_policy::Policy,
+    source: String,
+    root: String,
+    size: u64,
+) -> Result<Vec<&'static str>> {
+    super::blocking(move || {
+        let mut reasons = Vec::new();
+        if policy
+            .source_ancestor_matches(Path::new(&source))
+            .map_err(|_| Error::bad("Import source path is invalid"))?
+        {
+            reasons.push("working_folder");
+        }
+        if observe_space(&policy, &root, size)?.insufficient() {
+            reasons.push("minimum_free_space");
+        }
+        Ok(reasons)
+    })
+    .await
+}
 fn space_observation(size: u64, reserve: i64, available: Option<u64>) -> Result<SpaceObservation> {
     let reserve: u64 = reserve.try_into().map_err(|_| invalid())?;
     let required_bytes = size.checked_add(reserve).ok_or_else(invalid)?;

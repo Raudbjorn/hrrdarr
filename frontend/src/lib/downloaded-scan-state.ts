@@ -350,6 +350,7 @@ const REASON_TEXT: Record<string, string> = {
   quality_profile_unconfigured: 'The title has no quality profile', quality_observation_required: 'The quality could not be read from the name',
   superseded_by_better_file: 'A better file for the same title was chosen', duplicate_source_identity: 'Another name for a file that was already chosen',
   already_imported: 'The contents at this path match a previous import whose file is still in the library', coverage_already_credited: 'An earlier scan already imported this', working_folder: 'The path is inside a configured working folder',
+  minimum_free_space: 'The library’s disk would keep less free space than the import policy requires',
 };
 /** Plain-language reason for one entry; an unlisted code is shown as is rather than guessed. */
 export const scanReasonText = (code: string): string => REASON_TEXT[code] ?? code;

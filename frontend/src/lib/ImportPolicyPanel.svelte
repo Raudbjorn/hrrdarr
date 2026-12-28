@@ -46,7 +46,7 @@
 <section aria-label="Import policy">
   <h2>Import policy</h2>
   <nav aria-label="Import policy media"><button disabled={busy||loading||uncertain} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>TV</button><button disabled={busy||loading||uncertain} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>Movies</button></nav>
-  <p>Save separate TV and movie settings for import free-space checks and download-client working folders. Import workers do not use these settings yet; saving them does not change current import behavior.</p>
+  <p>These settings apply to every import: completed downloads, downloaded-folder scans and manual imports. A file is refused when the library’s disk would keep less than the minimum free space, or when it is inside a folder that a download client is still working in.</p>
   {#if loading}<p role="status">Loading import policy…</p>{/if}
   {#if busy}<p role="status">Saving import policy…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}

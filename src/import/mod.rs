@@ -700,6 +700,7 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
         Plan::preview(owner_id, root, req.source, req.destination, req.mode, &sid)
     })
     .await?;
+    policy_allows(&c, &req.target, &plan).await?;
     plan.quality_id = req.quality_id;
     plan.languages = req.languages;
     let plan_json = json(&plan)?;
@@ -726,6 +727,30 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     .await?;
     tx.commit().await?;
     status(db, &text).await
+}
+/// Applies the import policy to a manual import, whose file is chosen by the user.
+async fn policy_allows(c: &Connection, target: &MediaTarget, plan: &Plan) -> Result<()> {
+    let policy = crate::import_policy::read(c, media(target))
+        .await
+        .map_err(|_| Error::unavailable("import_policy_unavailable"))?;
+    let reasons = scan::policy_reasons(
+        policy,
+        plan.source.clone(),
+        plan.root.clone(),
+        plan.source_size(),
+    )
+    .await?;
+    match reasons.first() {
+        None => Ok(()),
+        Some(&"working_folder") => Err(Error::conflict(
+            "working_folder",
+            "The source is inside a download client's working folder; the import policy excludes it",
+        )),
+        Some(_) => Err(Error::conflict(
+            "minimum_free_space",
+            "The library's filesystem would keep less free space than the import policy requires",
+        )),
+    }
 }
 fn checked_text(row: &libsql::Row, index: i32, limit: usize) -> Result<Option<String>> {
     row.get::<Option<Vec<u8>>>(index)?
@@ -1018,7 +1043,15 @@ fn launch(
     tokio::spawn(async move {
         let result = run(db.clone(), &opid, &permit).await;
         if let Err(e) = &result {
-            let failed = !matches!(e.code, "rescan_active" | "import_busy");
+            // Refused before anything was reserved, so the preview can still be started later.
+            let failed = !matches!(
+                e.code,
+                "rescan_active"
+                    | "import_busy"
+                    | "minimum_free_space"
+                    | "working_folder"
+                    | "import_policy_unavailable"
+            );
             let unrecorded = UnrecordedFailure((owned && failed).then_some(opid.as_str()));
             eprintln!(
                 "{}",
@@ -1242,6 +1275,11 @@ async fn arm(db: &Database, opid: &str) -> Result<Record> {
             ));
         }
         owned::available(&c, opid, &rec.target, plan).await?;
+        // Earlier files of the same batch may have used the space since the preview. Downloads and
+        // scans have just checked their own policy.
+        if owned::facts(&c, opid).await?.is_none() && !scan_owned::is_scan(&c, opid).await? {
+            policy_allows(&c, &rec.target, plan).await?;
+        }
         // Reserve the non-preview phase with the marker so no rescan can enter after admission.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
