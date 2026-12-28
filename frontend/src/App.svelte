@@ -17,6 +17,7 @@
   import LibraryTagsPanel from './lib/LibraryTagsPanel.svelte';
   import CreateTags from './lib/CreateTags.svelte';
   import type { UiSettings, LibraryLayout, LibrarySavedFilter, MetadataRefreshTarget } from './lib/api.generated';
+  import { showTimesIn } from './lib/instant';
   import { createMetadataCommand, type Result as UiResult } from './lib/api';
   import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
   import SystemDiagnostics from './lib/SystemDiagnostics.svelte';
@@ -262,6 +263,7 @@
   let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
   const display = $derived(preferences?.[domain].display);
   const clock = $derived(display && calendarClock(display));
+  $effect.pre(() => showTimesIn(display));
   $effect(() => {
     const theme = display?.theme;
     const media = matchMedia('(prefers-color-scheme: dark)');

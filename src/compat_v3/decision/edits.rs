@@ -336,6 +336,7 @@ impl DefinitionEdit {
             return Err(invalid());
         }
         Ok(qualities::Update {
+            revision: original.revision.clone(),
             id,
             title: self.title,
             min_size: self.min_size,

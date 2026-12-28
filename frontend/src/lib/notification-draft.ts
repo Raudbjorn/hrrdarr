@@ -1,3 +1,4 @@
+import { formatSeconds } from './instant.ts';
 import type { MovieNotificationTriggers, Notification, NotificationAuthorization, NotificationDelivery, NotificationEventKind, NotificationImplementation, NotificationInput, NotificationTestResult, TvNotificationTriggers } from './api.generated';
 import type { Result } from './api';
 
@@ -235,7 +236,7 @@ export function describeNotificationAuthorization(a: NotificationAuthorization, 
   switch (a.state) {
     case 'connected': return a.refresh_after === null
       ? `Connected with ${label}. Deliveries use this authorization.`
-      : `Connected with ${label}. Deliveries use this authorization; its token is renewed automatically by the first delivery or test after ${new Date(a.refresh_after * 1000).toLocaleString()}.`;
+      : `Connected with ${label}. Deliveries use this authorization; its token is renewed automatically by the first delivery or test after ${formatSeconds(a.refresh_after)}.`;
     case 'refreshing': return `Connected with ${label}; the token is being renewed.`;
     case 'reconnect_required': return `Reconnect required: ${named(NOTIFICATION_RECONNECT_REASONS[a.reason ?? ''] ?? 'the authorization can no longer be used.', label)} Deliveries fail until it is connected again.`;
     default: return 'Not connected. Deliveries use the saved static token, if any.';

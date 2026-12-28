@@ -50,8 +50,11 @@ against the persisted v1 authenticated envelope, including exact secret value.
 Nothing contacts a live provider or changes deployment state.
 
 Atomicity does not imply merging two full replacements. Provider and naming
-clients must reload after 409. Profiles and definitions deliberately accept
-complete replacements without revision fields: the later complete value wins.
+clients must reload after 409. Native quality profiles, quality definitions, custom formats and automatic
+tagging rules require the loaded revision for a full replacement. The server
+checks the saved content in the write transaction. A stale definition rejects
+the entire batch before any profile propagation. Identical content has the same
+revision. Reset, bulk format flag edits and V3 request bodies are unchanged.
 Library patches preserve unrelated fields because they never rewrite omitted
 columns. This distinction is part of the native API contract.
 

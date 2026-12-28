@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount, tick, untrack } from 'svelte';
   import type { ManualImportRequest, MediaTarget, Operation, Mode, CommandPriority, ManualImportCommand } from './api.generated';
   import {fileMetadataCatalogs, type FileMetadataCatalogs} from './file-metadata-draft';
@@ -472,7 +473,7 @@
                 {@const saved=commands[known.id]}{@const command=saved?.command}
                 <li><p>Command <code>{known.id}</code><br/>Batch <code>{known.batchId}</code></p>
                   <p>{command?.status??(saved?.fresh?'History unavailable':'History not yet checked')}{saved?.fresh?'':' — refresh required'}{command?` · attempts ${command.attempts}/3`:''}{command?.error_code?` · ${command.error_code}`:''}</p>
-                  {#if command?.status==='retry_wait'}<p>Next attempt: {new Date(command.next_attempt_at*1000).toLocaleString()}</p>{/if}
+                  {#if command?.status==='retry_wait'}<p>Next attempt: {formatSeconds(command.next_attempt_at)}</p>{/if}
                   {#if saved?.error}<p role="status">{saved.error}</p>{/if}
                   {#if entry.cancelUncertainIds.includes(known.id)}<p role="status">Cancellation outcome is unknown for this command. Check status; cancellation was not retried.</p>{/if}
                   {#if command && cancelEligible(entry,command)}<button disabled={mutationBlocked} onclick={()=>cancel(entry,command)}>Cancel queued command</button>{/if}
