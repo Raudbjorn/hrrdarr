@@ -1651,9 +1651,21 @@ export type ReleaseProfileCatalog = { media_type: MediaDomain, revision: number,
 
 export type ReleaseProfileDetail = { revision: number, profile: ReleaseProfile, };
 
+export type ReleaseProfileErrorDetail = { code: string, message: string,
+/**
+ * Present when one term of the submitted profile is at fault.
+ */
+term?: ReleaseProfileTermProblem, };
+
+export type ReleaseProfileErrorEnvelope = { error: ReleaseProfileErrorDetail, };
+
 export type ReleaseProfileIndexer = { "kind": "provider", id: string, } | { "kind": "unresolved_source", application: ReleaseProfileSourceApplication, fingerprint: string, source_id: number, };
 
 export type ReleaseProfileSourceApplication = "sonarr" | "radarr";
+
+export type ReleaseProfileTermList = "required" | "ignored";
+
+export type ReleaseProfileTermProblem = { list: ReleaseProfileTermList, index: number, };
 
 export type ReleaseProfileWrite<T> = { revision: number, profile: T, };
 
