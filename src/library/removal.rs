@@ -84,18 +84,43 @@ pub(super) async fn handle(
             .await
             .map_err(|e| Error(e.0, e.1, e.2))?;
     }
+    let mut deleted = Vec::new();
     let mut remaining = owners;
     if request.delete_files {
         for owner in &mut remaining {
-            owner.file_count = 0;
+            if owner.file_count > 0 {
+                deleted.push(owner.id);
+                owner.file_count = 0;
+            }
         }
     }
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
+    // Only adjust new owner events from this write transaction, never prior uses of the same ID.
+    let watermark = if deleted.is_empty() {
+        None
+    } else {
+        Some(
+            tx.query(
+                "SELECT coalesce(max(sequence),0) FROM notification_events",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(dependency)?
+            .get::<i64>(0)?,
+        )
+    };
     if let Err(e) = confirmed_remove(&tx, d, &selected, &remaining, exclude).await {
         tx.rollback().await?;
         return Err(e);
+    }
+    if let Some(after) = watermark {
+        tx.execute("UPDATE notification_events SET payload_json=json_set(payload_json,'$.deleted_files',1)
+            WHERE sequence>? AND kind='delete' AND scope=? AND subject_id IN (SELECT value FROM json_each(?))",
+            params![after,d.name(),serde_json::to_string(&deleted).map_err(|_|bad("Invalid library selection"))?]).await?;
     }
     tx.commit().await.map_err(storage)?;
     Ok(StatusCode::NO_CONTENT)

@@ -1292,7 +1292,11 @@ async fn confirmed_title_removal_checks_owners_and_journals_each_domain() {
     let db = Arc::new(Database::open_local(base.join("library.db")).await.unwrap());
     let (episode, movie) = library(&db, &base).await;
     let c = db.connect().await.unwrap();
-    c.execute_batch("UPDATE series SET tvdb_id=42; UPDATE movie_metadata SET tmdb_id=42;")
+    c.execute_batch("UPDATE series SET tvdb_id=42; UPDATE movie_metadata SET tmdb_id=42;
+        INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES('b0df20aa-9e42-4893-a9c0-5fe1e8d8417e','Test','webhook','{}',1,1);
+        INSERT INTO notification_scopes(notification_id,media_type,on_delete) SELECT id,'tv',1 FROM notifications;
+        INSERT INTO notification_scopes(notification_id,media_type,on_delete) SELECT id,'movies',1 FROM notifications;
+        INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at) VALUES('delete','tv',1,json_object('deleted_files',0),'[]',1);")
         .await
         .unwrap();
     let bin = base.join("bin");
@@ -1365,5 +1369,8 @@ async fn confirmed_title_removal_checks_owners_and_journals_each_domain() {
         .await,
         0
     );
+    // A previous keep-files event for the same ID must remain unchanged.
+    assert_eq!(scalar(&c,"SELECT count(*) FROM notification_events WHERE kind='delete' AND json_extract(payload_json,'$.deleted_files')=0 AND created_at=1").await,1);
+    assert_eq!(scalar(&c,"SELECT count(DISTINCT scope) FROM notification_events WHERE kind='delete' AND json_extract(payload_json,'$.deleted_files')=1").await,2);
     server.abort();
 }
