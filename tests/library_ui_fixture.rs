@@ -473,6 +473,10 @@ async fn tv_detail(State(state): State<Arc<AtomicU8>>, Path(id): Path<String>) -
     }
 }
 async fn movie_detail(State(state): State<Arc<AtomicU8>>, Path(id): Path<String>) -> Response {
+    if id == "7003" {
+        return Json(json!({"tmdbId":7003,"title":"Fixture Saga Three","year":2005,"runtime":100,
+            "digitalRelease":"2018-01-01T00:00:00Z","collection":{"tmdbId":7000,"name":"Fixture Saga"}})).into_response();
+    }
     if let Ok(id @ (202 | 203)) = id.parse::<u32>() {
         return Json(search_movie(id)).into_response();
     }

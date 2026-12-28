@@ -697,4 +697,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "indexer_seed_criteria",
         include_str!("../../migrations/0185_indexer_seed_criteria.sql"),
     ),
+    (
+        "member_search",
+        include_str!("../../migrations/0186_member_search.sql"),
+    ),
 ];
