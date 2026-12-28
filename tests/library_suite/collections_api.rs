@@ -1346,6 +1346,20 @@ async fn monitoring_and_refresh_additions_admit_and_execute_background_searches(
 }
 
 #[tokio::test]
+async fn single_member_search_does_not_monitor_collection() -> Result<(), Error> {
+    let h = harness_with(Some(KEY_HEX)).await?;
+    let (id, path) = h.trilogy().await;
+    for (collection, expected) in [(id + 1, 409), (id, 201)] {
+        let (s,body)=h.call("POST","/api/v1/movies/lookup",Some(json!({"tmdb_id":202,"path":"/library/movies/Beta Film (2003)","member_of":collection,"search_on_add":true,"settings":{"monitored":true,"quality_profile_id":2}}))).await;
+        assert_eq!(s, expected, "{body}");
+    }
+    let (_, detail) = h.call("GET", &path, None).await;
+    assert_eq!(detail["monitored"], false);
+    assert_eq!(member(&detail, 202)["search_request"]["status"], "pending");
+    Ok(())
+}
+
+#[tokio::test]
 async fn disabled_search_on_add_commits_no_intent_on_either_path() -> Result<(), Error> {
     let h = harness_with(Some(KEY_HEX)).await?;
     let remote = h.create_indexer().await;

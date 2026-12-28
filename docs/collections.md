@@ -80,6 +80,18 @@ read reflects the change. Exclusions imported from a Radarr snapshot (`movie_imp
 with `imported: true` and have no edit API. Reading detail or editing exclusions adds no movies, queues no
 searches or refreshes, and never changes membership.
 
+## Add one movie
+
+In **Missing**, choose **Add** on an available member to open the movie form with the saved
+collection root, profile, minimum availability, tags and search preference. Change them for this
+movie without enabling collection monitoring. Announced, unidentified, excluded and unknown
+members need release or identity information or exclusion removal first.
+
+The native movie lookup POST accepts `member_of` (local collection ID) and optional
+`search_on_add`. It rechecks availability and membership in the write transaction. Migration
+0186 distinguishes an explicit search for a monitored movie from collection-wide automation.
+**Open release search** only opens the interactive view.
+
 ## First movie metadata refresh
 
 When monitoring or a graph refresh adds a movie, migration 0184 lets the same transaction

@@ -1764,6 +1764,9 @@ fn owner_key(raw: &str, tv: bool) -> (String, Option<i64>) {
 /// up to and including the scanned folder. A scanned folder
 /// that is only a container (`downloads`) identifies nothing, except as the last resort for a
 /// file whose own name has no title.
+///
+/// Some clients keep each download in a folder named after its id (Blackhole, rqbit). That name
+/// says nothing about the release, so the folders inside it and the file names have to.
 fn release_folder(
     relative_path: &str,
     root: Option<&str>,
@@ -1777,7 +1780,8 @@ fn release_folder(
             .unwrap_or(name)
             .to_owned()
     };
-    if !tracked
+    let root = root.filter(|root| !(tracked && opaque_id(root)));
+    if (!tracked || root.is_none())
         && let Some(nearest) = relative_path.rsplit('/').skip(1).find(|name| {
             let name = strip(name);
             parser::names_release(&name, tv) || parser::adds_release_facts(&name, file_title, tv)
@@ -1787,6 +1791,10 @@ fn release_folder(
     }
     root.filter(|root| tracked || file_title.is_none() || !parser::plain_folder(&strip(root), tv))
         .map(str::to_owned)
+}
+/// A torrent hash or a receipt token, as a client writes it for a folder name.
+fn opaque_id(name: &str) -> bool {
+    matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 // Keep the episode folder as identity. Only a matching season pack may supply missing facts.
 fn enclosing_pack(relative: &str, root: Option<&str>, folder: &str) -> Option<String> {
