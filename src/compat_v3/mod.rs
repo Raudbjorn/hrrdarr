@@ -9,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use failure::Failure;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
@@ -18,12 +19,14 @@ mod config;
 mod decision;
 mod diagnostics;
 mod exclusions;
+mod failure;
 mod formats;
 mod ids;
 mod library;
 mod mappings;
 mod preferences;
 mod providers;
+mod release_facts;
 mod releases;
 mod system;
 mod tag_details;
@@ -55,51 +58,16 @@ impl Application {
         self.domain == MediaDomain::Tv
     }
 }
-#[derive(Debug)]
-enum Failure {
-    Failure(StatusCode),
-    Field(&'static str, String, &'static str),
-    Detail(StatusCode, &'static str, String),
-}
-use self::Failure::*;
 type Result<T = Json<Value>> = std::result::Result<T, Failure>;
-impl From<libsql::Error> for Failure {
-    fn from(_: libsql::Error) -> Self {
-        Failure(StatusCode::SERVICE_UNAVAILABLE)
-    }
-}
-impl IntoResponse for Failure {
-    fn into_response(self) -> Response {
-        let status = match self {
-            Failure(status) => status,
-            Self::Detail(status, code, message) => {
-                return (status, Json(json!({"message":message,"errorCode":code}))).into_response();
-            }
-            Self::Field(code, message, property) => {
-                let body = json!([{
-                    "propertyName":property, "errorCode":code, "errorMessage":message,
-                    "isWarning":false, "severity":"error"
-                }]);
-                return (StatusCode::BAD_REQUEST, Json(body)).into_response();
-            }
-        };
-        let message = match status {
-            StatusCode::BAD_REQUEST => "Invalid request",
-            StatusCode::NOT_FOUND => "Resource not found",
-            _ => "Unable to read this resource",
-        };
-        (status, Json(json!({"message":message}))).into_response()
-    }
-}
 fn parse_id(raw: &str) -> Result<i32> {
     raw.parse::<i32>()
-        .map_err(|_| Failure(StatusCode::BAD_REQUEST))
+        .map_err(|_| Failure::new(StatusCode::BAD_REQUEST))
 }
 fn wire_id(value: i64) -> Result<i32> {
-    i32::try_from(value).map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE))
+    i32::try_from(value).map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE))
 }
 fn missing() -> Failure {
-    Failure(StatusCode::NOT_FOUND)
+    Failure::new(StatusCode::NOT_FOUND)
 }
 
 // The pinned clients publish title-case filenames. Keep the lower-case link
@@ -123,7 +91,7 @@ async fn calendar_feed(
 ) -> Result<Response> {
     crate::calendar::client_feed(&app.db, app.domain, raw.as_deref())
         .await
-        .map_err(Failure)
+        .map_err(Failure::native)
 }
 
 // Only handlers validating their own selectors may receive a query string.
@@ -143,13 +111,22 @@ async fn boundary(request: Request, next: Next) -> Response {
             "/api/v3/importlistexclusion/paged" | "/api/v3/exclusions/paged"
         )
         && !providers::accepts_query(path)
-        && request.uri().query().is_some_and(|q| !q.is_empty())
+        && let Some(query) = request.uri().query().filter(|q| !q.is_empty())
     {
-        return Failure(StatusCode::BAD_REQUEST).into_response();
+        let names = url::form_urlencoded::parse(query.as_bytes())
+            .map(|(name, _)| name.into_owned())
+            .collect::<Vec<_>>();
+        return Failure::unknown("query parameter", names.iter()).into_response();
     }
-    match tokio::time::timeout(Duration::from_secs(8), next.run(request)).await {
+    // Interactive search waits for the indexers, so it needs longer than a stored read.
+    let limit = if request.uri().path() == "/api/v3/release" {
+        releases::WAIT + Duration::from_secs(8)
+    } else {
+        Duration::from_secs(8)
+    };
+    match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
-        Err(_) => Failure(StatusCode::SERVICE_UNAVAILABLE).into_response(),
+        Err(_) => Failure::new(StatusCode::SERVICE_UNAVAILABLE).into_response(),
     }
 }
 

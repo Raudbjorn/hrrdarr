@@ -9,7 +9,8 @@ fn records(Json(value): Json<Value>) -> Result<Vec<Value>> {
     }
 }
 
-pub(in crate::v3) async fn movies(app: &Application, ids: Vec<i64>) -> Result<Vec<Value>> {
+/// Library members of the mounted application by native ID.
+pub(in crate::v3) async fn members(app: &Application, ids: Vec<i64>) -> Result<Vec<Value>> {
     records(membership_output(app, select("r.id", ids), None).await?)
 }
 

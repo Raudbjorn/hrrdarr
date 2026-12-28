@@ -96,6 +96,34 @@ async fn failed_history_requires_a_current_owned_receipt() {
         assert_eq!(code, 200, "{page}");
         assert_eq!(page["queued_ids"], json!([1]), "{page}");
         let hash = snapshot["items"][0]["download"]["hash"].as_str().unwrap();
+        // Clients show the release facts, progress state and grab time of each item.
+        let queue = format!("/{mount}/api/v3/queue");
+        let (code, listed) = request(&base, "GET", &queue, Value::Null).await;
+        assert_eq!(code, 200, "{listed}");
+        let job = &listed["records"][0];
+        assert_ne!(job["quality"]["quality"]["name"], "Unknown", "{job}");
+        assert_eq!(job["quality"]["revision"]["version"], 1);
+        for list in ["languages", "customFormats", "statusMessages"] {
+            assert!(job[list].is_array(), "{list}: {job}");
+        }
+        assert_eq!(job["customFormatScore"], 0);
+        assert!(job["indexer"].is_string(), "{job}");
+        assert!(
+            ["downloading", "importPending"]
+                .contains(&job["trackedDownloadState"].as_str().unwrap()),
+            "{job}"
+        );
+        assert!(chrono::DateTime::parse_from_rfc3339(job["added"].as_str().unwrap()).is_ok());
+        assert_eq!(
+            job["estimatedCompletionTime"].is_string(),
+            job["timeleft"].is_string()
+        );
+        if media == "tv" {
+            assert_eq!(job["seasonNumber"], 1);
+            assert_eq!(job["episodeHasFile"], false);
+        } else {
+            assert_eq!(job["movieHasFile"], false);
+        }
         let history = format!("/{mount}/api/v3/history?downloadId={hash}");
         let (code, v) = request(&base, "GET", &history, Value::Null).await;
         assert_eq!(code, 200, "{v}");
@@ -106,6 +134,8 @@ async fn failed_history_requires_a_current_owned_receipt() {
         assert_eq!(fail(mount).body("{}").send().await.unwrap().status(), 400);
         assert_eq!(fail(mount).send().await.unwrap().status(), 200);
         assert_eq!(fail(mount).send().await.unwrap().status(), 409);
+        let (_, failed) = request(&base, "GET", &queue, Value::Null).await;
+        assert_eq!(failed["records"][0]["trackedDownloadState"], "failed");
         let (_, v) = request(&base, "GET", &history, Value::Null).await;
         assert_eq!(v["totalRecords"], 2);
         assert!(
@@ -503,6 +533,14 @@ async fn unfiltered_history_exposes_native_grabs_and_failures() {
             .collect();
         for record in feed["records"].as_array().unwrap() {
             assert_eq!(record, &filtered_by_id[&record["id"].as_i64().unwrap()]);
+            assert!(record["quality"]["revision"]["isRepack"].is_boolean());
+            assert!(record["languages"].is_array());
+            assert!(record["customFormats"].is_array());
+            assert!(record["customFormatScore"].is_number());
+            assert!(record["qualityCutoffNotMet"].is_boolean());
+            if record["eventType"] == "downloadFailed" {
+                assert_eq!(record["data"]["message"], "Manually marked as failed");
+            }
         }
         assert!(
             feed["records"]

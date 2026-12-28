@@ -3109,7 +3109,8 @@ async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
             "PUT",
             &detail,
             Some(json!({"path":target,"monitored":!body["monitored"].as_bool().unwrap()})),
-            422,
+            // The pinned clients read validation failures from a 400 array, never from a 422 (#398).
+            400,
         )
         .await;
         let result = api
@@ -3131,7 +3132,12 @@ async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
         let mut too_many = bulk.clone();
         too_many[key] = json!((1..=21).collect::<Vec<_>>());
         let error = api.ok("PUT", &editor, Some(too_many), 400).await;
-        assert!(error["message"].as_str().unwrap().contains("twenty"));
+        assert!(
+            error[0]["errorMessage"]
+                .as_str()
+                .unwrap()
+                .contains("twenty")
+        );
         api.ok(
             "PUT",
             &editor,
