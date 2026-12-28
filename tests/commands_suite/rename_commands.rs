@@ -1447,7 +1447,12 @@ async fn folder_rename_restores_the_folder_when_the_library_refuses_the_new_path
     )
     .await?;
     let runtime = worker(&db, &api).await;
-    let done = run_rename(&api, "rename_series_folder", "series_ids", 1).await;
+    let done = command(
+        &api,
+        json!({"name":"rename_series_folder","target":{"media_type":"tv","series_ids":[1]},"priority":"normal"}),
+    )
+    .await;
+    assert_eq!(done["status"], "failed", "{done}");
     assert_eq!(done["items_failed"], 1, "{done}");
     assert_eq!(done["items_renamed"], 0, "{done}");
     let row = c
