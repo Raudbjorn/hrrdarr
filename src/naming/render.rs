@@ -875,6 +875,10 @@ pub fn parse(field: TemplateField, raw: &str) -> Result<Template, TemplateError>
                 let named = inner.take().unwrap_or_else(|| token_text.clone());
                 let (token, mut style) = parse_token(&named)?;
                 if let Some(before) = outer.take() {
+                    // `{{Series Title}}` adds nothing around the value: a slip, not a decoration.
+                    if before.is_empty() && token_text.is_empty() {
+                        return Err(TemplateError::UnbalancedBraces);
+                    }
                     if before.contains('/') || token_text.contains('/') {
                         return Err(TemplateError::NestedBraces);
                     }
@@ -1167,15 +1171,19 @@ fn finished_value(
     style: &Style,
     config: &RenderConfig<'_>,
 ) -> Result<String, RenderError> {
-    let dated;
-    let value = if matches!(token, Token::AirDate) && !style.separator.is_empty() {
-        dated = value.replace('-', &style.separator);
-        &dated
-    } else {
-        value
+    let shaped = match token {
+        // Case and separator are those of the token's name. A set of numbers holds the marks of the
+        // template around it (`E07-E08`), which stay as they were written.
+        Token::Season(_) | Token::Episode(_) | Token::Absolute(_) => value.to_owned(),
+        // The usual `{Air-Date}` keeps the spaces between the dates of a set.
+        Token::AirDate if style.separator == "-" => value.to_owned(),
+        Token::AirDate if !style.separator.is_empty() => {
+            style.shape(&value.replace('-', &style.separator))
+        }
+        _ => style.shape(value),
     };
     replace_illegal(
-        &replace_colons(&style.shape(value), config.colon),
+        &replace_colons(&shaped, config.colon),
         config.replace_illegal_characters,
     )
 }
@@ -1899,8 +1907,14 @@ mod tests {
             ),
             (
                 StandardEpisode,
+                "{season}{episode} {Episode Title:10} [x]",
+                "37 The Lon... [x]",
+            ),
+            // A name never ends in dots, so the mark of a cut goes too.
+            (
+                StandardEpisode,
                 "{season}{episode} {Episode Title:10}",
-                "37 The Lon...",
+                "37 The Lon",
             ),
             (
                 StandardEpisode,

@@ -253,7 +253,7 @@ How a token is written shapes its value:
   as in `{-Release Group}` or `{[Quality Full]}`. Any text can surround a token in a second pair of
   braces, which is then part of the name: `{imdb-{ImdbId}}` writes `{imdb-tt0012345}`, or nothing.
 - **Length:** `{Episode Title:30}` keeps at most 30 bytes including `...`, and `{Episode Title:-30}`
-  keeps the end. It applies to titles, the edition and the release group, from 5 to 255.
+  keeps the end. A name never ends in dots, so a final `...` is dropped. It applies to titles, the edition and the release group, from 5 to 255.
 
 A format that uses conditional text, or a token whose value is often missing, does not repeat the
 separator around a value that is left out.
