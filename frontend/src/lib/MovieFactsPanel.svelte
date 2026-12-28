@@ -7,7 +7,13 @@
   import ArtworkImage from './ArtworkImage.svelte';
   import { artworkSrc, ratingsLabel, titleLines } from './collections-view';
 
-  let { movieId }: { movieId: number } = $props();
+  import { parseLocalDate, type calendarClock } from './calendar-view';
+
+  let { movieId, clock }: { movieId: number; clock?: ReturnType<typeof calendarClock> } = $props();
+  function releaseDate(value: string) {
+    const day = value.slice(0, 10);
+    return clock && parseLocalDate(day) ? clock.label(day) : day;
+  }
   let facts = $state<MovieFacts | null>(null), loading = $state(true), error = $state('');
   let alive = true, generation = 0;
   const lines = $derived(facts ? titleLines(facts) : null);
@@ -38,6 +44,11 @@
       <dl>
         <dt>Title</dt><dd data-fact="title">{lines.primary}</dd>
         {#each lines.secondary as line}<dt class="sr-only">Also known as</dt><dd>{line}</dd>{/each}
+        {#if facts.status}<dt>Status</dt><dd>{facts.status}</dd>{/if}
+        {#if facts.runtime}<dt>Runtime</dt><dd>{facts.runtime} min</dd>{/if}
+        {#if facts.in_cinemas}<dt>Cinema</dt><dd>{releaseDate(facts.in_cinemas)}</dd>{/if}
+        {#if facts.digital_release}<dt>Digital</dt><dd>{releaseDate(facts.digital_release)}</dd>{/if}
+        {#if facts.physical_release}<dt>Physical</dt><dd>{releaseDate(facts.physical_release)}</dd>{/if}
         <dt>Certification</dt><dd data-fact="certification">{facts.certification ?? 'Not rated'}</dd>
         <dt>Ratings</dt><dd data-fact="ratings">{facts.ratings.length ? ratingsLabel(facts.ratings) : 'No ratings recorded'}</dd>
         {#if facts.studio}<dt>Studio</dt><dd>{facts.studio}</dd>{/if}

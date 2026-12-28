@@ -297,6 +297,12 @@ async fn search(
             input.limit,
         )
         .await?;
+        let owner = crate::providers::search_owner(&c, media, target_id)
+            .await?
+            .ok_or(SearchError("release_target_missing"))?;
+        if !crate::providers::indexer_matches_owner(&c, input.provider_id, media, owner).await? {
+            return Err(SearchError("tag_mismatch"));
+        }
         let page = s
             .client
             .raw_search(

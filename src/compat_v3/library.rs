@@ -474,7 +474,7 @@ async fn episode_records(
 ) -> Result {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let episodes = episodes::fetch(&tx, &filter, values, MAX_ITEMS + 1, 0, &includes)
+    let episodes = episodes::fetch(&tx, &filter, values, MAX_ITEMS + 1, 0, false, &includes)
         .await
         .map_err(|_| unavailable())?;
     let mut by_id = BTreeMap::new();

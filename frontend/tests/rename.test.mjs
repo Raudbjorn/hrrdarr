@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRenameCommand,getTvRenamePreview,getFolderRenamePreview,getRenameCommand,cancelRenameCommand} from '../src/lib/api.ts';
-import {runRename,selectedChangeIds,changeIds,summarize,isTerminal} from '../src/lib/rename-state.ts';
+import {renameFailures,runRename,selectedChangeIds,changeIds,summarize,isTerminal} from '../src/lib/rename-state.ts';
 
 const id='11111111-2222-4333-8444-555555555555';
 const command=(status,extra={})=>({id,name:'rename_files',target:{media_type:'tv',series_ids:[1],movie_ids:[],file_ids:[4]},expected_naming_revision:2,priority:'normal',status,attempts:1,next_attempt_at:0,created_at:0,started_at:0,completed_at:null,error_code:null,cancel_requested:false,items_renamed:0,items_unchanged:0,items_failed:0,bounded:false,...extra});
@@ -56,4 +56,10 @@ test('selection helpers only select renamable files and summaries distinguish ou
  assert.match(summarize({...command('succeeded',{items_renamed:2,items_unchanged:1}),items:[]}),/2 renamed, 1 unchanged, 0 failed/);
  assert.match(summarize({...command('failed',{error_code:'naming_revision_changed'}),items:[]}),/naming_revision_changed/);
  assert.match(summarize({...command('succeeded',{bounded:true}),items:[]}),/run the command again/);
+});
+
+test('only terminal failures and rollbacks are reported as not renamed',()=>{
+ const items=['planned','committed','failed','rolled_back'].map(state=>({state}));
+ assert.deepEqual(renameFailures(command('running',{items})),[]);
+ assert.deepEqual(renameFailures(command('failed',{items})),items.slice(2));
 });

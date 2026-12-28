@@ -227,14 +227,13 @@ pub struct TvWantedItem {
     pub file: Option<WantedFile>,
     pub cutoff: Option<WantedCutoff>,
 }
-/// `ungated` means no movie availability policy is persisted, so background decisions apply
-/// no availability veto. User-invoked searches bypass availability in every case.
+/// The movie's minimum availability plus the saved adjustment (zero until one is saved).
+/// User-invoked searches bypass availability in every case.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum WantedMovieAvailability {
     Available,
     Unavailable,
-    Ungated,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct MovieWantedItem {
@@ -308,6 +307,7 @@ pub struct WantedSearchReceipt {
     pub replayed: bool,
     pub matched: Option<u32>,
     pub skipped_active: Option<u32>,
+    pub deferred: u32,
     pub admitted: u32,
     pub commands: Vec<WantedSearchCommand>,
 }
@@ -798,31 +798,23 @@ fn movie_item(
     row: &libsql::Row,
     kind: WantedKind,
     now: i64,
-    delay: Option<i64>,
+    delay: i64,
 ) -> Result<MovieWantedItem> {
     let minimum = row.get::<Option<String>>(8)?;
     let status = row.get::<Option<String>>(7)?;
     let cinema = row.get::<Option<String>>(9)?;
     let digital = row.get::<Option<String>>(10)?;
     let physical = row.get::<Option<String>>(11)?;
-    let availability = match delay {
-        None => WantedMovieAvailability::Ungated,
-        Some(days) => {
-            if crate::search::movie_available(
-                &crate::search::MovieReleaseFacts {
-                    minimum: minimum.as_deref(),
-                    cinema: cinema.as_deref(),
-                    digital: digital.as_deref(),
-                    physical: physical.as_deref(),
-                },
-                now,
-                days,
-            ) {
-                WantedMovieAvailability::Available
-            } else {
-                WantedMovieAvailability::Unavailable
-            }
-        }
+    let facts = crate::search::MovieReleaseFacts {
+        minimum: minimum.as_deref(),
+        cinema: cinema.as_deref(),
+        digital: digital.as_deref(),
+        physical: physical.as_deref(),
+    };
+    let availability = if crate::search::movie_available(&facts, now, delay) {
+        WantedMovieAvailability::Available
+    } else {
+        WantedMovieAvailability::Unavailable
     };
     let profile = row.get::<Option<i64>>(12)?;
     Ok(MovieWantedItem {
@@ -907,7 +899,7 @@ async fn filtered_movies(
     sql: &str,
     filter: &Filter,
     now: i64,
-    delay: Option<i64>,
+    delay: i64,
 ) -> Result<Vec<MovieWantedItem>> {
     let mut rows = c
         .query(&format!("{sql} LIMIT {}", MAX_AVAILABILITY_SCAN + 1), ())
@@ -1087,11 +1079,8 @@ async fn list(
     outcome
 }
 
-/// Every current list member under `filter`, oldest-searched-first (never searched first, ties
-/// by typed ID), at most `MAX_WANTED_TARGETS + 1` so the admission layer can refuse an
-/// over-capacity capture rather than truncate it. The order is total, so the read bound and the
-/// admission/claim order are deterministic.
-async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Vec<i64>> {
+/// Capture the oldest batch and its full filtered count in the same transaction.
+async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<(Vec<i64>, Option<u32>)> {
     let cte = ranks_cte(c, filter.media, filter.kind).await?;
     let from = from(filter.media);
     let filter_sql = format!(
@@ -1108,13 +1097,17 @@ async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Vec<i64>> {
             oldest_first_sql(MediaDomain::Movies)
         );
         let items = filtered_movies(c, &sql, &filter, now, delay).await?;
-        return Ok(items
-            .into_iter()
-            .take(MAX_WANTED_TARGETS + 1)
-            .map(|item| match item.target {
-                MediaTarget::Movie(id) | MediaTarget::Episode(id) => id,
-            })
-            .collect());
+        let total = u32::try_from(items.len()).map_err(|_| state_invalid())?;
+        return Ok((
+            items
+                .into_iter()
+                .take(MAX_WANTED_TARGETS)
+                .map(|item| match item.target {
+                    MediaTarget::Movie(id) | MediaTarget::Episode(id) => id,
+                })
+                .collect(),
+            Some(total),
+        ));
     }
     let id = match filter.media {
         MediaDomain::Tv => "e.id",
@@ -1123,18 +1116,20 @@ async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Vec<i64>> {
     let mut rows = c
         .query(
             &format!(
-                "{cte} SELECT {id}{from} {filter_sql}{} LIMIT {}",
+                "{cte} SELECT {id},count(*) OVER (){from} {filter_sql}{} LIMIT {}",
                 oldest_first_sql(filter.media),
-                MAX_WANTED_TARGETS + 1
+                MAX_WANTED_TARGETS
             ),
             (),
         )
         .await?;
     let mut ids = Vec::new();
+    let mut total = 0;
     while let Some(row) = rows.next().await? {
+        total = u32::try_from(row.get::<i64>(1)?).map_err(|_| state_invalid())?;
         ids.push(row.get::<i64>(0)?);
     }
-    Ok(ids)
+    Ok((ids, Some(total)))
 }
 #[derive(Clone, Copy)]
 pub(crate) struct TvScope {
@@ -1408,9 +1403,11 @@ async fn search(
         async move |c: &Connection, now: i64| match (scope, filter) {
             (Some(scope), _) => scoped_targets(c, scope, input.indexer_id, now, None, false)
                 .await
+                .map(|ids| (ids, None))
                 .map_err(|e| commands::Error(e.0, e.1)),
             (_, None) => order_explicit(c, media, &explicit)
                 .await
+                .map(|ids| (ids, None))
                 .map_err(|error| commands::Error(error.0, error.1)),
             (_, Some(filter)) => capture(c, filter, now)
                 .await
@@ -1435,6 +1432,7 @@ async fn search(
             replayed: admission.replayed,
             matched: admission.matched,
             skipped_active: admission.skipped_active,
+            deferred: admission.deferred,
             admitted: commands.len() as u32,
             commands,
         }),

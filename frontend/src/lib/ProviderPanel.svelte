@@ -84,6 +84,13 @@
   }
   let credentialAction = $state('preserve'), credentialKind = $state<'api_key' | 'username_password'>('api_key'), apiKey = $state(''), username = $state(''), password = $state('');
   let loading = $state(false), busy = $state(false), dirty = $state(false), confirmingDelete = $state(false), conflict = $state(false), uncertain = $state(false);
+  function showMappings() {
+    const mappings = document.querySelector<HTMLDetailsElement>('#remote-path-mappings');
+    if (mappings) {
+      mappings.open = true;
+      mappings.querySelector('summary')?.focus();
+    }
+  }
   let error = $state(''), notice = $state(''), testResult: ProviderTestResult | ProviderDraftResult | null = $state(null);
   const providerLocked=$derived(busy||uncertain||relatedWrite!=='idle'||batchWrite!=='idle');
   const locked=$derived(providerLocked||mappingWrite!=='idle'||optionsWrite!=='idle');
@@ -794,6 +801,10 @@
           {@const result=testResult.result}
           <div role="status"><h3>Connection test result</h3>
             <p>{'source' in testResult?(testResult.source?`Tested draft based on revision ${testResult.source.revision}`:'Tested new draft'):`Tested revision ${testResult.revision}`}: {result.domains.map(domain => typeof domain === 'string' ? domain : `${domain.media_type} (${domain.parsed} items, ${domain.rejected} rejected${domain.below_minimum_seeders ? `, ${domain.below_minimum_seeders} below minimum seeders` : ''})`).join(', ')}.</p>
+            {#each testResult.unresolved_folders as [domain, path]}
+              <p role="alert">{domain==='tv'?'TV':'Movies'}: {path ? `Cannot access the completed folder ${path}.` : 'The client did not report a usable completed folder.'}
+                Imports can block until the folder is accessible. <button type="button" onclick={showMappings}>Open remote path mappings</button></p>
+            {/each}
             {#if 'grace_seconds' in result}{#if implementation==='pneumatic'}<p>Both NZB and STRM category folders are accessible.</p>{:else}<p>Category folders are accessible. Watch folders are read-only. Output grace period is {result.grace_seconds} seconds.</p>{/if}
             {:else if 'nzbvortex_version' in result}<p>NZBVortex {result.nzbvortex_version}, API {result.api_level}. The configured groups are available.</p>
             {:else if 'sabnzbd_version' in result}

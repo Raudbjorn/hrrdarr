@@ -212,15 +212,12 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
             .is_some()),
         MediaTarget::Movie(id) => {
             let Some(row)=c.query(
-                "SELECT l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release,p.availability_delay_days
+                "SELECT l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release,coalesce(p.availability_delay_days,0)
                  FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id
                  LEFT JOIN library_settings l ON l.movie_id=m.id AND l.media_type='movies'
                  LEFT JOIN release_delay_policies p ON p.media_type='movies'
                  WHERE m.id=? AND m.monitored=1",[*id]
             ).await?.next().await? else{return Ok(false)};
-            let Some(delay) = row.get::<Option<i64>>(4)? else {
-                return Ok(true);
-            };
             Ok(crate::search::movie_available(
                 &crate::search::MovieReleaseFacts {
                     minimum: row.get::<Option<String>>(0)?.as_deref(),
@@ -229,7 +226,7 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
                     physical: row.get::<Option<String>>(3)?.as_deref(),
                 },
                 timestamp,
-                delay,
+                row.get(4)?,
             ))
         }
     }

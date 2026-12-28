@@ -168,10 +168,10 @@
 
 <svelte:window onbeforeunload={event=>{if(dirty||writing||uncertain){event.preventDefault();event.returnValue='';}}} />
 
-<details class="surface" ontoggle={event=>{if(event.currentTarget.open&&!rows&&!busy)void read();}}>
+<details id="remote-path-mappings" class="surface" ontoggle={event=>{if(event.currentTarget.open&&!rows&&!busy)void read();}}>
   <summary>Remote path mappings{uncertain?' · Check pending change':dirty?' · Unsaved changes':''}</summary>
   <section aria-label="Remote path mappings">
-    <p>Map the download client's directory to the folder hrrdarr can read. If both use the same path, enter it twice. Each mapping applies to all clients on that host in the selected library.</p>
+    <p>Map the download client's directory to the folder hrrdarr can read. Loopback clients can use readable local paths directly. Other hosts require a mapping. Saving a mapping retries the imports that were blocked for lack of one. Each mapping applies to all clients on that host in the selected library.</p>
     {#if error}<p role="alert">{error}</p>{/if}
     {#if notice}<p role="status">{notice}</p>{/if}
     {#if busy}<p role="status">Checking mappings…</p>{/if}

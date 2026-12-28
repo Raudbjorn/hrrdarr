@@ -80,16 +80,23 @@ struct Source {
     name: String,
     protocol: String,
 }
-async fn sources(app: &Application) -> Result<Vec<Source>> {
+async fn sources(app: &Application, target: i64) -> Result<Vec<Source>> {
     let c = app.db.connect().await?;
+    // All episodes in a V3 release query belong to one series.
+    let owner = native::search_owner(&c, app.domain, target)
+        .await?
+        .ok_or_else(missing)?;
+    let tags = native::indexer_tag_filter(app.domain);
     let mut rows = c
         .query(
-            "SELECT p.id, i.protocol FROM providers p
+            &format!(
+                "SELECT p.id, i.protocol FROM providers p
          JOIN provider_implementations i ON i.implementation=p.implementation
          JOIN provider_scopes s ON s.provider_id=p.id
-         WHERE p.enabled=1 AND i.kind='indexer' AND s.media_type=?
-         ORDER BY p.priority,p.id LIMIT ?",
-            params![app.media(), (MAX_PROVIDERS + 1) as i64],
+         WHERE p.enabled=1 AND i.kind='indexer' AND s.media_type=?1 AND {tags}
+         ORDER BY p.priority,p.id LIMIT ?3"
+            ),
+            params![app.media(), owner, (MAX_PROVIDERS + 1) as i64],
         )
         .await?;
     let mut sources = Vec::new();
@@ -264,7 +271,7 @@ pub(super) async fn list(
     query: std::result::Result<Query<Filter>, QueryRejection>,
 ) -> Result<Response> {
     let targets = targets(&app, query.map_err(|_| bad())?.0).await?;
-    let sources = sources(&app).await?;
+    let sources = sources(&app, targets[0]).await?;
     if targets.len() * sources.len() > MAX_COMMANDS {
         return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
     }
