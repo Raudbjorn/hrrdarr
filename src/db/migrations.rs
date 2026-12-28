@@ -673,4 +673,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "wanted_deferred",
         include_str!("../../migrations/0179_wanted_deferred.sql"),
     ),
+    (
+        "client_tracking",
+        include_str!("../../migrations/0180_client_tracking.sql"),
+    ),
 ];

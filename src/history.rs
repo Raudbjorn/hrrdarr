@@ -648,8 +648,8 @@ fn ordered_page_sql(
             ",CASE WHEN r.id IS NOT NULL THEN CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END END".to_string(),
             ",s.extra_id".to_string(),
             ",r.movie_id".to_string(),
-            ",r.id,r.client_id,r.client_revision,r.observed_hash,r.title,r.updated_at,rs.command_id,rp.revision,rf.failed_at".to_string(),
-            " LEFT JOIN rss_candidates r ON s.origin_rank IN (4,5) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.client_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id".to_string(),
+            ",r.id,r.client_id,r.tracking_revision,r.observed_hash,r.title,r.updated_at,rs.command_id,rp.revision,rf.failed_at".to_string(),
+            " LEFT JOIN tracked_downloads r ON s.origin_rank IN (4,5) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.tracking_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id".to_string(),
         )
     } else {
         (

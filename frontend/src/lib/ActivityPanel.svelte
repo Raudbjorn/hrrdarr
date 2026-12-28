@@ -206,7 +206,7 @@
       attempt={attemptFor(item.receipt_id, source.command_id)} oncontrol={control} />
   {/snippet}
   {#if active}
-    <QueueOverview {providerVersion} {clientControls} disabled={reading || locked} onrefresh={scope => mutate('refresh', scope)} />
+    <QueueOverview {schedules} {providerVersion} {clientControls} disabled={reading || locked} onrefresh={scope => mutate('refresh', scope)} />
   {/if}
   <SearchActivityPanel {active} />
   <section class="surface" aria-labelledby="cdh-heading"><h2 id="cdh-heading" tabindex="-1">Completed-download handling</h2>

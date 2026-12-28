@@ -1981,7 +1981,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_episode_file_delete;
         let previous_download_events;
         let previous_reconciliation;
+        let previous_tracking;
         let undo = match name.as_str() {
+            // Restore the same four guards against the original receipt revision.
+            "client_tracking" => {
+                let (_, guards) = include_str!("../../migrations/0180_client_tracking.sql")
+                    .split_once("DROP TRIGGER ").unwrap();
+                previous_tracking = format!("DROP TRIGGER {} DROP VIEW tracked_downloads; DROP TABLE client_tag_revisions;",
+                    guards.replace("tracked_downloads", "rss_candidates").replace("tracking_revision", "client_revision"));
+                &previous_tracking
+            }
             // 0179 only adds the count outside the admitted Wanted batch.
             "wanted_deferred" => "ALTER TABLE wanted_search_receipts DROP COLUMN deferred;",
             // 0178 adds the dispatch journal and widens two transition guards; drop the journal

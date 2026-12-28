@@ -172,10 +172,10 @@ impl Owner {
 }
 
 async fn owner(c: &Connection, id: &str) -> Result<Option<Owner>> {
-    let Some(row)=c.query("SELECT r.client_id,r.client_revision,r.media_type,r.movie_id,
+    let Some(row)=c.query("SELECT r.client_id,r.tracking_revision,r.media_type,r.movie_id,
         (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),r.observed_hash,p.implementation,
         coalesce(d.status='imported',0),coalesce(s.imported_category,o.imported_category)
-        FROM rss_candidates r JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.client_revision
+        FROM tracked_downloads r JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.tracking_revision
         JOIN provider_scopes s ON s.provider_id=r.client_id AND s.media_type=r.media_type
         LEFT JOIN download_scope_options o ON o.provider_id=s.provider_id AND o.media_type=s.media_type
         LEFT JOIN download_processing d ON d.candidate_id=r.id

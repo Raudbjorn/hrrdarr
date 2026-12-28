@@ -1637,7 +1637,7 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
     {
         return Err(SearchError("invalid_receipt_authority"));
     }
-    let r=c.query("SELECT r.media_type,r.series_id,r.movie_id,r.client_id,r.client_revision,r.observed_hash,r.status,substr(CAST(r.title AS BLOB),1,1025),substr(CAST(r.comparison_facts_json AS BLOB),1,16385),substr(CAST(r.submission_identity_json AS BLOB),1,4097),r.created_at,r.updated_at,r.search_result_id,p.revision,p.enabled,p.implementation FROM rss_candidates r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=?",[candidate_id.to_string()]).await?.next().await?.ok_or(SearchError("release_authority_changed"))?;
+    let r=c.query("SELECT r.media_type,r.series_id,r.movie_id,r.client_id,r.tracking_revision,r.observed_hash,r.status,substr(CAST(r.title AS BLOB),1,1025),substr(CAST(r.comparison_facts_json AS BLOB),1,16385),substr(CAST(r.submission_identity_json AS BLOB),1,4097),r.created_at,r.updated_at,r.search_result_id,p.revision,p.enabled,p.implementation FROM tracked_downloads r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=?",[candidate_id.to_string()]).await?.next().await?.ok_or(SearchError("release_authority_changed"))?;
     if r.get::<String>(0)? != super::domain(*media_type)
         || r.get::<String>(3)? != provider_id.to_string()
         || r.get::<i64>(4)? != *provider_revision
