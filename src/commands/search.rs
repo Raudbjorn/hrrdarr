@@ -1561,6 +1561,17 @@ pub(crate) async fn grab_with_client(
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
 
+/// Refuses a grab. A release that only another download stands in the way of says so.
+fn rejected(only_held: bool) -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        if only_held {
+            "target_conflict"
+        } else {
+            "release_rejected"
+        },
+    )
+}
 async fn select(
     c: &Connection,
     client: &RefreshClient,
@@ -1569,7 +1580,7 @@ async fn select(
     id: Uuid,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<Uuid> {
-    let row=c.query("SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title FROM search_results WHERE id=? AND command_id=?",params![id.to_string(),command.id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_result_not_found"))?;
+    let row=c.query("SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title,json_extract(decision_json,'$.reasons') IS '[\"target_conflict\"]' FROM search_results WHERE id=? AND command_id=?",params![id.to_string(),command.id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_result_not_found"))?;
     // Receipt readback survives expiry and mutable provider/library policy changes.
     if let Some(existing) = row.get::<Option<String>>(0)? {
         return uuid(existing);
@@ -1579,7 +1590,7 @@ async fn select(
     }
     let payload: Vec<u8> = row
         .get::<Option<Vec<u8>>>(2)?
-        .ok_or(Error(StatusCode::CONFLICT, "release_rejected"))?;
+        .ok_or(rejected(row.get(5)?))?;
     let fingerprint: String = row.get(3)?;
     let title: String = row.get(4)?;
     drop(row);
@@ -1610,7 +1621,7 @@ async fn select(
         && !(decision.disposition == Disposition::Delay
             && decision_context(c, command.id).await? == SearchContext::Rss)
     {
-        return Err(Error(StatusCode::CONFLICT, "release_rejected"));
+        return Err(rejected(decision.reasons == ["target_conflict"]));
     }
     let candidate_id = Uuid::new_v4();
     let stable_digest = rss::digest(
