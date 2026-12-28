@@ -32,9 +32,13 @@ function path(v: unknown): v is string {
   return typeof v === 'string' && !/[\uD800-\uDFFF]/u.test(v) && encoder.encode(v).length <= 4096 && !v.includes('\0') && v.startsWith('/') && v !== '/' && v.slice(1).split('/').every(p => p !== '' && p !== '.' && p !== '..');
 }
 function request(v: unknown): v is ManualImportRequest {
-  return object(v) && keys(v, ['target', 'source', 'destination', 'mode']) && object(v.target)
+  return object(v) && keys(v, ['target', 'source', 'destination', 'mode',
+    ...(Object.hasOwn(v,'quality_id') ? ['quality_id'] : []), ...(Object.hasOwn(v,'languages') ? ['languages'] : [])]) && object(v.target)
     && keys(v.target, ['media_type', 'id']) && member(v.target.media_type, ['episode', 'movie'])
     && positive(v.target.id) && path(v.source) && path(v.destination)
+    && (v.quality_id === undefined || integer(v.quality_id))
+    && (v.languages === undefined || (Array.isArray(v.languages) && v.languages.length <= 64
+      && v.languages.every(integer) && new Set(v.languages).size === v.languages.length))
     && member(v.mode, ['copy', 'move', 'hardlink']);
 }
 function owner(v: unknown, req: ManualImportRequest): v is ManualImportOwner | null {
@@ -44,7 +48,7 @@ function owner(v: unknown, req: ManualImportRequest): v is ManualImportOwner | n
     && (req.target.media_type !== 'movie' || v.id === req.target.id);
 }
 function capture(req: ManualImportRequest): CapturedRequest {
-  return Object.freeze({ ...req, target: Object.freeze({ ...req.target }) });
+  return Object.freeze({ ...req, ...(req.languages ? {languages: [...req.languages]} : {}), target: Object.freeze({ ...req.target }) });
 }
 export function createManualImportEntry(operationId: string, input: ManualImportRequest, label: string, libraryOwner: ManualImportOwner | null): Result<ManualImportEntry> {
   if (!uuid(operationId) || !request(input) || !owner(libraryOwner, input) || !text(label, 1024) || [...label].length > 256)

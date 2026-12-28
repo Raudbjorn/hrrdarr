@@ -192,7 +192,7 @@ async fn interrupted_boundaries() {
                     MediaTarget::Episode(1)
                 };
                 if boundary == "after_commit" {
-                    commit(&c, &op, &target, &plan, &stage).await.unwrap();
+                    commit(&c, &op, &target, &plan, &stage, None).await.unwrap();
                     assert_eq!(count(&db, "import_history").await, 1);
                 } else {
                     assert_eq!(count(&db, "import_history").await, 0);
