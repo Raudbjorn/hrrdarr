@@ -35,7 +35,7 @@ TV detail responses retain nullable series `runtime` in minutes, separately from
 
 ### TV metadata source
 
-Open `#/settings/metadatasource` to set the default for TV title searches and new series or select a series to override it. Settings take effect on the next lookup or refresh. Saving leaves existing metadata and media paths untouched. SkyHook remains fixed and the initial default is English.
+Open `#/settings/metadatasource` to set the default for TV title searches and new series or select a series to override it. Settings take effect on the next lookup or refresh. Saving leaves existing metadata and media paths untouched. SkyHook remains fixed and the initial default is English. The language is a preference. When SkyHook rejects a non-English search or series detail request with HTTP 400, the client retries once in English with the same query, pacing and deadline. The fallback does not change saved preferences or the original language. Successful localized responses are kept.
 
 GET `/api/v1/tv/metadata-source` returns the source, supported language codes, default, effective language and revision. Append `/{series_id}` using the local series ID to see its optional override. PUT to the same URL with `{"revision":1,"language":"is"}` using the current revision and a listed code. Use `"inherit"` on a series to remove its override. Every write advances the shared revision. Reload after a conflict.
 

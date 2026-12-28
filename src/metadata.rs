@@ -370,19 +370,19 @@ impl MetadataClient {
             movies: origin(movies, MOVIE_ORIGIN)?,
         })
     }
-    async fn fetch<T: serde::de::DeserializeOwned + Send + 'static>(
+    async fn fetch_movie<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
-        tv: bool,
         path: &str,
         query: &[(String, String)],
     ) -> Result<T> {
-        if tv {
-            return self
-                .fetch_service(1, &format!("{}{path}", self.tv), query, MAX_BODY_BYTES)
-                .await;
-        }
         let CamelDocument(document) = self
-            .fetch_service(2, &format!("{}{path}", self.movies), query, MAX_BODY_BYTES)
+            .fetch_service(
+                2,
+                &format!("{}{path}", self.movies),
+                query,
+                MAX_BODY_BYTES,
+                None,
+            )
             .await?;
         serde_json::from_value(document).map_err(|_| MetadataError::InvalidResponse)
     }
@@ -392,21 +392,30 @@ impl MetadataClient {
         url: &str,
         query: &[(String, String)],
         response_limit: usize,
+        english_fallback: Option<String>,
     ) -> Result<T> {
         // One stable lane per service preserves cooldowns across requests without unbounded identities.
         let operation = self
             .http
             .operation(Uuid::from_u128(lane))?
             .with_response_limit(response_limit);
-        let response = operation
+        let mut response = operation
             .request(url, query, &[], HttpRequestBody::Empty)
-            .await
-            .map_err(|error| match error {
-                HttpError::ResponseTooLarge if response_limit == MAX_SERIES_BYTES => {
-                    MetadataError::ResponseTooLarge
-                }
-                other => other.into(),
-            })?;
+            .await;
+        // Reuse the same pacing permit and deadline. Never retry a 400 from English.
+        if matches!(&response, Ok(reply) if reply.status == 400)
+            && let Some(english) = english_fallback
+        {
+            response = operation
+                .request(&english, query, &[], HttpRequestBody::Empty)
+                .await;
+        }
+        let response = response.map_err(|error| match error {
+            HttpError::ResponseTooLarge if response_limit == MAX_SERIES_BYTES => {
+                MetadataError::ResponseTooLarge
+            }
+            other => other.into(),
+        })?;
         match response.status {
             404 => return Err(MetadataError::NotFound),
             200 => (),
@@ -442,6 +451,7 @@ impl MetadataClient {
                 &format!("{}shows/{language}/{id}", self.tv),
                 &[],
                 MAX_SERIES_BYTES,
+                (language != "en").then(|| format!("{}shows/en/{id}", self.tv)),
             )
             .await
         {
@@ -483,7 +493,7 @@ impl MetadataClient {
     }
     async fn movie_for_country(&self, id: i64, country: &str) -> Result<MovieDetails> {
         input_id(id)?;
-        let wire: Movie = self.fetch(false, &format!("movie/{id}"), &[]).await?;
+        let wire: Movie = self.fetch_movie(&format!("movie/{id}"), &[]).await?;
         if wire.tmdb_id != id {
             return Err(MetadataError::InvalidResponse);
         }
@@ -523,24 +533,7 @@ impl MetadataClient {
             TvExternalId::Imdb(_) => return Err(MetadataError::InvalidInput),
         };
         let language = tv_source::configured(db, None).await?;
-        let results: Vec<Show> = match self
-            .fetch(
-                true,
-                &format!("search/{language}"),
-                &[("term".into(), term)],
-            )
-            .await
-        {
-            Ok(results) => results,
-            Err(MetadataError::NotFound) => return Ok(vec![]),
-            Err(error) => return Err(error),
-        };
-        let results = validate_results(
-            results
-                .into_iter()
-                .map(Show::summary)
-                .collect::<Result<Vec<_>>>()?,
-        )?;
+        let results = self.search_tv(term, &language).await?;
         Ok(match external {
             TvExternalId::Imdb(id) => results
                 .into_iter()
@@ -580,10 +573,12 @@ impl MetadataClient {
     }
     async fn search_tv(&self, term: String, language: &str) -> Result<Vec<LookupResult>> {
         let results: Vec<Show> = match self
-            .fetch(
-                true,
-                &format!("search/{language}"),
+            .fetch_service(
+                1,
+                &format!("{}search/{language}", self.tv),
                 &[("term".into(), term)],
+                MAX_BODY_BYTES,
+                (language != "en").then(|| format!("{}search/en", self.tv)),
             )
             .await
         {
@@ -616,7 +611,7 @@ impl MetadataClient {
                     }
                     // This route answers with a list, unlike `movie/{id}`.
                     let result: Result<Vec<Movie>> =
-                        self.fetch(false, &format!("movie/imdb/{id}"), &[]).await;
+                        self.fetch_movie(&format!("movie/imdb/{id}"), &[]).await;
                     return match result {
                         Ok(movies) => validate_results(
                             movies
@@ -639,7 +634,7 @@ impl MetadataClient {
         self.search_movie(term.to_owned()).await
     }
     async fn search_movie(&self, term: String) -> Result<Vec<LookupResult>> {
-        let results: Vec<Movie> = match self.fetch(false, "search", &[("q".into(), term)]).await {
+        let results: Vec<Movie> = match self.fetch_movie("search", &[("q".into(), term)]).await {
             Ok(results) => results,
             Err(MetadataError::NotFound) => return Ok(vec![]),
             Err(error) => return Err(error),

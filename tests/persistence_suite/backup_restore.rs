@@ -1979,9 +1979,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let previous_detail_facts;
         let previous_episode_file_delete;
+        let previous_download_events;
         let previous_reconciliation;
         let undo = match name.as_str() {
-            // 0177 adds the dispatch journal and widens two transition guards; drop the journal
+            // 0178 adds the dispatch journal and widens two transition guards; drop the journal
             // and restore the guards from 0146 and 0052.
             "reconciled_downloads" => {
                 let candidate = include_str!("../../migrations/0146_unissued_legacy_grab.sql");
@@ -1997,6 +1998,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     trigger(attempt, "rss_client_attempt_transition")
                 );
                 &previous_reconciliation
+            }
+            // 0177 replaces only the download trigger. Restore the original for the upgrade.
+            "download_refresh_events" => {
+                let source = include_str!("../../migrations/0128_system_events.sql");
+                let start = source.find("CREATE TRIGGER system_event_download").unwrap();
+                let end = source.find("CREATE TRIGGER system_event_rss").unwrap();
+                previous_download_events = format!("DROP TRIGGER system_event_download; {}", &source[start..end]);
+                &previous_download_events
             }
             // 0176 adds only the terminal size diagnostic.
             "metadata_response_size" => "ALTER TABLE metadata_refresh_commands DROP COLUMN response_too_large;",
