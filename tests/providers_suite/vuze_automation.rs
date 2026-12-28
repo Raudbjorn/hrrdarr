@@ -7,7 +7,7 @@ async fn vuze_maps_a_tv_bundle_and_a_movie_file_then_removes_only_the_selected_d
 }
 
 #[tokio::test]
-async fn vuze_lost_add_survives_restart_and_one_explicit_mapped_import_without_replay() {
+async fn vuze_lost_add_survives_restart_and_imports_once_without_replay() {
     rpc::lost_response(rpc::Client::Vuze).await;
 }
 
