@@ -587,7 +587,7 @@
             <span class="badge">{l.enable_automatic_add?'Automatic add':'Record only'}</span>
           </div>
           <p class="meta">Every {l.interval_minutes} min{l.tag_ids.length?`, ${l.tag_ids.length} tag${l.tag_ids.length===1?'':'s'}`:''}. {listStatus(l)}.</p>
-          {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run)}</p>{/if}
+          {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run,true,!l.enable_automatic_add)}</p>{/if}
           {#if runErrors[l.id]}<p role="alert">{runErrors[l.id]}</p>{/if}
           <div class="actions">
             <button type="button" disabled={writeLocked||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={`Sync now ${l.name}`}>Sync now</button>
@@ -647,9 +647,10 @@
             </div>
           {/if}
           {#if historyFor===l.id}
+            {@const snapshot=history.find(h=>h.fetched)}
             <div role="group" aria-label={`Recent syncs for ${l.name}`} class="sub">
               {#if historyError}<p role="alert">{historyError}</p>{/if}
-              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
+              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h,h===snapshot,!l.enable_automatic_add)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
             </div>
           {/if}
           {#if itemsFor?.id===l.id}
@@ -854,5 +855,5 @@
   </section>
 </section>
 <style>
-  section{margin-top:1.5rem;min-width:0}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=text],input[type=url],input[type=password],input[type=number],input:not([type]),select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637;overflow-wrap:anywhere}button{min-height:2.5rem}.list-items{padding-left:0;list-style:none}.device{display:grid;gap:.3rem}.code-row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.user-code{font-size:1.4em;letter-spacing:.12em;padding:.1rem .5rem;border:1px solid #cbd5de;background:#fff}.list-items li{margin:.6rem 0;padding:.6rem;border:1px solid #dde3e8;overflow-wrap:anywhere}.head{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}.badge{border:1px solid #cbd5de;border-radius:.6rem;padding:0 .5rem;font-size:.85em;color:#3d4f5c}.meta{color:#5b6e7c;margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.toolbar{margin:.5rem 0}.sub{margin-top:.6rem;padding:.5rem;background:#f4f7f9}form.add{display:flex;gap:.6rem;flex-wrap:wrap;align-items:end;margin:1rem 0}form.add label{flex:1 1 10rem}
+  section{margin-top:1.5rem;min-width:0}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=text],input[type=url],input[type=password],input[type=number],input:not([type]),select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:var(--danger, #a12637);overflow-wrap:anywhere}button{min-height:2.5rem}.list-items{padding-left:0;list-style:none}.device{display:grid;gap:.3rem}.code-row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.user-code{font-size:1.4em;letter-spacing:.12em;padding:.1rem .5rem;border:1px solid #cbd5de;background:var(--panel, #fff)}.list-items li{margin:.6rem 0;padding:.6rem;border:1px solid #dde3e8;overflow-wrap:anywhere}.head{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}.badge{border:1px solid #cbd5de;border-radius:.6rem;padding:0 .5rem;font-size:.85em;color:var(--muted, #3d4f5c)}.meta{color:var(--muted, #5b6e7c);margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.toolbar{margin:.5rem 0}.sub{margin-top:.6rem;padding:.5rem;background:var(--panel, #f4f7f9)}form.add{display:flex;gap:.6rem;flex-wrap:wrap;align-items:end;margin:1rem 0}form.add label{flex:1 1 10rem}
 </style>

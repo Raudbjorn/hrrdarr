@@ -95,6 +95,6 @@
   h3, ul { margin: 0; padding: 0; }
   li { margin: .75rem 0; }
   input { width: auto; }
-  small { color: #485f72; }
-  [role=alert] { color: #86232e; }
+  small { color:var(--muted, #485f72); }
+  [role=alert] { color:var(--danger, #86232e); }
 </style>

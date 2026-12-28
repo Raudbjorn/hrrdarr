@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload } from './confirmation';
  import {onMount} from 'svelte';
  import type {MediaDomain,RevisionPolicy,RevisionPolicyMode} from './api.generated';
  import {getRevisionPolicy,updateRevisionPolicy} from './api';
@@ -9,6 +10,7 @@
  async function save(){if(!saved||busy||loading||uncertain||stale)return;busy=true;error='';notice='';const result=await updateRevisionPolicy(domain,{revision:saved.revision,mode});if(!alive)return;busy=false;if(!result.ok){error=result.error;uncertain=result.status===undefined||result.status>=500;stale=result.status===409;return;}saved=result.data;mode=result.data.mode;dirty=false;notice='Revision policy saved.';}
  onMount(()=>{void load();return()=>{alive=false;++epoch;};});
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 <section aria-label="Revision policy"><h2>Propers and repacks</h2><nav aria-label="Revision policy media"><button disabled={busy||loading||uncertain} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>TV</button><button disabled={busy||loading||uncertain} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>Movies</button></nav>
 <p>This controls revision preference. “Prefer without automatic upgrades” is not a blanket ban on proper releases; other release rules still apply.</p>
 {#if loading}<p role="status">Loading revision policy…</p>{/if}{#if busy}<p role="status">Saving revision policy…</p>{/if}{#if error}<p role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { confirmation } from './confirmation';
+  import { confirmUnload, confirmation } from './confirmation';
   import { onMount, tick } from 'svelte';
   import type { MediaDomain, QualityDefinition, QualityDefinitionLimits } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -65,6 +65,7 @@
   const value = (number: number | null | undefined) => number == null ? 'Unset' : String(number);
   onMount(()=>{void load();return()=>{alive=false;++epoch;};});
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 <section aria-label="Global quality settings" class="quality-settings">
   <h2>Global quality settings</h2>
   <nav aria-label="Quality settings media"><button disabled={loading || busy || uncertain} aria-pressed={domain==='tv'} onclick={()=>changeDomain('tv')}>TV</button><button disabled={loading || busy || uncertain} aria-pressed={domain==='movies'} onclick={()=>changeDomain('movies')}>Movies</button></nav>
@@ -114,8 +115,8 @@
   fieldset{min-width:0;border:0;padding:0;margin:0}
   legend{font-weight:650;margin-bottom:.5rem}
   details{border-top:1px solid #cbd5de;background:#fff;padding:.4rem .65rem}
-  summary{cursor:pointer;overflow-wrap:anywhere;color:#23466a}
-  summary span{display:block;font-variant-numeric:tabular-nums;color:#42586a}
+  summary{cursor:pointer;overflow-wrap:anywhere;color:var(--ink, #23466a)}
+  summary span{display:block;font-variant-numeric:tabular-nums;color:var(--muted, #42586a)}
   .definition{display:grid;grid-template-columns:2fr repeat(3,minmax(0,1fr));gap:.5rem}
   .definition p{grid-column:1/-1;margin:.2rem 0;overflow-wrap:anywhere}
   label{min-width:0;gap:.15rem}
@@ -123,7 +124,7 @@
   input{min-width:0;padding:.4rem}
   input[type=checkbox]{width:1.15rem;height:1.15rem}
   button{margin:.3rem}
-  [role=alert]{color:#b42318}
+  [role=alert]{color:var(--danger, #b42318)}
   @media(max-width:700px){
     summary{padding:.35rem 0}
     .definition{grid-template-columns:repeat(3,minmax(0,1fr));font-size:.9rem}

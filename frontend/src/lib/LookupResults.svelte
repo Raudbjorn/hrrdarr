@@ -28,7 +28,7 @@
   li > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
   .poster { flex: 0 0 4rem; width: 4rem; height: 6rem; border-radius: .25rem; overflow: hidden; }
   button { width: 100%; text-align: left; }
-  small { display: block; font-size: .8rem; color: #596b7b; }
+  small { display: block; font-size: .8rem; color: var(--muted, #596b7b); }
   p { margin: .25rem 0 0; font-size: .9rem; }
   .overview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 </style>

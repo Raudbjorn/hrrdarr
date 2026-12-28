@@ -15,6 +15,7 @@ export type Route =
   | { kind: 'add'; domain: MediaDomain }
   | { kind: 'import-root'; domain: MediaDomain; id: number }
   | { kind: 'receipt'; id: string }
+  | { kind: 'scan'; domain: MediaDomain; id: string }
   | { kind: 'settings-index' }
   | { kind: 'not-found'; path: string };
 
@@ -146,6 +147,8 @@ export function parseHash(hash: string): Route {
   }
   const receipt = /^\/activity\/queue\/receipts\/([\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12})$/.exec(decoded);
   if (receipt) return { kind: 'receipt', id: receipt[1].toLowerCase() };
+  const scan = /^\/(tv\/series|movies)\/scans\/([\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12})$/.exec(decoded);
+  if (scan) return { kind: 'scan', domain: scan[1] === 'movies' ? 'movies' : 'tv', id: scan[2].toLowerCase() };
   return notFound(decoded);
 }
 
@@ -158,6 +161,9 @@ export function libraryHash(domain: MediaDomain, id?: number): string {
 }
 
 export const importRootHash = (domain: MediaDomain, id: number) => `${hashFor('import-existing')}/${domain}/${id}`;
+
+/** One downloaded-folder scan, shown in the library's scan panel. */
+export const scanHash = (domain: MediaDomain, id: string) => `${libraryHash(domain)}/scans/${id}`;
 
 export const receiptHash = (id: string) => `#/activity/queue/receipts/${id}`;
 

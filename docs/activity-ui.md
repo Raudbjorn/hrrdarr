@@ -9,6 +9,14 @@ missing observation in one scope does not hide the others. A download is linked
 only when the client, revision, media scope and observed job ID match a receipt
 with a permanent submission claim. Unassociated downloads carry no inferred library target.
 
+Linked downloads, searches, refreshes, receipts and import processing show the names
+of their title, episode, indexer and client. The API joins these names when it reads
+a row (`association_name`, `target_name`, `provider_name`, `indexer_name`,
+`client_name`), beside the unchanged IDs. A name is `null` when its record is gone;
+the interface then shows the ID and says so. A finished search keeps the name it
+captured when its title leaves the library. IDs for support and logs stay in small
+text, never as the name of a control.
+
 For a completed SABnzbd or NZBGet receipt with no processing or scan reservation,
 **Mark failed** lets you reject the download after reviewing the current failure
 policy. This keeps the client job and files in place. Use the saved provider’s
@@ -59,13 +67,13 @@ existing durable read-only retry policy.
 
 ## Search commands
 
-Activity also lists every durable search command (`GET /api/v1/search/commands`, all targets, newest first, 25 per page, optional status filter) in its own section: the typed target (`Episode <id>` / `Movie <id>` plus the TV/Movies source scope, so equal numeric IDs never read alike), mode, status, attempts with the recorded outcome (for example `No eligible release found (no_eligible_release)`), releases fetched, created/started/completed times and the command UUID. The list is read-only: cancellation and result review stay in the per-target library search panel, and Wanted keeps its explicit status check. It re-reads every 5 seconds while Activity is visible, every 2 seconds while a listed search is queued, running or waiting to retry, stops when Activity is hidden or the document is hidden, and ignores responses superseded by a filter or page change. A first read shows a loading status, a failed read is an alert with retry (the last successful page stays visible and is labelled as such) and polling continues at the idle cadence, and an empty page has its own text. A polite live region summarizes the page (`4 search commands: 3 queued, 1 running.`). Implementation: `frontend/src/lib/SearchActivityPanel.svelte`, `frontend/src/lib/search-activity.ts` (unit-tested in `frontend/tests/search-activity.test.mjs`).
+Activity also lists every durable search command (`GET /api/v1/search/commands`, all targets, newest first, 25 per page, optional status filter) in its own section: the target's name (such as `Harbor · S01E06 “Pilot”`), the TV/Movies source scope and the indexer, mode, status, attempts with the recorded outcome (for example `No eligible release found (no_eligible_release)`), releases fetched, created/started/completed times and the command UUID. The list is read-only: cancellation and result review stay in the per-target library search panel, and Wanted keeps its explicit status check. It re-reads every 5 seconds while Activity is visible, every 2 seconds while a listed search is queued, running or waiting to retry, stops when Activity is hidden or the document is hidden, and ignores responses superseded by a filter or page change. A first read shows a loading status, a failed read is an alert with retry (the last successful page stays visible and is labelled as such) and polling continues at the idle cadence, and an empty page has its own text. A polite live region summarizes the page (`4 search commands: 3 queued, 1 running.`). Implementation: `frontend/src/lib/SearchActivityPanel.svelte`, `frontend/src/lib/search-activity.ts` (unit-tested in `frontend/tests/search-activity.test.mjs`).
 
 ## Completed-download policies and recovery
 
 Selecting a client and media domain also opens its completed-download policy and paged processing records. The policy inherits its domain setting until explicitly overridden, uses captured revisions for changes, and offers copy or hardlink; both retain torrent source bytes. Eligible imports require a domain/host remote path mapping. Refreshing downloads may admit completed RSS- or Search-owned receipts when the effective policy is enabled. Merely appearing in a client category does not confer an import target.
 
-Each processing record shows its typed target, preflight attempts, operation UUID, phase and errors. A blocked or cancelled preflight supports explicit retry. A linked failed import supports Resume, which continues the same operation rather than submitting or importing again. Pending resume authorization is visible and suppresses another resume button. Cancellation is offered only before an operation is linked. Disabling a policy stops new admissions; linked recovery remains authorized.
+Each processing record shows its title and episode, receipt UUID, preflight attempts, operation UUID, phase and errors. A blocked or cancelled preflight supports explicit retry. A linked failed import supports Resume, which continues the same operation rather than submitting or importing again. Pending resume authorization is visible and suppresses another resume button. Cancellation is offered only before an operation is linked. Disabling a policy stops new admissions; linked recovery remains authorized.
 
 Replacement feedback distinguishes pending retirement, a previous file retained in a private recovery artifact, a previous file moved to the recycle bin (expired by recycle-bin cleanup), a failed recycle that retained the artifact, and an original still shared by other TV episodes. Recovery artifacts are not automatically deleted. Policy edits preserve their original revision while dirty. Conflicts prompt explicit readback; unknown write responses lock further actions until Check processing status succeeds. Polling never replays a mutation. Changing client/domain asks before discarding dirty drafts and ignores late responses. Activity and Providers retain drafts across workspace navigation. Provider revision changes invalidate captured policy/schedule revisions without replacing dirty values.
 

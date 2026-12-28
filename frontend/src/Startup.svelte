@@ -235,7 +235,7 @@
 <style>
   .access{display:grid;place-items:center;min-height:100dvh;padding:1.25rem}
   section{width:min(100%,26rem);min-width:0;padding:clamp(1.25rem,5vw,2rem);background:white;border:1px solid #cbd5de;border-radius:.5rem}
-  .wordmark{font-size:1.35rem;font-weight:800;letter-spacing:-.06em;color:#245ba8}
+  .wordmark{font-size:1.35rem;font-weight:800;letter-spacing:-.06em;color:var(--link, #245ba8)}
   h1{font-size:1.65rem;line-height:1.2;margin:.5rem 0 1.5rem}
   form,label{display:grid;gap:.4rem;min-width:0}
   form{gap:1rem}
@@ -244,7 +244,7 @@
   .basic input{width:1.5rem;height:1.5rem}
   input{width:100%;min-width:0;font-weight:400}
   p{margin:0;overflow-wrap:anywhere}
-  small{margin-top:-.65rem;color:#455f72}
-  [role="alert"]{color:#9b271e}
+  small{margin-top:-.65rem;color:var(--muted, #455f72)}
+  [role="alert"]{color:var(--danger, #9b271e)}
   button{margin-top:.35rem;min-height:2.8rem}
 </style>
