@@ -56,7 +56,7 @@ fn selected(mut rows: Vec<Value>, id: Option<i32>) -> Result {
 async fn read_delays(app: Application, key: Option<i32>) -> Result {
     let catalog = delay::catalog(&app.db.connect().await?, app.domain)
         .await
-        .map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE))?;
+        .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE))?;
     delay_output(catalog, key)
 }
 fn delay_output(catalog: delay::Catalog, key: Option<i32>) -> Result {
@@ -102,7 +102,7 @@ pub(super) async fn one_delay(State(app): State<Application>, Path(id): Path<Str
 async fn read_releases(app: Application, key: Option<i32>) -> Result {
     let catalog = release::catalog(&app.db.connect().await?, app.domain)
         .await
-        .map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE))?;
+        .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE))?;
     release_output(&app, catalog, key).await
 }
 async fn release_output(app: &Application, catalog: release::Catalog, key: Option<i32>) -> Result {
@@ -123,7 +123,11 @@ async fn release_output(app: &Application, catalog: release::Catalog, key: Optio
                 positions.push(result.len());
                 references.push(ids::digest(id)?);
             }
-            _ => return Err(Failure(StatusCode::CONFLICT)),
+            _ => {
+                return Err(Failure::conflict(
+                    "A release profile is limited to several indexers, which V3 cannot show; edit it in hrrdarr",
+                ));
+            }
         }
         let mut item = json!({"id":wire_id(id)?,"name":def.name,"enabled":def.enabled,
             "required":def.required,"ignored":def.ignored,"tags":tag_ids(def.tag_ids)?,"indexerId":0});

@@ -12,7 +12,7 @@ type Fields = serde_json::Map<String, Value>;
 fn field<T: DeserializeOwned>(values: &mut Fields, name: &str, current: T) -> Result<T> {
     match values.remove(name) {
         None => Ok(current),
-        Some(value) => serde_json::from_value(value).map_err(|_| invalid()),
+        Some(value) => serde_json::from_value(value).map_err(Failure::value),
     }
 }
 fn unchanged<T: DeserializeOwned + PartialEq + Clone>(
@@ -33,7 +33,7 @@ fn complete(values: &Fields) -> Result<()> {
     }
 }
 fn native_error(error: impl IntoResponse) -> Failure {
-    Failure(error.into_response().status())
+    Failure::native(error)
 }
 
 pub(super) async fn host(
@@ -47,7 +47,7 @@ pub(super) async fn host(
     if parse_id(&raw)? != 1 {
         return Err(missing());
     }
-    let Json(mut values) = body.map_err(|e| Failure(e.status()))?;
+    let Json(mut values) = body.map_err(Failure::json)?;
     unchanged(&mut values, "id", 1i32)?;
     unchanged(&mut values, "instanceName", "hrrdarr".to_owned())?;
     unchanged(&mut values, "urlBase", app.prefix())?;
@@ -64,7 +64,9 @@ pub(super) async fn host(
         .await
         .map_err(native_error)?;
     if old.revision != revision {
-        return Err(Failure(StatusCode::CONFLICT));
+        return Err(Failure::conflict(
+            "The backup settings changed since they were read; reload and try again",
+        ));
     }
     let input = crate::backup::BackupSettingsUpdate {
         revision,
@@ -103,7 +105,7 @@ pub(super) async fn update(
     if parse_id(&raw)? != 1 {
         return Err(missing());
     }
-    let Json(mut values) = body.map_err(|e| Failure(e.status()))?;
+    let Json(mut values) = body.map_err(Failure::json)?;
     unchanged(&mut values, "id", 1i32)?;
     if values.is_empty() {
         return Err(invalid());
@@ -248,7 +250,9 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             };
             complete(v)?;
             if active {
-                return Err(Failure(StatusCode::CONFLICT));
+                return Err(Failure::conflict(
+                    "An import list cleanup policy is active; change list cleaning in hrrdarr",
+                ));
             }
             if tag < 0
                 || (tag > 0
@@ -354,7 +358,9 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             let t = crate::commands::now().map_err(|_| unavailable())?;
             let changed=c.execute("UPDATE rss_schedules SET enabled=(?1>0),interval_seconds=CASE WHEN ?1=0 THEN interval_seconds ELSE ?1 END,next_run_at=CASE WHEN ?1=0 OR interval_seconds=?1 THEN next_run_at ELSE ?2+?1 END,revision=revision+1 WHERE media_type=?3 AND enabled=1",params![seconds,t,app.media()]).await?;
             if changed == 0 && minutes > 0 {
-                return Err(Failure(StatusCode::CONFLICT));
+                return Err(Failure::conflict(
+                    "No RSS schedule is active to change; set one up in hrrdarr first",
+                ));
             }
         }
         _ => return Err(invalid()),
@@ -365,7 +371,9 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
 async fn save_naming(app: &Application, mut values: Fields) -> Result<()> {
     let v = &mut values;
     if app.is_tv() {
-        let s = native::tv_config(app.db.clone()).await.map_err(Failure)?;
+        let s = native::tv_config(app.db.clone())
+            .await
+            .map_err(Failure::native)?;
         let colon = match v.remove("colonReplacementFormat") {
             None => s.colon_replacement,
             Some(n) => {
@@ -401,11 +409,11 @@ async fn save_naming(app: &Application, mut values: Fields) -> Result<()> {
         complete(v)?;
         native::save_tv_config(app.db.clone(), update)
             .await
-            .map_err(Failure)
+            .map_err(Failure::native)
     } else {
         let s = native::movie_config(app.db.clone())
             .await
-            .map_err(Failure)?;
+            .map_err(Failure::native)?;
         let colon = match v.remove("colonReplacementFormat") {
             None if s.colon_replacement != native::ColonReplacement::Custom => s.colon_replacement,
             Some(name) => {
@@ -435,6 +443,6 @@ async fn save_naming(app: &Application, mut values: Fields) -> Result<()> {
         complete(v)?;
         native::save_movie_config(app.db.clone(), update)
             .await
-            .map_err(Failure)
+            .map_err(Failure::native)
     }
 }

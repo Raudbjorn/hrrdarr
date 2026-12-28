@@ -18,10 +18,10 @@ pub(super) fn routes() -> Vec<(&'static str, MethodRouter<Application>)> {
     ]
 }
 fn error(e: native::Error) -> Failure {
-    Failure(e.0)
+    Failure::native(e)
 }
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn empty(raw: RawQuery) -> Result<()> {
     if raw.0.is_some_and(|q| !q.is_empty()) {
@@ -32,7 +32,7 @@ fn empty(raw: RawQuery) -> Result<()> {
 fn timestamp(value: i64) -> Result<String> {
     chrono::DateTime::from_timestamp(value, 0)
         .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .ok_or(Failure(StatusCode::SERVICE_UNAVAILABLE))
+        .ok_or(Failure::new(StatusCode::SERVICE_UNAVAILABLE))
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -47,7 +47,7 @@ async fn events(
     State(app): State<Application>,
     query: std::result::Result<Query<Page>, QueryRejection>,
 ) -> Result {
-    let Query(q) = query.map_err(|_| invalid())?;
+    let Query(q) = query.map_err(Failure::query)?;
     let page = q.page.unwrap_or(1);
     let size = q.page_size.unwrap_or(10);
     let offset = page
@@ -125,7 +125,7 @@ async fn read(app: Application, stream: Stream, path: String, q: Download) -> Re
         stream,
         Some(app.media()),
         &path,
-        q.map_err(|_| invalid())?.0.download,
+        q.map_err(Failure::query)?.0.download,
     )
     .await
     .map_err(error)

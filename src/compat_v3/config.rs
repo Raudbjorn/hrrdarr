@@ -129,7 +129,7 @@ pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
 
 pub(super) fn no_arguments(RawQuery(query): RawQuery) -> Result<()> {
     if query.is_some_and(|s| !s.is_empty()) {
-        return Err(Failure(StatusCode::BAD_REQUEST));
+        return Err(Failure::new(StatusCode::BAD_REQUEST));
     }
     Ok(())
 }
@@ -208,7 +208,7 @@ async fn profile(path: Option<Path<String>>, query: RawQuery) -> Result {
     Ok(Json(deprecated_profile()))
 }
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -248,7 +248,7 @@ async fn echo(
     if let Some(Path(raw)) = path {
         parse_id(&raw)?;
     }
-    let resource = body.map_err(|_| invalid())?;
+    let resource = body.map_err(Failure::json)?;
     Ok((StatusCode::ACCEPTED, resource))
 }
 async fn remove(Path(raw): Path<String>, query: RawQuery) -> Result<StatusCode> {
@@ -270,7 +270,7 @@ enum Section {
     Indexers,
 }
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 
 async fn list_settings(c: &libsql::Connection, app: &Application) -> Result<(String, i32, bool)> {

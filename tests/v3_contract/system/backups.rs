@@ -246,7 +246,8 @@ async fn exercise(index: usize) -> Result<(), Error> {
             .status(),
         400
     );
-    assert_eq!(post(form(b"invalid".to_vec())).await?.status(), 422);
+    // The pinned clients read validation failures from a 400 array, never from a 422 (#398).
+    assert_eq!(post(form(b"invalid".to_vec())).await?.status(), 400);
     assert_eq!(
         post(form(bytes.to_vec()).text("extra", "rejected"))
             .await?

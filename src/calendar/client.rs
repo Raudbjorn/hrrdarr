@@ -217,8 +217,8 @@ pub(crate) async fn client_feed(
     db: &Database,
     media: MediaDomain,
     raw: Option<&str>,
-) -> std::result::Result<Response, StatusCode> {
+) -> std::result::Result<Response, axum::response::Response> {
     subscription(db, media, raw.unwrap_or_default())
         .await
-        .map_err(|e| e.0)
+        .map_err(axum::response::IntoResponse::into_response)
 }
