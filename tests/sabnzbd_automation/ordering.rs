@@ -412,3 +412,63 @@ async fn one_refresh_records_failures_before_admitting_completions_in_both_domai
         assert!(bytes.iter().all(|b| *b == i as u8 + 1));
     }
 }
+
+/// #434: a SABnzbd job folder with two episodes. The movie with the same native ID is unaffected.
+#[tokio::test]
+async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_alone() {
+    const JOB: &str = "Harbor.S01.1080p.WEB-DL";
+    let (app, driver) = submitted(false).await;
+    for media in ["tv", "movies"] {
+        let query = HashMap::from([
+            ("mode".into(), "queue".into()),
+            ("apikey".into(), KEY.into()),
+            ("cat".into(), media.into()),
+        ]);
+        assert_eq!(sabnzbd(&app.state, &query).status(), 200);
+    }
+    // RSS cannot grab packs yet (#441), so widen the observed receipt and its finished job.
+    let job = app.state.local_roots.lock().unwrap()["tv"]
+        .join("tv")
+        .join(JOB);
+    std::fs::create_dir_all(&job).unwrap();
+    for number in [1u8, 2] {
+        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.mkv");
+        std::fs::write(job.join(name), vec![number + 10; FILE_BYTES]).unwrap();
+    }
+    for item in app.state.history.lock().unwrap().iter_mut() {
+        if item["category"] == "tv" {
+            item["storage"] = json!(format!("/remote/tv/{JOB}"));
+        }
+    }
+    app.db
+        .connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES(2,1,1,2,'Next',45,'2020-01-08 00:00:00');
+             INSERT INTO rss_candidate_episodes(candidate_id,episode_id) SELECT id,2 FROM rss_candidates WHERE media_type='tv';",
+        )
+        .await
+        .unwrap();
+    refresh(&app.base, &app.sab, &driver).await;
+    drain_to(
+        &app.db,
+        &driver,
+        "SELECT count(*) FROM download_processing WHERE status='imported'",
+    )
+    .await;
+    for number in [1u8, 2] {
+        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.mkv");
+        let bytes = std::fs::read(app.roots[0].join(name)).unwrap();
+        assert!(bytes.iter().all(|b| *b == number + 10));
+    }
+    let movie = std::fs::read(app.roots[1].join(format!("{}.mkv", title(false)))).unwrap();
+    assert!(movie.iter().all(|b| *b == 2));
+    for (sql, expected) in [
+        ("SELECT count(DISTINCT episode_file_id) FROM episodes", 2),
+        ("SELECT count(*) FROM movie_files", 1),
+        ("SELECT count(*) FROM import_history", 3),
+    ] {
+        assert_eq!(count(&app.db, sql).await, expected, "{sql}");
+    }
+}
