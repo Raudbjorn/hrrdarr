@@ -1857,7 +1857,12 @@ async fn process_candidate(
         }
         if p.status=="pending" {
             if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
-            if matches!(p.origin,super::search::CandidateOrigin::Rss) && !super::failures::within_limit(&tx,movie,&episodes,timestamp).await? {
+            // A delayed replacement was offered before the failures that came since.
+            let exhausted=match &p.origin {
+                super::search::CandidateOrigin::Rss=>!super::failures::within_limit(&tx,movie,&episodes,timestamp).await?,
+                super::search::CandidateOrigin::Search{command_id,..}=>super::failures::replacement_exhausted(&tx,*command_id,&target,timestamp).await?,
+            };
+            if exhausted {
                 // A decision about the title, like the policy reasons, not an error of this receipt.
                 tx.execute("UPDATE rss_candidates SET decision_reasons_json='[\"failed_download_limit\"]' WHERE id=?",[p.id.to_string()]).await?;
                 candidate_state(&tx,p.id,"rejected",None,None).await?;return Ok(false)
