@@ -150,8 +150,11 @@ A successful run (either way) clears `last_error` and scheduling resumes. If the
 the process is still pending, either path can reach the bound again; the bound limits each run,
 not the number of explicit retries.
 
-With automatic add off (or the list disabled/unconfigured) the list is still fetched and its
-membership recorded, but nothing is added.
+With automatic add off, each successful fetch checks TVDB series IDs and TMDb movie IDs
+against local exclusions and then library membership. A movie in the catalog alone still
+counts as pending. The record-only summary shows how many titles would be added based on
+these local checks. Items without a direct ID stay pending. The preview neither resolves
+metadata nor guarantees that a later add will succeed.
 
 ### The add path and provenance
 

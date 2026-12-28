@@ -1,6 +1,13 @@
 import { tick } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 
+/** Ask the browser to confirm leaving only while a draft or unconfirmed write is at risk. */
+export function confirmUnload(event: BeforeUnloadEvent, atRisk: boolean) {
+  if (!atRisk) return;
+  event.preventDefault();
+  event.returnValue = '';
+}
+
 const REMOVAL_WAIT_MS = 10_000;
 
 /** Runs `close` when Escape is pressed inside the element, unless something within handled it. */

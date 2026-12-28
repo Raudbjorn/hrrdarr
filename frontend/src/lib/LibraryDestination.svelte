@@ -176,5 +176,5 @@
 <style>
   fieldset{min-width:0;display:grid;gap:.75rem;padding:1rem;border:1px solid #cbd5de;margin:0}
   legend,summary{font-weight:650}summary{cursor:pointer}details[open] summary{margin-bottom:.65rem}
-  details button{margin-top:.5rem}p{margin:0;font-size:.92rem} [role=alert]{color:#932336}
+  details button{margin-top:.5rem}p{margin:0;font-size:.92rem} [role=alert]{color:var(--danger, #932336)}
 </style>

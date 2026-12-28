@@ -132,7 +132,7 @@ const activity=page.getByRole('region',{name:'Activity',exact:true});
 const searches=activity.getByRole('region',{name:'Search commands',exact:true});
 const searchRow=id=>searches.getByRole('table',{name:'Search command history',exact:true}).getByRole('row').filter({hasText:id});
 async function searchState(id){const row=searchRow(id);if(!(await row.count()))return null;return {status:await row.getAttribute('data-status'),text:await row.innerText()};}
-const refreshRow=id=>activity.getByRole('region',{name:'Commands',exact:true}).getByRole('row').filter({has:page.getByRole('button',{name:`Inspect command ${id}`,exact:true})});
+const refreshRow=id=>activity.getByRole('region',{name:'Commands',exact:true}).getByRole('row').filter({hasText:id});
 
 const STATUS_TEXT={queued:'Queued',running:'Running',retry_wait:'Waiting to retry',succeeded:'Succeeded',failed:'Failed',cancelled:'Cancelled'};
 let stoppedWorker=false;
@@ -312,8 +312,8 @@ try{
  const queueLink=cal.locator('li.entry.tv').filter({hasText:'Harbor arrival'}).getByRole('link',{name:'Search in progress'});
  await queueLink.press('Enter');
  for(const id of commandIds)await until(()=>searchState(id),s=>s?.status==='queued'&&s.text.includes('Queued'),`Activity shows queued ${id}`);
- assert.ok((await searchState(tvReceipt.commands[0].command_id)).text.includes(`Episode ${arrival}`));
- assert.ok((await searchState(movieReceipt.commands.find(c=>c.target.id===premiere.id).command_id)).text.includes(`Movie ${premiere.id}`),'Equal numeric IDs keep their typed target labels');
+ assert.ok((await searchState(tvReceipt.commands[0].command_id)).text.includes('Harbor arrival'));
+ assert.ok((await searchState(movieReceipt.commands.find(c=>c.target.id===premiere.id).command_id)).text.includes(premiere.title),'Equal numeric IDs keep the names of their own targets');
  await searches.getByText('4 search commands: 4 queued.',{exact:true}).waitFor();
  // A manual download refresh admitted while the worker is parked.
  await activity.getByLabel(/^Download client/).selectOption({label:client.name});
