@@ -417,7 +417,7 @@ fn simplified_title(title: &str, year: Option<i64>) -> String {
     };
     format!("{replacement}{}", &title[end..])
 }
-fn structured_quality(
+pub(crate) fn structured_quality(
     source: &str,
     resolution: i64,
     modifier: Option<&str>,
