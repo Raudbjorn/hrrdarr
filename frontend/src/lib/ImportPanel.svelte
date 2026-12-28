@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import type { ManualImportRequest, MediaTarget, Operation, Mode, CommandPriority, ManualImportCommand } from './api.generated';
-  import { previewManualImport, executeImport, createManualImportCommands, getManualImportCommand, cancelManualImportCommand, reconcileManualImports } from './api';
+  import {fileMetadataCatalogs, type FileMetadataCatalogs} from './file-metadata-draft';
+  import { listQualityDefinitions, getCustomFormatSchema, previewManualImport, executeImport, createManualImportCommands, getManualImportCommand, cancelManualImportCommand, reconcileManualImports } from './api';
   import type { SettingsWriteState } from './api';
   import { manualImportAction, pathDiagnostic } from './pathDiagnostics';
   import {
@@ -31,7 +32,26 @@
   let readError = $state('');
   let error = $state(''), notice = $state(''), storageError = $state(''), storageBlocked = $state(false);
   let exportText = $state(''), exportOpen = $state(false);
-  const draftDirty = $derived(!!source || !!destination || mode !== 'copy');
+  let quality = $state(''), languages = $state<number[]>([]);
+  let catalogs = $state.raw<FileMetadataCatalogs|null>(null), catalogError = $state('');
+  const draftDomain = $derived(draftTarget?.media_type === 'movie' ? 'movies' : 'tv');
+  $effect(() => {
+    if (!active || !draftTarget) return;
+    const domain = draftDomain;
+    let stale = false;
+    catalogs = null;
+    catalogError = '';
+    void Promise.all([listQualityDefinitions(domain), getCustomFormatSchema(domain)]).then(([definitions,schema]) => {
+      if (stale) return;
+      if (!definitions.ok) {catalogError = definitions.error; return;}
+      if (!schema.ok) {catalogError = schema.error; return;}
+      const choices = fileMetadataCatalogs(domain, definitions.data, schema.data);
+      if (choices.ok) catalogs = choices.data;
+      else catalogError = choices.error;
+    });
+    return () => {stale = true;};
+  });
+  const draftDirty = $derived(!!quality || languages.length > 0 || !!source || !!destination || mode !== 'copy');
   const mutationBlocked = $derived(busy || !ready || relatedWrite !== 'idle' || storageBlocked || !!storageError);
   const incomingKey = $derived(target ? `${target.media_type}:${target.id}` : '');
   const draftKey = $derived(draftTarget ? `${draftTarget.media_type}:${draftTarget.id}` : '');
@@ -67,7 +87,7 @@
   function captureTarget() {
     if (!target || busy) return;
     draftTarget = {...target}; draftOwner = owner ? {...owner} : null; draftLabel = label;
-    source = ''; destination = ''; mode = 'copy'; keptTarget = '';
+    quality=''; languages=[]; source = ''; destination = ''; mode = 'copy'; keptTarget = '';
   }
   function discardAndChange() {
     if (busy || !target) return;
@@ -229,7 +249,8 @@
   }
   async function preview() {
     if (mutationBlocked || targetChanged || !draftTarget || entries.length>=MANUAL_IMPORT_LIMIT) return;
-    const request:ManualImportRequest = {target:{...draftTarget},source,destination,mode};
+    const request:ManualImportRequest = {target:{...draftTarget},source,destination,mode,
+      ...(quality ? {quality_id:Number(quality)} : {}), ...(languages.length ? {languages:[...languages]} : {})};
     // Local request validation uses a disposable UUID only as a validator; it is never stored or sent.
     const prepared = createManualImportEntry('00000000-0000-4000-8000-000000000000',request,draftLabel,draftOwner);
     if (!prepared.ok) {error=prepared.error;return;}
@@ -251,7 +272,7 @@
     const valid=validateManualImportOperation(created.data,response.data);
     if (!valid.ok || response.data.status!=='preview' || entries.some(e=>e.operationId===created.data.operationId)) {error=valid.ok?'Preview response did not identify a new unexecuted operation.':valid.error;schedule();return;}
     save([...entries,created.data]); acceptOperation(created.data,response.data,false,null);
-    selected=[...selected,created.data.operationId]; source='';destination='';mode='copy';draftTarget=null;keptTarget='';
+    selected=[...selected,created.data.operationId]; quality='';languages=[];source='';destination='';mode='copy';draftTarget=null;keptTarget='';
     notice='Preview added. Review its captured paths and mode before authorizing execution or queueing.';
     await check();
   }
@@ -349,6 +370,7 @@
     if(!save(entries.filter(row=>row.operationId!==e.operationId),false))return;
     invalidate([e.operationId]);dropViews(e);
     selected=selected.filter(id=>id!==e.operationId);draftTarget={...e.request.target};draftOwner=e.owner;draftLabel=e.label;
+    quality=e.request.quality_id?.toString() ?? '';languages=[...(e.request.languages ?? [])];
     source=e.request.source;destination=e.request.destination;mode=e.request.mode;keptTarget='';
     notice='Editing creates a new preview. The old unexecuted preview remains on the server and was not authorized.';
   }
@@ -395,6 +417,20 @@
     <label>Source file<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>Destination file<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>Transfer mode<select bind:value={mode} disabled={busy}><option value="copy">Copy (keep source)</option><option value="move">Move (retire source after import)</option><option value="hardlink">Hardlink (same filesystem)</option></select></label>
+    {#if draftTarget}
+      <fieldset disabled={busy}>
+        <legend>File information</legend>
+        <label>Import quality<select bind:value={quality}><option value="">Detect from filename</option>
+          {#each catalogs?.qualities ?? [] as item}<option value={String(item.value)}>{item.label}</option>{/each}
+        </select></label>
+        <label>Audio languages<select multiple bind:value={languages}>
+          {#each catalogs?.languages ?? [] as item}<option value={item.value}>{item.label}</option>{/each}
+        </select></label>
+        <p>Leave languages unselected to use audio tracks or the filename. The file is probed during import.</p>
+        {#if languages.length}<button type="button" onclick={()=>languages=[]}>Use detected languages</button>{/if}
+        {#if catalogError}<p role="alert">Could not load import choices. {catalogError}</p>{/if}
+      </fieldset>
+    {/if}
     <button class="primary" disabled={!draftTarget || targetChanged || mutationBlocked || entries.length>=MANUAL_IMPORT_LIMIT}>Preview import</button>
   </form>
   {#if entries.length}
@@ -413,6 +449,8 @@
           <h3>Confirmed import: {entry.label}</h3>
           <label class="select-row"><input type="checkbox" checked={selected.includes(entry.operationId)} disabled={busy || (!queueEligible(entry) && !selected.includes(entry.operationId))} onchange={event=>toggle(entry,event.currentTarget.checked)} />Select {entry.label} for queued import</label>
           <dl><dt>Target</dt><dd>{entry.request.target.media_type} {entry.request.target.id}</dd><dt>Source</dt><dd>{entry.request.source}</dd><dt>Destination</dt><dd>{entry.request.destination}</dd><dt>Transfer mode</dt><dd>{entry.request.mode}</dd><dt>Operation ID</dt><dd>{entry.operationId}</dd><dt>Status</dt><dd>{op?.status??'Not yet verified'}{op?.error_code?` (${op.error_code})`:''}{view?.fresh?'':' — refresh required'}</dd></dl>
+          {#if entry.request.quality_id !== undefined}<p>Quality override: {catalogs?.domain===entry.owner?.domain ? catalogs?.qualities.find(q=>q.value===entry.request.quality_id)?.label ?? entry.request.quality_id : entry.request.quality_id}</p>{/if}
+          {#if entry.request.languages}<p>Language overrides: {entry.request.languages.map(id=>catalogs?.domain===entry.owner?.domain ? catalogs?.languages.find(l=>l.value===id)?.label ?? id : id).join(', ')}</p>{/if}
           {#if view?.error}<p role="alert">{view.error}</p>{/if}
           {#if diagnostic}<p role={op?.recovery_required?'alert':'status'}>{diagnostic}</p>{/if}
           {#if entry.executionUncertain && op?.status!=='complete'}<p role="status">This import was started. Check its status before resuming it. Do not start a second import for the same file.</p>{/if}

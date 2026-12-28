@@ -581,6 +581,8 @@ longer publish: publication and settlement are fenced by generation.
 
 ### Media probe dependency footprint
 
+When a selected child is imported, the file transaction checks the retained media descriptor and digest before saving the normalized media information. Known audio languages are mapped to domain IDs. When none are measured, release evidence supplies the languages.
+
 The scan runs the installed `ffprobe` as a child with CPU 10 s, wall time 10 s, 64 open files, no
 core dumps, no file creation, 256 KiB of output, one thread, ffmpeg `-max_alloc` 64 MiB, a
 `file`-only protocol whitelist and a demuxer whitelist. The address-space cap (`RLIMIT_AS`) is
