@@ -6,11 +6,12 @@
   let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,completeImportListAuthorization,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,legacyAiringNote,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,completionInSection,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
+  import {blankDraft,draftFromList,buildInput,minimumInterval,fieldApplies,fieldOptions,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,legacyAiringNote,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,completionInSection,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {bulkReadback,describeBulkReadback,type BulkPending} from './import-list-bulk';
   import {createTagSections,validImportLists} from './settings-reads';
 
+  const rssPresets=new Map([['custom','Custom feed'],['imdb_list','IMDb list'],['imdb_watchlist','IMDb watchlist']]);
   const PAGE=25,LOOKUP_MAX_PAGES=20,RUN_HISTORY=10;
   type Lookups={profiles:Record<MediaDomain,QualityProfileSummary[]>;roots:Record<MediaDomain,RootFolder[]>};
 
@@ -726,7 +727,7 @@
           {/if}
         {/if}
         {#if legacyAiringNote(draft,impl)}<p class="meta" role="note">{legacyAiringNote(draft,impl)}</p>{/if}
-        {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>impl?.implementation!=='trakt'||f.name!=='smart_list_id'||draft?.settings.list_type==='smart_list') as f (f.name)}
+        {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>fieldApplies(impl!,draft!.settings,draft!.media,f.name)) as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
               <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]}/>
@@ -741,7 +742,7 @@
                 if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=value;
                 const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
-              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
+              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each fieldOptions(impl,f,draft.media) as o (o)}<option value={o}>{impl.implementation==='rss' && f.name==='preset' ? rssPresets.get(o)??o : o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
             <label>{f.label}{f.required?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
           {:else}

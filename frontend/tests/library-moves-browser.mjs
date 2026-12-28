@@ -6,7 +6,7 @@ const origin=process.env.UI_URL;
 assert.equal(new URL(origin).hostname,'127.0.0.1');
 const browser=await launchChromium();
 try {
-  for(const domain of ['tv','movies']){
+  for(const [domain,detailMove] of [['movies',true],['tv',true],['tv',false],['movies',false]]){
     const page=await browser.newPage();
     page.setDefaultTimeout(5000);
     const errors=[],writes=[],defaults={layout:'table',limit:25,filters:[],sort:'title',descending:false};
@@ -27,6 +27,7 @@ try {
       const list=items=>send({items,offset:0,total:items.length,limit:25});
       if(path==='/api/v1/config/ui')return send({revision:1,library:{default_domain:domain,tv:defaults,movies:defaults}});
       if(path==='/api/v1/'+collection){readCount++;return list(titles);}
+      if(path==='/api/v1/episodes')return list([]);
       if(path==='/api/v1/'+collection+'/1')return send(titles[0]);
       if(path==='/api/v1/'+domain+'/root-folders')return list(roots);
       if(path===base&&request.method()==='GET')return send(accepted?[key]:[]);
@@ -39,25 +40,25 @@ try {
       if(path===base){
         writes.push(request.postDataJSON());
         accepted=true;
-        phase=tv?'attention':'queued';
+        phase=tv&&!detailMove?'attention':'queued';
         // A lost response must leave a discoverable receipt, never an automatic re-submit.
-        return tv?route.abort('failed'):send(receipt());
+        return tv&&!detailMove?route.abort('failed'):send(receipt());
       }
       if(path===base+'/'+key)return send(receipt());
       if(path===base+'/'+key+'/retry'||path===base+'/'+key+'/cancel'){
         assert.equal(request.method(),'POST');
         writes.push(path);
-        phase=tv?'moving':'cancelled';
+        phase=tv&&!detailMove?'moving':'cancelled';
         return send(receipt());
       }
       if(path.endsWith('/tags'))return send([]);
       if(path.endsWith('/quality-profiles'))return list([]);
       return route.fulfill({status:404,json:{}});
     });
-    await page.goto(origin+'/#/'+collection+(tv?'':'/1'));
+    await page.goto(origin+'/#/'+collection+(tv&&!detailMove?'':'/1'));
     const panel=page.getByRole('region',{name:'Library folder moves'});
     const button=name=>page.getByRole('button',{name,exact:true});
-    if(tv){
+    if(tv&&!detailMove){
       await button('Select titles on this page').click();
       await button('Move selected folders').click();
     }else await button('Move folder').click();
@@ -66,13 +67,28 @@ try {
     await button('Preview move').click();
     await panel.getByText(/No folders queued/).waitFor();
     assert.equal(await button('Confirm folder move').count(),0);
-    assert.deepEqual(writes[0],{owner_ids:tv?[1,2]:[1],destination_root_id:2,apply_naming:true});
+    assert.deepEqual(writes[0],{owner_ids:tv&&!detailMove?[1,2]:[1],destination_root_id:2,apply_naming:true});
     blocked=false;
     await button('Preview move').click();
     await panel.getByText('/current/.hrrdarr-recovery-1',{exact:true}).waitFor();
     assert.equal(await button('Confirm folder move').isDisabled(),true);
     await panel.getByLabel(/I confirm all source/).check();
     await button('Confirm folder move').click();
+    if(detailMove){
+      // Only the detail header proves the new path is visible outside the receipt before reload.
+      const detail=page.getByRole('article',{name:'Library detail'});
+      await panel.getByText(/#1 · queued/).waitFor();
+      await detail.getByText('/current/Title 1',{exact:true}).waitFor();
+      titles[0].path='/new/Title 1';
+      phase='complete';
+      await button('Refresh receipt').click();
+      await panel.getByText(/#1 · complete/).waitFor();
+      await detail.getByText('/new/Title 1',{exact:true}).waitFor();
+      assert.deepEqual(writes.slice(2),[{preview_id:key,confirm:true}]);
+      assert.deepEqual(errors,[]);
+      await page.close();
+      continue;
+    }
     if(tv){
       await panel.getByText(/Check this receipt/).waitFor();
       await button('Refresh receipt').click();

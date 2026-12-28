@@ -39,6 +39,15 @@ matches the longest configured root folder that contains the item path.
 Storage: migration `0066_autotagging_rules.sql` (rules, tag links with restrictive tag FK, ordered
 specifications with validated JSON conditions). Facts come from migration 0045 columns and library settings.
 
+## Settings form
+
+Quality profile, original language, collection and root folder conditions are chosen from the lists this
+server has; the API still stores IDs (TMDb IDs for collections) and the root folder path. If a list cannot
+be read, the form says so, offers Retry and keeps the values already chosen. A saved value that no longer
+exists is shown as `Unavailable: …` and can be kept, cleared or chosen again. Country codes are checked
+before saving, with the number of the specification that is wrong. Status, availability and series type
+codes are shown as words.
+
 ## Reapplying rules
 
 After reviewing the preview, send its `revision` and `through_id` with `after_id` set to zero.

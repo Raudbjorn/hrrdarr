@@ -134,7 +134,7 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
 }
 fn config(endpoint: &str, tv: bool, movies: bool, enabled: bool) -> Value {
     let scope = |category| json!({"category":category,"imported_category":null,"recent_priority":0,"older_priority":0});
-    json!({"name":"Communication fixture","enabled":enabled,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":endpoint,"tv":if tv{scope("tv")}else{Value::Null},"movies":if movies{scope("movies")}else{Value::Null}}})
+    json!({"name":format!("Communication fixture {}",uuid::Uuid::new_v4()),"enabled":enabled,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":endpoint,"tv":if tv{scope("tv")}else{Value::Null},"movies":if movies{scope("movies")}else{Value::Null}}})
 }
 async fn generations(db: &Database) -> Vec<(String, String, i64, Option<i64>)> {
     let c = db.connect().await.unwrap();

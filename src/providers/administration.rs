@@ -1042,6 +1042,7 @@ pub(crate) async fn update_selected(
             };
             if tx.execute("UPDATE providers SET enabled=?,priority=?,revision=revision+1 WHERE id=? AND revision=?",params![i64::from(enabled),i64::from(input.changes.priority.unwrap_or(provider.priority)),id.as_str(),provider.revision]).await?!=1 {return Err(conflict());}
             preferences.store(&tx,&id,filter.media()).await?;
+            keep_test(&tx,&id,&provider).await?;
             backoff::reconcile(&tx,&id).await?;
             if context.mounted_domain.is_some() {
                 crate::completed_download_handling::reconcile(&tx,Some(&id),None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;

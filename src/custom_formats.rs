@@ -12,6 +12,7 @@ use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, put},
 };
 use libsql::{Connection, params};
@@ -46,6 +47,44 @@ pub struct Bulk {
     #[ts(optional = nullable)]
     pub include_when_renaming: Option<bool>,
 }
+/// A refused pattern names its condition, so its message is built per request.
+#[derive(Debug)]
+pub(crate) enum SaveError {
+    Other(Error),
+    Pattern { code: &'static str, message: String },
+}
+impl SaveError {
+    pub(crate) fn status(&self) -> StatusCode {
+        match self {
+            Self::Other(error) => error.0,
+            Self::Pattern { .. } => StatusCode::BAD_REQUEST,
+        }
+    }
+}
+impl From<Error> for SaveError {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+impl From<libsql::Error> for SaveError {
+    fn from(error: libsql::Error) -> Self {
+        Self::Other(error.into())
+    }
+}
+impl IntoResponse for SaveError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        match self {
+            Self::Other(error) => error.into_response(),
+            Self::Pattern { code, message } => (
+                status,
+                Json(serde_json::json!({"error": {"code": code, "message": message}})),
+            )
+                .into_response(),
+        }
+    }
+}
+type SaveResult<T> = std::result::Result<T, SaveError>;
 fn missing() -> Error {
     Error(
         StatusCode::NOT_FOUND,
@@ -135,24 +174,38 @@ async fn read(
             .ok_or_else(missing)?,
     ))
 }
-pub(crate) async fn validate(media: MediaDomain, input: &Input) -> Result<String> {
+pub(crate) async fn validate(media: MediaDomain, input: &Input) -> SaveResult<String> {
     if input.name.trim().is_empty()
         || input.name.chars().count() > 100
         || input.name.chars().any(char::is_control)
     {
-        return Err(invalid("Invalid custom format name"));
+        return Err(invalid("Invalid custom format name").into());
     }
     let json = serde_json::to_string(&input.specifications)
         .map_err(|_| invalid("Invalid custom format specifications"))?;
     let specs = decode_specifications(media, 1, &json).map_err(invalid)?;
-    compile_specs(specs).await.map_err(|code| match code {
-        "custom_format_busy" | "custom_format_timeout" | "custom_format_worker_failed" => Error(
+    let refused = compile_specs(specs).await.map_err(|code| {
+        Error(
             StatusCode::SERVICE_UNAVAILABLE,
             code,
             "Custom format validation is temporarily unavailable",
-        ),
-        _ => invalid(code),
+        )
     })?;
+    if let Some((index, code)) = refused {
+        let reason = if code == "custom_format_regex_complexity" {
+            "is too complex or uses recursion, which is not supported"
+        } else {
+            "is not a valid regular expression"
+        };
+        return Err(SaveError::Pattern {
+            code,
+            message: format!(
+                "Condition {} \"{}\": the pattern {reason}",
+                index + 1,
+                input.specifications[index].name
+            ),
+        });
+    }
     Ok(json)
 }
 pub(crate) async fn save_bounded(
@@ -161,7 +214,7 @@ pub(crate) async fn save_bounded(
     id: Option<i64>,
     input: Input,
     maximum_id: i64,
-) -> Result<Format> {
+) -> SaveResult<Format> {
     let json = validate(media, &input).await?;
     let c = db.connect().await?;
     let tx = c
@@ -175,7 +228,8 @@ pub(crate) async fn save_bounded(
                 StatusCode::CONFLICT,
                 "custom_format_id_exhausted",
                 "Custom format identity exceeds the client range",
-            ))
+            )
+            .into())
         }
         Ok(v) => {
             tx.commit().await?;
@@ -183,7 +237,7 @@ pub(crate) async fn save_bounded(
         }
         Err(e) => {
             tx.rollback().await?;
-            Err(e)
+            Err(e.into())
         }
     }
 }
@@ -248,7 +302,7 @@ async fn create(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<String>,
     input: std::result::Result<Json<Input>, JsonRejection>,
-) -> Result<(StatusCode, Json<Format>)> {
+) -> SaveResult<(StatusCode, Json<Format>)> {
     let Json(input) = input.map_err(|_| invalid("Invalid custom format input"))?;
     Ok((
         StatusCode::CREATED,
@@ -260,7 +314,7 @@ async fn replace(
     Extension(media): Extension<String>,
     Path(raw): Path<String>,
     input: std::result::Result<Json<Input>, JsonRejection>,
-) -> Result<Json<Format>> {
+) -> SaveResult<Json<Format>> {
     let Json(input) = input.map_err(|_| invalid("Invalid custom format input"))?;
     Ok(Json(
         save_bounded(&db, domain(&media)?, Some(id(&raw)?), input, i64::MAX).await?,
