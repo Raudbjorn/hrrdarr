@@ -153,7 +153,8 @@ try{
  await record.getByLabel('Enable automatic add',{exact:true}).uncheck();
  await record.getByRole('button',{name:'Save',exact:true}).click();
  await panel.getByRole('button',{name:'Sync now Record movies',exact:true}).click();
- await status('Record movies').getByText(/^Succeeded: fetched 2, .*pending 2\.$/).waitFor();
+ // A record-only sync previews eligible titles without adding them.
+ await status('Record movies').getByText(/^Record only: 2 found · 0 already in library · 2 would be added\.$/).waitFor();
  await panel.getByRole('button',{name:'Delete Record movies',exact:true}).click();
  await panel.getByText('Import list "Record movies" deleted.').waitFor();
  await addList('Plex Watchlist RSS','movies');
