@@ -106,8 +106,9 @@ try {
   assert.equal(attempts,1);
   await save.click();
   await check.click();
-  await page.waitForFunction(() => document.querySelector('select option:checked') && document.querySelector('input[placeholder="/library/title"]')?.value.endsWith('/tv/'));
-  assert.equal(await page.getByLabel('Existing library directory',{exact:true}).inputValue(),root+'/');
+  // The first saved root is selected and gets the title's folder, so the draft is ready to add (#457).
+  await page.getByRole('combobox',{name:'Library root',exact:true}).locator('option:checked').filter({hasText:root}).waitFor({state:'attached'});
+  assert.ok((await page.getByLabel('Existing library directory',{exact:true}).inputValue()).startsWith(root+'/Fixture series'));
   assert.equal(attempts,2);
   assert.ok(await input.isEnabled());
   const directory=page.getByLabel('Existing library directory',{exact:true});
