@@ -58,7 +58,9 @@
   const owners=$derived(captured ? (complete ? captured.result.items : []) : page?.items??[]);
   const ids=$derived(checked.filter(id=>owners.some(item=>item.id===id)));
   function clearSelection() {++selectionVersion;checked=[];captured=null;preset='';selectionError='';}
+  let reloaded=$state(false);
   function load(offset=0, paging=false) {
+    reloaded=false;
     if(!paging||!captured)clearSelection();
     onload(offset);
   }
@@ -102,7 +104,8 @@
 </script>
 
 <aside aria-label="Library collection" aria-busy={loading}>
-  <div class="row"><h2>{collection}</h2><button disabled={loading} onclick={()=>load(page?.offset??0)}>Refresh library</button></div>
+  <div class="row"><h2>{collection}</h2><button disabled={loading} onclick={()=>{load(page?.offset??0);reloaded=true;}}>Refresh library</button></div>
+  {#if reloaded && !loading}<p role="status">Refresh library only reloads the list. To look for files on disk, open a title and scan its folder.</p>{/if}
   <LibraryFilters {domain} active={savedFilter} disabled={loading||locked}
     onapply={next=>{clearSelection();onfilter(next);}} />
   {#if loading}<p role="status">Loading library…</p>{/if}

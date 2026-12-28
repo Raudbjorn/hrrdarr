@@ -151,7 +151,7 @@ async fn provider_api_validates_and_tests_sabnzbd_configuration() {
     let base = &app.base;
     let origin = app.state.origin.lock().unwrap().clone();
     let create = |settings: Value, credentials: Value| {
-        let mut body = json!({"name":"sab","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("sab {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }

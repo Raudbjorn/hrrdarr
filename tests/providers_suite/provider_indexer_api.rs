@@ -355,8 +355,10 @@ async fn indexer_api_transport_status_staleness_and_redaction() -> Result<(), Er
     update["name"] = json!("Changed while testing");
     let (status, updated) = request(address, "PUT", &path, &update.to_string()).await;
     assert_eq!(status, 200, "{updated}");
-    assert_eq!(updated["test_status"], "never_tested");
-    assert!(updated["last_test"].is_null());
+    // A rename retains the last completed failure while invalidating the in-flight probe.
+    assert_eq!(updated["test_status"], "failure");
+    assert_eq!(updated["last_test"]["revision"], 2);
+    assert_eq!(updated["last_test"]["error_code"], "redirect_rejected");
     upstream.mode.store(0, Ordering::SeqCst);
     upstream.release.notify_one();
     let (status, error) = in_flight.await.unwrap();
@@ -366,7 +368,7 @@ async fn indexer_api_transport_status_staleness_and_redaction() -> Result<(), Er
     assert_eq!(upstream.queries.lock().unwrap().len(), before_stale + 1);
     let (_, read) = request(address, "GET", &path, "").await;
     assert_eq!(read["revision"], 2);
-    assert_eq!(read["test_status"], "never_tested");
+    assert_eq!(read["test_status"], "failure");
     server.abort();
     let _ = server.await;
     drop(db);
@@ -387,8 +389,8 @@ async fn indexer_api_transport_status_staleness_and_redaction() -> Result<(), Er
     assert_eq!(read["test_status"], "success");
     assert_eq!(read["last_test"]["revision"], 1);
     let (_, read) = request(address, "GET", &path, "").await;
-    assert_eq!(read["test_status"], "never_tested");
-    assert!(read["last_test"].is_null());
+    assert_eq!(read["test_status"], "failure");
+    assert_eq!(read["last_test"], updated["last_test"]);
     server.abort();
     let _ = server.await;
     upstream_task.abort();

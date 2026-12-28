@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   import { onMount } from 'svelte';
   import type { MediaDomain, QualityProfilePage, QualityProfileInput, QualityDefinition, CustomFormat, CustomFormatChoice, QualityProfileLeafInput } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -9,6 +10,7 @@
   let catalog: QualityDefinition[] = $state([]), formats: CustomFormat[] = $state([]), languages: CustomFormatChoice[] = $state([]), template: QualityProfileInput | null = $state(null);
   let loading = $state(false), busy = $state(false), dirty = $state(false), uncertain = $state(false), error = $state(''), notice = $state(''), deleting = $state(false);
   let stale = $state(false);
+  let savedName = $state('');
   const seenCatalogVersions = {tv:0,movies:0};
   $effect(() => {
     const revision = catalogVersions[domain];
@@ -39,6 +41,7 @@
     domain = next; draft = null; id = null; stale = false; dirty = false; uncertain = false; page = null; template = null; await load();
   }
   function fill(input: QualityProfileInput, profileId: number | null) {
+    savedName = input.name;
     draft = fromInput(input); id = profileId; stale = false; dirty = false; uncertain = false; deleting = false; error = ''; notice = ''; onwritestate(domain,'idle');
     if (draft.policy) {
       const scores = new Map(draft.policy.format_items.map(f => [f.format_id,f.score]));
@@ -157,7 +160,7 @@
         {#if id !== null}<button type="button" onclick={() => deleting=true}>Delete profile</button>{/if}
       </fieldset>
     </form>
-    {#if deleting}<div role="group" aria-label="Confirm profile deletion"><p>Delete this profile? Assigned profiles cannot be deleted.</p><button disabled={busy || loading || uncertain || stale || relatedWrites[domain]!=='idle'} onclick={remove}>Confirm delete profile</button><button disabled={busy || loading} onclick={() => deleting=false}>Cancel deletion</button></div>{/if}
+    {#if deleting}<div role="group" aria-label="Confirm profile deletion" {@attach confirmation(()=>{if(!busy&&!loading)deleting=false;})}><p>Delete quality profile “{savedName}”? This cannot be undone. Assigned profiles cannot be deleted.</p><button disabled={busy || loading || uncertain || stale || relatedWrites[domain]!=='idle'} onclick={remove}>Confirm delete profile</button><button disabled={busy || loading} onclick={() => deleting=false}>Cancel deletion</button></div>{/if}
     {#if dirty}<p role="status">Unsaved changes</p>{/if}
   {/if}
 </section>

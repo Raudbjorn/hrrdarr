@@ -288,7 +288,7 @@ async fn providers(base: &str, remote: &str) -> (Value, Value) {
             base,
             "POST",
             "/api/v1/providers",
-            json!({"name":"owned","enabled":true,"priority":1,"settings":settings}),
+            json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings}),
         )
         .await;
         assert_eq!(code, 201, "{value}");

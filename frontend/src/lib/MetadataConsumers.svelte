@@ -34,6 +34,7 @@
   let options = $state<ConsumerOptions>({});
   let titleId = $state(0),
     rootId = $state(0);
+  let writing = $state(false);
   let busy = $state(''),
     error = $state(''),
     message = $state('');
@@ -159,7 +160,9 @@
     if (locked) return;
     busy = 'Queuing metadata writes again…';
     error = message = '';
+    writing = true;
     const result = await retryConsumerJobs(domain, owner === undefined ? {} : { owner_id: owner });
+    writing = false;
     if (!result.ok) {
       busy = '';
       error = result.error;
@@ -233,11 +236,13 @@
     busy = 'Saving metadata settings…';
     changed();
     const revision = saved.revision;
+    writing = true;
     const result = await saveConsumer(
       domain,
       { enabled, episode_mappings: writer === 'plex' && episodes, options: { ...options }, revision },
       writer,
     );
+    writing = false;
     busy = '';
     if (!result.ok) {
       if (uncertainFailure(result)) pending = 'settings';
@@ -316,7 +321,9 @@
       return;
     busy = 'Writing metadata file…';
     message = error = '';
+    writing = true;
     const result = await writeConsumer(domain, { target, proof: preview.proof }, writer);
+    writing = false;
     busy = '';
     if (!result.ok) {
       if (uncertainFailure(result)) pending = 'file';
@@ -389,7 +396,7 @@
   });
 </script>
 
-<svelte:window onbeforeunload={event=>{if(dirty||pending||busy){event.preventDefault();event.returnValue='';}}} />
+<svelte:window onbeforeunload={event=>{if(dirty||pending||writing){event.preventDefault();event.returnValue='';}}} />
 
 <h1>Metadata</h1>
 <section class="surface" aria-label="Metadata files">

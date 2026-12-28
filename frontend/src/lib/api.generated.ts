@@ -1227,7 +1227,11 @@ export type MovieIndexerScope = { enable_rss?: boolean, enable_automatic_search?
 
 export type MovieLookupAdd = { tmdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, monitor?: CollectionMonitoring, collection_expected_revision?: number | null, };
 
-export type MovieNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_movie_format: string | null, movie_folder_format: string | null, };
+export type MovieNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_movie_format: string | null, movie_folder_format: string | null,
+/**
+ * Present only when a saved format needs attention.
+ */
+format_problems?: Array<NamingFormatProblem>, };
 
 export type MovieNamingExamples = { standard_movie_format: string | null, movie_folder_format: string | null, };
 
@@ -1276,6 +1280,8 @@ export type MultiEpisodeNamingExample = { field: string, contiguous: boolean, ep
 export type NamingErrorDetail = { code: string, message: string, };
 
 export type NamingErrorEnvelope = { error: NamingErrorDetail, };
+
+export type NamingFormatProblem = { field: string, message: string, };
 
 export type NativeDeletionEvent = { id: string, deletion_id: string, event_type: DeletionEventType, reason: DeletionReason, target: MediaTarget, file: HistoricalFile, path: string, recycle_path: string | null, deleted_at: string, };
 
@@ -1857,6 +1863,8 @@ export type Theme = "light" | "dark" | "system";
 
 export type TimeStyle = "locale" | "twelve" | "twenty_four";
 
+export type TitleFolder = { folder: string | null, };
+
 export type TitleTranslation = {
 /**
  * Lower-case ISO 639 code with an optional region, e.g. `is` or `pt-br`.
@@ -1891,7 +1899,11 @@ export type TvMetadataSource = { source: string, series_id: number | null, revis
 
 export type TvMetadataUpdate = { revision: number, language: string, };
 
-export type TvNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_style: number | null, };
+export type TvNamingConfig = { revision: number, rename_enabled: boolean, replace_illegal_characters: boolean, colon_replacement: ColonReplacement, custom_colon_replacement: string | null, standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_style: number | null,
+/**
+ * Present only when a saved format needs attention.
+ */
+format_problems?: Array<NamingFormatProblem>, };
 
 export type TvNamingExamples = { standard_episode_format: string | null, daily_episode_format: string | null, anime_episode_format: string | null, series_folder_format: string | null, season_folder_format: string | null, specials_folder_format: string | null, multi_episode_examples: Array<MultiEpisodeNamingExample>, };
 

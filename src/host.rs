@@ -3,8 +3,8 @@ use axum::{
     Json, Router,
     extract::{Request, State},
     http::{
-        StatusCode,
-        header::{HOST, ORIGIN},
+        HeaderValue, StatusCode,
+        header::{self, HOST, ORIGIN},
         uri::Authority,
     },
     middleware::{self, Next},
@@ -245,6 +245,7 @@ impl HostConfig {
             auth.is_none() && !self.installed_ui && self.allowed_hosts.is_empty(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        let app = app.route("/ping", get(crate::v3::instance_ping).with_state(db));
         Ok(self.layers(app, bound, auth))
     }
 
@@ -304,7 +305,7 @@ impl HostConfig {
             }),
             enforce_authority,
         ));
-        preferences::mount(app, self.choices.active)
+        preferences::mount(app, self.choices.active).layer(middleware::from_fn(browser_policy))
     }
 }
 
@@ -444,6 +445,30 @@ struct HostPolicy {
     trusted_networks: TrustedNetworks,
 }
 
+/// Outermost, so refusals carry the headers too. A handler's own value wins.
+async fn browser_policy(request: Request, next: Next) -> Response {
+    // Artwork is shown from blob URLs. Inline style attributes are not used; Svelte sets
+    // properties instead.
+    const PAGE: &str = "default-src 'self'; img-src 'self' blob: data:; object-src 'none'; \
+        base-uri 'none'; frame-ancestors 'none'";
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    let html = headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"text/html"));
+    let mut set = |name: &'static str, value: &'static str| {
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
+    };
+    set("x-content-type-options", "nosniff");
+    set("referrer-policy", "same-origin");
+    if html {
+        set("content-security-policy", PAGE);
+        set("x-frame-options", "DENY");
+    }
+    response
+}
 async fn enforce_authority(
     State(policy): State<Arc<HostPolicy>>,
     mut request: Request,
@@ -512,11 +537,15 @@ async fn enforce_authority(
         let mut origins = request.headers().get_all(ORIGIN).iter();
         if let Some(origin) = origins.next() {
             let authority = context.authority.as_deref().unwrap_or_default();
-            if origins.next().is_some()
-                || !origin
+            let same = origins.next().is_none()
+                && origin
                     .to_str()
-                    .is_ok_and(|value| same_origin(value, &context.scheme, authority))
-            {
+                    .is_ok_and(|value| same_origin(value, &context.scheme, authority));
+            if !same && credentials::v3_domain(request.uri().path()).is_some() {
+                // An API key alone authorizes V3. Without the cookie, no operator action can
+                // ride on a signed-in browser.
+                request.headers_mut().remove(header::COOKIE);
+            } else if !same {
                 return host_error(
                     StatusCode::FORBIDDEN,
                     "origin_not_allowed",

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onEscape } from './confirmation';
   // Polling reads calendar data only. Release search always requires an explicit action.
   import { onMount, tick } from 'svelte';
   import type { LibraryPreferences, Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
@@ -163,6 +164,11 @@
   function focusDay(date: LocalDate) {
     void tick().then(() => grid?.querySelector<HTMLButtonElement>(`button[data-date="${date}"]`)?.focus());
   }
+  function closeDay() {
+    const date = selectedDate;
+    if (!date || mode === 'agenda') return;
+    selectedDate = null; focusDay(date);
+  }
   function go(direction: -1 | 1) {
     anchor = step(mode, anchor, direction); focusDate = anchor; selectedDate = null; void load();
   }
@@ -236,7 +242,7 @@
   </li>
 {/snippet}
 
-<section class="calendar" aria-labelledby="calendar-heading">
+<section class="calendar" aria-labelledby="calendar-heading" {@attach onEscape(closeDay)}>
   <h1 id="calendar-heading">Calendar</h1>
   {#if (showsTv && tvClock?.fallback) || (showsMovies && movieClock?.fallback)}
     <p role="alert">This browser does not recognize a saved time zone. Calendar uses UTC for that library. You can change the zone in UI settings.</p>
@@ -356,7 +362,7 @@
         </tbody>
       </table>
     </div>
-    <p id="calendar-keys" class="muted">Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, and Enter to show a day's details.</p>
+    <p id="calendar-keys" class="muted">Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, Enter to show a day's details, and Escape to close them.</p>
   {/if}
 
   {#if selectedDate && mode !== 'agenda'}
@@ -365,7 +371,7 @@
       <h2 id="calendar-day-heading">{label(selectedDate)}</h2>
       {#if dayItems.length}<ul aria-label={`Entries for ${label(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
       {:else}<p>Nothing scheduled on this day.</p>{/if}
-      <button type="button" onclick={() => { const date = selectedDate; selectedDate = null; if (date) focusDay(date); }}>Close day details</button>
+      <button type="button" onclick={closeDay}>Close day details</button>
     </section>
   {/if}
 

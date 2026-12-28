@@ -83,16 +83,6 @@ impl Context {
             media_type,
             kind: ProviderKind::Indexer,
         };
-        // The scoped name check must share the write transaction with the actual save.
-        if tx.query(
-            "SELECT 1 FROM providers a JOIN provider_implementations ai ON ai.implementation=a.implementation
-              JOIN providers b ON b.id<>a.id AND b.name=a.name COLLATE NOCASE
-              JOIN provider_implementations bi ON bi.implementation=b.implementation AND ai.kind=bi.kind
-              JOIN provider_scopes s ON s.provider_id=b.id AND s.media_type=?
-              WHERE a.id=? LIMIT 1",params![filter.media(),id],
-        ).await?.next().await?.is_some() {
-            return Err(bad());
-        }
         if let Some(ids) = tags {
             administration::apply_tags(
                 tx,

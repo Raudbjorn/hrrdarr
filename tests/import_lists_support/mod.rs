@@ -208,7 +208,7 @@ async fn meta_movie_imdb(State(m): State<Meta>, Path(imdb): Path<String>) -> Res
         .iter()
         .find(|(_, (_, _, i))| i.as_deref() == Some(imdb.as_str()))
     {
-        Some((id, (t, y, i))) => Json(movie_json(*id, t, *y, i)).into_response(),
+        Some((id, (t, y, i))) => Json(vec![movie_json(*id, t, *y, i)]).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
