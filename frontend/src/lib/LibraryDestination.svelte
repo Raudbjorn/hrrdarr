@@ -3,6 +3,7 @@
   import {checkRootPage, matchesRoot} from './root-readback';
   import {ROOT_FOLDER_PAGE_SIZE, createRootFolder, getQualityProfile, getRootFolder, getTitleFolder, listRootFolders, listQualityProfiles, libraryDirectoryType} from './api';
   import {chooseProfile, folderName} from './setup-draft';
+  import {chooseRoot, lastRoot, rootContaining} from './library-root';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
   let {domain, disabled, title, year=null, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
@@ -17,14 +18,31 @@
   let folder=$state(untrack(()=>folderName(title,year)));
   // Unassigned can be chosen, but never happens by itself while a profile exists.
   let profileTouched=false;
+  // No root and not catalog only means nothing is chosen yet; the required select then blocks adding.
+  let catalogOnly=$state(false), replacedRoot=$state('');
+  let monitorTouched=false;
   let profileRequest=0, rootStatus=$state('');
   const current=$derived(roots?.items.find(r=>r.id===rootId)??chosen);
-  function selectRoot(root:RootFolder|null) {
+  const containing=$derived(catalogOnly?rootContaining(path,roots?.items??[]):null);
+  const noRoots=$derived(!!roots && !roots.total && !chosen);
+  function selectRoot(root:RootFolder) {
     // Moving between roots keeps an untouched suggestion; an edited path is the user's own.
-    const suggested=!!folder && !!current && path===join(current,folder);
-    chosen=root; rootId=root?.id??null; createFolder=false; check='';
-    if (root && suggested) {path=join(root,folder);createFolder=true;return;}
-    if (root && !path.startsWith(root.path+'/')) path=root.path.replace(/\/$/,'')+'/';
+    const suggested=!!folder && (!path || (!!current && path===join(current,folder)));
+    chosen=root; rootId=root.id; catalogOnly=false; createFolder=false; check=replacedRoot='';
+    if (!monitorTouched) monitored=true;
+    if (suggested) {path=join(root,folder);createFolder=true;return;}
+    if (!path.startsWith(root.path+'/')) path=root.path.replace(/\/$/,'')+'/';
+  }
+  function selectCatalogOnly() {
+    if (current && (path===join(current,folder) || path===join(current,''))) path='';
+    chosen=null; rootId=null; catalogOnly=true; createFolder=false; check=replacedRoot='';
+    // Nothing can be imported until the folder exists, so searching for it is opt-in.
+    if (!monitorTouched) monitored=false;
+  }
+  function chooseDestination(value:string) {
+    if (value==='catalog') {selectCatalogOnly();return;}
+    const root=roots?.items.find(r=>r.id===Number(value))??(chosen?.id===Number(value)?chosen:undefined);
+    if (root) selectRoot(root);
   }
   async function loadRoots(offset=0) {
     if(reading)return;
@@ -90,14 +108,27 @@
     folder=named.data.folder;
     if (untouched) path=join(current!,folder);
   }
-  // Saved defaults fill only what is still untouched when their reads finish.
-  async function applyDefaults() {
-    if (preferredRoot===undefined || rootId!==null || path) return;
-    const root=await getRootFolder(domain,preferredRoot);
-    if (!alive || !root.ok || rootId!==null || path) return;
-    chosen=root.data; rootId=root.data.id; check='';
-    path=folder?join(root.data,folder):root.data.path.replace(/\/$/,'')+'/';
-    createFolder=!!folder;
+  // A default fills only what is still untouched when its reads finish.
+  const undecided=()=>alive && rootId===null && !catalogOnly && !path;
+  async function savedRoot(id:number|null|undefined) {
+    if (!id) return null;
+    const listed=roots?.items.find(r=>r.id===id);
+    if (listed) return listed;
+    const saved=await getRootFolder(domain,id);
+    return saved.ok?saved.data:null;
+  }
+  // The last root used here, then the saved default, then the first one that works.
+  async function applyRoot() {
+    if (!roots || !undecided()) return;
+    const wanted=(await Promise.all([savedRoot(lastRoot(domain)),savedRoot(preferredRoot)])).filter(root=>root!==null);
+    const root=chooseRoot(roots.items,wanted);
+    if (!root || !undecided()) return;
+    selectRoot(root);
+    if (wanted[0] && wanted[0].id!==root.id) replacedRoot=wanted[0].path;
+  }
+  async function readRoots(offset=0) {
+    await loadRoots(offset);
+    await applyRoot();
   }
   async function applyProfile() {
     // Set before the list loads, so a quick submit cannot miss it; drop it if it was since deleted.
@@ -117,20 +148,33 @@
     await loadProfiles();
     fallbackProfile();
   }
-  onMount(()=>{void loadRoots();void applyFormat();void applyDefaults();void applyProfile();return()=>{alive=false;};});
+  onMount(()=>{void readRoots();void applyFormat();void applyProfile();return()=>{alive=false;};});
 </script>
 
+{#snippet addRoot()}
+  <details open={noRoots}>
+    <summary>Add a library root</summary>
+    <label>Library root path<input bind:value={newRoot} oninput={()=>rootStatus=''} maxlength="4096" disabled={uncertain} placeholder="/library" /></label>
+    <button type="button" disabled={!newRoot.trim()||uncertain||reading} onclick={saveRoot}>Save library root</button>
+  </details>
+{/snippet}
 <fieldset disabled={disabled||saving}>
   <legend>Destination</legend>
+  {#if noRoots}
+    <p role="note">No library root exists yet. Add the folder that holds your {domain==='tv'?'series':'movies'} so finished downloads can be imported.</p>
+    {@render addRoot()}
+  {/if}
   <label>Library root
-    <select value={rootId??''} disabled={reading||uncertain} onchange={e=>selectRoot(roots?.items.find(r=>r.id===Number(e.currentTarget.value))??null)}>
-      <option value="">Catalog only · no folder check</option>
+    <select value={rootId??(catalogOnly?'catalog':'')} required disabled={uncertain} onchange={e=>chooseDestination(e.currentTarget.value)}>
+      <option value="" disabled>{reading?'Reading library roots…':noRoots?'Add a library root first':'Choose a library root'}</option>
       {#if chosen && !roots?.items.some(r=>r.id===chosen?.id)}<option value={chosen.id}>{chosen.path}</option>{/if}
       {#each roots?.items??[] as root (root.id)}<option value={root.id}>{root.path}</option>{/each}
+      <option value="catalog">Catalog only · no folder check, no imports</option>
     </select>
   </label>
+  {#if replacedRoot}<p role="note">{replacedRoot} is unavailable or read-only, so another root is selected.</p>{/if}
   {#if reading}<p role="status">Reading library roots…</p>{/if}
-  {#if rootError}<p role="alert">{rootError}</p>{#if !uncertain}<button type="button" onclick={()=>loadRoots(roots?.offset)}>Retry roots</button>{/if}{/if}
+  {#if rootError}<p role="alert">{rootError}</p>{#if !uncertain}<button type="button" onclick={()=>readRoots(roots?.offset)}>Retry roots</button>{/if}{/if}
   {#if rootStatus}<p role="status">{rootStatus}</p>{/if}
   {#if uncertain}
     <p role="alert">Root save outcome unknown. Check the saved roots before another write.</p>
@@ -140,20 +184,19 @@
     <div class="actions"><button type="button" disabled={reading||!roots.offset} onclick={()=>loadRoots(Math.max(0,roots!.offset-roots!.limit))}>Previous roots</button>
     <button type="button" disabled={reading||roots.offset+roots.limit>=roots.total} onclick={()=>loadRoots(roots!.offset+roots!.limit)}>Next roots</button></div>
   {/if}
-  <details open={!!roots&&!roots.total}>
-    <summary>Add a library root</summary>
-    <label>Library root path<input bind:value={newRoot} oninput={()=>rootStatus=''} maxlength="4096" disabled={uncertain} placeholder="/library" /></label>
-    <button type="button" disabled={!newRoot.trim()||uncertain||reading} onclick={saveRoot}>Save library root</button>
-  </details>
-  <label>Existing library directory<input bind:value={path} required maxlength="4096" oninput={()=>check=''} placeholder="/library/title" /></label>
+  {#if !noRoots}{@render addRoot()}{/if}
+  {#if current||catalogOnly||path}
+    <label>Existing library directory<input bind:value={path} required maxlength="4096" oninput={()=>check=''} placeholder="/library/title" /></label>
+  {/if}
   {#if current}
     {#if current.accessible===false||current.writable===false}<p role="alert">The selected root is inaccessible or read-only. Check its mount and permissions.</p>{/if}
     <label><input type="checkbox" bind:checked={createFolder} />Create folder if missing</label>
     <p class="muted">Choose a folder under this root. Creation makes only the final directory, never missing parents.</p>
     <button type="button" disabled={checking||!path} onclick={checkFolder}>Check folder</button>
     {#if check}<p role="status">{check}</p>{/if}
-  {:else}
-    <p class="muted">Catalog only: the path is recorded without creating or checking a folder. Select a root to validate it for imports.</p>
+  {:else if catalogOnly}
+    <p class="muted">Catalog only records the path without checking it or creating a folder. The title is listed, but finished downloads cannot be imported until that folder exists. It starts unmonitored, so automatic searches skip it.</p>
+    {#if containing}<p role="note">This path is inside the library root {containing.path}. <button type="button" onclick={()=>selectRoot(containing!)}>Use this root</button></p>{/if}
   {/if}
 </fieldset>
 <fieldset disabled={disabled||rootLocked}>
@@ -169,7 +212,8 @@
     <button type="button" disabled={profiles.offset+profiles.limit>=profiles.total} onclick={()=>loadProfiles(profiles!.offset+profiles!.limit)}>Next profiles</button></div>
   {/if}
   {#if monitored && profileId===null && profiles}<p role="note">{profiles.total?'Without a quality profile this title is monitored, but every release for it is rejected.':'No quality profile exists yet. Create one under Settings → Profiles; until then every release for this title is rejected.'}</p>{/if}
-  <label><input type="checkbox" bind:checked={monitored} />Monitor new title</label>
+  {#if monitored && catalogOnly}<p role="note">Automatic searches can download this title, but nothing can be imported until its folder exists.</p>{/if}
+  <label><input type="checkbox" bind:checked={monitored} onchange={()=>monitorTouched=true} />Monitor new title</label>
   <label><input type="checkbox" bind:checked={openSearch} />Open release search after adding{domain==='tv'?' for the first missing episode':''}</label>
   <p class="muted">Adding never submits a download. Choose how to search and grab after reviewing the title.</p>
 </fieldset>
