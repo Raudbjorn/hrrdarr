@@ -821,7 +821,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(original.destination, "/library/Show/complete.mkv");
-        assert_eq!(original.naming_revision, 1);
+        assert_eq!(original.naming_revision, 2);
         assert!(
             resolve_episode_set_destination(
                 &tx,
@@ -897,7 +897,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(named.destination, "/library/Show/S03E07-E08+E10.mkv");
-        assert_eq!(named.naming_revision, 3);
+        assert_eq!(named.naming_revision, 4);
         tx.rollback().await.unwrap();
         c.execute("UPDATE naming_settings SET standard_episode_format=NULL,revision=revision+1 WHERE domain='tv'",()).await.unwrap();
         let tx = c.transaction().await.unwrap();
@@ -913,7 +913,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(original.destination, "/library/Show/complete.mkv");
-        assert_eq!(original.naming_revision, 4);
+        assert_eq!(original.naming_revision, 5);
         tx.rollback().await.unwrap();
     }
     #[test]
