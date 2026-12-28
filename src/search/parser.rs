@@ -894,6 +894,16 @@ pub(crate) fn names_release(folder: &str, tv: bool) -> bool {
         !p.parsed.title.is_empty() && (p.numbering.is_some() || p.parsed.year.is_some())
     })
 }
+/// Whether a folder without numbering or a year still describes the file in it: it adds a quality or
+/// a revision, and names the same title. The title keeps categories (`Movies 1080p`) out.
+pub(crate) fn adds_release_facts(folder: &str, file_title: Option<&str>, tv: bool) -> bool {
+    parse_downloaded(folder, tv).is_ok_and(|p| {
+        let title = normalize(&p.parsed.title);
+        !title.is_empty()
+            && (p.parsed.quality_name.is_some() || p.parsed.revision_marker)
+            && file_title.is_none_or(|file| normalize(file) == title)
+    })
+}
 /// Whether a folder name carries no release fact at all, only words. A name that cannot be
 /// parsed is not plain: it stays an observation the evaluator must refuse.
 pub(crate) fn plain_folder(folder: &str, tv: bool) -> bool {
