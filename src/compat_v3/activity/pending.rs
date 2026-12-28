@@ -1,5 +1,5 @@
-//! Only native, singleton RSS releases with no client attempt can be
-//! cancelled or explicitly requested here. A client observation has a distinct, read-only ID.
+//! Only native RSS releases with no client attempt can be cancelled or explicitly requested
+//! here. One that covers several episodes is a single row, under its first episode. A client observation has a distinct, read-only ID.
 use super::*;
 use axum::extract::Path;
 use libsql::{Connection, params};
@@ -49,7 +49,7 @@ pub(super) async fn load(
       AND NOT EXISTS(SELECT 1 FROM rss_hash_claims WHERE candidate_id=r.id)
       AND ((r.media_type='movies' AND r.movie_id IS NOT NULL) OR
            (r.media_type='tv' AND e.episode_id IS NOT NULL AND NOT EXISTS
-                (SELECT 1 FROM rss_candidate_episodes x WHERE x.candidate_id=r.id AND x.episode_id!=e.episode_id)))
+                (SELECT 1 FROM rss_candidate_episodes x WHERE x.candidate_id=r.id AND x.episode_id<e.episode_id)))
       ORDER BY r.id LIMIT 1025");
     let mut rows = if requested.is_some() {
         c.query(&sql, params![app.media(), ids]).await?

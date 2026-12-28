@@ -207,7 +207,7 @@ pub(super) async fn best(
         {
             continue;
         }
-        if !singleton(&p.target) || !valid_target(c, p.source, p.origin.operation()).await? {
+        if !dispatchable(&p.target) || !valid_target(c, p.source, p.origin.operation()).await? {
             continue;
         }
         let mut decision = match crate::search::evaluate_with_pending(
@@ -310,14 +310,25 @@ pub(super) async fn select_work(
         if current.public.status != "pending" || current.public.target.as_ref() != Some(target) {
             return Ok(current);
         }
-        if let Some(owner) = prepared_owner(&tx, target).await? {
-            return Ok(owner);
+        // A pack competes with releases for each of its episodes, so the winner here can lose
+        // elsewhere. Follow it to the release that nothing overlapping beats; every step ranks
+        // higher, so this ends. Stopping early would select the same losing pack forever.
+        let mut current = current;
+        loop {
+            let Some(target) = current.public.target.clone() else {
+                return Ok(current);
+            };
+            if let Some(owner) = prepared_owner(&tx, &target).await? {
+                return Ok(owner);
+            }
+            let items = cohort(&tx, client, &target).await?;
+            match best(&tx, &items, now()?, operation).await? {
+                Some(winner) if winner != current.public.id => {
+                    current = candidate(&tx, winner).await?;
+                }
+                _ => return Ok(current),
+            }
         }
-        let items = cohort(&tx, client, target).await?;
-        let winner = best(&tx, &items, now()?, operation)
-            .await?
-            .unwrap_or(work.public.id);
-        candidate(&tx, winner).await
     }
     .await;
     finish(tx, outcome).await

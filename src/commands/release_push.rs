@@ -3,6 +3,8 @@
 use super::*;
 use crate::providers::Protocol;
 
+/// Longer than any real season, and short enough to keep the receipt small.
+pub(crate) const MAX_PUSH_EPISODES: usize = 500;
 const MAX_PUSH_RECEIPTS: i64 = 4096;
 
 #[derive(Deserialize, ts_rs::TS)]
@@ -164,7 +166,7 @@ pub(crate) async fn submit(
     let ReleasePushInput {
         request_id,
         source,
-        target,
+        mut target,
         mut release,
     } = input;
     let source = source.normalize()?;
@@ -175,8 +177,13 @@ pub(crate) async fn submit(
         } => {
             source.media_type == MediaDomain::Tv
                 && *series_id > 0
-                && episode_ids.len() == 1
-                && episode_ids[0] > 0
+                && (1..=MAX_PUSH_EPISODES).contains(&episode_ids.len())
+                && episode_ids.iter().all(|id| *id > 0)
+                && episode_ids
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    == episode_ids.len()
         }
         ReleaseTarget::Movies { movie_id } => {
             source.media_type == MediaDomain::Movies && *movie_id > 0
@@ -194,6 +201,10 @@ pub(crate) async fn submit(
         bytes.fill(0);
         hash
     };
+    // Decisions list the episodes in this order. The digest above keeps the caller's.
+    if let ReleaseTarget::Tv { episode_ids, .. } = &mut target {
+        episode_ids.sort_unstable();
+    }
     let c = connection(&db).await?;
     if let Some(receipt) = replay(&c, request_id, &hash).await? {
         return Ok((StatusCode::OK, bounded(receipt)?));
@@ -257,7 +268,7 @@ pub(crate) async fn submit(
         if !valid_target(&tx, source, IndexerOperation::Rss).await? {
             return Err(Error(StatusCode::CONFLICT, "provider_changed"));
         }
-        let identity = super::super::search::identity(&tx, &selected_target(&target)?).await?;
+        let identity = super::super::search::push_identity(&tx, &target).await?;
         let id = Uuid::new_v4();
         if target_owned(&tx, id, &target).await? {
             return Err(Error(StatusCode::CONFLICT, "target_conflict"));
