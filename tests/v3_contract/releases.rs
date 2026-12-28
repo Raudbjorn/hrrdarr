@@ -115,6 +115,12 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         assert_eq!(waited.len(), 2);
         let offers = listed(&wire, &path, query).await;
         // The second read can fall in a later second than the first.
+        const READS_APART_HOURS: f64 = 0.1;
+        for (first, second) in waited.iter().zip(&offers) {
+            let [first, second] =
+                [first, second].map(|offer| offer["ageHours"].as_f64().expect("release age"));
+            assert!((0.0..READS_APART_HOURS).contains(&(second - first)));
+        }
         assert_eq!(strip_age(offers.clone()), strip_age(waited));
         assert_eq!(state.adds.lock().unwrap().len(), before);
         let chosen = offers
