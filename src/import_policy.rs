@@ -27,8 +27,9 @@ const MAX_PREFIX_BYTES: usize = 4096;
 const BYTES_PER_MIB: i64 = 1024 * 1024;
 /// How a completed download is transferred: the client's own choice, or the default of its media
 /// type. `v` is the provider, `s` its scope and `p` its stored processing policy, which may be
-/// missing. A torrent keeps seeding, so only Usenet downloads are moved by default.
-pub(crate) const TRANSFER_MODE: &str = "coalesce(p.mode_override,CASE WHEN (SELECT protocol FROM provider_implementations WHERE implementation=v.implementation)='usenet' THEN 'move' WHEN (SELECT use_hardlinks FROM import_policies WHERE media_type=s.media_type)=1 THEN 'hardlink' ELSE 'copy' END)";
+/// missing. A torrent keeps seeding, and another program owns a watch folder, so only the downloads
+/// of a Usenet client are moved by default.
+pub(crate) const TRANSFER_MODE: &str = "coalesce(p.mode_override,CASE WHEN (SELECT protocol FROM provider_implementations WHERE implementation=v.implementation)='usenet' AND v.implementation NOT IN ('usenetblackhole','pneumatic') THEN 'move' WHEN (SELECT use_hardlinks FROM import_policies WHERE media_type=s.media_type)=1 THEN 'hardlink' ELSE 'copy' END)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(rename = "ImportPolicy")]

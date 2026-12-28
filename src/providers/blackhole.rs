@@ -797,7 +797,12 @@ impl OpenFolders {
                 }
                 let meta =
                     fs::statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-                if fs::FileType::from_raw_mode(meta.st_mode) != fs::FileType::RegularFile
+                let kind = fs::FileType::from_raw_mode(meta.st_mode);
+                // An import that moves a file out leaves its own folder here, now empty.
+                if kind == fs::FileType::Directory && name.starts_with(".hrrdarr-move-") {
+                    continue;
+                }
+                if kind != fs::FileType::RegularFile
                     || meta.st_uid != before.uid()
                     || meta.st_mode & 0o022 != 0
                 {
@@ -1093,6 +1098,12 @@ mod tests {
         std::fs::write(output.join("x.mkv"), b"x").unwrap();
         std::fs::set_permissions(output.join("x.mkv"), std::fs::Permissions::from_mode(0o600))
             .unwrap();
+        // The folder of an import that moved a file out does not stop the client from being read.
+        let moved = output.join(".hrrdarr-move-1");
+        std::fs::create_dir(&moved).unwrap();
+        let listed = refresh(provider, &settings, MediaDomain::Tv).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        std::fs::remove_dir(&moved).unwrap();
         let dirs = folder(&settings, MediaDomain::Tv)
             .unwrap()
             .open(provider)

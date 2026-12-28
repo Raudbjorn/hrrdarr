@@ -451,12 +451,11 @@ struct Transfer {
 }
 impl Transfer {
     /// The transfer for a completed download at a local path. The client reports that path, so the
-    /// default removes files only from a watch folder or from the output of a job hrrdarr named.
+    /// default removes files only from the output of a job hrrdarr named.
     /// Everything else is copied, unless someone chose to move this client's files.
-    fn at(&self, path: &str, local_watch: bool) -> ProcessingMode {
+    fn at(&self, path: &str) -> ProcessingMode {
         if matches!(self.mode, ProcessingMode::Move)
             && self.inherited
-            && !local_watch
             && !crate::providers::download::in_job_output(path, self.download_station)
         {
             return ProcessingMode::Copy;
@@ -1190,6 +1189,9 @@ async fn hand_to_scan(
         .await;
     }
     let path = mapped.output.trim_end_matches('/').to_owned();
+    let mapping_fence =
+        serde_json::json!({"host":host,"id":mapped.mapping_id,"revision":mapped.mapping_revision})
+            .to_string();
     let files = files
         .map(|files| serde_json::to_string(&files).map_err(|_| bad()))
         .transpose()?;
@@ -1208,7 +1210,7 @@ async fn hand_to_scan(
         if !same_attempt(&current, item) || !matches!(current.status, ProcessingStatus::Checking) {
             return Ok(());
         }
-        let transfer = authorization(&tx, &current).await?.at(&path, local_watch);
+        let transfer = authorization(&tx, &current).await?.at(&path);
         // A scan resolves copy or move. It tries a hardlink first for each file of a torrent, and
         // copies each file that cannot be removed from its folder.
         let requested = if matches!(transfer, ProcessingMode::Move) {
@@ -1239,7 +1241,7 @@ async fn hand_to_scan(
                 return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"));
             }
             tx.execute(
-                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,client_files_json,prefer_hardlink,automatic) VALUES(?,?,?,?,?,?,0,?,?,?,?,?,1)",
+                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,client_files_json,mapping_json,prefer_hardlink,automatic) VALUES(?,?,?,?,?,?,0,?,?,?,?,?,?,1)",
                 params![
                     handoff_scan(item.receipt_id, attempt).to_string(),
                     domain(media(&item.target)),
@@ -1251,6 +1253,7 @@ async fn hand_to_scan(
                     timestamp,
                     timestamp,
                     files,
+                    mapping_fence,
                     matches!(transfer, ProcessingMode::Hardlink)
                 ],
             )
@@ -1493,7 +1496,7 @@ async fn preflight(
             )
             .await
             .map_err(|_| Error(StatusCode::CONFLICT, "import_conflict"))?;
-            let mode = transfer.at(&mapped.output, observed.local_watch);
+            let mode = transfer.at(&mapped.output);
             accepted = Some(crate::import::OwnedImport {
                 candidate_id: item.receipt_id.to_string(),
                 target: match target {
