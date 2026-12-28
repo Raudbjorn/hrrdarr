@@ -442,8 +442,30 @@ async fn policy(c: &Connection, id: Uuid, media: MediaDomain) -> Result<Processi
     }
     Ok(policy)
 }
-async fn authorization(c: &Connection, item: &DownloadProcessing) -> Result<ProcessingMode> {
-    let Some(r)=c.query(&format!("SELECT p.revision,p.enabled,v.revision,v.enabled,p.provider_revision,{TRANSFER_MODE} FROM download_processing_policies p JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=p.media_type WHERE p.provider_id=? AND p.media_type=?"),params![item.provider_id.to_string(),domain(media(&item.target))]).await?.next().await? else{return Err(Error(StatusCode::CONFLICT,"provider_changed"))};
+/// The transfer in effect for a client.
+struct Transfer {
+    mode: ProcessingMode,
+    /// Nobody chose the mode for this client.
+    inherited: bool,
+    download_station: bool,
+}
+impl Transfer {
+    /// The transfer for a completed download at a local path. The client reports that path, so the
+    /// default removes files only from a watch folder or from the output of a job hrrdarr named.
+    /// Everything else is copied, unless someone chose to move this client's files.
+    fn at(&self, path: &str, local_watch: bool) -> ProcessingMode {
+        if matches!(self.mode, ProcessingMode::Move)
+            && self.inherited
+            && !local_watch
+            && !crate::providers::download::in_job_output(path, self.download_station)
+        {
+            return ProcessingMode::Copy;
+        }
+        self.mode
+    }
+}
+async fn authorization(c: &Connection, item: &DownloadProcessing) -> Result<Transfer> {
+    let Some(r)=c.query(&format!("SELECT p.revision,p.enabled,v.revision,v.enabled,p.provider_revision,{TRANSFER_MODE},p.mode_override IS NULL,v.implementation FROM download_processing_policies p JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=p.media_type WHERE p.provider_id=? AND p.media_type=?"),params![item.provider_id.to_string(),domain(media(&item.target))]).await?.next().await? else{return Err(Error(StatusCode::CONFLICT,"provider_changed"))};
     if r.get::<i64>(2)? != item.provider_revision
         || r.get::<i64>(4)? != item.provider_revision
         || r.get::<i64>(3)? != 1
@@ -453,7 +475,11 @@ async fn authorization(c: &Connection, item: &DownloadProcessing) -> Result<Proc
     if r.get::<i64>(0)? != item.policy_revision || r.get::<i64>(1)? != 1 {
         return Err(Error(StatusCode::CONFLICT, "processing_disabled"));
     }
-    ProcessingMode::parse(&r.get::<String>(5)?)
+    Ok(Transfer {
+        mode: ProcessingMode::parse(&r.get::<String>(5)?)?,
+        inherited: r.get::<i64>(6)? == 1,
+        download_station: r.get::<String>(7)? == "usenetdownloadstation",
+    })
 }
 pub(super) fn router(db: Arc<Database>) -> Router {
     Router::new()
@@ -1182,7 +1208,7 @@ async fn hand_to_scan(
         if !same_attempt(&current, item) || !matches!(current.status, ProcessingStatus::Checking) {
             return Ok(());
         }
-        let transfer = authorization(&tx, &current).await?;
+        let transfer = authorization(&tx, &current).await?.at(&path, local_watch);
         // A scan resolves copy or move. It tries a hardlink first for each file of a torrent, and
         // copies each file that cannot be removed from its folder.
         let requested = if matches!(transfer, ProcessingMode::Move) {
@@ -1274,7 +1300,7 @@ async fn preflight(
     item: &DownloadProcessing,
 ) -> Result<()> {
     let c = connection(db).await?;
-    let mode = authorization(&c, item).await?;
+    let transfer = authorization(&c, item).await?;
     // A pack or a double episode is imported by a scan, which proves every episode it covers.
     let (target, several) = match &item.target {
         ReleaseTarget::Tv { episode_ids, .. } if episode_ids.len() > 1 => {
@@ -1467,6 +1493,7 @@ async fn preflight(
             )
             .await
             .map_err(|_| Error(StatusCode::CONFLICT, "import_conflict"))?;
+            let mode = transfer.at(&mapped.output, observed.local_watch);
             accepted = Some(crate::import::OwnedImport {
                 candidate_id: item.receipt_id.to_string(),
                 target: match target {

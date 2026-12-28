@@ -2332,9 +2332,14 @@ async fn usenet(c: &libsql::Connection) {
     c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent';").await.unwrap();
 }
 
-/// #454: a Usenet pack is moved, and only its own files leave the download folder.
+/// The folder a Usenet client makes for a job that hrrdarr submitted.
+fn job_folder(title: &str) -> String {
+    format!("{title}.hrrdarr-{}", "0a".repeat(20))
+}
+
+/// #454: the client reports its folder, so a pack outside a job folder hrrdarr named is copied.
 #[tokio::test]
-async fn a_completed_usenet_pack_is_moved() {
+async fn a_usenet_pack_in_an_unknown_folder_is_copied() {
     let f = Upgrade::new().await;
     third_episode(&f).await;
     let c = f.h.db.connect().await.unwrap();
@@ -2343,6 +2348,23 @@ async fn a_completed_usenet_pack_is_moved() {
     let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
     let listed: Vec<&str> = files.iter().map(String::as_str).collect();
     let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    let folder = f.h.dir("client-a");
+    assert!(files.iter().all(|n| folder.join(n).is_file()));
+}
+
+/// #454: a Usenet pack is moved, and only its own files leave the download folder.
+#[tokio::test]
+async fn a_completed_usenet_pack_is_moved() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    usenet(&c).await;
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
+    let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
     let folder = f.h.dir("client-a");
     let foreign = folder
         .join(title)
@@ -2395,14 +2417,14 @@ async fn a_usenet_pack_copies_only_the_files_it_cannot_remove() {
     third_episode(&f).await;
     let c = f.h.db.connect().await.unwrap();
     usenet(&c).await;
-    let title = "Harbor.S01.1080p.WEB-DL";
+    let title = &job_folder("Harbor.S01.1080p.WEB-DL");
     let files = [
         format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv"),
         format!("{title}/Harbor.S01E02.1080p.WEB-DL.flv"),
         format!("{title}/locked/Harbor.S01E03.1080p.WEB-DL.flv"),
     ];
     let listed: Vec<&str> = files.iter().map(String::as_str).collect();
-    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let candidate = completed_pack(&f, "Harbor.S01.1080p.WEB-DL", &[1, 2, 3], 'a', &listed).await;
     let folder = f.h.dir("client-a");
     let locked = folder.join(title).join("locked");
     let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode));
