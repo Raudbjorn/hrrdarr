@@ -691,6 +691,121 @@ async fn selection_retry_rounds_retain_exact_unknown_and_observed_hash_ownership
     Ok(())
 }
 
+/// Migration 0178: a receipt leaves `reconciling` for `observed` only for the attempt whose add
+/// was journaled as sent, and an earlier refused add never vouches for a later one.
+#[tokio::test]
+async fn reconciled_receipt_needs_the_dispatch_record_of_its_own_attempt() -> Result<(), Error> {
+    const OBSERVE_ATTEMPT: &str = "UPDATE rss_client_attempts SET state='observed',error_code=NULL WHERE candidate_id=? AND ordinal=2";
+    const OBSERVE: &str = "UPDATE rss_candidates SET status='observed',observed_hash=?,error_code=NULL,not_before=NULL WHERE id=?";
+    const SENT: &str = "INSERT INTO rss_add_dispatches VALUES(?,?,?,100)";
+    for sent in [false, true] {
+        let scratch = Scratch::new();
+        let db = Database::open_local(scratch.0.join("db")).await?;
+        let c = db.connect().await?;
+        library(&c).await?;
+        let client = super::refresh_tests::provider(&c).await?;
+        let indexer = super::refresh_tests::search_indexer(&c, "tv").await?;
+        let id = unresolved(&c, &indexer, "tv", "default", None).await?;
+        let hash = "a".repeat(40);
+        plan(&c, &id, &[&client]).await?;
+        select(&c, &id, &client, 1).await?;
+        prepare(&c, &id, 1, "tv", &hash).await?;
+        assert!(
+            c.execute(SENT, params![id.clone(), client.clone(), 1])
+                .await
+                .is_err()
+        );
+        dispatch(&c, &id, &client, 1, &hash).await?;
+        assert!(
+            c.execute(SENT, params![id.clone(), indexer.clone(), 1])
+                .await
+                .is_err()
+        );
+        assert!(
+            c.execute(SENT, params![id.clone(), client.clone(), 2])
+                .await
+                .is_err()
+        );
+        c.execute(SENT, params![id.clone(), client.clone(), 1])
+            .await?;
+        assert!(
+            c.execute("UPDATE rss_add_dispatches SET dispatched_at=101", ())
+                .await
+                .is_err()
+        );
+        // The client refused that add. The next round starts without its evidence.
+        safe_attempt(&c, &id, 1).await?;
+        c.execute(
+            "DELETE FROM rss_hash_claims WHERE candidate_id=?",
+            [id.clone()],
+        )
+        .await?;
+        clear_round(&c, &id, 200).await?;
+        plan_at(&c, &id, &[&client], 201).await?;
+        select(&c, &id, &client, 2).await?;
+        prepare(&c, &id, 2, "tv", &hash).await?;
+        dispatch(&c, &id, &client, 2, &hash).await?;
+        assert_eq!(
+            scalar(&c, "SELECT count(*) FROM rss_add_dispatches").await?,
+            0
+        );
+        if sent {
+            c.execute(SENT, params![id.clone(), client.clone(), 1])
+                .await?;
+        }
+        let tx = c.transaction().await?;
+        tx.execute("UPDATE rss_client_attempts SET state='unknown',error_code='submission_unknown' WHERE candidate_id=? AND ordinal=2",[id.clone()]).await?;
+        tx.execute("UPDATE rss_candidates SET status='reconciling',attempts=1,private_payload=NULL,error_code='submission_unknown',not_before=300 WHERE id=?",[id.clone()]).await?;
+        tx.commit().await?;
+        // The receipt cannot move ahead of its attempt.
+        assert!(
+            c.execute(OBSERVE, params![hash.clone(), id.clone()])
+                .await
+                .is_err()
+        );
+        // Refused history stays refused.
+        assert!(
+            c.execute(
+                &OBSERVE_ATTEMPT.replace("ordinal=2", "ordinal=1"),
+                [id.clone()]
+            )
+            .await
+            .is_err()
+        );
+        let tx = c.transaction().await?;
+        tx.execute(OBSERVE_ATTEMPT, [id.clone()]).await?;
+        assert!(
+            tx.execute(OBSERVE, params![None::<String>, id.clone()])
+                .await
+                .is_err()
+        );
+        let observed = tx.execute(OBSERVE, params![hash.clone(), id.clone()]).await;
+        assert_eq!(observed.is_ok(), sent, "{observed:?}");
+        if sent {
+            tx.commit().await?;
+            assert_eq!(
+                scalar(
+                    &c,
+                    "SELECT count(*) FROM rss_candidates WHERE status='observed'"
+                )
+                .await?,
+                1
+            );
+            continue;
+        }
+        tx.rollback().await?;
+        // A receipt already settled for attention stays there, sighting or not.
+        c.execute("UPDATE rss_candidates SET status='needs_attention',error_code='presence_unconfirmed',not_before=NULL WHERE id=?",[id.clone()]).await?;
+        assert!(c.execute(OBSERVE_ATTEMPT, [id.clone()]).await.is_err());
+        assert!(
+            c.execute(OBSERVE, params![hash.clone(), id.clone()])
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn selection_retry_rounds_require_complete_safe_plan_and_automatic_origin()
 -> Result<(), Error> {
