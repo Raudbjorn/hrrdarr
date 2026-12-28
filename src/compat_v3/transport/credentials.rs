@@ -5,7 +5,7 @@ use crate::library::Change;
 use native::{Credentials, IndexerParameter};
 use std::collections::BTreeMap;
 
-const MASK: &str = "********";
+pub(in crate::v3) const MASK: &str = "********";
 const PRIVATE: &[&str] = &[
     "username",
     "password",

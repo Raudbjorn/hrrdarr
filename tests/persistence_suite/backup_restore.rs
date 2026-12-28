@@ -1984,6 +1984,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_reconciliation;
         let previous_tracking;
         let undo = match name.as_str() {
+            "collection_first_refresh" => "DROP INDEX collection_first_refresh;
+                ALTER TABLE movie_collections DROP COLUMN refresh_failed;
+                ALTER TABLE collection_refresh_commands DROP COLUMN collection_id;",
             // Restore the same four guards against the original receipt revision.
             "client_tracking" => {
                 let (_, guards) = include_str!("../../migrations/0182_client_tracking.sql")

@@ -9,7 +9,8 @@ mod metadata;
 mod notification;
 mod transport_fields;
 pub(super) use transport_fields::{
-    client_path, client_priorities, descriptor, fields, freebox_version, indexer_defaults,
+    client_path, client_priorities, default_path, descriptor, fields, freebox_version,
+    indexer_defaults,
 };
 pub(super) const WRITES: [(&str, &str); 20] = [
     ("POST", "/api/v3/importlist/action/{name}"),

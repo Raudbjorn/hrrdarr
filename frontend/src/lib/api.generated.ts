@@ -251,7 +251,7 @@ export type CollectionQuery = { limit?: number, offset?: number, monitored?: boo
 
 export type CollectionRef = { tmdb_id: number, title: string, };
 
-export type CollectionRefreshCommand = { id: string, name: CollectionRefreshName, origin: CollectionRefreshOrigin, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, collections_checked: number, collections_failed: number, movies_added: number,
+export type CollectionRefreshCommand = { collection_id: number | null, id: string, name: CollectionRefreshName, origin: CollectionRefreshOrigin, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, collections_checked: number, collections_failed: number, movies_added: number,
 /**
  * Added movies whose collection requested search-on-add; each committed a durable search
  * intent together with the addition.
@@ -263,7 +263,7 @@ searches_requested: number,
  */
 searches_pending: number, };
 
-export type CollectionRefreshInput = Record<symbol, never>;
+export type CollectionRefreshInput = { collection_id?: number, };
 
 export type CollectionRefreshName = "refresh_collections";
 
@@ -1179,7 +1179,7 @@ export type MovieCollection = { id: number, tmdb_id: number | null, title: strin
 /**
  * Collection title in the movies interface language, when the latest graph translated it.
  */
-translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, movie_count: number, library_movie_count: number, missing_movie_count: number,
+translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
 /**
  * Search-on-add intents this collection committed that are still awaiting admission or whose
  * admitted searches have not finished.
