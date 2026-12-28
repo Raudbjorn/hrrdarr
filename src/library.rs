@@ -853,7 +853,7 @@ fn budget<T: Serialize>(value: &T) -> Result<()> {
 }
 // Legacy rows can have repeated or trailing slashes. Mark each slash with a control
 // character (forbidden in a path), remove adjacent boundaries, then remove the marks.
-const STORED_PATH: &str = "CASE WHEN instr(r.path,'//')=0 THEN rtrim(r.path,'/')
+pub(crate) const STORED_PATH: &str = "CASE WHEN instr(r.path,'//')=0 THEN rtrim(r.path,'/')
     ELSE rtrim(replace(replace(replace(r.path,'/','/'||char(1)),char(1)||'/',''),char(1),''),'/') END";
 
 #[derive(Serialize, ts_rs::TS)]
