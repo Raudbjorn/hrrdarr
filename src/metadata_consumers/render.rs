@@ -45,7 +45,7 @@ pub(super) fn xml(value: &str) -> Result<String> {
 async fn movie(c: &Connection, id: i64) -> Result<(String, String)> {
     let row = c
         .query(
-            "SELECT m.path,d.title,d.year,d.imdb_id,d.runtime,d.status,d.genres_json
+            "SELECT m.path,d.title,d.year,d.imdb_id,d.runtime,d.status,d.genres_json,d.overview
         FROM movies m JOIN movie_metadata d ON m.metadata_id=d.id WHERE m.id=?
         AND length(CAST(m.path AS BLOB))<=4096 AND length(CAST(d.title AS BLOB))<=4096
         AND length(CAST(coalesce(d.imdb_id,'') AS BLOB))<=128",
@@ -59,6 +59,7 @@ async fn movie(c: &Connection, id: i64) -> Result<(String, String)> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Movie>\n  <LocalTitle>{}</LocalTitle>\n",
         xml(&row.get::<String>(1)?)?
     );
+    out.push_str(&formats::optional("Overview", row.get(7)?)?);
     if let Some(year) = row.get::<Option<i64>>(2)? {
         out.push_str(&format!("  <ProductionYear>{year}</ProductionYear>\n"));
     }

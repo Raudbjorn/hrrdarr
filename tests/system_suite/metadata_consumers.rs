@@ -148,8 +148,8 @@ async fn library(f: &Fixture) -> Result<(), Error> {
     c.execute_batch(r#"
         INSERT INTO seasons(series_id,number)VALUES(7,1);
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(6,7,1,2,'Two',4),(7,7,1,1,'One',4);
-        INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,runtime,genres_json)
-          VALUES(9,83,'tt1234567','Film <A> & B',2023,88,'["Arts & Crafts"]');
+        INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,runtime,genres_json,overview,certification)
+          VALUES(9,83,'tt1234567','Film <A> & B',2023,88,'["Arts & Crafts"]','C < D & E','PG-13');
     "#).await?;
     c.execute(
         "INSERT INTO movies(id,metadata_id,path)VALUES(7,9,?)",
@@ -212,6 +212,7 @@ async fn approved_exports_are_scoped_parseable_and_preserve_existing_files() -> 
                 ("LocalTitle", "Film <A> & B"),
                 ("Genre", "Arts & Crafts"),
                 ("RunningTime", "88"),
+                ("Overview", "C < D & E"),
                 ("IMDB", "tt1234567"),
             ] {
                 assert_eq!(
@@ -305,6 +306,7 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
     let f = Fixture::new().await?;
     library(&f).await?;
     let c = f.db.connect().await?;
+    c.execute("UPDATE series SET overview='A < B & C',first_aired='2024-02-29',network='A & B',certification='TV-PG',rating=8.4,imdb_id='tt1234567',tmdb_id=41 WHERE id=7",()).await?;
     let ep = f.dir.join("tv/Show/Season 1/one.mkv");
     let film = f.dir.join("movies/Film/Feature.mkv");
     for path in [&ep, &film] {
@@ -346,6 +348,30 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
             if tv { "tvshow" } else { "movie" }
         );
         if tv {
+            for (field, text) in [
+                ("plot", "A < B & C"),
+                ("premiered", "2024-02-29"),
+                ("studio", "A & B"),
+                ("mpaa", "TV-PG"),
+                ("value", "8.4"),
+            ] {
+                assert!(
+                    standalone_xml
+                        .descendants()
+                        .any(|node| node.has_tag_name(field) && node.text() == Some(text)),
+                    "{field}"
+                );
+            }
+            for (kind, value) in [("tvdb", "99"), ("imdb", "tt1234567"), ("tmdb", "41")] {
+                let node = standalone_xml
+                    .descendants()
+                    .find(|node| {
+                        node.has_tag_name("uniqueid") && node.attribute("type") == Some(kind)
+                    })
+                    .unwrap();
+                assert_eq!(node.text(), Some(value));
+                assert_eq!(node.attribute("default") == Some("true"), kind == "tvdb");
+            }
             target["episode_id"] = json!(7);
             // The existing file represents two episodes. Refuse to describe
             // only one of its occupants until they have separate files.
@@ -357,6 +383,12 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
             )
             .await?;
         } else {
+            // Both Kodi filename modes describe the same movie.
+            assert!(
+                standalone_xml
+                    .descendants()
+                    .any(|n| n.has_tag_name("plot") && n.text() == Some("C < D & E"))
+            );
             target["use_movie_filename"] = json!(true);
         }
         let parent = if tv {
@@ -409,6 +441,22 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
                 assert!(bytes.contains("A &amp; B"));
             } else {
                 assert!(bytes.contains("Film &lt;A&gt; &amp; B"));
+                let field = |tag: &str| {
+                    xml.descendants()
+                        .find(|n| n.has_tag_name(tag))
+                        .and_then(|n| n.text())
+                };
+                let summary = match key {
+                    "kodi" => "plot",
+                    "wdtv" => "overview",
+                    _ => "description",
+                };
+                assert_eq!(field(summary), Some("C < D & E"));
+                if key == "roksbox" {
+                    assert_eq!(field("mpaa"), Some("PG-13"));
+                    assert_eq!(field("year"), Some("2023"));
+                    assert_eq!(field("length"), Some("88"));
+                }
             }
         }
     }
@@ -2766,6 +2814,8 @@ async fn writer_options_choose_the_documents_and_their_lines() -> Result<(), Err
     );
     let nfo = fs::read_to_string(folder.join("movie.nfo"))?;
     assert!(nfo.starts_with("<movie><title>"), "{nfo}");
+    // Refresh must use the same escaped catalog overview as manual preview.
+    assert!(nfo.contains("<plot>C &lt; D &amp; E</plot>"), "{nfo}");
     assert!(
         nfo.ends_with(
             "</movie>\nhttps://www.themoviedb.org/movie/83\nhttps://www.imdb.com/title/tt1234567\n"
