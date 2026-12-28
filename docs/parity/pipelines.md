@@ -30,7 +30,7 @@ and panels to `frontend/src/lib/`. Missing commands have no implemented entry po
 | cmd.001 | `blocklist.rs` | `blocklist/clear-commands` | `BlocklistPanel.svelte` |
 | cmd.003, cmd.004 | `processing.rs`, `worker.rs` | `commands` (download refresh triggers processing) | `ActivityPanel.svelte` |
 | cmd.005, cmd.006 | `search.rs`, `src/wanted.rs` (repository root) | `search/commands`, `{tv,movies}/wanted/search` | `SearchGrabPanel.svelte`, `WantedPanel.svelte` |
-| cmd.010 | `downloaded_scan.rs` | `{tv,movies}/downloaded-scan-commands` | `DownloadedScanPanel.svelte` |
+| cmd.010 | `downloaded_scan.rs` | `{tv,movies}/downloaded-scan-commands`, `downloaded-scan-tracking` | `DownloadedScanPanel.svelte` |
 | cmd.011, cmd.012 | `rename.rs` | `rename/commands` | `SeriesRenamePanel.svelte`, `MovieRenamePreviewPanel.svelte` |
 | cmd.013 | `rescan.rs` | `{tv,movies}/rescan-commands` | `ImportExistingLibraryPanel.svelte`; title page in `LibraryList.svelte` |
 | cmd.014 | `manual_import.rs` | `manual-import/commands` | `ImportPanel.svelte` |
