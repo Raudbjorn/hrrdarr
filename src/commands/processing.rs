@@ -448,6 +448,8 @@ struct Transfer {
     /// Nobody chose the mode for this client.
     inherited: bool,
     download_station: bool,
+    /// What this download was submitted as. A Usenet job carries it in its name.
+    token: Option<String>,
 }
 impl Transfer {
     /// The transfer for a completed download at a local path. The client reports that path, so the
@@ -456,7 +458,9 @@ impl Transfer {
     fn at(&self, path: &str) -> ProcessingMode {
         if matches!(self.mode, ProcessingMode::Move)
             && self.inherited
-            && !crate::providers::download::in_job_output(path, self.download_station)
+            && !self.token.as_deref().is_some_and(|token| {
+                crate::providers::download::in_job_output(path, token, self.download_station)
+            })
         {
             return ProcessingMode::Copy;
         }
@@ -464,7 +468,7 @@ impl Transfer {
     }
 }
 async fn authorization(c: &Connection, item: &DownloadProcessing) -> Result<Transfer> {
-    let Some(r)=c.query(&format!("SELECT p.revision,p.enabled,v.revision,v.enabled,p.provider_revision,{TRANSFER_MODE},p.mode_override IS NULL,v.implementation FROM download_processing_policies p JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=p.media_type WHERE p.provider_id=? AND p.media_type=?"),params![item.provider_id.to_string(),domain(media(&item.target))]).await?.next().await? else{return Err(Error(StatusCode::CONFLICT,"provider_changed"))};
+    let Some(r)=c.query(&format!("SELECT p.revision,p.enabled,v.revision,v.enabled,p.provider_revision,{TRANSFER_MODE},p.mode_override IS NULL,v.implementation,(SELECT h.hash FROM rss_hash_claims h WHERE h.candidate_id=?3 AND h.client_id=v.id ORDER BY h.hash LIMIT 1) FROM download_processing_policies p JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=p.media_type WHERE p.provider_id=?1 AND p.media_type=?2"),params![item.provider_id.to_string(),domain(media(&item.target)),item.receipt_id.to_string()]).await?.next().await? else{return Err(Error(StatusCode::CONFLICT,"provider_changed"))};
     if r.get::<i64>(2)? != item.provider_revision
         || r.get::<i64>(4)? != item.provider_revision
         || r.get::<i64>(3)? != 1
@@ -478,6 +482,7 @@ async fn authorization(c: &Connection, item: &DownloadProcessing) -> Result<Tran
         mode: ProcessingMode::parse(&r.get::<String>(5)?)?,
         inherited: r.get::<i64>(6)? == 1,
         download_station: r.get::<String>(7)? == "usenetdownloadstation",
+        token: r.get(8)?,
     })
 }
 pub(super) fn router(db: Arc<Database>) -> Router {
