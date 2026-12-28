@@ -343,13 +343,13 @@ export function cleanupResumeRequest(parent: DownloadedScanCommand): ScanCleanup
 const REASON_TEXT: Record<string, string> = {
   directory: 'Folder; its files are listed separately', symlink_not_followed: 'Links are not followed', special_file: 'Not a regular file',
   unsupported_file_type: 'Not a supported media file', excluded_media_path: 'Extras, samples and trailers are not imported',
-  filename_target_mismatch: 'The file name and its release folder name different titles', folder_target_mismatch: 'The release folder names different episodes than the file',
+  filename_target_mismatch: 'The file or its release folder names a different title or year', folder_target_mismatch: 'The release folder names different episodes than the file',
   release_target_mismatch: 'The file is not part of the tracked download', no_library_match: 'No title in the library matches this name',
   ambiguous_library_match: 'More than one title in the library matches this name', missing_owner_identification: 'Neither the file nor its folder names a title',
   file_numbering_incomplete: 'The name does not say which episode this is', episode_match_missing: 'The series has no such episode',
   quality_profile_unconfigured: 'The title has no quality profile', quality_observation_required: 'The quality could not be read from the name',
   superseded_by_better_file: 'A better file for the same title was chosen', duplicate_source_identity: 'Another name for a file that was already chosen',
-  already_imported: 'This file was imported before', coverage_already_credited: 'An earlier scan already imported this', working_folder: 'The download client is still working in this folder',
+  already_imported: 'This file was imported before', coverage_already_credited: 'An earlier scan already imported this', working_folder: 'The path is inside a configured working folder',
 };
 /** Plain-language reason for one entry; an unlisted code is shown as is rather than guessed. */
 export const scanReasonText = (code: string): string => REASON_TEXT[code] ?? code;

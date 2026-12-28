@@ -898,7 +898,10 @@ pub(crate) fn names_release(folder: &str, tv: bool) -> bool {
 /// parsed is not plain: it stays an observation the evaluator must refuse.
 pub(crate) fn plain_folder(folder: &str, tv: bool) -> bool {
     parse_downloaded(folder, tv).is_ok_and(|p| {
-        p.numbering.is_none() && p.parsed.year.is_none() && p.parsed.quality_name.is_none()
+        p.numbering.is_none()
+            && p.parsed.year.is_none()
+            && p.parsed.quality_name.is_none()
+            && !p.parsed.revision_marker
     })
 }
 
@@ -924,6 +927,12 @@ mod tests {
         for name in ["downloads", "complete", "Harbor"] {
             for tv in [true, false] {
                 assert!(plain_folder(name, tv), "{name} tv={tv}");
+            }
+        }
+        // An explicit revision is a release fact: dropping it would import a PROPER as version 1.
+        for name in ["Harbor.1080p.PROPER", "Harbor.1080p.REPACK"] {
+            for tv in [true, false] {
+                assert!(!plain_folder(name, tv), "{name} tv={tv}");
             }
         }
         // Quality alone is a release fact, although it names no title.

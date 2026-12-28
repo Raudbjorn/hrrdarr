@@ -1583,6 +1583,18 @@ async fn a_container_folder_imports_each_release_and_survives_a_move() {
     assert_eq!(done["counts"]["imported"], 1, "{done}");
     assert_eq!(done["cleanup"]["state"], "complete", "{done}");
     assert!(drop.is_dir() && names(&drop).is_empty(), "{done}");
+
+    // Lending its title to a file without one does not turn a container into a release.
+    let series = h.dir("Harbor");
+    let unrelated = h.dir("Harbor/unrelated");
+    let source = series.join("S01E01.1080p.WEB-DL.flv");
+    write(&source, &payload(47));
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("tv", id, &series, "move").await.0, 202);
+    let done = h.settled("tv", id).await;
+    assert_eq!(done["counts"]["imported"], 1, "{done}");
+    assert!(!source.exists(), "{done}");
+    assert!(series.is_dir() && unrelated.is_dir(), "{done}");
     h.stop_worker().await;
 }
 

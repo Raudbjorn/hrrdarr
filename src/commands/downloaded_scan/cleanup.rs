@@ -34,6 +34,7 @@ struct State {
     phase: Option<String>,
     resume_generation: i64,
     resume_requested: bool,
+    tracked: bool,
     applicable: bool,
     unresolved: bool,
     root: DirIdentity,
@@ -52,7 +53,7 @@ async fn state(c: &Connection, key: &str) -> Result<Option<State>> {
             "SELECT p.media_type,p.source_path,p.cancel_requested,p.cleanup_state,json_extract(p.cleanup_json,'$.phase'),p.cleanup_resume_generation,p.cleanup_resume_requested,
              json_extract(p.inventory_json,'$.root.kind')='directory' AND EXISTS(SELECT 1 FROM downloaded_scan_children c WHERE c.command_id=p.id AND c.disposition='imported' AND c.resolved_mode='move'),
              EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN import_journal j ON j.operation_id=c.operation_id WHERE c.command_id=p.id AND c.disposition IN ('failed','ready','importing') AND j.phase!='complete' AND NOT (j.phase='preview' AND j.error_code IS NULL AND j.path_failure_code IS NULL)),
-             p.inventory_json,p.cleanup_json,coalesce(json_extract(p.cleanup_json,'$.removed'),0)
+             p.inventory_json,p.cleanup_json,coalesce(json_extract(p.cleanup_json,'$.removed'),0),p.candidate_id IS NOT NULL
              FROM downloaded_scan_commands p WHERE p.id=? AND p.status='running' AND p.inventory_revision=1",
             [key],
         )
@@ -87,6 +88,7 @@ async fn state(c: &Connection, key: &str) -> Result<Option<State>> {
         phase: r.get(4)?,
         resume_generation: r.get(5)?,
         resume_requested: r.get::<i64>(6)? == 1,
+        tracked: r.get::<i64>(12)? == 1,
         applicable,
         unresolved: r.get::<i64>(8)? == 1,
         root,
@@ -213,21 +215,20 @@ async fn observe(c: &Connection, claim: &ScanClaim, key: &str, s: State) -> Resu
     Ok(())
 }
 
-/// Directories the scan may enter but not remove. When the scanned folder is itself a release,
-/// everything it emptied goes. When it only holds releases, just the release folders that were
+/// Directories the scan may enter but not remove. When the scanned folder is itself a release (a
+/// tracked download always is), everything it emptied goes. When it only holds releases, just the release folders that were
 /// imported go: the folder itself, categories and unrelated empty folders belong to the user.
 fn kept_directories<'a>(
     root: Option<&str>,
     imported: &[(String, Option<String>)],
     directories: impl Iterator<Item = &'a String>,
+    tracked: bool,
     tv: bool,
 ) -> HashSet<String> {
     let Some(root) = root else {
         return HashSet::new();
     };
-    if !crate::search::parser::plain_folder(root, tv)
-        || imported.iter().any(|(_, f)| f.as_deref() == Some(root))
-    {
+    if tracked || !crate::search::parser::plain_folder(root, tv) {
         return HashSet::new();
     }
     let releases: HashSet<&str> = imported
@@ -303,6 +304,7 @@ async fn plan(c: &Connection, key: &str, s: &State, resumed: bool) -> Result<Cle
             .and_then(|n| n.to_str()),
         &imported,
         known_dirs.keys(),
+        s.tracked,
         tv,
     );
     let mut rows = c
