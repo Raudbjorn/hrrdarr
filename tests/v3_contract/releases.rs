@@ -428,9 +428,8 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         let (base, server, client) = app(db.clone()).await;
         let (wire, wire_server) = mount(db.clone(), client.clone()).await;
         let runtime = commands::start(db, client).await.unwrap();
-        let recovered =
-            candidate_status(&base, receipt["id"].as_str().unwrap(), "needs_attention").await;
-        assert_eq!(recovered["error_code"], "presence_unconfirmed");
+        let recovered = candidate_status(&base, receipt["id"].as_str().unwrap(), "observed").await;
+        assert!(recovered["error_code"].is_null(), "{recovered}");
         assert_eq!(
             recovered["target"]["media_type"],
             if edit_tv { "movies" } else { "tv" }
@@ -439,12 +438,13 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
             request(&wire, "GET", &detail, Value::Null).await,
             (200, profile)
         );
-        // An interrupted dispatch is not a fresh admission, and its uncertainty must be visible.
+        // An interrupted dispatch is not a fresh admission. Reasoning: this replay reported
+        // needs_attention/presence_unconfirmed; the restart now confirms the sent add itself.
         let (code, replay) = request(&wire, "POST", other, chosen).await;
         assert_eq!(code, 200);
         assert_eq!(replay["receiptId"], selected.1["receiptId"]);
-        assert_eq!(replay["submissionStatus"], "needs_attention");
-        assert_eq!(replay["submissionError"], "presence_unconfirmed");
+        assert_eq!(replay["submissionStatus"], "observed");
+        assert!(replay["submissionError"].is_null(), "{replay}");
         assert_eq!(state.adds.lock().unwrap().len(), 1);
         runtime.shutdown().await;
         wire_server.stop().await;

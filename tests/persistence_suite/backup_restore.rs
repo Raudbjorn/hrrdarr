@@ -1898,7 +1898,25 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_placement;
         let previous_detail_facts;
         let previous_episode_file_delete;
+        let previous_reconciliation;
         let undo = match name.as_str() {
+            // 0174 adds the dispatch journal and widens two transition guards; drop the journal
+            // and restore the guards from 0146 and 0052.
+            "reconciled_downloads" => {
+                let candidate = include_str!("../../migrations/0146_unissued_legacy_grab.sql");
+                let attempt = include_str!("../../migrations/0052_download_client_selection.sql");
+                let trigger = |source: &'static str, name: &str| {
+                    let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
+                    let end = source[start..].find("\nEND;").unwrap() + start + 5;
+                    format!("DROP TRIGGER {name}; {}", &source[start..end])
+                };
+                previous_reconciliation = format!(
+                    "DROP TRIGGER rss_add_dispatch_reset; DROP TABLE rss_add_dispatches; {} {}",
+                    trigger(candidate, "rss_candidate_transition"),
+                    trigger(attempt, "rss_client_attempt_transition")
+                );
+                &previous_reconciliation
+            }
             // 0173 adds one column to metadata_consumers.
             "metadata_consumer_options" => "ALTER TABLE metadata_consumers DROP COLUMN options_json;",
             // 0172 adds two tables and the triggers that feed them, and touches nothing else.

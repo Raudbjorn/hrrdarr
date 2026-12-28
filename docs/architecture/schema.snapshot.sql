@@ -1148,18 +1148,24 @@ CREATE TABLE list_cleanup_effects (
     list_id TEXT NOT NULL,
     mode TEXT NOT NULL,
     result TEXT NOT NULL,
-    provenance_json TEXT CHECK(provenance_json IS NULL OR json_valid(provenance_json)),
+    provenance_json TEXT CHECK(provenance_json IS NULL OR json_valid(provenance_json)), grant_id TEXT, epoch INTEGER, digest TEXT, file_mode TEXT CHECK(file_mode IS NULL OR file_mode IN ('recycle','permanent')), reason TEXT, claimed_files TEXT
+  CHECK(claimed_files IS NULL OR (json_valid(claimed_files) AND json_type(claimed_files)='array')), updated_at INTEGER, retry_at INTEGER, deferrals INTEGER NOT NULL DEFAULT 0 CHECK(deferrals>=0), files_retiring INTEGER NOT NULL DEFAULT 0
+ CHECK(files_retiring IN (0,1)),
     PRIMARY KEY(media_type,generation,owner_id)
 ) STRICT;
-CREATE TABLE list_cleanup_policies (
+CREATE TABLE "list_cleanup_policies" (
     list_id TEXT PRIMARY KEY,
     media_type TEXT NOT NULL,
     revision INTEGER NOT NULL,
     grant_id TEXT NOT NULL UNIQUE CHECK(length(grant_id)=36),
-    mode TEXT NOT NULL CHECK(mode IN ('log','unmonitor') OR (media_type='tv' AND mode='tag') OR (media_type='movies' AND mode='remove_keep_files')),
+    mode TEXT NOT NULL CHECK(mode IN ('log','unmonitor') OR (media_type='tv' AND mode='tag')
+        OR (media_type='movies' AND mode IN ('remove_keep_files','remove_delete_files'))),
     scope TEXT NOT NULL CHECK(scope='attributed' OR (media_type='movies' AND scope='whole_library')),
     tag_id INTEGER,
+    confirmations TEXT NOT NULL DEFAULT '[]'
+        CHECK(json_valid(confirmations) AND json_type(confirmations)='array'),
     CHECK((mode='tag')=(tag_id IS NOT NULL)),
+    CHECK(scope='attributed' OR instr(confirmations,'"whole_library"')>0),
     FOREIGN KEY(list_id,media_type) REFERENCES import_lists(id,media_type) ON DELETE CASCADE,
     FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE CASCADE
 ) STRICT;
@@ -1223,11 +1229,26 @@ CREATE TABLE "metadata_consumers" (
     implementation TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 0 CHECK(typeof(enabled)='integer' AND enabled IN (0,1)),
     episode_mappings INTEGER NOT NULL DEFAULT 0 CHECK(typeof(episode_mappings)='integer' AND episode_mappings IN (0,1)),
-    revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991), options_json TEXT NOT NULL DEFAULT '{}'
+ CHECK(json_valid(options_json) AND json_type(options_json)='object' AND length(options_json)<=1024),
     PRIMARY KEY(media_type,implementation),
     CHECK((media_type='tv' AND implementation='plex')
        OR (episode_mappings=0 AND ((media_type='movies' AND implementation='mediabrowser')
            OR implementation IN ('kodi','wdtv','roksbox'))))
+);
+CREATE TABLE metadata_files (
+ path TEXT PRIMARY KEY NOT NULL CHECK(typeof(path)='text' AND length(CAST(path AS BLOB)) BETWEEN 2 AND 4096 AND substr(path,1,1)='/'),
+ media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+ implementation TEXT NOT NULL CHECK(implementation IN ('plex','mediabrowser','kodi','wdtv','roksbox')),
+ owner_id INTEGER NOT NULL CHECK(typeof(owner_id)='integer' AND owner_id BETWEEN 1 AND 9007199254740991),
+ sha256 TEXT CHECK(sha256 IS NULL OR (length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*')),
+ pending_sha256 TEXT CHECK(pending_sha256 IS NULL OR (length(pending_sha256)=64 AND pending_sha256 NOT GLOB '*[^0-9a-f]*')),
+ -- The media file an episode or movie document describes (NULL for a series-level document).
+ media_path TEXT CHECK(media_path IS NULL OR (typeof(media_path)='text' AND length(CAST(media_path AS BLOB)) BETWEEN 2 AND 4096 AND substr(media_path,1,1)='/')),
+ -- 1 once that media file left the library: the worker removes the document if it is still ours.
+ retired INTEGER NOT NULL DEFAULT 0 CHECK(typeof(retired)='integer' AND retired IN (0,1)),
+ written_at INTEGER NOT NULL CHECK(typeof(written_at)='integer' AND written_at BETWEEN 0 AND 9007199254740991),
+ CHECK(sha256 IS NOT NULL OR pending_sha256 IS NOT NULL)
 );
 CREATE TABLE metadata_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -1253,6 +1274,23 @@ CREATE TABLE metadata_refresh_commands (
  CHECK(status!='retry_wait' OR attempts<3),
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL)),
  CHECK(status='succeeded' OR records_updated=0)
+);
+CREATE TABLE metadata_write_jobs (
+ media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+ owner_id INTEGER NOT NULL CHECK(typeof(owner_id)='integer' AND owner_id BETWEEN 1 AND 9007199254740991),
+ reason TEXT NOT NULL CHECK(reason IN ('import','refresh','retry','rename')),
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','failed')),
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK(typeof(attempts)='integer' AND attempts BETWEEN 0 AND 5),
+ next_attempt_at INTEGER NOT NULL DEFAULT 0 CHECK(typeof(next_attempt_at)='integer' AND next_attempt_at BETWEEN 0 AND 9007199254740991),
+ last_error TEXT CHECK(last_error IS NULL OR (typeof(last_error)='text' AND length(last_error) BETWEEN 1 AND 64)),
+ last_path TEXT CHECK(last_path IS NULL OR (typeof(last_path)='text' AND length(CAST(last_path AS BLOB)) BETWEEN 1 AND 4096)),
+ resume_consumer INTEGER NOT NULL DEFAULT 0 CHECK(typeof(resume_consumer)='integer' AND resume_consumer BETWEEN 0 AND 3),
+ resume_target INTEGER NOT NULL DEFAULT 0 CHECK(typeof(resume_target)='integer' AND resume_target BETWEEN 0 AND 10001),
+ resume_episode INTEGER CHECK(resume_episode IS NULL OR (typeof(resume_episode)='integer' AND resume_episode BETWEEN 1 AND 9007199254740991)),
+ generation INTEGER NOT NULL DEFAULT 1 CHECK(typeof(generation)='integer' AND generation BETWEEN 1 AND 9007199254740991),
+ updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
+ PRIMARY KEY(media_type,owner_id),
+ CHECK(state!='failed' OR last_error IS NOT NULL)
 );
 CREATE TABLE movie_alternative_titles (
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
@@ -1440,6 +1478,10 @@ CREATE TABLE notification_deliveries (
  UNIQUE(event_sequence,notification_id),
  CHECK((state='pending')=(completed_at IS NULL))
 );
+CREATE TABLE notification_episode_unlinks (
+ episode_id INTEGER PRIMARY KEY,
+ episode_file_id INTEGER NOT NULL
+);
 CREATE TABLE notification_events (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(typeof(sequence)='integer' AND sequence BETWEEN 1 AND 9007199254740991),
  kind TEXT NOT NULL CHECK(kind IN ('grab','import','rename','add','delete','file_delete','health_issue','health_restored','application_update','manual_interaction')),
@@ -1453,6 +1495,47 @@ CREATE TABLE notification_events (
  fanned_out INTEGER NOT NULL DEFAULT 0 CHECK(fanned_out IN (0,1)),
  CHECK(scope!='system' OR subject_id IS NULL),
  CHECK(subject_id IS NOT NULL OR kind IN ('health_issue','health_restored','application_update'))
+);
+CREATE TABLE notification_oauth_connections (
+ notification_id TEXT PRIMARY KEY NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+ connection_id TEXT NOT NULL CHECK(typeof(connection_id)='text' AND length(connection_id)=36),
+ state TEXT NOT NULL CHECK(state IN ('connected','refreshing','reconnect_required')),
+ reason TEXT CHECK(reason IS NULL OR (length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9_]*')),
+ credentials BLOB CHECK(credentials IS NULL OR (typeof(credentials)='blob' AND length(credentials) BETWEEN 29 AND 16384)),
+ expires_at INTEGER CHECK(expires_at IS NULL OR (typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991)),
+ refresh_after INTEGER CHECK(refresh_after IS NULL OR (typeof(refresh_after)='integer' AND refresh_after BETWEEN 0 AND 9007199254740991)),
+ refresh_claimed_at INTEGER CHECK(refresh_claimed_at IS NULL OR (typeof(refresh_claimed_at)='integer' AND refresh_claimed_at BETWEEN 0 AND 9007199254740991)),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+ connected_at INTEGER NOT NULL CHECK(typeof(connected_at)='integer' AND connected_at BETWEEN 0 AND 9007199254740991),
+ refreshed_at INTEGER CHECK(refreshed_at IS NULL OR (typeof(refreshed_at)='integer' AND refreshed_at BETWEEN 0 AND 9007199254740991)),
+ updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
+ CHECK(
+  (state='connected' AND credentials IS NOT NULL AND expires_at IS NOT NULL AND refresh_after IS NOT NULL AND refresh_claimed_at IS NULL AND reason IS NULL)
+  OR (state='refreshing' AND credentials IS NOT NULL AND expires_at IS NOT NULL AND refresh_after IS NOT NULL AND refresh_claimed_at IS NOT NULL AND reason IS NULL)
+  OR (state='reconnect_required' AND credentials IS NULL AND refresh_claimed_at IS NULL AND reason IS NOT NULL)
+ )
+);
+CREATE TABLE notification_oauth_sessions (
+ notification_id TEXT PRIMARY KEY NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+ session_id TEXT NOT NULL CHECK(typeof(session_id)='text' AND length(session_id)=36),
+ status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','expired','failed')),
+ device_code BLOB CHECK(device_code IS NULL OR (typeof(device_code)='blob' AND length(device_code) BETWEEN 29 AND 4096)),
+ user_code TEXT NOT NULL CHECK(typeof(user_code)='text' AND length(user_code) BETWEEN 1 AND 32 AND user_code NOT GLOB '*[^A-Za-z0-9-]*'),
+ verification_url TEXT NOT NULL CHECK(typeof(verification_url)='text' AND length(verification_url) BETWEEN 8 AND 512 AND (substr(verification_url,1,8)='https://' OR substr(verification_url,1,7)='http://')),
+ interval_seconds INTEGER NOT NULL CHECK(typeof(interval_seconds)='integer' AND interval_seconds BETWEEN 1 AND 3600),
+ expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND 9007199254740991),
+ next_poll_at INTEGER NOT NULL CHECK(typeof(next_poll_at)='integer' AND next_poll_at BETWEEN 0 AND 9007199254740991),
+ poll_claimed_at INTEGER CHECK(poll_claimed_at IS NULL OR (typeof(poll_claimed_at)='integer' AND poll_claimed_at BETWEEN 0 AND 9007199254740991)),
+ polls INTEGER NOT NULL DEFAULT 0 CHECK(typeof(polls)='integer' AND polls BETWEEN 0 AND 100000),
+ error_code TEXT CHECK(error_code IS NULL OR (length(error_code) BETWEEN 1 AND 64 AND error_code NOT GLOB '*[^a-z0-9_]*')),
+ created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
+ updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991), authorize_url TEXT CHECK(
+ authorize_url IS NULL
+ OR (status='pending' AND typeof(authorize_url)='text' AND length(authorize_url) BETWEEN 8 AND 2048
+     AND substr(authorize_url,1,8)='https://')
+),
+ CHECK((status='pending')=(device_code IS NOT NULL)),
+ CHECK(status='pending' OR poll_claimed_at IS NULL)
 );
 CREATE TABLE notification_outages (
  notification_id TEXT NOT NULL,
@@ -1946,6 +2029,12 @@ CREATE TABLE rqbit_roots (
  AND instr(download_root,char(0))=0 AND substr(download_root,1,1)='/' AND substr(download_root,-1)!='/' AND instr(download_root,'//')=0
  AND instr(download_root||'/','/../')=0 AND instr(download_root||'/','/./')=0 AND instr(download_root,char(92))=0)
 ) WITHOUT ROWID;
+CREATE TABLE rss_add_dispatches (
+ candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
+ client_id TEXT NOT NULL,
+ client_revision INTEGER NOT NULL,
+ dispatched_at INTEGER NOT NULL CHECK(typeof(dispatched_at)='integer' AND dispatched_at BETWEEN 0 AND 9007199254740991)
+);
 CREATE TABLE rss_candidate_episodes (
  candidate_id TEXT NOT NULL,
  series_id INTEGER NOT NULL,
@@ -2605,15 +2694,21 @@ CREATE INDEX indexer_status_health_due ON indexer_status(next_health_at) WHERE n
 CREATE UNIQUE INDEX library_moves_active_owner ON library_moves(media_type,owner_id) WHERE phase IN ('queued','moving','attention');
 CREATE UNIQUE INDEX library_moves_active_path ON library_moves(new_path) WHERE phase IN ('queued','moving','attention');
 CREATE INDEX library_moves_due ON library_moves(phase,created_at,batch_id,owner_id);
+CREATE INDEX list_cleanup_effects_pending ON list_cleanup_effects(media_type,generation,owner_id)
+  WHERE result IN ('admitted','running');
 CREATE INDEX list_cleanup_runs_domain ON list_cleanup_runs(media_type,epoch,generation,list_id);
 CREATE UNIQUE INDEX manual_import_commands_active ON manual_import_commands(operation_id) WHERE status IN ('queued','retry_wait','running');
 CREATE INDEX manual_import_commands_batch ON manual_import_commands(batch_id,created_at,id);
 CREATE INDEX manual_import_commands_history ON manual_import_commands(created_at,id);
 CREATE INDEX manual_import_commands_ready ON manual_import_commands(status,next_attempt_at,priority,created_at,id);
+CREATE INDEX metadata_files_media ON metadata_files(media_path) WHERE media_path IS NOT NULL;
+CREATE INDEX metadata_files_owner ON metadata_files(media_type,owner_id);
+CREATE INDEX metadata_files_retired ON metadata_files(written_at) WHERE retired=1;
 CREATE UNIQUE INDEX metadata_refresh_active_movie ON metadata_refresh_commands(movie_id) WHERE status IN ('queued','running','retry_wait');
 CREATE UNIQUE INDEX metadata_refresh_active_series ON metadata_refresh_commands(series_id) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX metadata_refresh_history ON metadata_refresh_commands(created_at,id);
 CREATE INDEX metadata_refresh_ready ON metadata_refresh_commands(status,next_attempt_at,priority,created_at,id);
+CREATE INDEX metadata_write_jobs_due ON metadata_write_jobs(state,next_attempt_at);
 CREATE INDEX movie_collection_members_metadata ON movie_collection_members(metadata_id);
 CREATE INDEX movie_collection_tags_tag ON movie_collection_tags(tag_id,collection_id);
 CREATE INDEX movie_credits_page ON movie_credits(metadata_id,credit_type,credit_order,id);
@@ -2621,6 +2716,7 @@ CREATE INDEX movie_credits_person ON movie_credits(person_tmdb_id);
 CREATE INDEX movie_recommendations_target ON movie_recommendations(tmdb_id);
 CREATE INDEX movie_tags_tag ON movie_tags(tag_id,movie_id);
 CREATE INDEX notification_deliveries_due ON notification_deliveries(state,next_attempt_at);
+CREATE INDEX notification_episode_unlinks_file ON notification_episode_unlinks(episode_file_id);
 CREATE INDEX notification_events_pending ON notification_events(fanned_out,sequence);
 CREATE INDEX notification_tags_tag ON notification_tags(tag_id);
 CREATE UNIQUE INDEX notifications_name ON notifications(lower(name));
@@ -3714,6 +3810,11 @@ WHEN NEW.status='failed' OR NEW.attempts>OLD.attempts OR NEW.interruptions>OLD.i
 BEGIN
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='incomplete_run' WHERE media_type=NEW.media_type;
 END;
+CREATE TRIGGER list_cleanup_file_replaced AFTER UPDATE OF path ON movie_files
+BEGIN
+    UPDATE list_cleanup_effects SET reason='owner_changed'
+      WHERE media_type='movies' AND owner_id=NEW.movie_id AND result IN ('admitted','running') AND reason IS NULL;
+END;
 CREATE TRIGGER list_cleanup_granted AFTER INSERT ON list_cleanup_policies
 BEGIN
     UPDATE list_cleanup_domains SET epoch=epoch+1,reason='consent_changed' WHERE media_type=NEW.media_type;
@@ -3807,6 +3908,67 @@ BEGIN
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
 END;
+CREATE TRIGGER metadata_files_episode_file_gone AFTER DELETE ON episode_files
+BEGIN
+ UPDATE metadata_files SET retired=1 WHERE media_path=OLD.path;
+END;
+CREATE TRIGGER metadata_files_episode_file_moved AFTER UPDATE OF path ON episode_files WHEN NEW.path IS NOT OLD.path
+BEGIN
+ UPDATE metadata_files SET retired=1 WHERE media_path=OLD.path AND NEW.path GLOB '*/.hrrdarr-replaced-*/original';
+ UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path AND retired=0;
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'tv',NEW.series_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_files_movie_file_gone AFTER DELETE ON movie_files
+BEGIN
+ UPDATE metadata_files SET retired=1 WHERE media_path=OLD.path;
+END;
+CREATE TRIGGER metadata_files_movie_file_moved AFTER UPDATE OF path ON movie_files WHEN NEW.path IS NOT OLD.path
+BEGIN
+ UPDATE metadata_files SET media_path=NEW.path WHERE media_path=OLD.path AND retired=0;
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'movies',NEW.movie_id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_files_movie_moved AFTER UPDATE OF path ON movies WHEN NEW.path IS NOT OLD.path
+BEGIN
+ DELETE FROM metadata_files WHERE substr(path,1,length(NEW.path)+1)=NEW.path||'/'
+  AND substr(path,1,length(OLD.path)+1)!=OLD.path||'/';
+ UPDATE metadata_files SET path=NEW.path||substr(path,length(OLD.path)+1),
+  media_path=CASE WHEN substr(media_path,1,length(OLD.path)+1)=OLD.path||'/' THEN NEW.path||substr(media_path,length(OLD.path)+1) ELSE media_path END
+ WHERE media_type='movies' AND owner_id=NEW.id AND substr(path,1,length(OLD.path)+1)=OLD.path||'/';
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'movies',NEW.id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_files_series_moved AFTER UPDATE OF path ON series WHEN NEW.path IS NOT OLD.path
+BEGIN
+ DELETE FROM metadata_files WHERE substr(path,1,length(NEW.path)+1)=NEW.path||'/'
+  AND substr(path,1,length(OLD.path)+1)!=OLD.path||'/';
+ UPDATE metadata_files SET path=NEW.path||substr(path,length(OLD.path)+1),
+  media_path=CASE WHEN substr(media_path,1,length(OLD.path)+1)=OLD.path||'/' THEN NEW.path||substr(media_path,length(OLD.path)+1) ELSE media_path END
+ WHERE media_type='tv' AND owner_id=NEW.id AND substr(path,1,length(OLD.path)+1)=OLD.path||'/';
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'tv',NEW.id,'rename',CAST(strftime('%s','now') AS INTEGER) WHERE EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_files_sidecars_renamed AFTER UPDATE OF state ON rename_items
+WHEN NEW.state='committed' AND OLD.state IS NOT 'committed' AND NEW.kind='file' AND json_array_length(NEW.sidecars_json)>0
+BEGIN
+ DELETE FROM metadata_files WHERE path IN (SELECT json_extract(value,'$.new') FROM json_each(NEW.sidecars_json))
+  AND path NOT IN (SELECT json_extract(value,'$.old') FROM json_each(NEW.sidecars_json));
+ UPDATE metadata_files SET path=(SELECT json_extract(j.value,'$.new') FROM json_each(NEW.sidecars_json) j WHERE json_extract(j.value,'$.old')=metadata_files.path)
+ WHERE path IN (SELECT json_extract(value,'$.old') FROM json_each(NEW.sidecars_json));
+END;
 CREATE TRIGGER metadata_refresh_admit BEFORE INSERT ON metadata_refresh_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
@@ -3821,6 +3983,45 @@ BEGIN
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.status IN ('running','succeeded') AND NOT EXISTS(SELECT 1 FROM series s WHERE s.id=NEW.series_id AND s.tvdb_id=NEW.external_id) AND NOT EXISTS(SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=NEW.movie_id AND m.metadata_id=NEW.metadata_id AND d.tmdb_id=NEW.external_id) THEN RAISE(ABORT,'stale metadata refresh target') END;
+END;
+CREATE TRIGGER metadata_sidecars_movie_gone AFTER DELETE ON movies
+BEGIN
+ DELETE FROM metadata_write_jobs WHERE media_type='movies' AND owner_id=OLD.id;
+ DELETE FROM metadata_files WHERE media_type='movies' AND owner_id=OLD.id;
+END;
+CREATE TRIGGER metadata_sidecars_series_gone AFTER DELETE ON series
+BEGIN
+ DELETE FROM metadata_write_jobs WHERE media_type='tv' AND owner_id=OLD.id;
+ DELETE FROM metadata_files WHERE media_type='tv' AND owner_id=OLD.id;
+END;
+CREATE TRIGGER metadata_write_job_import_episode AFTER INSERT ON import_history
+WHEN NEW.media_type='episode' AND EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='tv' AND enabled=1)
+BEGIN
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ SELECT 'tv',e.series_id,'import',CAST(strftime('%s','now') AS INTEGER) FROM episodes e WHERE e.id=NEW.episode_id
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_write_job_import_movie AFTER INSERT ON import_history
+WHEN NEW.media_type='movie' AND EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type='movies' AND enabled=1)
+BEGIN
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ VALUES('movies',NEW.movie_id,'import',CAST(strftime('%s','now') AS INTEGER))
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER metadata_write_job_refresh AFTER UPDATE OF status ON metadata_refresh_commands
+WHEN NEW.status='succeeded' AND OLD.status IS NOT 'succeeded'
+ AND EXISTS(SELECT 1 FROM metadata_consumers WHERE media_type=NEW.media_type AND enabled=1)
+ AND coalesce(NEW.series_id,NEW.movie_id) IS NOT NULL
+BEGIN
+ INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at)
+ VALUES(NEW.media_type,coalesce(NEW.series_id,NEW.movie_id),'refresh',CAST(strftime('%s','now') AS INTEGER))
+ ON CONFLICT(media_type,owner_id) DO UPDATE SET reason=excluded.reason,state='pending',attempts=0,next_attempt_at=0,
+  last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,generation=min(metadata_write_jobs.generation+1,9007199254740991),
+  updated_at=excluded.updated_at;
 END;
 CREATE TRIGGER move_movie_added AFTER INSERT ON movies BEGIN
  INSERT INTO library_move_incarnations(media_type,owner_id) VALUES('movies',NEW.id);
@@ -3931,17 +4132,42 @@ END;
 CREATE TRIGGER naming_settings_revision_step BEFORE UPDATE ON naming_settings
 WHEN NEW.revision IS NOT OLD.revision+1
 BEGIN SELECT RAISE(ABORT,'naming settings update requires the next revision'); END;
+CREATE TRIGGER notification_episode_unlink AFTER UPDATE OF episode_file_id ON episodes
+WHEN OLD.episode_file_id IS NOT NULL AND NEW.episode_file_id IS NOT OLD.episode_file_id
+BEGIN
+ INSERT OR REPLACE INTO notification_episode_unlinks(episode_id,episode_file_id)
+ VALUES(OLD.id,OLD.episode_file_id);
+END;
+CREATE TRIGGER notification_episode_unlink_file_gone AFTER DELETE ON episode_files
+BEGIN
+ DELETE FROM notification_episode_unlinks WHERE episode_file_id=OLD.id;
+END;
+CREATE TRIGGER notification_episode_unlink_gone AFTER DELETE ON episodes
+BEGIN
+ DELETE FROM notification_episode_unlinks WHERE episode_id=OLD.id;
+END;
 CREATE TRIGGER notification_event_episode_file_delete BEFORE DELETE ON episode_files
 WHEN NOT EXISTS(SELECT 1 FROM membership_removal_guard WHERE media_type='tv' AND owner_id=OLD.series_id)
  AND EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND (s.on_file_delete=1 OR s.on_file_delete_for_upgrade=1))
 BEGIN
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
  VALUES('file_delete','tv',OLD.series_id,
-  json_object('episode_file_id',OLD.id,'path',OLD.path,
+  json_object('episode_file_id',OLD.id,'path',OLD.path,'tvdb_id',(SELECT tvdb_id FROM series WHERE id=OLD.series_id),
    'reason',CASE WHEN EXISTS(SELECT 1 FROM file_deletions d WHERE d.media_type='tv' AND d.file_id=OLD.id AND d.phase IN ('admitted','copied','committed')) THEN 'Manual'
      WHEN EXISTS(SELECT 1 FROM scan_import_replacements r WHERE r.old_episode_file_id=OLD.id) OR EXISTS(SELECT 1 FROM rss_candidate_imports r WHERE r.old_episode_file_id=OLD.id) THEN 'Upgrade'
      WHEN NOT EXISTS(SELECT 1 FROM episodes e WHERE e.episode_file_id=OLD.id) THEN 'NoLinkedEpisodes'
-     ELSE 'MissingFromDisk' END),
+     ELSE 'MissingFromDisk' END,
+   'episode_count',(SELECT count(*) FROM episodes e
+     WHERE e.id IN (SELECT u.episode_id FROM notification_episode_unlinks u WHERE u.episode_file_id=OLD.id)
+        OR e.episode_file_id=OLD.id),
+   'episodes',(SELECT CASE WHEN y.n<=400
+       AND length(y.list)+length(CAST(json_quote(OLD.path) AS BLOB))<=16128 THEN json(y.list) END
+     FROM (SELECT count(*) AS n,json_group_array(json(x.item)) AS list FROM (
+       SELECT json_array(e.id,e.season,e.number) AS item
+       FROM episodes e
+       WHERE e.id IN (SELECT u.episode_id FROM notification_episode_unlinks u WHERE u.episode_file_id=OLD.id)
+          OR e.episode_file_id=OLD.id
+       ORDER BY e.season,e.number,e.id) x) y)),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=OLD.series_id),CAST(strftime('%s','now') AS INTEGER));
 END;
 CREATE TRIGGER notification_event_grab AFTER UPDATE OF status ON rss_candidates
@@ -4009,7 +4235,8 @@ CREATE TRIGGER notification_event_movie_delete BEFORE DELETE ON movies
 WHEN EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='movies' AND s.on_delete=1)
 BEGIN
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
- SELECT 'delete','movies',OLD.id,json_object('title',d.title,'year',d.year,'tmdb_id',d.tmdb_id,'imdb_id',d.imdb_id,'path',OLD.path),
+ SELECT 'delete','movies',OLD.id,json_object('title',d.title,'year',d.year,'tmdb_id',d.tmdb_id,'imdb_id',d.imdb_id,'path',OLD.path,
+   'deleted_files',EXISTS(SELECT 1 FROM list_cleanup_effects e WHERE e.media_type='movies' AND e.owner_id=OLD.id AND e.files_retiring=1)),
   (SELECT json_group_array(tag_id) FROM movie_tags WHERE movie_id=OLD.id),CAST(strftime('%s','now') AS INTEGER)
  FROM movie_metadata d WHERE d.id=OLD.metadata_id;
 END;
@@ -4061,7 +4288,7 @@ CREATE TRIGGER notification_event_series_delete BEFORE DELETE ON series
 WHEN EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND s.on_delete=1)
 BEGIN
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
- VALUES('delete','tv',OLD.id,json_object('title',OLD.title,'year',OLD.year,'tvdb_id',OLD.tvdb_id,'path',OLD.path),
+ VALUES('delete','tv',OLD.id,json_object('title',OLD.title,'year',OLD.year,'tvdb_id',OLD.tvdb_id,'path',OLD.path,'deleted_files',0),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=OLD.id),CAST(strftime('%s','now') AS INTEGER));
 END;
 CREATE TRIGGER notification_event_upgrade_file_delete_rss AFTER UPDATE OF retirement_state ON rss_candidate_imports
@@ -4117,6 +4344,21 @@ BEGIN
 END;
 CREATE TRIGGER notification_events_retention AFTER INSERT ON notification_events
 BEGIN DELETE FROM notification_events WHERE sequence IN (SELECT sequence FROM notification_events ORDER BY sequence DESC LIMIT -1 OFFSET 2048); END;
+CREATE TRIGGER notification_oauth_connections_identity BEFORE UPDATE ON notification_oauth_connections
+WHEN NEW.notification_id IS NOT OLD.notification_id
+BEGIN SELECT RAISE(ABORT,'notification connection identity is immutable'); END;
+CREATE TRIGGER notification_oauth_connections_implementation BEFORE INSERT ON notification_oauth_connections
+WHEN coalesce((SELECT implementation FROM notifications WHERE id=NEW.notification_id),'') NOT IN ('trakt','twitter')
+BEGIN SELECT RAISE(ABORT,'notification implementation has no authorization flow'); END;
+CREATE TRIGGER notification_oauth_connections_revision BEFORE UPDATE ON notification_oauth_connections
+WHEN NEW.revision!=OLD.revision+1
+BEGIN SELECT RAISE(ABORT,'notification connection revisions advance by one'); END;
+CREATE TRIGGER notification_oauth_sessions_identity BEFORE UPDATE ON notification_oauth_sessions
+WHEN NEW.notification_id IS NOT OLD.notification_id OR NEW.session_id IS NOT OLD.session_id OR NEW.created_at IS NOT OLD.created_at
+BEGIN SELECT RAISE(ABORT,'notification authorization session identity is immutable'); END;
+CREATE TRIGGER notification_oauth_sessions_implementation BEFORE INSERT ON notification_oauth_sessions
+WHEN coalesce((SELECT implementation FROM notifications WHERE id=NEW.notification_id),'') NOT IN ('trakt','twitter')
+BEGIN SELECT RAISE(ABORT,'notification implementation has no authorization flow'); END;
 CREATE TRIGGER notification_outage_delete AFTER DELETE ON notification_outages BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
   SELECT 1 FROM health_checks WHERE scope=OLD.media_type AND check_key='notification_status' AND generation=9007199254740991);
@@ -4811,6 +5053,14 @@ BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rqbit_scope_update BEFORE UPDATE ON provider_scopes
 WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority IS NOT 0 OR NEW.older_priority IS NOT 0 OR NEW.initial_state IS NOT 'started' OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
+CREATE TRIGGER rss_add_dispatch_admit BEFORE INSERT ON rss_add_dispatches
+WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.status='submitting' AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision)
+BEGIN SELECT RAISE(ABORT,'add dispatch requires a submitting receipt'); END;
+CREATE TRIGGER rss_add_dispatch_immutable BEFORE UPDATE ON rss_add_dispatches
+BEGIN SELECT RAISE(ABORT,'add dispatch is immutable'); END;
+CREATE TRIGGER rss_add_dispatch_reset AFTER UPDATE OF status ON rss_candidates
+WHEN NEW.status='submitting' AND OLD.status IS NOT 'submitting'
+BEGIN DELETE FROM rss_add_dispatches WHERE candidate_id=NEW.id; END;
 CREATE TRIGGER rss_candidate_admit BEFORE INSERT ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.status='pending' AND (SELECT count(*) FROM rss_dispatch_slots)>=1024 THEN RAISE(ABORT,'RSS candidate capacity reached') END;
  -- A selected offer is transferred by the mandatory AFTER trigger in this same statement.
@@ -4944,7 +5194,15 @@ CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
    AND (NEW.error_code IS 'provider_changed' OR NEW.error_code IS 'storage_error')
    AND json_array_length(NEW.decision_reasons_json)=1
    AND json_extract(NEW.decision_reasons_json,'$[0]') IS 'not_submitted')
- OR (OLD.status='submitting' AND NEW.status='pending' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='prepared' AND a.error_code='local_storage_retry')) OR (OLD.status='submitting' AND NEW.status IN ('reconciling','observed','needs_attention')) OR (OLD.status='reconciling' AND NEW.status IN ('reconciling','needs_attention'))) THEN RAISE(ABORT,'invalid RSS candidate transition') END;
+ OR (OLD.status='submitting' AND NEW.status='pending' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='prepared' AND a.error_code='local_storage_retry')) OR (OLD.status='submitting' AND NEW.status IN ('reconciling','observed','needs_attention')) OR (OLD.status='reconciling' AND NEW.status IN ('reconciling','needs_attention'))
+ -- A read-only lookup may confirm this receipt's own add, never one that was not sent.
+ OR (OLD.status='reconciling' AND NEW.status='observed' AND NEW.command_id IS OLD.command_id
+   AND NEW.client_id IS OLD.client_id AND NEW.client_revision IS OLD.client_revision
+   AND NEW.active_attempt IS OLD.active_attempt AND NEW.observed_hash IS NOT NULL
+   AND NEW.error_code IS NULL AND NEW.not_before IS NULL
+   AND (EXISTS(SELECT 1 FROM rss_add_dispatches d WHERE d.candidate_id=OLD.id AND d.client_id=OLD.client_id AND d.client_revision=OLD.client_revision)
+    OR EXISTS(SELECT 1 FROM providers p WHERE p.id=OLD.client_id AND p.implementation IN ('torrentblackhole','usenetblackhole','pneumatic'))))
+ ) THEN RAISE(ABORT,'invalid RSS candidate transition') END;
  SELECT CASE WHEN OLD.status!='pending' AND (NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id OR (NEW.submission_identity_json IS NOT OLD.submission_identity_json AND NOT (NEW.status='pending' AND NEW.submission_identity_json IS NULL AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='definitely_not_submitted')))) THEN RAISE(ABORT,'prepared RSS target is immutable') END;
  SELECT CASE WHEN NEW.private_payload IS NOT OLD.private_payload AND NOT (NEW.private_payload IS NULL AND ((OLD.status='prepared' AND NEW.status='submitting') OR NEW.status IN ('rejected','cancelled') OR (OLD.selection_kind!='legacy_fixed' AND NEW.status IN ('observed','reconciling','needs_attention')))) THEN RAISE(ABORT,'RSS payload is immutable until dispatch') END;
  SELECT CASE WHEN NEW.attempts!=OLD.attempts+CASE WHEN NEW.status='reconciling' AND OLD.status IN ('submitting','reconciling') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid reconciliation attempt counter') END;
@@ -4968,7 +5226,8 @@ WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id)
 BEGIN SELECT RAISE(ABORT,'client attempt evidence belongs to retained candidate'); END;
 CREATE TRIGGER rss_client_attempt_transition BEFORE UPDATE ON rss_client_attempts BEGIN
  SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id OR NEW.selection_round IS NOT OLD.selection_round OR NEW.ordinal IS NOT OLD.ordinal OR NEW.client_id IS NOT OLD.client_id OR NEW.client_revision IS NOT OLD.client_revision OR NEW.created_at IS NOT OLD.created_at OR NEW.updated_at<OLD.updated_at THEN RAISE(ABORT,'client attempt identity is immutable') END;
- SELECT CASE WHEN NOT ((OLD.state='selected' AND NEW.state IN ('prepared','definitely_not_submitted')) OR (OLD.state='prepared' AND NEW.state IN ('dispatching','definitely_not_submitted')) OR (OLD.state='dispatching' AND NEW.state IN ('definitely_not_submitted','observed','unknown')) OR (OLD.state='dispatching' AND NEW.state='prepared' AND NEW.error_code IS 'local_storage_retry')) THEN RAISE(ABORT,'invalid client attempt transition') END;
+ SELECT CASE WHEN NOT ((OLD.state='selected' AND NEW.state IN ('prepared','definitely_not_submitted')) OR (OLD.state='prepared' AND NEW.state IN ('dispatching','definitely_not_submitted')) OR (OLD.state='dispatching' AND NEW.state IN ('definitely_not_submitted','observed','unknown')) OR (OLD.state='dispatching' AND NEW.state='prepared' AND NEW.error_code IS 'local_storage_retry')
+  OR (OLD.state='unknown' AND NEW.state='observed')) THEN RAISE(ABORT,'invalid client attempt transition') END;
  -- Only an explicit no-add local-storage result can return the same attempt to preparation.
  SELECT CASE WHEN NEW.state='prepared' AND NEW.error_code IS 'local_storage_retry' AND NOT (
   OLD.state='dispatching' AND EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=OLD.candidate_id
@@ -4978,9 +5237,11 @@ CREATE TRIGGER rss_client_attempt_transition BEFORE UPDATE ON rss_client_attempt
   AND NOT EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.candidate_id AND a.state IN ('unknown','observed'))
  ) THEN RAISE(ABORT,'local retry requires exact safe dispatched attempt') END;
  SELECT CASE WHEN NEW.identity_json IS NOT OLD.identity_json AND NOT (OLD.state='selected' AND NEW.state='prepared' AND OLD.identity_json IS NULL AND NEW.identity_json IS NOT NULL) THEN RAISE(ABORT,'prepared client attempt identity is immutable') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.selection_round=NEW.selection_round AND c.active_attempt=NEW.ordinal AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision AND c.status IN ('pending','prepared','submitting')) THEN RAISE(ABORT,'client attempt requires matching candidate projection') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.selection_round=NEW.selection_round AND c.active_attempt=NEW.ordinal AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision AND (c.status IN ('pending','prepared','submitting')
+  OR (c.status='reconciling' AND OLD.state='unknown' AND NEW.state='observed' AND c.submission_identity_json=OLD.identity_json))) THEN RAISE(ABORT,'client attempt requires matching candidate projection') END;
  SELECT CASE WHEN NEW.state='dispatching' AND NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.status='prepared' AND c.submission_identity_json=NEW.identity_json AND c.payload_expires_at>NEW.updated_at AND NOT EXISTS(SELECT 1 FROM json_each(NEW.identity_json,'$.hashes') j WHERE NOT EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=c.id AND h.client_id=NEW.client_id AND h.hash=j.value))) THEN RAISE(ABORT,'dispatch requires prepared identity and hash ownership') END;
- SELECT CASE WHEN NEW.state IN ('observed','unknown') AND NOT EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND status='submitting') THEN RAISE(ABORT,'client result requires dispatched candidate') END;
+ SELECT CASE WHEN NEW.state IN ('observed','unknown') AND NOT EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id
+  AND (status='submitting' OR (status='reconciling' AND OLD.state='unknown' AND NEW.state='observed'))) THEN RAISE(ABORT,'client result requires dispatched candidate') END;
  SELECT CASE WHEN NEW.state='prepared' AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=NEW.candidate_id AND a.identity_json IS NOT NULL AND json_extract(a.identity_json,'$.payload_sha256') IS NOT json_extract(NEW.identity_json,'$.payload_sha256')) THEN RAISE(ABORT,'fallback release bytes changed') END;
 END;
 CREATE TRIGGER rss_commands_admit BEFORE INSERT ON rss_commands BEGIN

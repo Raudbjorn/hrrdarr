@@ -1031,116 +1031,6 @@ pub async fn mixed_import(client_kind: Client) {
     );
 }
 
-async fn import_reconciled_vuze_movie(app: &App, receipt: &Value) {
-    // Presence is not consent: no automation may adopt the uncertain transfer.
-    let page = fresh_queue(app, "movies").await;
-    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
-    assert_eq!(page["items"][0]["download"]["hash"], MOVIE_HASH);
-    assert_eq!(page["items"][0]["download"]["completed"], true);
-    assert_eq!(page["items"][0]["client_actions"], json!([]));
-    assert_eq!(receipt["target"]["movie_id"], 1);
-    assert_eq!(
-        count(&app.db, "SELECT count(*) FROM import_history").await,
-        0
-    );
-    let id = receipt["id"].as_str().unwrap();
-    let (code, error) = request(
-        &app.base,
-        "POST",
-        &format!("/api/v1/queue/{id}/control"),
-        json!({"target":page["target"],"provider_revision":page["provider_revision"],
-            "command_id":page["command_id"],"action":"remove_delete"}),
-    )
-    .await;
-    assert_eq!(code, 409, "{error}");
-    let claim = app
-        .db
-        .connect()
-        .await
-        .unwrap()
-        .query(
-            "SELECT hash FROM rss_hash_claims WHERE candidate_id=?",
-            [id],
-        )
-        .await
-        .unwrap()
-        .next()
-        .await
-        .unwrap()
-        .unwrap();
-    let hash: String = claim.get(0).unwrap();
-    assert_eq!(hash, MOVIE_HASH);
-
-    // The operator verifies the claimed job, previews the configured mapping and
-    // authorizes a copy. Neither the receipt nor the hash claim is edited.
-    let client = providers::http::HttpClient::new().unwrap();
-    let op = client.operation(uuid::Uuid::new_v4()).unwrap();
-    let settings = serde_json::from_value(app.transmission["settings"].clone()).unwrap();
-    let credentials = providers::Credentials::UsernamePassword {
-        username: USER.into(),
-        password: PASSWORD.into(),
-    };
-    let details = providers::transmission::details(
-        &op,
-        &settings,
-        Some(&credentials),
-        &hrrdarr::db::MediaTarget::Movie(1),
-        &hash,
-    )
-    .await
-    .unwrap();
-    assert!(details.item.completed);
-    assert_eq!(details.files.len(), 1);
-    let remote = format!("{}/{}", details.save_path, details.files[0].name);
-    let provider = app.transmission["id"].as_str().unwrap();
-    let (code, mapping) = request(
-        &app.base,
-        "POST",
-        &format!("/api/v1/providers/{provider}/path-preview"),
-        json!({"media_type":"movies","remote_path":remote}),
-    )
-    .await;
-    assert_eq!(code, 200, "{mapping}");
-    assert_eq!(mapping["provider_revision"], app.transmission["revision"]);
-    let source = source_file(&app.state, false);
-    assert_eq!(mapping["resolution"]["output"], json!(source));
-    let destination = app.roots[1].join(format!("{}.mkv", title(false)));
-    let (code, preview) = request(
-        &app.base,
-        "POST",
-        "/api/v1/imports",
-        json!({"target":{"media_type":"movie","id":1},"source":mapping["resolution"]["output"],
-               "mode":"copy","destination":destination}),
-    )
-    .await;
-    assert_eq!(code, 202, "{preview}");
-    let path = format!(
-        "/api/v1/imports/{}/execute",
-        preview["id"].as_str().unwrap()
-    );
-    for _ in 0..2 {
-        let (code, result) = request(&app.base, "POST", &path, Value::Null).await;
-        assert_eq!(code, 200, "{result}");
-        assert_eq!(result["status"], "complete");
-        assert_eq!(result["id"], preview["id"]);
-    }
-    assert_eq!(std::fs::read(destination).unwrap(), vec![2; FILE_BYTES]);
-    assert_eq!(std::fs::read(source).unwrap(), vec![2; FILE_BYTES]);
-    assert_eq!(
-        count(
-            &app.db,
-            "SELECT count(*) FROM import_history h JOIN movie_files m ON m.id=h.movie_file_id
-            WHERE h.media_type='movie' AND h.movie_id=1 AND m.movie_id=1 AND h.episode_id IS NULL"
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(&app.db, "SELECT count(*) FROM episode_files").await,
-        0
-    );
-}
-
 pub async fn lost_response(client_kind: Client) {
     let app = rpc_app("lost", client_kind).await;
     let neighbor = vuze_neighbor(&app);
@@ -1178,7 +1068,7 @@ pub async fn lost_response(client_kind: Client) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|v| v["status"] == "needs_attention")
+                .find(|v| v["status"] == "observed")
             {
                 return item.clone();
             }
@@ -1188,12 +1078,32 @@ pub async fn lost_response(client_kind: Client) {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "an unconfirmed add must surface for attention; adds={}",
+            "a lost add must be found again; adds={}",
             app.state.adds.lock().unwrap().len()
         )
     });
-    // The torrent was found by its info hash, but an uncertain add is never silently promoted.
-    assert_eq!(receipt["error_code"], "presence_unconfirmed");
+    // Reasoning: was presence_unconfirmed and never imported. The add was journaled as sent
+    // after an absence check, so the torrent found by its hash is adopted and imported once.
+    assert!(receipt["error_code"].is_null(), "{receipt}");
+    // The next scheduled refresh, up to a minute away, hands the completed download over.
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while count(
+            &app.db,
+            "SELECT count(*) FROM import_history h JOIN movie_files m ON m.id=h.movie_file_id
+             WHERE h.media_type='movie' AND h.movie_id=1 AND m.movie_id=1",
+        )
+        .await
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("the recovered download must be imported");
+    assert_eq!(
+        std::fs::read(app.roots[1].join(format!("{}.mkv", title(false)))).unwrap(),
+        vec![2; FILE_BYTES]
+    );
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
     app.state.lose_add_response.store(false, Ordering::SeqCst);
@@ -1205,20 +1115,16 @@ pub async fn lost_response(client_kind: Client) {
         1,
         "retry after a lost response must not double-submit"
     );
-    if app.state.vuze {
-        import_reconciled_vuze_movie(&app, &receipt).await;
-    }
     runtime.shutdown().await;
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        1,
+        "one import, for the movie only"
+    );
     if app.state.vuze {
+        // Reasoning: Vuze needed a manual mapped import here. The recovered receipt now imports
+        // through the same mapping by itself, still without touching the neighbouring torrent.
         assert_eq!(app.state.vuze_mutations.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            count(&app.db, "SELECT count(*) FROM import_history").await,
-            1
-        );
-        assert_eq!(
-            count(&app.db, "SELECT count(*) FROM rss_candidates WHERE status='needs_attention' AND error_code='presence_unconfirmed'").await,
-            1
-        );
         check_neighbor(&app, neighbor);
     }
 }

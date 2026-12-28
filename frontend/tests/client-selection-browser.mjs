@@ -196,15 +196,14 @@ try{
  const uncertainReceipt=rss.getByRole('listitem').filter({hasText:unknown.selected_candidate_id});
  await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Outcome uncertain`)).waitFor();await uncertainReceipt.getByText(/^Next check /).waitFor();
  await request(primaryOrigin,'post','/fixture-mode?mode=0',undefined,204);
- // Remote presence after response loss cannot prove the requested options or ownership.
- const reconciled=await until(()=>api('get',`/api/v1/search/commands/${unknown.id}`),value=>value.selected_candidate_status==='needs_attention','Unknown receipt did not reconcile with its original client',60000);
- assert.equal(reconciled.selected_candidate_error_code,'presence_unconfirmed');
- assert.equal(reconciled.selected_candidate_id,unknown.selected_candidate_id);assert.equal(reconciled.selected_client_id,primary.id);assert.equal(reconciled.selected_client_attempts.length,1);assert.equal(reconciled.selected_client_attempts[0].state,'unknown');
- await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Outcome uncertain`)).waitFor();
- await uncertainReceipt.getByText('presence_unconfirmed',{exact:true}).waitFor();
- await openSearch('movies',indexer,'',203);await showAttempts(reconciled,[[primary.id,'unknown','Outcome uncertain']]);
- await search.getByRole('alert').filter({hasText:'presence_unconfirmed'}).waitFor();
+ // The add was journaled as sent before its response was lost, so finding its hash in the
+ // configured category confirms it (this used to settle as presence_unconfirmed).
+ const reconciled=await until(()=>api('get',`/api/v1/search/commands/${unknown.id}`),value=>value.selected_candidate_status==='observed','Unknown receipt did not reconcile with its original client',60000);
+ assert.equal(reconciled.selected_candidate_error_code,null);
+ assert.equal(reconciled.selected_candidate_id,unknown.selected_candidate_id);assert.equal(reconciled.selected_client_id,primary.id);assert.equal(reconciled.selected_client_attempts.length,1);assert.equal(reconciled.selected_client_attempts[0].state,'observed');
+ await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Confirmed in client`)).waitFor();
+ await openSearch('movies',indexer,'',203);await showAttempts(reconciled,[[primary.id,'observed','Confirmed in client']]);
  assert.equal(addCount(await observations(primaryOrigin)),unknownPrimary+1);assert.equal(addCount(await observations(alternateOrigin)),unknownAlternate);
  assert.deepEqual(errors,[]);
- console.log('PASS real scoped client tags/editor/TagDetail usage and explicit clearing; both-domain default schedules; movie default first-failure stop; TV safe fallback with attempts/winner; explicit movie choice overrides bound primary; actual add observations; unavailable receipt UI, safe exhaustion and same-client round2 recovery on real deadlines; ambiguous real add remains visibly uncertain after same-client presence reconciliation, without resubmission.');
+ console.log('PASS real scoped client tags/editor/TagDetail usage and explicit clearing; both-domain default schedules; movie default first-failure stop; TV safe fallback with attempts/winner; explicit movie choice overrides bound primary; actual add observations; unavailable receipt UI, safe exhaustion and same-client round2 recovery on real deadlines; ambiguous real add is shown as uncertain, then confirmed by same-client reconciliation without resubmission.');
 }finally{await browser.close();}

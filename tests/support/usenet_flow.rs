@@ -666,7 +666,7 @@ async fn lost_usenet_response(client: UsenetFixture) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|v| v["status"] == "needs_attention")
+                .find(|v| v["status"] == "observed")
             {
                 return item.clone();
             }
@@ -686,13 +686,21 @@ async fn lost_usenet_response(client: UsenetFixture) {
             )
             .await;
             panic!(
-                "an unconfirmed add must surface for attention: {v} {c} adds={}",
+                "a lost add must be found again: {v} {c} adds={}",
                 app.state.adds.lock().unwrap().len()
             )
         }
     };
-    // The job was found by its marker, but an uncertain add is never silently promoted.
-    assert_eq!(receipt["error_code"], "presence_unconfirmed");
+    // Reasoning: was presence_unconfirmed. The marker names this exact receipt and the add was
+    // journaled as sent, so the job is adopted and imported.
+    assert!(receipt["error_code"].is_null(), "{receipt}");
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while count(&app.db, "SELECT count(*) FROM import_history WHERE media_type='episode'").await == 0 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("the recovered job must be imported");
     assert_eq!(receipt["target"]["media_type"], "tv");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
     // A later RSS pass over the same release does not submit it again.
@@ -706,6 +714,11 @@ async fn lost_usenet_response(client: UsenetFixture) {
         "retry after a lost response must not double-submit"
     );
     runtime.shutdown().await;
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        1,
+        "one import, for the episode only"
+    );
 }
 
 fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {

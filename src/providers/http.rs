@@ -100,6 +100,7 @@ struct RevisionGuard<'a> {
     db: &'a crate::db::Database,
     provider: &'a super::Provider,
     indexer: Option<(Uuid, i64)>,
+    receipt: Option<Uuid>,
     add_armed: AtomicBool,
     add_sent: AtomicBool,
     confirming: AtomicBool,
@@ -238,11 +239,19 @@ impl<'a> HttpOperation<'a> {
             db,
             provider,
             indexer,
+            receipt: None,
             add_armed: AtomicBool::new(false),
             add_sent: AtomicBool::new(false),
             confirming: AtomicBool::new(false),
             refused: OnceLock::new(),
         });
+    }
+
+    /// Journal this receipt's add immediately before it is sent.
+    pub(super) fn journal_add(&mut self, receipt: Uuid) {
+        if let Some(guard) = &mut self.revision_guard {
+            guard.receipt = Some(receipt);
+        }
     }
 
     // Login and presence probes are not an add. Only the transport can say
@@ -591,6 +600,17 @@ impl<'a> HttpOperation<'a> {
                         .filter(|_| !guard.confirming.load(Ordering::SeqCst));
                     if let Err(error) =
                         super::check_dispatch_revision(guard.db, guard.provider, indexer).await
+                    {
+                        let _ = guard.refused.set(error);
+                        return Err(unavailable);
+                    }
+                    // Without this row a later sighting could be someone else's download, so an
+                    // add that cannot be journaled is not sent.
+                    if let Some(receipt) = guard.receipt
+                        && guard.add_armed.load(Ordering::SeqCst)
+                        && !guard.add_sent.load(Ordering::SeqCst)
+                        && let Err(error) =
+                            super::journal_add_dispatch(guard.db, guard.provider, receipt).await
                     {
                         let _ = guard.refused.set(error);
                         return Err(unavailable);

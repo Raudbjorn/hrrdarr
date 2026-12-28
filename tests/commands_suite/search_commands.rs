@@ -1319,11 +1319,10 @@ async fn interrupted_selected_submission_reopens_and_only_reconciles() {
         let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
         let (base, server, client) = app(db.clone()).await;
         let runtime = commands::start(db, client).await.unwrap();
-        // A lost add acknowledgement cannot prove that remote presence belongs to
-        // this attempt. Reuse the existing conservative reconciliation contract.
-        let recovered =
-            candidate_status(&base, receipt["id"].as_str().unwrap(), "needs_attention").await;
-        assert_eq!(recovered["error_code"], "presence_unconfirmed");
+        // Reasoning: was needs_attention/presence_unconfirmed. The journal shows that this
+        // add was sent after the hash was found absent, so its presence is ours.
+        let recovered = candidate_status(&base, receipt["id"].as_str().unwrap(), "observed").await;
+        assert!(recovered["error_code"].is_null(), "{recovered}");
         assert_eq!(
             recovered["target"]["media_type"],
             if tv { "tv" } else { "movies" }
