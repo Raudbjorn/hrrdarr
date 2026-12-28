@@ -671,5 +671,6 @@ fn receipt(
     Ok(json!({"indexerId":indexer, "title":candidate.title,
         "receiptId":request_id(&("v3-receipt",app.media(),candidate.id))?,
         "submissionStatus":candidate.status, "submissionError":candidate.error_code,
+        "approved":candidate.status!="rejected", "temporarilyRejected":false,
         "rejected":candidate.status=="rejected", "rejections":candidate.reasons}))
 }

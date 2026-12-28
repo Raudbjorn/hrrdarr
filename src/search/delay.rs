@@ -144,6 +144,7 @@ mod tests {
             quality_id: Some(3),
             parsed: None,
             indexer_flags: None,
+            preference: None,
             custom_formats: Some(crate::custom_formats::Score {
                 score,
                 format_ids: vec![],

@@ -716,6 +716,12 @@ async fn automatic_and_interactive_search_preserve_context_targets_and_replay() 
             );
             let results = offers(&base, &command["id"]).await;
             assert_eq!(results.len(), 2, "{results:?}");
+            // Both modes expose the same profile preference used for automatic selection.
+            assert!(
+                results
+                    .iter()
+                    .all(|r| r["decision"]["preference"].is_array())
+            );
             let before = if tv { 0 } else { 1 };
             let candidate_id = if interactive {
                 assert_eq!(

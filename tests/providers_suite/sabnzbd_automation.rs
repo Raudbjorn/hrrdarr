@@ -376,7 +376,9 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
             ("confirm", json!(false), 400),
             ("provider_revision", json!(99), 409),
             ("policy_revision", Value::Null, 409),
-            ("provider_id", app.qbit["id"].clone(), 404),
+            // qBittorrent downloads can fail too, but this client does not own the receipt.
+            ("provider_id", app.qbit["id"].clone(), 409),
+            ("provider_id", json!(uuid::Uuid::new_v4()), 404),
             ("command_id", json!(uuid::Uuid::new_v4()), 409),
             (
                 "media_type",

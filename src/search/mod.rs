@@ -58,6 +58,9 @@ pub struct ReleaseDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub indexer_flags: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) preference: Option<(revision::ReleasePreference, String)>,
     pub target: Option<ReleaseTarget>,
     pub disposition: Disposition,
     pub reasons: Vec<String>,
@@ -140,6 +143,7 @@ impl ReleaseDecision {
             quality_id: None,
             parsed: None,
             indexer_flags: None,
+            preference: None,
             custom_formats: None,
             held_by: None,
         }
@@ -413,6 +417,11 @@ async fn search(
                 decision.deny("requested_target_mismatch")
             }
             deny_held(&c, &mut decision).await?;
+            if decision.disposition == Disposition::Accept {
+                let preference =
+                    revision::release_preference(&c, media, &release, &decision).await?;
+                decision.preference = Some((preference, String::new()));
+            }
             items.push(EvaluatedRelease {
                 metadata: release.metadata,
                 decision,

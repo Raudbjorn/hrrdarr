@@ -1791,15 +1791,17 @@ async fn publish(
  let release=indexer::decode_private(&bytes);bytes.fill(0);let release=release.map_err(|_|Error(StatusCode::BAD_GATEWAY,"invalid_release"))?;
  let identity=release.guid.as_deref().filter(|s|!s.is_empty()).unwrap_or(&release.download_url);
  let fingerprint=rss::digest(format!("user_search/{}/{}/{}",command.id,serde_json::to_string(&command.target).map_err(|_|bad())?,identity).as_bytes());if !seen.insert(fingerprint.clone()){continue}
- let decision=evaluate(&tx,command,&release, &mut operation).await?;let id=Uuid::new_v4();
+ let mut decision=evaluate(&tx,command,&release, &mut operation).await?;let id=Uuid::new_v4();
  let title=release.metadata.title.clone().filter(|s|!s.is_empty()).unwrap_or_else(||"(untitled release)".into());if title.len()>1024{return Err(Error(StatusCode::BAD_GATEWAY,"invalid_release"))}
- let metadata=serde_json::to_string(&release.metadata).map_err(|_|bad())?;let decision_json=serde_json::to_string(&decision).map_err(|_|bad())?;
+ let metadata=serde_json::to_string(&release.metadata).map_err(|_|bad())?;
  let payload=if matches!(decision.disposition,Disposition::Accept)||(background&&decision.disposition==Disposition::Delay){
  let preference=crate::search::revision::release_preference(&tx,command.source.media_type,&release,&decision).await.map_err(|error|decision_error(error,"invalid_release"))?;
+ decision.preference=Some((preference,fingerprint.clone()));
  if best.as_ref().is_none_or(|(prior,f,_)|preference>*prior||(preference==*prior&&fingerprint<*f)){best=Some((preference,fingerprint.clone(),id));}
  let mut bytes=indexer::encode_private(release).map_err(|_|Error(StatusCode::BAD_GATEWAY,"invalid_release"))?;let payload=client.seal_release(&envelope(id,command),&bytes);bytes.fill(0);Some(payload.map_err(|e|Error(StatusCode::SERVICE_UNAVAILABLE,e.code))?)
  }else{None};
  if let Some(bytes)=&payload && tx.query("SELECT (SELECT count(*) FROM search_offer_slots)>=1024 OR bytes+?>16777216 FROM release_payload_usage",[bytes.len() as i64]).await?.next().await?.ok_or_else(bad)?.get::<bool>(0)? {return Err(Error(StatusCode::TOO_MANY_REQUESTS,"candidate_limit"))}
+ let decision_json=serde_json::to_string(&decision).map_err(|_|bad())?;
  tx.execute("INSERT INTO search_results(id,command_id,ordinal,fingerprint,title,metadata_json,decision_json,private_payload,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),command.id.to_string(),count,fingerprint,title,metadata,decision_json,payload,timestamp,timestamp+1800]).await?;count+=1;
  }
  tx.execute("UPDATE search_commands SET fetched=?,fetch_complete=1 WHERE id=?",params![count,command.id.to_string()]).await?;

@@ -6,6 +6,8 @@
 </script>
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import RankedReleases from './RankedReleases.svelte';
+  import {interactiveIndexers} from './interactive-indexers';
   import {clientAttemptLabel,eligibleDownloadClient,indexerScope,isIndexer} from './provider-draft';
   import type { ApiPage, EvaluatedRelease, MediaTarget, Provider, SearchCommand, SearchMode, SearchResult } from './api.generated';
   import { getProvider, listProviders, listSearchCommands, getSearchCommand, deleteSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult } from './api';
@@ -17,8 +19,10 @@
   const domain=$derived(target.media_type==='episode'?'tv':'movies');
   let providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
   let indexerId=$state(''), clientId=$state(''), providerBusy=$state(false), providerError=$state('');
-  let commands:ApiPage<SearchCommand>|null=$state(null), selected:SearchCommand|null=$state(null), results:ApiPage<SearchResult>|null=$state(null);
-  let commandOffset=$state(0), resultOffset=$state(0), reading=$state(false), saving=$state(false), uncertain=$state(false);
+  let commands:ApiPage<SearchCommand>|null=$state(null), selected:SearchCommand|null=$state(null), results:(SearchResult & {indexer:string,command:SearchCommand})[]|null=$state(null);
+  let batch=$state<string[]>([]), batchStatus=$state<string[]>([]), batchActive=$state(false);
+  const all=$derived(indexerId==='all');
+  let commandOffset=$state(0), reading=$state(false), saving=$state(false), uncertain=$state(false);
   let pending:SearchCommandInput|null=$state(null), retryMissing=$state(false), error=$state(''), notice=$state('');
   let alive=true, timer:ReturnType<typeof setTimeout>|undefined;
   const boundClientId=$derived(indexerScope(indexer,domain)?.download_client_id);
@@ -31,12 +35,38 @@
     return p.enabled && isIndexer(p) && scope && (scope.enable_interactive_search!==false || scope.enable_automatic_search!==false);
   };
   const indexers=$derived.by(()=>providers?.items.filter(eligible)??[]);
-  const selectedIndexer=$derived.by(()=>{
-    const source=selected?.source;
-    if(!source)return null;
-    const match=(p:Provider)=>p.id===source.indexer_id && p.revision===source.indexer_revision;
-    return indexer&&match(indexer)?indexer:providers?.items.find(match);
-  });
+  async function readOffers(first:SearchCommand,refresh:boolean){
+    const items:(SearchResult & {indexer:string,command:SearchCommand})[]=[];
+    const status=[];
+    let running=false;
+    for(const id of batch.includes(first.id)?batch:[first.id]){
+      const detail=id===first.id?{ok:true as const,data:first}:await getSearchCommand(id);
+      if(!alive)return false;
+      if(!detail.ok){status.push(detail.error);continue;}
+      const command=detail.data;
+      if(command.id!==id||command.target.media_type!==target.media_type||command.target.id!==target.id){
+        error='Search target changed.';return false;
+      }
+      const indexer=providerLabel(command.indexer_name,'indexer');
+      running ||= active(command);
+      status.push(indexer+' — '+(command.error_code??command.status));
+      if(!command.fetch_complete)continue;
+      // Completed offers are immutable except for selection and expiry.
+      const cached=results?.filter(item=>item.command_id===id);
+      if(!refresh&&cached?.length===command.fetched&&cached.every(item=>item.expires_at*1000>Date.now())){
+        items.push(...cached.map(item=>({...item,command})));continue;
+      }
+      for(let offset=0;offset<1000;){
+        const offers=await listSearchResults(id,offset);
+        if(!alive)return false;
+        if(!offers.ok){error=offers.error;return false;}
+        items.push(...offers.data.items.map(item=>({...item,indexer,command})));
+        offset+=offers.data.limit;
+        if(offset>=offers.data.total||!offers.data.limit)break;
+      }
+    }
+    batchStatus=status;batchActive=running;results=items;return true;
+  }
   function poll(){
     clearTimeout(timer);
     if(alive&&!document.hidden&&!uncertain&&!pending)timer=setTimeout(()=>void read(),5000);
@@ -63,7 +93,7 @@
     }else providerError=response.error;
     providerBusy=false;
   }
-  function chooseIndexer(){indexer=providers?.items.find(p=>p.id===indexerId)??null;}
+  function chooseIndexer(){if(all){client=null;clientId="";}indexer=providers?.items.find(p=>p.id===indexerId)??null;}
   async function read(reconcile=false){
     if(!alive||reading||saving||document.hidden||((uncertain||pending)&&!reconcile))return;
     const write=unresolved.get(key);
@@ -80,11 +110,10 @@
         if(command.id!==id || command.target.media_type!==target.media_type || command.target.id!==target.id){
           reading=false;error='The returned search does not match this target. Check search status again.';return;
         }
-        if(selected?.id!==id){resultOffset=0;results=null;}
+        if(selected?.id!==id){results=null;}
         selected=command;retryMissing=false;
         if(document.hidden){reading=false;return;}
-        const offers=await listSearchResults(id,resultOffset);if(!alive)return;
-        if(offers.ok)results=offers.data;else{error=offers.error;ok=false;}
+        if(!await readOffers(command,reconcile))ok=false;
       }else if(reconcile&&detail.status===404&&detail.code==='search_command_not_found'){
         if(pending){retryMissing=true;notice='No command was found. Retry the same saved request explicitly.';}
         else{selected=null;results=null;notice='The selected search is no longer retained.';}
@@ -102,26 +131,39 @@
   }
   async function start(mode:SearchMode,retry=false){
     if(reading||saving||uncertain||providerBusy)return;
-    if(!retry){
-      if(!indexer||pending||!selectionReady||indexerScope(indexer,domain)?.[mode==='interactive'?'enable_interactive_search':'enable_automatic_search']===false)return;
-      pending={request_id:crypto.randomUUID(),mode,target,indexer_id:indexer.id,indexer_revision:indexer.revision,client_selection:clientId?{kind:'explicit',provider_id:client!.id,provider_revision:client!.revision}:{kind:'default'},priority:'normal'};
-    }
-    if(!pending)return;
+    if(!retry&&(pending||(all?mode!=='interactive':!indexer||!selectionReady||indexerScope(indexer,domain)?.[mode==='interactive'?'enable_interactive_search':'enable_automatic_search']===false)))return;
     saving=true;clearTimeout(timer);error='';notice='';
-    const write={id:pending.request_id,input:pending,writing:true};
-    unresolved.set(key,write);
-    const response=await createSearchCommand(pending);write.writing=false;if(!alive)return;saving=false;
-    if(response.ok){unresolved.delete(key);selected=response.data;results=null;resultOffset=0;pending=null;retryMissing=false;notice='Search accepted. This is not a download confirmation.';await read();}
-    else{
-      error=`${response.error}${response.code?` (${response.code})`:''}`;
-      uncertain=!response.status||response.status>=500||response.code==='command_conflict';
-      if(!uncertain){pending=null;unresolved.delete(key);}
-      retryMissing=false;poll();
+    const sources=retry?{ok:true as const,items:[null]}:all?await interactiveIndexers(target,()=>alive):{ok:true as const,items:[indexer]};
+    if(!alive)return;
+    if(!sources.ok||!sources.items.length){
+      error=sources.ok?'No eligible interactive indexers.':sources.error;saving=false;poll();return;
     }
+    if(!retry){batch=[];batchStatus=[];results=null;selected=null;}
+    for(const source of sources.items){
+      if(source)pending={request_id:crypto.randomUUID(),mode,target,indexer_id:source.id,indexer_revision:source.revision,client_selection:clientId?{kind:'explicit',provider_id:client!.id,provider_revision:client!.revision}:{kind:'default'},priority:'normal'};
+      if(!pending)break;
+      const write={id:pending.request_id,input:pending,writing:true};
+      unresolved.set(key,write);
+      const response=await createSearchCommand(pending);write.writing=false;if(!alive)return;
+      retryMissing=false;
+      if(response.ok){
+        selected=response.data;batch.push(response.data.id);
+        notice='Search accepted. This is not a download confirmation.';
+      }else{
+        error+=(source?.name??'Search')+' — '+response.error+' '+(response.code??'')+' ';
+        uncertain=!response.status||response.status>=500||response.code==='command_conflict';
+        if(uncertain)break;
+      }
+      pending=null;unresolved.delete(key);
+    }
+    saving=false;
+    if(!uncertain&&batch.length)await read();
+    else poll();
   }
-  async function act(action:'grab'|'cancel'|'delete',id:string){
-    if(!selected||reading||saving||uncertain||pending)return;
+  async function act(action:'grab'|'cancel'|'delete',id:string,owner=selected){
+    if(!owner||reading||saving||uncertain||pending)return;
     if(action==='delete'&&!confirm('Remove this search history and its unused offers?'))return;
+    selected=owner;batch=[];batchStatus=[];results=null;
     saving=true;clearTimeout(timer);error='';notice='';
     const write={id:selected.id,input:null,writing:true};
     unresolved.set(key,write);
@@ -137,7 +179,7 @@
       await read();
     }else{error=`${response.error}${response.code?` (${response.code})`:''}`;uncertain=true;}
   }
-  async function selectCommand(command:SearchCommand){if(reading||saving||uncertain||pending)return;selected=command;results=null;resultOffset=0;await read();}
+  async function selectCommand(command:SearchCommand){if(reading||saving||uncertain||pending)return;batch=[];batchStatus=[];selected=command;results=null;await read();}
   onMount(()=>{
     alive=true;
     const write=unresolved.get(key);
@@ -158,9 +200,10 @@
   <button disabled={reading||saving} onclick={()=>read(true)}>Check search status</button>
   <fieldset disabled={providerBusy||reading||saving||uncertain||pending!==null}>
     <legend>Search providers</legend>
-    <label>Download search indexer<select bind:value={indexerId} onchange={chooseIndexer}><option value="">Choose an indexer</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+    <label>Download search indexer<select bind:value={indexerId} onchange={chooseIndexer}><option value="">Choose an indexer</option><option value="all">All indexers</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
     {#if providers&&!indexer&&!indexers.length}<p>No eligible {domain} search indexers on this page. <a href={hashFor('providers')}>Manage providers</a></p>{/if}
-    <label>Search download client<select bind:value={clientId} onchange={()=>{client=providers?.items.find(p=>p.id===clientId)??null;}}><option value="">Default — choose from eligible clients</option>{#if client&&!providers?.items.some(p=>p.id===client!.id&&eligibleDownloadClient(p,domain,indexer))}<option value={client.id}>{client.name}</option>{/if}{#each providers?.items.filter(p=>eligibleDownloadClient(p,domain,indexer))??[] as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+    {#if all}<p>Each indexer uses its default client. Choose one indexer for automatic download.</p>{/if}
+    <label>Search download client<select disabled={all} bind:value={clientId} onchange={()=>{client=providers?.items.find(p=>p.id===clientId)??null;}}><option value="">Default — choose from eligible clients</option>{#if client&&!providers?.items.some(p=>p.id===client!.id&&eligibleDownloadClient(p,domain,indexer))}<option value={client.id}>{client.name}</option>{/if}{#each providers?.items.filter(p=>eligibleDownloadClient(p,domain,indexer))??[] as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
     {#if client&&!eligibleDownloadClient(client,domain,indexer)}<p role="alert">The chosen client does not match this indexer. Choose a compatible client or use the default.</p>{/if}
     <div class="actions">
       {#if providers&&providers.total>providers.limit}
@@ -172,7 +215,7 @@
     {#if boundClientId}<p>Default selection uses this indexer’s {domain} client preference: {boundClientName}. Selecting a client above overrides that preference.</p>{/if}
     {#if indexerScope(indexer,domain)?.enable_interactive_search===false}<p>Interactive search is disabled for this indexer’s {domain} scope.</p>{/if}
     {#if indexerScope(indexer,domain)?.enable_automatic_search===false}<p>Automatic search is disabled for this indexer’s {domain} scope.</p>{/if}
-    <button disabled={!selectionReady||indexerScope(indexer,domain)?.enable_interactive_search===false} onclick={()=>start('interactive')}>Search to choose a download</button>
+    <button disabled={!all&&(!selectionReady||indexerScope(indexer,domain)?.enable_interactive_search===false)} onclick={()=>start('interactive')}>Search to choose a download</button>
     <button disabled={!selectionReady||indexerScope(indexer,domain)?.enable_automatic_search===false} onclick={()=>start('automatic')}>Search and download best match</button>
   </fieldset>
   {#if pending}<p>Request {pending.request_id}</p>{#if retryMissing}<button disabled={reading||saving||uncertain} onclick={()=>start(pending!.mode,true)}>Retry same search request</button>{/if}{/if}
@@ -191,12 +234,14 @@
     {#if selected.selected_client_attempts.length}<ol aria-label="Selected download client attempts">{#each selected.selected_client_attempts as attempt(attempt.ordinal)}<li>{providerLabel(attempt.client_name,'client')}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
     {#if active(selected)}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('cancel',selected!.id)}>Cancel selected search</button>{/if}
     {#if !active(selected)&&!selected.selected_candidate_id}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('delete',selected!.id)}>Remove unused search history</button>{/if}
-    {#if results}<ul>{#each results.items as result (result.id)}<li>
-      {@render releaseSummary(result,selectedIndexer?.name??providerLabel(selected.indexer_name,'indexer'))}
+    {#if batch.length>1}<p role="status">{batchStatus.join(' · ')}</p>{/if}
+    {#if results}
+      <RankedReleases items={results}>{#snippet children(result)}
+      {@render releaseSummary(result,result.indexer)}
       {#if result.selected_candidate_id}<p>Selected for download.</p>{:else}<p>Offer expires {new Date(result.expires_at*1000).toLocaleString()}.</p>{/if}
-      {#if selected.mode==='interactive'&&selected.status==='succeeded'&&result.decision.disposition==='accept'}<button disabled={reading||saving||uncertain||pending!==null||selected.selected_candidate_id!==null||result.expires_at*1000<=Date.now()} onclick={()=>act('grab',result.id)}>Download {result.metadata.title??'release'}</button>{/if}
-    </li>{:else}<li>{selected.fetch_complete?selected.fetched===0?'No releases found.':'No retained offers. Unselected offers expire after 30 minutes.':'Results appear after the complete search finishes.'}</li>{/each}</ul>
-      {#if results.total>results.limit||resultOffset>0}<div class="actions"><button disabled={reading||saving||uncertain||resultOffset===0} onclick={()=>{resultOffset=Math.max(0,resultOffset-25);void read();}}>Previous download results</button><button disabled={reading||saving||uncertain||resultOffset+results.limit>=results.total} onclick={()=>{resultOffset+=25;void read();}}>Next download results</button></div>{/if}
+      {#if result.command.mode==='interactive'&&result.command.status==='succeeded'&&result.decision.disposition==='accept'}<button disabled={reading||saving||uncertain||pending!==null||result.command.selected_candidate_id!==null||result.expires_at*1000<=Date.now()} onclick={()=>act('grab',result.id,result.command)}>Download {result.metadata.title??'release'}</button>{/if}
+      {/snippet}</RankedReleases>
+      {#if !results.length}<p>{!batchActive&&selected.fetch_complete?selected.fetched===0?'No releases found.':'No retained offers. Unselected offers expire after 30 minutes.':'Results appear after the complete search finishes.'}</p>{/if}
     {/if}
   {/if}
 </section>

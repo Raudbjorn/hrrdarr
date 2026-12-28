@@ -326,8 +326,26 @@ community contract (`research/wiki/custom-scripts.md`):
 * **Rename**: `*_episodefile_paths` / `*_moviefile_paths` and the `previous` variants, `|`-joined. **ApplicationUpdate**: rendered, but no emitter exists yet.
 * **Test**: only the three base variables.
 
-Not provided: quality, quality version, release group, scene name, indexer flags, custom format
-fields, media info fields, deleted-file lists (`*_deleted*`), `series_titleslug`, `tvmazeid`,
+New per-file Download events capture facts during import, before a later replacement can
+reuse the file ID. The webhook and script use these fields when available.
+
+| Webhook | Script suffix after the application prefix |
+| --- | --- |
+| `episodeFile` or `movieFile` quality, qualityVersion, releaseGroup, sceneName, indexerFlags | `episodefile_` or `moviefile_` followed by `quality`, `qualityversion`, `releasegroup`, `scenename`, `indexerflags` |
+| File `mediaInfo` scalar values | `episodefile_mediainfo_` or `moviefile_mediainfo_` plus the lowercase field name |
+| `downloadClient`, `downloadClientType`, `downloadId` | `download_client`, `download_client_type`, `download_id` |
+| TV `series.imdbId`, `series.tmdbId`, `series.type` | `series_imdbid`, `series_tmdbid`, `series_type` |
+| Upgrade `deletedFiles` | `deletedepisodefile_` or `deletedmoviefile_` plus `count`, `ids`, `paths` or `qualities` (lists joined with `|`) |
+
+`sceneName` uses the receipt title or the recorded original release title. Client type is the
+provider implementation and download ID is the observed identity also sent on Grab.
+`deletedFiles` describes displaced library files at commit. An original still serving another
+episode is excluded. Physical cleanup can still be pending. Capture stops at 100 files or
+the 16 KiB event budget and sets `deletedFilesTruncated` for a partial list. Oversized events
+can omit media info or all optional facts. Earlier events retain their original payload.
+Episode air time and overview (up to 4096 bytes) are read with the current episode title.
+
+Remaining gaps include custom format fields, `series_titleslug`, `tvmazeid`,
 `originallanguage`, genres and `radarr_movie_folder_size`.
 `sonarr_series_path` is present only on events with a path. The health payload is the wire shape of
 the health-check catalog (`type` = the check's compatibility type).

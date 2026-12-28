@@ -285,6 +285,7 @@ async fn evaluate_bound(
         quality_id: None,
         parsed: Some(parsed.clone()),
         indexer_flags: None,
+        preference: None,
         custom_formats: None,
         held_by: None,
     };

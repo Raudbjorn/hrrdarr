@@ -1,4 +1,6 @@
 //! Terminal SABnzbd and NZBGet history is authoritative only for an observed, unprocessed receipt.
+//! Torrent clients have no such history: an error there can still recover, so only the user can
+//! declare a torrent failed.
 use super::*;
 use crate::{
     db::MediaTarget,
@@ -18,11 +20,20 @@ pub struct DownloadFailurePolicy {
     retry: bool,
 }
 
+/// Clients whose downloads can be recorded as failed.
+macro_rules! reportable_sql {
+    () => {
+        "IN (SELECT implementation FROM provider_implementations WHERE kind='download_client'
+             AND (protocol='torrent' OR implementation IN ('sabnzbd','nzbget')))"
+    };
+}
+pub(super) use reportable_sql;
+
 /// Both choices are on until one is saved, as upstream. A saved choice survives provider edits.
 async fn read(c: &Connection, id: &str, m: &str) -> Result<DownloadFailurePolicy> {
-    let row=c.query("SELECT p.revision,f.revision,coalesce(f.blocklist,1),coalesce(f.retry,1)
+    let row=c.query(concat!("SELECT p.revision,f.revision,coalesce(f.blocklist,1),coalesce(f.retry,1)
         FROM providers p JOIN provider_scopes s ON s.provider_id=p.id LEFT JOIN download_failure_policies f ON f.provider_id=p.id AND f.media_type=s.media_type
-        WHERE p.id=? AND s.media_type=? AND p.implementation IN ('sabnzbd','nzbget')",params![id,m]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"provider_not_found"))?;
+        WHERE p.id=? AND s.media_type=? AND p.implementation ",reportable_sql!()),params![id,m]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"provider_not_found"))?;
     Ok(DownloadFailurePolicy {
         provider_revision: row.get(0)?,
         revision: row.get(1)?,
@@ -90,14 +101,15 @@ async fn record(
     timestamp: i64,
     manual: bool,
 ) -> Result<u64> {
-    Ok(c.execute("INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
-            SELECT r.id,?,?,p.revision,coalesce(p.blocklist,1),CASE WHEN coalesce(p.retry,1)=1 THEN 'pending' ELSE 'disabled' END
-            FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision AND v.implementation IN ('sabnzbd','nzbget') AND v.enabled=1
+    Ok(c.execute(concat!("INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
+            SELECT r.id,?1,?2,p.revision,coalesce(p.blocklist,1),CASE WHEN coalesce(p.retry,1)=1 THEN 'pending' ELSE 'disabled' END
+            FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision AND v.enabled=1 AND v.implementation ",reportable_sql!(),"
+              AND (?2=1 OR v.implementation IN ('sabnzbd','nzbget'))
             LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
-            WHERE r.status='observed' AND r.client_id=? AND r.tracking_revision=? AND r.media_type=? AND r.observed_hash=?
+            WHERE r.status='observed' AND r.client_id=?3 AND r.tracking_revision=?4 AND r.media_type=?5 AND r.observed_hash=?6
               AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
               AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)
-              AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)",
+              AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)"),
               params![timestamp,i64::from(manual),scope.provider_id.to_string(),revision,domain(scope.media_type),hash]).await?)
 }
 
@@ -135,7 +147,7 @@ async fn verified_observation(
     };
     // Require the same retained snapshot and permanent hash claim, including the
     // exact target. A stale click cannot act on a different queue observation.
-    let row=tx.query("SELECT r.observed_hash,s.items_json,f.manual FROM tracked_downloads r
+    let row=tx.query("SELECT r.observed_hash,s.items_json,f.manual,(SELECT protocol FROM provider_implementations WHERE implementation=v.implementation) FROM tracked_downloads r
             JOIN providers v ON v.id=r.client_id AND v.enabled=1 AND v.revision=r.tracking_revision
             LEFT JOIN download_failures f ON f.candidate_id=r.id
             JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id
@@ -151,9 +163,11 @@ async fn verified_observation(
         serde_json::from_str(&row.get::<String>(1)?).map_err(|_| bad())?;
     let mut matching = items.iter().filter(|i| i.hash == hash);
     let item = matching.next().ok_or_else(conflict)?;
-    let completed = item.completed && item.status == DownloadStatus::Completed;
+    // A torrent can be bad, fake or dead in any state. An unfinished Usenet job settles by itself.
+    let rejectable = row.get::<String>(3)? == "torrent"
+        || item.completed && item.status == DownloadStatus::Completed;
     let valid = match (recovery, row.get::<Option<i64>>(2)?) {
-        (false, None) | (true, Some(1)) => completed,
+        (false, None) | (true, Some(1)) => rejectable,
         (true, Some(0)) => terminal_failure(input.media_type, item, &items),
         _ => false,
     };

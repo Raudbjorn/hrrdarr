@@ -22,7 +22,10 @@ pub(crate) struct PushRelease {
     pub(crate) guid: String,
     pub(crate) title: String,
     pub(crate) published_at: String,
-    pub(crate) size_bytes: u64,
+    /// Leave it out when the size is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(crate) size_bytes: Option<u64>,
     pub(crate) category: u32,
     pub(crate) download_url: String,
     #[ts(optional)]
@@ -59,7 +62,9 @@ impl PushRelease {
             || self.title.contains("://")
             || self.title.contains('?')
             || self.title.contains('=')
-            || !(1..=MAX_REVISION as u64).contains(&self.size_bytes)
+            || self
+                .size_bytes
+                .is_some_and(|size| !(1..=MAX_REVISION as u64).contains(&size))
             || self.languages.len() > 16
             || self.languages.iter().any(|s| {
                 !text_ok(s, 40)
@@ -113,7 +118,7 @@ impl PushRelease {
         Ok(indexer::Release {
             metadata: indexer::ReleaseMetadata {
                 title: Some(self.title),
-                size_bytes: Some(self.size_bytes),
+                size_bytes: self.size_bytes,
                 published_at: date
                     .with_timezone(&chrono::Utc)
                     .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
