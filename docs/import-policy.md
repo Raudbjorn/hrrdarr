@@ -26,7 +26,8 @@ This singleton uses the existing settings-write states independently of unrelate
 revision, naming, and quality settings. No new dependency is introduced.
 
 “Use hardlinks instead of copy” is on by default and decides how completed torrents are imported when
-their download client has no setting of its own. Usenet downloads are moved. See
+their download client has no setting of its own. Usenet downloads are moved out of the folder hrrdarr
+named for them, and copied from anywhere else. See
 [transfer modes](download-processing.md). An imported Sonarr or Radarr `CopyUsingHardlinks` value is
 applied, and the V3 media management settings read and write it as `copyUsingHardlinks`.
 
