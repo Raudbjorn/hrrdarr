@@ -1,4 +1,9 @@
 use super::*;
+
+/// These cases check the reason; the place of a refused term has its own test.
+fn prepare(media: MediaDomain, profiles: Vec<ProfileTerms>) -> Result<PreparedTerms> {
+    super::prepare(media, profiles).map_err(|refusal| refusal.error)
+}
 fn terms(required: &[&str], ignored: &[&str]) -> Vec<ProfileTerms> {
     vec![ProfileTerms {
         required: required.iter().map(|s| (*s).to_owned()).collect(),
@@ -434,4 +439,37 @@ async fn operation_evidence_survives_eviction() {
         Err(TermError::StateChanged)
     );
     assert!(fresh.find(prepared.digest(), key).is_none());
+}
+
+#[test]
+fn a_refusal_names_the_term_unless_the_worker_was_at_fault() {
+    let mut profiles = terms(&["fine", "/[a-/i"], &[]);
+    profiles.extend(terms(&["a"], &["b", "/[a-z-[aeiou]]/"]));
+    let place = |profile, list, index| {
+        Some(TermPlace {
+            profile,
+            list,
+            index,
+        })
+    };
+    let refusal = |profiles: Vec<ProfileTerms>| {
+        super::prepare(MediaDomain::Tv, profiles)
+            .map(|_| ())
+            .unwrap_err()
+    };
+    assert_eq!(
+        refusal(profiles.clone()),
+        Refusal {
+            error: TermError::InvalidSyntax,
+            place: place(0, TermList::Required, 1)
+        }
+    );
+    profiles[0].required.pop();
+    assert_eq!(
+        refusal(profiles),
+        Refusal {
+            error: TermError::UnsupportedDialect,
+            place: place(1, TermList::Ignored, 1)
+        }
+    );
 }
