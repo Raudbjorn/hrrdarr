@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   import { onMount } from 'svelte';
   import type { MediaDomain, QualityProfilePage, QualityProfileInput, QualityDefinition, CustomFormat, CustomFormatChoice, QualityProfileLeafInput } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -159,7 +160,7 @@
         {#if id !== null}<button type="button" onclick={() => deleting=true}>Delete profile</button>{/if}
       </fieldset>
     </form>
-    {#if deleting}<div role="group" aria-label="Confirm profile deletion"><p>Delete quality profile “{savedName}”? This cannot be undone. Assigned profiles cannot be deleted.</p><button disabled={busy || loading || uncertain || stale || relatedWrites[domain]!=='idle'} onclick={remove}>Confirm delete profile</button><button disabled={busy || loading} onclick={() => deleting=false}>Cancel deletion</button></div>{/if}
+    {#if deleting}<div role="group" aria-label="Confirm profile deletion" {@attach confirmation(()=>{if(!busy&&!loading)deleting=false;})}><p>Delete quality profile “{savedName}”? This cannot be undone. Assigned profiles cannot be deleted.</p><button disabled={busy || loading || uncertain || stale || relatedWrites[domain]!=='idle'} onclick={remove}>Confirm delete profile</button><button disabled={busy || loading} onclick={() => deleting=false}>Cancel deletion</button></div>{/if}
     {#if dirty}<p role="status">Unsaved changes</p>{/if}
   {/if}
 </section>

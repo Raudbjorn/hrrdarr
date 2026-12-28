@@ -796,7 +796,7 @@ export type ImportListField = { name: string, label: string, kind: ImportListFie
 /**
  * Secret fields are submitted through `secrets`, stored encrypted and never returned.
  */
-secret: boolean, help: string, default: ImportListSettingValue | null, options: Array<string>,
+secret: boolean, help: string, default: ImportListSettingValue | null, options: Array<string>, option_labels: { [key in string]: string },
 /**
  * A select option can require a longer refresh interval than the provider default.
  */

@@ -44,9 +44,18 @@ const CHARTS: &[&str] = &[
 /// collection route is left out: Trakt never reads those filters there (trakt/trakt-api#1077), so
 /// sending them would import the whole collection as if it were filtered.
 const FILTERED_USER_LISTS: &[&str] = &["user_watchlist", "user_watched", "user_list"];
-const PERIODS: &[&str] = &["weekly", "monthly", "all"];
-const WATCHLIST_SORTS: &[&str] = &["rank", "added", "title", "released"];
-const WATCHED_PROGRESS: &[&str] = &["all", "in_progress", "completed"];
+const PERIODS: &[(&str, &str)] = &[("weekly", "Weekly"), ("monthly", "Monthly"), ("all", "All")];
+const WATCHLIST_SORTS: &[(&str, &str)] = &[
+    ("rank", "Rank"),
+    ("added", "Date added"),
+    ("title", "Title"),
+    ("released", "Release date"),
+];
+const WATCHED_PROGRESS: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("in_progress", "In progress"),
+    ("completed", "Completed"),
+];
 /// US movie certifications Trakt filters by (sent lowercase).
 const CERTIFICATIONS: &[&str] = &["g", "pg", "pg-13", "r", "nc-17", "nr"];
 
@@ -74,17 +83,17 @@ fn fields() -> Vec<Field> {
             "Which Trakt list to import.",
         )
         .options(&[
-            "popular",
-            "trending",
-            "anticipated",
-            "watched",
-            "recommended",
-            "boxoffice",
-            "user_watchlist",
-            "user_watched",
-            "user_collection",
-            "user_list",
-            "smart_list",
+            ("popular", "Popular"),
+            ("trending", "Trending"),
+            ("anticipated", "Most anticipated"),
+            ("watched", "Most watched"),
+            ("recommended", "Recommended"),
+            ("boxoffice", "Box office"),
+            ("user_watchlist", "User watchlist"),
+            ("user_watched", "User watch history"),
+            ("user_collection", "User collection"),
+            ("user_list", "User list"),
+            ("smart_list", "Smart list"),
         ])
         .option_minimum("smart_list", 720)
         .with_default(text_default("popular")),

@@ -138,6 +138,8 @@ running supervisor's environment.
 Under **Settings > General**, an administrator can save all eight host fields
 together. The editor shows the stored draft, running and next-start values,
 source and restart requirement. Saving leaves the running listener unchanged.
+When a host or network list has an invalid entry, the editor names the first one and
+what to change.
 The address and port must still be available when the service restarts. Verify
 the new public address, callback registration and proxy routes before restarting.
 

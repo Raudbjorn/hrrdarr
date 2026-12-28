@@ -16,19 +16,19 @@ const MAX_FILTER_IDS: usize = 50;
 const MAX_DAYS: i64 = 36525;
 const TV_MINUTES: i64 = 360;
 const MOVIE_MINUTES: i64 = 720;
-const SORT: &[&str] = &[
-    "popularity.desc",
-    "popularity.asc",
-    "first_air_date.asc",
-    "first_air_date.desc",
-    "name.asc",
-    "name.desc",
-    "original_name.asc",
-    "original_name.desc",
-    "vote_average.asc",
-    "vote_average.desc",
-    "vote_count.asc",
-    "vote_count.desc",
+const SORT: &[(&str, &str)] = &[
+    ("popularity.desc", "Popularity (descending)"),
+    ("popularity.asc", "Popularity (ascending)"),
+    ("first_air_date.asc", "First air date (ascending)"),
+    ("first_air_date.desc", "First air date (descending)"),
+    ("name.asc", "Name (ascending)"),
+    ("name.desc", "Name (descending)"),
+    ("original_name.asc", "Original name (ascending)"),
+    ("original_name.desc", "Original name (descending)"),
+    ("vote_average.asc", "Average rating (ascending)"),
+    ("vote_average.desc", "Average rating (descending)"),
+    ("vote_count.asc", "Vote count (ascending)"),
+    ("vote_count.desc", "Vote count (descending)"),
 ];
 const CREW: &[(&str, &str)] = &[
     ("directing", "Directing"),
@@ -130,23 +130,25 @@ fn common(mut fields: Vec<Field>) -> Vec<Field> {
 }
 fn account_fields(tv: bool) -> Vec<Field> {
     let kind = if tv {
-        field(
-            "account_list_type",
-            "TV list",
-            FieldKind::Number,
-            "0 favorites, 1 rated, 2 recommendations, 3 watchlist",
-        )
-        .range(0, 3)
-        .with_default(SettingValue::Int(3))
+        field("account_list_type", "TV list", FieldKind::Number, "")
+            .range(0, 3)
+            .options(&[
+                ("0", "Favorites"),
+                ("1", "Rated"),
+                ("2", "Recommendations"),
+                ("3", "Watchlist"),
+            ])
+            .with_default(SettingValue::Int(3))
     } else {
-        field(
-            "list_type",
-            "Movie list",
-            FieldKind::Number,
-            "1 watchlist, 2 recommendations, 3 rated, 4 favorites",
-        )
-        .range(1, 4)
-        .with_default(SettingValue::Int(1))
+        field("list_type", "Movie list", FieldKind::Number, "")
+            .range(1, 4)
+            .options(&[
+                ("1", "Watchlist"),
+                ("2", "Recommendations"),
+                ("3", "Rated"),
+                ("4", "Favorites"),
+            ])
+            .with_default(SettingValue::Int(1))
     };
     common(vec![
         field(
@@ -228,7 +230,7 @@ fn person_fields() -> Vec<Field> {
 }
 fn discover_fields() -> Vec<Field> {
     let mut fields=vec![
-        field("sort_by","Sort by",FieldKind::Select,"").options(SORT).with_default(text_default(SORT[0])),
+        field("sort_by","Sort by",FieldKind::Select,"").options(SORT).with_default(text_default(SORT[0].0)),
         field("air_date_min_days","Earliest air date (days from today)",FieldKind::Number,"Use negative numbers for past dates, zero for today and positive numbers for future dates.").range(-MAX_DAYS,MAX_DAYS),
         field("air_date_max_days","Latest air date (days from today)",FieldKind::Number,"Both endpoints are inclusive and use UTC.").range(-MAX_DAYS,MAX_DAYS),
         field("include_null_first_air_dates","Include unknown premieres",FieldKind::Boolean,"").with_default(SettingValue::Bool(false)),

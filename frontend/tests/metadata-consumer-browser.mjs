@@ -160,9 +160,16 @@ try {
   await once(local, 'listening');
   try {
     const site = 'http://127.0.0.1:' + local.address().port;
-    await page.route('**/*', (route) => {
+    const guards = new Map();
+    await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== site) return route.abort();
+      if (url.pathname.includes('/metadata-consumers')) {
+        // Observe the guard before the response can clear the in-flight state.
+        const action = url.pathname.split('/').at(-1);
+        if (!guards.has(action)) guards.set(action, await page.evaluate(() =>
+          !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+      }
       if (url.pathname.startsWith('/api/')) return route.continue();
       if (url.pathname === '/' || /^\/assets\/[A-Za-z0-9_.-]+$/.test(url.pathname)) {
         return route.fulfill({
@@ -263,6 +270,9 @@ try {
       writes.splice(0);
     }
     assert.deepEqual(errors, []);
+    assert.equal(guards.get('metadata-consumers'), false, 'initial read');
+    assert.equal(guards.get('preview'), false, 'read-only preview');
+    assert.equal(guards.get('retry'), true, 'requeue write');
     console.log(
       'PASS mobile metadata settings, writer options, failed automatic writes and retry, escaped preview, lost acknowledgements and unchanged file readback',
     );

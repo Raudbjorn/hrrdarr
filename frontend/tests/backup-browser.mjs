@@ -30,9 +30,10 @@ const panel=page.getByRole('region',{name:'Backup',exact:true});
 const table=panel.getByRole('table',{name:'Backups',exact:true});
 const pendingRegion=panel.getByRole('region',{name:'Pending restore',exact:true});
 async function rows(){await until(()=>table.getAttribute('aria-busy'),v=>v==='false','Backups table stayed busy');return table.getByRole('row').allInnerTexts();}
-async function backupNow(){
+async function backupNow(doubleClick=false){
  const response=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/system/backup-commands');
- await panel.getByRole('button',{name:'Back up now',exact:true}).click();
+ const button=panel.getByRole('button',{name:'Back up now',exact:true});
+ if(doubleClick)await button.dblclick();else await button.click();
  assert.equal((await response).status(),202);
  const status=panel.getByRole('status',{name:'Latest backup',exact:true});
  await until(()=>status.innerText(),t=>/^Manual backup (completed|failed)/.test(t),'Backup did not finish',30000);
@@ -55,9 +56,16 @@ try{
  assert.equal((await rows()).length,1,'header only');
 
  // Create two manual backups through the durable command.
- const first=await backupNow();
+ let posts=0;
+ page.on('request',r=>{if(r.method()==='POST'&&new URL(r.url()).pathname==='/api/v1/system/backup-commands')posts++;});
+ const first=await backupNow(true);
  await until(async()=>(await rows()).length,n=>n===2,'First backup listed');
+ // Also exercise a second click delivered after the first job has already completed.
+ const create=panel.getByRole('button',{name:'Back up now',exact:true});
+ await create.dispatchEvent('click',{detail:2});
+ assert.equal(await create.isEnabled(),true);
  const second=await backupNow();
+ assert.equal(posts,2,'A double click and a separate activation submit two commands');
  await until(async()=>(await rows()).length,n=>n===3,'Second backup listed');
  let listed=(await api('get','/api/v1/system/backups')).items;
  assert.deepEqual(listed.map(b=>b.name).sort(),[first,second].sort());
@@ -91,7 +99,15 @@ try{
  assert.deepEqual((await api('get','/api/v1/system/backups')).items.map(b=>b.name),[first]);
 
  // Restore by id: explicit confirmation, validated and staged, applies only on restart.
- await table.getByRole('button',{name:`Restore ${first}`,exact:true}).click();
+ const restoreTrigger=table.getByRole('button',{name:`Restore ${first}`,exact:true});
+ await restoreTrigger.press('Enter');
+ const restoreConfirm=panel.getByRole('button',{name:'Confirm restore',exact:true});
+ await restoreConfirm.waitFor();
+ assert.ok(await restoreConfirm.evaluate(node=>node===document.activeElement));
+ await page.keyboard.press('Escape');
+ await restoreConfirm.waitFor({state:'hidden'});
+ assert.ok(await restoreTrigger.evaluate(node=>node===document.activeElement));
+ await restoreTrigger.click();
  dialog=panel.getByRole('alertdialog',{name:`Restore backup ${first}?`});
  await dialog.getByText('replaces the current database the next time hrrdarr restarts',{exact:false}).waitFor();
  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
