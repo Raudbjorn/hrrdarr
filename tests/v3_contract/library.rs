@@ -784,5 +784,6 @@ mod covers;
 mod credits;
 mod file_deletion;
 mod imports;
+mod long_lists;
 mod lookup;
 mod manual;

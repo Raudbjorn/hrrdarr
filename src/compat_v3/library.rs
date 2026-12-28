@@ -164,14 +164,20 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
         .collect()
 }
 
-const MAX_ITEMS: i64 = 500;
+/// The pinned clients have no paging on these lists and expect every match. Read fixed-size
+/// pages inside one transaction; the totals only bound memory for one response.
+const PAGE: usize = 200;
+const MAX_ITEMS: usize = 50_000;
 const MAX_SELECTORS: usize = 200;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 fn invalid() -> Failure {
     Failure(StatusCode::BAD_REQUEST)
 }
 fn unavailable() -> Failure {
     Failure(StatusCode::SERVICE_UNAVAILABLE)
+}
+fn too_large() -> Failure {
+    Failure(StatusCode::PAYLOAD_TOO_LARGE)
 }
 fn positive(raw: &str) -> Result<i32> {
     let id = parse_id(raw)?;
@@ -250,7 +256,7 @@ struct Output {
 }
 impl Output {
     fn push(&mut self, v: Value) -> Result<()> {
-        self.push_bounded(v, MAX_ITEMS as usize)
+        self.push_bounded(v, MAX_ITEMS)
     }
     fn push_bounded(&mut self, mut v: Value, max_items: usize) -> Result<()> {
         if let Some(map) = v.as_object_mut() {
@@ -258,7 +264,7 @@ impl Output {
         }
         self.bytes += serde_json::to_vec(&v).map_err(|_| unavailable())?.len() + 1;
         if self.bytes + 2 > MAX_BYTES || self.items.len() >= max_items {
-            return Err(unavailable());
+            return Err(too_large());
         }
         self.items.push(v);
         Ok(())
@@ -321,18 +327,36 @@ pub(super) async fn membership_output(
 ) -> Result {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
+    let mut output = Output::default();
+    for offset in (0..).step_by(PAGE) {
+        if membership_page(&tx, app, &filter, offset, &mut output).await? < PAGE {
+            break;
+        }
+    }
+    tx.commit().await?;
+    output.finish(id)
+}
+/// Append one page of titles to `output` and return how many it held.
+async fn membership_page(
+    tx: &Connection,
+    app: &Application,
+    filter: &(String, Vec<Sql>),
+    offset: i64,
+    output: &mut Output,
+) -> Result<usize> {
     let items = native::fetch(
-        &tx,
+        tx,
         app.domain,
         &filter.0,
-        filter.1,
+        filter.1.clone(),
         "r.id",
-        MAX_ITEMS + 1,
-        0,
+        PAGE as i64,
+        offset,
         app.is_tv(),
     )
     .await
     .map_err(|_| unavailable())?;
+    let count = items.len();
     let mut movies = BTreeMap::new();
     let mut dates = BTreeMap::new();
     if !app.is_tv() && !items.is_empty() {
@@ -355,11 +379,10 @@ pub(super) async fn membership_output(
         }
         drop(rows);
         let selected = select("f.movie_id", ids);
-        for f in file_records(&tx, app, selected).await? {
+        for f in file_records(tx, app, selected).await? {
             movies.insert(f["movieId"].as_i64().ok_or_else(unavailable)?, f);
         }
     }
-    let mut output = Output::default();
     for item in items {
         let s = &item.settings;
         let tags = item
@@ -406,8 +429,7 @@ pub(super) async fn membership_output(
             .extend(fields.as_object().ok_or_else(unavailable)?.clone());
         output.push(row)?;
     }
-    tx.commit().await?;
-    output.finish(id)
+    Ok(count)
 }
 
 /// Radarr `Ratings`: one `{votes,value,type}` child per known source; unknown sources are not
@@ -476,30 +498,45 @@ async fn episode_records(
 ) -> Result {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let episodes = episodes::fetch(&tx, &filter, values, MAX_ITEMS + 1, 0, false, &includes)
+    let mut output = Output::default();
+    for offset in (0..).step_by(PAGE) {
+        let episodes = episodes::fetch(
+            &tx,
+            &filter,
+            values.clone(),
+            PAGE as i64,
+            offset,
+            false,
+            &includes,
+        )
         .await
         .map_err(|_| unavailable())?;
-    let mut by_id = BTreeMap::new();
-    if includes.include_episode_file {
-        let ids = episodes
-            .iter()
-            .filter_map(|e| e.episode_file_id)
-            .collect::<BTreeSet<_>>();
-        if !ids.is_empty() {
-            for f in file_records(&tx, app, select("f.id", ids.into_iter().collect())).await? {
-                by_id.insert(f["id"].as_i64().ok_or_else(unavailable)?, f);
+        let count = episodes.len();
+        let mut by_id = BTreeMap::new();
+        if includes.include_episode_file {
+            let ids = episodes
+                .iter()
+                .filter_map(|e| e.episode_file_id)
+                .collect::<BTreeSet<_>>();
+            if !ids.is_empty() {
+                for f in file_records(&tx, app, select("f.id", ids.into_iter().collect())).await? {
+                    by_id.insert(f["id"].as_i64().ok_or_else(unavailable)?, f);
+                }
             }
+        }
+        episode_output(episodes, by_id, &mut output)?;
+        if count < PAGE {
+            break;
         }
     }
     tx.commit().await?;
-    episode_output(episodes, by_id, id)
+    output.finish(id)
 }
 fn episode_output(
     episodes: Vec<episodes::Episode>,
     by_id: BTreeMap<i64, Value>,
-    id: Option<i32>,
-) -> Result {
-    let mut output = Output::default();
+    output: &mut Output,
+) -> Result<()> {
     for e in episodes {
         let series_id = wire_id(e.series_id)?;
         let file_id = wire_id(e.episode_file_id.unwrap_or(0))?;
@@ -514,7 +551,7 @@ fn episode_output(
         }
         output.push(row)?;
     }
-    output.finish(id)
+    Ok(())
 }
 
 async fn file(State(app): State<Application>, path: Option<Path<String>>, raw: RawQuery) -> Result {
@@ -561,13 +598,28 @@ async fn file_records(
     (filter, values): (String, Vec<Sql>),
 ) -> Result<Vec<Value>> {
     let domain = files::domain(app.media()).map_err(|_| unavailable())?;
-    let records = files::fetch(tx, domain, &filter, values, MAX_ITEMS + 1, 0)
-        .await
-        .map_err(|_| unavailable())?;
     let catalog = qualities::fetch(tx, app.media(), false)
         .await
         .map_err(|_| unavailable())?;
     let mut out = Output::default();
+    for offset in (0..).step_by(PAGE) {
+        let records = files::fetch(tx, domain, &filter, values.clone(), PAGE as i64, offset)
+            .await
+            .map_err(|_| unavailable())?;
+        let count = records.len();
+        file_output(app.domain, &catalog, records, &mut out)?;
+        if count < PAGE {
+            break;
+        }
+    }
+    Ok(out.items)
+}
+fn file_output(
+    domain: MediaDomain,
+    catalog: &[qualities::Definition],
+    records: Vec<files::FileResource>,
+    out: &mut Output,
+) -> Result<()> {
     for record in records {
         let (f, mut row) = match record {
             files::FileResource::Tv(tv) => (
@@ -590,12 +642,12 @@ async fn file_records(
             row["languages"] = Value::Array(
                 languages
                     .into_iter()
-                    .map(|id| language(app.domain, wire_id(id)?))
+                    .map(|id| language(domain, wire_id(id)?))
                     .collect::<Result<Vec<_>>>()?,
             );
         }
         if let Some(q) = f.quality {
-            let mut model = json!({"quality":quality(&catalog,q.quality_id)?});
+            let mut model = json!({"quality":quality(catalog,q.quality_id)?});
             if let Some(rev) = q.revision {
                 model["revision"] =
                     json!({"version":rev.version,"real":rev.real,"isRepack":rev.is_repack});
@@ -604,7 +656,7 @@ async fn file_records(
         }
         out.push(row)?;
     }
-    Ok(out.items)
+    Ok(())
 }
 
 pub(super) fn writes(domain: MediaDomain) -> Vec<(&'static str, &'static str)> {
@@ -1133,5 +1185,7 @@ async fn monitor(
     let rows = episodes::set_monitoring(&app.db, ids, monitored, includes)
         .await
         .map_err(|e| write_failure(e.0, e.1))?;
-    episode_output(rows, BTreeMap::new(), id)
+    let mut output = Output::default();
+    episode_output(rows, BTreeMap::new(), &mut output)?;
+    output.finish(id)
 }
