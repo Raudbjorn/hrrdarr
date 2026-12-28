@@ -1986,7 +1986,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_push;
         let previous_owners;
         let undo = match name.as_str() {
-            // 0190 only narrows two triggers; restore 0102's.
+            // This only narrows two triggers; restore 0102's.
             "failed_downloads_free_targets" => {
                 let source = include_str!("../../migrations/0102_download_failures.sql");
                 let start = source.find("DROP TRIGGER rss_movie_target_owned;").unwrap();
@@ -1994,8 +1994,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_owners = source[start..source.find(last).unwrap() + last.len()].to_owned();
                 previous_owners.as_str()
             }
-            // 0189 only widens one trigger; restore 0111's.
-            // 0192 only widens one trigger; restore 0111's.
+            // This only widens one trigger; restore 0111's.
             "release_push_packs" => {
                 let source = include_str!("../../migrations/0111_release_push.sql");
                 let start = source.find("CREATE TRIGGER release_push_episode ").unwrap();
