@@ -95,6 +95,24 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
         // Reprocessing must observe a disappeared file, even with its old preview ID.
         std::fs::remove_file(&path)?;
         write(http.post(endpoint), recheck, 404).await;
+
+        // A download root holds far more than one release (#365).
+        std::fs::remove_file(folder.join("unknown.mkv"))?;
+        for n in 0..1000 {
+            let release = folder.join(format!("job-{n}"));
+            std::fs::create_dir(&release)?;
+            std::fs::write(release.join(name), b"x")?;
+        }
+        let root = response(&http, listing.as_str(), 200).await;
+        let root = root.as_array().unwrap();
+        assert_eq!(root.len(), 1000);
+        assert!(root.iter().all(|row| row[kind]["id"] == 1));
+        std::fs::write(&path, b"one more")?;
+        let refused = response(&http, listing.as_str(), 413).await;
+        assert_eq!(
+            refused["message"],
+            "More than 1000 media files under this folder; choose a subfolder"
+        );
     }
     Ok(())
 }

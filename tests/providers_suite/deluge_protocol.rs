@@ -1302,3 +1302,45 @@ async fn status_mapping_isolation_details_and_controls() {
     assert_eq!((small.items.len(), small.next_offset), (2, Some(2)));
     task.abort();
 }
+
+/// A release or indexer ratio raises the configured one and is met by anything longer (#401).
+#[tokio::test]
+async fn required_ratios_raise_the_configured_goal() {
+    let (f, endpoint, task) = fixture("/deluge").await;
+    let client = HttpClient::new().unwrap();
+    let operation = client.operation(Uuid::new_v4()).unwrap();
+    for (n, (configured, required, sent)) in [
+        (None, None, None),
+        (None, Some(1.5), Some(1.5)),
+        (Some(125), Some(1.5), Some(1.5)),
+        (Some(200), Some(1.5), Some(2.0)),
+        (None, Some(0.0), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut settings = settings(&endpoint);
+        if let ProviderSettings::Deluge { tv: Some(tv), .. } = &mut settings {
+            tv.seed_ratio_percent = configured;
+        }
+        let prepared = label_client::prepare(
+            &operation,
+            &settings,
+            MediaTarget::Episode(7),
+            AddSource::Magnet(magnet(&n.to_string().repeat(40))),
+            false,
+            QbitOptions {
+                ratio_limit: required,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        label_client::submit(&operation, &settings, Some(&login()), prepared)
+            .await
+            .unwrap();
+        let adds = f.calls("core.add_torrent_magnet");
+        assert_eq!(adds[n][1]["stop_ratio"].as_f64(), sent, "case {n}");
+    }
+    task.abort();
+}

@@ -694,7 +694,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0184_collection_movie_refresh.sql"),
     ),
     (
+        "indexer_seed_criteria",
+        include_str!("../../migrations/0185_indexer_seed_criteria.sql"),
+    ),
+    (
         "naming_defaults",
-        include_str!("../../migrations/0187_naming_defaults.sql"),
+        include_str!("../../migrations/0188_naming_defaults.sql"),
     ),
 ];

@@ -7,6 +7,7 @@ mod edits;
 mod list;
 mod metadata;
 mod notification;
+pub(super) mod seed;
 mod transport_fields;
 pub(super) use transport_fields::{
     client_path, client_priorities, default_path, descriptor, fields, freebox_version,
@@ -505,6 +506,7 @@ pub(super) async fn records(
         let preferences = native::TransportPreferences::read(&tx, &native_id, app.media())
             .await
             .map_err(|_| unavailable())?;
+        seed::show(&mut row, &preferences.seed.unwrap_or_default())?;
         if let Some(age) = preferences.season_search_maximum_single_episode_age {
             row["seasonSearchMaximumSingleEpisodeAge"] = json!(age);
         }

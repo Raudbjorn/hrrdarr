@@ -90,11 +90,15 @@ pub(super) fn apply(
             return if same {
                 Ok(())
             } else {
-                Err(Failure::WithheldPath(if value.as_str() == Some(raw) {
-                    "apiPath"
-                } else {
-                    "baseUrl"
-                }))
+                Err(Failure::Field(
+                    "endpoint_path_withheld",
+                    "The endpoint path was withheld. Supply the full address.".into(),
+                    if value.as_str() == Some(raw) {
+                        "apiPath"
+                    } else {
+                        "baseUrl"
+                    },
+                ))
             };
         }
         if raw.trim() != raw || raw.contains('\\') || raw.chars().any(char::is_control) {
