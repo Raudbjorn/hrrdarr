@@ -22,7 +22,10 @@ type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 pub(super) struct Format {
     id: Option<i32>,
     name: String,
+    // Upstream binds an absent flag to false.
+    #[serde(default)]
     include_custom_format_when_renaming: bool,
+    #[serde(default)]
     specifications: Vec<Spec>,
 }
 #[derive(Deserialize)]
@@ -30,8 +33,11 @@ pub(super) struct Format {
 struct Spec {
     name: String,
     implementation: String,
+    #[serde(default)]
     negate: bool,
+    #[serde(default)]
     required: bool,
+    #[serde(default)]
     fields: Vec<Field>,
     // These are display metadata supplied by the schema, never evaluator inputs.
     #[serde(rename = "implementationName")]
@@ -58,14 +64,46 @@ fn take<T: serde::de::DeserializeOwned>(
     fields: &mut BTreeMap<String, Value>,
     key: &str,
 ) -> Result<T> {
-    serde_json::from_value(fields.remove(key).ok_or_else(invalid)?).map_err(Failure::value)
+    let value = fields
+        .remove(key)
+        .ok_or_else(|| refuse(key, format!("The field '{key}' is required")))?;
+    serde_json::from_value(value).map_err(|e| Failure::value(e).on(key))
+}
+/// Guides and sync tools leave out fields that keep their upstream default.
+fn take_or_default<T: serde::de::DeserializeOwned + Default>(
+    fields: &mut BTreeMap<String, Value>,
+    key: &str,
+) -> Result<T> {
+    if fields.contains_key(key) {
+        take(fields, key)
+    } else {
+        Ok(T::default())
+    }
+}
+fn refuse(property: &str, message: String) -> Failure {
+    Failure::because(
+        StatusCode::BAD_REQUEST,
+        "invalid_field",
+        message,
+        Some(property),
+    )
 }
 impl Spec {
     fn convert(self) -> Result<Specification> {
+        let name: String = self
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        self.condition()
+            .map_err(|failure| failure.within(&format!("Condition '{name}'")))
+    }
+    fn condition(self) -> Result<Specification> {
         let mut fields = BTreeMap::new();
         for field in self.fields {
             if fields.insert(field.name, field.value).is_some() {
-                return Err(invalid());
+                return Err(refuse("fields", "A field is given twice".into()));
             }
         }
         let condition = match self.implementation.as_str() {
@@ -80,10 +118,10 @@ impl Spec {
             },
             "LanguageSpecification" => C::Language {
                 value: take(&mut fields, "value")?,
-                except_language: take(&mut fields, "exceptLanguage")?,
+                except_language: take_or_default(&mut fields, "exceptLanguage")?,
             },
             "SizeSpecification" => C::Size {
-                min_gib: take(&mut fields, "min")?,
+                min_gib: take_or_default(&mut fields, "min")?,
                 max_gib: take(&mut fields, "max")?,
             },
             "YearSpecification" => C::Year {
@@ -105,7 +143,12 @@ impl Spec {
             "ReleaseTypeSpecification" => C::ReleaseType {
                 value: take(&mut fields, "value")?,
             },
-            _ => return Err(invalid()),
+            _ => {
+                return Err(refuse(
+                    "implementation",
+                    "Unsupported condition type".into(),
+                ));
+            }
         };
         if !fields.is_empty() {
             return Err(Failure::unknown("field", fields.keys()));
