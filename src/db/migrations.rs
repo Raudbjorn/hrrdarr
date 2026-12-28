@@ -715,6 +715,6 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "naming_defaults",
-        include_str!("../../migrations/0190_naming_defaults.sql"),
+        include_str!("../../migrations/0216_naming_defaults.sql"),
     ),
 ];
