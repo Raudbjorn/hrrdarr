@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,NotificationAuthorization,MediaDomain} from './api.generated';
   import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress,type SettingsWriteState} from './api';
@@ -370,7 +371,7 @@
           <button disabled={writeLocked} onclick={()=>remove(n)} aria-label={`Delete ${n.name}`}>Delete</button>
           {#if n.script_warning}<p role="alert">{n.name}: {scriptWarning(n)}</p>{/if}
           {#if n.held_count!=null}
-            <p>Held deliveries: {n.held_count}{#if n.oldest_held_at!=null} (oldest {new Date(n.oldest_held_at*1000).toLocaleString()}){/if}</p>
+            <p>Held deliveries: {n.held_count}{#if n.oldest_held_at!=null} (oldest {formatSeconds(n.oldest_held_at)}){/if}</p>
           {/if}
           {#if n.authorization==='reconnect_required'}<p role="alert">{n.name}: the {notificationGrantLabel(n.implementation)} connection must be renewed; deliveries fail until it is connected again.</p>{/if}
           {#if authFor===n.id}

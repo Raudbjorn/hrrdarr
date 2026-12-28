@@ -106,12 +106,13 @@ pub(super) async fn write(c: &Connection, plan: Option<&Plan>, report: &mut Repo
     let current = native::read(c, domain)
         .await
         .map_err(|_| ImportError("import policy destination read failed"))?;
-    let equal = current.skip_free_space_check_when_importing == plan.skip
+    let same_hardlinks = current.use_hardlinks == plan.hardlinks;
+    let same_rest = current.skip_free_space_check_when_importing == plan.skip
         && current.minimum_free_space_mib == plan.minimum
-        && current.download_client_working_folders == plan.folders
-        && current.use_hardlinks == plan.hardlinks
-        && current.import_extra_files == plan.extras
+        && current.download_client_working_folders == plan.folders;
+    let same_extras = current.import_extra_files == plan.extras
         && current.extra_file_extensions == plan.extensions;
+    let equal = same_rest && same_hardlinks && same_extras;
     let exact = c.query("SELECT import_policy_version FROM snapshot_imports WHERE application=? AND fingerprint=?", params![app,report.fingerprint.clone()]).await?.next().await?.ok_or(ImportError("snapshot provenance missing"))?.get::<i64>(0)? == 1;
     let prior = c.query("SELECT 1 FROM snapshot_imports WHERE application=? AND import_policy_version=1 LIMIT 1",[app]).await?.next().await?.is_some();
     let local = c
@@ -125,7 +126,18 @@ pub(super) async fn write(c: &Connection, plan: Option<&Plan>, report: &mut Repo
         .ok_or(ImportError("import policy missing"))?
         .get::<i64>(0)?
         != 0;
-    if exact || prior || local {
+    // Snapshots applied before one of the newer settings existed did not decide it. The first one
+    // after that does, unless someone edited the policy here.
+    let decided = c.query("SELECT coalesce(max(use_hardlinks_version),0),coalesce(max(extra_files_version),0) FROM snapshot_imports WHERE application=?",[app]).await?.next().await?.ok_or(ImportError("snapshot provenance missing"))?;
+    let (links_decided, extras_decided) =
+        (decided.get::<i64>(0)? == 1, decided.get::<i64>(1)? == 1);
+    let newer_only = (exact || prior)
+        && !local
+        && same_rest
+        && !(links_decided && extras_decided)
+        && (same_hardlinks || !links_decided)
+        && (same_extras || !extras_decided);
+    if !newer_only && (exact || prior || local) {
         if equal {
             report.duplicates += 1;
         } else {
@@ -152,7 +164,7 @@ pub(super) async fn write(c: &Connection, plan: Option<&Plan>, report: &mut Repo
         report.metadata_backfilled += 1;
     }
     c.execute(
-        "UPDATE snapshot_imports SET import_policy_version=1 WHERE application=? AND fingerprint=?",
+        "UPDATE snapshot_imports SET import_policy_version=1,use_hardlinks_version=1,extra_files_version=1 WHERE application=? AND fingerprint=?",
         params![app, report.fingerprint.clone()],
     )
     .await?;

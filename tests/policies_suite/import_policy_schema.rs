@@ -412,7 +412,7 @@ async fn snapshots_policy_defaults_supported_shapes_and_whole_policy_rejection()
         assert_eq!(scalar(&c,"SELECT count(*) FROM import_policies WHERE media_type='tv' AND use_hardlinks=1 AND import_extra_files=0 AND extra_file_extensions='srt' AND revision=1 AND minimum_free_space_mib=100 AND skip_free_space_check_when_importing=0 AND download_client_working_folders='_UNPACK_|_FAILED_' AND locally_edited=0").await?,1);
         let retained = dump(&c, "SELECT * FROM snapshot_records ORDER BY rowid").await?;
         assert!(
-            snapshots::import(&target, Application::Radarr, bytes, false)
+            snapshots::import(&target, Application::Radarr, bytes.clone(), false)
                 .await?
                 .applied
         );
@@ -428,6 +428,22 @@ async fn snapshots_policy_defaults_supported_shapes_and_whole_policy_rejection()
             retained,
             dump(&c, "SELECT * FROM snapshot_records ORDER BY rowid").await?
         );
+        // A snapshot applied before the hardlink setting existed decides it once.
+        let reset = "UPDATE import_policies SET use_hardlinks=1,revision=revision+1 WHERE media_type='movies'";
+        let linked = "SELECT use_hardlinks FROM import_policies WHERE media_type='movies'";
+        c.execute(reset, ()).await?;
+        c.execute("UPDATE snapshot_imports SET use_hardlinks_version=0", ())
+            .await?;
+        let report = snapshots::import(&target, Application::Radarr, bytes.clone(), false).await?;
+        assert!(report.applied);
+        assert_eq!(scalar(&c, linked).await?, 0);
+        c.execute(reset, ()).await?;
+        assert!(
+            !snapshots::import(&target, Application::Radarr, bytes, false)
+                .await
+                .is_ok_and(|report| report.applied)
+        );
+        assert_eq!(scalar(&c, linked).await?, 1);
     }
     let config = "INSERT INTO Config VALUES(1,'SkipFreeSpaceCheckWhenImporting',' True '),(2,'MinimumFreeSpaceWhenImporting','2147483647'),(3,'DownloadClientWorkingFolders',' keep ||尾| '),(4,'PrivateUnknown','PRIVATE_POLICY_SENTINEL');";
     let bytes = source(&s, "supported.db", Application::Sonarr, false, config).await?;

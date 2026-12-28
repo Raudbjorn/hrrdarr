@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatInstant, formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import SearchGrabPanel from './SearchGrabPanel.svelte';
   import type { ApiPage, EvaluatedRelease, Provider, MediaTarget, ReleaseTarget, IndexerContinuation, MediaDomain } from './api.generated';
@@ -39,7 +40,7 @@
   function age(published:string) {
     const minutes=Math.floor((Date.now()-Date.parse(published))/60000);
     if(!Number.isFinite(minutes))return 'Publication date unknown';
-    if(minutes<0)return `Published ${new Date(published).toLocaleString()}`;
+    if(minutes<0)return `Published ${formatInstant(published)}`;
     if(minutes<60)return `${minutes} min ago`;
     if(minutes<1440)return `${Math.floor(minutes/60)} h ago`;
     return `${Math.floor(minutes/1440)} d ago`;
@@ -106,7 +107,7 @@
       <p>Indexer categories: {release.categories.join(', ')||'Not supplied'}. Quality ID: {decision.quality_id??'Unknown'}.</p>
     </details>
   {:else}<p>{decision.disposition==='accept'?'Eligible for this target.':decision.disposition==='reject'?'Rejected.':'Delayed.'}</p>{/if}
-  {#if decision.not_before}<p>Eligible after {new Date(decision.not_before*1000).toLocaleString()}</p>{/if}
+  {#if decision.not_before}<p>Eligible after {formatSeconds(decision.not_before)}</p>{/if}
 {/snippet}
 <section aria-label="Release search" class="release-search">
   <h2>Release search</h2>

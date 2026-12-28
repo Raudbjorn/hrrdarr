@@ -857,6 +857,7 @@ mod tests {
             .unwrap()
         );
         let format = |specifications| Format {
+            revision: String::new(),
             id: 1,
             media_type: MediaDomain::Movies,
             definition: Input {

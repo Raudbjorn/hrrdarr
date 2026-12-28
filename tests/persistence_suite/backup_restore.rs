@@ -1989,7 +1989,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let undo = match name.as_str() {
             "import_extra_files" => {
                 "ALTER TABLE import_policies DROP COLUMN import_extra_files;
-                 ALTER TABLE import_policies DROP COLUMN extra_file_extensions;"
+                 ALTER TABLE import_policies DROP COLUMN extra_file_extensions;
+                 ALTER TABLE snapshot_imports DROP COLUMN extra_files_version;"
             }
             // Restore 0054's trigger, then drop the three columns.
             "import_transfer_default" => {
@@ -2000,7 +2001,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     "DROP TRIGGER scan_import_facts_admit; {}
                      ALTER TABLE downloaded_scan_commands DROP COLUMN prefer_hardlink;
                      ALTER TABLE download_processing_policies DROP COLUMN mode_override;
-                     ALTER TABLE import_policies DROP COLUMN use_hardlinks;",
+                     ALTER TABLE import_policies DROP COLUMN use_hardlinks;
+                     ALTER TABLE snapshot_imports DROP COLUMN use_hardlinks_version;",
                     &source[start..end]
                 );
                 previous_transfer.as_str()

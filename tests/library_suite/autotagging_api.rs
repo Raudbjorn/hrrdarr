@@ -255,15 +255,26 @@ async fn crud_validation_schema_and_tag_protection() -> Result<(), Error> {
         409
     );
     // PUT replaces, then DELETE removes the rule and releases the tag.
+    let mut edit = genre_rule("Renamed", "Horror", &[movie_tag], false);
+    edit["revision"] = rule["revision"].clone();
     let (s, updated) = h
         .call(
             "PUT",
             &format!("/api/v1/movies/autotagging/{id}"),
-            Some(genre_rule("Renamed", "Horror", &[movie_tag], false)),
+            Some(edit.clone()),
         )
         .await;
     assert_eq!(s, 200, "{updated}");
     assert_eq!(updated["name"], "Renamed");
+    let stale = h
+        .call(
+            "PUT",
+            &format!("/api/v1/movies/autotagging/{id}"),
+            Some(edit),
+        )
+        .await;
+    assert_eq!(stale.0, 409);
+    assert_eq!(stale.1["error"]["code"], "settings_changed");
     assert_eq!(
         h.call("GET", "/api/v1/movies/autotagging", None)
             .await

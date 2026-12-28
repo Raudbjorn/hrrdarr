@@ -30,6 +30,7 @@ Example complete update body (the body ID must match the route ID):
 
 ```json
 {
+  "revision": "<saved revision>",
   "id": 20,
   "title": "My remux label",
   "min_size": 35,
@@ -37,6 +38,8 @@ Example complete update body (the body ID must match the route ID):
   "preferred_size": 95
 }
 ```
+
+Every update requires the opaque `revision` returned by the corresponding current definition. A stale row rejects the entire batch with HTTP 409 `settings_changed`. Reload before editing again.
 
 An update replaces title and all three size settings. An omitted size field means
 null, not “keep its previous value.” `title` is required: 1–100 characters,

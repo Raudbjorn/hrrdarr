@@ -381,13 +381,13 @@ export function describeScan(parent: DownloadedScanCommand): string {
 
 /**
  * The reviewed "Scan remaining files" request for a settled tracked scan with incomplete
- * coverage: a NEW identity with the same path, mode, priority and tracked receipt, explicitly
- * naming the settled scan. Never reopens the original inventory. Null when not offered.
+ * coverage: a NEW identity with the same path, priority and tracked receipt, explicitly naming the
+ * settled scan. A tracked auto scan copies, or links if the settled scan did, so auto repeats copy. Never reopens the original inventory. Null when not offered.
  */
 export function successorRequest(parent: DownloadedScanCommand, id: string): Result<PendingScan> | null {
   if (!parent.successor_allowed || !isTerminalScan(parent.status) || parent.coverage.state !== 'incomplete' || !parent.tracked) return null;
   return createPendingScan(parent.media_type, id, {
-    path: parent.path, mode: parent.mode, priority: parent.priority,
+    path: parent.path, mode: parent.mode === 'copy' ? 'auto' : parent.mode, priority: parent.priority,
     providerId: parent.tracked.provider_id, remoteId: parent.tracked.remote_id,
   }, parent.id);
 }

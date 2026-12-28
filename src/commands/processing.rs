@@ -1171,10 +1171,6 @@ async fn hand_to_scan(
     {
         return Err(Error(StatusCode::CONFLICT, "invalid_download_files"));
     }
-    let folder = path.clone();
-    let movable = crate::import::file_task(move || crate::import::can_remove_from(&folder))
-        .await
-        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
     let attempt = item.total_preflight_attempts;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1184,12 +1180,9 @@ async fn hand_to_scan(
         if !same_attempt(&current, item) || !matches!(current.status, ProcessingStatus::Checking) {
             return Ok(());
         }
-        let transfer = match authorization(&tx, &current).await? {
-            ProcessingMode::Move if movable => ProcessingMode::Move,
-            ProcessingMode::Move => ProcessingMode::Copy,
-            mode => mode,
-        };
-        // A scan resolves copy or move. For each copied file it tries a hardlink first.
+        let transfer = authorization(&tx, &current).await?;
+        // A scan resolves copy or move. It tries a hardlink first for each file of a torrent, and
+        // copies each file that cannot be removed from its folder.
         let requested = if matches!(transfer, ProcessingMode::Move) {
             "move"
         } else {

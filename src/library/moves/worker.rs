@@ -8,12 +8,7 @@ async fn commit(c: &Connection, batch: &str, p: &Plan) -> Result<()> {
         // Naming configuration may legitimately change after publication.
         // Bind the commit to the admitted incarnation, owner path and file set.
         if tx.execute("UPDATE library_moves SET phase='complete',error_code=NULL WHERE batch_id=? AND media_type=? AND owner_id=? AND phase='moving'",params![batch,p.media.name(),p.owner]).await?!=1{return Err(changed());}
-        let table=p.media.table();
-        let files=file_table(p.media);
-        let column=p.media.target();
-        if tx.execute(&format!("UPDATE {table} SET path=?1 WHERE id=?2 AND path=?3 AND EXISTS(SELECT 1 FROM library_move_incarnations WHERE media_type=?4 AND owner_id=?2 AND id=?5)"),params![p.destination.as_str(),p.owner,p.source.as_str(),p.media.name(),p.incarnation]).await?!=1{return Err(changed());}
-        let changed_count=tx.execute(&format!("UPDATE {files} SET path=?1||substr(path,length(?2)+1) WHERE {column}=?3 AND substr(path,1,length(?2)+1)=?2||'/'"),params![p.destination.as_str(),p.source.as_str(),p.owner]).await?;
-        if changed_count!=p.files.len() as u64{return Err(changed());}
+        update_paths(&tx,p.media,p.owner,p.incarnation,&p.source,&p.destination,p.files.len()).await?;
         tx.execute("INSERT INTO rename_events(id,kind,media_type,series_id,movie_id,command_id,old_path,new_path) VALUES(?,'folder',?,?,?,?,?,?)",params![Uuid::new_v4().to_string(),p.media.name(),(p.media==Domain::Tv).then_some(p.owner),(p.media==Domain::Movies).then_some(p.owner),batch,p.source.as_str(),p.destination.as_str()]).await?;
         Ok(())
     }.await;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import {clientAttemptLabel,eligibleDownloadClient,indexerScope,isDownloadClient,isIndexer} from './provider-draft';
   import type { ApiPage, Provider, MediaDomain, RssTargetInput, RssCommand, RssCandidate, RssSchedule } from './api.generated';
@@ -81,7 +82,7 @@
       {#if c.status!=='rejected'&&c.status!=='cancelled'}
         {#if c.source.client_id}<p>Selected client {c.source.client_id}</p>
         {:else if c.status==='pending'}<p>Awaiting an eligible download client</p>{/if}
-        {#if c.not_before}<p>Next check {new Date(c.not_before*1000).toLocaleString()}</p>{/if}
+        {#if c.not_before}<p>Next check {formatSeconds(c.not_before)}</p>{/if}
       {/if}
       {#if c.client_attempts.length}<ol aria-label={`Client attempts for ${c.id}`}>{#each c.client_attempts as attempt(attempt.ordinal)}<li>Client {attempt.client_id}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
     </li>
