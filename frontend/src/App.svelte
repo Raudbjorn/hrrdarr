@@ -37,6 +37,7 @@
   import SettingsIndex from './lib/SettingsIndex.svelte';
   import SetupWizard from './lib/SetupWizard.svelte';
   import NotFound from './lib/NotFound.svelte';
+  import { targetLabel as namedTarget } from './lib/target-label';
   import { parseHash, hashFor, importRootHash, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
   import type { QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
@@ -78,14 +79,10 @@
   let healthSettingsRequest = $state<{ domain: MediaDomain; nonce: number } | null>(null);
   let healthSettingsNonce = 0;
   let healthNavigation = $state('');
-  // A receipt's scan link opens that scan in the library view; it never starts or retries anything.
+  // A scan link opens that scan in the library view; it never starts or retries anything.
   let scanRequest = $state<{ domain: MediaDomain; id: string; nonce: number } | null>(null);
   let scanNonce = 0;
-  function openScan(scope: MediaDomain, id: string) {
-    scanOpen = true;
-    scanRequest = { domain: scope, id, nonce: ++scanNonce };
-    navigate('library');
-  }
+  let scanSection: HTMLElement;
   function openHealthSettings(domain: MediaDomain) {
     healthSettingsRequest = { domain, nonce: ++healthSettingsNonce };
     healthNavigation = `Opening ${domain} completed-download settings…`;
@@ -149,7 +146,10 @@
       const nextId = next.kind==='detail' ? next.id : null;
       const changesOwner = next.domain!==domain || nextId!==(selectionOwner?.id??null);
       const closeAdd = adding && (next.kind!=='add'||next.domain!==domain);
-      if ((changesOwner || closeAdd || (next.kind==='add' && !adding)) && libraryLocked) return false;
+      if ((changesOwner || closeAdd || (next.kind==='add' && !adding)) && libraryLocked) {
+        notice='A library change was still in progress, so this page stayed open. Try again when it has finished.';
+        return false;
+      }
       if (closeAdd && (choice || term) && !window.confirm('Discard the current add form?')) return false;
       if (changesOwner && settingsDirty && !window.confirm('Discard unsaved library settings?')) return false;
       if (changesOwner && seasonDirty && !window.confirm('Discard unsaved season changes?')) return false;
@@ -174,6 +174,12 @@
       showView('import-existing');
     } else if (next.kind==='receipt') {
       view='activity';
+    } else if (next.kind==='scan') {
+      // A new tab starts on the default library; follow the link's unless a title or form is open.
+      if (next.domain!==domain && !selectionOwner && !adding && !libraryLocked) changeDomain(next.domain);
+      scanOpen=true;
+      scanRequest={domain:next.domain,id:next.id,nonce:++scanNonce};
+      showView('library');
     } else if (next.kind==='view') {
       showView(next.view);
     } else if (next.kind==='settings-index') {
@@ -185,7 +191,9 @@
     route=next;
     acceptedHash=hash;
     if(location.hash!==hash) history.pushState(null,'',hash);
-    void focusHeading();
+    // The scan panel is far below the page heading.
+    if (next.kind==='scan') void tick().then(()=>scanSection.focus());
+    else void focusHeading();
     return true;
   }
   function applyHash() {
@@ -349,6 +357,12 @@
   let profileVersion = 0;
   let listVersion = 0, detailVersion = 0, searchVersion = 0, alive = true;
   const target: MediaTarget | null = $derived.by(() => selected ? domain === 'movies' ? selected.statistics.file_count === 0 ? {media_type:'movie',id:selected.id} : null : episodeId !== null && episodes.some(e => e.id === episodeId && !e.has_file) ? {media_type:'episode',id:episodeId} : null : null);
+  const searchLabel = $derived.by(() => {
+    if (!selected || !searchTarget) return '';
+    const {title,year}=selected;
+    const episode=episodes.find(e=>e.id===searchTarget!.id);
+    return namedTarget(searchTarget,{title,year,episodes:episode&&searchTarget.media_type==='episode'?[{season:episode.season,number:episode.number,title:episode.title}]:[]});
+  });
   const targetLabel = $derived.by(() => {
     if(!selected)return '';
     if(domain==='movies')return selected.year ? `${selected.title} (${selected.year})` : selected.title;
@@ -721,7 +735,7 @@
   {#if view === 'autotagging'}<AutoTaggingPanel target={autoTagTarget} ontaken={()=>autoTagTarget=null} />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}
   {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
-  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state} onscan={openScan}/></div>{/if}
+  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
   {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
   {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
     {#key view}<SystemDiagnostics {view}/>{/key}
@@ -768,7 +782,7 @@
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
             {#if domain==='tv'}
-              <EpisodePreset bind:value={newPreset} disabled={libraryLocked} />
+              <EpisodePreset bind:value={newPreset} adding disabled={libraryLocked} />
             {:else}
               <label>Minimum availability<select bind:value={newAvailability} disabled={libraryLocked}>
                 {#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}
@@ -799,7 +813,7 @@
           disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
       {/if}
       {#if selected && !detailLoading}
-        <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated files · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
+        <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated {selected.statistics.file_count===1?'file':'files'} · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
         {#if view === 'library'}
@@ -850,7 +864,7 @@
         {:else if selected.statistics.file_count > 0}<p>This movie already has a file association. Initial import will not replace it.</p>
         {:else}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{/if}
         {#if domain === 'movies'}<button onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>Search movie releases</button>{/if}
-        {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} onsettings={openDelay} />{/key}{/if}
+        {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} label={searchLabel} onsettings={openDelay} />{/key}{/if}
       {:else if !detailLoading}<div class="empty">{#if route.kind==='detail'}<h2>Title unavailable</h2><a href={libraryHash(domain)}>Return to Library</a>{:else}<h2>Select a title</h2><p>Review monitoring, inspect episodes and import an existing media file.</p>{/if}</div>{/if}
       {#if fileTarget}<div hidden={view!=='library' || detailLoading || !selected || selected.id!==fileTarget.id || domain!==fileTarget.domain}>
         <MediaFilesPanel target={fileTarget} active={view==='library' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain}
@@ -859,8 +873,7 @@
     </article>
     {#key domain}
       <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
-        {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles}
-        onselect={id=>transition(libraryHash(domain,id))} />
+        {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles} />
     {/key}
   </div>
   </div>
@@ -869,7 +882,7 @@
     <details bind:open={manualOpen}><summary>Manual import</summary>
     <ImportPanel bind:this={importEditor} onrestore={()=>manualOpen=true} {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
     </details>
-    <details bind:open={scanOpen}><summary>Downloaded scan</summary>
+    <details bind:open={scanOpen}><summary bind:this={scanSection}>Downloaded scan</summary>
     <DownloadedScanPanel {domain} active={view==='library'&&scanOpen} request={scanRequest} relatedWrite={scanRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;scanWrite=state;}} oncomplete={refreshAfterScan} />
     </details>
   </div>
@@ -877,10 +890,10 @@
 </div>
 
 <style>
-  :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted),small{color:#596b7b} :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}
+  :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted),small{color:var(--muted, #596b7b)} :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}
   fieldset{display:contents}
   .workspace.overview{grid-template-columns:minmax(0,1fr)}
-  .back-to-list{display:inline-block;margin-bottom:1rem;color:#164f95}
+  .back-to-list{display:inline-block;margin-bottom:1rem;color:var(--link, #164f95)}
   @media(min-width:801px){.workspace>article{grid-area:1/2}.back-to-list{display:none}}
   main>div>details{border:1px solid #cbd5de;background:#fff;padding:.8rem 1rem;margin:.85rem 0}
   .shell{display:grid;grid-template-columns:13rem minmax(0,1fr);min-height:calc(100dvh - 4rem)}

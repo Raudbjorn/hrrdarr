@@ -1,5 +1,5 @@
 <script lang="ts">
- import { confirmation } from './confirmation';
+ import { confirmUnload, confirmation } from './confirmation';
  import {onMount,untrack} from 'svelte';
  import type {MediaDomain,ReleaseProfileCatalog,ReleaseProfile,Provider,Tag,ApiPage} from './api.generated';
  import type {Result,SettingsWriteState} from './api';
@@ -51,6 +51,7 @@
  async function remove(){if(blocked||!catalog||!deleting)return;const target=deleting.id,revision=catalog.revision;await mutate(()=>deleteReleaseProfile(domain,target,revision),'Release profile deleted.');}
  const label=(p:ReleaseProfile)=>p.name===null?`Unnamed profile ${p.id}`:p.name===''?`Empty-name profile ${p.id}`:p.name;
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 <section aria-label="Release profiles"><h2>Release profiles</h2>
 <nav aria-label="Release profile media"><button disabled={busy||uncertain||relatedWrites[domain]!=='idle'} aria-pressed={domain==='tv'} onclick={()=>open('tv')}>TV</button><button disabled={busy||uncertain||relatedWrites[domain]!=='idle'} aria-pressed={domain==='movies'} onclick={()=>open('movies')}>Movies</button></nav>
 <p>Every applicable enabled profile applies. Required terms are alternatives within a profile; all applicable profiles must pass. Any ignored match rejects. Empty include tags or indexers means all; excluded TV tags veto inclusion.</p>

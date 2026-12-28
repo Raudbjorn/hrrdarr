@@ -133,7 +133,7 @@ impl Prepared {
                     &dir,
                     ".",
                     OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
-                    Mode::RUSR | Mode::WUSR | Mode::RGRP,
+                    Mode::from_raw_mode(0o666),
                 )
                 .map_err(|_| unavailable())?
                 .into();
