@@ -66,6 +66,8 @@ In Client downloads, **Mark failed** appears for a completed SABnzbd or NZBGet j
 
 ### Recovering a reserved target
 
+An episode or movie gets at most five automatic replacements within 24 hours. Later failures are recorded as skipped, so that an indexer offering only broken releases cannot use up the connection or the account.
+
 For a disabled or skipped replacement, open the saved client's failure history. **Search for replacement** requests one background search for a monitored and available target on the original indexer and client. Activity offers the same button on the failed row. The search preserves the failed release exclusion, existing title block, client job and files. It does not change the automatic settings.
 
 `POST /api/v1/queue/recover-failure` accepts an `action` of `retry` or `release` (`release` only records the choice, because a failure already frees the target) and a confirmed `receipt` with the same fields as mark-failed. Use the latest `snapshot_command_id` as `receipt.command_id`. The current observation must still show the terminal client failure or manually rejected completion. A missing or ambiguous job, changed client or policy revision, stale snapshot, unknown release identity or competing claim prevents recovery. The operation and its optional search commit together. Repeat submissions return a conflict. Read the saved action, timestamp and optional command ID in failure history after an uncertain response.

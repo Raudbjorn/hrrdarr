@@ -233,6 +233,31 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
     }
 }
 
+/// Automatic replacements of one episode or movie within a day. An indexer that keeps offering broken
+/// releases must not use up the connection or the account. A user can still ask for another.
+const DAILY_REPLACEMENTS: i64 = 5;
+const DAY_SECONDS: i64 = 24 * 60 * 60;
+async fn within_limit(c: &Connection, target: &MediaTarget, timestamp: i64) -> Result<bool> {
+    let (sql, id) = match target {
+        MediaTarget::Movie(id) => ("r.movie_id=?", *id),
+        MediaTarget::Episode(id) => (
+            "EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=r.id AND e.episode_id=?)",
+            *id,
+        ),
+    };
+    let admitted: i64 = c
+        .query(
+            &format!("SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.replacement='admitted' AND f.recovery_action IS NULL AND f.failed_at>? AND {sql}"),
+            params![timestamp - DAY_SECONDS, id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    Ok(admitted < DAILY_REPLACEMENTS)
+}
+
 // One local admission per claim transaction, leaving half the pool for ordinary work.
 // No downloads or network calls run under this lock.
 pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
@@ -262,6 +287,7 @@ pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
     };
     if !row.get::<bool>(7)?
         || !eligible(c, &target, timestamp).await?
+        || !within_limit(c, &target, timestamp).await?
         || !rss::valid_target(c, source, IndexerOperation::Automatic).await?
     {
         c.execute(
@@ -419,6 +445,61 @@ pub(super) async fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn automatic_replacements_of_one_title_stop_after_the_daily_limit() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap();
+        let c = db.connect().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tracked_downloads(id,movie_id);
+          CREATE TABLE rss_candidate_episodes(candidate_id,episode_id);
+          CREATE TABLE download_failures(candidate_id,failed_at,replacement,recovery_action);",
+        )
+        .await
+        .unwrap();
+        let now = 1_800_000_000;
+        for (movie, target) in [
+            (true, MediaTarget::Movie(1)),
+            (false, MediaTarget::Episode(1)),
+        ] {
+            let add = async |id: i64, owner: i64, at: i64, recovery: Option<&str>| {
+                c.execute(
+                    "INSERT INTO tracked_downloads VALUES(?,?)",
+                    params![id, movie.then_some(owner)],
+                )
+                .await
+                .unwrap();
+                if !movie {
+                    c.execute(
+                        "INSERT INTO rss_candidate_episodes VALUES(?,?)",
+                        params![id, owner],
+                    )
+                    .await
+                    .unwrap();
+                }
+                c.execute(
+                    "INSERT INTO download_failures VALUES(?,?,'admitted',?)",
+                    params![id, at, recovery],
+                )
+                .await
+                .unwrap();
+            };
+            for n in 1..DAILY_REPLACEMENTS {
+                add(n, 1, now - n, None).await;
+            }
+            // Another title, an old failure and a user's own retry do not count.
+            add(20, 2, now, None).await;
+            add(21, 1, now - DAY_SECONDS, None).await;
+            add(22, 1, now, Some("retry")).await;
+            assert!(within_limit(&c, &target, now).await.unwrap());
+            add(23, 1, now, None).await;
+            assert!(!within_limit(&c, &target, now).await.unwrap());
+            assert!(within_limit(&c, &target, now + DAY_SECONDS).await.unwrap());
+            c.execute_batch("DELETE FROM tracked_downloads; DELETE FROM rss_candidate_episodes; DELETE FROM download_failures;").await.unwrap();
+        }
+    }
     #[tokio::test]
     async fn replacement_checks_current_monitoring_and_availability_before_network_io() {
         let db = libsql::Builder::new_local(":memory:")
