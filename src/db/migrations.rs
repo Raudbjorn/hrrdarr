@@ -685,4 +685,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "client_tracking",
         include_str!("../../migrations/0182_client_tracking.sql"),
     ),
+    (
+        "collection_first_refresh",
+        include_str!("../../migrations/0183_collection_first_refresh.sql"),
+    ),
 ];
