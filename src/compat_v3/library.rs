@@ -912,6 +912,14 @@ async fn change_folder(
         .map_err(|e| Detail(e.0, e.1, e.2.into()))
 }
 
+fn write_failure(status: StatusCode, code: &str) -> Failure {
+    if code == "database_busy" {
+        Busy
+    } else {
+        Failure(status)
+    }
+}
+
 async fn edit(
     State(app): State<Application>,
     Path(key): Path<String>,
@@ -944,7 +952,7 @@ async fn edit(
         let patch = settings(fields, false)?;
         native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
             .await
-            .map_err(|e| Failure(e.0))?;
+            .map_err(|e| write_failure(e.0, e.1))?;
     }
     Ok((
         StatusCode::ACCEPTED,
@@ -973,7 +981,7 @@ async fn edit_many(
         let patch = settings(fields, true)?;
         native::edit_memberships(app.db.clone(), app.domain, ids.clone(), patch)
             .await
-            .map_err(|e| Failure(e.0))?;
+            .map_err(|e| write_failure(e.0, e.1))?;
     }
     let status = if app.is_tv() || move_files {
         StatusCode::ACCEPTED
@@ -1084,7 +1092,7 @@ async fn season_pass(
     }
     native::edit_tv_monitoring(app.db, edits, preset)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(|e| write_failure(e.0, e.1))?;
     Ok((StatusCode::ACCEPTED, Json(json!({}))))
 }
 
@@ -1124,6 +1132,6 @@ async fn monitor(
     }
     let rows = episodes::set_monitoring(&app.db, ids, monitored, includes)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(|e| write_failure(e.0, e.1))?;
     episode_output(rows, BTreeMap::new(), id)
 }
