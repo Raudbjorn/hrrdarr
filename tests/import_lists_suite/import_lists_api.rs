@@ -386,7 +386,7 @@ async fn custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitori
     let h = Harness::new().await;
     h.meta.show(2001, "Alpha", Some(2019));
     h.meta.show(2002, "Beta", Some(2020));
-    h.meta.show(2003, "Gamma", Some(2021));
+    h.meta.show(2003, "Gamma: Part/1", Some(2021));
     h.sql("INSERT INTO tags(id,media_type,label) VALUES(7,'tv','from-list')")
         .await;
     h.feed.json(
@@ -507,7 +507,7 @@ async fn custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitori
     assert_eq!(h.count("SELECT count(*) FROM series").await, 3);
     assert_eq!(
         h.count(&format!(
-            "SELECT count(*) FROM series WHERE path='{}/Gamma- Part-1'",
+            "SELECT count(*) FROM series WHERE path='{}/Gamma Part-1'",
             root.display()
         ))
         .await,
@@ -600,7 +600,7 @@ async fn movie_list_applies_availability_monitoring_and_exclusions_by_domain() {
     assert_eq!(h.count(&format!("SELECT count(*) FROM library_settings WHERE movie_id IS NOT NULL AND minimum_availability='announced' AND quality_profile_id={}", h.movie_profile)).await, 1);
     assert_eq!(
         h.count(&format!(
-            "SELECT count(*) FROM movies WHERE path='{}/Film One'",
+            "SELECT count(*) FROM movies WHERE path='{}/Film One (2020)'",
             h.dir.join("movies").display()
         ))
         .await,
