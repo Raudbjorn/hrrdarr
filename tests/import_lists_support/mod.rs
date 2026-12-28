@@ -114,6 +114,7 @@ async fn feed_handler(
 pub struct Meta {
     shows: Arc<Mutex<BTreeMap<i64, (String, Option<i64>)>>>,
     movies: Arc<Mutex<BTreeMap<i64, (String, Option<i64>, Option<String>)>>>,
+    pub collections: Arc<Mutex<BTreeMap<i64, Value>>>,
     pub down: Arc<std::sync::atomic::AtomicBool>,
     pub lookups: Arc<Mutex<Vec<String>>>,
     /// Show/movie ids whose detail lookup is recorded and then held until released, so a test can
@@ -192,7 +193,13 @@ async fn meta_movie(State(m): State<Meta>, Path(id): Path<i64>) -> Response {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     match m.movies.lock().unwrap().get(&id) {
-        Some((t, y, i)) => Json(movie_json(id, t, *y, i)).into_response(),
+        Some((t, y, i)) => {
+            let mut movie = movie_json(id, t, *y, i);
+            if let Some(summary) = m.collections.lock().unwrap().get(&id) {
+                movie["collection"] = summary.clone();
+            }
+            Json(movie).into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

@@ -10,7 +10,7 @@ WITH tasks(task,name,media,seconds,due,last,result,version) AS (
         FROM maintenance_schedules
     UNION ALL SELECT 'collections','Refresh collections','movies',?7,
         CASE WHEN EXISTS(SELECT 1 FROM movie_collections WHERE tmdb_id IS NOT NULL)
-          THEN (SELECT max(completed_at)+?7 FROM collection_refresh_commands WHERE started_at IS NOT NULL) END,NULL,NULL,''
+          THEN (SELECT max(completed_at)+?7 FROM collection_refresh_commands WHERE collection_id IS NULL AND started_at IS NOT NULL) END,NULL,NULL,''
     UNION ALL SELECT 'metadata-'||media_type,CASE media_type WHEN 'tv' THEN 'Refresh series' ELSE 'Refresh movies' END,
         media_type,interval_seconds,CASE WHEN run_id IS NULL THEN next_run_at END,started_at,last_result,'' FROM library_refresh_schedules
     UNION ALL SELECT 'recycle-'||media_type,'Clean recycle bin ('||cleanup_days||' days)',media_type,?8,next_cleanup_at,

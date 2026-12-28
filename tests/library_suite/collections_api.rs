@@ -2208,3 +2208,77 @@ async fn member_facts_follow_the_graph_revision_and_an_interrupted_refresh_keeps
     h.finish().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn collection_first_fetch_coalesces_and_can_retry_one_failed_graph() -> Result<(), Error> {
+    let h = idle_harness(None).await?;
+    let c = h.db.connect().await?;
+    c.execute_batch("INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at,started_at,completed_at) VALUES('00000000-0000-0000-0000-000000000001','refresh_collections','manual','succeeded',0,0,0,unixepoch());
+    INSERT INTO movie_collections(id,tmdb_id,title,graph_complete) VALUES(1,800,'Existing',1);").await?;
+    for id in [101, 102] {
+        let title = format!("Saga {id}");
+        h.peer.lock().unwrap()["movie"][id.to_string()] =
+            film(id, &title, 2001, json!({"tmdbId":900,"name":"Saga"}));
+        let (status, body) = h
+            .call(
+                "POST",
+                "/api/v1/movies/lookup",
+                Some(json!({"tmdb_id":id,"path":format!("/library/{title}")})),
+            )
+            .await;
+        assert_eq!(status, 201, "{body}");
+    }
+    let id = h
+        .scalar("SELECT id FROM movie_collections WHERE tmdb_id=900")
+        .await;
+    let path = format!("/api/v1/movies/collections/{id}");
+    let read = || h.call("GET", &path, None);
+    assert_eq!(read().await.1["graph_complete"], false);
+    // A malformed target must never expand a scoped request to the whole library.
+    assert_eq!(
+        h.call(
+            "POST",
+            "/api/v1/movies/collections/refresh-commands",
+            Some(json!({"collection_id":null}))
+        )
+        .await
+        .0,
+        400
+    );
+    let worker =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
+    for _ in 0..4 {
+        worker.step().await.unwrap();
+    }
+    let failed = read().await.1;
+    assert_eq!(failed["refresh_failed"], true, "{failed}");
+    assert_eq!(failed["movies"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_refresh_commands WHERE origin='automatic'")
+            .await,
+        1
+    );
+    h.peer.lock().unwrap()["collection"]["900"] = json!({"tmdbId":900,"name":"Saga","parts":[{"tmdbId":101,"title":"Saga 101","year":2001},{"tmdbId":102,"title":"Saga 102","year":2001},{"tmdbId":103,"title":"Another","year":2002}]});
+    let (status, job) = h
+        .call(
+            "POST",
+            "/api/v1/movies/collections/refresh-commands",
+            Some(json!({"collection_id":id})),
+        )
+        .await;
+    assert_eq!(status, 202, "{job}");
+    assert_eq!(job["collection_id"], id);
+    worker.step().await.unwrap();
+    let saved = read().await.1;
+    assert_eq!(saved["graph_complete"], true, "{saved}");
+    assert_eq!(saved["refresh_failed"], false);
+    assert_eq!(saved["missing_movie_count"], 1);
+    assert_eq!(
+        h.scalar("SELECT refresh_failed FROM movie_collections WHERE id=1")
+            .await,
+        0
+    );
+    Ok(())
+}
