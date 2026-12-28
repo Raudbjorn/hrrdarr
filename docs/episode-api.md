@@ -27,7 +27,7 @@ are rejected rather than using implicit precedence. For example:
 
 List responses are `{items,total,offset,limit}`. Default limit is 100, permitted
 range 1–500; offset is a nonnegative 32-bit integer. Ordering is series ID, season,
-episode number, then ID. Count and page share one read transaction. An explicit
+episode number, then ID. Set `descending=true` to reverse this order before paging. Count and page share one read transaction. An explicit
 ID selector accepts 1–200 distinct positive IDs; it returns matching rows, so
 missing IDs can produce an empty/subset list. A missing detail ID returns 404.
 File selection returns every episode associated with the TV file, including

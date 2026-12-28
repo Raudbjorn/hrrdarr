@@ -159,6 +159,9 @@ pub struct Includes {
 pub struct ListQuery {
     series_id: Option<i64>,
     season: Option<i64>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    descending: bool,
     episode_ids: Option<String>,
     episode_file_id: Option<i64>,
     #[serde(default)]
@@ -225,6 +228,7 @@ pub(crate) async fn fetch(
     mut values: Vec<Value>,
     limit: i64,
     offset: i64,
+    descending: bool,
     includes: &Includes,
 ) -> Result<Vec<Episode>> {
     values.push(Value::Integer(limit));
@@ -239,7 +243,17 @@ pub(crate) async fn fetch(
             "NULL,NULL,NULL,NULL,NULL,NULL,NULL",
         );
     }
-    let mut rows=conn.query(&format!("{select} WHERE {filter} ORDER BY e.series_id,e.season,e.number,e.id LIMIT ? OFFSET ?"),values).await?;
+    let order = if descending {
+        "e.series_id DESC,e.season DESC,e.number DESC,e.id DESC"
+    } else {
+        "e.series_id,e.season,e.number,e.id"
+    };
+    let mut rows = conn
+        .query(
+            &format!("{select} WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?"),
+            values,
+        )
+        .await?;
     let mut items = Vec::new();
     let mut response_bytes = 1024usize;
     while let Some(row) = rows.next().await? {
@@ -393,6 +407,7 @@ async fn list(
         values,
         i64::from(q.limit),
         i64::from(q.offset),
+        q.descending,
         &includes,
     )
     .await?;
@@ -414,6 +429,7 @@ async fn detail(State(db): State<Arc<Database>>, Path(raw): Path<String>) -> Res
             vec![Value::Integer(id)],
             1,
             0,
+            false,
             &Includes {
                 include_series: true,
                 include_episode_file: true,
@@ -486,6 +502,7 @@ pub(crate) async fn set_monitoring(
             values.clone(),
             MAX_IDS as i64,
             0,
+            false,
             &Includes::default(),
         )
         .await?;
@@ -499,7 +516,7 @@ pub(crate) async fn set_monitoring(
             )
             .await?;
         }
-        fetch(&tx, &filter, values, MAX_IDS as i64, 0, &includes).await
+        fetch(&tx, &filter, values, MAX_IDS as i64, 0, false, &includes).await
     }
     .await;
     match result {

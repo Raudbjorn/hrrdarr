@@ -366,7 +366,8 @@ export function addLibrary(domain: MediaDomain, id: number, path: string, settin
 }
 export const findLibraryByExternalId = (domain: MediaDomain, externalId: number) => validId(externalId) ? request<LibraryPage>(`${collection(domain)}?limit=1&${domain === 'tv' ? 'tvdb_id' : 'tmdb_id'}=${externalId}`, undefined, undefined, true) : invalid<LibraryPage>();
 export const updateLibrary = (domain: MediaDomain, id: number, patch: LibraryPatch) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, patch, 'PUT', true) : invalid<LibraryItem>();
-export const listEpisodes = (seriesId: number, offset = 0) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=25&offset=${offset}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
+export const EPISODE_PAGE_SIZE = 25;
+export const listEpisodes = (seriesId: number, offset = 0, descending = false) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=${EPISODE_PAGE_SIZE}&offset=${offset}${descending ? '&descending=true' : ''}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) ? request<string[]>(`/api/v1/movies/${movieId}/alternative-titles`, undefined, undefined, true) : invalid<string[]>();
 /** Descriptive facts of a library movie: titles, overview, certification, ratings and artwork routes. Read-only. */
 export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
