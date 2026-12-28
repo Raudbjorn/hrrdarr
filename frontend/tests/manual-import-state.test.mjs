@@ -203,3 +203,17 @@ test('saved completion suppresses reopening without granting fresh action state'
   for(const invalid of [{completed:'true'},{executionUncertain:true},{fresh:true}])
     bad(state.decodeManualImportReceipt(JSON.stringify(receipt([{...completed,...invalid}]))));
 });
+
+test('manual import warns about conflicting episode, series and movie names but permits opaque filenames',()=>{
+  const episode={media_type:'episode',id:7}, movie={media_type:'movie',id:7};
+  const label='A Show S00E02: Making of';
+  assert.equal(state.importNameMismatch('/tv/A.Show.S01E01.1080p.mkv',episode,label),true);
+  assert.equal(state.importNameMismatch('/tv/A.Show.1x01.mkv',episode,label),true);
+  assert.equal(state.importNameMismatch('/tv/Other.Show.S00E02.mkv',episode,label),true);
+  assert.equal(state.importNameMismatch('/tv/A.Show.S00E02.mkv',episode,label),false);
+  assert.equal(state.importNameMismatch('/tv/S00E02.mkv',episode,label),false);
+  assert.equal(state.importNameMismatch('/movies/Heat.1995.mkv',movie,'Heat (1995)'),false);
+  assert.equal(state.importNameMismatch('/movies/Heat.1995.mkv',movie,'Heat (1986)'),true);
+  assert.equal(state.importNameMismatch('/movies/Heat.1995.mkv',movie,'Other (1995)'),true);
+  assert.equal(state.importNameMismatch('/downloads/Other.S01E01/file.mkv',movie,'Heat (1995)'),false);
+});
