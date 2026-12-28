@@ -1985,7 +1985,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_reconciliation;
         let previous_tracking;
         let undo = match name.as_str() {
-            // 0187 only widens two triggers; restore 0028's and 0054's.
+            // This only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
                     let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
@@ -2000,6 +2000,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     "scan_old_episode_path",
                 );
                 previous_retired_paths.as_str()
+            }
             "member_search" => {
                 let (_, original) = include_str!("../../migrations/0164_movie_discovery_feed.sql")
                     .split_once("DROP TRIGGER collection_search_requests_insert;").unwrap();
