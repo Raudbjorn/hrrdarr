@@ -1463,6 +1463,7 @@ async fn folder_rename_restores_the_folder_when_the_library_refuses_the_new_path
         .unwrap();
     assert_eq!(row.get::<String>(0)?, "rolled_back");
     assert_eq!(row.get::<String>(1)?, "library_state_conflict");
+    drop(row); // An open row keeps this connection on its old snapshot.
     assert!(s.exists("lib/old/media.mkv") && !s.exists("lib/Target"));
     assert_eq!(path_of(&c, "series", 1).await, s.s("lib/old"));
     assert_eq!(
