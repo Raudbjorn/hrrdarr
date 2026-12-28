@@ -890,6 +890,25 @@ impl Dispatcher {
     }
 }
 
+/// The only library whose connections hear about a System health check, or `None` for both.
+/// These three were registered for one library before they moved to System (#466). Telling the
+/// connections of the other one would announce an old problem as new after an upgrade.
+fn health_audience(event: &EventRow) -> Option<MediaDomain> {
+    if event.scope != Scope::System
+        || !matches!(
+            event.kind,
+            EventKind::HealthIssue | EventKind::HealthRestored
+        )
+    {
+        return None;
+    }
+    match event.payload.get("check_key").and_then(Value::as_str) {
+        Some("release_branch" | "sqlite_version") => Some(MediaDomain::Movies),
+        Some("password_reset_token") => Some(MediaDomain::Tv),
+        _ => None,
+    }
+}
+
 /// Notifications that should receive this event, each with the scope that matched: enabled,
 /// scoped to the event domain, trigger flag set, tag scope satisfied. One entry per notification;
 /// when both scopes of a system event match, TV wins.
@@ -957,12 +976,16 @@ pub async fn matching(
             }
             _ => None,
         };
+    let audience = health_audience(event);
     let mut out: Vec<(String, MediaDomain)> = Vec::new();
     for (id, media, on_upgrade, on_delete_upgrade, warnings, implementation) in candidates {
         if out.iter().any(|(seen, _)| *seen == id) {
             continue;
         }
         let domain = MediaDomain::parse(&media).map_err(|_| libsql::Error::InvalidColumnType)?;
+        if audience.is_some_and(|only| only != domain) {
+            continue;
+        }
         // A trigger saved before the event table existed must not deliver an event the
         // implementation drops; another scope of the same notification may still match.
         if !super::catalog::supports(&implementation, domain, event.kind) {

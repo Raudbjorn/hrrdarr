@@ -58,7 +58,7 @@ pub enum HealthEvaluation {
     Failed,
 }
 /// Queued work outranks a recorded error: `last_error` stays exposed, but `Failed`
-/// means nothing is queued to replace it (stale inputs, retries and cancels keep reasons).
+/// means nothing is queued to replace it (stale inputs and retries keep reasons).
 fn evaluation(
     running: bool,
     failed: bool,
@@ -185,7 +185,7 @@ async fn snapshot(
 async fn snapshot_at(c: &Connection, q: Page) -> Result<Json<HealthSnapshot>> {
     let life = lifecycle(c).await?;
     let command = active(c).await?;
-    let mut rows=c.query("SELECT scope,check_key,startup,scheduled,generation,observed_generation,checked_at,observed_epoch,last_error,pending_reasons,due_at,severity,reason,message,wiki_url,compatibility_type FROM health_checks WHERE (?1='all' OR scope=?1) ORDER BY scope,check_key LIMIT 128",[q.scope.text()]).await?;
+    let mut rows=c.query("SELECT scope,check_key,startup,scheduled,generation,observed_generation,checked_at,observed_epoch,last_error,pending_reasons,due_at,severity,reason,message,wiki_url,compatibility_type,(SELECT v.generation FROM health_valid_generations v WHERE v.scope=health_checks.scope AND v.check_key=health_checks.check_key) FROM health_checks WHERE (?1='all' OR scope=?1) ORDER BY scope,check_key LIMIT 128",[q.scope.text()]).await?;
     let mut checks = Vec::new();
     let mut issues = Vec::new();
     let mut pending = Vec::new();
@@ -202,7 +202,9 @@ async fn snapshot_at(c: &Connection, q: Page) -> Result<Json<HealthSnapshot>> {
         let error = r.get::<Option<String>>(8)?;
         let reasons = r.get::<i64>(9)?;
         let severity = r.get::<Option<i64>>(11)?;
-        let current = observed_generation == Some(generation)
+        // A cancelled run advances the generation without making the earlier result obsolete.
+        let current = (observed_generation == Some(generation)
+            || r.get::<Option<i64>>(16)? == Some(generation))
             && observed_epoch == Some(life.epoch)
             && error.is_none()
             && reasons == 0;

@@ -594,7 +594,7 @@ async fn library_root_issue_publishes_and_restores_through_the_engine() {
     let cmd = take(&c, admit(&c, HealthScope::All, 100).await, 100).await;
     // Reasoning: 0077 registers root_folder (both), collection_root_folder (movies) and
     // mount_read_only (both); with the 24 earlier identities every registry member is selected.
-    assert_eq!(cmd.members.len(), 64); // Reasoning: 0181 adds the TV season folder check.
+    assert_eq!(cmd.members.len(), 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     let results = outcomes(&db, &cmd, source.clone()).await;
     publish_outcomes(&c, &cmd, results, 101).await.unwrap();
     assert!(matches!(

@@ -298,10 +298,10 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         (),
     )
     .await?;
-    // Reasoning: 0181 brings the registry to 30 TV identities; every admission retains generation1.
+    // Reasoning: system_health_scope registers installation checks once, which leaves 21 TV identities; every admission retains generation1.
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        30 // Reasoning: 0181 adds the TV season folder check.
+        21 // Reasoning: system_health_scope registers installation checks once.
     );
     assert_eq!(
         scalar(
@@ -309,7 +309,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_command_checks WHERE admitted_generation=1"
         )
         .await?,
-        30, // Reasoning: 0181 adds the TV season folder check.
+        21, // Reasoning: system_health_scope registers installation checks once.
         "later dirty generation is not cancellation ownership"
     );
     c.execute(
@@ -377,6 +377,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         "full startup membership required"
     );
     member(&c, &grace, "movies").await?;
+    member(&c, &grace, "system").await?;
     c.execute(
         "UPDATE health_lifecycle SET epoch=?",
         [uuid::Uuid::new_v4().to_string()],
@@ -395,6 +396,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
     let current_grace = enqueue(&c).await?;
     member(&c, &current_grace, "tv").await?;
     member(&c, &current_grace, "movies").await?;
+    member(&c, &current_grace, "system").await?;
     c.execute(
         "UPDATE health_commands SET is_grace=1 WHERE id=?",
         [current_grace.clone()],
@@ -472,7 +474,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_checks WHERE scope='movies' AND severity=0"
         )
         .await?,
-        34 // Reasoning: 0153 adds ten movie checks.
+        24 // Reasoning: 0153 adds ten movie checks; system_health_scope moves ten to System.
     );
     assert!(
         c.execute(
@@ -483,8 +485,8 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         .is_err(),
         "byte ceiling, not scalar count"
     );
-    // Reasoning: 0181 brings the registry to 64 rows, leaving 64 slots within the 128 cap.
-    for i in 0..64 {
+    // Reasoning: system_health_scope registers installation checks once, leaving 72 slots within the 128 cap.
+    for i in 0..72 {
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system',?,0,0,'FutureCheck')",[format!("check_{i}")]).await?;
     }
     assert!(c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)VALUES('system','overflow',0,0,'FutureCheck')",()).await.is_err());
@@ -503,7 +505,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
     );
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM health_command_checks").await?,
-        3840 // Reasoning: 0181 gives 30 TV identities per retained command (128 * 30).
+        2688 // Reasoning: system_health_scope registers installation checks once, so a retained command has 21 TV identities (128 * 21).
     );
     // Migration43 requires explicit attempt provenance on all new diagnostic events.
     let event_command = uuid::Uuid::new_v4().to_string();
@@ -787,7 +789,7 @@ async fn health_communication_upgrade_rollback_reopen_and_attempt_identity() -> 
         assert_eq!(version(&c).await?, crate::db::latest_schema_version());
         assert_eq!(rows(&c, "health_transitions").await?, before);
         assert_eq!(rows(&c, "sqlite_sequence").await?, sequence);
-        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 64); // Reasoning: 0181 adds the TV season folder check.
+        assert_eq!(scalar(&c, "SELECT count(*) FROM health_checks").await?, 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     }
     Ok(())
 }
@@ -968,7 +970,24 @@ async fn health_readiness_upgrade_rollback_keeps_pending_membership_and_settings
     for _ in 0..2 {
         let db = Database::open_local(&path).await?;
         let c = db.connect().await?;
-        assert_eq!(rows(&c, "health_command_checks").await?, members);
+        // system_health_scope moves checks of the installation, and their pending members, to System.
+        let moved = rows(&c, "health_checks WHERE scope='system'").await?;
+        let expected: Vec<_> = members
+            .iter()
+            .cloned()
+            .map(|mut row| {
+                if moved.iter().any(|check| check[1] == row[2]) {
+                    row[1] = libsql::Value::Text("system".into());
+                }
+                row
+            })
+            .collect();
+        let actual = rows(&c, "health_command_checks").await?;
+        assert_eq!(actual.len(), expected.len());
+        assert!(
+            expected.iter().all(|row| actual.contains(row)),
+            "{actual:?}"
+        );
         assert_eq!(rows(&c, "naming_settings").await?, settings);
         assert_eq!(scalar(&c,"SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key IN ('ptp_old_settings','movie_folder_naming') AND generation=0 AND startup=1 AND scheduled=1 AND observed_generation IS NULL").await?,2);
         integrity(&c).await?;

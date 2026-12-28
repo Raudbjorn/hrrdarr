@@ -128,7 +128,8 @@ fn issue(
     reason: &str,
     message: &str,
 ) -> HealthIssue {
-    let app = if id.scope == HealthScope::Tv {
+    // Radarr documents every one of these but the reset token.
+    let app = if id.check_key == "password_reset_token" {
         "sonarr"
     } else {
         "radarr"
@@ -177,7 +178,7 @@ fn token_severity(len: usize, reset: bool) -> Option<HealthSeverity> {
 }
 
 pub(super) async fn reset(c: &Connection, id: &HealthIdentity, now: i64) -> Outcome {
-    if id.scope != HealthScope::Tv {
+    if id.scope != HealthScope::System {
         return Err("check_failed");
     }
     let active = c
@@ -345,7 +346,7 @@ async fn ping(url: &Url, proxy: Option<&Url>) -> Result<(u16, Option<i64>), ()> 
 
 impl Probes {
     pub(super) async fn evaluate(&self, db: &Database, id: &HealthIdentity) -> Outcome {
-        if !matches!(id.scope, HealthScope::Tv | HealthScope::Movies) {
+        if id.scope != HealthScope::System {
             return Err("check_failed");
         }
         let defaults = Settings::default();
@@ -380,7 +381,7 @@ impl Probes {
                         )
                     })
             }
-            "release_branch" if id.scope == HealthScope::Movies => settings
+            "release_branch" => settings
                 .branch
                 .as_deref()
                 .filter(|value| !branch_valid(value))
@@ -393,7 +394,7 @@ impl Probes {
                         "The configured movie release branch is not master, develop or nightly.",
                     )
                 }),
-            "sqlite_version" if id.scope == HealthScope::Movies => (cfg!(target_os = "linux")
+            "sqlite_version" => (cfg!(target_os = "linux")
                 && !sqlite_supported(&db.storage_engine().sqlite_version)?)
             .then(|| {
                 issue(

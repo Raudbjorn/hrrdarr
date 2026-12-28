@@ -202,6 +202,37 @@ async fn misplaced_data(db: &Database) -> Result<bool, &'static str> {
         .map_err(|_| "check_failed")
 }
 
+/// Checks of the host itself, independent of either library.
+pub(super) async fn installation(
+    db: &Database,
+    id: &HealthIdentity,
+) -> Result<Option<HealthIssue>, &'static str> {
+    let (found, compatibility, message, anchor) = match id.check_key.as_str() {
+        "app_data_location" => (
+            misplaced_data(db).await?,
+            "AppDataLocationCheck",
+            "The application database is inside the installation directory. Keep application data in a separate location before replacing the installation.",
+            "appdata-location",
+        ),
+        "allowed_hosts" => (
+            db.unfiltered_host
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "AllowedHostsCheck",
+            "This host allows requests without authentication or host filtering. Configure HRRDARR_ALLOWED_HOSTS and restart the application.",
+            "allowed-hosts",
+        ),
+        _ => return Err("check_failed"),
+    };
+    Ok(found.then(|| HealthIssue {
+        identity: id.clone(),
+        severity: HealthSeverity::Warning,
+        reason: id.check_key.clone(),
+        message: message.into(),
+        wiki_url: format!("https://wiki.servarr.com/radarr/system#{anchor}"),
+        compatibility_type: compatibility.into(),
+    }))
+}
+
 pub(super) async fn evaluate(
     db: &Database,
     client: &RefreshClient,
@@ -214,21 +245,6 @@ pub(super) async fn evaluate(
     };
     let c = db.connect().await.map_err(|_| "storage_error")?;
     let (severity, compatibility, reason, message, anchor) = match id.check_key.as_str() {
-        "app_data_location" => {
-            if !misplaced_data(db).await? {
-                return Ok(None);
-            }
-            (HealthSeverity::Warning,"AppDataLocationCheck","app_data_location","The application database is inside the installation directory. Keep application data in a separate location before replacing the installation.".to_owned(),"appdata-location")
-        }
-        "allowed_hosts" => {
-            if !db
-                .unfiltered_host
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
-                return Ok(None);
-            }
-            (HealthSeverity::Warning,"AllowedHostsCheck","allowed_hosts","This host allows requests without authentication or host filtering. Configure HRRDARR_ALLOWED_HOSTS and restart the application.".to_owned(),"allowed-hosts")
-        }
         "ptp_old_settings" if media == "movies" && client.matches_database(db) => {
             if !outdated_ptp(&c, client).await? {
                 return Ok(None);

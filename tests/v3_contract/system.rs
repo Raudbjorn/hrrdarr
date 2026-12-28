@@ -72,6 +72,9 @@ async fn check(tv: bool) -> Result<(), Error> {
         let changed=connection.execute("UPDATE health_checks SET severity=2,reason='fixture',message=?,wiki_url='https://example.invalid/health',observed_generation=generation,observed_epoch='11111111-1111-4111-8111-111111111111',checked_at=1 WHERE scope=? AND check_key='completed_download_handling'",[media,media]).await?;
         assert_eq!(changed, 1);
     }
+    // An installation problem is stored once and concerns both applications.
+    let changed=connection.execute("UPDATE health_checks SET severity=3,reason='system_time',message='clock',wiki_url='https://example.invalid/health',observed_generation=generation,observed_epoch='11111111-1111-4111-8111-111111111111',checked_at=1 WHERE check_key='system_time'",()).await?;
+    assert_eq!(changed, 1);
     connection.execute_batch("INSERT INTO release_profiles(id,media_type,name,enabled,required_json,ignored_json,air_date_restriction,air_date_grace_period_days,allow_season_pack_without_all_episodes_aired) VALUES(11,'tv','series',1,'[\"web\"]','[]',1,3,0); INSERT INTO release_profiles(id,media_type,name,enabled,required_json,ignored_json) VALUES(12,'movies','films',1,'[\"disc\"]','[]');").await?;
     let router = Router::new()
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
@@ -241,11 +244,14 @@ async fn check(tv: bool) -> Result<(), Error> {
     }
 
     let issues = response(&client, &format!("{api}/health"), 200).await;
-    assert_eq!(issues.as_array().unwrap().len(), 1);
-    assert_eq!(issues[0]["message"], domain);
-    assert_eq!(issues[0]["type"], "warning");
-    assert_eq!(issues[0]["source"], "ImportMechanismCheck");
-    assert_eq!(issues[0]["wikiUrl"], "https://example.invalid/health");
+    let issues = issues.as_array().unwrap();
+    assert_eq!(issues.len(), 2);
+    let found = |name: &str| issues.iter().find(|issue| issue["source"] == name).unwrap();
+    let domain_issue = found("ImportMechanismCheck");
+    assert_eq!(domain_issue["message"], domain);
+    assert_eq!(domain_issue["type"], "warning");
+    assert_eq!(domain_issue["wikiUrl"], "https://example.invalid/health");
+    assert_eq!(found("SystemTimeCheck")["message"], "clock");
     let disks = response(&client, &format!("{api}/diskspace"), 200).await;
     // Both trees use the same underlying device. Filtering after deduplication
     // would leak the first tree or produce an empty movie inventory.

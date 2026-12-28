@@ -773,6 +773,13 @@ CREATE TABLE "health_transitions" (
  UNIQUE(event_id),
  UNIQUE(command_id,command_attempt,scope,check_key,kind,in_grace)
 );
+CREATE TABLE health_valid_generations (
+ scope TEXT NOT NULL,
+ check_key TEXT NOT NULL,
+ generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation BETWEEN 0 AND 9007199254740991),
+ PRIMARY KEY(scope,check_key),
+ FOREIGN KEY(scope,check_key) REFERENCES health_checks(scope,check_key) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE host_preferences (
     id INTEGER PRIMARY KEY CHECK(id=1),
     revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
@@ -3280,9 +3287,9 @@ END;
 CREATE TRIGGER credential_health_rotate AFTER UPDATE OF revision ON application_credentials
 WHEN NEW.revision<>OLD.revision BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
-   SELECT 1 FROM health_checks WHERE check_key='api_key' AND (NEW.application='native' OR scope=CASE NEW.application WHEN 'sonarr' THEN 'tv' ELSE 'movies' END) AND generation=9007199254740991);
+   SELECT 1 FROM health_checks WHERE scope='system' AND check_key='api_key' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
- WHERE check_key='api_key' AND (NEW.application='native' OR scope=CASE NEW.application WHEN 'sonarr' THEN 'tv' ELSE 'movies' END) AND generation<9007199254740991;
+ WHERE scope='system' AND check_key='api_key' AND generation<9007199254740991;
 END;
 CREATE TRIGGER custom_filter_limit BEFORE INSERT ON custom_filters
 WHEN (SELECT count(*) FROM custom_filters WHERE media_type = NEW.media_type) >= 256
@@ -5146,9 +5153,9 @@ BEGIN
 END;
 CREATE TRIGGER reset_health_consumed AFTER DELETE ON administrator_reset BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
-   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='password_reset_token' AND generation=9007199254740991);
+   SELECT 1 FROM health_checks WHERE scope='system' AND check_key='password_reset_token' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
- WHERE scope='tv' AND check_key='password_reset_token' AND generation<9007199254740991;
+ WHERE scope='system' AND check_key='password_reset_token' AND generation<9007199254740991;
 END;
 CREATE TRIGGER retire_custom_formats_id AFTER DELETE ON custom_formats WHEN OLD.id > 0 BEGIN
     INSERT INTO retired_resource_ids(resource, high_water) VALUES ('custom_formats', OLD.id)

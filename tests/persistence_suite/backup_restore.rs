@@ -1981,6 +1981,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_detail_facts;
         let previous_episode_file_delete;
         let previous_retired_paths;
+        let previous_health_scope;
         let previous_download_events;
         let previous_reconciliation;
         let previous_tracking;
@@ -1988,6 +1989,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_transfer;
         let previous_owners;
         let undo = match name.as_str() {
+            "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
+                ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
             // This only narrows two triggers; restore 0102's.
@@ -2039,8 +2042,28 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
                 ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
                 ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",
-            "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
-                ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
+            // Merge per-library registrations; restore 0136's and 0153's rows and triggers.
+            "system_health_scope" => {
+                let source = include_str!("../../migrations/0153_domain_health.sql");
+                let trigger = |name: &str| {
+                    let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
+                    &source[start..start + source[start..].find("\nEND;").unwrap() + 5]
+                };
+                previous_health_scope = format!(
+                    "DROP TABLE health_valid_generations;
+                    DROP TRIGGER credential_health_rotate; DROP TRIGGER reset_health_consumed;
+                    INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type)
+                     SELECT d.scope,h.check_key,h.startup,h.scheduled,h.compatibility_type FROM health_checks h
+                     JOIN (SELECT 'tv' AS scope UNION ALL SELECT 'movies') d WHERE h.scope='system'
+                     AND NOT (d.scope='tv' AND h.check_key IN ('sqlite_version','release_branch'))
+                     AND NOT (d.scope='movies' AND h.check_key='password_reset_token');
+                    DELETE FROM health_checks WHERE scope='system';
+                    {} {}",
+                    trigger("credential_health_rotate"),
+                    trigger("reset_health_consumed"),
+                );
+                &previous_health_scope
+            }
             // This only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {

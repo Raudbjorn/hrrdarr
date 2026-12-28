@@ -219,6 +219,81 @@ async fn health_selected_publication_union_retry_cancel_and_generation_fences() 
         0
     );
 }
+/// Cancelling takes the request back: nothing was evaluated, so nothing failed.
+#[tokio::test]
+async fn health_cancel_returns_to_the_earlier_result() {
+    let (_s, _db, c) = fixture().await;
+    init(&c, 100).await;
+    let id = admit(&c, HealthScope::All, 101).await;
+    let cmd = take(&c, id, 101).await;
+    publish(
+        &c,
+        &cmd,
+        Ok(vec![warning(&cmd.members[0], "kept"), None]),
+        102,
+    )
+    .await
+    .unwrap();
+    const VALID: &str = "SELECT count(*) FROM health_checks WHERE generation=max(observed_generation,coalesce((SELECT v.generation FROM health_valid_generations v WHERE v.scope=health_checks.scope AND v.check_key=health_checks.check_key),0)) AND checked_at=102 AND last_error IS NULL AND pending_reasons=0 AND due_at IS NULL";
+    assert_eq!(count(&c, VALID).await, 2);
+    let stop = async |id, at| {
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        cancel(&tx, id, at).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    // Queued, then running, then queued again: the earlier results stay valid every time.
+    stop(admit(&c, HealthScope::All, 103).await, 104).await;
+    assert_eq!(count(&c, VALID).await, 2);
+    let id = admit(&c, HealthScope::All, 105).await;
+    take(&c, id, 106).await;
+    stop(id, 107).await;
+    assert_eq!(count(&c, VALID).await, 2);
+    stop(admit(&c, HealthScope::All, 108).await, 109).await;
+    assert_eq!(count(&c, VALID).await, 2);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE severity=2 AND message='kept'"
+        )
+        .await,
+        1
+    );
+    // Requests combined into one batch each advance the generation.
+    admit(&c, HealthScope::All, 109).await;
+    admit(&c, HealthScope::All, 109).await;
+    stop(admit(&c, HealthScope::All, 109).await, 110).await;
+    assert_eq!(count(&c, VALID).await, 2);
+    // A changed input makes the result stale, and cancelling later requests cannot revive it.
+    dirty(&c, HealthScope::Tv, 110).await;
+    for at in [111, 113] {
+        stop(admit(&c, HealthScope::All, at).await, at + 1).await;
+        assert_eq!(count(&c, VALID).await, 1);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM health_checks WHERE last_error IS NOT NULL"
+            )
+            .await,
+            0
+        );
+    }
+    // An error from a real attempt is still an error after the retry is cancelled.
+    let id = admit(&c, HealthScope::Movies, 115).await;
+    let cmd = take(&c, id, 115).await;
+    publish(&c, &cmd, Err("check_timeout"), 116).await.unwrap();
+    stop(id, 117).await;
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE scope='movies' AND last_error='check_timeout'"
+        )
+        .await,
+        1
+    );
+}
 #[tokio::test]
 async fn health_grace_recheck_restores_previous_payload_and_announces_once() {
     let (_s, _db, c) = fixture().await;
@@ -660,7 +735,7 @@ async fn health_unselected_cached_issue_announced_at_grace_without_freshness_cla
     assert_eq!(count(&c,"SELECT count(*) FROM health_transitions WHERE scope='system' AND in_grace=0 AND kind='issue'").await,1);
     assert_eq!(
         c.query(
-            "SELECT observed_epoch FROM health_checks WHERE scope='system'",
+            "SELECT observed_epoch FROM health_checks WHERE check_key='unselected_fixture'",
             ()
         )
         .await
@@ -814,7 +889,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
     for attempt in 1..=3 {
         let cmd = take(&c, id, 110 + attempt * 10).await;
         // Reasoning: registry now contains nine checks per domain (0050 adds indexer_status/indexer_failures); retry must retain all eighteen.
-        assert_eq!(cmd.members.len(), 64); // Reasoning: 0181 adds the TV season folder check.
+        assert_eq!(cmd.members.len(), 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
         assert_eq!(i64::from(cmd.attempts), attempt);
         publish_outcomes(&c, &cmd, mixed(&cmd, attempt != 2), 111 + attempt * 10)
             .await
@@ -828,7 +903,7 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
                 "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
             )
             .await,
-            if attempt < 3 { 64 } else { 0 } // Reasoning: 0181 adds the TV season folder check.
+            if attempt < 3 { 56 } else { 0 } // Reasoning: system_health_scope registers installation checks once (64 -> 56).
         );
         assert_eq!(
             lifecycle(&c).await.unwrap().last_batch_completed_at,
@@ -881,7 +956,7 @@ async fn communication_partial_grace_exhaustion_preserves_other_reasons_and_late
             "SELECT count(*) FROM health_checks WHERE pending_reasons=1"
         )
         .await,
-        64 // Reasoning: 0181 adds the TV season folder check.
+        56 // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     );
     tick(&c, 1032).await;
     let ordinary = take(&c, active(&c).await.unwrap().unwrap().id, 1032).await;
@@ -944,7 +1019,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
     let id = admit(&c, HealthScope::All, 100).await;
     let cmd = take(&c, id, 100).await;
     // Reasoning: the full registry now has twenty members (0051 adds one client backoff check per domain), so every member needs an outcome.
-    publish(&c, &cmd, Ok(vec![None; 64]), 101).await.unwrap(); // Reasoning: 0181 adds the TV season folder check.
+    publish(&c, &cmd, Ok(vec![None; 56]), 101).await.unwrap(); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     for at in 200..212 {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -998,7 +1073,7 @@ async fn communication_status_deadline_rollback_and_whole_attempt_invalidation()
             "SELECT count(*) FROM health_checks WHERE pending_reasons>0"
         )
         .await,
-        64 // Reasoning: 0181 adds the TV season folder check.
+        56 // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     );
 }
 
@@ -1095,7 +1170,7 @@ async fn communication_real_tv_and_all_failure_is_visible_despite_cdh_failure() 
 async fn communication_aggregate_deadline_retains_completed_results_and_releases_probe() {
     let (_scratch, db, c) = fixture_all().await;
     init(&c, 100).await;
-    // A later registered fixture must remain explicitly unevaluated at aggregate expiry.
+    // A later registered fixture is never attempted, so it must not count as failed (#466).
     c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type) VALUES('tv','zzz_unvisited_fixture',1,1,'Fixture')",()).await.unwrap();
 
     let entered = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -1136,7 +1211,15 @@ async fn communication_aggregate_deadline_retains_completed_results_and_releases
     );
     assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='download_client_communication' AND severity=0 AND last_error IS NULL").await,1);
     assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='completed_download_handling' AND observed_generation IS NULL AND last_error='check_timeout'").await,1);
-    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE check_key='zzz_unvisited_fixture' AND observed_generation IS NULL AND last_error='check_timeout'").await,1);
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE check_key='zzz_unvisited_fixture' AND observed_generation IS NULL AND last_error IS NULL AND pending_reasons!=0").await,1);
+    // Cancelling the retry keeps it that way.
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await
+        .unwrap();
+    cancel(&tx, id, 200).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE check_key='zzz_unvisited_fixture' AND last_error IS NULL AND pending_reasons=0").await,1);
     // The deadline-dropped CDH future releases the same-provider permit.
     assert!(matches!(
         super::detectors::evaluate_communication(&db, &client, MediaDomain::Tv).await,
@@ -1195,7 +1278,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
             "SELECT count(*) FROM health_checks WHERE scope='tv' AND pending_reasons>0"
         )
         .await,
-        30 // Reasoning: 0181 adds the TV season folder check.
+        21 // Reasoning: system_health_scope leaves only the checks that can differ for TV.
     );
     assert_eq!(
         count(
@@ -1216,7 +1299,7 @@ async fn communication_partial_settlement_rollback_and_new_generation_cancel() {
     tick(&c, 106).await;
     let next = active(&c).await.unwrap().unwrap();
     assert_ne!(next.id, id);
-    assert_eq!(next.members.len(), 30); // Reasoning: 0181 adds the TV season folder check.
+    assert_eq!(next.members.len(), 21); // Reasoning: system_health_scope leaves only the checks that can differ for TV.
     assert!(
         next.members
             .iter()
@@ -1523,7 +1606,7 @@ async fn indexer_marker_state(c: &Connection) -> Vec<(String, String, i64, i64, 
 async fn indexer_configuration_marker_is_scoped_transactional_and_debounced() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 64); // Reasoning: 0181 adds the TV season folder check.
+    assert_eq!(initial.len(), 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(indexer_configuration_changed(&c, media).await.is_err());
     }
@@ -1595,7 +1678,7 @@ async fn indexer_configuration_exhaustion_preflights_all_keys_and_rolls_back_aut
             .await
             .unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 64); // Reasoning: 0181 adds the TV season folder check.
+        assert_eq!(before.len(), 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -1719,7 +1802,7 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
 async fn indexer_client_marker_scoped_transaction_and_rollback() {
     let (_scratch, _db, c) = fixture_all().await;
     let initial = indexer_marker_state(&c).await;
-    assert_eq!(initial.len(), 64); // Reasoning: 0181 adds the TV season folder check.
+    assert_eq!(initial.len(), 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
     for media in [MediaDomain::Tv, MediaDomain::Movies] {
         assert!(
             indexer_client_configuration_changed(&c, media)
@@ -1831,7 +1914,7 @@ async fn indexer_client_marker_exhaustion_rolls_back_binding_authority() {
         .unwrap();
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,generation,compatibility_type) VALUES(?,'indexer_download_client',1,1,?,'IndexerDownloadClientCheck')",params![scope,MAX_INTEGER]).await.unwrap();
         let before = indexer_marker_state(&c).await;
-        assert_eq!(before.len(), 64); // Reasoning: 0181 adds the TV season folder check.
+        assert_eq!(before.len(), 56); // Reasoning: system_health_scope registers installation checks once (64 -> 56).
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -2634,6 +2717,39 @@ async fn drain_deliveries(
         .await
         .unwrap();
     out
+}
+/// #466: a check that moved to System keeps notifying only the connections it always notified.
+#[tokio::test]
+async fn system_checks_keep_the_notification_audience_they_had() {
+    let (_s, db, c) = fixture_all().await;
+    let db = std::sync::Arc::new(db);
+    c.execute_batch(&format!(
+        "INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES('{ALL_TARGET}','TV','webhook','{{}}',1,1),('{ERROR_TARGET}','movies','webhook','{{}}',1,1);
+        INSERT INTO notification_scopes(notification_id,media_type,on_health_issue,on_health_restored,include_health_warnings) VALUES('{ALL_TARGET}','tv',1,1,1),('{ERROR_TARGET}','movies',1,1,1);"
+    ))
+    .await
+    .unwrap();
+    for (key, expected) in [
+        ("release_branch", &["movies"][..]),
+        ("sqlite_version", &["movies"]),
+        ("password_reset_token", &["tv"]),
+        ("system_time", &["tv", "movies"]),
+    ] {
+        for kind in ["health_issue", "health_restored"] {
+            c.execute(
+                "INSERT INTO notification_events(kind,scope,payload_json,created_at) VALUES(?,'system',json_object('check_key',?,'severity',3,'message','x'),1)",
+                params![kind, key],
+            )
+            .await
+            .unwrap();
+            let told: Vec<_> = drain_deliveries(&db, &c)
+                .await
+                .into_iter()
+                .map(|(_, media, ..)| media)
+                .collect();
+            assert_eq!(told, expected, "{key} {kind}");
+        }
+    }
 }
 fn observed(
     cmd: &HealthCommand,
@@ -3478,7 +3594,6 @@ async fn deployment_health_uses_effective_host_identity_and_scoped_sanitized_war
     use std::sync::Arc;
     let (_scratch, db, _c) = fixture_all().await;
     let db = Arc::new(db);
-    let (_, client) = crate::providers::router_with_refresh(db.clone(), None);
     let bound = "127.0.0.1:8912".parse().unwrap();
     assert!(HostConfig::from_values(None, Some("*")).is_err());
     for (hosts, installed, warning) in [
@@ -3496,18 +3611,16 @@ async fn deployment_health_uses_effective_host_identity_and_scoped_sanitized_war
             .apply_with_identity(axum::Router::new(), bound, db.clone())
             .await
             .unwrap();
-        for scope in [HealthScope::Tv, HealthScope::Movies] {
-            let check = HealthIdentity {
-                scope,
-                check_key: "allowed_hosts".into(),
-            };
-            let issue = discovery::evaluate(&db, &client, &check).await.unwrap();
-            assert_eq!(issue.is_some(), warning);
-            if let Some(issue) = issue {
-                assert_eq!(issue.severity, HealthSeverity::Warning);
-                assert_eq!(issue.identity, check);
-                assert!(!issue.message.contains("127.0.0.1"));
-            }
+        let check = HealthIdentity {
+            scope: HealthScope::System,
+            check_key: "allowed_hosts".into(),
+        };
+        let issue = discovery::installation(&db, &check).await.unwrap();
+        assert_eq!(issue.is_some(), warning);
+        if let Some(issue) = issue {
+            assert_eq!(issue.severity, HealthSeverity::Warning);
+            assert_eq!(issue.identity, check);
+            assert!(!issue.message.contains("127.0.0.1"));
         }
     }
 }
@@ -3565,7 +3678,7 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
     .await
     .unwrap();
     let reset = HealthIdentity {
-        scope: HealthScope::Tv,
+        scope: HealthScope::System,
         check_key: "password_reset_token".into(),
     };
     assert_eq!(
@@ -3583,7 +3696,7 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
     assert!(deployment::reset(&c, &other, 199).await.is_err());
     init(&c, 100).await;
     let cmd = take(&c, admit(&c, HealthScope::All, 100).await, 100).await;
-    assert_eq!(cmd.members.len(), 6);
+    assert_eq!(cmd.members.len(), 4);
     deployment::release_checked(&db, true).await.unwrap();
     let generations = count(
         &c,
@@ -3599,7 +3712,7 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
         .await,
         generations
     );
-    publish(&c, &cmd, Ok(vec![None; 6]), 101).await.unwrap();
+    publish(&c, &cmd, Ok(vec![None; 4]), 101).await.unwrap();
     assert_eq!(
         read(&c, cmd.id).await.unwrap().error_code.as_deref(),
         Some("stale_inputs")
@@ -3614,8 +3727,8 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
     );
     deployment::release_checked(&db, false).await.unwrap();
     let cmd = take(&c, admit(&c, HealthScope::All, 150).await, 150).await;
-    publish(&c, &cmd, Ok(vec![None; 6]), 151).await.unwrap();
-    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE severity=1 AND scope='tv' AND check_key='password_reset_token'").await,1);
+    publish(&c, &cmd, Ok(vec![None; 4]), 151).await.unwrap();
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE severity=1 AND scope='system' AND check_key='password_reset_token'").await,1);
     tick(&c, 199).await;
     assert!(active(&c).await.unwrap().is_none());
     tick(&c, 200).await;
@@ -3626,7 +3739,7 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
     publish(&c, &cmd, Ok(vec![None]), 200).await.unwrap();
     assert_eq!(count(&c,"SELECT count(*) FROM health_transitions WHERE kind='restored' AND check_key='password_reset_token'").await,1);
     c.execute("UPDATE application_credentials SET revision=1,key_digest=lower(hex(zeroblob(32))) WHERE application='sonarr'",()).await.unwrap();
-    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='api_key' AND pending_reasons=8").await,1);
+    assert_eq!(count(&c,"SELECT count(*) FROM health_checks WHERE scope='system' AND check_key='api_key' AND pending_reasons=8").await,1);
     assert_eq!(
         count(
             &c,
@@ -3662,7 +3775,7 @@ async fn deployment_invalidation_expiry_scheduling_and_recovery() {
             "SELECT count(*) FROM health_checks WHERE pending_reasons&2<>0"
         )
         .await,
-        5
+        3 // Each installation check once; the SQLite version is not scheduled.
     );
     assert_eq!(
         count(

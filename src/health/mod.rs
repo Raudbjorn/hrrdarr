@@ -325,6 +325,24 @@ async fn mark(
         .filter(|v| *v <= MAX_INTEGER)
         .ok_or_else(invariant)?;
     for k in keys {
+        if reason != CONFIG {
+            // A request changes no input, so a result that is valid now stays valid, however many
+            // requests are combined before the run or its cancellation.
+            c.execute(
+                "INSERT INTO health_valid_generations(scope,check_key,generation)
+                 SELECT h.scope,h.check_key,h.generation+1 FROM health_checks h
+                 LEFT JOIN health_valid_generations v ON v.scope=h.scope AND v.check_key=h.check_key
+                 WHERE h.scope=?1 AND h.check_key=?2 AND h.generation=?3
+                   AND h.generation IN (h.observed_generation,v.generation)
+                 ON CONFLICT(scope,check_key) DO UPDATE SET generation=excluded.generation",
+                params![
+                    k.identity.scope.text(),
+                    k.identity.check_key.clone(),
+                    k.generation
+                ],
+            )
+            .await?;
+        }
         if c.execute("UPDATE health_checks SET generation=generation+1,due_at=CASE WHEN ?=8 AND (pending_reasons & 23)!=0 THEN min(due_at,?) ELSE ? END,pending_reasons=pending_reasons|? WHERE scope=? AND check_key=? AND generation=?",params![reason,due,due,reason,k.identity.scope.text(),k.identity.check_key.clone(),k.generation]).await?!=1{return Err(invariant())}
     }
     Ok(())
