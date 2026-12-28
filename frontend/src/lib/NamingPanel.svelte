@@ -164,6 +164,10 @@
     </div>
   {/if}
   {#if config}
+    {#if config.format_problems?.length}
+      <div class="error" role="alert"><p>Some saved formats need to change before anything else here can be saved:</p>
+        <ul>{#each config.format_problems as problem (problem.field)}<li>{problem.message}</li>{/each}</ul></div>
+    {/if}
     <form onsubmit={(event) => { event.preventDefault(); void save(); }} oninput={() => { dirty = true; schedulePreview(); }} onchange={() => { dirty = true; schedulePreview(); }}>
       <fieldset disabled={busy || conflict || uncertain}><legend>Behavior</legend>
         <label class="check"><input type="checkbox" bind:checked={renameEnabled} />Rename on automated import</label>

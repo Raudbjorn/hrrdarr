@@ -84,10 +84,11 @@ async function exercise(page, origin) {
     last_run_at: null, next_run_at: 1800001000, result: null, command: null,
     can_run: true, revision: 'a'.repeat(64),
   };
+  const list = { ...task, key: 'list-' + randomUUID(), name: 'Sync import list - TV', result: 'invalid_settings' };
   let connection = 'offline', attempt = 0;
   simulate = (route, routePath) => {
     const json = (body, status = 200) => route.fulfill({ json: body, status });
-    if (routePath === '') return json({ items: [task], total: 1, offset: 0, limit: 50 });
+    if (routePath === '') return json({ items: [task, list], total: 2, offset: 0, limit: 50 });
     if (routePath === path) return json(task);
     if (routePath === path + '/run') {
       attempt++;
@@ -111,6 +112,9 @@ async function exercise(page, origin) {
   };
 
   await page.reload();
+  const listRow = page.getByRole('row').filter({ hasText: list.name });
+  await listRow.getByText(/list settings are incomplete or invalid/).waitFor();
+  assert.equal(await listRow.getByRole('link', { name: 'Open import lists' }).getAttribute('href'), '#/settings/lists');
   await button(task.name).click();
   await details.getByText('1 day').waitFor();
   const cleanup = /permanently removes eligible files/;
