@@ -633,6 +633,7 @@ async fn failed_history_replays_once_and_only_authorized_domain_replaces() {
                 break;
             }
         }
+        assert!(page["total"].as_i64().unwrap_or(0) > 0, "{page}");
         for item in page["items"].as_array().unwrap() {
             let decision = &item["decision"];
             assert_eq!(decision["disposition"], "reject", "{page}");

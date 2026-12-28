@@ -1995,7 +1995,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 let source = include_str!("../../migrations/0102_download_failures.sql");
                 let start = source.find("DROP TRIGGER rss_movie_target_owned;").unwrap();
                 let last = "'episode target already owned'); END;";
-                previous_owners = source[start..source.find(last).unwrap() + last.len()].to_owned();
+                previous_owners = format!(
+                    "DROP TRIGGER failure_search_recorded; DROP TABLE download_failure_searches; {}",
+                    &source[start..source.find(last).unwrap() + last.len()]
+                );
                 previous_owners.as_str()
             }
             // This only widens one trigger; restore 0111's.

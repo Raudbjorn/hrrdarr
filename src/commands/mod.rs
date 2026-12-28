@@ -878,7 +878,15 @@ async fn queue(
                 if item.association.is_some() {
                     item.association_name = names::target(&row, 7)?;
                     item.failed = row.get(4)?;
-                    item.can_replace = command_id.is_some() && row.get::<bool>(8)?;
+                    item.can_replace = match &item.association {
+                        Some(target) if command_id.is_some() && row.get::<bool>(8)? => {
+                            let receipt: String = row.get(0)?;
+                            !failures::replaceable(&c, &receipt, target, now()?)
+                                .await?
+                                .is_empty()
+                        }
+                        _ => false,
+                    };
                     item.can_mark_failed = command_id.is_some()
                         && !item.failed
                         && (row.get::<bool>(6)?
