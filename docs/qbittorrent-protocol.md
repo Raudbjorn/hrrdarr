@@ -149,3 +149,17 @@ The public download item carries an optional static `diagnostic` enum, never a c
 Coherent completion forces ETA to zero. The client's unknown sentinel (8,640,000 seconds), negative/malformed values and values above 365 days remain null.
 
 A category move requires the exact torrent ID in the intended domain, a complete state, full progress and zero remaining bytes if supplied. The client checks these facts before provisioning, again before moving and after the move. A complete torrent already in the configured imported category satisfies the request without creating a category or repeating a move, including after an applied move lost its reply. Failed or ambiguous provisioning never proceeds to `setCategory`; an observed category creation may remain if a later check fails. Automatic torrent management can move remote files and external actors can still change a torrent between requests. No operation automatically retries a mutation.
+
+## Loopback observation on 2026-12-28
+
+With qBittorrent-nox 5.3.1.10 in a disposable profile using a username and password, the ignored
+`live_client_confirms_every_add_and_control` test passed ten rounds of add, share limits, force
+start, pause, resume and removal. Run this only against a disposable client. It removes test
+torrents with their data.
+
+A separate local adaptation of the download-processing fixture served a private TV torrent and
+preloaded its 1 MiB of content into the client save directory. With that directory mapped, the
+provider test passed, RSS submitted the torrent, the receipt reached observed, and refresh led to
+a complete import with identical library bytes. The first run with a stale fixture mapping stopped
+at `path_mapping_missing`. No external peers, live movie import or other client versions were
+exercised in this check.

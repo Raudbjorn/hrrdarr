@@ -362,6 +362,74 @@ async fn scoped_root_http_observations_and_config_only_deletion() -> Result<(), 
     );
     Ok(())
 }
+/// #284: rejected roots explain themselves instead of repeating their code.
+#[tokio::test]
+async fn root_errors_are_readable_and_keep_their_codes() -> Result<(), Error> {
+    let s = Sandbox::new();
+    let root = s.0.join("media");
+    std::fs::create_dir(&root)?;
+    let db = Arc::new(Database::open_local(s.0.join("db")).await?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = root_folders::router(db);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let root = root.to_str().unwrap().to_owned();
+    let traversal = format!("{root}/../media");
+    let missing = format!("{root}/missing");
+    let add = |path: &str| ("POST", "/tv/root-folders", json!({ "path": path }));
+    assert_eq!(
+        request(
+            &client,
+            &base,
+            "POST",
+            "/tv/root-folders",
+            json!({"path":root})
+        )
+        .await
+        .0,
+        201
+    );
+    for ((method, path, body), status, code, text) in [
+        (
+            add("relative/path"),
+            400,
+            "invalid_root_request",
+            "absolute path",
+        ),
+        (add("/"), 400, "invalid_root_request", "absolute path"),
+        (
+            add(&traversal),
+            400,
+            "invalid_root_request",
+            "absolute path",
+        ),
+        (add(&root), 409, "root_exists", "already registered"),
+        (
+            add(&missing),
+            422,
+            "root_unavailable_or_not_writable",
+            "writable directory",
+        ),
+        (
+            ("GET", "/tv/root-folders/999999", Value::Null),
+            404,
+            "root_not_found",
+            "no longer exists",
+        ),
+    ] {
+        let (actual, result) = request(&client, &base, method, path, body).await;
+        assert_eq!(actual, status, "{result}");
+        assert_eq!(result["error"]["code"], code);
+        let message = result["error"]["message"].as_str().unwrap();
+        assert!(message.contains(text), "{message}");
+    }
+    server.abort();
+    Ok(())
+}
 async fn snapshot(path: &std::path::Path, app: Application, root: &str) -> Vec<u8> {
     let db = libsql::Builder::new_local(path).build().await.unwrap();
     let c = db.connect().unwrap();

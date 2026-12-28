@@ -3,6 +3,7 @@ mod decision;
 pub(crate) mod delay;
 pub(crate) mod downloaded;
 pub mod parser;
+mod quality;
 mod restrictions;
 pub(crate) use restrictions::operation as operation_evidence;
 pub(crate) mod revision;

@@ -475,6 +475,29 @@ async fn schema_presets_are_valid_scoped_copies_with_independent_patterns() {
                 "{media}: {pattern}"
             );
         }
+        // The refusal names the condition and never shows the bare code (#299).
+        for (pattern, code, reason) in [
+            (
+                "(unclosed",
+                "custom_format_regex_invalid",
+                "is not a valid regular expression",
+            ),
+            (
+                "((?=a)){1000000000}",
+                "custom_format_regex_complexity",
+                "is too complex or uses recursion, which is not supported",
+            ),
+        ] {
+            let mut input = definition("Two conditions", "fine");
+            input["specifications"].as_array_mut().unwrap().push(json!({"name":"r","negate":false,"required":false,"condition":{"kind":"release_group","pattern":pattern}}));
+            let (status, refused) = request(&base, "POST", &prefix, input).await;
+            assert_eq!(status, 400, "{refused}");
+            assert_eq!(refused["error"]["code"], code);
+            assert_eq!(
+                refused["error"]["message"],
+                format!("Condition 2 \"r\": the pattern {reason}")
+            );
+        }
         let name = "界".repeat(100);
         let mut input = definition(&name, "original");
         input["specifications"][0]["name"] = json!(name);

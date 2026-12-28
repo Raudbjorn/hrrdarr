@@ -24,7 +24,7 @@ export function canResumeProcessing(value: {
     && value.recovery_required === true && !value.resume_requested;
 }
 const roles: Record<string, string> = {
-  source: 'source', root: 'library root', destination: 'destination',
+  source: 'source', root: 'title folder or the root folder above it', destination: 'destination',
   stage: 'staging location', retirement: 'replaced-file recovery location',
 };
 const kinds: Record<string, string> = {

@@ -57,7 +57,8 @@ async function ready(control) {await control.waitFor(); await until(() => contro
 async function settled() {await until(() => panel.getAttribute('aria-busy'), value => value === 'false', 'File panel busy'); await ready(button('Reload file metadata'));}
 async function choose(domain, title) {
   await domains.getByRole('button', {name: domain === 'tv' ? 'TV' : 'Movies', exact: true}).click();
-  await page.getByRole('complementary', {name: 'Library collection'}).getByRole('button', {name: new RegExp(`^${title}`)}).click();
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  await page.getByRole('complementary', {name: 'Library collection'}).getByRole('link', {name: new RegExp(`^${title}`)}).click();
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
   await settled();
 }

@@ -9,6 +9,7 @@
   const domains: MediaDomain[] = ['tv','movies'];
   let draft = $state(initial.ok ? structuredClone(initial.data) : null);
   let error = $state(initial.ok ? '' : initial.error);
+  let saving = $state(false);
   let busy = $state(false), stale = $state(false), dirty = $state(false), notice = $state('');
   let conflict = $state(false);
   let failure = $state<HTMLParagraphElement>();
@@ -39,9 +40,10 @@
   async function submit(save: boolean) {
     if (busy || (save && (!draft || stale))) return;
     if (!save && dirty && !window.confirm('Discard unsaved UI settings and reload?')) return;
+    saving = save;
     busy = true; error = ''; notice = '';
     const result = save && draft ? await saveUiSettings(draft) : await getUiSettings();
-    busy = false;
+    busy = saving = false;
     if (!result.ok) {
       if (save && (!result.status || result.status >= 500 || result.status === 409)) stale = true;
       conflict = save && result.status === 409;
@@ -64,7 +66,7 @@
     onapply(result.data);
   }
 </script>
-<svelte:window onbeforeunload={event=>{if(dirty || busy){event.preventDefault();event.returnValue='';}}}/>
+<svelte:window onbeforeunload={event=>{if(dirty || saving || (stale && !conflict)){event.preventDefault();event.returnValue='';}}}/>
 <h1>UI settings</h1>
 <p>Library defaults and saved filters are shared by everyone using this server. The starting library applies on the next visit without a specific library link.</p>
 {#if busy}<p role="status">Updating preferences…</p>{/if}
