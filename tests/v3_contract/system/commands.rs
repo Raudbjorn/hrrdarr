@@ -167,7 +167,7 @@ async fn scoped_refresh_commands_survive_reopen_and_cancel_only_the_matching_tar
         let foreign = &http[1 - index];
         let flat = json!({"name":name,key:[7]});
         for invalid in [
-            json!({"name":name}),
+            // A name without titles refreshes the whole library (#336), so it is not malformed.
             // Distinct IDs now form a batch. Duplicate owners remain malformed.
             json!({"name":name,key:[7,7]}),
             json!({"name":name,key:[7],"priority":"unsupported"}),
@@ -357,7 +357,6 @@ async fn bulk_refresh_replays_and_cancels_as_one_scoped_command_after_reopen() -
         let foreign_key = REFRESH[1 - index].2;
         for invalid in [
             json!({"name":name,foreign_key:[9,7]}),
-            json!({"name":name,key:[]}),
             json!({"name":name,key:[7,0]}),
             json!({"name":name,key:[7,-1]}),
             json!({"name":name,key:[7,"9"]}),

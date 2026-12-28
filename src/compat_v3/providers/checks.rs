@@ -34,7 +34,7 @@ async fn check(app: &Application, kind: Kind, d: &Arc<Dispatcher>, input: Resour
             };
             let Json(report) = notify::api::test_draft(State(d.clone()), Ok(Json(req)))
                 .await
-                .map_err(|e| Failure(e.status))?;
+                .map_err(Failure::native)?;
             if !matches!(report.results.as_slice(),[result] if result.media_type==app.domain && matches!(result.status,TestStatus::Delivered))
             {
                 return Err(invalid());
@@ -54,10 +54,10 @@ async fn check(app: &Application, kind: Kind, d: &Arc<Dispatcher>, input: Resour
             let runtime = store
                 .draft_runtime(&draft, old.map(|l| l.id))
                 .await
-                .map_err(|e| Failure(e.status))?;
+                .map_err(Failure::native)?;
             lists::authorization::fetch(&store, &d.transport, &runtime)
                 .await
-                .map_err(|e| Failure(e.status))?
+                .map_err(Failure::native)?
                 .map_err(|_| invalid())?;
         }
     }
@@ -91,7 +91,7 @@ pub(super) async fn all(
     let mut enabled = std::collections::BTreeSet::new();
     match kind {
         Kind::Notification => {
-            for n in d.store.list().await.map_err(|e| Failure(e.status))? {
+            for n in d.store.list().await.map_err(Failure::native)? {
                 if n.enabled {
                     enabled.insert(ids::digest(&("notification", n.id))?);
                 }
@@ -102,7 +102,7 @@ pub(super) async fn all(
                 db: app.db.clone(),
                 key: d.store.key.clone(),
             };
-            for list in store.list().await.map_err(|e| Failure(e.status))? {
+            for list in store.list().await.map_err(Failure::native)? {
                 if list.enabled {
                     enabled.insert(ids::digest(&("importlist", list.id))?);
                 }

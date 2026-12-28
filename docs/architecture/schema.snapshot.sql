@@ -2605,6 +2605,21 @@ CREATE TABLE upgrade_recycles (
  CHECK(phase!='complete' OR transfer IS NOT NULL),
  CHECK(phase!='retained' OR error_code IS NOT NULL)
 );
+CREATE TABLE v3_command_batch_members (
+    wire_id INTEGER NOT NULL REFERENCES v3_command_batches(wire_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 1023),
+    family TEXT NOT NULL CHECK(family IN ('search','rss','downloads','rename','scan','list','backup','collections','health','pass','release')),
+    command_id TEXT NOT NULL CHECK(length(command_id)=36),
+    owned INTEGER NOT NULL CHECK(owned IN (0,1)),
+    PRIMARY KEY(wire_id,position)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE v3_command_batches (
+    wire_id INTEGER PRIMARY KEY REFERENCES v3_wire_ids(id),
+    media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+    body_json TEXT NOT NULL CHECK(length(CAST(body_json AS BLOB))<=16384 AND json_valid(body_json) AND json_type(body_json)='object'),
+    message TEXT CHECK(message IS NULL OR length(CAST(message AS BLOB)) BETWEEN 1 AND 512),
+    created_at INTEGER NOT NULL
+) STRICT;
 CREATE TABLE v3_import_list_settings (
     media_type TEXT PRIMARY KEY REFERENCES list_cleanup_domains(media_type),
     level TEXT NOT NULL DEFAULT 'disabled' CHECK(level IN ('disabled','logOnly')),
@@ -2872,6 +2887,7 @@ CREATE UNIQUE INDEX upgrade_recycles_original ON upgrade_recycles(operation_id,m
 CREATE INDEX upgrade_recycles_ready ON upgrade_recycles(recovery_attempts,created_at,id)
  WHERE phase IN ('admitted','copied') AND coalesce(recovery_next_at,0)=0;
 CREATE INDEX upgrade_recycles_unsettled ON upgrade_recycles(created_at,id) WHERE phase IN ('admitted','copied');
+CREATE INDEX v3_command_batches_age ON v3_command_batches(created_at);
 CREATE INDEX wanted_search_receipts_expiry ON wanted_search_receipts(media_type,expires_at,request_id);
 CREATE TRIGGER autotag_movie_metadata_genres_json_insert BEFORE INSERT ON movie_metadata WHEN NEW.genres_json IS NOT NULL
 BEGIN
@@ -5983,6 +5999,9 @@ BEGIN
  SELECT CASE WHEN OLD.transfer IS NOT NULL AND NEW.transfer IS NOT OLD.transfer THEN RAISE(ABORT,'upgrade recycle transfer is immutable') END;
  SELECT CASE WHEN NEW.phase='complete' AND NOT EXISTS(SELECT 1 FROM upgrade_recycle_history h WHERE h.recycle_id=NEW.id) THEN RAISE(ABORT,'upgrade recycle completion requires history') END;
 END;
+CREATE TRIGGER v3_command_batch_scope BEFORE INSERT ON v3_command_batches
+WHEN NOT EXISTS (SELECT 1 FROM v3_wire_ids WHERE id=NEW.wire_id AND media_type=NEW.media_type AND resource='command')
+BEGIN SELECT RAISE(ABORT,'invalid command batch identity'); END;
 CREATE TRIGGER v3_import_list_report AFTER UPDATE OF generation ON list_cleanup_domains
 WHEN NEW.generation>OLD.generation AND NEW.reason='complete'
     AND EXISTS(SELECT 1 FROM v3_import_list_settings WHERE media_type=NEW.media_type AND level='logOnly')

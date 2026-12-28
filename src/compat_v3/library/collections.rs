@@ -6,7 +6,7 @@ use crate::collections::{self as native_collections, Patch};
 async fn resource(c: &Connection, id: i64) -> Result<Value> {
     let collection = native_collections::read(c, id, true)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let mut rows = c
         .query(
             "SELECT d.tmdb_id FROM movie_collection_members m
@@ -81,7 +81,7 @@ pub(super) async fn read(
     }
     drop(rows);
     if keys.len() > MAX_SELECTORS {
-        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let mut output = Output::default();
     for key in keys {
@@ -131,10 +131,13 @@ async fn patch(c: &Connection, mut fields: Fields, bulk: bool) -> Result<Patch> 
             .get(0)?;
         mapped.insert("root_folder_id".into(), json!(root));
     }
-    if !fields.is_empty() || mapped.is_empty() {
+    if !fields.is_empty() {
+        return Err(unsupported(&fields));
+    }
+    if mapped.is_empty() {
         return Err(invalid());
     }
-    serde_json::from_value(Value::Object(mapped)).map_err(|_| invalid())
+    serde_json::from_value(Value::Object(mapped)).map_err(Failure::value)
 }
 pub(super) async fn edit(
     State(app): State<Application>,
@@ -174,7 +177,7 @@ pub(super) async fn edit(
         for key in keys {
             native_collections::apply_patch(&tx, key, &update)
                 .await
-                .map_err(|e| Failure(e.0))?;
+                .map_err(Failure::native)?;
             out.push(resource(&tx, key).await?)?;
         }
         out.finish(id)
