@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { confirmation } from './confirmation';
+  import { confirmUnload, confirmation } from './confirmation';
   import { onMount, untrack } from 'svelte';
   import type { AutoTag, AutoTagPreview, AutoTagSchemaEntry, MediaDomain, Tag } from './api.generated';
   import { previewAutoTagReapply, reapplyAutoTags, listAutoTags, getAutoTagSchema, createAutoTag, updateAutoTag, deleteAutoTag, listTags } from './api';
@@ -144,8 +144,11 @@
     choiceRequests.clear();
     rules = r.data; tags = t.data; schema = s.data; loaded = true; uncertain = false;
   }
+  let baseline = $state('');
+  const dirty = $derived(draft !== null && JSON.stringify(draft) !== baseline);
   function switchDomain(next: MediaDomain) {
     if (busy || uncertain || next === domain) return;
+    if (dirty && !window.confirm('Discard unsaved auto tagging changes?')) return;
     domain = next; rules = []; tags = []; schema = []; draft = null; editingId = null; notice = '';
     void load();
   }
@@ -153,10 +156,12 @@
     if (blocked || !loaded) return;
     notice = ''; error = ''; deleting = null; editingId = null;
     draft = emptyRule(); draft.specs.push(newSpec(schema[0]));
+    baseline = JSON.stringify(draft);
   }
   function startEdit(rule: AutoTag) {
     if (blocked || !loaded) return;
     notice = ''; error = ''; deleting = null; editingId = rule.id; draft = draftFromRule(rule, schema);
+    baseline = JSON.stringify(draft);
   }
   function cancel() { if (busy) return; draft = null; editingId = null; error = ''; }
   function addSpec() { if (draft && draft.specs.length < MAX_SPECIFICATIONS) draft.specs.push(newSpec(schema[0])); }
@@ -211,6 +216,7 @@
   }
   onMount(() => { void start(); return () => { alive = false; ++epoch; }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-label="Auto tagging settings">
   <h1>Auto tagging</h1>

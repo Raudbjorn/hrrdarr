@@ -129,6 +129,9 @@ test('test and run outcomes are summarised without remote content',()=>{
   assert.equal(describeRun(partial),'Completed with 2 failures: fetched 3, added 0, already in library 0, excluded 0, unresolved 0, failed 2, pending 0, unchanged 1.');
   // Record-only runs finish without processing new items. Older snapshots have no stored pending count.
   const recorded={...run,added:0,pending:2};
+  assert.equal(describeRun({...recorded,existing:2,pending:0},true,true),'Record only: 2 found · 2 already in library · 0 would be added.');
+  assert.match(describeRun({...recorded,excluded:1,pending:1},true,true),/1 excluded · 1 would be added/);
+  assert.match(describeRun(recorded,false,true),/pending or unchanged/);
   assert.match(describeRun(recorded),/pending 2\.$/);
   assert.match(describeRun({...recorded,pending:1}),/pending 1, unchanged 1\.$/);
   assert.match(describeRun({...partial,pending:4},false),/pending or unchanged 1\.$/);

@@ -351,9 +351,14 @@ export const isRunTerminal = (run: Pick<ImportListRun, 'status'> | null | undefi
 /** A run that the server stopped after repeated interruptions; only the list's newest such run can be resumed. */
 export const isRunResumable = (run: Pick<ImportListRun, 'status' | 'error_code'> | null | undefined): boolean => !!run && run.status === 'failed' && run.error_code === 'interrupted';
 
-export function describeRun(run: ImportListRun, currentSnapshot = true): string {
+export function describeRun(run: ImportListRun, currentSnapshot = true, recordOnly = false): string {
   // The server counts pending items from live membership, including record-only lists.
   const remaining = run.items_fetched - run.added - run.existing - run.excluded - run.unresolved - run.failed;
+  if (recordOnly && currentSnapshot && run.fetched && run.status === 'succeeded' &&
+      !run.added && !run.failed && !run.unresolved && remaining === run.pending) {
+    const excluded = run.excluded ? ` · ${run.excluded} excluded` : '';
+    return `Record only: ${run.items_fetched} found · ${run.existing} already in library${excluded} · ${run.pending} would be added.`;
+  }
   let counts = `fetched ${run.items_fetched}, added ${run.added}, already in library ${run.existing}, excluded ${run.excluded}, unresolved ${run.unresolved}, failed ${run.failed}`;
   if (currentSnapshot && run.fetched) {
     counts += `, pending ${run.pending}`;
