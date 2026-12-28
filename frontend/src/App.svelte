@@ -574,7 +574,7 @@
     const id = choice?.external_id;
     choice = null; conflictingItem = null;
     await tick();
-    document.querySelector<HTMLButtonElement>(`"] button`)?.focus();
+    document.querySelector<HTMLButtonElement>(`.lookup-results [data-result="${id}"] button`)?.focus();
   }
   async function add() {
     if (!choice || libraryLocked || !creationReady || tagWrites[domain]!=='idle') return;
