@@ -6,7 +6,7 @@
 
   const POLL_MS=500,POLL_LIMIT=240;
   let backups=$state<BackupFile[]>([]),total=$state(0),offset=$state(0),listing=$state(false),listError=$state('');
-  let command=$state<BackupCommand|null>(null),historyRead=false,running=$state(false),commandError=$state('');
+  let command=$state<BackupCommand|null>(null),running=$state(false),commandError=$state('');
   let pending=$state<PendingRestore|null>(null),pendingError=$state(''),pendingUncertain=$state(false),pendingLoading=$state(true);
   type Confirm={kind:'delete';backup:BackupFile}|{kind:'restore';backup:BackupFile}|{kind:'upload';file:File};
   let confirm=$state<Confirm|null>(null);
@@ -48,9 +48,10 @@
   }
   const active=(c:BackupCommand|null):c is BackupCommand=>c?.status==='queued'||c?.status==='running';
   async function loadLatestCommand(){
+    const epoch=commandEpoch;
     const result=await listBackupCommands(1);
-    if(!alive||!result.ok||running)return;
-    command=result.data.items[0]??null;historyRead=true;
+    if(!alive||!result.ok||running||epoch!==commandEpoch)return;
+    command=result.data.items[0]??null;
     // A backup started before this page opened, or in another tab, blocks a new one as well.
     if(active(command)){running=true;await follow(command.id,++commandEpoch);}
   }
@@ -73,13 +74,14 @@
     if(!result.ok){write=result.status===undefined||result.status>=500?'uncertain':'idle';stale=result.status===409&&result.code==='backup_settings_conflict';settingsError=result.error;return;}
     fill(result.data);settingsNotice=`Backup settings saved. Backups are written to ${result.data.effective_folder??'the default folder'}.`;
   }
-  async function backupNow(){
-    if(running)return;
+  async function backupNow(event:MouseEvent){
+    // A fast backup can finish between clicks. Keyboard activation has detail zero.
+    if(running||event.detail>1)return;
     running=true;commandError='';notice='';
-    const token=++commandEpoch,created=await createBackupCommand(historyRead?command?.id??null:undefined);
+    const token=++commandEpoch,created=await createBackupCommand();
     if(!alive||token!==commandEpoch)return;
     if(!created.ok){running=false;commandError=`Backup could not be started: ${created.error}`;return;}
-    command=created.data;historyRead=true;
+    command=created.data;
     await follow(created.data.id,token);
   }
   async function follow(id:string,token:number){
