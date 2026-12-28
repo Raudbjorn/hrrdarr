@@ -131,11 +131,11 @@ create or delete.
 | GET `/api/v1/tv/config/naming` | Current TV naming config |
 | PUT `/api/v1/tv/config/naming` | Full replacement; requires `revision` |
 | GET `/api/v1/tv/config/naming/examples` | Live preview against a fixed example episode |
-| GET `/api/v1/tv/config/naming/title-folder` | `?title=…`: the saved series folder format applied to a title about to be added |
+| GET `/api/v1/tv/config/naming/title-folder` | `?title=…&year=…&tvdb_id=…&imdb_id=…` (all but the title optional): the saved series folder format applied to a title about to be added |
 | GET `/api/v1/movies/config/naming` | Current movie naming config |
 | PUT `/api/v1/movies/config/naming` | Full replacement; requires `revision` |
 | GET `/api/v1/movies/config/naming/examples` | Live preview against a fixed example movie |
-| GET `/api/v1/movies/config/naming/title-folder` | `?title=…&year=…`: the same for the movie folder format |
+| GET `/api/v1/movies/config/naming/title-folder` | `?title=…&year=…&tmdb_id=…&imdb_id=…`: the same for the movie folder format |
 
 `title-folder` answers `{"folder": "…"}`. Lists, collections, Discover and V3 additions that name only a root folder use the
 same code. The default, `Title (Year)` for movies and `Title` for series, replaces a missing format
@@ -214,27 +214,45 @@ naming the offending `{...}` text (`unknown_naming_token`), and a token from
 the other domain is a distinct, separately coded error
 (`cross_domain_naming_token`). `{Quality Title}` and custom-format tokens are shared by both domains.
 
-TV tokens: `{Series Title}`, `{season:00}`, `{episode:00}`, `{Episode Title}`,
-`{Air-Date}`, `{Quality Title}`, custom-format tokens. Movie tokens: `{Movie Title}`,
-`{Release Year}`, `{Edition Tags}`, `{Quality Title}`, custom-format tokens.
+| Token | Value |
+| --- | --- |
+| `{Series Title}`, `{Movie Title}` | The title. Variants combine: `CleanTitle` drops punctuation, `TitleThe` writes `Title, The`, and `TitleYear`/`TitleWithoutYear` add or drop the year, as in `{Movie CleanTitleTheYear}`. A year the title already carries is not repeated |
+| `{Series TitleFirstCharacter}`, `{Movie TitleFirstCharacter}` | The character the title is sorted under, ignoring a leading article |
+| `{Series Year}`, `{Release Year}` | The first year of a series; the year of a movie |
+| `{TvdbId}` (TV), `{TmdbId}` (movies), `{ImdbId}` | Catalog IDs |
+| `{season:00}`, `{episode:00}`, `{absolute:000}` | Numbers, padded to as many digits as there are zeros (1 to 4). `{season}` does not pad |
+| `{Episode Title}`, `{Episode CleanTitle}`, `{Air-Date}` | Episode facts. `{Air Date}` writes `2024 05 14` |
+| `{Edition Tags}` | The movie's edition |
+| `{Quality Full}`, `{Quality Title}`, `{Quality Proper}`, `{Quality Real}` | Quality with and without its revision, and the revision on its own |
+| `{Release Group}`, `{Release Hash}`, `{Original Title}` | Facts of the release the file came from. `{Original Filename}` means the same as `{Original Title}`: a renamed file's earlier name is not kept |
+| `{Custom Formats}`, `{Custom Format:A}` | See below |
 
-`{season:00}`/`{episode:00}` zero-pad the number to the number of `0`
-characters after the colon (1–4 digits; anything else, including `0` digits
-or a non-`0` character, is `invalid_naming_template`). `{season:0}` pads to 1
-digit, `{season:0000}` to 4.
+`{MediaInfo …}` tokens are not supported yet.
 
-A field also only accepts the tokens that make sense for it
-(`naming_token_not_allowed_in_field` for the rest, so e.g. a `{Movie Title}`
-mistake in a TV template still surfaces the more specific
-`cross_domain_naming_token` first):
+How a token is written shapes its value:
+
+- **Separator and case:** `{Series.Title}` writes dots for spaces, `{series_title}` also lowercase,
+  and `{SERIES TITLE}` uppercase.
+- **Conditional text:** spaces, `-`, `.`, `_` and brackets inside the braces appear only with a value,
+  as in `{-Release Group}` or `{[Quality Full]}`. Any text can surround a token in a second pair of
+  braces, which is then part of the name: `{imdb-{ImdbId}}` writes `{imdb-tt0012345}`, or nothing.
+- **Length:** `{Episode Title:30}` keeps at most 30 bytes including `...`, and `{Episode Title:-30}`
+  keeps the end. It applies to titles, the edition and the release group, from 5 to 255.
+
+A format that uses conditional text, or a token whose value is often missing, does not repeat the
+separator around a value that is left out.
+
+Each field accepts only the tokens that make sense for it. A token of the other domain is
+`cross_domain_naming_token`, another field's is `naming_token_not_allowed_in_field`, and the message
+for `unknown_naming_token` lists what the field accepts.
 
 | Field | Allowed tokens |
 | --- | --- |
-| `standard_episode_format`, `daily_episode_format`, `anime_episode_format` | `{Series Title}`, `{season:00}`, `{episode:00}`, `{Episode Title}`, `{Air-Date}`, `{Quality Title}`, custom-format tokens |
-| `series_folder_format` | `{Series Title}` |
-| `season_folder_format`, `specials_folder_format` | `{Series Title}`, `{season:00}` |
-| `standard_movie_format` | `{Movie Title}`, `{Release Year}`, `{Edition Tags}`, `{Quality Title}`, custom-format tokens |
-| `movie_folder_format` | `{Movie Title}`, `{Release Year}`, `{Edition Tags}` |
+| `standard_episode_format`, `daily_episode_format`, `anime_episode_format` | Series, episode, quality, release and custom-format tokens. `{absolute:000}` only in the anime format |
+| `series_folder_format` | Series title, year and ID tokens |
+| `season_folder_format`, `specials_folder_format` | The same, and `{season:00}` |
+| `standard_movie_format` | Movie, edition, quality, release and custom-format tokens |
+| `movie_folder_format` | Movie title, year, ID and edition tokens |
 
 Rationale: a series/season folder is not per-episode, so episode/quality
 tokens don't belong there; a movie folder is not per-file, so quality doesn't
@@ -255,8 +273,7 @@ Names and filters are case-sensitive. Token identifiers are case-insensitive;
 while `{custom_formats}` lowercases output with underscores. Conditional
 punctuation belongs inside the token: `{[Custom Formats]}` produces brackets
 only when matches exist, and `{-Custom Format:A}` produces its dash only
-when A matches. CF filename rendering collapses repeated identical spaces,
-dots, dashes and underscores and trims those separators at the component edges.
+when A matches.
 The existing illegal-character policy and UTF-8 filename/extension byte cap
 still apply. File-specific CF tokens are rejected in folder formats.
 

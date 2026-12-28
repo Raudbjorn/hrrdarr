@@ -4,7 +4,8 @@
 //! directory stays `root` unchanged (no folder-format rendering, no directory creation --
 //! see docs/naming-api.md).
 use super::render::{
-    self, EpisodeNamingFacts, MovieNamingFacts, RenderConfig, RenderFacts, TemplateField,
+    self, EpisodeNamingFacts, ItemNamingFacts, MovieNamingFacts, ReleaseNamingFacts, RenderConfig,
+    RenderFacts, TemplateField,
 };
 use crate::api::MediaDomain;
 use crate::db::MediaTarget;
@@ -109,6 +110,11 @@ fn finish_render(
         .to_str()
         .map(str::to_owned)
         .ok_or_else(|| internal("non_utf8_destination"))
+}
+
+/// The stored facts of an imported file come from the same evidence, so a later rename agrees.
+fn released(evidence: &crate::custom_formats::Evidence) -> ReleaseNamingFacts {
+    ReleaseNamingFacts::new(Some(evidence.title.clone()), evidence.release_group.clone())
 }
 
 // The same exact-input score cache guards the transaction without compiling regexes
@@ -242,7 +248,7 @@ pub(crate) async fn resolve_owned_destination_pin(
         MediaTarget::Episode(id) => {
             let row = c
                 .query(
-                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
+                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number,s.year,s.tvdb_id,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
                     [*id],
                 )
                 .await?
@@ -279,11 +285,18 @@ pub(crate) async fn resolve_owned_destination_pin(
                 quality_title: quality_title(c, "tv", quality_id).await?,
                 revision: Some(revision.clone()),
                 air_date: row.get(4)?,
+                item: ItemNamingFacts {
+                    year: row.get(7)?,
+                    tvdb_id: row.get(8)?,
+                    tmdb_id: None,
+                    imdb_id: row.get(9)?,
+                },
+                release: released(evidence),
             };
-            if field == TemplateField::AnimeEpisode && template.contains("{absolute:") {
+            let parsed = render::parse(field, &template)
+                .map_err(|_| scan_failure(field, "invalid_template"))?;
+            if parsed.uses_absolute() {
                 validated_basename(root, basename)?;
-                let parsed = render::parse(field, &template)
-                    .map_err(|_| scan_failure(field, "invalid_template"))?;
                 let set = render::EpisodeSetNamingFacts::from_single(&facts, row.get(6)?);
                 let stem = render::render_episode_set(&parsed, &set, None, &config)
                     .map_err(|e| set_render_failure(field, e))?;
@@ -310,7 +323,7 @@ pub(crate) async fn resolve_owned_destination_pin(
             };
             let row = c
                 .query(
-                    "SELECT d.title,d.year FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+                    "SELECT d.title,d.year,d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
                     [*id],
                 )
                 .await?
@@ -333,6 +346,13 @@ pub(crate) async fn resolve_owned_destination_pin(
                 edition: edition.map(str::to_owned),
                 quality_title: quality_title(c, "movies", quality_id).await?,
                 revision: Some(revision.clone()),
+                item: ItemNamingFacts {
+                    year: None,
+                    tvdb_id: None,
+                    tmdb_id: row.get(2)?,
+                    imdb_id: row.get(3)?,
+                },
+                release: released(evidence),
             };
             finish_render(
                 TemplateField::StandardMovie,
@@ -557,13 +577,14 @@ pub(crate) async fn preview_episode_set_destination_pin(
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
     let encoded = serde_json::to_string(&ids).map_err(|_| internal("episode_ids_encoding"))?;
-    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
+    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type,s.year,s.tvdb_id,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
     const MAX_SET_FACT_BYTES: usize = 64 * 1024 * 1024;
     let mut fact_bytes = 0usize;
     let mut members = Vec::with_capacity(ids.len());
     let mut owner = None;
     let mut series_title = None;
     let mut series_type = None;
+    let mut item = ItemNamingFacts::default();
     while let Some(row) = rows.next().await? {
         let current: i64 = row.get(1)?;
         if owner.is_some_and(|id| id != current) {
@@ -572,6 +593,12 @@ pub(crate) async fn preview_episode_set_destination_pin(
         owner = Some(current);
         series_title = Some(row.get::<String>(7)?);
         series_type = row.get::<Option<String>>(8)?;
+        item = ItemNamingFacts {
+            year: row.get(9)?,
+            tvdb_id: row.get(10)?,
+            tmdb_id: None,
+            imdb_id: row.get(11)?,
+        };
         let member = EpisodeMemberNamingFacts {
             episode_id: row.get(0)?,
             season: row.get(2)?,
@@ -658,6 +685,8 @@ pub(crate) async fn preview_episode_set_destination_pin(
         quality_title: quality_title(c, "tv", quality_id).await?,
         revision: Some(revision.clone()),
         custom_formats,
+        item,
+        release: released(evidence),
     };
     let parsed =
         render::parse(field, &template).map_err(|_| scan_failure(field, "invalid_template"))?;
@@ -919,6 +948,8 @@ mod tests {
     #[test]
     fn short_stem_is_untouched_and_joined_with_the_downloaded_files_own_extension() {
         let facts = EpisodeNamingFacts {
+            item: Default::default(),
+            release: Default::default(),
             series_title: "Halcyon Vale".into(),
             anime: false,
             season: 3,
@@ -944,6 +975,8 @@ mod tests {
     #[test]
     fn a_very_long_rendered_stem_is_capped_to_leave_room_for_the_extension() {
         let facts = EpisodeNamingFacts {
+            item: Default::default(),
+            release: Default::default(),
             series_title: "x".repeat(500),
             anime: false,
             season: 1,
@@ -993,6 +1026,8 @@ mod tests {
     #[test]
     fn a_template_that_renders_empty_is_a_render_error_not_a_silent_fallback() {
         let facts = EpisodeNamingFacts {
+            item: Default::default(),
+            release: Default::default(),
             series_title: "Halcyon Vale".into(),
             anime: false,
             season: 1,

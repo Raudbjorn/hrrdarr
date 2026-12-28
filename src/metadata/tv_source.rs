@@ -274,7 +274,7 @@ async fn folder(
             return Err(Error(StatusCode::CONFLICT).into());
         }
         let title = detail?.title;
-        let folder = crate::naming::plan::translated_series_folder(&tx, &title).await?;
+        let folder = crate::naming::plan::translated_series_folder(&tx, series_id, &title).await?;
         Ok(TvFolderPreview {
             series_id,
             revision: input.revision,

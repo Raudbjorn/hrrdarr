@@ -4,8 +4,9 @@
 //! execution, so a command renames to exactly what a preview showed.
 use super::movie_preview::Error;
 use super::render::{
-    self, EpisodeMemberNamingFacts, EpisodeNamingFacts, EpisodeSetNamingFacts, MovieNamingFacts,
-    MultiEpisodeStyle, RenderConfig, RenderFacts, Template, TemplateField,
+    self, EpisodeMemberNamingFacts, EpisodeNamingFacts, EpisodeSetNamingFacts, ItemNamingFacts,
+    MovieNamingFacts, MultiEpisodeStyle, ReleaseNamingFacts, RenderConfig, RenderFacts, Template,
+    TemplateField,
 };
 use crate::{
     api::MediaDomain,
@@ -288,6 +289,7 @@ struct TvFile {
     original: Option<String>,
     quality_title: String,
     revision: Option<FileRevision>,
+    release: ReleaseNamingFacts,
     members: Vec<Member>,
     evidence: Option<Evidence>,
     cf_names: Vec<String>,
@@ -296,6 +298,7 @@ struct TvFile {
 struct Series {
     id: i64,
     title: String,
+    item: ItemNamingFacts,
     path: String,
     kind: Option<String>,
     season_folder: Option<bool>,
@@ -331,10 +334,16 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
     let mut total_files = 0usize;
     let mut out = vec![];
     for &id in ids {
-        let row=c.query("SELECT s.id,s.title,s.path,l.series_type,l.season_folder,s.original_language FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE s.id=?",[id]).await?.next().await?.ok_or_else(not_found)?;
+        let row=c.query("SELECT s.id,s.title,s.path,l.series_type,l.season_folder,s.original_language,s.year,s.tvdb_id,s.imdb_id FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE s.id=?",[id]).await?.next().await?.ok_or_else(not_found)?;
         let mut series = Series {
             id,
             title: row.get(1)?,
+            item: ItemNamingFacts {
+                year: row.get(6)?,
+                tvdb_id: row.get(7)?,
+                tmdb_id: None,
+                imdb_id: row.get(8)?,
+            },
             path: row.get(2)?,
             kind: row.get(3)?,
             season_folder: row.get::<Option<i64>>(4)?.map(|v| v != 0),
@@ -343,7 +352,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             tracked: BTreeMap::new(),
         };
         // A retired original keeps its row as a receipt; it is no longer a file to rename.
-        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=? AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),[id]).await?;
+        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title,fm.release_group FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=? AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),[id]).await?;
         let mut by_id: BTreeMap<i64, usize> = BTreeMap::new();
         while let Some(r) = rows.next().await? {
             total_files += 1;
@@ -370,12 +379,12 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
                 }
             }
             let path = r.get::<String>(1)?;
-            let original = if settings.enabled {
-                None
-            } else {
-                r.get::<Option<String>>(2)?
-            };
-            budget += path.len() + quality_title.len() + original.as_ref().map_or(0, String::len);
+            let original = r.get::<Option<String>>(2)?;
+            let release = ReleaseNamingFacts::new(original.clone(), r.get(6)?);
+            budget += path.len()
+                + quality_title.len()
+                + 2 * original.as_ref().map_or(0, String::len)
+                + release.group.as_ref().map_or(0, String::len);
             by_id.insert(r.get(0)?, series.files.len());
             series.files.push(TvFile {
                 id: r.get(0)?,
@@ -383,6 +392,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
                 original,
                 quality_title,
                 revision,
+                release,
                 members: vec![],
                 evidence: None,
                 cf_names: vec![],
@@ -492,6 +502,8 @@ fn season_dir(
                 revision: None,
                 custom_formats: vec![],
                 air_date: None,
+                item: series.item.clone(),
+                release: Default::default(),
             };
             let name = render::render(template, RenderFacts::Episode(&facts), &settings.config())
                 .map_err(|_| unavailable(RenameReason::FolderFormatUnavailable))?;
@@ -560,6 +572,8 @@ fn plan_file(
             quality_title: file.quality_title.clone(),
             revision: file.revision.clone(),
             custom_formats: file.cf_names.clone(),
+            item: series.item.clone(),
+            release: file.release.clone(),
         };
         render::render_episode_set(template, &facts, settings.style, &settings.config())
             .map_err(|e| unavailable(render_error(e)))?
@@ -792,9 +806,10 @@ pub(crate) async fn compute_tv(
 fn series_folder_name(
     template: &Template,
     title: String,
+    item: ItemNamingFacts,
     config: &RenderConfig<'_>,
 ) -> std::result::Result<String, render::RenderError> {
-    // SeriesFolder accepts only series-title tokens, including when no episodes exist yet.
+    // SeriesFolder accepts only series tokens, including when no episodes exist yet.
     let facts = EpisodeNamingFacts {
         series_title: title,
         anime: false,
@@ -805,6 +820,8 @@ fn series_folder_name(
         revision: None,
         custom_formats: vec![],
         air_date: None,
+        item,
+        release: Default::default(),
     };
     render::render(template, RenderFacts::Episode(&facts), config)
 }
@@ -919,13 +936,29 @@ impl TitleFolders {
 /// Preview the saved template with a provider title, without creating a move plan.
 pub(crate) async fn translated_series_folder(
     c: &Connection,
+    series_id: i64,
     title: &str,
 ) -> Result<Option<String>> {
     let settings = tv_settings(c).await?;
+    let row = c
+        .query(
+            "SELECT year,tvdb_id,imdb_id FROM series WHERE id=?",
+            [series_id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(not_found)?;
+    let item = ItemNamingFacts {
+        year: row.get(0)?,
+        tvdb_id: row.get(1)?,
+        tmdb_id: None,
+        imdb_id: row.get(2)?,
+    };
     settings
         .series_folder
         .as_ref()
-        .map(|template| series_folder_name(template, title.to_owned(), &settings.config()))
+        .map(|template| series_folder_name(template, title.to_owned(), item, &settings.config()))
         .transpose()
         .map_err(|_| {
             err(
@@ -1015,18 +1048,27 @@ pub(crate) async fn render_folder(
     for &id in ids {
         let (old, rendered) = if domain == MediaDomain::Tv {
             let row = c
-                .query("SELECT title,path FROM series WHERE id=?", [id])
+                .query(
+                    "SELECT title,path,year,tvdb_id,imdb_id FROM series WHERE id=?",
+                    [id],
+                )
                 .await?
                 .next()
                 .await?
                 .ok_or_else(not_found)?;
             let (title, path) = (row.get::<String>(0)?, row.get::<String>(1)?);
+            let item = ItemNamingFacts {
+                year: row.get(2)?,
+                tvdb_id: row.get(3)?,
+                tmdb_id: None,
+                imdb_id: row.get(4)?,
+            };
             let r = template
                 .as_ref()
-                .map(|t| series_folder_name(t, title, &config));
+                .map(|t| series_folder_name(t, title, item, &config));
             (path, r)
         } else {
-            let row=c.query("SELECT d.title,d.year,m.path,(SELECT f.edition FROM movie_files f WHERE f.movie_id=m.id) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await?.ok_or(err(StatusCode::NOT_FOUND,"movie_not_found","One or more selected movies were not found"))?;
+            let row=c.query("SELECT d.title,d.year,m.path,(SELECT f.edition FROM movie_files f WHERE f.movie_id=m.id),d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await?.ok_or(err(StatusCode::NOT_FOUND,"movie_not_found","One or more selected movies were not found"))?;
             let r = template.as_ref().map(|t| {
                 let facts = MovieNamingFacts {
                     movie_title: row.get::<String>(0).unwrap_or_default(),
@@ -1035,6 +1077,13 @@ pub(crate) async fn render_folder(
                     quality_title: String::new(),
                     revision: None,
                     custom_formats: vec![],
+                    item: ItemNamingFacts {
+                        year: None,
+                        tvdb_id: None,
+                        tmdb_id: row.get(4).unwrap_or(None),
+                        imdb_id: row.get(5).unwrap_or(None),
+                    },
+                    release: Default::default(),
                 };
                 render::render(t, RenderFacts::Movie(&facts), &config)
             });

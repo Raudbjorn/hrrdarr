@@ -724,8 +724,9 @@ export const getMovieNamingExamples = (query: MovieNamingExamplesQuery = {}) => 
 };
 
 /** The folder the saved format gives a title; `folder` is null when there is no usable format. */
-export const getTitleFolder = (domain: MediaDomain, title: string, year: number | null) =>
-  request<TitleFolder>(`/api/v1/${domain}/config/naming/title-folder?${new URLSearchParams({ title, ...(year === null ? {} : { year: String(year) }) })}`, undefined, undefined, true);
+export const getTitleFolder = (domain: MediaDomain, title: string, year: number | null, externalId?: number) =>
+  request<TitleFolder>(`/api/v1/${domain}/config/naming/title-folder?${new URLSearchParams({ title, ...(year === null ? {} : { year: String(year) }),
+    ...(externalId ? { [domain === 'tv' ? 'tvdb_id' : 'tmdb_id']: String(externalId) } : {}) })}`, undefined, undefined, true);
 
 export const listSearchCommands = (target:MediaTarget,offset=0) => validId(target.id) ? request<ApiPage<SearchCommand>>(`/api/v1/search/commands?target_type=${target.media_type}&target_id=${target.id}&limit=25&offset=${offset}`,undefined,undefined,true) : invalid<ApiPage<SearchCommand>>();
 /** All search commands, newest first; `query` comes from `searchActivityQuery`. */
