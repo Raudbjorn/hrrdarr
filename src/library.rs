@@ -2068,13 +2068,12 @@ pub(crate) async fn title_path(
     domain: Domain,
     root: &str,
     title: &str,
-    year: Option<i64>,
-    external: i64,
+    item: crate::naming::render::ItemNamingFacts,
 ) -> Result<String> {
     let named = async {
         crate::naming::plan::TitleFolders::read(c, domain)
             .await?
-            .path(c, root, title, year, external)
+            .path(c, root, title, item)
             .await
     };
     named.await.map_err(|e| Error(e.0, e.1, e.2))
@@ -2844,10 +2843,21 @@ async fn add_inner(
         .connect()
         .await
         .map_err(|error| Error::from(error).into_response())?;
+    let item_facts = crate::naming::render::ItemNamingFacts {
+        year: req.year,
+        tvdb_id: req.tvdb_id,
+        tmdb_id: req.tmdb_id,
+        imdb_id: match &tv_facts {
+            Some(series) => series.imdb_id.clone(),
+            None => req.imdb_id.clone(),
+        },
+    };
     if selection.as_ref().is_some_and(|s| s.under_root) {
         let name = crate::naming::plan::TitleFolders::read(&c, domain)
             .await
-            .and_then(|folders| folders.name(req.title.as_deref().unwrap_or_default(), req.year))
+            .and_then(|folders| {
+                folders.name(req.title.as_deref().unwrap_or_default(), item_facts.clone())
+            })
             .map_err(|e| Error(e.0, e.1, e.2).into_response())?;
         req.path = format!("{}/{name}", path.trim_end_matches('/'));
     }
@@ -2901,7 +2911,7 @@ async fn add_inner(
         }
         let named = match (&list, &req.title) {
             (Some(_), Some(title)) => {
-                Some(title_path(tx, domain, &path, title, req.year, external_id).await?)
+                Some(title_path(tx, domain, &path, title, item_facts.clone()).await?)
             }
             _ => None,
         };

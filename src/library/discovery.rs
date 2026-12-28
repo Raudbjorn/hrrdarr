@@ -4,6 +4,7 @@
 //! unioned and source flags are OR-ed. Membership, exclusion, the feed revision and every add
 //! default are checked again under the writer lock when a selection is applied.
 use super::*;
+use crate::naming::render::ItemNamingFacts;
 use crate::{
     api::ApiPage,
     commands::discovery_refresh::{self, DiscoveryRefreshCommand},
@@ -35,10 +36,10 @@ pub struct DiscoveryMovie {
     #[serde(skip)]
     #[ts(skip)]
     pub(crate) lists: Vec<String>,
-    /// The catalog's title and year, when a library or feed record has them.
+    /// The catalog's title and naming facts, when a library or feed record has them.
     #[serde(skip)]
     #[ts(skip)]
-    catalog: Option<(String, Option<i64>)>,
+    catalog: Option<(String, ItemNamingFacts)>,
     #[serde(skip)]
     #[ts(skip)]
     pub(crate) existing: bool,
@@ -168,6 +169,7 @@ const FEED: &str = "WITH listed AS (
  CASE WHEN d.id IS NOT NULL THEN d.imdb_id WHEN i.list_id IS NOT NULL THEN i.imdb_id ELSE f.imdb_id END AS imdb_id,
  coalesce(d.title,f.title) AS catalog_title,
  CASE WHEN d.id IS NOT NULL THEN d.year ELSE f.year END AS catalog_year,
+ CASE WHEN d.id IS NOT NULL THEN d.imdb_id ELSE f.imdb_id END AS catalog_imdb_id,
  coalesce(g.lists,'') AS lists, coalesce(g.list_count,0) AS list_count,
  f.trending_rank IS NOT NULL AS trending, f.popular_rank IS NOT NULL AS popular,
  f.recommendation_rank IS NOT NULL AS recommended, coalesce(f.recommended_by,0) AS recommended_by,
@@ -210,7 +212,7 @@ async fn query(
         .map_err(|_| bad("Invalid movie selection"))?;
     let sql=format!("{FEED}, filtered AS (SELECT * FROM candidates WHERE (?6 OR (existing=0 AND excluded=0)) AND (?7 IS NULL OR instr(lower(title),lower(?7))>0)),
  page AS (SELECT *,row_number() OVER (ORDER BY {order}) AS position FROM filtered ORDER BY {order} LIMIT ?8 OFFSET ?9)
- SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists,p.trending,p.popular,p.recommended,p.recommended_by,p.existing,p.excluded,p.catalog_title,p.catalog_year
+ SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists,p.trending,p.popular,p.recommended,p.recommended_by,p.existing,p.excluded,p.catalog_title,p.catalog_year,p.catalog_imdb_id
  FROM (SELECT count(*) AS n FROM filtered) totals LEFT JOIN page p ON true ORDER BY p.position");
     let flag = |value: bool| i64::from(value);
     let mut rows = c
@@ -241,13 +243,14 @@ async fn query(
         };
         let title = row.get::<String>(2)?;
         let year = row.get(3)?;
-        let catalog = row
-            .get::<Option<String>>(12)?
-            .map(|title| Ok::<_, Error>((title, row.get(13)?)))
-            .transpose()?;
+        let imdb_id = row.get::<Option<String>>(4)?;
+        let catalog = match row.get::<Option<String>>(12)? {
+            Some(title) => Some((title, naming_facts(tmdb_id, row.get(13)?, row.get(14)?))),
+            None => None,
+        };
         let folder = match &catalog {
-            Some((title, year)) => folders.name(title, *year),
-            None => folders.name(&title, year),
+            Some((title, facts)) => folders.name(title, facts.clone()),
+            None => folders.name(&title, naming_facts(tmdb_id, year, imdb_id.clone())),
         };
         let lists: Vec<_> = row
             .get::<String>(5)?
@@ -262,7 +265,7 @@ async fn query(
             catalog,
             title,
             year,
-            imdb_id: row.get(4)?,
+            imdb_id,
             list_count: lists.len(),
             lists,
             trending: row.get::<i64>(6)? != 0,
@@ -457,8 +460,8 @@ pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec
         }
     }
 }
-/// Catalog titles and years by TMDb ID.
-type Named = BTreeMap<i64, (String, Option<i64>)>;
+/// Catalog titles and naming facts by TMDb ID.
+type Named = BTreeMap<i64, (String, ItemNamingFacts)>;
 /// Looks up the movies of a selection that only a list knows. A folder is never named after the
 /// text of a list, which can lack the year or hold a stand-in title. Runs before the write.
 async fn look_up(ctx: &MetadataContext, movies: &[DiscoverySelection]) -> LookupHttp<Named> {
@@ -480,7 +483,10 @@ async fn look_up(ctx: &MetadataContext, movies: &[DiscoverySelection]) -> Lookup
         .await
         .map_err(IntoResponse::into_response)?
         .into_iter()
-        .map(|movie| (movie.tmdb_id, (movie.title, movie.year)))
+        .map(|movie| {
+            let facts = naming_facts(movie.tmdb_id, movie.year, movie.imdb_id);
+            (movie.tmdb_id, (movie.title, facts))
+        })
         .collect();
     if unknown.iter().any(|id| !found.contains_key(id)) {
         return Err(Error(
@@ -491,6 +497,14 @@ async fn look_up(ctx: &MetadataContext, movies: &[DiscoverySelection]) -> Lookup
         .into_response());
     }
     Ok(found)
+}
+fn naming_facts(tmdb_id: i64, year: Option<i64>, imdb_id: Option<String>) -> ItemNamingFacts {
+    ItemNamingFacts {
+        year,
+        tvdb_id: None,
+        tmdb_id: Some(tmdb_id),
+        imdb_id,
+    }
 }
 async fn insert(
     c: &Connection,
@@ -515,13 +529,13 @@ async fn insert(
         }
         request.imdb_id = movie.imdb_id.clone();
         if let Some(found) = found {
-            let (title, year) = movie
+            let (title, facts) = movie
                 .catalog
                 .as_ref()
                 .or_else(|| found.get(&movie.tmdb_id))
                 .ok_or_else(changed)?;
             let root = &request.path;
-            request.path = title_path(c, Domain::Movies, root, title, *year, movie.tmdb_id).await?;
+            request.path = title_path(c, Domain::Movies, root, title, facts.clone()).await?;
         }
         let path = validate_create(Domain::Movies, &request)?;
         let item = create_record(c, Domain::Movies, &mut request, &path).await?;

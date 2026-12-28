@@ -2415,6 +2415,69 @@ async fn naming_renders_movie_destination_http() {
     ctx.shutdown().await;
 }
 
+/// A client download is measured before it is named, and a later rename agrees (#361).
+#[tokio::test]
+async fn client_imports_name_what_the_file_contains() {
+    if std::process::Command::new("ffprobe")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        eprintln!("ffprobe is not installed; naming from media facts not exercised");
+        return;
+    }
+    for movie in [true, false] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let file = if movie {
+            "Harbor.2020.1080p.WEB-DL.mkv"
+        } else {
+            "Harbor.S01E01.1080p.WEB-DL.mkv"
+        };
+        // The client reports exactly 1 MiB, so an EBML Void element fills the rest.
+        let mut bytes = include_bytes!("../fixtures/probe-video.webm").to_vec();
+        let void = 1048576 - bytes.len() - 9;
+        bytes.push(0xEC);
+        bytes.extend_from_slice(&((1u64 << 56) | void as u64).to_be_bytes());
+        bytes.resize(1048576, 0);
+        let source = ctx.source.join(file);
+        assert!(source.exists(), "{source:?}");
+        std::fs::write(&source, &bytes).unwrap();
+        let format = "S{season:00}E{episode:00}{[MediaInfo VideoCodec]}{[MediaInfo AudioCodec]}";
+        if movie {
+            put_movie_naming(
+                &ctx.base,
+                1,
+                true,
+                Some("{Movie Title}{[MediaInfo VideoCodec]}{[MediaInfo AudioCodec]}"),
+            )
+            .await;
+        } else {
+            put_tv_naming(&ctx.base, 2, true, Some(format), None, None).await;
+        }
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, v) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{v}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        wait_status(&ctx.base, &path, "imported").await;
+        // The file has no audio, so that token takes its brackets with it.
+        let expected = if movie {
+            "Harbor[VP9].mkv"
+        } else {
+            "S01E01[VP9].mkv"
+        };
+        assert_eq!(std::fs::read(ctx.root.join(expected)).unwrap(), bytes);
+        let preview = if movie {
+            "/api/v1/movies/rename-preview?movie_ids=1"
+        } else {
+            "/api/v1/tv/rename-preview?series_ids=1"
+        };
+        let (code, preview) = request(&ctx.base, "GET", preview, Value::Null).await;
+        assert_eq!(code, 200, "{preview}");
+        assert_eq!(preview["unchanged_count"], 1, "{preview}");
+        ctx.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn movie_release_facts_survive_scoring_import_and_rename() {
     // The Torznab peer specifies English. That explicit language must outrank the French filename token.

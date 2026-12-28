@@ -2739,6 +2739,10 @@ async fn a_double_episode_is_one_file_for_both_episodes_and_loose_files_are_not_
 async fn scan_commits_retained_media_and_maps_audio_languages() {
     let mut h = Harness::new().await;
     h.library().await;
+    // The names mention what the scan measured (#361).
+    h.db.connect().await.unwrap().execute_batch("UPDATE naming_settings SET rename_enabled=1,revision=revision+1,
+        standard_episode_format=CASE domain WHEN 'tv' THEN 'S{season:00}E{episode:00}{[MediaInfo VideoCodec]}{MediaInfo AudioLanguagesAll}' END,
+        standard_movie_format=CASE domain WHEN 'movies' THEN '{Movie Title}{[MediaInfo VideoCodec]}{MediaInfo AudioLanguagesAll}' END;").await.unwrap();
     h.start_worker().await;
     for (domain, name) in [
         ("tv", "Harbor.S01E01.1080p.WEB-DL"),
@@ -2793,6 +2797,20 @@ async fn scan_commits_retained_media_and_maps_audio_languages() {
             h.children(domain, id, "?limit=10").await
         );
         assert_eq!(h.count("SELECT count(*) FROM file_metadata f JOIN downloaded_scan_media_observations o ON o.command_id=? AND o.media_info_json=f.media_info_json WHERE f.media_type=? AND f.languages_json='[1]' AND json_extract(f.media_info_json,'$.resolution')='1920x1080'", vec![text(&id.to_string()),text(domain)]).await,1);
+        let files = if domain == "tv" {
+            "episode_files"
+        } else {
+            "movie_files"
+        };
+        assert_eq!(
+            h.count(
+                &format!("SELECT count(*) FROM {files} WHERE path LIKE '%[h264][EN].mkv'"),
+                vec![]
+            )
+            .await,
+            1,
+            "{domain}"
+        );
     }
     h.stop_worker().await;
 }

@@ -7,8 +7,8 @@
   import {chooseRoot, lastRoot, rootContaining} from './library-root';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
 
-  let {domain, collectionRoot, memberAdd=false, disabled, title, year=null, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
-    domain:MediaDomain; collectionRoot?:number|null; memberAdd?:boolean; disabled:boolean; title:string; year?:number|null; preferredRoot?:number; preferredProfile?:number; path:string; rootId:number|null; profileId:number|null;
+  let {domain, collectionRoot, memberAdd=false, disabled, title, year=null, externalId, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
+    domain:MediaDomain; collectionRoot?:number|null; memberAdd?:boolean; disabled:boolean; title:string; year?:number|null; externalId?:number; preferredRoot?:number; preferredProfile?:number; path:string; rootId:number|null; profileId:number|null;
     monitored:boolean; createFolder:boolean; openSearch:boolean; rootLocked:boolean;
   }=$props();
   let roots=$state<ApiPage<RootFolder>|null>(null), chosen=$state<RootFolder|null>(null);
@@ -104,7 +104,7 @@
   const join=(root:RootFolder,name:string)=>root.path.replace(/\/$/,'')+'/'+name;
   // The saved folder format decides the name; until it answers, and for a nested format, it is Title (Year).
   async function applyFormat() {
-    const named=await getTitleFolder(domain,title,year);
+    const named=await getTitleFolder(domain,title,year,externalId);
     if (!alive || !named.ok || !named.data.folder) return;
     const untouched=!!current && !!folder && path===join(current,folder);
     folder=named.data.folder;

@@ -2,6 +2,7 @@
 //! endpoint. Persists to the `naming_settings` table (migration 0029). Not wired
 //! into any automated import path yet; see docs/naming-api.md.
 pub(crate) mod destination;
+pub(crate) mod media;
 pub mod movie_preview;
 pub mod plan;
 pub mod render;
@@ -191,7 +192,14 @@ fn template_error(field: TemplateField, error: render::TemplateError) -> Error {
         ),
         E::UnknownToken(token) => Error::bad(
             "unknown_naming_token",
-            format!("{name} contains unknown token {token}"),
+            format!(
+                "{name} contains unknown token {token}. It accepts {}",
+                field
+                    .supported_tokens()
+                    .map(|t| format!("{{{t}}}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         ),
         E::WrongDomain(token) => Error::bad(
             "cross_domain_naming_token",
@@ -204,6 +212,26 @@ fn template_error(field: TemplateField, error: render::TemplateError) -> Error {
         E::InvalidPadding(token) => Error::bad(
             "invalid_naming_template",
             format!("{name} has an invalid zero-padding count in {token}; use 1 to 4 zeros"),
+        ),
+        E::NestedBraces => Error::bad(
+            "invalid_naming_template",
+            format!(
+                "{name} has braces inside braces; they must hold one token, such as {{imdb-{{ImdbId}}}}"
+            ),
+        ),
+        E::InvalidLength(token) => Error::bad(
+            "invalid_naming_template",
+            format!(
+                "{name} has an invalid length in {token}; use {} to {}",
+                render::MIN_SHORTENED_BYTES,
+                render::MAX_COMPONENT_BYTES
+            ),
+        ),
+        E::InvalidLanguages(token) => Error::bad(
+            "invalid_naming_template",
+            format!(
+                "{name} has an invalid language filter in {token}; use codes such as EN+DE, -DE or EN+"
+            ),
         ),
         E::PathSeparatorInFilename => Error::bad(
             "invalid_naming_template",
@@ -313,6 +341,17 @@ fn example_episode_facts() -> render::EpisodeNamingFacts {
         revision: None,
         custom_formats: vec!["Surround Sound".into(), "x265".into()],
         air_date: Some("2024-05-14".into()),
+        item: render::ItemNamingFacts {
+            year: Some(2022),
+            tvdb_id: Some(12345),
+            tmdb_id: None,
+            imdb_id: Some("tt0012345".into()),
+        },
+        release: render::ReleaseNamingFacts {
+            group: Some("HRBR".into()),
+            title: Some("Halcyon.Vale.S03E07.The.Long.Dark.1080p.WEB-DL.H.264-HRBR".into()),
+            media: media::MediaNamingFacts::example(),
+        },
     }
 }
 /// A representative single movie, used only to render `/examples` previews.
@@ -324,6 +363,17 @@ fn example_movie_facts() -> render::MovieNamingFacts {
         quality_title: "Bluray-1080p".into(),
         revision: None,
         custom_formats: vec!["Surround Sound".into(), "x265".into()],
+        item: render::ItemNamingFacts {
+            year: None,
+            tvdb_id: None,
+            tmdb_id: Some(12345),
+            imdb_id: Some("tt0012345".into()),
+        },
+        release: render::ReleaseNamingFacts {
+            group: Some("HRBR".into()),
+            title: Some("The.Wandering.Harbor.2023.3D.1080p.BluRay.x264-HRBR".into()),
+            media: media::MediaNamingFacts::example(),
+        },
     }
 }
 
@@ -378,7 +428,8 @@ async fn fetch(conn: &Connection, domain: &'static str) -> Result<Row> {
     })
 }
 pub(crate) fn needs_air_date(daily_format: &str) -> bool {
-    daily_format.to_ascii_lowercase().contains("{air")
+    render::parse(TemplateField::DailyEpisode, daily_format)
+        .is_ok_and(|template| template.uses_air_date())
 }
 /// The format that names an episode. An empty daily or anime format uses the standard one, and so
 /// does a daily episode without the air date its format needs. `daily` is whether the daily format
@@ -928,6 +979,8 @@ fn multi_examples(
                 quality_title: "WEBDL-1080p".into(),
                 revision: None,
                 custom_formats: Vec::new(),
+                item: example_episode_facts().item,
+                release: example_episode_facts().release,
             };
             let original = if contiguous {
                 "Halcyon.Vale.S03E07E08E09.mkv"
@@ -1004,6 +1057,9 @@ fn multi_examples(
 struct TitleFolderQuery {
     title: String,
     year: Option<i64>,
+    tvdb_id: Option<i64>,
+    tmdb_id: Option<i64>,
+    imdb_id: Option<String>,
 }
 /// The folder that the saved format, or its default, gives a title that is about to be added. `None`
 /// when the format nests folders: adding a title creates one directory, never its parents.
@@ -1033,6 +1089,13 @@ async fn title_folder(
         return Err(bad("title must be 1 to 1024 bytes"));
     }
     let c = ctx.db.connect().await?;
+    // An ID the caller does not know yet is left out, as it is for a title without one.
+    let item = render::ItemNamingFacts {
+        year: query.year,
+        tvdb_id: query.tvdb_id,
+        tmdb_id: query.tmdb_id,
+        imdb_id: query.imdb_id,
+    };
     let domain = if tv {
         crate::api::MediaDomain::Tv
     } else {
@@ -1040,7 +1103,7 @@ async fn title_folder(
     };
     let folder = plan::TitleFolders::read(&c, domain)
         .await
-        .and_then(|folders| folders.name(&query.title, query.year));
+        .and_then(|folders| folders.name(&query.title, item));
     let folder = match folder {
         Ok(name) => Some(name),
         Err(e) if e.1 == "title_folder_unavailable" => None,

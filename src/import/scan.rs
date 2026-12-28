@@ -310,6 +310,10 @@ fn multipart(source: &str, siblings: &[String]) -> bool {
 }
 
 impl Observed {
+    /// The measured facts that a filename can mention.
+    pub(crate) fn naming_facts(&self) -> Option<crate::naming::media::MediaNamingFacts> {
+        crate::naming::media::MediaNamingFacts::read(self.media_info.as_deref()?)
+    }
     /// Child and its observation descriptor must already exist in the same
     /// publication transaction. SQL checks scope, lifecycle and aggregate capacity.
     pub(crate) async fn persist_media(

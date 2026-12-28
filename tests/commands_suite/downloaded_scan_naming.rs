@@ -20,6 +20,8 @@ fn facts(numbers: &[i64]) -> EpisodeSetNamingFacts {
         quality_title: "WEBDL-1080p".into(),
         revision: None,
         custom_formats: vec![],
+        item: Default::default(),
+        release: Default::default(),
     }
 }
 fn config() -> RenderConfig<'static> {
@@ -205,6 +207,8 @@ fn singleton_output_does_not_depend_on_multi_style() {
         revision: None,
         custom_formats: vec![],
         air_date: Some("2024-05-14".into()),
+        item: Default::default(),
+        release: Default::default(),
     };
     for raw in [
         "{Series Title} S{season:00}E{episode:00}",

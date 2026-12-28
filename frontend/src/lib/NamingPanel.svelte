@@ -244,19 +244,28 @@
   <details class="token-reference">
     <summary>Naming token reference</summary>
     <h2>TV tokens</h2>
-    <p>{'{Series Title}'}, {'{season:00}'}, {'{episode:00}'}, {'{Episode Title}'}, {'{Air-Date}'}, {'{Quality Title}'}, {'{Custom Formats}'}, {'{Custom Format:A}'}. {'{season:0}'}–{'{season:0000}'} zero-pad to 1–4 digits. Anime filename formats also support {'{absolute:0}'}–{'{absolute:0000}'}.</p>
+    <p><code>{'{Series Title}'}</code>, <code>{'{Series Year}'}</code>, <code>{'{Series TitleFirstCharacter}'}</code>, <code>{'{TvdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{season:00}'}</code>, <code>{'{episode:00}'}</code>, <code>{'{Episode Title}'}</code>, <code>{'{Episode CleanTitle}'}</code>, <code>{'{Air-Date}'}</code>. Anime filename formats also accept <code>{'{absolute:000}'}</code>. The zeros set how many digits a number has; <code>{'{season}'}</code> does not pad.</p>
     <h2>Movie tokens</h2>
-    <p>{'{Movie Title}'}, {'{Release Year}'}, {'{Edition Tags}'}, {'{Quality Title}'}, {'{Custom Formats}'}, {'{Custom Format:A}'}. Quality and custom-format tokens work in both domains.</p>
+    <p><code>{'{Movie Title}'}</code>, <code>{'{Release Year}'}</code>, <code>{'{Movie TitleFirstCharacter}'}</code>, <code>{'{TmdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{Edition Tags}'}</code>.</p>
+    <h2>File tokens, for filenames of both</h2>
+    <p><code>{'{Quality Full}'}</code>, <code>{'{Quality Title}'}</code>, <code>{'{Quality Proper}'}</code>, <code>{'{Quality Real}'}</code>, <code>{'{Release Group}'}</code>, <code>{'{Release Hash}'}</code>, <code>{'{Original Title}'}</code>, <code>{'{Custom Formats}'}</code>, <code>{'{Custom Format:A}'}</code>.</p>
+    <h2>Media tokens, for filenames of both</h2>
+    <p><code>{'{MediaInfo VideoCodec}'}</code>, <code>{'{MediaInfo VideoBitDepth}'}</code>, <code>{'{MediaInfo VideoDynamicRange}'}</code>, <code>{'{MediaInfo VideoDynamicRangeType}'}</code>, <code>{'{MediaInfo AudioCodec}'}</code>, <code>{'{MediaInfo AudioChannels}'}</code>, <code>{'{MediaInfo AudioLanguages}'}</code>, <code>{'{MediaInfo AudioLanguagesAll}'}</code>, <code>{'{MediaInfo SubtitleLanguages}'}</code>, <code>{'{MediaInfo Simple}'}</code>, <code>{'{MediaInfo Full}'}</code>. Movies also accept <code>{'{MediaInfo 3D}'}</code>. They are empty for files that were never measured.</p>
+    <p><code>{'{MediaInfo AudioLanguages:EN+DE}'}</code> writes only these languages, <code>{'{MediaInfo AudioLanguages:-DE}'}</code> leaves one out, and <code>{'{MediaInfo AudioLanguages:EN+}'}</code> writes <code>--</code> for the rest. English is left out when it is the only audio language; <code>{'{MediaInfo AudioLanguagesAll}'}</code> always writes it.</p>
+    <h2>Variants</h2>
+    <p>Titles can be written as <code>{'{Movie CleanTitle}'}</code> (no punctuation), <code>{'{Movie TitleThe}'}</code> (<code>Title, The</code>), <code>{'{Movie TitleYear}'}</code> and <code>{'{Movie TitleWithoutYear}'}</code>, or combined as <code>{'{Movie CleanTitleTheYear}'}</code>. The same works for series.</p>
+    <p><code>{'{Series.Title}'}</code> writes dots for spaces, <code>{'{series_title}'}</code> lowercase and <code>{'{SERIES TITLE}'}</code> uppercase. <code>{'{Episode Title:30}'}</code> keeps at most 30 bytes; <code>{'{Episode Title:-30}'}</code> keeps the end.</p>
+    <p>Text inside the braces appears only when there is a value: <code>{'{-Release Group}'}</code>, <code>{'{[Quality Full]}'}</code>. <code>{'{imdb-{ImdbId}}'}</code> keeps its outer braces, as media servers expect.</p>
     <p>Custom formats include matching names marked for renaming, regardless of score. Use {'{Custom Formats:A,B}'} to include exact names or {'{Custom Formats:-A,B}'} to exclude them. {'{[Custom Formats]}'} adds brackets only when matches exist. {'{CUSTOM.FORMATS}'} uses uppercase names and dots. Examples use the sample names Surround Sound and x265.</p>
     <h2>Allowed tokens per field</h2>
     <table>
       <thead><tr><th scope="col">Field</th><th scope="col">Allowed tokens</th></tr></thead>
       <tbody>
-        <tr><td>Standard / daily / anime episode format</td><td>{'{Series Title}'}, {'{season:00}'}, {'{episode:00}'}, {'{Episode Title}'}, {'{Air-Date}'}, {'{Quality Title}'}, {'{Custom Formats}'}, {'{Custom Format:A}'}</td></tr>
-        <tr><td>Series folder format</td><td>{'{Series Title}'}</td></tr>
-        <tr><td>Season / specials folder format</td><td>{'{Series Title}'}, {'{season:00}'}</td></tr>
-        <tr><td>Standard movie format</td><td>{'{Movie Title}'}, {'{Release Year}'}, {'{Edition Tags}'}, {'{Quality Title}'}, {'{Custom Formats}'}, {'{Custom Format:A}'}</td></tr>
-        <tr><td>Movie folder format</td><td>{'{Movie Title}'}, {'{Release Year}'}, {'{Edition Tags}'}</td></tr>
+        <tr><td>Standard / daily / anime episode format</td><td>TV, file and media tokens</td></tr>
+        <tr><td>Series folder format</td><td>Series title, year and ID tokens</td></tr>
+        <tr><td>Season / specials folder format</td><td>The same, and <code>{'{season:00}'}</code></td></tr>
+        <tr><td>Standard movie format</td><td>Movie, file and media tokens</td></tr>
+        <tr><td>Movie folder format</td><td>Movie tokens</td></tr>
       </tbody>
     </table>
     <p class="muted">An unrecognized token, a token from the other domain or a token not allowed in a given field is rejected with the offending text named in the error.</p>

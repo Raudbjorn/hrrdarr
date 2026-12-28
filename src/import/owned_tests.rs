@@ -202,6 +202,7 @@ pub(super) async fn fixture_at(dir: &Scratch, c: &Connection, movie: bool, id: i
             revision: 1,
         }),
         host: "fixture.invalid".into(),
+        media: None,
     }
 }
 
@@ -363,6 +364,7 @@ pub(super) async fn replacements() {
             total_preflight_attempts: input.total_preflight_attempts,
             mapping: input.mapping,
             host: input.host.clone(),
+            media: input.media.clone(),
         };
         let op = prepare_owned(db.clone(), input)
             .await
@@ -981,6 +983,7 @@ async fn custom_format_naming_changes_reject_before_journaling() {
                 &accepted.revision_binding.effective,
                 accepted.edition.as_deref(),
                 &accepted.evidence,
+                None,
             )
             .await
             .unwrap();
@@ -1019,6 +1022,7 @@ async fn custom_format_naming_changes_reject_before_journaling() {
                 &accepted.revision_binding.effective,
                 accepted.edition.as_deref(),
                 &accepted.evidence,
+                None,
             )
             .await;
             assert!(matches!(

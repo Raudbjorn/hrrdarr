@@ -597,12 +597,14 @@ async fn import_evidence(
                     revision,
                     evidence.edition.as_deref(),
                     evidence,
+                    // Not measured yet: this name is only matched against custom formats.
+                    None,
                     remembered,
                 )
                 .await
             }
             ImportTarget::EpisodeSet(ids) => preview_episode_set_destination_pin(
-                c, ids, root, basename, quality_id, revision, evidence, remembered,
+                c, ids, root, basename, quality_id, revision, evidence, None, remembered,
             )
             .await
             .map(|d| d.destination),

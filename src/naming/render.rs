@@ -6,6 +6,7 @@
 //! time, facts required). The token vocabulary, grammar and sanitization rules here
 //! are an independent design; they intentionally do not reproduce any upstream
 //! filename-builder algorithm.
+use super::media::{LanguageFilter, MediaNamingFacts, MediaToken};
 use crate::api::MediaDomain;
 use std::fmt;
 
@@ -16,6 +17,8 @@ pub const MAX_TEMPLATE_BYTES: usize = 1024;
 /// caller that appends a file extension afterwards must budget for it separately.
 pub const MAX_COMPONENT_BYTES: usize = 255;
 const MAX_PAD_DIGITS: usize = 4;
+/// The shortest text `:N` may leave, ellipsis included.
+pub(super) const MIN_SHORTENED_BYTES: usize = 5;
 
 /// Which naming_settings column a template came from. Determines whether a
 /// literal `/` is a hard error (a single-file name) or a folder separator
@@ -57,35 +60,60 @@ impl TemplateField {
         if matches!(token, Token::Absolute(_)) {
             return self == AnimeEpisode;
         }
+        let file = matches!(
+            token,
+            Token::QualityTitle
+                | Token::QualityFull
+                | Token::QualityProper
+                | Token::QualityReal
+                | Token::ReleaseGroup
+                | Token::ReleaseHash
+                | Token::OriginalTitle
+                | Token::Media(_)
+                | Token::CustomFormats { .. }
+        );
+        let series = matches!(
+            token,
+            Token::SeriesTitle(_)
+                | Token::SeriesInitial
+                | Token::SeriesYear
+                | Token::TvdbId
+                | Token::ImdbId
+        );
+        let movie = matches!(
+            token,
+            Token::MovieTitle(_)
+                | Token::MovieInitial
+                | Token::ReleaseYear
+                | Token::EditionTags
+                | Token::TmdbId
+                | Token::ImdbId
+        );
         match self {
-            StandardEpisode | DailyEpisode | AnimeEpisode => matches!(
-                token,
-                Token::SeriesTitle
-                    | Token::Season(_)
-                    | Token::Episode(_)
-                    | Token::Absolute(_)
-                    | Token::EpisodeTitle
-                    | Token::AirDate
-                    | Token::QualityTitle
-                    | Token::QualityFull
-                    | Token::CustomFormats { .. }
-            ),
-            SeriesFolder => matches!(token, Token::SeriesTitle),
-            SeasonFolder | SpecialsFolder => matches!(token, Token::SeriesTitle | Token::Season(_)),
-            StandardMovie => matches!(
-                token,
-                Token::MovieTitle
-                    | Token::ReleaseYear
-                    | Token::EditionTags
-                    | Token::QualityTitle
-                    | Token::QualityFull
-                    | Token::CustomFormats { .. }
-            ),
-            MovieFolder => matches!(
-                token,
-                Token::MovieTitle | Token::ReleaseYear | Token::EditionTags
-            ),
+            StandardEpisode | DailyEpisode | AnimeEpisode => {
+                file || series
+                    || matches!(
+                        token,
+                        Token::Season(_)
+                            | Token::Episode(_)
+                            | Token::EpisodeTitle { .. }
+                            | Token::AirDate
+                    )
+            }
+            SeriesFolder => series,
+            SeasonFolder | SpecialsFolder => series || matches!(token, Token::Season(_)),
+            StandardMovie => file || movie,
+            MovieFolder => movie,
         }
+    }
+    /// Every token the field accepts, for messages and the settings form.
+    pub fn supported_tokens(self) -> impl Iterator<Item = &'static str> {
+        NAMES
+            .iter()
+            .filter(move |(_, token)| {
+                token.domain().is_none_or(|d| d == self.domain()) && self.allows(token)
+            })
+            .map(|(name, _)| *name)
     }
     /// The name the settings form shows, for messages people read.
     pub fn label(self) -> &'static str {
@@ -117,47 +145,328 @@ impl TemplateField {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum TitleYear {
+    #[default]
+    AsStored,
+    With,
+    Without,
+}
+/// How a series or movie title is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TitleForm {
+    /// Without punctuation.
+    clean: bool,
+    /// `Title, The`.
+    article_last: bool,
+    year: TitleYear,
+}
+impl TitleForm {
+    const PLAIN: Self = Self {
+        clean: false,
+        article_last: false,
+        year: TitleYear::AsStored,
+    };
+    /// Reads what follows `Series` or `Movie`: `Title`, `CleanTitle`, `TitleTheYear`, ...
+    fn read(text: &str) -> Option<Self> {
+        let (clean, rest) = match text.strip_prefix("clean") {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let rest = rest.strip_prefix("title")?;
+        let (article_last, rest) = match rest.strip_prefix("the") {
+            Some(rest) => (true, rest),
+            None => (false, rest),
+        };
+        let year = match rest {
+            "" => TitleYear::AsStored,
+            "year" => TitleYear::With,
+            "withoutyear" => TitleYear::Without,
+            _ => return None,
+        };
+        Some(Self {
+            clean,
+            article_last,
+            year,
+        })
+    }
+    fn write(self, title: &str, year: Option<i64>) -> String {
+        let (name, stored_year) = split_year(title);
+        let mut out = if self.article_last {
+            article_last(name)
+        } else {
+            name.to_owned()
+        };
+        let year = match self.year {
+            TitleYear::AsStored => stored_year.map(str::to_owned),
+            TitleYear::Without => None,
+            TitleYear::With => stored_year
+                .map(str::to_owned)
+                .or_else(|| year.map(|y| y.to_string())),
+        };
+        if self.clean {
+            out = clean_title(&out);
+        }
+        if let Some(year) = year {
+            out.push_str(&if self.clean {
+                format!(" {year}")
+            } else {
+                format!(" ({year})")
+            });
+        }
+        out
+    }
+}
+/// `Title (2020)` as the title and its year.
+fn split_year(title: &str) -> (&str, Option<&str>) {
+    title
+        .strip_suffix(')')
+        .and_then(|t| t.rsplit_once(" ("))
+        .filter(|(name, year)| {
+            !name.trim().is_empty() && year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or((title, None), |(name, year)| (name, Some(year)))
+}
+/// `The Office (US)` as `Office, The (US)`.
+fn article_last(title: &str) -> String {
+    let Some((article, rest)) = title
+        .split_once(' ')
+        .filter(|(a, _)| ["the", "a", "an"].contains(&a.to_ascii_lowercase().as_str()))
+    else {
+        return title.to_owned();
+    };
+    let (name, note) = match rest.rfind(" (") {
+        Some(at) if at > 0 && rest.ends_with(')') => rest.split_at(at),
+        _ => (rest, ""),
+    };
+    format!("{name}, {article}{note}")
+}
+/// Drops punctuation that players and scripts trip over, and spells out `&`.
+fn clean_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for c in title.chars() {
+        match c {
+            '&' => out.push_str(" and "),
+            '/' | '\\' | '.' | '_' | '|' => out.push(' '),
+            '\'' | '"' | '`' | '\u{2018}' | '\u{2019}' | '\u{201c}' | '\u{201d}' | ',' | ':'
+            | ';' | '?' | '*' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' => {}
+            _ => out.push(c),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// The `[1A2B3C4D]` checksum that anime releases carry.
+fn release_hash(title: &str) -> Option<&str> {
+    title
+        .split(['[', ']', '(', ')'])
+        .skip(1)
+        .find(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
-    SeriesTitle,
+    SeriesTitle(TitleForm),
+    /// The letter a library sorts a title under.
+    SeriesInitial,
+    SeriesYear,
+    TvdbId,
+    ImdbId,
+    TmdbId,
     Season(u8),
     Episode(u8),
     Absolute(u8),
-    EpisodeTitle,
+    EpisodeTitle {
+        clean: bool,
+    },
     AirDate,
     QualityTitle,
     QualityFull,
-    MovieTitle,
+    QualityProper,
+    QualityReal,
+    ReleaseGroup,
+    ReleaseHash,
+    OriginalTitle,
+    MovieTitle(TitleForm),
+    MovieInitial,
     ReleaseYear,
     EditionTags,
+    Media(MediaToken),
     CustomFormats {
         singular: bool,
         filter: String,
-        separator: String,
-        case: LetterCase,
-        prefix: String,
-        suffix: String,
     },
 }
+/// Tokens as people write them. Title variants and custom formats are read by rule.
+const NAMES: &[(&str, Token)] = &[
+    ("Series Title", Token::SeriesTitle(TitleForm::PLAIN)),
+    ("Series TitleFirstCharacter", Token::SeriesInitial),
+    ("Series Year", Token::SeriesYear),
+    ("Movie Title", Token::MovieTitle(TitleForm::PLAIN)),
+    ("Movie TitleFirstCharacter", Token::MovieInitial),
+    ("Release Year", Token::ReleaseYear),
+    ("Edition Tags", Token::EditionTags),
+    ("TvdbId", Token::TvdbId),
+    ("TmdbId", Token::TmdbId),
+    ("ImdbId", Token::ImdbId),
+    ("season:00", Token::Season(2)),
+    ("episode:00", Token::Episode(2)),
+    ("absolute:000", Token::Absolute(3)),
+    ("Air-Date", Token::AirDate),
+    ("Episode Title", Token::EpisodeTitle { clean: false }),
+    ("Episode CleanTitle", Token::EpisodeTitle { clean: true }),
+    ("Quality Full", Token::QualityFull),
+    ("Quality Title", Token::QualityTitle),
+    ("Quality Proper", Token::QualityProper),
+    ("Quality Real", Token::QualityReal),
+    ("Release Group", Token::ReleaseGroup),
+    ("Release Hash", Token::ReleaseHash),
+    ("Original Title", Token::OriginalTitle),
+    // Only the release name outlives an import, so both names mean the same.
+    ("Original Filename", Token::OriginalTitle),
+    ("MediaInfo Simple", Token::Media(MediaToken::Simple)),
+    (
+        "MediaInfo Full",
+        Token::Media(MediaToken::Full(LanguageFilter::ANY)),
+    ),
+    ("MediaInfo VideoCodec", Token::Media(MediaToken::VideoCodec)),
+    ("MediaInfo Video", Token::Media(MediaToken::VideoCodec)),
+    (
+        "MediaInfo VideoBitDepth",
+        Token::Media(MediaToken::VideoBitDepth),
+    ),
+    (
+        "MediaInfo VideoDynamicRange",
+        Token::Media(MediaToken::VideoDynamicRange),
+    ),
+    (
+        "MediaInfo VideoDynamicRangeType",
+        Token::Media(MediaToken::VideoDynamicRangeType),
+    ),
+    ("MediaInfo AudioCodec", Token::Media(MediaToken::AudioCodec)),
+    ("MediaInfo Audio", Token::Media(MediaToken::AudioCodec)),
+    (
+        "MediaInfo AudioChannels",
+        Token::Media(MediaToken::AudioChannels),
+    ),
+    (
+        "MediaInfo AudioLanguages",
+        Token::Media(MediaToken::AudioLanguages(LanguageFilter::ANY)),
+    ),
+    (
+        "MediaInfo AudioLanguagesAll",
+        Token::Media(MediaToken::AudioLanguagesAll(LanguageFilter::ANY)),
+    ),
+    (
+        "MediaInfo SubtitleLanguages",
+        Token::Media(MediaToken::SubtitleLanguages(LanguageFilter::ANY)),
+    ),
+    (
+        "MediaInfo SubtitleLanguagesAll",
+        Token::Media(MediaToken::SubtitleLanguages(LanguageFilter::ANY)),
+    ),
+    ("MediaInfo 3D", Token::Media(MediaToken::ThreeD)),
+];
 impl Token {
     /// `None` means the token is shared by both domains.
     fn domain(&self) -> Option<MediaDomain> {
         match self {
-            Token::SeriesTitle
+            Token::SeriesTitle(_)
+            | Token::SeriesInitial
+            | Token::SeriesYear
+            | Token::TvdbId
             | Token::Season(_)
             | Token::Episode(_)
             | Token::Absolute(_)
-            | Token::EpisodeTitle
+            | Token::EpisodeTitle { .. }
             | Token::AirDate => Some(MediaDomain::Tv),
-            Token::MovieTitle | Token::ReleaseYear | Token::EditionTags => {
-                Some(MediaDomain::Movies)
-            }
-            Token::QualityTitle | Token::QualityFull | Token::CustomFormats { .. } => None,
+            Token::MovieTitle(_)
+            | Token::MovieInitial
+            | Token::TmdbId
+            | Token::ReleaseYear
+            | Token::Media(MediaToken::ThreeD)
+            | Token::EditionTags => Some(MediaDomain::Movies),
+            _ => None,
         }
     }
+    /// Text that `:N` may shorten.
+    fn shortens(&self) -> bool {
+        matches!(
+            self,
+            Token::SeriesTitle(_)
+                | Token::MovieTitle(_)
+                | Token::EpisodeTitle { .. }
+                | Token::EditionTags
+                | Token::ReleaseGroup
+                | Token::OriginalTitle
+        )
+    }
+    /// Facts that many files lack. Separators around one that is missing are not repeated.
+    fn often_missing(&self) -> bool {
+        matches!(
+            self,
+            Token::CustomFormats { .. }
+                | Token::Media(_)
+                | Token::QualityProper
+                | Token::QualityReal
+                | Token::ReleaseGroup
+                | Token::ReleaseHash
+                | Token::OriginalTitle
+                | Token::SeriesYear
+                | Token::TvdbId
+                | Token::TmdbId
+                | Token::ImdbId
+        )
+    }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a token was written: what surrounds its value, and how the value is shaped.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Style {
+    /// Emitted before and after a value, and left out when there is none.
+    prefix: String,
+    suffix: String,
+    /// Replaces the spaces of the value.
+    separator: String,
+    case: LetterCase,
+    /// Bytes to keep: from the start, or from the end when negative.
+    limit: i16,
+}
+impl Style {
+    fn shape(&self, value: &str) -> String {
+        let value = match self.case {
+            LetterCase::Lower => value.to_lowercase(),
+            LetterCase::Upper => value.to_uppercase(),
+            LetterCase::Preserve => value.to_owned(),
+        };
+        let value = if self.separator.trim().is_empty() {
+            value
+        } else {
+            value.replace(' ', &self.separator)
+        };
+        shorten(value, self.limit)
+    }
+}
+const ELLIPSIS: &str = "...";
+fn shorten(value: String, limit: i16) -> String {
+    let max = usize::from(limit.unsigned_abs());
+    if max == 0 || value.len() <= max {
+        return value;
+    }
+    let room = max.saturating_sub(ELLIPSIS.len());
+    if limit > 0 {
+        let kept = cap_bytes(&value, room).trim_end_matches([' ', '.', '-', '_']);
+        format!("{kept}{ELLIPSIS}")
+    } else {
+        let mut start = value.len() - room;
+        while !value.is_char_boundary(start) {
+            start += 1;
+        }
+        let kept = value[start..].trim_start_matches([' ', '.', '-', '_']);
+        format!("{ELLIPSIS}{kept}")
+    }
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum LetterCase {
+    #[default]
     Preserve,
     Lower,
     Upper,
@@ -184,92 +493,117 @@ fn balanced_selector_end(filter: &str, mut end: usize) -> usize {
     }
     end
 }
-fn parse_token(text: &str) -> Result<Token, TemplateError> {
+const LEADING: [char; 6] = [' ', '.', '-', '_', '[', '('];
+const TRAILING: [char; 6] = [' ', '.', '-', '_', ']', ')'];
+fn parse_token(text: &str) -> Result<(Token, Style), TemplateError> {
     if text.chars().any(char::is_control) {
         return Err(TemplateError::IllegalLiteralCharacter);
     }
-    // CF selectors are exact names; normalize only the token identifier.
-    let (identifier, filter) = text.split_once(':').unwrap_or((text, ""));
-    let start = identifier.trim_start_matches([' ', '.', '-', '_', '[', '(']);
-    let end = start.trim_end_matches([' ', '.', '-', '_', ']', ')']);
+    let named = || format!("{{{text}}}");
+    let (identifier, modifier) = match text.split_once(':') {
+        Some((identifier, modifier)) => (identifier, Some(modifier)),
+        None => (text, None),
+    };
+    let start = identifier.trim_start_matches(LEADING);
+    let end = start.trim_end_matches(TRAILING);
+    if !end
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
+    {
+        return Err(TemplateError::UnknownToken(named()));
+    }
     let normalized: String = end
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
-    if matches!(normalized.as_str(), "customformat" | "customformats")
-        && end
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
-    {
-        let suffix_text = if text.contains(':') { filter } else { start };
-        let mut suffix_start = suffix_text
-            .trim_end_matches([' ', '.', '-', '_', ']', ')'])
-            .len();
-        if text.contains(':') {
-            suffix_start = balanced_selector_end(filter, suffix_start);
-        }
-        let selector = if text.contains(':') {
-            &filter[..suffix_start]
-        } else {
-            ""
-        };
-        let separator = end
+    let custom_formats = matches!(normalized.as_str(), "customformat" | "customformats");
+    // Closing punctuation after the name, or after what follows the colon, belongs to the style.
+    let suffix_text = modifier.unwrap_or(start);
+    let mut suffix_start = suffix_text.trim_end_matches(TRAILING).len();
+    if custom_formats && modifier.is_some() {
+        suffix_start = balanced_selector_end(suffix_text, suffix_start);
+    }
+    let modifier = modifier.map(|m| &m[..suffix_start]);
+    let letters = || end.chars().filter(|c| c.is_alphabetic());
+    let mut style = Style {
+        prefix: identifier[..identifier.len() - start.len()].to_owned(),
+        suffix: suffix_text[suffix_start..].to_owned(),
+        separator: end
             .chars()
             .skip_while(|c| c.is_ascii_alphanumeric())
-            .take_while(|c| matches!(c, ' ' | '.' | '-' | '_'))
-            .collect::<String>();
-        return Ok(Token::CustomFormats {
+            .take_while(|c| !c.is_ascii_alphanumeric())
+            .collect(),
+        case: if letters().all(char::is_lowercase) {
+            LetterCase::Lower
+        } else if letters().all(char::is_uppercase) {
+            LetterCase::Upper
+        } else {
+            LetterCase::Preserve
+        },
+        limit: 0,
+    };
+    let number = |token: fn(u8) -> Token| {
+        modifier
+            .map_or(Some(1), parse_pad)
+            .map(token)
+            .ok_or_else(|| TemplateError::InvalidPadding(named()))
+    };
+    let token = match normalized.as_str() {
+        "customformat" | "customformats" => Token::CustomFormats {
             singular: normalized == "customformat",
-            filter: selector.to_owned(),
-            separator,
-            case: if end
-                .chars()
-                .filter(|c| c.is_alphabetic())
-                .all(char::is_lowercase)
-            {
-                LetterCase::Lower
-            } else if end
-                .chars()
-                .filter(|c| c.is_alphabetic())
-                .all(char::is_uppercase)
-            {
-                LetterCase::Upper
-            } else {
-                LetterCase::Preserve
-            },
-            prefix: identifier[..identifier.len() - start.len()].to_owned(),
-            suffix: suffix_text[suffix_start..].to_owned(),
-        });
-    }
-    match text {
-        "Series Title" => Ok(Token::SeriesTitle),
-        "Episode Title" => Ok(Token::EpisodeTitle),
-        "Air-Date" => Ok(Token::AirDate),
-        "Quality Title" => Ok(Token::QualityTitle),
-        "Quality Full" => Ok(Token::QualityFull),
-        "Movie Title" => Ok(Token::MovieTitle),
-        "Release Year" => Ok(Token::ReleaseYear),
-        "Edition Tags" => Ok(Token::EditionTags),
-        _ => {
-            if let Some(digits) = text.strip_prefix("season:") {
-                return parse_pad(digits)
-                    .map(Token::Season)
-                    .ok_or_else(|| TemplateError::InvalidPadding(format!("{{{text}}}")));
+            // Selectors are exact names; only the token's own name is normalized.
+            filter: modifier.unwrap_or_default().to_owned(),
+        },
+        "season" => number(Token::Season)?,
+        "episode" => number(Token::Episode)?,
+        "absolute" => number(Token::Absolute)?,
+        name => {
+            let form = |prefix| name.strip_prefix(prefix).and_then(TitleForm::read);
+            let mut token = form("series")
+                .map(Token::SeriesTitle)
+                .or_else(|| form("movie").map(Token::MovieTitle))
+                .or_else(|| {
+                    NAMES
+                        .iter()
+                        .find(|(known, _)| {
+                            known
+                                .bytes()
+                                .filter(u8::is_ascii_alphanumeric)
+                                .map(|b| b.to_ascii_lowercase())
+                                .eq(name.bytes())
+                        })
+                        .map(|(_, token)| token.clone())
+                })
+                .ok_or_else(|| TemplateError::UnknownToken(named()))?;
+            let languages = match &mut token {
+                Token::Media(media) => media.filter_mut(),
+                _ => None,
+            };
+            if let Some(filter) = languages {
+                if let Some(text) = modifier {
+                    *filter = LanguageFilter::read(text)
+                        .ok_or_else(|| TemplateError::InvalidLanguages(named()))?;
+                }
+                // `{[MediaInfo AudioLanguages]}` brings the bracket that the list has by default.
+                filter.plain = style.prefix.ends_with('[') && name != "mediainfofull";
+            } else if let Some(limit) = modifier {
+                if !token.shortens() {
+                    return Err(TemplateError::UnknownToken(named()));
+                }
+                style.limit = limit
+                    .parse::<i16>()
+                    .ok()
+                    .filter(|n| {
+                        (MIN_SHORTENED_BYTES..=MAX_COMPONENT_BYTES)
+                            .contains(&usize::from(n.unsigned_abs()))
+                    })
+                    .ok_or_else(|| TemplateError::InvalidLength(named()))?;
             }
-            if let Some(digits) = text.strip_prefix("episode:") {
-                return parse_pad(digits)
-                    .map(Token::Episode)
-                    .ok_or_else(|| TemplateError::InvalidPadding(format!("{{{text}}}")));
-            }
-            if let Some(digits) = text.strip_prefix("absolute:") {
-                return parse_pad(digits)
-                    .map(Token::Absolute)
-                    .ok_or_else(|| TemplateError::InvalidPadding(format!("{{{text}}}")));
-            }
-            Err(TemplateError::UnknownToken(format!("{{{text}}}")))
+            token
         }
-    }
+    };
+    Ok((token, style))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,10 +611,14 @@ pub enum TemplateError {
     Empty,
     TooLong,
     UnbalancedBraces,
+    /// Braces inside braces, other than literal text around one token.
+    NestedBraces,
     UnknownToken(String),
     WrongDomain(String),
     NotAllowedInField(String),
     InvalidPadding(String),
+    InvalidLength(String),
+    InvalidLanguages(String),
     PathSeparatorInFilename,
     EmptyPathComponent,
     IllegalLiteralCharacter,
@@ -291,10 +629,22 @@ impl fmt::Display for TemplateError {
             Self::Empty => write!(f, "template must not be empty; use null to unset"),
             Self::TooLong => write!(f, "template exceeds {MAX_TEMPLATE_BYTES} bytes"),
             Self::UnbalancedBraces => write!(f, "template has unbalanced {{ }} braces"),
+            Self::NestedBraces => write!(
+                f,
+                "braces inside braces must hold one token, such as {{imdb-{{ImdbId}}}}"
+            ),
             Self::UnknownToken(t) => write!(f, "unknown token {t}"),
             Self::WrongDomain(t) => write!(f, "token {t} belongs to another media domain"),
             Self::NotAllowedInField(t) => write!(f, "token {t} is not allowed in this field"),
             Self::InvalidPadding(t) => write!(f, "invalid zero-padding in {t}; use 1 to 4 zeros"),
+            Self::InvalidLength(t) => write!(
+                f,
+                "invalid length in {t}; use {MIN_SHORTENED_BYTES} to {MAX_COMPONENT_BYTES}"
+            ),
+            Self::InvalidLanguages(t) => write!(
+                f,
+                "invalid language filter in {t}; use codes such as EN+DE, -DE or EN+"
+            ),
             Self::PathSeparatorInFilename => write!(f, "filename templates must not contain '/'"),
             Self::EmptyPathComponent => write!(f, "template produces an empty path component"),
             Self::IllegalLiteralCharacter => {
@@ -307,7 +657,23 @@ impl fmt::Display for TemplateError {
 #[derive(Debug, Clone)]
 enum Segment {
     Literal(String),
-    Token(Token),
+    Token(Token, Style),
+}
+/// Whether separators around a missing value are dropped along with it.
+fn collapses(component: &[Segment]) -> bool {
+    component.iter().any(|s| {
+        matches!(s, Segment::Token(token, style)
+            if token.often_missing() || !style.prefix.is_empty() || !style.suffix.is_empty())
+    })
+}
+/// `text` without the separator that `out` already ends with.
+fn joined<'a>(out: &str, text: &'a str, collapse: bool) -> &'a str {
+    match out.chars().next_back() {
+        Some(last) if collapse && matches!(last, ' ' | '.' | '-' | '_') => {
+            text.trim_start_matches(last)
+        }
+        _ => text,
+    }
 }
 
 /// A parsed, validated template. Structurally sound; still needs facts to render.
@@ -325,7 +691,7 @@ impl Template {
             self.components
                 .iter()
                 .flatten()
-                .any(|s| matches!(s, Segment::Token(token) if wanted(token)))
+                .any(|s| matches!(s, Segment::Token(token, _) if wanted(token)))
         };
         let numbered =
             has(|t| matches!(t, Token::Season(_))) && has(|t| matches!(t, Token::Episode(_)));
@@ -339,9 +705,10 @@ impl Template {
                 numbered || has(|t| matches!(t, Token::Absolute(_))),
                 "{absolute:000}, or {season:00} and {episode:00}",
             ),
-            TemplateField::SeriesFolder => {
-                (has(|t| matches!(t, Token::SeriesTitle)), "{Series Title}")
-            }
+            TemplateField::SeriesFolder => (
+                has(|t| matches!(t, Token::SeriesTitle(_))),
+                "{Series Title}",
+            ),
             TemplateField::SeasonFolder => (has(|t| matches!(t, Token::Season(_))), "{season:00}"),
             TemplateField::SpecialsFolder => (true, ""),
             TemplateField::StandardMovie | TemplateField::MovieFolder => {
@@ -354,9 +721,14 @@ impl Template {
     /// title. A year that is not known takes the brackets around it along, and a level that held
     /// nothing else is left out.
     pub(super) fn for_new_folder(mut self, year_known: bool) -> Self {
-        for text in self.components.iter_mut().flatten() {
-            if let Segment::Literal(text) = text {
-                *text = replace_illegal(text, true).unwrap_or_default();
+        let safe = |text: &mut String| *text = replace_illegal(text, true).unwrap_or_default();
+        for segment in self.components.iter_mut().flatten() {
+            match segment {
+                Segment::Literal(text) => safe(text),
+                Segment::Token(_, style) => {
+                    safe(&mut style.prefix);
+                    safe(&mut style.suffix);
+                }
             }
         }
         if !year_known {
@@ -364,53 +736,79 @@ impl Template {
             self.components.retain(|level| {
                 !level.iter().all(|segment| match segment {
                     Segment::Literal(text) => trim_edges(text).is_empty(),
-                    Segment::Token(token) => *token == Token::ReleaseYear,
+                    Segment::Token(token, _) => *token == Token::ReleaseYear,
                 })
             });
         }
         self
     }
     pub(super) fn uses_movie_title(&self) -> bool {
-        self.components
-            .iter()
-            .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::MovieTitle)))
+        self.components.iter().flatten().any(|s| {
+            matches!(
+                s,
+                Segment::Token(Token::MovieTitle(_) | Token::MovieInitial, _)
+            )
+        })
     }
     pub(super) fn uses_year(&self) -> bool {
-        self.components
-            .iter()
-            .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::ReleaseYear)))
+        self.components.iter().flatten().any(|s| {
+            matches!(
+                s,
+                Segment::Token(Token::ReleaseYear, _)
+                    | Segment::Token(
+                        Token::MovieTitle(TitleForm {
+                            year: TitleYear::With,
+                            ..
+                        }),
+                        _
+                    )
+            )
+        })
     }
     pub(super) fn uses_edition(&self) -> bool {
         self.components
             .iter()
             .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::EditionTags)))
+            .any(|s| matches!(s, Segment::Token(Token::EditionTags, _)))
     }
     pub(super) fn uses_quality(&self) -> bool {
-        self.components
-            .iter()
-            .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::QualityTitle | Token::QualityFull)))
+        self.components.iter().flatten().any(|s| {
+            matches!(
+                s,
+                Segment::Token(Token::QualityTitle | Token::QualityFull, _)
+            )
+        })
     }
     pub(super) fn uses_revision(&self) -> bool {
         self.components
             .iter()
             .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::QualityFull)))
+            .any(|s| matches!(s, Segment::Token(Token::QualityFull, _)))
+    }
+    pub(super) fn uses_absolute(&self) -> bool {
+        self.components
+            .iter()
+            .flatten()
+            .any(|s| matches!(s, Segment::Token(Token::Absolute(_), _)))
     }
     pub(super) fn uses_air_date(&self) -> bool {
         self.components
             .iter()
             .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::AirDate)))
+            .any(|s| matches!(s, Segment::Token(Token::AirDate, _)))
+    }
+    /// Whether a name needs facts that only the file itself can tell.
+    pub(super) fn uses_media(&self) -> bool {
+        self.components
+            .iter()
+            .flatten()
+            .any(|s| matches!(s, Segment::Token(Token::Media(media), _) if media.measured()))
     }
     pub(super) fn uses_custom_formats(&self) -> bool {
         self.components
             .iter()
             .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::CustomFormats { .. })))
+            .any(|s| matches!(s, Segment::Token(Token::CustomFormats { .. }, _)))
     }
 }
 
@@ -421,7 +819,7 @@ fn drop_year_brackets(level: &mut Vec<Segment>) {
         let joined = match &level[at - 1..=at + 1] {
             [
                 Segment::Literal(before),
-                Segment::Token(Token::ReleaseYear),
+                Segment::Token(Token::ReleaseYear, _),
                 Segment::Literal(after),
             ] => {
                 let (mut left, mut right) = (before.as_str(), after.as_str());
@@ -468,6 +866,9 @@ pub fn parse(field: TemplateField, raw: &str) -> Result<Template, TemplateError>
     let mut literal = String::new();
     let mut in_token = false;
     let mut token_text = String::new();
+    // `{imdb-{ImdbId}}`: the text before the inner token, then the inner token itself.
+    let mut outer: Option<String> = None;
+    let mut inner: Option<String> = None;
     for c in raw.chars() {
         match c {
             '{' if !in_token => {
@@ -480,21 +881,42 @@ pub fn parse(field: TemplateField, raw: &str) -> Result<Template, TemplateError>
                 in_token = true;
                 token_text.clear();
             }
-            '{' => return Err(TemplateError::UnbalancedBraces),
+            '{' if outer.is_none() => outer = Some(std::mem::take(&mut token_text)),
+            '{' => return Err(TemplateError::NestedBraces),
+            '}' if outer.is_some() && inner.is_none() => {
+                inner = Some(std::mem::take(&mut token_text));
+            }
             '}' if in_token => {
-                let token = parse_token(&token_text)?;
+                let named = inner.take().unwrap_or_else(|| token_text.clone());
+                let (token, mut style) = parse_token(&named)?;
+                if let Some(before) = outer.take() {
+                    // `{{Series Title}}` adds nothing around the value: a slip, not a decoration.
+                    if before.is_empty() && token_text.is_empty() {
+                        return Err(TemplateError::UnbalancedBraces);
+                    }
+                    if before.contains('/') || token_text.contains('/') {
+                        return Err(TemplateError::NestedBraces);
+                    }
+                    if before
+                        .chars()
+                        .chain(token_text.chars())
+                        .any(char::is_control)
+                    {
+                        return Err(TemplateError::IllegalLiteralCharacter);
+                    }
+                    style.prefix = format!("{{{before}{}", style.prefix);
+                    style.suffix = format!("{}{token_text}}}", style.suffix);
+                }
                 if token.domain().is_some_and(|d| d != field.domain()) {
-                    return Err(TemplateError::WrongDomain(format!("{{{token_text}}}")));
+                    return Err(TemplateError::WrongDomain(format!("{{{named}}}")));
                 }
                 if !field.allows(&token) {
-                    return Err(TemplateError::NotAllowedInField(format!(
-                        "{{{token_text}}}"
-                    )));
+                    return Err(TemplateError::NotAllowedInField(format!("{{{named}}}")));
                 }
                 components
                     .last_mut()
                     .expect("components always has one entry")
-                    .push(Segment::Token(token));
+                    .push(Segment::Token(token, style));
                 in_token = false;
             }
             '}' => return Err(TemplateError::UnbalancedBraces),
@@ -547,6 +969,47 @@ pub fn parse(field: TemplateField, raw: &str) -> Result<Template, TemplateError>
     })
 }
 
+/// Naming facts of a series or movie beyond its title.
+#[derive(Debug, Clone, Default)]
+pub struct ItemNamingFacts {
+    /// A series' first year. A movie's is `release_year`.
+    pub year: Option<i64>,
+    pub tvdb_id: Option<i64>,
+    pub tmdb_id: Option<i64>,
+    pub imdb_id: Option<String>,
+}
+/// Naming facts of the release a file came from.
+#[derive(Debug, Clone, Default)]
+pub struct ReleaseNamingFacts {
+    pub group: Option<String>,
+    /// The release name, or the name the file had when no release is known.
+    pub title: Option<String>,
+    /// What the file contains, as far as it was measured.
+    pub media: MediaNamingFacts,
+}
+impl ReleaseNamingFacts {
+    /// `title` may still be a file name.
+    pub fn new(
+        title: Option<String>,
+        group: Option<String>,
+        media: Option<MediaNamingFacts>,
+    ) -> Self {
+        let stem = |title: String| match title.rsplit_once('.') {
+            Some((stem, extension))
+                if !stem.is_empty()
+                    && crate::search::downloaded::scan_extension_supported(extension, false) =>
+            {
+                stem.to_owned()
+            }
+            _ => title,
+        };
+        Self {
+            group,
+            title: title.map(stem),
+            media: media.unwrap_or_default(),
+        }
+    }
+}
 /// Trusted single-episode naming facts. The renderer performs no lookups; the
 /// caller is responsible for sourcing these from the database.
 #[derive(Debug, Clone)]
@@ -561,6 +1024,8 @@ pub struct EpisodeNamingFacts {
     /// Already matched, rename-enabled names; selection is independent of profile scores.
     pub custom_formats: Vec<String>,
     pub air_date: Option<String>,
+    pub item: ItemNamingFacts,
+    pub release: ReleaseNamingFacts,
 }
 /// Trusted single-movie naming facts.
 #[derive(Debug, Clone)]
@@ -572,6 +1037,8 @@ pub struct MovieNamingFacts {
     pub revision: Option<crate::media_files::FileRevision>,
     /// Already matched, rename-enabled names; selection is independent of profile scores.
     pub custom_formats: Vec<String>,
+    pub item: ItemNamingFacts,
+    pub release: ReleaseNamingFacts,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum RenderFacts<'a> {
@@ -583,6 +1050,24 @@ impl RenderFacts<'_> {
         match self {
             Self::Episode(_) => MediaDomain::Tv,
             Self::Movie(_) => MediaDomain::Movies,
+        }
+    }
+    fn item(&self) -> &ItemNamingFacts {
+        match self {
+            Self::Episode(f) => &f.item,
+            Self::Movie(f) => &f.item,
+        }
+    }
+    fn release(&self) -> &ReleaseNamingFacts {
+        match self {
+            Self::Episode(f) => &f.release,
+            Self::Movie(f) => &f.release,
+        }
+    }
+    fn revision(&self) -> (Option<&crate::media_files::FileRevision>, bool) {
+        match self {
+            Self::Episode(f) => (f.revision.as_ref(), f.anime),
+            Self::Movie(f) => (f.revision.as_ref(), false),
         }
     }
 }
@@ -652,30 +1137,73 @@ fn quality_full(
     revision: Option<&crate::media_files::FileRevision>,
     anime: bool,
 ) -> String {
-    let mut value = title.to_owned();
-    if let Some(revision) = revision {
-        if revision.version > 1 {
-            if anime {
-                value.push_str(&format!(" v{}", revision.version));
-            } else {
-                value.push_str(" Proper");
-            }
-        }
-        if revision.real > 0 {
-            value.push_str(" REAL");
-        }
+    [
+        title,
+        &quality_proper(revision, anime),
+        quality_real(revision),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+fn quality_proper(revision: Option<&crate::media_files::FileRevision>, anime: bool) -> String {
+    match revision.map(|r| r.version) {
+        Some(version) if version > 1 && anime => format!("v{version}"),
+        Some(version) if version > 1 => "Proper".into(),
+        _ => String::new(),
     }
-    value
+}
+fn quality_real(revision: Option<&crate::media_files::FileRevision>) -> &'static str {
+    if revision.is_some_and(|r| r.real > 0) {
+        "REAL"
+    } else {
+        ""
+    }
+}
+fn id(value: Option<i64>) -> String {
+    value.map(|n| n.to_string()).unwrap_or_default()
+}
+fn initial(title: &str) -> String {
+    let name = article_last(title);
+    match name.chars().find(|c| c.is_alphanumeric()) {
+        Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
+        Some(c) => c.to_string(),
+        None => "_".into(),
+    }
+}
+fn episode_title(title: &str, clean: bool) -> String {
+    if clean {
+        clean_title(title)
+    } else {
+        title.to_owned()
+    }
+}
+/// A value ready for a path: shaped as its token asks, then without colons and unsafe characters.
+fn finished_value(
+    value: &str,
+    token: &Token,
+    style: &Style,
+    config: &RenderConfig<'_>,
+) -> Result<String, RenderError> {
+    let shaped = match token {
+        // Case and separator are those of the token's name. A set of numbers holds the marks of the
+        // template around it (`E07-E08`), which stay as they were written.
+        Token::Season(_) | Token::Episode(_) | Token::Absolute(_) => value.to_owned(),
+        // The usual `{Air-Date}` keeps the spaces between the dates of a set.
+        Token::AirDate if style.separator == "-" => value.to_owned(),
+        Token::AirDate if !style.separator.is_empty() => {
+            style.shape(&value.replace('-', &style.separator))
+        }
+        _ => style.shape(value),
+    };
+    replace_illegal(
+        &replace_colons(&shaped, config.colon),
+        config.replace_illegal_characters,
+    )
 }
 fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
-    if let Token::CustomFormats {
-        singular,
-        filter,
-        separator,
-        case,
-        ..
-    } = token
-    {
+    if let Token::CustomFormats { singular, filter } = token {
         let names = match facts {
             RenderFacts::Episode(f) => &f.custom_formats,
             RenderFacts::Movie(f) => &f.custom_formats,
@@ -704,32 +1232,24 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(" ");
-        let value = value.trim();
-        if value.is_empty() {
-            return String::new();
-        }
-        let value = match case {
-            LetterCase::Lower => value.to_lowercase(),
-            LetterCase::Upper => value.to_uppercase(),
-            LetterCase::Preserve => value.to_owned(),
-        };
-        let value = if separator.trim().is_empty() {
-            value
-        } else {
-            value.replace(' ', separator)
-        };
-        return value;
+        return value.trim().to_owned();
     }
     match (token, facts) {
-        (Token::SeriesTitle, RenderFacts::Episode(f)) => f.series_title.clone(),
+        (Token::SeriesTitle(form), RenderFacts::Episode(f)) => {
+            form.write(&f.series_title, f.item.year)
+        }
+        (Token::SeriesInitial, RenderFacts::Episode(f)) => initial(&f.series_title),
+        (Token::SeriesYear, RenderFacts::Episode(f)) => {
+            f.item.year.map(|y| y.to_string()).unwrap_or_default()
+        }
         (Token::Season(pad), RenderFacts::Episode(f)) => {
             format!("{:0width$}", f.season, width = *pad as usize)
         }
         (Token::Episode(pad), RenderFacts::Episode(f)) => {
             format!("{:0width$}", f.episode, width = *pad as usize)
         }
-        (Token::EpisodeTitle, RenderFacts::Episode(f)) => {
-            f.episode_title.clone().unwrap_or_default()
+        (Token::EpisodeTitle { clean }, RenderFacts::Episode(f)) => {
+            episode_title(f.episode_title.as_deref().unwrap_or_default(), *clean)
         }
         (Token::AirDate, RenderFacts::Episode(f)) => f.air_date.clone().unwrap_or_default(),
         (Token::QualityFull, RenderFacts::Episode(f)) => {
@@ -740,11 +1260,34 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
         }
         (Token::QualityTitle, RenderFacts::Episode(f)) => f.quality_title.clone(),
         (Token::QualityTitle, RenderFacts::Movie(f)) => f.quality_title.clone(),
-        (Token::MovieTitle, RenderFacts::Movie(f)) => f.movie_title.clone(),
+        (Token::MovieTitle(form), RenderFacts::Movie(f)) => {
+            form.write(&f.movie_title, f.release_year)
+        }
+        (Token::MovieInitial, RenderFacts::Movie(f)) => initial(&f.movie_title),
         (Token::ReleaseYear, RenderFacts::Movie(f)) => {
             f.release_year.map(|y| y.to_string()).unwrap_or_default()
         }
         (Token::EditionTags, RenderFacts::Movie(f)) => f.edition.clone().unwrap_or_default(),
+        (Token::TvdbId, _) => id(facts.item().tvdb_id),
+        (Token::TmdbId, _) => id(facts.item().tmdb_id),
+        (Token::ImdbId, _) => facts.item().imdb_id.clone().unwrap_or_default(),
+        (Token::QualityProper, _) => {
+            let (revision, anime) = facts.revision();
+            quality_proper(revision, anime)
+        }
+        (Token::QualityReal, _) => quality_real(facts.revision().0).to_owned(),
+        (Token::ReleaseGroup, _) => facts.release().group.clone().unwrap_or_default(),
+        (Token::OriginalTitle, _) => facts.release().title.clone().unwrap_or_default(),
+        (Token::Media(media), _) => {
+            media.value(&facts.release().media, facts.release().title.as_deref())
+        }
+        (Token::ReleaseHash, _) => facts
+            .release()
+            .title
+            .as_deref()
+            .and_then(release_hash)
+            .unwrap_or_default()
+            .to_owned(),
         // Unreachable: `parse` already rejected any token whose domain doesn't
         // match the field's domain, and `render` checks the template's domain
         // against `facts` before calling this function.
@@ -856,7 +1399,7 @@ pub fn render(
         .components
         .iter()
         .flatten()
-        .any(|s| matches!(s, Segment::Token(Token::Absolute(_))))
+        .any(|s| matches!(s, Segment::Token(Token::Absolute(_), _)))
     {
         return Err(RenderError::MissingAbsoluteNumber);
     }
@@ -866,39 +1409,28 @@ pub fn render(
     let mut parts = Vec::with_capacity(template.components.len());
     for component in &template.components {
         let mut buf = String::new();
+        let collapse = collapses(component);
         for segment in component {
             match segment {
-                Segment::Literal(text) => buf.push_str(text),
-                Segment::Token(token) => {
-                    let raw_value = token_value(token, facts);
-                    let colon_replaced = replace_colons(&raw_value, config.colon);
-                    let sanitized =
-                        replace_illegal(&colon_replaced, config.replace_illegal_characters)?;
-                    if let Token::CustomFormats { prefix, suffix, .. } = token {
-                        // Conditional punctuation applies after sanitization: a name made
-                        // entirely of removed characters must not leave empty brackets.
-                        if !sanitized.trim().is_empty() {
-                            buf.push_str(prefix);
-                            buf.push_str(sanitized.trim());
-                            buf.push_str(suffix);
-                        }
-                    } else {
-                        buf.push_str(&sanitized);
+                Segment::Literal(text) => buf.push_str(joined(&buf, text, collapse)),
+                Segment::Token(token, style) => {
+                    let value = finished_value(&token_value(token, facts), token, style, config)?;
+                    // Conditional punctuation applies after sanitization: a name made
+                    // entirely of removed characters must not leave empty brackets.
+                    if collapse && value.trim().is_empty() {
+                        continue;
                     }
+                    if collapse {
+                        buf.push_str(joined(&buf, &style.prefix, true));
+                        buf.push_str(value.trim());
+                    } else {
+                        buf.push_str(&value);
+                    }
+                    buf.push_str(&style.suffix);
                 }
             }
         }
-        if component
-            .iter()
-            .any(|s| matches!(s, Segment::Token(Token::CustomFormats { .. })))
-        {
-            // Naming separators collapse only on the newly supported CF path.
-            let mut previous = None;
-            buf.retain(|c| {
-                let keep = previous != Some(c) || !matches!(c, ' ' | '.' | '-' | '_');
-                previous = Some(c);
-                keep
-            });
+        if collapse {
             buf = buf.trim_matches([' ', '.', '-', '_']).to_owned();
         }
         parts.push(finish_component(&buf)?);
@@ -950,6 +1482,8 @@ pub struct EpisodeSetNamingFacts {
     pub quality_title: String,
     pub revision: Option<crate::media_files::FileRevision>,
     pub custom_formats: Vec<String>,
+    pub item: ItemNamingFacts,
+    pub release: ReleaseNamingFacts,
 }
 impl EpisodeSetNamingFacts {
     pub fn from_single(f: &EpisodeNamingFacts, absolute_episode_number: Option<i64>) -> Self {
@@ -967,6 +1501,8 @@ impl EpisodeSetNamingFacts {
             quality_title: f.quality_title.clone(),
             revision: f.revision.clone(),
             custom_formats: f.custom_formats.clone(),
+            item: f.item.clone(),
+            release: f.release.clone(),
         }
     }
     fn ordered(&self) -> Result<Vec<&EpisodeMemberNamingFacts>, RenderError> {
@@ -1084,12 +1620,13 @@ pub fn render_episode_set(
         && !component.iter().any(|s| {
             matches!(
                 s,
-                Segment::Token(Token::Episode(_) | Token::Absolute(_) | Token::AirDate)
+                Segment::Token(Token::Episode(_) | Token::Absolute(_) | Token::AirDate, _)
             )
         })
     {
         return Err(RenderError::MissingMembershipToken);
     }
+    let collapse = collapses(component);
     let first = members[0];
     let single = EpisodeNamingFacts {
         series_title: facts.series_title.clone(),
@@ -1101,11 +1638,13 @@ pub fn render_episode_set(
         revision: facts.revision.clone(),
         custom_formats: facts.custom_formats.clone(),
         air_date: first.air_date.clone(),
+        item: facts.item.clone(),
+        release: facts.release.clone(),
     };
     if !multi
         && !component
             .iter()
-            .any(|s| matches!(s, Segment::Token(Token::Absolute(_))))
+            .any(|s| matches!(s, Segment::Token(Token::Absolute(_), _)))
     {
         return render(template, RenderFacts::Episode(&single), config);
     }
@@ -1117,9 +1656,9 @@ pub fn render_episode_set(
         while i + 2 < expanded.len() {
             let block = match (&expanded[i], &expanded[i + 1], &expanded[i + 2]) {
                 (
-                    Segment::Token(Token::Season(sp)),
+                    Segment::Token(Token::Season(sp), _),
                     Segment::Literal(join),
-                    Segment::Token(Token::Episode(ep)),
+                    Segment::Token(Token::Episode(ep), _),
                 ) => Some((*sp, join.clone(), *ep)),
                 _ => None,
             };
@@ -1171,7 +1710,7 @@ pub fn render_episode_set(
     for (i, segment) in expanded.iter().enumerate() {
         let (value, conditional) = match segment {
             Segment::Literal(text) => (text.clone(), None),
-            Segment::Token(token) => {
+            Segment::Token(token, style_of) => {
                 let prefix = if i > 0 {
                     if let Segment::Literal(text) = &expanded[i - 1] {
                         let cut = text
@@ -1215,7 +1754,7 @@ pub fn render_episode_set(
                         };
                         member_numbers(&values, *pad, prefix, style, separator)?
                     }
-                    Token::EpisodeTitle | Token::AirDate => {
+                    Token::EpisodeTitle { .. } | Token::AirDate => {
                         let mut values = std::collections::BTreeSet::new();
                         let mut joined = String::new();
                         for m in &members {
@@ -1239,47 +1778,42 @@ pub fn render_episode_set(
                         if matches!(token, Token::AirDate)
                             && values.len() != members.len()
                             && !component.iter().any(|s| {
-                                matches!(s, Segment::Token(Token::Episode(_) | Token::Absolute(_)))
+                                matches!(
+                                    s,
+                                    Segment::Token(Token::Episode(_) | Token::Absolute(_), _)
+                                )
                             })
                         {
                             return Err(RenderError::MissingMembershipToken);
                         }
-                        joined
+                        match token {
+                            Token::EpisodeTitle { clean } => episode_title(&joined, *clean),
+                            _ => joined,
+                        }
                     }
                     _ => token_value(token, RenderFacts::Episode(&single)),
                 };
-                let value = replace_illegal(
-                    &replace_colons(&value, config.colon),
-                    config.replace_illegal_characters,
-                )?;
-                let conditional = if let Token::CustomFormats { prefix, suffix, .. } = token {
-                    Some((prefix, suffix))
-                } else {
-                    None
-                };
-                (value, conditional)
+                (
+                    finished_value(&value, token, style_of, config)?,
+                    Some(style_of),
+                )
             }
         };
-        if let Some((prefix, suffix)) = conditional {
-            if !value.trim().is_empty() {
+        match conditional {
+            Some(_) if collapse && value.trim().is_empty() => {}
+            Some(style) => {
+                let prefix = joined(&out, &style.prefix, collapse);
                 bounded_push(&mut out, prefix)?;
-                bounded_push(&mut out, value.trim())?;
-                bounded_push(&mut out, suffix)?;
+                bounded_push(&mut out, if collapse { value.trim() } else { &value })?;
+                bounded_push(&mut out, &style.suffix)?;
             }
-        } else {
-            bounded_push(&mut out, &value)?;
+            None => {
+                let value = joined(&out, &value, collapse);
+                bounded_push(&mut out, value)?;
+            }
         }
     }
-    if expanded
-        .iter()
-        .any(|s| matches!(s, Segment::Token(Token::CustomFormats { .. })))
-    {
-        let mut previous = None;
-        out.retain(|c| {
-            let keep = previous != Some(c) || !matches!(c, ' ' | '.' | '-' | '_');
-            previous = Some(c);
-            keep
-        });
+    if collapse {
         out = out.trim_matches([' ', '.', '-', '_']).to_owned();
     }
     let out = replace_illegal(&out, config.replace_illegal_characters)?;
@@ -1303,6 +1837,8 @@ mod tests {
             revision: None,
             custom_formats: vec![],
             air_date: Some("2024-05-14".into()),
+            item: ItemNamingFacts::default(),
+            release: ReleaseNamingFacts::default(),
         }
     }
     fn movie_facts() -> MovieNamingFacts {
@@ -1313,12 +1849,324 @@ mod tests {
             quality_title: "Bluray-1080p".into(),
             revision: None,
             custom_formats: vec![],
+            item: ItemNamingFacts::default(),
+            release: ReleaseNamingFacts::default(),
         }
     }
     fn cfg(replace: bool, colon: ColonPolicy<'_>) -> RenderConfig<'_> {
         RenderConfig {
             replace_illegal_characters: replace,
             colon,
+        }
+    }
+
+    #[test]
+    fn upstream_formats_render() {
+        let mut episode = episode_facts();
+        episode.series_title = "The Vale's End".into();
+        episode.item = ItemNamingFacts {
+            year: Some(2022),
+            tvdb_id: Some(77),
+            tmdb_id: None,
+            imdb_id: Some("tt0012345".into()),
+        };
+        episode.release = ReleaseNamingFacts::new(
+            Some("[HRBR] Vale - 07 [1A2B3C4D].mkv".into()),
+            Some("HRBR".into()),
+            None,
+        );
+        let mut movie = movie_facts();
+        movie.item = ItemNamingFacts {
+            tmdb_id: Some(88),
+            imdb_id: Some("tt0054321".into()),
+            ..Default::default()
+        };
+        movie.release.group = Some("HRBR".into());
+        let config = cfg(true, ColonPolicy::Dash);
+        use TemplateField::*;
+        for (field, input, expected) in [
+            (SeasonFolder, "Season {season}", "Season 3"),
+            (StandardEpisode, "{season}x{episode}", "3x7"),
+            (SeriesFolder, "{Series TitleYear}", "The Vale's End (2022)"),
+            (
+                SeriesFolder,
+                "{Series Title} ({Series Year})",
+                "The Vale's End (2022)",
+            ),
+            (
+                SeriesFolder,
+                "{Series CleanTitleYear}",
+                "The Vales End 2022",
+            ),
+            (
+                SeriesFolder,
+                "{Series TitleTheYear}",
+                "Vale's End, The (2022)",
+            ),
+            (SeriesFolder, "{Series.Title}", "The.Vale's.End"),
+            (SeriesFolder, "{series_title}", "the_vale's_end"),
+            (
+                SeriesFolder,
+                "{Series Title} {tvdb-{TvdbId}}",
+                "The Vale's End {tvdb-77}",
+            ),
+            (
+                SeriesFolder,
+                "{Series TitleFirstCharacter}/{Series Title}",
+                "V/The Vale's End",
+            ),
+            (
+                StandardEpisode,
+                "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle:90} [{Custom Formats }{Quality Full}]{-Release Group}",
+                "The Vale's End (2022) - S03E07 - The Long Dark [WEBDL-1080p]-HRBR",
+            ),
+            (
+                StandardEpisode,
+                "{season}{episode} {Episode Title:10} [x]",
+                "37 The Lon... [x]",
+            ),
+            // A name never ends in dots, so the mark of a cut goes too.
+            (
+                StandardEpisode,
+                "{season}{episode} {Episode Title:10}",
+                "37 The Lon",
+            ),
+            (
+                StandardEpisode,
+                "{season}{episode} {Episode Title:-10}",
+                "37 ...ng Dark",
+            ),
+            (
+                StandardEpisode,
+                "{season}{episode} [{Release Hash}]",
+                "37 [1A2B3C4D]",
+            ),
+            (StandardEpisode, "{Air Date}", "2024 05 14"),
+            (
+                StandardEpisode,
+                "{Original Title}",
+                "[HRBR] Vale - 07 [1A2B3C4D]",
+            ),
+            (
+                StandardMovie,
+                "{Movie Title} ({Release Year}) {imdb-{ImdbId}} {edition-{Edition Tags}} {[Quality Full]}{-Release Group}",
+                "The Wandering Harbor (2023) {imdb-tt0054321} {edition-Director's Cut} [Bluray-1080p]-HRBR",
+            ),
+            (
+                MovieFolder,
+                "{Movie TitleThe} {tmdb-{TmdbId}}",
+                "Wandering Harbor, The {tmdb-88}",
+            ),
+        ] {
+            let facts = if field.domain() == MediaDomain::Tv {
+                RenderFacts::Episode(&episode)
+            } else {
+                RenderFacts::Movie(&movie)
+            };
+            let template = parse(field, input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert_eq!(
+                render(&template, facts, &config).as_deref(),
+                Ok(expected),
+                "{input}"
+            );
+        }
+        // Without a value, a token takes its decoration with it.
+        movie.item = ItemNamingFacts::default();
+        movie.release = ReleaseNamingFacts::default();
+        movie.edition = None;
+        for input in [
+            "{Movie Title} {imdb-{ImdbId}} {edition-{Edition Tags}} {[Quality Proper]}{-Release Group}",
+            "{Movie Title} - {TmdbId}",
+        ] {
+            assert_eq!(
+                render(
+                    &parse(StandardMovie, input).unwrap(),
+                    RenderFacts::Movie(&movie),
+                    &config
+                )
+                .as_deref(),
+                Ok("The Wandering Harbor"),
+                "{input}"
+            );
+        }
+        // A year that the title already carries is not repeated.
+        episode.series_title = "Vale (2019)".into();
+        for (input, expected) in [
+            ("{Series TitleYear}", "Vale (2019)"),
+            ("{Series TitleWithoutYear}", "Vale"),
+            ("{Series CleanTitle}", "Vale 2019"),
+        ] {
+            assert_eq!(
+                render(
+                    &parse(SeriesFolder, input).unwrap(),
+                    RenderFacts::Episode(&episode),
+                    &config
+                )
+                .as_deref(),
+                Ok(expected),
+                "{input}"
+            );
+        }
+    }
+
+    /// The naming schemes of the TRaSH guides, as people paste them (#361).
+    #[test]
+    fn community_schemes_render_with_and_without_media_facts() {
+        use TemplateField::*;
+        let mut episode = episode_facts();
+        episode.item.year = Some(2022);
+        episode.custom_formats = vec!["AMZN".into()];
+        episode.release = ReleaseNamingFacts::new(
+            Some("Halcyon.Vale.S03E07.1080p.WEB-DL.x264-HRBR".into()),
+            Some("HRBR".into()),
+            Some(MediaNamingFacts::example()),
+        );
+        let mut movie = movie_facts();
+        movie.item.imdb_id = Some("tt0054321".into());
+        movie.release = ReleaseNamingFacts::new(
+            Some("The.Wandering.Harbor.2023.3D.1080p.BluRay-HRBR".into()),
+            Some("HRBR".into()),
+            Some(MediaNamingFacts::example()),
+        );
+        let config = cfg(true, ColonPolicy::Dash);
+        let standard = "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle:90} [{Custom Formats }{Quality Full}]{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[MediaInfo VideoCodec]}{-Release Group}";
+        let daily = "{Series TitleYear} - {Air-Date} - {Episode CleanTitle:90} [{Custom Formats }{Quality Full}]{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[MediaInfo VideoCodec]}{-Release Group}";
+        let anime = "{Series TitleYear} - S{season:00}E{episode:00} - {absolute:000} - {Episode CleanTitle:90} [{Custom Formats }{Quality Full}]{[MediaInfo VideoDynamicRangeType]}[{MediaInfo VideoBitDepth}bit]{[MediaInfo VideoCodec]}[{Mediainfo AudioCodec} { Mediainfo AudioChannels}]{MediaInfo AudioLanguages}{-Release Group}";
+        let film = "{Movie CleanTitle} {(Release Year)} {imdb-{ImdbId}} - {edition-{Edition Tags}} {[Custom Formats]}{[Quality Full]}{[MediaInfo 3D]}{[MediaInfo VideoDynamicRangeType]}{[Mediainfo AudioCodec}{ Mediainfo AudioChannels]}{[Mediainfo VideoCodec]}{-Release Group}";
+        for (field, input, measured, unmeasured) in [
+            (
+                StandardEpisode,
+                standard,
+                "Halcyon Vale (2022) - S03E07 - The Long Dark [AMZN WEBDL-1080p][DV HDR10][DTS 5.1][x264]-HRBR",
+                "Halcyon Vale (2022) - S03E07 - The Long Dark [AMZN WEBDL-1080p]-HRBR",
+            ),
+            (
+                DailyEpisode,
+                daily,
+                "Halcyon Vale (2022) - 2024-05-14 - The Long Dark [AMZN WEBDL-1080p][DV HDR10][DTS 5.1][x264]-HRBR",
+                "Halcyon Vale (2022) - 2024-05-14 - The Long Dark [AMZN WEBDL-1080p]-HRBR",
+            ),
+            (
+                AnimeEpisode,
+                anime,
+                "Halcyon Vale (2022) - S03E07 - 043 - The Long Dark [AMZN WEBDL-1080p][DV HDR10][10bit][x264][DTS 5.1][EN+DE]-HRBR",
+                // Text outside the token braces is always written, as upstream does.
+                "Halcyon Vale (2022) - S03E07 - 043 - The Long Dark [AMZN WEBDL-1080p][bit][ ]-HRBR",
+            ),
+            (
+                StandardMovie,
+                film,
+                "The Wandering Harbor (2023) {imdb-tt0054321} - {edition-Director's Cut} [Bluray-1080p][3D][DV HDR10][DTS 5.1][h264]-HRBR",
+                "The Wandering Harbor (2023) {imdb-tt0054321} - {edition-Director's Cut} [Bluray-1080p][3D]-HRBR",
+            ),
+        ] {
+            let template = parse(field, input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert!(template.uses_media());
+            let mut names = Vec::new();
+            for media in [MediaNamingFacts::example(), MediaNamingFacts::default()] {
+                episode.release.media = media.clone();
+                movie.release.media = media;
+                names.push(if field == StandardMovie {
+                    render(&template, RenderFacts::Movie(&movie), &config)
+                } else {
+                    let set = EpisodeSetNamingFacts::from_single(&episode, Some(43));
+                    render_episode_set(&template, &set, None, &config)
+                });
+            }
+            assert_eq!(names[0].as_deref(), Ok(measured), "{input}");
+            assert_eq!(names[1].as_deref(), Ok(unmeasured), "{input}");
+        }
+    }
+
+    #[test]
+    fn media_tokens_keep_one_bracket_and_check_their_filter() {
+        use TemplateField::*;
+        let mut movie = movie_facts();
+        movie.release.media = MediaNamingFacts::example();
+        let config = cfg(true, ColonPolicy::Dash);
+        for (input, expected) in [
+            ("{MediaInfo AudioLanguages}", "[EN+DE]"),
+            ("{[MediaInfo AudioLanguages]}", "[EN+DE]"),
+            ("{MediaInfo SubtitleLanguages:-DE}x", "x"),
+            ("{MediaInfo AudioLanguages:EN+}", "[EN+--]"),
+            ("{MediaInfo Full}", "h264 DTS [EN+DE]"),
+            ("{MediaInfo Full:DE}", "h264 DTS [DE]"),
+            ("{MediaInfo.Simple}", "h264.DTS"),
+            ("{MediaInfo VideoBitDepth}bit", "10bit"),
+        ] {
+            assert_eq!(
+                render(
+                    &parse(StandardMovie, input).unwrap(),
+                    RenderFacts::Movie(&movie),
+                    &config
+                )
+                .as_deref(),
+                Ok(expected),
+                "{input}"
+            );
+        }
+        for (field, input, expected) in [
+            (
+                StandardMovie,
+                "{MediaInfo Full:english}",
+                TemplateError::InvalidLanguages("{MediaInfo Full:english}".into()),
+            ),
+            (
+                StandardMovie,
+                "{MediaInfo VideoCodec:9}",
+                TemplateError::UnknownToken("{MediaInfo VideoCodec:9}".into()),
+            ),
+            (
+                MovieFolder,
+                "{MediaInfo VideoCodec}",
+                TemplateError::NotAllowedInField("{MediaInfo VideoCodec}".into()),
+            ),
+            (
+                StandardEpisode,
+                "{MediaInfo 3D}",
+                TemplateError::WrongDomain("{MediaInfo 3D}".into()),
+            ),
+        ] {
+            assert_eq!(parse(field, input).unwrap_err(), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn unsupported_token_forms_are_named() {
+        use TemplateField::*;
+        for (field, input, expected) in [
+            (
+                StandardMovie,
+                "{a {b {ImdbId}}}",
+                TemplateError::NestedBraces,
+            ),
+            (
+                StandardMovie,
+                "{imdb-{ImdbId}",
+                TemplateError::UnbalancedBraces,
+            ),
+            (
+                StandardEpisode,
+                "{Episode Title:2}",
+                TemplateError::InvalidLength("{Episode Title:2}".into()),
+            ),
+            (
+                StandardEpisode,
+                "{TvdbId:20}",
+                TemplateError::UnknownToken("{TvdbId:20}".into()),
+            ),
+            (
+                SeriesFolder,
+                "{-Release Group}",
+                TemplateError::NotAllowedInField("{-Release Group}".into()),
+            ),
+            (
+                SeriesFolder,
+                "{tmdb-{TmdbId}}",
+                TemplateError::WrongDomain("{TmdbId}".into()),
+            ),
+        ] {
+            assert_eq!(parse(field, input).unwrap_err(), expected, "{input}");
         }
     }
 

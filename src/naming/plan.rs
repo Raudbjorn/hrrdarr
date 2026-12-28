@@ -2,10 +2,12 @@
 //! renames for both domains. Facts are captured in one read-only transaction; custom-format
 //! matching runs after it. The same computation feeds the read-only previews and rename
 //! execution, so a command renames to exactly what a preview showed.
+use super::media::MediaNamingFacts;
 use super::movie_preview::Error;
 use super::render::{
-    self, EpisodeMemberNamingFacts, EpisodeNamingFacts, EpisodeSetNamingFacts, MovieNamingFacts,
-    MultiEpisodeStyle, RenderConfig, RenderFacts, Template, TemplateField,
+    self, EpisodeMemberNamingFacts, EpisodeNamingFacts, EpisodeSetNamingFacts, ItemNamingFacts,
+    MovieNamingFacts, MultiEpisodeStyle, ReleaseNamingFacts, RenderConfig, RenderFacts, Template,
+    TemplateField,
 };
 use crate::{
     api::MediaDomain,
@@ -288,6 +290,7 @@ struct TvFile {
     original: Option<String>,
     quality_title: String,
     revision: Option<FileRevision>,
+    release: ReleaseNamingFacts,
     members: Vec<Member>,
     evidence: Option<Evidence>,
     cf_names: Vec<String>,
@@ -296,6 +299,7 @@ struct TvFile {
 struct Series {
     id: i64,
     title: String,
+    item: ItemNamingFacts,
     path: String,
     kind: Option<String>,
     season_folder: Option<bool>,
@@ -320,6 +324,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
     let uses_cf = settings.file_templates().any(Template::uses_custom_formats);
     let uses_quality = settings.file_templates().any(Template::uses_quality);
     let uses_revision = settings.file_templates().any(Template::uses_revision);
+    let uses_media = settings.file_templates().any(Template::uses_media);
     let formats = if uses_cf {
         custom_formats::catalog(c, MediaDomain::Tv)
             .await
@@ -331,10 +336,16 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
     let mut total_files = 0usize;
     let mut out = vec![];
     for &id in ids {
-        let row=c.query("SELECT s.id,s.title,s.path,l.series_type,l.season_folder,s.original_language FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE s.id=?",[id]).await?.next().await?.ok_or_else(not_found)?;
+        let row=c.query("SELECT s.id,s.title,s.path,l.series_type,l.season_folder,s.original_language,s.year,s.tvdb_id,s.imdb_id FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE s.id=?",[id]).await?.next().await?.ok_or_else(not_found)?;
         let mut series = Series {
             id,
             title: row.get(1)?,
+            item: ItemNamingFacts {
+                year: row.get(6)?,
+                tvdb_id: row.get(7)?,
+                tmdb_id: None,
+                imdb_id: row.get(8)?,
+            },
             path: row.get(2)?,
             kind: row.get(3)?,
             season_folder: row.get::<Option<i64>>(4)?.map(|v| v != 0),
@@ -343,7 +354,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             tracked: BTreeMap::new(),
         };
         // A retired original keeps its row as a receipt; it is no longer a file to rename.
-        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=? AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),[id]).await?;
+        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title,fm.release_group,CASE WHEN ?2 THEN fm.media_info_json END FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=?1 AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),libsql::params![id,uses_media]).await?;
         let mut by_id: BTreeMap<i64, usize> = BTreeMap::new();
         while let Some(r) = rows.next().await? {
             total_files += 1;
@@ -370,12 +381,16 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
                 }
             }
             let path = r.get::<String>(1)?;
-            let original = if settings.enabled {
-                None
-            } else {
-                r.get::<Option<String>>(2)?
-            };
-            budget += path.len() + quality_title.len() + original.as_ref().map_or(0, String::len);
+            let original = r.get::<Option<String>>(2)?;
+            let info = r.get::<Option<String>>(7)?;
+            let media = info.as_deref().and_then(MediaNamingFacts::read);
+            invalid |= info.is_some() && media.is_none();
+            let release = ReleaseNamingFacts::new(original.clone(), r.get(6)?, media);
+            budget += path.len()
+                + info.as_ref().map_or(0, String::len)
+                + quality_title.len()
+                + 2 * original.as_ref().map_or(0, String::len)
+                + release.group.as_ref().map_or(0, String::len);
             by_id.insert(r.get(0)?, series.files.len());
             series.files.push(TvFile {
                 id: r.get(0)?,
@@ -383,6 +398,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
                 original,
                 quality_title,
                 revision,
+                release,
                 members: vec![],
                 evidence: None,
                 cf_names: vec![],
@@ -492,6 +508,8 @@ fn season_dir(
                 revision: None,
                 custom_formats: vec![],
                 air_date: None,
+                item: series.item.clone(),
+                release: Default::default(),
             };
             let name = render::render(template, RenderFacts::Episode(&facts), &settings.config())
                 .map_err(|_| unavailable(RenameReason::FolderFormatUnavailable))?;
@@ -560,6 +578,8 @@ fn plan_file(
             quality_title: file.quality_title.clone(),
             revision: file.revision.clone(),
             custom_formats: file.cf_names.clone(),
+            item: series.item.clone(),
+            release: file.release.clone(),
         };
         render::render_episode_set(template, &facts, settings.style, &settings.config())
             .map_err(|e| unavailable(render_error(e)))?
@@ -792,9 +812,10 @@ pub(crate) async fn compute_tv(
 fn series_folder_name(
     template: &Template,
     title: String,
+    item: ItemNamingFacts,
     config: &RenderConfig<'_>,
 ) -> std::result::Result<String, render::RenderError> {
-    // SeriesFolder accepts only series-title tokens, including when no episodes exist yet.
+    // SeriesFolder accepts only series tokens, including when no episodes exist yet.
     let facts = EpisodeNamingFacts {
         series_title: title,
         anime: false,
@@ -805,6 +826,8 @@ fn series_folder_name(
         revision: None,
         custom_formats: vec![],
         air_date: None,
+        item,
+        release: Default::default(),
     };
     render::render(template, RenderFacts::Episode(&facts), config)
 }
@@ -850,25 +873,29 @@ impl TitleFolders {
             custom,
         })
     }
-    pub(crate) fn name(&self, title: &str, year: Option<i64>) -> Result<String> {
+    /// `item.year` is also a movie's release year.
+    pub(crate) fn name(&self, title: &str, item: ItemNamingFacts) -> Result<String> {
         let config = RenderConfig {
             // Without replacement, a title such as "Who Framed Roger Rabbit?" could not be added.
             replace_illegal_characters: true,
             colon: super::colon_policy(self.colon, self.custom.as_deref()),
         };
+        let year = item.year;
         let name = match self.domain {
             MediaDomain::Tv => {
                 let template = self.template.clone().for_new_folder(true);
-                series_folder_name(&template, title.to_owned(), &config)
+                series_folder_name(&template, title.to_owned(), item, &config)
             }
             MediaDomain::Movies => {
                 let facts = MovieNamingFacts {
                     movie_title: title.to_owned(),
-                    release_year: year,
+                    release_year: item.year,
                     edition: None,
                     quality_title: String::new(),
                     revision: None,
                     custom_formats: vec![],
+                    item,
+                    release: Default::default(),
                 };
                 let template = self.template.clone().for_new_folder(year.is_some());
                 render::render(&template, RenderFacts::Movie(&facts), &config)
@@ -889,11 +916,15 @@ impl TitleFolders {
         c: &Connection,
         root: &str,
         title: &str,
-        year: Option<i64>,
-        external: i64,
+        item: ItemNamingFacts,
     ) -> Result<String> {
         let root = root.trim_end_matches('/');
-        let name = self.name(title, year)?;
+        let external = match self.domain {
+            MediaDomain::Tv => item.tvdb_id,
+            MediaDomain::Movies => item.tmdb_id,
+        }
+        .ok_or_else(storage)?;
+        let name = self.name(title, item)?;
         let path = format!("{root}/{name}");
         if !folder_destination_in_use(c, &path, None, None).await? {
             return Ok(path);
@@ -919,13 +950,29 @@ impl TitleFolders {
 /// Preview the saved template with a provider title, without creating a move plan.
 pub(crate) async fn translated_series_folder(
     c: &Connection,
+    series_id: i64,
     title: &str,
 ) -> Result<Option<String>> {
     let settings = tv_settings(c).await?;
+    let row = c
+        .query(
+            "SELECT year,tvdb_id,imdb_id FROM series WHERE id=?",
+            [series_id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(not_found)?;
+    let item = ItemNamingFacts {
+        year: row.get(0)?,
+        tvdb_id: row.get(1)?,
+        tmdb_id: None,
+        imdb_id: row.get(2)?,
+    };
     settings
         .series_folder
         .as_ref()
-        .map(|template| series_folder_name(template, title.to_owned(), &settings.config()))
+        .map(|template| series_folder_name(template, title.to_owned(), item, &settings.config()))
         .transpose()
         .map_err(|_| {
             err(
@@ -1015,18 +1062,27 @@ pub(crate) async fn render_folder(
     for &id in ids {
         let (old, rendered) = if domain == MediaDomain::Tv {
             let row = c
-                .query("SELECT title,path FROM series WHERE id=?", [id])
+                .query(
+                    "SELECT title,path,year,tvdb_id,imdb_id FROM series WHERE id=?",
+                    [id],
+                )
                 .await?
                 .next()
                 .await?
                 .ok_or_else(not_found)?;
             let (title, path) = (row.get::<String>(0)?, row.get::<String>(1)?);
+            let item = ItemNamingFacts {
+                year: row.get(2)?,
+                tvdb_id: row.get(3)?,
+                tmdb_id: None,
+                imdb_id: row.get(4)?,
+            };
             let r = template
                 .as_ref()
-                .map(|t| series_folder_name(t, title, &config));
+                .map(|t| series_folder_name(t, title, item, &config));
             (path, r)
         } else {
-            let row=c.query("SELECT d.title,d.year,m.path,(SELECT f.edition FROM movie_files f WHERE f.movie_id=m.id) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await?.ok_or(err(StatusCode::NOT_FOUND,"movie_not_found","One or more selected movies were not found"))?;
+            let row=c.query("SELECT d.title,d.year,m.path,(SELECT f.edition FROM movie_files f WHERE f.movie_id=m.id),d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await?.ok_or(err(StatusCode::NOT_FOUND,"movie_not_found","One or more selected movies were not found"))?;
             let r = template.as_ref().map(|t| {
                 let facts = MovieNamingFacts {
                     movie_title: row.get::<String>(0).unwrap_or_default(),
@@ -1035,6 +1091,13 @@ pub(crate) async fn render_folder(
                     quality_title: String::new(),
                     revision: None,
                     custom_formats: vec![],
+                    item: ItemNamingFacts {
+                        year: None,
+                        tvdb_id: None,
+                        tmdb_id: row.get(4).unwrap_or(None),
+                        imdb_id: row.get(5).unwrap_or(None),
+                    },
+                    release: Default::default(),
                 };
                 render::render(t, RenderFacts::Movie(&facts), &config)
             });
@@ -1347,6 +1410,15 @@ pub fn router(db: Arc<Database>) -> Router {
 mod title_folder_tests {
     use super::*;
 
+    fn dated_item() -> ItemNamingFacts {
+        ItemNamingFacts {
+            year: Some(2018),
+            tvdb_id: None,
+            tmdb_id: Some(299536),
+            imdb_id: None,
+        }
+    }
+
     #[tokio::test]
     async fn added_titles_follow_the_saved_format_and_never_share_a_folder() {
         let dir =
@@ -1368,16 +1440,22 @@ mod title_folder_tests {
             ),
         ] {
             let folders = TitleFolders::read(&c, domain).await.unwrap();
-            assert_eq!(folders.name(title, Some(2018)).unwrap(), dated);
-            assert_eq!(folders.name(title, None).unwrap(), undated);
+            assert_eq!(folders.name(title, dated_item()).unwrap(), dated);
             assert_eq!(
-                folders.name("...", None).unwrap_err().1,
+                folders.name(title, ItemNamingFacts::default()).unwrap(),
+                undated
+            );
+            assert_eq!(
+                folders
+                    .name("...", ItemNamingFacts::default())
+                    .unwrap_err()
+                    .1,
                 "title_folder_unavailable"
             );
         }
         c.execute("UPDATE naming_settings SET replace_illegal_characters=0,revision=revision+1 WHERE domain='movies'", ()).await.unwrap();
         let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
-        assert_eq!(folders.name("Who?", Some(1988)).unwrap(), "Who (1988)");
+        assert_eq!(folders.name("Who?", dated_item()).unwrap(), "Who (2018)");
         // A saved format leaves no empty brackets either, and a fixed name is never reused.
         for (format, undated) in [
             (
@@ -1410,7 +1488,10 @@ mod title_folder_tests {
             c.execute("UPDATE naming_settings SET movie_folder_format=?,revision=revision+1 WHERE domain='movies'", [format]).await.unwrap();
             let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
             assert_eq!(
-                folders.name(title, None).ok().as_deref(),
+                folders
+                    .name(title, ItemNamingFacts::default())
+                    .ok()
+                    .as_deref(),
                 undated,
                 "{format}"
             );
@@ -1418,9 +1499,17 @@ mod title_folder_tests {
         // Brackets in a title are its own, and no title turns into a parent directory.
         c.execute("UPDATE naming_settings SET movie_folder_format=NULL,revision=revision+1 WHERE domain='movies'", ()).await.unwrap();
         let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
-        assert_eq!(folders.name("()..()", None).unwrap(), "()..()");
-        assert!(folders.name("..", None).is_err());
+        assert_eq!(
+            folders.name("()..()", ItemNamingFacts::default()).unwrap(),
+            "()..()"
+        );
+        assert!(folders.name("..", ItemNamingFacts::default()).is_err());
         // An older path with repeated slashes, or one that differs in case, is the same folder.
+        let arrival = ItemNamingFacts {
+            year: Some(2016),
+            tmdb_id: Some(5),
+            ..Default::default()
+        };
         for used in ["/films//Arrival (2016)/", "/films/ARRIVAL (2016)"] {
             c.execute(
                 "INSERT INTO series(id,title,path) VALUES(1,'Used',?)",
@@ -1430,7 +1519,7 @@ mod title_folder_tests {
             .unwrap();
             assert_eq!(
                 folders
-                    .path(&c, "/films", "Arrival", Some(2016), 5)
+                    .path(&c, "/films", "Arrival", arrival.clone())
                     .await
                     .unwrap(),
                 "/films/Arrival (2016) [tmdb-5]"
@@ -1440,7 +1529,7 @@ mod title_folder_tests {
         c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Release Year} - {Movie Title}',colon_replacement='dash',revision=revision+1 WHERE domain='movies';
             INSERT INTO series(id,title,path) VALUES(1,'Clash','/films/2018 - Avengers- Infinity War');").await.unwrap();
         let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
-        let path = async || folders.path(&c, "/films/", title, Some(2018), 299536).await;
+        let path = async || folders.path(&c, "/films/", title, dated_item()).await;
         assert_eq!(
             path().await.unwrap(),
             "/films/2018 - Avengers- Infinity War [tmdb-299536]"
@@ -1458,13 +1547,29 @@ mod title_folder_tests {
         let folders = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
         assert_eq!(
             folders
-                .path(&c, "/films", title, Some(2018), 299536)
+                .path(&c, "/films", title, dated_item())
                 .await
                 .unwrap(),
             "/films/2018/Avengers- Infinity War [tmdb-299536]"
         );
+        // An ID in the folder name comes from the same facts (#361).
+        c.execute_batch("DELETE FROM series; UPDATE naming_settings SET movie_folder_format='{Movie CleanTitle} {(Release Year)} {tmdb-{TmdbId}}',revision=revision+1 WHERE domain='movies';").await.unwrap();
+        let identified = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        assert_eq!(
+            identified.name(title, dated_item()).unwrap(),
+            "Avengers Infinity War (2018) {tmdb-299536}"
+        );
+        // Text around a token follows the character rules of a title too.
+        c.execute_batch("UPDATE naming_settings SET movie_folder_format='{Movie Title} {id?-{TmdbId}}',revision=revision+1 WHERE domain='movies';").await.unwrap();
+        let decorated = TitleFolders::read(&c, MediaDomain::Movies).await.unwrap();
+        let name = decorated.name(title, dated_item()).unwrap();
+        assert!(!name.contains('?') && name.ends_with("-299536}"), "{name}");
+        assert_eq!(
+            identified.name(title, ItemNamingFacts::default()).unwrap(),
+            "Avengers Infinity War"
+        );
         let long = folders
-            .path(&c, "/films", &"é".repeat(100), Some(2018), 1)
+            .path(&c, "/films", &"é".repeat(100), dated_item())
             .await
             .unwrap();
         assert_eq!(long, format!("/films/2018/{}", "é".repeat(100)));

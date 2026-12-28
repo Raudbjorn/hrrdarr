@@ -1442,11 +1442,11 @@ async fn run_inner(
     if rec.phase == "published" {
         let p = plan.clone();
         let s = stage.clone();
-        let manual =
-            !scan_owned::is_scan(&c, opid).await? && owned::facts(&c, opid).await?.is_none();
+        // A scan stored what it measured before the transfer.
+        let unmeasured = !scan_owned::is_scan(&c, opid).await?;
         let scope = crate::import_policy::domain(media(&rec.target));
         let info = leased(lease, move || {
-            p.verify_and_probe(&s, manual.then_some(scope))
+            p.verify_and_probe(&s, unmeasured.then_some(scope))
         })
         .await?;
         // Recovery also warms current scoring before acquiring the writer lock.
@@ -1551,6 +1551,7 @@ async fn commit(
             tx.execute(&format!("UPDATE file_metadata SET quality_id=?,revision_json=? WHERE media_type=? AND {column}=?"),params![facts.quality_id,facts.revision_json,scope,fid]).await?;
             if let Some(evidence)=facts.evidence {tx.execute(&format!("UPDATE file_metadata SET original_release_title=?,languages_json=?,release_group=?,indexer_flags=?,release_type=? WHERE media_type=? AND {column}=?"),params![evidence.title,evidence.languages.as_ref().map(json).transpose()?,evidence.release_group,evidence.indexer_flags,evidence.release_type,scope,fid]).await?;}
             if let Some(fid)=file_movie {tx.execute("UPDATE movie_files SET edition=? WHERE id=?",params![facts.edition,fid]).await?;}
+            tx.execute(&format!("UPDATE file_metadata SET media_info_json=? WHERE media_type=? AND {column}=?"),params![info.clone(),scope,fid]).await?;
         }
         // Explicit manual target mappings retain their established override semantics.
         // Preserve source facts for future current-definition comparisons even for an
