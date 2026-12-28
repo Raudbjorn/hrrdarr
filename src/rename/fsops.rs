@@ -19,7 +19,20 @@ pub(crate) const MAX_DIR_ENTRIES: usize = 50_000;
 pub(crate) const MAX_SIDECARS: usize = 64;
 /// Extensions treated as sidecars of a media file (same stem followed by a dot).
 const SIDECAR_EXTENSIONS: &[&str] = &[
-    "srt", "ass", "ssa", "sub", "idx", "sup", "vtt", "nfo", "xml", "jpg", "jpeg", "png", "tbn",
+    "srt",
+    "ass",
+    "ssa",
+    "sub",
+    "idx",
+    "sup",
+    "vtt",
+    "nfo",
+    "xml",
+    "jpg",
+    "jpeg",
+    "png",
+    "tbn",
+    "metathumb",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -717,8 +730,7 @@ pub(crate) struct Sidecar {
     pub new: String,
     pub ident: Witness,
 }
-/// Files in the media file's directory named `<stem>.<suffix>` with an allow-listed final
-/// extension, renamed to `<new_stem>.<suffix>`. Paths in `tracked` (other media files) are skipped.
+/// Preserve dot-separated sidecar suffixes and the exact Kodi thumbnail suffix across renames.
 pub(crate) fn discover_sidecars(
     old_media: &str,
     new_media: &str,
@@ -731,12 +743,14 @@ pub(crate) fn discover_sidecars(
         return Ok(vec![]);
     };
     let dir = open_dir(&op)?;
-    let prefix = format!("{old_stem}.");
     let mut out = vec![];
     let mut listing = names(&dir)?;
     listing.sort();
     for name in listing {
-        if name == on || !name.starts_with(&prefix) {
+        let Some(suffix) = name.strip_prefix(old_stem) else {
+            continue;
+        };
+        if name == on || (!suffix.starts_with('.') && suffix != "-thumb.jpg") {
             continue;
         }
         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -758,7 +772,7 @@ pub(crate) fn discover_sidecars(
         }
         out.push(Sidecar {
             old,
-            new: format!("{np}/{new_stem}.{}", &name[prefix.len()..]),
+            new: format!("{np}/{new_stem}{suffix}"),
             ident: Witness::unverified(Ident::of(&stat)),
         });
     }

@@ -285,17 +285,24 @@ async fn description_replace(
     use crate::metadata::description::{ratings_json, translations_json};
     let row = c
         .query(
-            "SELECT original_title,overview,ratings_json,translations_json FROM movie_metadata WHERE id=?",
+            "SELECT original_title,overview,ratings_json,translations_json,regional_certifications_json,localized_plots_json FROM movie_metadata WHERE id=?",
             [id],
         )
         .await?
         .next()
         .await?
         .ok_or(Error::TargetChanged)?;
-    let prior: [Option<String>; 4] = [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?];
+    let prior: [Option<String>; 6] = [
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+    ];
     drop(row);
     // None is an absent group; the stored value stays.
-    let supplied: [Option<String>; 4] = [
+    let supplied: [Option<String>; 6] = [
         description.original_title.clone(),
         description.overview.clone(),
         description
@@ -308,6 +315,8 @@ async fn description_replace(
             .as_deref()
             .map(|v| translations_json(v).ok_or(Error::Conflict))
             .transpose()?,
+        description.regional_certifications_json.clone(),
+        description.localized_plots_json.clone(),
     ];
     let mut next = prior.clone();
     for (slot, value) in next.iter_mut().zip(supplied) {
@@ -318,10 +327,17 @@ async fn description_replace(
     if next == prior {
         return Ok(false);
     }
-    let [original_title, overview, ratings, translations] = next;
+    let [
+        original_title,
+        overview,
+        ratings,
+        translations,
+        certifications,
+        plots,
+    ] = next;
     c.execute(
-        "UPDATE movie_metadata SET original_title=?,overview=?,ratings_json=?,translations_json=? WHERE id=?",
-        params![original_title, overview, ratings, translations, id],
+        "UPDATE movie_metadata SET original_title=?,overview=?,ratings_json=?,translations_json=?,regional_certifications_json=?,localized_plots_json=? WHERE id=?",
+        params![original_title, overview, ratings, translations,certifications,plots, id],
     )
     .await?;
     Ok(true)
@@ -737,6 +753,8 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
             changed += 1;
         }
     }
+    crate::artwork::record_tv_sources(c, id, &detail.season_posters, &detail.episode_stills)
+        .await?;
     Ok(changed)
 }
 

@@ -1589,6 +1589,7 @@ async fn native_country_and_calendar_preferences_drive_certifications_and_surviv
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
     let (source,peer)=serve(axum::Router::new().route("/movie/101", axum::routing::get(async || axum::Json(json!({
         "title":"Beacon","tmdbId":101,"year":2021,
+        "translations":[{"language":"is","title":"Viti","overview":"Saga vitans"}],
         "certifications":[{"country":"US","certification":"PG"},{"country":"GB","certification":"12A"}]
     }))))).await;
     let client = Arc::new(
@@ -1661,6 +1662,11 @@ async fn native_country_and_calendar_preferences_drive_certifications_and_surviv
         .unwrap()
     };
     assert_eq!(stored().await, "12A");
+    // Writers can choose another country and language independently of the UI.
+    let facts=c.query("SELECT json_extract(regional_certifications_json,'$.us'),json_extract(localized_plots_json,'$.is') FROM movie_metadata WHERE tmdb_id=101",()).await.unwrap().next().await.unwrap().unwrap();
+    assert_eq!(facts.get::<String>(0).unwrap(), "PG");
+    assert_eq!(facts.get::<String>(1).unwrap(), "Saga vitans");
+    drop(facts); // Release the read snapshot before observing the worker commit.
     let runtime = commands::start_with_metadata(db.clone(), refresh, client)
         .await
         .unwrap();

@@ -970,7 +970,7 @@ async fn missing_or_altered_cache_files_are_refetched_not_errors() -> TestResult
 async fn series_refresh_records_skyhook_images() -> TestResult {
     let env = Env::new().await?;
     // Trimmed live SkyHook document for TVDB 81189: title images are camelCase {coverType,url}
-    // on artworks.thetvdb.com; season images are not title artwork and are not recorded.
+    // on artworks.thetvdb.com. Season posters and episode stills have their own identity.
     env.fixture.set(
         "/shows/en/81189",
         Reply::Json(include_str!("../fixtures/artwork/skyhook-show-81189.json")),
@@ -988,11 +988,42 @@ async fn series_refresh_records_skyhook_images() -> TestResult {
         .await?;
     let origin = format!("http://127.0.0.1:{}/", env.fixture_port);
     let metadata = hrrdarr::metadata::MetadataClient::with_origins(&origin, &origin)?;
-    let details = metadata.series(81189).await?;
+    let mut details = metadata.series(81189).await?;
+    // The native and generated library details must not disclose provider URLs.
+    assert!(!serde_json::to_string(&details)?.contains("artworks.thetvdb.com"));
     let target = refresh::capture(&env.c, Target::Tv { series_id: 1 }).await?;
+    let tx = env.c.transaction().await?;
+    refresh::apply(&tx, &target, Details::Series(details.clone())).await?;
+    tx.commit().await?;
+    assert_eq!(
+        env.scalar("SELECT count(*) FROM season_posters WHERE series_id=1")
+            .await,
+        6
+    );
+    assert_eq!(env.scalar("SELECT count(*) FROM season_posters WHERE series_id=1 AND season=0 AND url='https://artworks.thetvdb.com/banners/seasons/81189-0.jpg'").await,1);
+    assert_eq!(env.scalar("SELECT count(*) FROM episode_stills s JOIN episodes e ON e.id=s.episode_id WHERE e.series_id=1 AND e.tvdb_id=3859781 AND s.url='https://artworks.thetvdb.com/banners/episodes/81189/3859781.jpg'").await,1);
+    // A sparse refresh preserves unrelated seasons. Reject a forbidden host and an SVG
+    // even if a caller supplied the normalized graph directly.
+    details.season_posters = [(0, Some("https://image.tmdb.org/bad.svg".to_owned()))].into();
+    details.episode_stills = [(
+        3859781,
+        Some("https://invalid.example/still.jpg".to_owned()),
+    )]
+    .into();
     let tx = env.c.transaction().await?;
     refresh::apply(&tx, &target, Details::Series(details)).await?;
     tx.commit().await?;
+    assert_eq!(
+        env.scalar("SELECT count(*) FROM season_posters WHERE series_id=1 AND season>0")
+            .await,
+        5
+    );
+    assert_eq!(
+        env.scalar("SELECT count(*) FROM season_posters WHERE season=0")
+            .await,
+        0
+    );
+    assert_eq!(env.scalar("SELECT count(*) FROM episode_stills").await, 0);
     let mut rows = env
         .c
         .query(
