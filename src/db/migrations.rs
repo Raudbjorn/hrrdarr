@@ -661,4 +661,12 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "metadata_response_size",
         include_str!("../../migrations/0176_metadata_response_size.sql"),
     ),
+    (
+        "download_refresh_events",
+        include_str!("../../migrations/0177_download_refresh_events.sql"),
+    ),
+    (
+        "reconciled_downloads",
+        include_str!("../../migrations/0178_reconciled_downloads.sql"),
+    ),
 ];
