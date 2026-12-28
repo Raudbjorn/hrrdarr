@@ -862,7 +862,7 @@ mod tests {
             .is_err()
         );
         tx.rollback().await.unwrap();
-        c.execute("UPDATE naming_settings SET rename_enabled=1,standard_episode_format='S{season:00}E{episode:00}',revision=revision+1 WHERE domain='tv'",()).await.unwrap();
+        c.execute("UPDATE naming_settings SET rename_enabled=1,standard_episode_format='S{season:00}E{episode:00}',multi_episode_style=NULL,revision=revision+1 WHERE domain='tv'",()).await.unwrap();
         let tx = c.transaction().await.unwrap();
         let error = resolve_episode_set_destination(
             &tx,
