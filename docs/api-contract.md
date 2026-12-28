@@ -96,7 +96,8 @@ All paths below start with `/api/v1`. `{media}` is `tv` or `movies`; library `{b
 | GET `/{media}/quality-profiles` | `QualityProfileQuery` | `QualityProfilePage` |
 | POST `/{media}/quality-profiles` | `QualityProfileInput` | `QualityProfile` (201) |
 | GET `/{media}/quality-profiles/{id}` | none | `QualityProfile` |
-| PUT `/{media}/quality-profiles/{id}` | `QualityProfileInput` | `QualityProfile` |
+| PUT `/{media}/quality-profiles/{id}` | `QualityProfileInput` with the saved `revision` | `QualityProfile` or 409 `profile_changed` |
+| DELETE `/{media}/quality-profiles/{id}` | Required query parameter `revision` from the detail response | 204 or 409 `profile_changed` / `profile_in_use` |
 | GET `/tv/wanted/{missing,cutoff}` | `WantedQuery` (strict; see `docs/wanted-api.md`) | `WantedPage<TvWantedItem>` |
 | GET `/movies/wanted/{missing,cutoff}` | `WantedQuery` | `WantedPage<MovieWantedItem>` |
 | POST `/{media}/wanted/search` | `WantedSearchInput` | `WantedSearchReceipt` (202; atomic admission of ordinary search commands) |

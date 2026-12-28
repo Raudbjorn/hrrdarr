@@ -291,7 +291,7 @@ The native workflow is separate from the [rename commands](rename.md). See [libr
 Send `DELETE` to `/api/v1/tv/series/{id}` or `/api/v1/movies/{id}` with
 `{"delete_files":false}`. The corresponding `/bulk` routes require
 `{"delete_files":false,"ids":[7,8]}` with 1 to 200 distinct positive IDs.
-A successful request returns 204. Missing or true deletion decisions are invalid.
+A successful request returns 204. Omitting the deletion decision is invalid.
 A missing membership returns 404. Active work, retained history, protected
 mappings or other dependent records can return 409 `library_in_use`.
 The entire batch rolls back when any membership cannot be removed.
@@ -301,6 +301,23 @@ file records. Media files and movie catalog metadata remain intact. Normal
 membership notifications still apply. Removing a file association does not emit
 a physical file deletion event. No import exclusion is added, so a later list
 sync may add the same title again.
+
+## Confirmed removal with file and exclusion choices
+
+The same native endpoints accept an `owners` array in request ID order. Each
+entry supplies `id`, `path`, `external_id` (TVDB or TMDb, nullable), and
+`file_count` from the title being confirmed. Stale owner details fail closed.
+With owners, `exclude:true` adds import-list exclusions in the membership
+transaction. Every title must have its external ID.
+
+To remove media too, send `delete_files:true` with owners and an explicit
+`mode` of `recycle` when a bin is configured or `permanent` otherwise.
+Up to 50 associated files can be processed per request. The server first
+checks membership removal in a rolled-back transaction and verifies the file
+selection under the deletion permit. Journaled file effects precede the final
+membership transaction. A timeout or failure can leave files removed and
+membership intact. Inspect the library and file history before retrying.
+No untracked files or directories are removed.
 
 ## Metadata lookup and selected add
 

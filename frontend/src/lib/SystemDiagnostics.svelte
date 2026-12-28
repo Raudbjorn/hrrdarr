@@ -1,5 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
+  import { onReconnect } from './connection';
   import type {EventPage,LogCatalog} from './api.generated';
   import {downloadFile,systemEvents,diagnosticLog,readLog,logPath,clearDiagnostics} from './api';
   import {hashFor} from './routes';
@@ -69,7 +70,7 @@
     await refresh();
     if(!error)message=heading+' cleared.';
   }
-  onMount(()=>{void refresh();});
+  onMount(()=>{void refresh();return onReconnect(()=>{if(!busy)void refresh();});});
 </script>
 
 <section aria-labelledby="diagnostic-title">

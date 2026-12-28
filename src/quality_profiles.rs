@@ -67,6 +67,8 @@ pub struct Policy {
 #[serde(deny_unknown_fields)]
 #[ts(rename="QualityProfileInput",optional_fields=nullable)]
 pub struct ProfileInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     pub name: String,
     pub items: Vec<Item>,
     pub policy: Option<Policy>,
@@ -74,6 +76,7 @@ pub struct ProfileInput {
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "QualityProfile")]
 pub struct Profile {
+    pub revision: String,
     pub id: i64,
     pub media_type: crate::api::MediaDomain,
     pub name: String,
@@ -248,13 +251,36 @@ pub(crate) async fn fetch(conn: &Connection, media: &str, id: i64) -> Result<Pro
             ));
         }
     }
-    Ok(Profile {
+    let mut profile = Profile {
+        revision: String::new(),
         id,
         media_type: crate::api::MediaDomain::parse(media).map_err(invalid)?,
         name: row.get(0)?,
         items: roots.into_values().collect(),
         policy: fetch_policy(conn, media, id).await?,
-    })
+    };
+    // Include propagated sizes and format scores, even when another API wrote them.
+    let bytes = serde_json::to_vec(&profile).map_err(|_| {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "profile_integrity",
+            "Could not encode quality profile",
+        )
+    })?;
+    profile.revision = crate::api::sha256_hex(&bytes);
+    Ok(profile)
+}
+
+fn check_revision(profile: &Profile, expected: Option<&str>) -> Result<()> {
+    let expected = expected.ok_or_else(|| invalid("A saved profile revision is required"))?;
+    if profile.revision != expected {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "profile_changed",
+            "This profile changed elsewhere. Reload the saved profile before trying again.",
+        ));
+    }
+    Ok(())
 }
 async fn list(
     State(db): State<Arc<Database>>,
@@ -530,6 +556,7 @@ pub(crate) async fn persist_on_connection(
 
     if let Some(id) = id {
         let old = fetch(conn, media, id).await?;
+        check_revision(&old, input.revision.as_deref())?;
         if old.policy.is_some() && input.policy.is_none() {
             return Err(invalid(
                 "Configured profiles require a complete policy on replacement",
@@ -667,6 +694,7 @@ pub(crate) fn validate_input(input: &ProfileInput, media: &str) -> Result<()> {
 }
 pub(crate) fn as_input(profile: Profile) -> ProfileInput {
     ProfileInput {
+        revision: None,
         name: profile.name,
         policy: profile.policy,
         items: profile
@@ -739,6 +767,7 @@ pub(crate) async fn draft(conn: &Connection, media: &str) -> Result<ProfileInput
         return Err(invalid("Invalid profile quality catalog"));
     }
     Ok(ProfileInput {
+        revision: None,
         name: String::new(),
         items,
         policy: Some(Policy {
@@ -851,28 +880,37 @@ pub async fn initialize_defaults(db: &Database) -> std::result::Result<(), crate
     }
 }
 
-pub(crate) async fn delete(
+#[derive(Deserialize)]
+struct DeleteQuery {
+    revision: String,
+}
+
+async fn delete(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<String>,
     Path(raw): Path<String>,
+    query: std::result::Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Result<StatusCode> {
-    let id = path_id(&raw)?;
+    let Query(query) = query.map_err(|_| invalid("A saved profile revision is required"))?;
+    delete_profile(&db, &media, &raw, Some(&query.revision)).await
+}
+
+pub(crate) async fn delete_profile(
+    db: &Database,
+    media: &str,
+    raw: &str,
+    expected: Option<&str>,
+) -> Result<StatusCode> {
+    let id = path_id(raw)?;
     let conn = db.connect().await?;
     let tx = conn
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let result = async {
-        if tx
-            .query(
-                "SELECT 1 FROM quality_profiles WHERE id=? AND media_type=?",
-                params![id, media.clone()],
-            )
-            .await?
-            .next()
-            .await?
-            .is_none()
-        {
-            return Err(missing());
+        let current = fetch(&tx, media, id).await?;
+        // V3 has no revision field on DELETE.
+        if let Some(revision) = expected {
+            check_revision(&current, Some(revision))?;
         }
         if tx
             .query(
@@ -984,6 +1022,7 @@ mod threshold_tests {
     }
     fn profile(items: Vec<ProfileItem>, upgrade_allowed: bool, cutoff: Cutoff) -> Profile {
         Profile {
+            revision: String::new(),
             id: 1,
             media_type: crate::api::MediaDomain::Tv,
             name: "Threshold".into(),

@@ -27,7 +27,7 @@ test('health failures remain Result errors and never automatically retry mutatio
    const before=calls,result=await createHealthCommand('all');assert.deepEqual(result,{ok:false,error:'Fixture error',code:'health_fixture',status});assert.equal(calls,before+1);
   }
   globalThis.fetch=async()=>{calls++;return new Response('invalid');};let before=calls;assert.equal((await cancelHealthCommand(id)).ok,false);assert.equal(calls,before+1);
-  globalThis.fetch=async()=>{calls++;throw new Error('network unavailable');};before=calls;assert.deepEqual(await createHealthCommand('tv'),{ok:false,error:'network unavailable'});assert.equal(calls,before+1);
+  globalThis.fetch=async()=>{calls++;throw new Error('network unavailable');};before=calls;assert.deepEqual(await createHealthCommand('tv'),{ok:false,error:'The connection to hrrdarr was lost before it answered.'});assert.equal(calls,before+1);
  }finally{globalThis.fetch=old;}
 });
 test('manual health tracking reads bounded pages and verifies every requested generation in one epoch',async()=>{

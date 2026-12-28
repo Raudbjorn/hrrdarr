@@ -835,9 +835,13 @@ async fn completed_history_for_an_exact_source_path_is_historical_coverage_not_a
     let source = movie.join("Harbor.2020.1080p.WEB-DL.flv");
     std::fs::write(&source, wav()).unwrap();
     let source = source.to_str().unwrap().to_owned();
-    let destination = "/fictional/movie/Harbor.2020.1080p.WEB-DL.flv";
+    // Coverage now needs a real destination and the digest of the original bytes (#311).
+    let destination = scratch.0.join("imported.flv");
+    std::fs::write(&destination, wav()).unwrap();
+    let digest = crate::import::hash_file(&mut std::fs::File::open(&destination).unwrap()).unwrap();
+    let destination = destination.display();
     let c = db.connect().await.unwrap();
-    c.execute_batch(&format!("INSERT INTO movie_files(id,movie_id,path) VALUES(2,1,'{destination}');INSERT INTO operations VALUES('done','movie',NULL,1,'{source}','copy','{destination}','complete','kept');INSERT INTO import_journal(operation_id,plan_json,stage_json,phase) VALUES('done','{{}}','{{}}','staging');INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256) VALUES('done','movie',1,2,'{source}','{destination}',1,'{}');UPDATE import_journal SET phase='complete' WHERE operation_id='done';", "a".repeat(64))).await.unwrap();
+    c.execute_batch(&format!("INSERT INTO movie_files(id,movie_id,path) VALUES(2,1,'{destination}');INSERT INTO operations VALUES('done','movie',NULL,1,'{source}','copy','{destination}','complete','kept');INSERT INTO import_journal(operation_id,plan_json,stage_json,phase) VALUES('done','{{}}','{{}}','staging');INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256) VALUES('done','movie',1,2,'{source}','{destination}',{},'{}');UPDATE import_journal SET phase='complete' WHERE operation_id='done';", wav().len(), digest)).await.unwrap();
     drop(c);
     let id = run_scan(&db, MediaDomain::Movies, &movie).await;
     let parent = snapshot(&db, id).await;
@@ -997,4 +1001,32 @@ fn only_a_matching_enclosing_season_supplies_episode_quality() {
     assert_eq!(find(pack).as_deref(), Some(pack));
     assert_eq!(find("Harbor.S02.1080p.WEB-DL"), None);
     assert_eq!(find("Other.S01.1080p.WEB-DL"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn historical_hash_progress_renews_both_deadlines_and_stalled_reads_are_cancelled() {
+    let started = tokio::time::Instant::now();
+    let (outer, mut updates) = tokio::sync::watch::channel(());
+    let mut verifier = None;
+    let result = crate::import::WORKER_HASH
+        .scope(
+            outer,
+            discovery_timeout(async {
+                let sender = crate::import::WORKER_HASH.with(Clone::clone);
+                verifier = Some(sender.clone());
+                for _ in 0..3 {
+                    tokio::time::sleep(DISCOVERY_DEADLINE / 2).await;
+                    sender.send(()).unwrap();
+                }
+                std::future::pending::<std::result::Result<(), Failure>>().await
+            }),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(Failure::Retry("scan_discovery_timeout"))
+    ));
+    assert!(started.elapsed() >= DISCOVERY_DEADLINE * 2);
+    assert!(updates.changed().await.is_ok());
+    assert!(verifier.unwrap().is_closed());
 }

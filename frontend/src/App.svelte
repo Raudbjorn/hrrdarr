@@ -21,6 +21,7 @@
   import SystemDiagnostics from './lib/SystemDiagnostics.svelte';
   import MovieDiscovery from './lib/MovieDiscovery.svelte';
   import TvMetadataSource from './lib/TvMetadataSource.svelte';
+  import LibraryRemoval from './lib/LibraryRemoval.svelte';
   import LibraryMoves from './lib/LibraryMoves.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LibraryStatisticsPanel from './lib/LibraryStatisticsPanel.svelte';
@@ -301,6 +302,14 @@
     return true;
   }
   let moveEditor = $state<ReturnType<typeof LibraryMoves>>();
+  let removal = $state<ReturnType<typeof LibraryRemoval>>();
+  let removing = $state(false);
+  function removed(count:number) {
+    page=null;
+    if (selectionOwner) transition(libraryHash(domain));
+    void load();
+    notice = `Removed ${count} ${count===1?'title':'titles'} from the library.`;
+  }
   let moveWriting = $state(false);
   function moveSelection(ids:number[], owners:LibraryItem[]=page?.items ?? []){
     const items=owners.filter(item=>item.media_type===domain && ids.includes(item.id));
@@ -338,7 +347,7 @@
   let movieFileVersion = $state({id:0,version:0});
   const fileRelatedWrite=$derived<SettingsWriteState>(manualWrite!=='idle'?manualWrite:scanWrite!=='idle'?scanWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites[domain]);
   const manualRelatedWrite=$derived<SettingsWriteState>(fileWrite!=='idle'?fileWrite:scanWrite!=='idle'?scanWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites.tv!=='idle'?assignmentWrites.tv:assignmentWrites.movies);
-  const libraryLocked=$derived(moveWriting || rootLocked || saving || creationUncertain || assignmentWrites[domain]!=='idle' || fileWrite!=='idle' || manualWrite!=='idle' || scanWrite!=='idle');
+  const libraryLocked=$derived(removing || moveWriting || rootLocked || saving || creationUncertain || assignmentWrites[domain]!=='idle' || fileWrite!=='idle' || manualWrite!=='idle' || scanWrite!=='idle');
   // Scan admission/control waits for other library writes; background scan effects rely on backend guards.
   const scanRelatedWrite=$derived<SettingsWriteState>(manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites[domain]);
   function admitFileOwner(scope:MediaDomain,id:number|null):boolean {
@@ -847,6 +856,8 @@
     </section>
   {/if}
   {#key domain}
+    <LibraryRemoval bind:this={removal} {domain} locked={libraryLocked || fileDirty || settingsDirty || seasonDirty || detailLoading}
+      onwrite={busy=>{removing=busy;if(busy)++importReadEpoch;}} onremoved={removed}/>
     <LibraryMoves bind:this={moveEditor} {domain} active={view==='library'}
       locked={libraryLocked || fileDirty || settingsDirty || detailLoading}
       onwrite={writing=>{moveWriting=writing;if(writing)++importReadEpoch;}} oncomplete={refreshAfterScan} />
@@ -871,6 +882,7 @@
         <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated {selected.statistics.file_count===1?'file':'files'} · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
         {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">No quality profile is assigned, so every release for this title is rejected. Choose one under <strong>Library settings</strong>.</p>{/if}
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
+        <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && removal?.choose([selected])}>Remove from library</button>
         <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? 'Unmonitor' : 'Monitor'} {domain === 'tv' ? 'series' : 'movie'}</button>
         {#if domain === 'movies'}
           <!-- What a movie page is opened for comes first; facts, credits and maintenance follow. -->
@@ -1003,7 +1015,7 @@
       {/if}
     </article>
     {#key domain}
-      <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+      <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} onremove={items=>removal?.choose(items)} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
         {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles} />
     {/key}
   </div>

@@ -1,6 +1,6 @@
 // Owned library_ui_fixture only: real HTTP, two independent mock clients, no fabricated receipts.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 import {realpath,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
 const { launchChromium } = await import('./playwright.mjs');
@@ -50,7 +50,7 @@ async function addLibrary(domain,external=202){
  await page.getByLabel('Search catalogue',{exact:true}).fill(`Search ${external}`);await page.getByRole('button',{name:'Search',exact:true}).click();
  const title=`Search ${domain==='tv'?'series':'movie'} ${external}`;
  await page.getByRole('button',{name:new RegExp(`^${title} `)}).click();
- await page.getByLabel('Existing library directory',{exact:true}).fill(join(scratch,`search-${domain}-${external}`));
+ await (await catalogDirectory(page)).fill(join(scratch,`search-${domain}-${external}`));
  await page.getByRole('button',{name:'Add to library',exact:true}).click();
  await page.getByRole('article',{name:'Library detail'}).getByRole('heading',{name:title,exact:true}).waitFor();
  const item=(await api('get',libraryPath(domain))).items.find(row=>row.title===title);assert.ok(item);
