@@ -27,7 +27,8 @@ revision, naming, and quality settings. No new dependency is introduced.
 
 “Use hardlinks instead of copy” is on by default and decides how completed torrents are imported when
 their download client has no setting of its own. Usenet downloads are moved out of the folder hrrdarr
-named for them, and copied from anywhere else. See
+named for them, and copied from anywhere else. A Usenet watch folder (blackhole) follows this setting as a
+torrent does. See
 [transfer modes](download-processing.md). An imported Sonarr or Radarr `CopyUsingHardlinks` value is
 applied, and the V3 media management settings read and write it as `copyUsingHardlinks`.
 

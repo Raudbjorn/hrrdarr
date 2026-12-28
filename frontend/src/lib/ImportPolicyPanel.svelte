@@ -57,7 +57,7 @@
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?'TV':'Movie'} import settings</legend>
       <label class="check"><input type="checkbox" bind:checked={draft.use_hardlinks} aria-describedby="import-hardlink-hint"/>Use hardlinks instead of copy</label>
-      <p id="import-hardlink-hint">A completed torrent is linked into the library, so it takes no extra space while it seeds. It is copied when a link is not possible, for example across filesystems. Usenet downloads are moved out of the folder hrrdarr named for them, and copied from anywhere else. A download client can have its own setting under Activity.</p>
+      <p id="import-hardlink-hint">A completed torrent is linked into the library, so it takes no extra space while it seeds. It is copied when a link is not possible, for example across filesystems. Usenet downloads are moved out of the folder hrrdarr named for them, and copied from anywhere else. A Usenet watch folder follows this setting as a torrent does. A download client can have its own setting under Activity.</p>
       <label class="check"><input type="checkbox" bind:checked={draft.skip_free_space_check_when_importing}/>Skip free-space check when importing</label>
       <label>Minimum free space (MiB)<input type="number" required min={MIN_FREE_SPACE_MIB} max={MAX_FREE_SPACE_MIB} step="1" bind:value={draft.minimum_free_space_mib} aria-describedby="import-space-hint"/></label>
       <p id="import-space-hint">One MiB is 1,048,576 bytes. The minimum is retained when skipping the check.</p>
