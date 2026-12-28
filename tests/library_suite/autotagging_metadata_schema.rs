@@ -588,6 +588,14 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         r#"Text("library_move_incarnations")|Integer(2)"#.into(),
         r#"Text("v3_wire_ids")|Integer(0)"#.into(),
     ]);
+    // 0176 appends the oversized-response marker, off for every earlier command.
+    for row in upgrade_before
+        .iter_mut()
+        .flatten()
+        .filter(|row| row.contains(r#"|Text("refresh_"#))
+    {
+        row.push_str("|Integer(0)");
+    }
     drop(c);
     drop(old);
     let db = Database::open_local(scratch.database()).await?;
