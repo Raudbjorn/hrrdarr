@@ -306,6 +306,7 @@ test('each episode of a pack shows its own outcome and reason', () => {
   const [[state, reason]] = outcomes([8]);
   assert.equal(state, 'Missing');
   assert.match(reason, /No file/);
+  assert.equal(episodeOutcomes([episode(8)], files, members, done, false)[0].state, 'Unknown');
   // Another season with the same number is not this episode, and a resolution is not a number.
   assert.equal(episodeOutcomes([episode(4, 2)], files, members, done)[0].state, 'Missing');
   assert.equal(outcomes([1080])[0][0], 'Missing');
