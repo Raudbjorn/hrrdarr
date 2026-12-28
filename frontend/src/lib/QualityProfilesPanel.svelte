@@ -10,6 +10,8 @@
   let catalog: QualityDefinition[] = $state([]), formats: CustomFormat[] = $state([]), languages: CustomFormatChoice[] = $state([]), template: QualityProfileInput | null = $state(null);
   let loading = $state(false), busy = $state(false), dirty = $state(false), uncertain = $state(false), error = $state(''), notice = $state(''), deleting = $state(false);
   let stale = $state(false);
+  let savedRevision = $state('');
+  let conflict = $state(false);
   let savedName = $state('');
   const seenCatalogVersions = {tv:0,movies:0};
   $effect(() => {
@@ -42,6 +44,8 @@
   }
   function fill(input: QualityProfileInput, profileId: number | null) {
     savedName = input.name;
+    savedRevision = input.revision ?? '';
+    conflict = false;
     draft = fromInput(input); id = profileId; stale = false; dirty = false; uncertain = false; deleting = false; error = ''; notice = ''; onwritestate(domain,'idle');
     if (draft.policy) {
       const scores = new Map(draft.policy.format_items.map(f => [f.format_id,f.score]));
@@ -65,25 +69,32 @@
     if (!draft || !template?.policy) return;
     draft.policy = JSON.parse(JSON.stringify(template.policy)); draft.cutoff = ''; dirty = true;
   }
+  function writeFailed(result: { error: string; status?: number; code?: string }) {
+    conflict = result.code === 'profile_changed';
+    if (conflict) stale = true;
+    else error = result.error;
+    uncertain = result.status === undefined || result.status >= 500;
+    onwritestate(domain,uncertain?'uncertain':'idle');
+  }
   async function save() {
     if (!draft || busy || loading || uncertain || stale || relatedWrites[domain]!=='idle') return;
     const problem = validateDraft(draft,domain);
     if (problem) {error = problem; return;}
     const input = toInput(draft), scope = domain, version = epoch, catalogVersion = catalogVersions[domain];
     deleting = false; busy = true; error = ''; notice = ''; onwritestate(scope,'busy');
-    const result = id === null ? await createQualityProfile(scope,input) : await updateQualityProfile(scope,id,input);
+    const result = id === null ? await createQualityProfile(scope,input) : await updateQualityProfile(scope,id,{...input,revision:savedRevision});
     if (!alive || version !== epoch) return;
     busy = false;
-    if (!result.ok) { error = result.error; uncertain = result.status === undefined || result.status >= 500; onwritestate(scope,uncertain?'uncertain':'idle'); return; }
+    if (!result.ok) { writeFailed(result); return; }
     fill(result.data,result.data.id); stale = catalogVersion !== catalogVersions[domain] || relatedWrites[domain]!=='idle'; notice = 'Profile saved.'; onchange(scope); await load(page?.offset ?? 0);
   }
   async function remove() {
     if (id === null || busy || loading || uncertain || stale || relatedWrites[domain]!=='idle' || !deleting) return;
     const scope = domain, version = epoch; busy = true; error = ''; onwritestate(scope,'busy');
-    const result = await deleteQualityProfile(scope,id);
+    const result = await deleteQualityProfile(scope,id,savedRevision);
     if (!alive || version !== epoch) return;
     busy = false; deleting = false;
-    if (!result.ok) { error = result.error; uncertain = result.status === undefined || result.status >= 500; onwritestate(scope,uncertain?'uncertain':'idle'); return; }
+    if (!result.ok) { writeFailed(result); return; }
     draft = null; id = null; stale = false; dirty = false; notice = 'Profile deleted.'; onwritestate(scope,'idle'); onchange(scope); await load();
   }
   function insertQuality() {
@@ -109,7 +120,10 @@
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if loading}<p role="status">Loading profiles…</p>{/if}
   {#if relatedWrites[domain]!=='idle'}<p role="status">Global quality write {relatedWrites[domain]==='busy'?'in progress':'outcome unknown'}. Profile writes are blocked until it completes or is reconciled in Quality settings.</p>{/if}
-  {#if stale}<p role="alert">Global quality settings changed. This profile draft is retained but cannot be saved or deleted. Reopen the profile to read its current sizes, or explicitly create a new profile.</p>{/if}
+  {#if stale && conflict && id !== null}
+    <p role="alert">This profile changed elsewhere. Your draft is still visible. Reloading replaces it with the saved profile.</p>
+    <button disabled={busy || loading} onclick={() => edit(id!)}>Reload saved profile</button>
+  {:else if stale}<p role="alert">Global quality settings changed. This profile draft is retained but cannot be saved or deleted. Reopen the profile to read its current sizes, or explicitly create a new profile.</p>{/if}
   {#if uncertain}<p role="alert">The write outcome is unknown. Your draft is retained and retries are blocked. Refresh the list and reopen the saved profile to reconcile before making another write.</p><button disabled={busy || loading} onclick={() => {if(window.confirm('Have you checked the saved profiles? Discard this uncertain draft and start a new action?')) {draft=null;id=null;dirty=false;uncertain=false;stale=false;onwritestate(domain,'idle');}}}>Discard uncertain draft after checking saved profiles</button>{/if}
   <button disabled={busy || loading} onclick={() => load(page?.offset ?? 0)}>Refresh list and catalogs</button>
   <button disabled={busy || loading || !template || uncertain} onclick={create}>New profile</button>
@@ -123,7 +137,7 @@
       <fieldset disabled={busy || loading || uncertain || stale || relatedWrites[domain]!=='idle'}>
         <legend>{id === null ? 'Create profile' : 'Edit profile'}</legend>
         <label>Profile name <input required maxlength="100" bind:value={draft.name} /></label>
-        <p>Changes are saved together. Concurrent edits by other users are not detected by this API.</p>
+        <p>Changes are saved together. If someone else changes this profile, reload it before saving or deleting.</p>
         <h3>Qualities and groups</h3>
         <label>Add missing quality <select bind:value={addQuality}><option value="">Choose quality</option>{#each catalog.filter(c => !used.has(c.quality.id)) as definition}<option value={String(definition.quality.id)}>{definition.title}</option>{/each}</select></label><button type="button" onclick={insertQuality}>Add quality</button>
         <label>New group name <input bind:value={groupName} /></label><button type="button" disabled={!groupName.trim()} onclick={() => {addGroup(draft!,groupName); groupName=''; dirty=true;}}>Create group</button>

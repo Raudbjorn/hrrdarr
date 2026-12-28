@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { catalogDirectory } from './workspace.mjs';
 import {launchChromium} from './playwright.mjs';
 
 // Run against built UI on loopback. All API traffic, including import recovery, is mocked.
@@ -95,7 +96,7 @@ try {
   await page.getByLabel('Search catalogue').fill('Aurora');
   await button('Search').click();
   await page.locator('.lookup-results button').click();
-  await page.getByLabel('Existing library directory').fill('/media//show/');
+  await (await catalogDirectory(page)).fill('/media//show/');
   await button('Add to library').click();
   const conflict=page.getByRole('link',{name:'Open existing Aurora'});
   await conflict.waitFor();

@@ -1,6 +1,6 @@
 // Opt-in regression against an owned library_ui_fixture and Vite proxy; no live services.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,providerOrigin=process.env.UI_PROVIDER_ORIGIN;
 for(const value of [origin,providerOrigin])assert.equal(new URL(value).hostname,'127.0.0.1');
@@ -39,7 +39,7 @@ async function add(domain){
  await page.getByLabel('Search catalogue',{exact:true}).fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
  const title=domain==='tv'?'Fixture series':'Fixture movie';
  await page.getByRole('button',{name:new RegExp(`^${title} `)}).click();
- await page.getByLabel('Existing library directory',{exact:true}).fill(roots[domain]);
+ await (await catalogDirectory(page)).fill(roots[domain]);
  await page.getByRole('button',{name:'Add to library',exact:true}).click();
  await page.getByRole('article',{name:'Library detail'}).getByRole('heading',{name:title,exact:true}).waitFor();
 }

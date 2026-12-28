@@ -2,6 +2,7 @@ import type { ClientControlAction, ClientControlInput, ClientControlResult } fro
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
 import { validDisplay } from './display.ts';
+import { gatewayFailure, serverReturned } from './connection.ts';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
 import type { ConsumerCatalog, ConsumerUpdate, ConsumerSetting, ConsumerTarget, ConsumerPreview, ConsumerWrite, ConsumerOutcome, ConsumerRetry, ConsumerRetried } from './api.generated';
@@ -101,7 +102,49 @@ export const rotateApplicationKey = (app: KeyApplication, input: ApplicationKeyC
 export const revokeApplicationKey = (app: KeyApplication, input: ApplicationKeyChange) =>
   request<ApplicationKeyStatus>(`/api/v1/auth/keys/${app}/revoke`, input, 'POST', true);
 
-async function fetchApi(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
+// Any answer proves that the server is there, so this carries no session.
+const probe = (signal: AbortSignal) =>
+  fetch(appBase() + '/api/v1/auth/status', { signal, cache: 'no-store', credentials: 'omit', redirect: 'manual' });
+
+const isRead = (init: RequestInit) => !init.method || init.method === 'GET';
+
+/** Raw browser errors differ by browser and mean nothing to the user. */
+function failureText(error: unknown, read: boolean) {
+  const name = error instanceof Error ? error.name : '';
+  return name === 'TimeoutError' ? 'hrrdarr took too long to answer.' :
+    name === 'AbortError' ? 'Request cancelled.' :
+    read ? 'The connection to hrrdarr was interrupted. Try again.' : 'The connection to hrrdarr was lost before it answered.';
+}
+
+function cancelled(signal: AbortSignal | null | undefined) {
+  return new Promise<never>((_, reject) => {
+    if (signal?.aborted) reject(signal.reason);
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+}
+
+/** Whether to run a failed request again. Waits while the server is away. */
+async function retryRead(init: RequestInit, error: unknown) {
+  if (init.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) return false;
+  const back = serverReturned(probe);
+  return isRead(init) && await (init.signal ? Promise.race([back, cancelled(init.signal)]) : back);
+}
+
+/** `wait` false reports a lost connection at once, for an action the user expects to finish now. */
+async function fetchApi(path: string, init: RequestInit, timeout: number, wait = true): Promise<Result<Response>> {
+  while (true) {
+    try {
+      const result = await fetchOnce(path, init, timeout);
+      if (!result.ok || !gatewayFailure(result.data)) return result;
+      await result.data.body?.cancel();
+      throw new Error('gateway');
+    } catch (error) {
+      if (!wait || !await retryRead(init, error)) throw error;
+    }
+  }
+}
+
+async function fetchOnce(path: string, init: RequestInit, timeout: number): Promise<Result<Response>> {
   const session = installedSession;
   const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup' ||
     path === '/api/v1/auth/reset' || path === '/api/v1/auth/basic' || path === '/api/v1/auth/oidc';
@@ -127,11 +170,11 @@ async function fetchApi(path: string, init: RequestInit, timeout: number): Promi
 // Native image and download links cannot send the tab proof.
 export function installedFiles() { return !!installedSession; }
 
-export async function fileBlob(path: string, signal?: AbortSignal): Promise<Blob | null> {
+export async function fileBlob(path: string, signal?: AbortSignal, wait = true): Promise<Blob | null> {
   if (!path.startsWith('/api/v1/') && !/^\/feed\/v1\/calendar\/(tv|movies)\.ics(?:\?|$)/.test(path)) return null;
   const session = installedSession;
   try {
-    const result = await fetchApi(path, {signal}, 120_000);
+    const result = await fetchApi(path, {signal}, 120_000, wait);
     if (!result.ok || !result.data.ok) return null;
     const file = await result.data.blob();
     return installedSession === session ? file : null;
@@ -139,7 +182,7 @@ export async function fileBlob(path: string, signal?: AbortSignal): Promise<Blob
 }
 
 export async function downloadFile(path: string, name: string) {
-  const file = await fileBlob(path);
+  const file = await fileBlob(path, undefined, false);
   if (!file) return false;
   const link = document.createElement('a');
   link.href = URL.createObjectURL(file);
@@ -150,8 +193,10 @@ export async function downloadFile(path: string, name: string) {
 }
 
 async function send<T>(path: string, init: RequestInit, method: string | undefined, native: boolean, timeout: number, plainText=false): Promise<Result<T>> {
+  let answered = false;
   try {
     const result = await fetchApi(path, init, timeout);
+    answered = true;
     if (!result.ok) return result;
     const response = result.data;
     if (method === 'DELETE' && response.status === 204) return { ok: true, data: undefined as T };
@@ -192,7 +237,9 @@ async function send<T>(path: string, init: RequestInit, method: string | undefin
     }
     return { ok: true, data: data as T };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'API request failed.' };
+    // The connection can also drop while the body arrives.
+    if (answered && await retryRead(init, error).catch(() => false)) return send<T>(path, init, method, native, timeout, plainText);
+    return { ok: false, error: failureText(error, isRead(init)) };
   }
 }
 
@@ -690,7 +737,7 @@ export const getQualityProfileSchema = (domain: MediaDomain) => request<QualityP
 export const listQualityDefinitions = (domain: MediaDomain) => request<QualityDefinition[]>(`/api/v1/${domain}/quality-definitions`, undefined, undefined, true);
 export const createQualityProfile = (domain: MediaDomain, input: QualityProfileInput) => request<QualityProfile>(`/api/v1/${domain}/quality-profiles`, input, 'POST', true);
 export const updateQualityProfile = (domain: MediaDomain, id: number, input: QualityProfileInput) => validId(id) ? request<QualityProfile>(`/api/v1/${domain}/quality-profiles/${id}`, input, 'PUT', true) : invalid<QualityProfile>();
-export const deleteQualityProfile = (domain: MediaDomain, id: number) => validId(id) ? request<void>(`/api/v1/${domain}/quality-profiles/${id}`, undefined, 'DELETE', true) : invalid<void>();
+export const deleteQualityProfile = (domain: MediaDomain, id: number, revision: string) => validId(id) && revision ? request<void>(`/api/v1/${domain}/quality-profiles/${id}?revision=${encodeURIComponent(revision)}`, undefined, 'DELETE', true) : invalid<void>();
 
 export const getQualityDefinitionLimits = (domain: MediaDomain) => request<import('./api.generated').QualityDefinitionLimits>(`/api/v1/${domain}/quality-definitions/limits`, undefined, undefined, true);
 export const getQualityDefinitionDefaults = (domain: MediaDomain) => request<QualityDefinition[]>(`/api/v1/${domain}/quality-definitions/defaults`, undefined, undefined, true);
@@ -1332,4 +1379,23 @@ export async function cancelSystemTask(key: string, run: SystemTaskRun): Promise
     return { ok: false, error: 'Cancellation unavailable.' };
   }
   return taskCommand(key + '/runs/' + run.id + '/cancel', {}, run.id);
+}
+
+export function removeLibrary(domain: MediaDomain, items: LibraryItem[], mode: FileDeletionMode | 'keep', exclude: boolean) {
+  const ids = items.map(item => item.id);
+  if (!fileDomain(domain) || !items.length || items.length > 200 || !ids.every(validId) ||
+      new Set(ids).size !== ids.length || items.some(item => item.media_type !== domain) ||
+      !['keep','recycle','permanent'].includes(mode)) return invalid<void>();
+  const owners = items.map(item => ({
+    id: item.id, path: item.path, external_id: domain === 'tv' ? item.tvdb_id : item.tmdb_id,
+    file_count: item.statistics.file_count,
+  }));
+  const files = owners.reduce((sum, item) => sum + item.file_count, 0);
+  if (mode !== 'keep' && (files < 1 || files > MAX_DELETE_FILES)) return invalidFiles<void>('Invalid file count.');
+  const body: import('./api.generated').MembershipRemoval = {
+    owners, exclude, delete_files: mode !== 'keep',
+    ...(mode === 'keep' ? {} : {mode}), ...(ids.length === 1 ? {} : {ids}),
+  };
+  return request<void>(`${collection(domain)}/${ids.length === 1 ? ids[0] : 'bulk'}`, body, 'DELETE', true,
+    mode === 'keep' ? REQUEST_TIMEOUT_MS : FILE_DELETE_TIMEOUT_MS * files);
 }
