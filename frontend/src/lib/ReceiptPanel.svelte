@@ -2,8 +2,6 @@
   import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, processDownloads } from './api';
   import type { DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild } from './api.generated';
   import { formatInstant, formatSeconds } from './instant';
-  import { getDownloadProcessing, getHistory, getRssCandidate, processDownloads } from './api';
-  import type { DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate } from './api.generated';
   import { formatBytes } from './backup-view';
   import { HISTORY_DEFAULT_LIMIT } from './history-view';
   import { canResumeProcessing, processingDiagnostic } from './pathDiagnostics';
@@ -37,7 +35,6 @@
     : file.disposition === 'already_imported' ? 'Already imported'
     : file.disposition === 'ready' ? 'Waiting' : file.disposition === 'importing' ? 'Importing'
     : file.disposition === 'failed' ? 'Failed' : 'Not imported';
-  const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
   const date = (seconds: number) => formatSeconds(seconds);
 
   function matches(candidate: RssCandidate, row: DownloadProcessing) {
