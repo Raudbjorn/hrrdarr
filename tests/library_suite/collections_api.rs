@@ -1366,7 +1366,14 @@ async fn disabled_search_on_add_commits_no_intent_on_either_path() -> Result<(),
         ),
         (Some(1), Some(0), Some(0))
     );
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    // Monitoring and later graph additions both load facts without any search intent.
+    assert_eq!(h.wait("SELECT count(*) FROM movie_metadata d JOIN movies m ON m.metadata_id=d.id WHERE d.runtime=100 AND ((d.tmdb_id=202 AND d.digital_release LIKE '2998-%') OR (d.tmdb_id=204 AND d.digital_release LIKE '2010-%'))",2).await,2);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_movie_refreshes")
+            .await,
+        0
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM metadata_refresh_commands WHERE external_id IN (202,204) AND status='succeeded'").await,2);
     assert_eq!(
         h.scalar("SELECT count(*) FROM collection_search_requests")
             .await,
@@ -1403,6 +1410,11 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
         "pending"
     );
     let beta = h.movie_id(202).await;
+    let detail = h
+        .call("GET", &format!("/api/v1/movies/{beta}"), None)
+        .await
+        .1;
+    assert_eq!(detail["collection_metadata_pending"], true);
     let alpha = h.movie_id(201).await;
     let ours = format!("SELECT count(*) FROM search_commands WHERE requested_movie_id={beta}");
     let reset =
@@ -1426,6 +1438,16 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
     assert_eq!(detail["searches_pending"], 1);
     assert_eq!(h.scalar(&ours).await, 0);
 
+    // First refresh no longer waits for an indexer. Its result is reused when admission resumes.
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests r JOIN metadata_refresh_commands m ON m.id=r.metadata_command_id WHERE r.movie_id={beta} AND r.status='pending' AND r.error_code='no_search_indexer'")).await, 1);
+    for _ in 0..4 {
+        if h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await == 1 {
+            break;
+        }
+        driver.step().await.unwrap();
+    }
+    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await, 1);
+
     // Queue pressure: collection searches may use only three quarters of the shared 1024-command
     // pool. With 768 active commands the whole intent is deferred and nothing is admitted, although
     // the pool itself still has 256 free slots for scheduled download refreshes, RSS syncs and user
@@ -1445,20 +1467,6 @@ async fn intents_survive_restart_unavailability_pressure_and_interrupted_admissi
         "the reserved quarter of the pool stays free"
     );
     c.execute_batch(&format!("UPDATE search_commands SET status='cancelled',completed_at=unixepoch(),error_code=NULL WHERE status IN ('queued','retry_wait'); {reset};")).await?;
-
-    // Before any search, the intent refreshes the movie's metadata and waits for it; the same
-    // step's claim runs that refresh. No search exists yet.
-    driver.step().await.unwrap();
-    assert_eq!(h.scalar(&ours).await, 0);
-    assert_eq!(h.scalar(&format!("SELECT count(*) FROM collection_search_requests r JOIN metadata_refresh_commands m ON m.id=r.metadata_command_id WHERE r.movie_id={beta} AND r.status='pending' AND r.error_code='metadata_pending'")).await, 1);
-    for _ in 0..4 {
-        if h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await == 1 {
-            break;
-        }
-        driver.step().await.unwrap();
-    }
-    assert_eq!(h.scalar(&format!("SELECT count(*) FROM metadata_refresh_commands WHERE movie_id={beta} AND status='succeeded'")).await, 1);
-    c.execute_batch(&reset).await?;
 
     // An admission interrupted before its commit leaves no partial commands or markers behind.
     c.execute_batch(&format!("CREATE TRIGGER interrupt_admission BEFORE UPDATE ON collection_search_requests WHEN NEW.status='admitted' BEGIN SELECT RAISE(ABORT,'simulated interruption'); END; {reset};")).await?;
@@ -2206,5 +2214,89 @@ async fn member_facts_follow_the_graph_revision_and_an_interrupted_refresh_keeps
     let (_, detail) = h.call("GET", &path, None).await;
     assert_eq!(detail_member(&detail, 201)["overview"], "Interrupted");
     h.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn collection_first_fetch_coalesces_and_can_retry_one_failed_graph() -> Result<(), Error> {
+    let h = idle_harness(None).await?;
+    let c = h.db.connect().await?;
+    c.execute_batch("INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at,started_at,completed_at) VALUES('00000000-0000-0000-0000-000000000001','refresh_collections','manual','succeeded',0,0,0,unixepoch());
+    INSERT INTO movie_collections(id,tmdb_id,title,graph_complete) VALUES(1,800,'Existing',1);").await?;
+    for id in [101, 102] {
+        let title = format!("Saga {id}");
+        h.peer.lock().unwrap()["movie"][id.to_string()] =
+            film(id, &title, 2001, json!({"tmdbId":900,"name":"Saga"}));
+        let (status, body) = h
+            .call(
+                "POST",
+                "/api/v1/movies/lookup",
+                Some(json!({"tmdb_id":id,"path":format!("/library/{title}")})),
+            )
+            .await;
+        assert_eq!(status, 201, "{body}");
+    }
+    let id = h
+        .scalar("SELECT id FROM movie_collections WHERE tmdb_id=900")
+        .await;
+    let path = format!("/api/v1/movies/collections/{id}");
+    let read = || h.call("GET", &path, None);
+    assert_eq!(read().await.1["graph_complete"], false);
+    // A malformed target must never expand a scoped request to the whole library.
+    assert_eq!(
+        h.call(
+            "POST",
+            "/api/v1/movies/collections/refresh-commands",
+            Some(json!({"collection_id":null}))
+        )
+        .await
+        .0,
+        400
+    );
+    // Fill the history with newer targeted jobs. Pruning must retain the full sweep deadline.
+    c.execute_batch("WITH RECURSIVE jobs(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM jobs WHERE n<100)
+        INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at,started_at,completed_at,collection_id)
+        SELECT printf('12345678-0000-0000-0000-%012d',n),'refresh_collections','manual','succeeded',0,n,n,n,1 FROM jobs").await?;
+    let worker =
+        commands::start_driven_with_metadata(h.db.clone(), h.refresh.clone(), h.client.clone())
+            .await
+            .unwrap();
+    for _ in 0..4 {
+        worker.step().await.unwrap();
+    }
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_refresh_commands")
+            .await,
+        100
+    );
+    assert_eq!(h.scalar("SELECT count(*) FROM collection_refresh_commands WHERE collection_id IS NULL AND created_at=0").await,1);
+    let failed = read().await.1;
+    assert_eq!(failed["refresh_failed"], true, "{failed}");
+    assert_eq!(failed["movies"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM collection_refresh_commands WHERE origin='automatic'")
+            .await,
+        1
+    );
+    h.peer.lock().unwrap()["collection"]["900"] = json!({"tmdbId":900,"name":"Saga","parts":[{"tmdbId":101,"title":"Saga 101","year":2001},{"tmdbId":102,"title":"Saga 102","year":2001},{"tmdbId":103,"title":"Another","year":2002}]});
+    let (status, job) = h
+        .call(
+            "POST",
+            "/api/v1/movies/collections/refresh-commands",
+            Some(json!({"collection_id":id})),
+        )
+        .await;
+    assert_eq!(status, 202, "{job}");
+    assert_eq!(job["collection_id"], id);
+    worker.step().await.unwrap();
+    let saved = read().await.1;
+    assert_eq!(saved["graph_complete"], true, "{saved}");
+    assert_eq!(saved["refresh_failed"], false);
+    assert_eq!(saved["missing_movie_count"], 1);
+    assert_eq!(
+        h.scalar("SELECT refresh_failed FROM movie_collections WHERE id=1")
+            .await,
+        0
+    );
     Ok(())
 }

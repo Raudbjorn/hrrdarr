@@ -251,7 +251,7 @@ export type CollectionQuery = { limit?: number, offset?: number, monitored?: boo
 
 export type CollectionRef = { tmdb_id: number, title: string, };
 
-export type CollectionRefreshCommand = { id: string, name: CollectionRefreshName, origin: CollectionRefreshOrigin, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, collections_checked: number, collections_failed: number, movies_added: number,
+export type CollectionRefreshCommand = { collection_id: number | null, id: string, name: CollectionRefreshName, origin: CollectionRefreshOrigin, status: CommandStatus, attempts: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, collections_checked: number, collections_failed: number, movies_added: number,
 /**
  * Added movies whose collection requested search-on-add; each committed a durable search
  * intent together with the addition.
@@ -263,7 +263,7 @@ searches_requested: number,
  */
 searches_pending: number, };
 
-export type CollectionRefreshInput = Record<symbol, never>;
+export type CollectionRefreshInput = { collection_id?: number, };
 
 export type CollectionRefreshName = "refresh_collections";
 
@@ -1043,7 +1043,7 @@ export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryItem = { collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
 
@@ -1113,7 +1113,7 @@ export type ManualImportReconcileInput = { operation_ids: Array<string>, };
 
 export type ManualImportReconciliation = { operation_id: string, operation: Operation | null, active_command: ManualImportCommand | null, };
 
-export type ManualImportRequest = { target: MediaTarget, source: string, mode: Mode, destination: string, };
+export type ManualImportRequest = { quality_id?: number, languages?: Array<number>, target: MediaTarget, source: string, mode: Mode, destination: string, };
 
 export type Mapping = { id: number, media_type: MediaDomain, host: string, remote_path: string, local_path: string, revision: number, };
 
@@ -1135,7 +1135,7 @@ export type MatchedSeries = { id: number, title: string, };
 
 export type MediaDomain = "tv" | "movies";
 
-export type MediaInfo = { schema_revision: number | null, container_format: string | null, audio_bitrate: number | null, audio_channels: number | null, audio_codec: string | null, audio_languages: string | null, audio_stream_count: number | null, video_bit_depth: number | null, video_bitrate: number | null, video_codec: string | null, video_fps: number | null, video_dynamic_range: string | null, video_dynamic_range_type: string | null, resolution: string | null, run_time: string | null, scan_type: string | null, subtitles: string | null, video_format: string | null, video_codec_id: string | null, video_profile: string | null, audio_format: string | null, audio_codec_id: string | null, audio_profile: string | null, audio_channel_count: number | null, audio_channel_positions: string | null, width: number | null, height: number | null, runtime_ticks: number | null, audio_streams: Array<MediaInfoAudioStream> | null, subtitle_streams: Array<MediaInfoSubtitleStream> | null, };
+export type MediaInfo = { schema_revision: number | null, container_format: string | null, audio_bitrate: number | null, audio_channels: number | null, audio_codec: string | null, audio_languages: string | null, known_audio_languages?: Array<string>, audio_stream_count: number | null, video_bit_depth: number | null, video_bitrate: number | null, video_codec: string | null, video_fps: number | null, video_dynamic_range: string | null, video_dynamic_range_type: string | null, resolution: string | null, run_time: string | null, scan_type: string | null, subtitles: string | null, video_format: string | null, video_codec_id: string | null, video_profile: string | null, audio_format: string | null, audio_codec_id: string | null, audio_profile: string | null, audio_channel_count: number | null, audio_channel_positions: string | null, width: number | null, height: number | null, runtime_ticks: number | null, audio_streams: Array<MediaInfoAudioStream> | null, subtitle_streams: Array<MediaInfoSubtitleStream> | null, };
 
 export type MediaInfoAudioStream = { language: string | null, format: string | null, codec_id: string | null, profile: string | null, bitrate: number | null, channels: number | null, channel_positions: string | null, };
 
@@ -1179,7 +1179,7 @@ export type MovieCollection = { id: number, tmdb_id: number | null, title: strin
 /**
  * Collection title in the movies interface language, when the latest graph translated it.
  */
-translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, movie_count: number, library_movie_count: number, missing_movie_count: number,
+translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
 /**
  * Search-on-add intents this collection committed that are still awaiting admission or whose
  * admitted searches have not finished.

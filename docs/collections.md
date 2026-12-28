@@ -80,6 +80,19 @@ read reflects the change. Exclusions imported from a Radarr snapshot (`movie_imp
 with `imported: true` and have no edit API. Reading detail or editing exclusions adds no movies, queues no
 searches or refreshes, and never changes membership.
 
+## First movie metadata refresh
+
+When monitoring or a graph refresh adds a movie, migration 0184 lets the same transaction
+record that the movie still needs full details. The worker queues one initial lookup per step
+without requiring a release key or indexer. It reserves a quarter of the command pool for other
+work. The durable row survives a restart. Successful movie reconciliation or removal clears it.
+Existing titles are left to their scheduled or manual refresh because older rows lack provenance.
+
+While the lookup is outstanding, native library items carry `collection_metadata_pending: true`.
+Movie detail explains why release dates, runtime or credits can be missing and offers **Refresh
+metadata**. Failed or cancelled lookups leave the flag set until a later successful refresh.
+With search disabled, the initial lookup creates no search intent.
+
 ## Search on add
 
 When a monitored collection with `search_on_add=true` adds a movie, through `PUT` monitoring or a
@@ -96,7 +109,7 @@ makes no network requests itself.
 
 Before its first search, an intent waits for one successful metadata refresh of its movie. A graph
 addition stores only the movie's identity, title and year, and background availability and size
-rules would otherwise reject every release for unknown release dates or runtime. Admission queues an
+rules would otherwise reject every release for unknown release dates or runtime. Admission reuses the first lookup or queues an
 ordinary `refresh_movie` command, records it on the intent as `metadata_command_id` and stays
 pending with `metadata_pending`, rechecking every 5 seconds. Each failed or cancelled refresh
 counts against the intent (`metadata_attempts`). The intent then shows `metadata_refresh_failed` and
@@ -135,8 +148,21 @@ its search command, and deleting the movie, collection or intent does not change
 
 ## RefreshCollections (job.012)
 
-`POST /api/v1/movies/collections/refresh-commands` (202) queues one command (one active at a time; a duplicate
-returns the active one); `GET` list/detail. The worker also schedules it every 24 hours while collections exist.
+`POST /api/v1/movies/collections/refresh-commands` accepts `{}` for a full refresh or
+`{"collection_id":42}` for one native collection ID. A duplicate scope returns the active command
+(202). A different scope returns 409 while that command is active. A null target is invalid.
+The worker schedules a full sweep every 24 hours while collections exist. Between sweeps it picks
+up newly identified collections separately, once per collection. Failed fetches wait for manual
+retry or the next sweep. A targeted refresh leaves the full sweep deadline unchanged.
+
+Manual lookup and import lists supply collection metadata when available. Discover adds queue
+a movie metadata lookup in the add transaction, including when search is off. Search-on-add
+reuses the same lookup. A full command queue can therefore refuse a Discover batch.
+
+Migration 0183 records the refresh target and latest failure flag and indexes first fetches.
+The native counts describe known members. Use them as totals only when `graph_complete` is true
+and `refresh_failed` is false. Otherwise the UI lists known movies and Radarr V3 omits `missingMovies`.
+A successful refresh clears the failure flag.
 Each collection graph is fetched (`movie/collection/{tmdbId}`, bounded, 1000 parts) outside any transaction, then
 applied atomically: title/overview/last sync, member set replaced (authoritative), and for monitored collections the
 missing members are added. A run spans worker slices through a cursor and survives restarts. Automatic

@@ -468,9 +468,9 @@ async fn probe(
             | StatusCode::GATEWAY_TIMEOUT
             | StatusCode::UNPROCESSABLE_ENTITY,
             _,
-            _,
+            message,
         )) => {
-            return Ok(Some(validation("", "Provider test failed", false)));
+            return Ok(Some(validation("", message, false)));
         }
         Err(e) => return Err(error(e)),
     };

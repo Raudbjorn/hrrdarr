@@ -43,6 +43,9 @@ enum Outcome {
 /// record that state is returned.
 pub(super) async fn admit_due(db: &Database, client: &RefreshClient) -> Result<usize> {
     let c = connection(db).await?;
+    if let Err(error) = admit_first_refresh(&c).await {
+        eprintln!("event=collection_metadata_admission_error code={}", error.1);
+    }
     let mut rows = c
         .query(
             "SELECT movie_id FROM collection_search_requests WHERE status='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,movie_id LIMIT ?",
@@ -90,6 +93,28 @@ pub(super) async fn admit_due(db: &Database, client: &RefreshClient) -> Result<u
         }
     }
     Ok(admitted)
+}
+
+/// Queue one initial lookup per step, independently of indexers and the release key.
+async fn admit_first_refresh(c: &Connection) -> Result<()> {
+    let Some(row) = c.query("SELECT f.movie_id FROM collection_movie_refreshes f
+        WHERE f.admitted=0 AND NOT EXISTS(SELECT 1 FROM list_cleanup_effects e WHERE e.media_type='movies' AND e.owner_id=f.movie_id AND e.result IN ('admitted','running'))
+        ORDER BY f.movie_id LIMIT 1",()).await?.next().await? else { return Ok(()) };
+    let movie_id = row.get::<i64>(0)?;
+    drop(row);
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let result = async {
+        if command_capacity(&tx).await? >= COLLECTION_SEARCH_COMMANDS ||
+            tx.execute("UPDATE collection_movie_refreshes SET admitted=1 WHERE movie_id=? AND admitted=0",[movie_id]).await? == 0 {
+            return Ok(());
+        }
+        let command = metadata::enqueue(&tx, metadata::MetadataRefreshTarget::Movies {movie_id}, CommandPriority::Normal, now()?).await?;
+        tx.execute("UPDATE collection_search_requests SET metadata_command_id=? WHERE movie_id=? AND status='pending' AND metadata_command_id IS NULL",params![command.id.to_string(),movie_id]).await?;
+        Ok(())
+    }.await;
+    finish(tx, result).await
 }
 
 async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Outcome> {
@@ -242,6 +267,12 @@ async fn metadata_wait(tx: &Connection, movie_id: i64, timestamp: i64) -> Result
             if command_capacity(tx).await? + 1 > COLLECTION_SEARCH_COMMANDS {
                 return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
             }
+            // A search can reach this movie before the background first-refresh cursor.
+            tx.execute(
+                "UPDATE collection_movie_refreshes SET admitted=1 WHERE movie_id=? AND admitted=0",
+                [movie_id],
+            )
+            .await?;
             let refresh = metadata::enqueue(
                 tx,
                 metadata::MetadataRefreshTarget::Movies { movie_id },

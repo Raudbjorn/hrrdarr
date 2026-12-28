@@ -1241,6 +1241,8 @@ mod tests {
         let operation = crate::import::preview(
             db.clone(),
             crate::import::ImportInput::Typed(crate::import::ManualImportRequest {
+                quality_id: None,
+                languages: None,
                 target: crate::db::MediaTarget::Episode(1),
                 source,
                 mode: crate::import::Mode::Copy,

@@ -178,6 +178,10 @@ CREATE TABLE client_tag_revisions (
  candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL CHECK(revision BETWEEN 2 AND 9007199254740991)
 ) STRICT;
+CREATE TABLE collection_movie_refreshes (
+ movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
+ admitted INTEGER NOT NULL DEFAULT 0 CHECK(admitted IN (0,1))
+) STRICT;
 CREATE TABLE collection_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36),
  name TEXT NOT NULL CHECK(name='refresh_collections'),
@@ -196,7 +200,7 @@ CREATE TABLE collection_refresh_commands (
  movies_added INTEGER NOT NULL DEFAULT 0 CHECK(movies_added>=0),
  searches_pending INTEGER NOT NULL DEFAULT 0 CHECK(searches_pending>=0)
 , unavailable INTEGER NOT NULL DEFAULT 0
- CHECK(typeof(unavailable)='integer' AND unavailable BETWEEN 0 AND collections_failed));
+ CHECK(typeof(unavailable)='integer' AND unavailable BETWEEN 0 AND collections_failed), collection_id INTEGER CHECK(collection_id BETWEEN 1 AND 9007199254740991));
 CREATE TABLE collection_search_commands (
  command_id TEXT PRIMARY KEY REFERENCES search_commands(id) ON DELETE CASCADE,
  movie_id INTEGER REFERENCES collection_search_requests(movie_id) ON DELETE SET NULL
@@ -1347,7 +1351,7 @@ CREATE TABLE movie_collections (
     id INTEGER PRIMARY KEY,
     tmdb_id INTEGER UNIQUE CHECK (tmdb_id > 0),
     title TEXT NOT NULL
-, overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB))<=65536 AND instr(overview,char(0))=0)), monitored INTEGER NOT NULL DEFAULT 0 CHECK(monitored IN (0,1)), search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(search_on_add IN (0,1)), quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR (typeof(quality_profile_id)='integer' AND quality_profile_id>0)), root_folder_id INTEGER REFERENCES root_folders(id) ON DELETE SET NULL, minimum_availability TEXT CHECK(minimum_availability IS NULL OR minimum_availability IN ('tba','announced','in_cinemas','released')), last_info_sync TEXT CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(last_info_sync)=20)), sort_title TEXT CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0)), images_json TEXT CHECK(images_json IS NULL OR (typeof(images_json)='text' AND length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), metadata_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_revision)='integer' AND metadata_revision BETWEEN 0 AND 9007199254740991), graph_complete INTEGER NOT NULL DEFAULT 0 CHECK(graph_complete IN(0,1)), added TEXT CHECK(added IS NULL OR (typeof(added)='text' AND length(CAST(added AS BLOB))=20 AND added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' AND substr(added,1,4) BETWEEN '0001' AND '9999' AND strftime('%Y-%m-%dT%H:%M:%SZ',julianday(added)) IS added)), translations_json TEXT CHECK(translations_json IS NULL OR (typeof(translations_json)='text' AND length(CAST(translations_json AS BLOB))<=65536 AND json_valid(translations_json) AND json_type(translations_json)='array' AND json_array_length(translations_json)<=64)));
+, overview TEXT CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB))<=65536 AND instr(overview,char(0))=0)), monitored INTEGER NOT NULL DEFAULT 0 CHECK(monitored IN (0,1)), search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(search_on_add IN (0,1)), quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR (typeof(quality_profile_id)='integer' AND quality_profile_id>0)), root_folder_id INTEGER REFERENCES root_folders(id) ON DELETE SET NULL, minimum_availability TEXT CHECK(minimum_availability IS NULL OR minimum_availability IN ('tba','announced','in_cinemas','released')), last_info_sync TEXT CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(last_info_sync)=20)), sort_title TEXT CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0)), images_json TEXT CHECK(images_json IS NULL OR (typeof(images_json)='text' AND length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), metadata_revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(metadata_revision)='integer' AND metadata_revision BETWEEN 0 AND 9007199254740991), graph_complete INTEGER NOT NULL DEFAULT 0 CHECK(graph_complete IN(0,1)), added TEXT CHECK(added IS NULL OR (typeof(added)='text' AND length(CAST(added AS BLOB))=20 AND added GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z' AND substr(added,1,4) BETWEEN '0001' AND '9999' AND strftime('%Y-%m-%dT%H:%M:%SZ',julianday(added)) IS added)), translations_json TEXT CHECK(translations_json IS NULL OR (typeof(translations_json)='text' AND length(CAST(translations_json AS BLOB))<=65536 AND json_valid(translations_json) AND json_type(translations_json)='array' AND json_array_length(translations_json)<=64)), refresh_failed INTEGER NOT NULL DEFAULT 0 CHECK(refresh_failed IN (0,1)));
 CREATE TABLE movie_credits (
  id INTEGER PRIMARY KEY,
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
@@ -2627,6 +2631,8 @@ CREATE INDEX blocklist_series ON blocklist_entries(series_id,occurred_at DESC);
 CREATE INDEX blocklist_title_order ON blocklist_entries(source_title,application,fingerprint,source_id DESC);
 CREATE UNIQUE INDEX candidate_search_result ON rss_candidates(search_result_id) WHERE search_result_id IS NOT NULL;
 CREATE INDEX client_controls_ready ON client_controls(status,id);
+CREATE INDEX collection_first_refresh ON movie_collections(id) WHERE tmdb_id IS NOT NULL AND graph_complete=0 AND refresh_failed=0;
+CREATE INDEX collection_movie_refresh_due ON collection_movie_refreshes(movie_id) WHERE admitted=0;
 CREATE UNIQUE INDEX collection_refresh_active ON collection_refresh_commands((1)) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX collection_refresh_history ON collection_refresh_commands(created_at,id);
 CREATE INDEX collection_search_commands_movie ON collection_search_commands(movie_id);

@@ -189,6 +189,8 @@ pub struct Collection {
     pub minimum_availability: Option<String>,
     pub tag_ids: Vec<i64>,
     pub last_info_sync: Option<String>,
+    pub graph_complete: bool,
+    pub refresh_failed: bool,
     pub movie_count: i64,
     pub library_movie_count: i64,
     pub missing_movie_count: i64,
@@ -338,7 +340,7 @@ async fn progress(c: &Connection, id: i64) -> Result<Progress> {
 
 fn select() -> String {
     format!(
-        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}),c.translations_json FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
+        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}),c.translations_json,c.graph_complete,c.refresh_failed FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
     )
 }
 
@@ -485,6 +487,8 @@ async fn decode(
         minimum_availability: row.get(9)?,
         tag_ids,
         last_info_sync: row.get(10)?,
+        graph_complete: row.get::<i64>(16)? != 0,
+        refresh_failed: row.get::<i64>(17)? != 0,
         movie_count: total,
         library_movie_count: library,
         missing_movie_count: total - library,
@@ -860,6 +864,11 @@ pub(crate) async fn add_missing(
         crate::autotagging::apply_item(c, MediaDomain::Movies, movie_id)
             .await
             .map_err(|e| Error(e.0, e.1, e.2))?;
+        c.execute(
+            "INSERT INTO collection_movie_refreshes(movie_id) VALUES(?)",
+            [movie_id],
+        )
+        .await?;
         if search {
             c.execute(
                 "INSERT INTO collection_search_requests(movie_id,collection_id,refresh_command_id,next_attempt_at,created_at)VALUES(?,?,?,0,unixepoch())",
@@ -906,7 +915,7 @@ pub(crate) async fn apply_graph(
         return Ok((0, 0));
     }
     c.execute(
-        "UPDATE movie_collections SET title=?,overview=?,translations_json=?,last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),metadata_revision=metadata_revision+1,graph_complete=1 WHERE id=?",
+        "UPDATE movie_collections SET title=?,overview=?,translations_json=?,last_info_sync=strftime('%Y-%m-%dT%H:%M:%SZ','now'),metadata_revision=metadata_revision+1,graph_complete=1,refresh_failed=0 WHERE id=?",
         params![
             graph.title.clone(),
             graph.overview.clone(),
@@ -1030,12 +1039,13 @@ pub(crate) async fn apply_graph(
 pub(crate) async fn refreshable(
     c: &Connection,
     cursor: i64,
+    target: Option<i64>,
     limit: i64,
 ) -> Result<Vec<(i64, i64)>> {
     let mut rows = c
         .query(
-            "SELECT id,tmdb_id FROM movie_collections c WHERE tmdb_id IS NOT NULL AND id>? AND NOT EXISTS(SELECT 1 FROM movie_collection_intents i WHERE i.tmdb_id=c.tmdb_id AND i.removed=1 AND i.removal_reason='user') ORDER BY id LIMIT ?",
-            params![cursor, limit],
+            "SELECT id,tmdb_id FROM movie_collections c WHERE tmdb_id IS NOT NULL AND id>?1 AND (?2 IS NULL OR id=?2) AND NOT EXISTS(SELECT 1 FROM movie_collection_intents i WHERE i.tmdb_id=c.tmdb_id AND i.removed=1 AND i.removal_reason='user') ORDER BY id LIMIT ?3",
+            params![cursor, target, limit],
         )
         .await?;
     let mut out = vec![];

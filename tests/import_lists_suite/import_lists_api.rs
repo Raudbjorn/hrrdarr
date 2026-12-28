@@ -540,6 +540,11 @@ async fn movie_list_applies_availability_monitoring_and_exclusions_by_domain() {
         .movie(3001, "Film One", Some(2020), Some("tt1000001"));
     h.meta
         .movie(3002, "Film Two", Some(2021), Some("tt1000002"));
+    h.meta
+        .collections
+        .lock()
+        .unwrap()
+        .insert(3001, json!({"tmdbId":900,"name":"Film Saga"}));
     h.meta.show(3001, "Same number show", Some(2020));
     h.feed.json(
         "/movies.json",
@@ -568,6 +573,19 @@ async fn movie_list_applies_availability_monitoring_and_exclusions_by_domain() {
     )
     .await;
     let run = h.sync(&id).await;
+    // A list-created collection is immediately eligible even after today's full sweep.
+    h.sql("INSERT INTO collection_refresh_commands(id,name,origin,status,next_attempt_at,created_at,started_at,completed_at) VALUES('00000000-0000-0000-0000-000000000001','refresh_collections','manual','succeeded',0,0,0,unixepoch())").await;
+    let (_, refresh) = hrrdarr::providers::router_with_refresh(h.db.clone(), None);
+    let worker = hrrdarr::commands::start_driven_with_metadata(
+        h.db.clone(),
+        refresh,
+        h.deps.metadata.clone(),
+    )
+    .await
+    .unwrap();
+    worker.step().await.unwrap();
+    assert_eq!(h.count("SELECT count(*) FROM collection_refresh_commands r JOIN movie_collections c ON c.id=r.collection_id WHERE c.tmdb_id=900 AND r.origin='automatic'").await,1);
+    drop(worker);
     assert_eq!(
         (run["added"].as_i64(), run["excluded"].as_i64()),
         (Some(1), Some(1)),

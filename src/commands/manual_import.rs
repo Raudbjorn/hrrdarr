@@ -572,6 +572,8 @@ mod tests {
             let operation = crate::import::preview(
                 db,
                 crate::import::ImportInput::Typed(crate::import::ManualImportRequest {
+                    quality_id: None,
+                    languages: None,
                     target: crate::db::MediaTarget::Episode(1),
                     source: self.path("downloads/media.mkv"),
                     mode: crate::import::Mode::Copy,
@@ -966,6 +968,8 @@ mod tests {
                 let operation = crate::import::preview(
                     db.clone(),
                     crate::import::ImportInput::Typed(crate::import::ManualImportRequest {
+                        quality_id: None,
+                        languages: None,
                         target: if movie {
                             crate::db::MediaTarget::Movie(1)
                         } else {
