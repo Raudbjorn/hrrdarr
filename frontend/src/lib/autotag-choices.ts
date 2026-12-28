@@ -1,4 +1,4 @@
-import { listCollections, listLanguages, listQualityProfiles, listRootFolders, type Result } from './api.ts';
+import { listCollections, listLanguages, listQualityProfiles, listRootFolders, listTags, type Result } from './api.ts';
 import type { AutoTagCondition, MediaDomain } from './api.generated';
 
 /** One selectable value. `value` is the text form a rule draft stores. */
@@ -10,6 +10,7 @@ export const PICKERS: Readonly<Partial<Record<Implementation, { label: string; e
   quality_profile: { label: 'Quality profiles', empty: 'No quality profiles exist.' },
   original_language: { label: 'Languages', empty: 'No languages are available.' },
   collection: { label: 'Collections', empty: 'No collections exist yet.' },
+  tag: { label: 'Tags', empty: 'No tags exist yet.' },
   root_folder: { label: 'Root folder', empty: 'No root folders exist.' },
 };
 export const pickerFor = (implementation: string) => PICKERS[implementation as Implementation];
@@ -56,6 +57,7 @@ export async function loadChoices(domain: MediaDomain, implementation: string): 
       return map(collections.ok ? { ok: true, data: collections.data.filter(c => c.tmdb_id !== null) } : collections,
         c => ({ value: String(c.tmdb_id), label: c.title }));
     }
+    case 'tag': return map(await listTags(domain), t => ({ value: String(t.id), label: t.label }));
     default: return { ok: false, error: 'this condition has no list of choices.' };
   }
 }

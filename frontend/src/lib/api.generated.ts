@@ -36,7 +36,7 @@ export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, a
 
 export type AutoTag = { revision: string, id: number, media_type: MediaDomain, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecification>, };
 
-export type AutoTagCondition = { "implementation": "genre" } & AutoTagTextValues | { "implementation": "keyword" } & AutoTagTextValues | { "implementation": "network" } & AutoTagTextValues | { "implementation": "studio" } & AutoTagTextValues | { "implementation": "certification" } & AutoTagTextValues | { "implementation": "original_country" } & AutoTagTextValues | { "implementation": "year" } & AutoTagRange | { "implementation": "runtime" } & AutoTagRange | { "implementation": "root_folder" } & AutoTagRootFolder | { "implementation": "original_language" } & AutoTagIntegerValues | { "implementation": "quality_profile" } & AutoTagIntegerValues | { "implementation": "series_type" } & AutoTagTextValues | { "implementation": "status" } & AutoTagTextValues | { "implementation": "minimum_availability" } & AutoTagTextValues | { "implementation": "monitored" } & AutoTagFlag | { "implementation": "collection" } & AutoTagIntegerValues;
+export type AutoTagCondition = { "implementation": "genre" } & AutoTagTextValues | { "implementation": "keyword" } & AutoTagTextValues | { "implementation": "network" } & AutoTagTextValues | { "implementation": "studio" } & AutoTagTextValues | { "implementation": "certification" } & AutoTagTextValues | { "implementation": "original_country" } & AutoTagTextValues | { "implementation": "year" } & AutoTagRange | { "implementation": "runtime" } & AutoTagRange | { "implementation": "root_folder" } & AutoTagRootFolder | { "implementation": "original_language" } & AutoTagIntegerValues | { "implementation": "quality_profile" } & AutoTagIntegerValues | { "implementation": "series_type" } & AutoTagTextValues | { "implementation": "status" } & AutoTagTextValues | { "implementation": "minimum_availability" } & AutoTagTextValues | { "implementation": "monitored" } & AutoTagFlag | { "implementation": "collection" } & AutoTagIntegerValues | { "implementation": "tag" } & AutoTagIntegerValues;
 
 export type AutoTagFieldKind = "text_list" | "integer_list" | "integer" | "text" | "boolean" | "enum_list";
 
@@ -1331,7 +1331,11 @@ export type NamingFormatProblem = { field: string, message: string, };
 
 export type NativeDeletionEvent = { id: string, deletion_id: string, event_type: DeletionEventType, reason: DeletionReason, target: MediaTarget, file: HistoricalFile, path: string, recycle_path: string | null, deleted_at: string, };
 
-export type NativeHistoryEvent = { id: string, event_type: HistoryEventType, target: MediaTarget, file: HistoricalFile, source: string, destination: string, size_bytes: number, sha256: string, imported_at: string, };
+export type NativeHistoryEvent = { id: string, event_type: HistoryEventType, target: MediaTarget, file: HistoricalFile, source: string, destination: string, size_bytes: number,
+/**
+ * Null for a hardlink, whose contents an import does not read.
+ */
+sha256: string | null, imported_at: string, };
 
 export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null, };
 

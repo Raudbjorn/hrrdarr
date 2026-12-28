@@ -316,7 +316,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             // 0176 marks only refusals recorded after it.
             "metadata_refresh_commands" => &["response_too_large"],
-            // 0220 cannot tell what a finished rescan left out.
+            // 0222 cannot tell what a finished rescan left out.
             "rescan_commands" => &["files_unmatched", "unmatched_files"],
             // 0179 historical Wanted batches were admitted without deferrals.
             "wanted_search_receipts" => &["deferred"],

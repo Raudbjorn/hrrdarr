@@ -192,7 +192,7 @@ directories, symlinks (not followed) and special files as `rejected` children (`
 apart). `counts.rejected` therefore includes non-file entries; filter by `kind` client-side or
 count `ScanChild` pages. Dispositions at publication: `ready` (selected), `rejected` and
 `already_imported` (a completed import read this exact path, its title still has that file, and the
-source matches the recorded size and SHA-256 digest. Scans reuse the digest when device, inode, size, modification and change timestamps including nanoseconds are unchanged); the import phase moves
+source matches the recorded size and SHA-256 digest. Scans reuse the digest when device, inode, size, modification and change timestamps including nanoseconds are unchanged. A hardlinked source has no digest; it matches while the library file is the same inode); the import phase moves
 selected children through `importing` to `imported`, `failed` or `cancelled`. Each child also
 projects its linked `operation_id`, `operation_phase`, `path_failure_code`, `resume_generation`,
 `resume_requested` and a derived `recovery_required` (failed, unresolved journal, not active).

@@ -13,6 +13,9 @@ table and posters, or monitor the selected titles. The detail links
 record never falls back to a same-number title in the other library.
 Movie filters also match stored alternative titles. A movie appears only once,
 even if several of its names match, and sorts by its main title.
+Sorting by title ignores case and a leading "The", "An" or "A", also in Wanted,
+Collections and Discover. A collection imported from Radarr keeps its own sort
+title.
 
 Open **Statistics** (`#/statistics`) for title, monitoring, episode, active
 file and recorded size totals across all matching pages. TV and movies load

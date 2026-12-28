@@ -371,13 +371,13 @@ async fn upgrade_witness(
             "",
         );
     }
-    // 0220 appends two columns to this table. Strip exactly their definitions.
+    // 0222 appends two columns to this table. Strip exactly their definitions.
     for object in result
         .iter_mut()
         .flatten()
         .filter(|s| s.contains("CREATE TABLE rescan_commands"))
     {
-        for line in include_str!("../../migrations/0220_rescan_unmatched_files.sql").lines() {
+        for line in include_str!("../../migrations/0222_rescan_unmatched_files.sql").lines() {
             if let Some((_, column)) = line.split_once(" ADD COLUMN ") {
                 *object = object.replace(&format!(", {}", column.trim_end_matches(';')), "");
             }
