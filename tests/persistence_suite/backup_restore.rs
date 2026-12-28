@@ -1980,9 +1980,27 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_detail_facts;
         let previous_episode_file_delete;
         let previous_download_events;
+        let previous_reconciliation;
         let undo = match name.as_str() {
-            // 0178 only adds the count outside the admitted Wanted batch.
+            // 0179 only adds the count outside the admitted Wanted batch.
             "wanted_deferred" => "ALTER TABLE wanted_search_receipts DROP COLUMN deferred;",
+            // 0178 adds the dispatch journal and widens two transition guards; drop the journal
+            // and restore the guards from 0146 and 0052.
+            "reconciled_downloads" => {
+                let candidate = include_str!("../../migrations/0146_unissued_legacy_grab.sql");
+                let attempt = include_str!("../../migrations/0052_download_client_selection.sql");
+                let trigger = |source: &'static str, name: &str| {
+                    let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
+                    let end = source[start..].find("\nEND;").unwrap() + start + 5;
+                    format!("DROP TRIGGER {name}; {}", &source[start..end])
+                };
+                previous_reconciliation = format!(
+                    "DROP TRIGGER rss_add_dispatch_reset; DROP TABLE rss_add_dispatches; {} {}",
+                    trigger(candidate, "rss_candidate_transition"),
+                    trigger(attempt, "rss_client_attempt_transition")
+                );
+                &previous_reconciliation
+            }
             // 0177 replaces only the download trigger. Restore the original for the upgrade.
             "download_refresh_events" => {
                 let source = include_str!("../../migrations/0128_system_events.sql");
