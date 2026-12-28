@@ -663,7 +663,7 @@ async fn generations(c: &libsql::Connection) -> Vec<(String, String, i64)> {
 // Reasoning: 0060 adds recycle_bin per domain; provider edits never mark it.
 // Reasoning: 0080 adds root_folder/mount_read_only per domain and movies collection_root_folder (24 -> 29); provider edits never mark them.
 // 0127 adds list roots, Slack and Jackett checks. Only Jackett follows indexer edits.
-// 0179 registers installation checks once, under system.
+// system_health_scope registers installation checks once, under system.
 // 0129 adds scoped outage checks. Provider edits must leave these generations alone.
 // 0136 adds six readiness checks. These fixtures do not change PassThePopcorn settings.
 // 0153 adds deployment checks and two client-status predicates per scope.

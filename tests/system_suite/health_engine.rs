@@ -102,7 +102,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
         request(&client, &base, reqwest::Method::GET, "/api/v1/health", None).await;
     assert_eq!(status, 200);
     // Reasoning: 0051 adds download_client_backoff per domain to the eighteen existing identities.
-    assert_eq!(fresh["summary"]["never_run"], 55); // Reasoning: 0179 registers installation checks once (63 -> 55).
+    assert_eq!(fresh["summary"]["never_run"], 55); // Reasoning: system_health_scope registers installation checks once (63 -> 55).
     let identities = |rows: &Value| {
         rows.as_array()
             .unwrap()
@@ -151,7 +151,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
             ("movies".to_owned(), "ptp_old_settings".to_owned()),
             ("movies".to_owned(), "movie_folder_naming".to_owned()),
         ])
-        // Reasoning: 0179 registers what concerns the installation once.
+        // Reasoning: system_health_scope registers what concerns the installation once.
         .chain(
             [
                 "allowed_hosts",
@@ -255,7 +255,7 @@ async fn real_health_api_and_equal_value_cdh_save_drive_owned_worker() {
     )
     .await;
     // Compare every member exactly.
-    assert_eq!(detail["members"].as_array().unwrap().len(), 55); // Reasoning: 0179 registers installation checks once (63 -> 55).
+    assert_eq!(detail["members"].as_array().unwrap().len(), 55); // Reasoning: system_health_scope registers installation checks once (63 -> 55).
     assert_eq!(identities(&detail["members"]), expected);
     let (_, filtered) = request(
         &client,

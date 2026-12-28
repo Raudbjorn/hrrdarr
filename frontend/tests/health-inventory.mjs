@@ -2,7 +2,7 @@
 // import roots and movie Slack URLs. 0129 adds both outage predicates. Both
 // scopes exceed one page. 0136 adds two readiness checks per domain and two
 // movie-only settings checks. 0153 adds eight common, one TV and two movie
-// checks. 0179 moves the eleven installation checks to system (TV 20, movies 24,
+// checks. system_health_scope moves the eleven installation checks to system (TV 20, movies 24,
 // system 11). Keep this inventory independent of API responses.
 import assert from 'node:assert/strict';
 
