@@ -1981,7 +1981,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_detail_facts;
         let previous_episode_file_delete;
         let undo = match name.as_str() {
-            // 0174 only redefines the scan transition trigger; restore 0057's.
+            // 0175 only redefines the scan transition trigger; restore 0057's.
             "scan_multiple_owners" => {
                 let source = include_str!("../../migrations/0057_scan_media.sql");
                 let start = source

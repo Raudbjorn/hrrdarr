@@ -651,6 +651,6 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "scan_multiple_owners",
-        include_str!("../../migrations/0174_scan_multiple_owners.sql"),
+        include_str!("../../migrations/0175_scan_multiple_owners.sql"),
     ),
 ];
