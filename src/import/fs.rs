@@ -325,9 +325,9 @@ pub(super) fn usable_mode(mode: Mode, source: &str, destination: &str, id: &str)
     use rustix::io::Errno;
     let refused = match mode {
         Mode::Copy => false,
-        Mode::Move => Path::new(source)
-            .parent()
-            .is_some_and(|p| !p.to_str().is_some_and(can_remove_from)),
+        Mode::Move => Path::new(source).parent().is_some_and(|p| {
+            !p.to_str().is_some_and(can_remove_from) || held_by_sticky_folder(p, Path::new(source))
+        }),
         Mode::Hardlink => {
             let attempt = || {
                 let (from, name) = parts(source)?;
@@ -352,6 +352,19 @@ pub(super) fn usable_mode(mode: Mode, source: &str, destination: &str, id: &str)
         }
     };
     if refused { Mode::Copy } else { mode }
+}
+/// In a sticky folder, such as `/tmp`, only the owner of the file or of the folder can remove it.
+fn held_by_sticky_folder(folder: &Path, file: &Path) -> bool {
+    let (Ok(folder), Ok(file)) = (std::fs::metadata(folder), std::fs::symlink_metadata(file))
+    else {
+        return false;
+    };
+    let user = rustix::process::geteuid().as_raw();
+    sticky_refuses(folder.mode(), folder.uid(), file.uid(), user)
+}
+pub(super) fn sticky_refuses(folder_mode: u32, folder_owner: u32, owner: u32, user: u32) -> bool {
+    const STICKY: u32 = 0o1000;
+    folder_mode & STICKY != 0 && user != 0 && user != folder_owner && user != owner
 }
 /// Whether files can be removed from a folder. A missing folder is not a refusal.
 fn can_remove_from(folder: &str) -> bool {
