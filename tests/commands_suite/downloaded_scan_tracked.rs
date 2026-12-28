@@ -1622,6 +1622,17 @@ async fn a_source_imports_again_once_its_library_file_is_gone_or_its_content_cha
         (&json!(0), &json!(1)),
         "{counts}"
     );
+    // The library file was deleted, so the movie is missing it again.
+    std::fs::remove_file(&destination).unwrap();
+    h.db.connect()
+        .await
+        .unwrap()
+        .execute_batch("DELETE FROM file_metadata WHERE movie_file_id IN(SELECT id FROM movie_files WHERE movie_id=1);DELETE FROM movie_files WHERE movie_id=1;")
+        .await
+        .unwrap();
+    let counts = scan(&h).await;
+    assert_eq!(counts["imported"], 1, "{counts}");
+    assert_eq!(std::fs::read(&destination).unwrap(), payload(51));
     // Other content at the same path is judged like any other file instead of being dismissed by
     // its path. Equal quality may replace the file in place, as it does from a new path.
     let mut larger = payload(52);
@@ -1634,18 +1645,6 @@ async fn a_source_imports_again_once_its_library_file_is_gone_or_its_content_cha
         "{counts}"
     );
     assert_eq!(std::fs::read(&destination).unwrap(), larger);
-    // The original bytes again, but the library file was deleted: the movie is missing it.
-    write(&source, &payload(51));
-    std::fs::remove_file(&destination).unwrap();
-    h.db.connect()
-        .await
-        .unwrap()
-        .execute_batch("DELETE FROM file_metadata WHERE movie_file_id IN(SELECT id FROM movie_files WHERE movie_id=1);DELETE FROM movie_files WHERE movie_id=1;")
-        .await
-        .unwrap();
-    let counts = scan(&h).await;
-    assert_eq!(counts["imported"], 1, "{counts}");
-    assert_eq!(std::fs::read(&destination).unwrap(), payload(51));
     h.stop_worker().await;
 }
 
