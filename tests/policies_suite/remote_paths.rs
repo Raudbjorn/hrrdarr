@@ -590,7 +590,8 @@ async fn mappings_crud_provider_preview_and_safe_manual_boundary() -> Result<(),
     assert_eq!(scalar(&c, "SELECT count(*) FROM import_history").await, 2);
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM remote_path_mappings").await,
-        2
+        3,
+        "one per domain and the shared mount"
     );
     Ok(())
 }
