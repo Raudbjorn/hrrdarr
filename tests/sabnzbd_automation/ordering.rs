@@ -452,8 +452,9 @@ async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_
         .join("tv")
         .join(folder);
     std::fs::create_dir_all(&job).unwrap();
+    // A folder scan rejects an MKV whose runtime it cannot measure as a possible sample; FLV is exempt.
     for number in [1u8, 2] {
-        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.mkv");
+        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.flv");
         std::fs::write(job.join(name), vec![number + 10; FILE_BYTES]).unwrap();
     }
     refresh(&app.base, &app.sab, &driver).await;
@@ -464,7 +465,7 @@ async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_
     )
     .await;
     for number in [1u8, 2] {
-        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.mkv");
+        let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.flv");
         let bytes = std::fs::read(app.roots[0].join(name)).unwrap();
         assert!(bytes.iter().all(|b| *b == number + 10));
     }

@@ -66,15 +66,16 @@ const TRAKT_FILTERED_USER_LISTS = ['user_watchlist', 'user_watched', 'user_list'
 const TMDB_CHARTS = ['popular', 'top_rated', 'upcoming', 'now_playing'];
 /** Options of a mode select that the server refuses for TV lists. */
 const MOVIE_ONLY_OPTIONS: Readonly<Record<string, readonly string[]>> = {
-  'rss.preset': ['imdb_list', 'imdb_watchlist'], 'trakt.list_type': ['boxoffice'],
+  'trakt.list_type': ['boxoffice'],
 };
 
 export const targetIdLabel = (draft: ImportListDraft, name: string) =>
   draft.implementation === 'tmdb' && name === 'target_id' ? `TMDb ${draft.settings.list_type} ID` : null;
 
-/** The options of a select the server accepts for this domain. */
-export const fieldOptions = (impl: ImportListImplementation, field: ImportListImplementation['fields'][number], media: MediaDomain): string[] =>
-  media === 'movies' ? field.options : field.options.filter(o => !MOVIE_ONLY_OPTIONS[`${impl.implementation}.${field.name}`]?.includes(o));
+/** The options of a select the server accepts for this domain. One whose service closed shows only while it is chosen. */
+export const fieldOptions = (impl: ImportListImplementation, field: ImportListImplementation['fields'][number], media: MediaDomain, chosen?: unknown): string[] =>
+  field.options.filter(o => (o === chosen || !field.discontinued_options.includes(o)) &&
+    (media === 'movies' || !MOVIE_ONLY_OPTIONS[`${impl.implementation}.${field.name}`]?.includes(o)));
 
 /**
  * Whether the chosen preset, list type or status uses a field. Mirrors the cross-field rules in
@@ -256,7 +257,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
     if (text !== text.trim() || CONTROL.test(text)) return fail(`${f.label} must not contain control characters or surrounding whitespace.`);
     if (bytes(text) > (f.max_length ?? 512)) return fail(`${f.label} is too long.`);
     if (f.kind === 'select') {
-      const options = fieldOptions(impl, f, draft.media);
+      const options = fieldOptions(impl, f, draft.media, text);
       if (!options.includes(text)) return fail(`${f.label} must be one of ${options.map(o => f.option_labels?.[o] ?? o).join(', ')}.`);
     }
     if (f.kind === 'url' && text !== '' && !validHttpUrl(text)) return fail(`${f.label} must be an http(s) URL without credentials or a fragment.`);
@@ -305,6 +306,7 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   invalid_response: 'The list service answered with data that is not a valid list.',
   resource_limit: 'The list is larger than the allowed maximum, so nothing was imported from it.',
   invalid_settings: 'The list settings are incomplete or invalid. Edit the list and check its fields.',
+  discontinued: 'IMDb no longer lets other programs read its lists. Titles that were already added stay in the library; you can remove this list.',
   unsupported: 'This list type is not available for the chosen media type.',
   not_configured: 'The list needs more configuration before it can sync.',
   credentials_locked: 'Stored credentials could not be unlocked. Check the independently stored provider key.',

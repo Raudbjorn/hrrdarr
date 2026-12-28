@@ -128,15 +128,7 @@ try{
  await addList('RSS list','movies');
  const feed=panel.getByRole('form',{name:'Add RSS list'});
  assert.equal(await feed.getByLabel('IMDb ID',{exact:true}).count(),0,'the custom preset takes no IMDb ID');
- // Human-readable labels must preserve the preset values used by the API.
- const preset=feed.getByLabel('Preset',{exact:true});
- for(const [value,label] of [['custom','Custom feed'],['imdb_list','IMDb list'],['imdb_watchlist','IMDb watchlist']]){
-   assert.equal(await preset.getByRole('option',{name:label,exact:true}).getAttribute('value'),value);
- }
- await preset.selectOption('imdb_list');
- assert.equal(await feed.getByLabel('Feed URL',{exact:true}).count(),0,'an IMDb preset takes no feed URL');
- await feed.getByLabel('IMDb ID',{exact:true}).fill('ls123');
- await feed.getByLabel('Preset',{exact:true}).selectOption('custom');
+ assert.deepEqual(await feed.getByLabel('Preset',{exact:true}).getByRole('option').allTextContents(),['Custom feed'],'IMDb closed the feeds behind the other presets');
  await feed.getByLabel('Feed URL',{exact:true}).fill(`${fixture.list_origin}/feed/rss`);
  await feed.getByLabel('Name',{exact:true}).fill('Film feed');
  await feed.getByLabel('Enable automatic add',{exact:true}).uncheck();

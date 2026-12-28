@@ -39,7 +39,7 @@ pub fn implementation() -> Implementation {
         // Sonarr's and Radarr's MinRefreshInterval for Simkl (6 h).
         min_interval_minutes: 360,
         fields: fields,
-        available: true,
+        discontinued: None,
     }
 }
 fn fields() -> Vec<Field> {

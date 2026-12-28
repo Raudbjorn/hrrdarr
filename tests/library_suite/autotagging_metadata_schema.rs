@@ -622,7 +622,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         upgrade_before
     );
     // 0141 replaces single-episode admission with pack membership, and 0148
-    // extends client identity. Check their exact replacements separately.
+    // extends client identity. Check their exact replacements separately, with those of 0182 and 0188.
     assert_eq!(
         scalar(
             &c,
@@ -639,6 +639,14 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         (
             "rss_identity_closed",
             include_str!("../../migrations/0148_client_identity_facts.sql"),
+        ),
+        (
+            "processing_admit",
+            include_str!("../../migrations/0182_client_tracking.sql"),
+        ),
+        (
+            "replaced_episode_file_path",
+            include_str!("../../migrations/0188_retired_files_follow_series.sql"),
         ),
     ] {
         let sql: String = c

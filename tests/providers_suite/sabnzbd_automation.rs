@@ -90,7 +90,7 @@ async fn fanzub_absolute_episode_delivers_the_nzb_enclosure_once_across_restart(
             .with_state(app.state.clone()),
     )
     .await;
-    // An indexer may only name NZB files on its own origin (#440).
+    // An NZB has to come from the address of its indexer.
     *app.state.origin.lock().unwrap() = origin.clone();
     let (code, indexer) = request(
         &app.base,
