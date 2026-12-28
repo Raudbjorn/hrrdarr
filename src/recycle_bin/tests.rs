@@ -212,7 +212,9 @@ async fn configure(db: &Database, media: MediaDomain, bin: &std::path::Path) {
     tx.commit().await.unwrap();
 }
 async fn serve(db: Arc<Database>) -> (String, tokio::task::JoinHandle<()>) {
-    let app = crate::media_files::router(db.clone()).merge(router(db));
+    let app = crate::media_files::router(db.clone())
+        .merge(crate::library::router(db.clone()))
+        .merge(router(db));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1281,4 +1283,94 @@ async fn a_failed_precondition_deletes_nothing() {
     .unwrap();
     assert!(!movie.exists());
     assert_eq!(scalar(&c, "SELECT count(*) FROM movie_files").await, 0);
+}
+
+#[tokio::test]
+async fn confirmed_title_removal_checks_owners_and_journals_each_domain() {
+    let base = scratch_dir(&std::env::temp_dir(), "remove-title");
+    let _scratch = Scratch(vec![base.clone()]);
+    let db = Arc::new(Database::open_local(base.join("library.db")).await.unwrap());
+    let (episode, movie) = library(&db, &base).await;
+    let c = db.connect().await.unwrap();
+    c.execute_batch("UPDATE series SET tvdb_id=42; UPDATE movie_metadata SET tmdb_id=42;
+        INSERT INTO notifications(id,name,implementation,settings_json,created_at,updated_at) VALUES('b0df20aa-9e42-4893-a9c0-5fe1e8d8417e','Test','webhook','{}',1,1);
+        INSERT INTO notification_scopes(notification_id,media_type,on_delete) SELECT id,'tv',1 FROM notifications;
+        INSERT INTO notification_scopes(notification_id,media_type,on_delete) SELECT id,'movies',1 FROM notifications;
+        INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at) VALUES('delete','tv',1,json_object('deleted_files',0),'[]',1);")
+        .await
+        .unwrap();
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    configure(&db, MediaDomain::Tv, &bin).await;
+    let (url, server) = serve(db).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    for (target, path, mode) in [
+        ("tv/series/1", base.join("tv/Show"), "recycle"),
+        ("movies/bulk", base.join("movies/Film (2020)"), "permanent"),
+    ] {
+        let mut body = serde_json::json!({"delete_files":true,"mode":mode,"exclude":true,"owners":[{"id":1,"path":path,"external_id":42,"file_count":2}]});
+        if target.ends_with("bulk") {
+            body["ids"] = serde_json::json!([1]);
+        }
+        for (files, status) in [(2, 409), (1, 204)] {
+            body["owners"][0]["file_count"] = files.into();
+            let response = client
+                .delete(format!("{url}/api/v1/{target}"))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status().as_u16(),
+                status,
+                "{}",
+                response.text().await.unwrap()
+            );
+            if files == 2 {
+                assert!(if mode == "recycle" {
+                    episode.exists()
+                } else {
+                    movie.exists()
+                });
+            }
+        }
+        if mode == "recycle" {
+            assert!(movie.exists());
+            assert!(!episode.exists());
+        }
+    }
+    assert!(!movie.exists());
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM import_list_exclusions WHERE external_id=42"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_deletions WHERE phase='complete'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT (SELECT count(*) FROM series)+(SELECT count(*) FROM movies)"
+        )
+        .await,
+        0
+    );
+    // A previous keep-files event for the same ID must remain unchanged.
+    assert_eq!(scalar(&c,"SELECT count(*) FROM notification_events WHERE kind='delete' AND json_extract(payload_json,'$.deleted_files')=0 AND created_at=1").await,1);
+    assert_eq!(scalar(&c,"SELECT count(DISTINCT scope) FROM notification_events WHERE kind='delete' AND json_extract(payload_json,'$.deleted_files')=1").await,2);
+    server.abort();
 }
