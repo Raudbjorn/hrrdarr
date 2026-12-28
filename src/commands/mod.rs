@@ -837,8 +837,9 @@ async fn queue(
                 .query(
                     concat!("SELECT r.id,r.movie_id,e.episode_id,d.status,
                      EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id),
-                     EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.client_revision AND p.enabled=1 AND p.implementation IN ('sabnzbd','nzbget'))
+                     EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.client_revision AND p.enabled=1 AND p.implementation ", failures::reportable_sql!(), ")
                      AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id),
+                     EXISTS(SELECT 1 FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=r.client_id AND i.protocol='torrent'),
                      ", names::target_name_sql!("r.movie_id", "=e.episode_id"), "
                      FROM rss_candidates r
                      LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
@@ -866,13 +867,14 @@ async fn queue(
                     _ => None,
                 };
                 if item.association.is_some() {
-                    item.association_name = names::target(&row, 6)?;
+                    item.association_name = names::target(&row, 7)?;
                     item.failed = row.get(4)?;
                     item.can_mark_failed = command_id.is_some()
                         && !item.failed
-                        && item.download.completed
-                        && item.download.status
-                            == crate::providers::qbittorrent::DownloadStatus::Completed
+                        && (row.get::<bool>(6)?
+                            || item.download.completed
+                                && item.download.status
+                                    == crate::providers::qbittorrent::DownloadStatus::Completed)
                         && row.get::<Option<String>>(3)?.is_none()
                         && row.get::<bool>(5)?;
                     item.receipt_id = Some(row.get::<String>(0)?.parse().map_err(|_| bad())?);

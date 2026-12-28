@@ -9,7 +9,7 @@
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,reportsFailures,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
@@ -777,9 +777,9 @@
             <button disabled={locked || loading || conflict} onclick={() => confirmingDelete = !confirmingDelete}>Delete provider</button>
           </div>
           {#if dirty}<p>Save or reload changes to test the saved revision.</p>{/if}
-          {#if selected.settings.implementation === 'sabnzbd' || selected.settings.implementation === 'nzbget'}
+          {#if reportsFailures(selected)}
             <h3>Failed downloads</h3>
-            <p>On confirmed failures, block matching titles or search for another release on the original indexer. The failed release is always excluded. Editing the provider resets these permissions.</p>
+            <p>{protocolOf(selected.settings.implementation) === 'torrent' ? 'When you mark a download failed in Activity,' : 'On confirmed failures,'} block matching titles or search for another release on the original indexer. The failed release is always excluded. Editing the provider resets these permissions.</p>
             {#key selected.id + ':' + selected.revision}
               {#each domains as media}
                 {#if selected.settings[media]}
