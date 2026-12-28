@@ -511,7 +511,46 @@ async fn settings_validate_paths_overlap_revision_and_both_domain_isolation() {
         )
         .await;
     assert_eq!(status, 400, "{body}");
-    // Normalized, saved without requiring existence (Health reports a missing bin).
+    // Cleanup deletes whatever is old enough in the bin, so hrrdarr's own data, its backups, a
+    // download client's folder, a plain file and a missing folder are all refused.
+    let data = app.db.local_path().unwrap().parent().unwrap().to_owned();
+    let file = scratch.0.join("plain-file");
+    std::fs::write(&file, b"x").unwrap();
+    let downloads = scratch.0.join("downloads");
+    let filled = scratch.0.join("filled");
+    for folder in [
+        &data.join("Backups/old"),
+        &downloads.join("tv"),
+        &filled.join("keep"),
+        &scratch.0.join("bins/tv"),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&downloads, scratch.0.join("alias")).unwrap();
+    app.db
+        .connect()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path) VALUES('tv','client.example','/downloads','posix','/downloads',?)",
+            [s(&downloads)],
+        )
+        .await
+        .unwrap();
+    for (path, code, error) in [
+        (data.join("Backups"), 409, "recycle_bin_protected"),
+        (data.join("Backups/old"), 409, "recycle_bin_protected"),
+        (downloads.clone(), 409, "recycle_bin_protected"),
+        (scratch.0.join("alias"), 409, "recycle_bin_protected"),
+        (file, 400, "recycle_bin_folder_missing"),
+        (scratch.0.join("gone"), 400, "recycle_bin_folder_missing"),
+        (filled.clone(), 409, "recycle_bin_not_empty"),
+    ] {
+        let (status, body) = app.settings("tv", Some(&path), 7).await;
+        assert_eq!(status, code, "{path:?}: {body}");
+        assert_eq!(body["error"]["code"], error, "{path:?}");
+    }
+    // Normalized; a folder that already holds files needs the explicit flag.
     let bin = scratch.0.join("bins/tv");
     let (status, saved) = app
         .call(
@@ -541,6 +580,16 @@ async fn settings_validate_paths_overlap_revision_and_both_domain_isolation() {
     let (status, body) = app.settings("movies", Some(&bin.join("nested")), 7).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"]["code"], "recycle_bin_nested");
+    assert_eq!(app.settings("movies", Some(&bin), 7).await.0, 200);
+    let movies = app.get("/api/v1/movies/recycle-bin").await;
+    let (status, accepted) = app
+        .call(
+            reqwest::Method::PUT,
+            "/api/v1/movies/recycle-bin",
+            Some(json!({"revision":movies["revision"],"path":s(&filled),"cleanup_days":7,"accept_existing_files":true})),
+        )
+        .await;
+    assert_eq!(status, 200, "{accepted}");
     assert_eq!(app.settings("movies", Some(&bin), 7).await.0, 200);
     // Inverse guard: a new library declaration inside the bin is refused by storage.
     let c = app.db.connect().await.unwrap();
