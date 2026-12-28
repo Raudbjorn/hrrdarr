@@ -68,7 +68,7 @@ In Client downloads, **Mark failed** appears for a completed SABnzbd or NZBGet j
 
 ### Recovering a reserved target
 
-An episode or movie gets at most five automatic replacements within 24 hours, so that an indexer offering only broken releases cannot use up the connection or the account. After a sixth failure in that time, the replacement is recorded as skipped and RSS refuses releases for it with `failed_download_limit`. Failures that a user already chose to retry or release do not count, and a user can still search and grab.
+An episode or movie gets at most five automatic replacements within 24 hours, so that an indexer offering only broken releases cannot use up the connection or the account. After a sixth failure in that time, the replacement is recorded as skipped and RSS refuses releases for it with `failed_download_limit`. RSS and replacement searches also refuse a season pack when any episode it covers has reached the limit. Failures that a user already chose to retry or release do not count, and a user can still search and grab.
 
 For a disabled or skipped replacement, open the saved client's failure history. **Search for replacement** requests one background search for a monitored and available target on the original indexer and client. Activity offers the same button on the failed row. The search preserves the failed release exclusion, existing title block, client job and files. It does not change the automatic settings.
 

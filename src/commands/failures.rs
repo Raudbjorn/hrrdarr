@@ -276,6 +276,32 @@ pub(super) async fn within_limit(
         .get(0)?;
     Ok(failed <= DAILY_FAILURES)
 }
+/// Whether `command` is an automatic replacement search and `target` has used up its limit. A search
+/// that a user asked for has no limit.
+pub(super) async fn replacement_exhausted(
+    c: &Connection,
+    command: Uuid,
+    target: &crate::search::ReleaseTarget,
+    timestamp: i64,
+) -> Result<bool> {
+    let automatic = c
+        .query(
+            "SELECT 1 FROM download_failures WHERE command_id=? AND recovery_action IS NULL",
+            [command.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    if !automatic {
+        return Ok(false);
+    }
+    let (movie, episodes) = match target {
+        crate::search::ReleaseTarget::Movies { movie_id } => (Some(*movie_id), &[][..]),
+        crate::search::ReleaseTarget::Tv { episode_ids, .. } => (None, episode_ids.as_slice()),
+    };
+    Ok(!within_limit(c, movie, episodes, timestamp).await?)
+}
 
 // One local admission per claim transaction, leaving half the pool for ordinary work.
 // No downloads or network calls run under this lock.
@@ -477,7 +503,7 @@ mod tests {
         c.execute_batch(
             "CREATE TABLE tracked_downloads(id,movie_id);
           CREATE TABLE rss_candidate_episodes(candidate_id,episode_id);
-          CREATE TABLE download_failures(candidate_id,failed_at,replacement,recovery_action);",
+          CREATE TABLE download_failures(candidate_id,failed_at,replacement,recovery_action,command_id);",
         )
         .await
         .unwrap();
@@ -505,7 +531,7 @@ mod tests {
                     .unwrap();
                 }
                 c.execute(
-                    "INSERT INTO download_failures VALUES(?,?,'skipped',?)",
+                    "INSERT INTO download_failures VALUES(?,?,'skipped',?,NULL)",
                     params![id, at, recovery],
                 )
                 .await
@@ -531,7 +557,7 @@ mod tests {
                 .await
                 .unwrap();
             c.execute(
-                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL)",
+                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL,NULL)",
                 [*id, now],
             )
             .await
@@ -548,7 +574,7 @@ mod tests {
                 .unwrap();
             }
             c.execute(
-                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL)",
+                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL,NULL)",
                 [pack, now],
             )
             .await
@@ -556,6 +582,29 @@ mod tests {
         }
         assert!(!within_limit(&c, None, &all, now).await.unwrap());
         assert!(within_limit(&c, None, &[3], now).await.unwrap());
+        // A replacement search for episode 3 may not take a pack that also covers episode 1.
+        let command = Uuid::new_v4();
+        let pack = |episode_ids: &[i64]| crate::search::ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: episode_ids.to_vec(),
+        };
+        let exhausted = async |ids: &[i64]| {
+            replacement_exhausted(&c, command, &pack(ids), now)
+                .await
+                .unwrap()
+        };
+        assert!(!exhausted(&[1, 3]).await);
+        let link = "UPDATE download_failures SET command_id=? WHERE candidate_id=3";
+        c.execute(link, [command.to_string()]).await.unwrap();
+        assert!(exhausted(&[1, 3]).await);
+        assert!(!exhausted(&[3]).await);
+        c.execute(
+            "UPDATE download_failures SET recovery_action='retry' WHERE candidate_id=3",
+            (),
+        )
+        .await
+        .unwrap();
+        assert!(!exhausted(&[1, 3]).await);
     }
     #[tokio::test]
     async fn replacement_checks_current_monitoring_and_availability_before_network_io() {
