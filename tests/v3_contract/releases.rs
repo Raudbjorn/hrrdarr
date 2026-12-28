@@ -149,7 +149,9 @@ async fn release_push_replays_one_background_receipt_per_domain() {
     let c = db.connect().await.unwrap();
     c.execute_batch("UPDATE episodes SET air_date_utc='2020-01-01 00:00:00'; UPDATE movie_metadata SET digital_release='2020-01-01 00:00:00'").await.unwrap();
     let (base, server, client) = app(db.clone()).await;
-    let (provider, _) = providers(&base, &base).await;
+    let (provider, download) = providers(&base, &base).await;
+    // The fixture now assigns unique names. Exercise case folding against the actual client.
+    let indexer_name = provider["name"].as_str().unwrap();
     let (wire, wire_server) = mount(db.clone(), client).await;
     // A pending interactive search issues its scoped indexer ID before a worker
     // runs. Inspect that durable mapping without requiring a provider editor.
@@ -203,7 +205,7 @@ async fn release_push_replays_one_background_receipt_per_domain() {
             {"id":if tv {33} else {30}},
             {"id":if tv {34} else {37},"name":"Spanish (Latino)"}
         ]);
-        body["downloadClient"] = json!("OwNeD");
+        body["downloadClient"] = json!(download["name"].as_str().unwrap().to_ascii_uppercase());
         let mut invalid = body.clone();
         invalid["downloadClient"] = json!("unknown");
         assert_eq!(request(&wire, "POST", &path, invalid).await.0, 404);
@@ -232,7 +234,10 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         let mut named = body.clone();
         named.as_object_mut().unwrap().remove("indexerId");
         named.as_object_mut().unwrap().remove("downloadClientId");
-        named["indexer"] = json!(if tv { "owned" } else { "owned renamed" });
+        named["indexer"] = json!(format!(
+            "{indexer_name}{}",
+            if tv { "" } else { " renamed" }
+        ));
         named["guid"] = json!("PRIVATE_RSS_GUID-named");
         named["title"] = json!(if tv {
             "Harbor.S01E01.480p.WEB-DL"
