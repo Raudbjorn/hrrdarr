@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { confirmation } from './confirmation';
+  import { confirmUnload, confirmation } from './confirmation';
   import { onMount, tick } from 'svelte';
   import type { MediaDomain, QualityDefinition, QualityDefinitionLimits } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -65,6 +65,7 @@
   const value = (number: number | null | undefined) => number == null ? 'Unset' : String(number);
   onMount(()=>{void load();return()=>{alive=false;++epoch;};});
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 <section aria-label="Global quality settings" class="quality-settings">
   <h2>Global quality settings</h2>
   <nav aria-label="Quality settings media"><button disabled={loading || busy || uncertain} aria-pressed={domain==='tv'} onclick={()=>changeDomain('tv')}>TV</button><button disabled={loading || busy || uncertain} aria-pressed={domain==='movies'} onclick={()=>changeDomain('movies')}>Movies</button></nav>

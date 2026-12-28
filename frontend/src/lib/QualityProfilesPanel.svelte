@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { confirmation } from './confirmation';
+  import { confirmUnload, confirmation } from './confirmation';
   import { onMount } from 'svelte';
   import type { MediaDomain, QualityProfilePage, QualityProfileInput, QualityDefinition, CustomFormat, CustomFormatChoice, QualityProfileLeafInput } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -99,6 +99,7 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++epoch; }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-label="Quality profiles" class="profiles">
   <h2>Quality profiles</h2>

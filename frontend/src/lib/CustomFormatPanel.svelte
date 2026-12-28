@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import { parseCustomFormatDraft, parseCommunityCustomFormat, exportCommunityCustomFormat, exportNativeCustomFormat } from './custom-format-draft';
   import type { CustomFormat, CustomFormatInput, CustomFormatSchema, CustomFormatSpecification, MediaDomain } from './api.generated';
@@ -7,7 +8,8 @@
   let formats: CustomFormat[] = $state([]), schema: CustomFormatSchema | null = $state(null);
   let draft: CustomFormatInput | null = $state(null), selected: number | null = $state(null);
   let loading = $state(false), busy = $state(false), uncertain = $state(false), confirming = $state(false);
-  let jsonText = $state('');
+  let jsonText = $state(''), appliedJson = $state(''), baseline = $state('');
+  const dirty = $derived((draft !== null && JSON.stringify(draft) !== baseline) || (jsonText !== '' && jsonText !== appliedJson));
   let jsonFormat = $state<'native' | 'community'>('native');
   let error = $state(''), notice = $state(''), kind = $state('release_title');
   let alive = true, generation = 0;
@@ -26,11 +28,13 @@
   }
   function changeDomain(next: MediaDomain) {
     if (busy || next === domain) return;
-    domain = next; notice = ''; jsonText = ''; void load();
+    if ((dirty || uncertain) && !window.confirm('Discard unsaved custom format changes and JSON?')) return;
+    domain = next; notice = ''; jsonText = appliedJson = ''; void load();
   }
   function edit(format?: CustomFormat) {
     selected = format?.id ?? null;
     draft = format ? copy({ name: format.name, include_when_renaming: format.include_when_renaming, specifications: format.specifications }) : { name: '', include_when_renaming: false, specifications: [] };
+    baseline = JSON.stringify(draft);
     confirming = false; error = ''; notice = '';
   }
   function add(specification?: CustomFormatSpecification) {
@@ -58,17 +62,17 @@
     if (!schema) return;
     const result = jsonFormat === 'community' ? parseCommunityCustomFormat(jsonText, schema) : parseCustomFormatDraft(jsonText, schema);
     if (!result.ok) { error = result.error; return; }
-    draft = result.data; selected = null; confirming = false; error = ''; notice = 'JSON applied to a new draft. Review it before saving.';
+    appliedJson = jsonText; baseline = ''; draft = result.data; selected = null; confirming = false; error = ''; notice = 'JSON applied to a new draft. Review it before saving.';
   }
   function exportJson() {
     if (!draft || !schema) return;
     const result = jsonFormat === 'native' ? exportNativeCustomFormat(copy(draft), schema) : exportCommunityCustomFormat(copy(draft), schema);
     if (!result.ok) { error = result.error; return; }
-    jsonText = result.data; error = '';
+    appliedJson = jsonText = result.data; error = '';
   }
   function cloneFormat() {
     if (!draft) return;
-    draft = copy(draft); selected = null; confirming = false; notice = 'Format copied. Choose a unique name before saving.';
+    baseline = ''; draft = copy(draft); selected = null; confirming = false; notice = 'Format copied. Choose a unique name before saving.';
   }
   async function remove() {
     if (selected === null || busy || !confirming || uncertain) return;
@@ -84,6 +88,7 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++generation; }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-labelledby="custom-formats-heading">
   <h1 id="custom-formats-heading">Custom formats</h1>
