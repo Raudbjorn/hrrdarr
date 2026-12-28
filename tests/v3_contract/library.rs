@@ -440,7 +440,9 @@ async fn check(tv: bool) -> Result<(), Error> {
     }
     let mut added = write(client.post(url(resource)), new.clone(), 201).await;
     assert_eq!(added["title"], "Extra");
-    write(client.post(url(resource)), new, 409).await;
+    // A duplicate is the validation failure clients show, no longer a bare conflict (#335).
+    let duplicate = write(client.post(url(resource)), new, 400).await;
+    assert_eq!(duplicate[0]["propertyName"], external);
     let new_id = added["id"].as_i64().unwrap();
     let detail = url(&format!("{resource}/{new_id}"));
     added["monitored"] = json!(false);
