@@ -297,7 +297,7 @@ test('each episode of a pack shows its own outcome and reason', () => {
     file(5, 'Subs/Harbor.S01E05-E07.srt', 'rejected', {reasons: ['unsupported_file_type']}),
   ];
   const members = new Map([[id(1), covers(1)], [id(2), covers(2, 3)]]);
-  const done = {inventory_revision: 1, completed_at: 9};
+  const done = {inventory_revision: 1, completed_at: 9, coverage: {...scanCoverage, state: 'incomplete'}, supersedes_command_id: null};
   const outcomes = (numbers, scan = done) => episodeOutcomes(numbers.map(n => episode(n)), files, members, scan)
     .map(({state, reason}) => [state, reason]);
   const refused = 'Not a supported media file';
@@ -310,5 +310,9 @@ test('each episode of a pack shows its own outcome and reason', () => {
   // Another season with the same number is not this episode, and a resolution is not a number.
   assert.equal(episodeOutcomes([episode(4, 2)], files, members, done)[0].state, 'Missing');
   assert.equal(outcomes([1080])[0][0], 'Missing');
-  assert.equal(episodeOutcomes([episode(8)], [], new Map(), {inventory_revision: 0, completed_at: null})[0].state, 'Waiting');
+  assert.equal(episodeOutcomes([episode(8)], [], new Map(), {...done, inventory_revision: 0, completed_at: null})[0].state, 'Waiting');
+  // A later scan lists only the files that were left.
+  const later = {...done, supersedes_command_id: id(50)};
+  assert.deepEqual(outcomes([1, 2, 8], later).map(([state]) => state), ['Imported', 'Failed', 'Unknown']);
+  assert.deepEqual(outcomes([1, 2, 8], {...later, coverage: {...scanCoverage, state: 'complete'}}).map(([state]) => state), ['Imported', 'Imported', 'Imported']);
 });

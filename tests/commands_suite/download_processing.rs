@@ -1958,8 +1958,8 @@ async fn completed_downloads_link_torrents_and_move_usenet_by_default() {
             let mut source = ctx.source.clone();
             let mut elsewhere = None;
             if usenet {
-                // The fixture has one download client; what matters here is only its protocol.
-                c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent';").await.unwrap();
+                // The fixture has torrent providers; what matters here is only their protocol.
+                c.execute_batch("DROP TRIGGER provider_implementation_immutable; UPDATE provider_implementations SET protocol='usenet' WHERE implementation IN ('qbittorrent','torznab');").await.unwrap();
                 if job_folder {
                     let job = format!("Harbor.hrrdarr-{}", "0a".repeat(20));
                     let job = ctx.scratch.0.join(job);
