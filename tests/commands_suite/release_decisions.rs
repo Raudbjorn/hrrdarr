@@ -754,6 +754,13 @@ async fn both_domain_decisions_and_real_search_consumer() {
         let expected: &[&str] = if allowed { &[] } else { &["upgrades_disabled"] };
         assert_eq!(decision.reasons, expected, "{change}");
     }
+    // Later assertions change this row's quality again.
+    c.execute(
+        "INSERT INTO file_metadata(media_type,episode_file_id,quality_id) VALUES('tv',1,3)",
+        (),
+    )
+    .await
+    .unwrap();
     c.execute("UPDATE episodes SET episode_file_id=NULL", ())
         .await
         .unwrap();
