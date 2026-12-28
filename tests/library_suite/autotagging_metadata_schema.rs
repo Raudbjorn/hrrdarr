@@ -591,11 +591,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         r#"Text("v3_wire_ids")|Integer(0)"#.into(),
     ]);
     // 0176 appends the oversized-response marker, off for every earlier command.
-    for row in upgrade_before
-        .iter_mut()
-        .flatten()
-        .filter(|row| row.contains(r#"|Text("refresh_"#))
-    {
+    for row in &mut upgrade_before[15] {
         row.push_str("|Integer(0)");
     }
     drop(c);

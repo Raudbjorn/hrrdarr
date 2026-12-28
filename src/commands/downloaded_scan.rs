@@ -1700,7 +1700,9 @@ async fn live(c: &Connection, claim: &ScanClaim) -> std::result::Result<(), Fail
 /// What a completed import read from a source path.
 struct ImportedSource {
     size: i64,
-    imported_at: i64,
+    identity: Option<String>,
+    digest: String,
+    destination: String,
 }
 /// Sources whose import still stands: the title it was imported for still has that file. A
 /// deleted library file leaves its source importable again. One scan of history per discovery.
@@ -1714,7 +1716,15 @@ async fn imported_sources(
         .replace('_', "\\_");
     let mut rows = c
         .query(
-            "SELECT h.source,h.size,CAST(strftime('%s',h.imported_at) AS INTEGER) FROM import_history h JOIN import_journal j ON j.operation_id=h.operation_id WHERE j.phase='complete' AND (h.source=?1 OR h.source LIKE ?2 ESCAPE '\\') AND ((h.media_type='movie' AND EXISTS(SELECT 1 FROM movie_files f WHERE f.id=h.movie_file_id AND f.movie_id=h.movie_id)) OR (h.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.episode_file_id=h.episode_file_id AND (e.id=h.episode_id OR EXISTS(SELECT 1 FROM import_history_episodes m WHERE m.operation_id=h.operation_id AND m.episode_id=e.id))))) LIMIT ?3",
+            "SELECT h.source,h.size,h.sha256,coalesce(m.path,t.path),
+                    substr(json_extract(j.plan_json,'$.source_identity'),1,512)
+             FROM import_history h JOIN import_journal j ON j.operation_id=h.operation_id
+             LEFT JOIN movie_files m ON h.media_type='movie' AND m.id=h.movie_file_id AND m.movie_id=h.movie_id
+             LEFT JOIN episode_files t ON h.media_type='episode' AND t.id=h.episode_file_id AND EXISTS(
+                 SELECT 1 FROM episodes e WHERE e.episode_file_id=t.id AND (e.id=h.episode_id OR EXISTS(
+                     SELECT 1 FROM import_history_episodes x WHERE x.operation_id=h.operation_id AND x.episode_id=e.id)))
+             WHERE j.phase='complete' AND (m.id IS NOT NULL OR t.id IS NOT NULL)
+             AND (h.source=?1 OR h.source LIKE ?2 ESCAPE '\\') LIMIT ?3",
             params![path, format!("{escaped}/%"), HISTORY_MAX_ROWS as i64],
         )
         .await?;
@@ -1724,7 +1734,9 @@ async fn imported_sources(
         count += 1;
         sources.entry(r.get(0)?).or_default().push(ImportedSource {
             size: r.get(1)?,
-            imported_at: r.get(2)?,
+            digest: r.get(2)?,
+            destination: r.get(3)?,
+            identity: r.get(4)?,
         });
     }
     if count >= HISTORY_MAX_ROWS {
@@ -1855,7 +1867,7 @@ async fn discover(
         .envelope_json(claim.media)
         .map_err(|e| path_failure(&e))?;
     let tv = claim.media == MediaDomain::Tv;
-    let history = imported_sources(&c, &claim.path).await?;
+    let mut history = imported_sources(&c, &claim.path).await?;
     let folder_root = std::path::Path::new(&claim.path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -1900,16 +1912,55 @@ async fn discover(
             items.push(item);
             continue;
         }
-        // A different size, or a change after the import, means other content at the same path.
-        if history.get(&item.source_path).is_some_and(|imports| {
-            imports.iter().any(|import| {
-                u64::try_from(import.size) == Ok(item.size)
-                    && entry.modified() <= import.imported_at
+        if let Some(imports) = history.remove(&item.source_path) {
+            let observer = inventory.clone();
+            let size = item.size;
+            let permit = tokio::time::timeout(CAPTURE_WAIT, CAPTURE_BUDGET.acquire())
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .ok_or(Failure::Busy("scan_capture_busy", CAPTURE_BUSY_DELAY))?;
+            let covered = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let mut digest = None;
+                for import in imports.iter().filter(|i| u64::try_from(i.size) == Ok(size)) {
+                    // Reuse the recorded hash only for unchanged device, inode, size and ns timestamps.
+                    if !import
+                        .identity
+                        .as_deref()
+                        .is_some_and(|id| observer.entries()[index].unchanged_since(id))
+                    {
+                        if digest.is_none() {
+                            let mut file =
+                                observer.open_file(index).map_err(|e| path_failure(&e))?;
+                            digest = Some(
+                                crate::import::hash_file(&mut file)
+                                    .map_err(|e| path_failure(&e))?,
+                            );
+                            observer
+                                .verify_open_file(index, &file)
+                                .map_err(|e| path_failure(&e))?;
+                        }
+                        if digest.as_ref() != Some(&import.digest) {
+                            continue;
+                        }
+                    }
+                    match std::fs::symlink_metadata(&import.destination) {
+                        Ok(meta) if meta.is_file() && meta.len() == size => return Ok(true),
+                        Ok(_) => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                        Err(_) => return Err(Failure::Retry("scan_source_io")),
+                    }
+                }
+                Ok(false)
             })
-        }) {
-            item.state = Verdict::AlreadyImported;
-            items.push(item);
-            continue;
+            .await
+            .map_err(|_| Failure::Retry("scan_source_io"))??;
+            if covered {
+                item.state = Verdict::AlreadyImported;
+                items.push(item);
+                continue;
+            }
         }
         let basename = item
             .relative_path

@@ -835,11 +835,13 @@ async fn completed_history_for_an_exact_source_path_is_historical_coverage_not_a
     let source = movie.join("Harbor.2020.1080p.WEB-DL.flv");
     std::fs::write(&source, wav()).unwrap();
     let source = source.to_str().unwrap().to_owned();
-    let destination = "/fictional/movie/Harbor.2020.1080p.WEB-DL.flv";
+    // Coverage now needs a real destination and the digest of the original bytes (#311).
+    let destination = scratch.0.join("imported.flv");
+    std::fs::write(&destination, wav()).unwrap();
+    let digest = crate::import::hash_file(&mut std::fs::File::open(&destination).unwrap()).unwrap();
+    let destination = destination.display();
     let c = db.connect().await.unwrap();
-    // The recorded size used to be a placeholder 1. It now has to be the source's real size,
-    // because a different size means the file at this path was replaced (#311).
-    c.execute_batch(&format!("INSERT INTO movie_files(id,movie_id,path) VALUES(2,1,'{destination}');INSERT INTO operations VALUES('done','movie',NULL,1,'{source}','copy','{destination}','complete','kept');INSERT INTO import_journal(operation_id,plan_json,stage_json,phase) VALUES('done','{{}}','{{}}','staging');INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256) VALUES('done','movie',1,2,'{source}','{destination}',{},'{}');UPDATE import_journal SET phase='complete' WHERE operation_id='done';", wav().len(), "a".repeat(64))).await.unwrap();
+    c.execute_batch(&format!("INSERT INTO movie_files(id,movie_id,path) VALUES(2,1,'{destination}');INSERT INTO operations VALUES('done','movie',NULL,1,'{source}','copy','{destination}','complete','kept');INSERT INTO import_journal(operation_id,plan_json,stage_json,phase) VALUES('done','{{}}','{{}}','staging');INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256) VALUES('done','movie',1,2,'{source}','{destination}',{},'{}');UPDATE import_journal SET phase='complete' WHERE operation_id='done';", wav().len(), digest)).await.unwrap();
     drop(c);
     let id = run_scan(&db, MediaDomain::Movies, &movie).await;
     let parent = snapshot(&db, id).await;
