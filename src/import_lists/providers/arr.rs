@@ -21,7 +21,7 @@ pub fn sonarr() -> Implementation {
         default_interval_minutes: 360,
         min_interval_minutes: 5,
         fields: sonarr_fields,
-        available: true,
+        discontinued: None,
     }
 }
 pub fn radarr() -> Implementation {
@@ -33,7 +33,7 @@ pub fn radarr() -> Implementation {
         default_interval_minutes: 360,
         min_interval_minutes: 15,
         fields: radarr_fields,
-        available: true,
+        discontinued: None,
     }
 }
 fn common(root_label: &'static str, root_help: &'static str) -> Vec<Field> {

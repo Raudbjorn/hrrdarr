@@ -9,7 +9,7 @@ import { showTimesIn } from '../src/lib/instant.ts';
 process.env.TZ = 'UTC';
 showTimesIn({locale:'en-GB',time_zone:'UTC',date_style:'medium',time_style:'twenty_four'});
 
-const field=(over)=>({name:'x',label:'X',kind:'text',required:false,secret:false,help:'',default:null,options:[],min:null,max:null,max_length:512,...over});
+const field=(over)=>({name:'x',label:'X',kind:'text',required:false,secret:false,help:'',default:null,options:[],discontinued_options:[],min:null,max:null,max_length:512,...over});
 const custom={implementation:'custom',label:'Custom list',description:'',domains:['tv','movies'],default_interval_minutes:360,min_interval_minutes:5,fields:[
   field({name:'url',label:'List URL',kind:'url',required:true}),
   field({name:'bearer_token',label:'Bearer token',secret:true}),
@@ -372,7 +372,7 @@ test('Smart List modes enforce the polling minimum advertised by the generated s
 const select=(name,options,value=null)=>field({name,label:name,kind:'select',options,default:value});
 const texts=(...names)=>names.map(name=>field({name,label:name}));
 const provider=(implementation,domains,fields)=>({...custom,implementation,label:implementation,domains,fields});
-const rssList=provider('rss',['tv','movies'],[select('preset',['custom','imdb_list','imdb_watchlist'],'custom'),field({name:'url',label:'Feed URL',kind:'url'}),...texts('imdb_id')]);
+const rssList=provider('rss',['tv','movies'],[{...select('preset',['custom','imdb_list','imdb_watchlist'],'custom'),discontinued_options:['imdb_list','imdb_watchlist']},field({name:'url',label:'Feed URL',kind:'url'}),...texts('imdb_id')]);
 const traktList=provider('trakt',['tv','movies'],[
   select('list_type',['popular','trending','anticipated','watched','recommended','boxoffice','user_watchlist','user_watched','user_collection','user_list','smart_list'],'popular'),
   select('period',['weekly','monthly','all']),select('watchlist_sort',['rank','added']),select('watched_progress',['all','completed']),
@@ -426,18 +426,18 @@ test('values of fields that no longer apply stay in the draft but are not submit
   assert.deepEqual(settings(anilistList,'tv',{import_current:false}),{status:'current',airing_finished:true});
 });
 
-test('presets and list types that only movie lists accept are not offered for TV',()=>{
+test('closed presets and movie-only list types are not offered',()=>{
   const [preset]=rssList.fields,[type]=traktList.fields;
   assert.deepEqual(fieldOptions(rssList,preset,'tv'),['custom']);
-  assert.deepEqual(fieldOptions(rssList,preset,'movies'),preset.options);
+  assert.deepEqual(fieldOptions(rssList,preset,'movies'),['custom']);
+  // A saved list still shows the preset it has.
+  assert.deepEqual(fieldOptions(rssList,preset,'movies','imdb_list'),['custom','imdb_list']);
   assert.equal(fieldOptions(traktList,type,'tv').includes('boxoffice'),false);
   assert.equal(fieldOptions(traktList,type,'movies').includes('boxoffice'),true);
   const d=blankDraft(rssList,'movies');d.settings.preset='imdb_list';d.settings.imdb_id='ls1';
   const tv=withDomain(d,'tv',rssList);
   assert.equal(tv.settings.preset,'custom');
   assert.equal(d.settings.preset,'imdb_list','the original draft is not mutated');
-  d.media='tv';d.enableAutomaticAdd=false;
-  assert.match(buildInput(d,rssList).error,/preset must be one of custom\./);
 });
 
 test('TMDb approval uses POST bodies and keeps credentials out of API URLs',async()=>{

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  fileBlob, authStatus, createNotification, deleteNotification, enableInstalledSession, getUiSettings,
-  saveUiSettings, setupOwner, signIn, signOut, uploadRestore,
+  fileBlob, authStatus, createNotification, deleteNotification, enableInstalledSession, forgetSessionProof, getUiSettings,
+  saveUiSettings, setupOwner, sharedProof, shareSessionProof, signIn, signOut, uploadRestore,
 } from '../src/lib/api.ts';
 
 test('installed session protects native writes without changing unmarked clients or replaying expired requests', async t => {
@@ -65,4 +65,46 @@ test('installed session protects native writes without changing unmarked clients
   assert.equal(expired, 1);
   assert.equal((await createNotification({})).status, 401);
   assert.equal(stub.mock.callCount(), before + 1, 'no write replay or new request while signed out');
+});
+
+test('tabs share the proof of the newest session', async t => {
+  const store = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key),
+  } });
+  t.after(() => previous ? Object.defineProperty(globalThis, 'localStorage', previous) : delete globalThis.localStorage);
+  let status = 200;
+  let onRequest = () => {};
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    sent.push(init.headers.get('X-CSRF-Token'));
+    onRequest();
+    return status === 200 ? Response.json({}) : new Response(null, { status });
+  });
+  let expired = 0;
+  enableInstalledSession('first', () => ++expired);
+  shareSessionProof('first');
+  // Another tab signed in, and this one has not heard of it yet.
+  shareSessionProof('second');
+  await createNotification({});
+  assert.deepEqual(sent, ['second']);
+  // It signs in while a request is on its way: refused, but this tab stays signed in.
+  status = 401;
+  onRequest = () => shareSessionProof('third');
+  const refused = await createNotification({});
+  assert.equal(refused.status, 401);
+  assert.match(refused.error, /another tab/);
+  assert.equal(expired, 0);
+  assert.equal(sharedProof(), 'third');
+  // The shared session itself ended: every tab has to know.
+  onRequest = () => {};
+  await createNotification({});
+  assert.equal(expired, 1);
+  assert.equal(sharedProof(), null);
+  assert.equal(sent.length, 3, 'a refused write is never replayed');
+  // An old tab signing out does not remove the proof of a newer session.
+  shareSessionProof('fourth');
+  forgetSessionProof('third');
+  assert.equal(sharedProof(), 'fourth');
 });

@@ -78,7 +78,7 @@ try {
     await button('Sign out').waitFor();
     // Authenticated JSON through the page's own session and CSRF proof.
     const api = (method, path, data) => page.evaluate(async ({ method, path, data }) => {
-      const proof = sessionStorage.getItem('hrrdarr.session-proof');
+      const proof = localStorage.getItem('hrrdarr.session-proof');
       if (!proof) throw Error('Fixture needs an installed session');
       const response = await fetch(path, { method, headers: { 'content-type': 'application/json', 'x-csrf-token': proof },
         ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
