@@ -9,6 +9,9 @@ pub(crate) struct TransportPreferences {
     pub season_search_maximum_single_episode_age: Option<i32>,
     pub remove_completed_downloads: Option<bool>,
     pub remove_failed_downloads: Option<bool>,
+    /// Sent as provider fields, so the V3 adapter fills it in. `None` keeps what is stored.
+    #[serde(skip)]
+    pub seed: Option<SeedCriteria>,
 }
 
 impl TransportPreferences {
@@ -32,6 +35,8 @@ impl TransportPreferences {
             "SELECT season_search_age,remove_completed,remove_failed FROM transport_preferences WHERE provider_id=? AND media_type=?",
             params![id,media],
         ).await?.next().await?;
+        let seed = SeedCriteria::read(c, id, media).await?;
+        let seed = (seed != SeedCriteria::default()).then_some(seed);
         match row {
             Some(r) => Ok(Self {
                 season_search_maximum_single_episode_age: r
@@ -43,13 +48,20 @@ impl TransportPreferences {
                     .map(stored_bool)
                     .transpose()?,
                 remove_failed_downloads: r.get::<Option<i64>>(2)?.map(stored_bool).transpose()?,
+                seed,
             }),
-            None => Ok(Self::default()),
+            None => Ok(Self {
+                seed,
+                ..Self::default()
+            }),
         }
     }
 
     pub(super) async fn store(self, c: &Connection, id: &str, media: &str) -> Result<()> {
-        if self == Self::default() {
+        if let Some(seed) = self.seed {
+            seed.store(c, id, media).await?;
+        }
+        if (Self { seed: None, ..self }) == Self::default() {
             return Ok(());
         }
         let previous = Self::read(c, id, media).await?;
@@ -152,7 +164,10 @@ impl Context {
                     .is_some_and(|b| b != before.remove_completed_downloads.unwrap_or(true))
                 || preferences
                     .remove_failed_downloads
-                    .is_some_and(|b| b != before.remove_failed_downloads.unwrap_or(true));
+                    .is_some_and(|b| b != before.remove_failed_downloads.unwrap_or(true))
+                || preferences
+                    .seed
+                    .is_some_and(|seed| seed != before.seed.unwrap_or_default());
         }
         if changed {
             self.guard_mounted_write(&tx, &id, false).await?;
