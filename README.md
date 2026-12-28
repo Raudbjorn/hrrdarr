@@ -184,6 +184,10 @@ startup. With the service stopped, verify its origin and move it aside before
 restarting. The database backup includes administrator password hashes and pending setup
 token digests. Protect backups as private data and review credentials after restore.
 
+While signed in, change the username or password under
+[**Settings > General > Authentication**](docs/host-api.md#changing-the-administrator-account).
+The recovery below is for a lost password.
+
 #### Recover the local administrator
 
 Resolve any staged restore first. A pending restore blocks both issuing and

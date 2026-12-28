@@ -155,6 +155,21 @@ pub struct AuthLogin {
     password: String,
 }
 
+/// The signed-in administrator's new username, new password, or both.
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AccountChange {
+    current_password: String,
+    /// Left out to keep the current username, which another tab may have changed.
+    #[serde(default)]
+    #[ts(optional)]
+    username: Option<String>,
+    /// Left out to keep the current password.
+    #[serde(default)]
+    #[ts(optional)]
+    new_password: Option<String>,
+}
+
 struct Session {
     token: String,
     csrf: String,
@@ -363,6 +378,41 @@ async fn recover_account(
     Ok(true)
 }
 
+fn check_account(username: &str, password: Option<&str>) -> Result<(), Response> {
+    if username.trim() != username
+        || !(1..=USERNAME_LIMIT).contains(&username.len())
+        || username.chars().any(char::is_control)
+        || password.is_some_and(|p| !(12..=PASSWORD_LIMIT).contains(&p.len()))
+    {
+        return Err(host_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_administrator",
+            "Enter a username and a password of 12 to 256 bytes",
+        ));
+    }
+    Ok(())
+}
+fn hash_password(password: &str) -> Option<String> {
+    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes()).ok()?;
+    let hash = Argon2::default().hash_password(password.as_bytes(), &salt);
+    Some(hash.ok()?.to_string())
+}
+fn password_matches(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
+}
+
+/// Not a 401: the session is fine, and the browser would take one as its end.
+fn wrong_password() -> Response {
+    host_error(
+        StatusCode::FORBIDDEN,
+        "wrong_password",
+        "The current password is not correct",
+    )
+}
 fn denied() -> Response {
     host_error(
         StatusCode::UNAUTHORIZED,
@@ -449,6 +499,7 @@ impl Auth {
             .route("/api/v1/auth/oidc", post(oidc::start))
             .route("/api/v1/auth/oidc/callback", get(oidc::callback))
             .route("/api/v1/auth/logout", post(logout))
+            .route("/api/v1/auth/account", post(change_account))
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone());
         use crate::api::MediaDomain;
@@ -855,17 +906,7 @@ async fn setup(
     {
         return Err(forbidden());
     }
-    if input.username.trim() != input.username
-        || !(1..=USERNAME_LIMIT).contains(&input.username.len())
-        || input.username.chars().any(char::is_control)
-        || !(12..=PASSWORD_LIMIT).contains(&input.password.len())
-    {
-        return Err(host_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_administrator",
-            "Enter a username and a password of 12 to 256 bytes",
-        ));
-    }
+    check_account(&input.username, Some(&input.password))?;
     let permit = auth.begin(&ctx).await?;
     let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
     let reset = uri.path() == "/api/v1/auth/reset";
@@ -893,13 +934,7 @@ async fn setup(
     }
     let hash = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes()).ok()?;
-        Some(
-            Argon2::default()
-                .hash_password(input.password.as_bytes(), &salt)
-                .ok()?
-                .to_string(),
-        )
+        hash_password(&input.password)
     })
     .await
     .map_err(|_| unavailable())?
@@ -1023,11 +1058,7 @@ async fn login(
     let hash: String = row.get(1).map_err(|_| unavailable())?;
     let valid = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        PasswordHash::new(&hash).is_ok_and(|parsed| {
-            Argon2::default()
-                .verify_password(input.password.as_bytes(), &parsed)
-                .is_ok()
-        })
+        password_matches(&hash, &input.password)
     })
     .await
     .map_err(|_| unavailable())?;
@@ -1035,6 +1066,106 @@ async fn login(
         return Err(denied());
     }
     Ok(auth.issue(name, &ctx).await)
+}
+/// How long a change waits for requests that hold the current credentials, such as a restore upload.
+const ACCOUNT_WAIT: Duration = Duration::from_secs(5);
+
+/// Change the username or password of the signed-in administrator. The current password is asked
+/// for again, so an unattended tab cannot take the account over. Every other session ends.
+async fn change_account(
+    State(auth): State<Auth>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    Extension(proxied): Extension<Forwarded>,
+    headers: HeaderMap,
+    Json(input): Json<AccountChange>,
+) -> Result<Json<AuthStatus>, Response> {
+    // An application key never stands in for the administrator here.
+    if !headers.contains_key(ORIGIN) || credentials::key_present(&headers) {
+        return Err(forbidden());
+    }
+    let session = auth.identify(&headers, false).await.ok_or_else(denied)?;
+    if input.username.is_none() && input.new_password.is_none() {
+        return Err(host_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_administrator",
+            "Enter a new username or a new password",
+        ));
+    }
+    let name = input.username.as_deref().or(session.username.as_deref());
+    check_account(name.unwrap_or_default(), input.new_password.as_deref())?;
+    if input.current_password.len() > PASSWORD_LIMIT {
+        return Err(wrong_password());
+    }
+    let permit = auth.begin(&ctx).await?;
+    let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
+    let current: String = c
+        .query(
+            "SELECT password_hash FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",
+            (),
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .next()
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(denied)?
+        .get(0)
+        .map_err(|_| unavailable())?;
+    let AccountChange {
+        current_password,
+        username,
+        new_password,
+    } = input;
+    let password_changed = new_password.is_some();
+    let verified = current.clone();
+    let hash = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if !password_matches(&verified, &current_password) {
+            return Err(wrong_password());
+        }
+        match new_password {
+            Some(new) => hash_password(&new).ok_or_else(unavailable),
+            None => Ok(verified),
+        }
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    let _write = tokio::time::timeout(ACCOUNT_WAIT, auth.0.credentials.write())
+        .await
+        .map_err(|_| {
+            host_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "account_busy",
+                "Another operation is using the account. Nothing was changed; try again when it ends",
+            )
+        })?;
+    // The account may have been reset, or this session ended, while the password was checked.
+    let mut status = auth.identify(&headers, false).await.ok_or_else(denied)?;
+    let supplied = unique_cookie(&headers, &auth.0.cookie.name).ok_or_else(denied)?;
+    let mut sessions = auth.0.sessions.lock().await;
+    // Sign the others out first: a cancelled request must not leave them on a changed password.
+    sessions.retain(|s| bool::from(s.token.as_bytes().ct_eq(supplied.as_bytes())));
+    if c.execute(
+        "UPDATE administrator SET username=coalesce(?,username),password_hash=? WHERE singleton=1 AND password_hash=?",
+        params![username.clone(), hash, current],
+    )
+    .await
+    .map_err(|_| unavailable())?
+        != 1
+    {
+        return Err(unavailable());
+    }
+    if let Some(username) = username {
+        for session in sessions.iter_mut() {
+            session.name.clone_from(&username);
+        }
+        status.username = Some(username);
+    }
+    drop(sessions);
+    eprintln!("event=administrator_changed password_changed={password_changed}");
+    status.basic = auth.allows_basic(&ctx, proxied);
+    status.oidc = auth.allows_oidc(&ctx);
+    Ok(Json(status))
 }
 async fn logout(
     State(auth): State<Auth>,

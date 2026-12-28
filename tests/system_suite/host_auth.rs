@@ -289,10 +289,18 @@ struct Session {
 }
 
 async fn sign_in(server: &Fixture, client: &str, password: &str) -> Result<Session, StatusCode> {
+    sign_in_as(server, client, "owner", password).await
+}
+async fn sign_in_as(
+    server: &Fixture,
+    client: &str,
+    username: &str,
+    password: &str,
+) -> Result<Session, StatusCode> {
     let response = server
         .post(
             "/api/v1/auth/login",
-            json!({"username":"owner","password":password}),
+            json!({"username":username,"password":password}),
         )
         .header("x-forwarded-for", client)
         .send()
@@ -470,4 +478,106 @@ async fn the_session_cookie_is_secure_over_https() {
         assert!(cookie.contains("; HttpOnly; SameSite=Strict"), "{cookie}");
         assert_eq!(cookie.ends_with("; Secure"), secure, "{cookie}");
     }
+}
+
+/// The administrator can change the username and password while signed in. It takes the current
+/// password, shares the sign-in budget and ends every other session (#395).
+#[tokio::test]
+async fn a_signed_in_administrator_changes_the_account() {
+    const NEXT: &str = "another test password";
+    let (_root, path) = scratch("account-change");
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    let here = sign_in(&server, "192.0.2.50", PASSWORD).await.unwrap();
+    let elsewhere = sign_in(&server, "192.0.2.51", PASSWORD).await.unwrap();
+    let change = async |session: Option<&Session>, client: &str, body: serde_json::Value| {
+        let mut request = server
+            .post("/api/v1/auth/account", body)
+            .header("x-forwarded-for", client);
+        if let Some(session) = session {
+            request = request
+                .header(COOKIE, &session.cookie)
+                .header("x-csrf-token", &session.csrf);
+        }
+        let response = request.send().await.unwrap();
+        (response.status(), value_of(response).await)
+    };
+    let body =
+        |current: &str| json!({"current_password":current,"username":"keeper","new_password":NEXT});
+
+    // Refusals leave the account and both sessions alone.
+    let (code, _) = change(None, "192.0.2.50", body(PASSWORD)).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    let (code, answer) = change(Some(&here), "192.0.2.50", body("wrong password!!")).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert_eq!(answer["error"]["code"], "wrong_password", "{answer}");
+    for (username, password) in [("", NEXT), (" keeper", NEXT), ("keeper", "short")] {
+        let input =
+            json!({"current_password":PASSWORD,"username":username,"new_password":password});
+        let (code, answer) = change(Some(&here), "192.0.2.50", input).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    let nothing = json!({"current_password":PASSWORD});
+    let (code, answer) = change(Some(&here), "192.0.2.50", nothing).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{answer}");
+    let keyed = server
+        .post("/api/v1/auth/account", body(PASSWORD))
+        .header("x-api-key", "0".repeat(32))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(keyed.status(), StatusCode::FORBIDDEN);
+    // Guessing the current password spends the client's sign-in attempts.
+    for _ in 0..12 {
+        let (code, _) = change(Some(&here), "192.0.2.52", body("wrong password!!")).await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+    }
+    let (code, _) = change(Some(&here), "192.0.2.52", body(PASSWORD)).await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(signed_in(&server, &elsewhere).await, StatusCode::OK);
+
+    let (code, answer) = change(Some(&here), "192.0.2.50", body(PASSWORD)).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["username"], "keeper");
+    assert_eq!(answer["csrf_token"], here.csrf);
+    assert_eq!(signed_in(&server, &here).await, StatusCode::OK);
+    assert_eq!(
+        signed_in(&server, &elsewhere).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // The new name is what the database holds, not only what the answer says.
+    assert_eq!(
+        sign_in(&server, "192.0.2.54", NEXT).await.err(),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+    assert!(
+        sign_in_as(&server, "192.0.2.54", "keeper", NEXT)
+            .await
+            .is_ok()
+    );
+
+    // Only the password: a tab that still shows the old name must not bring it back.
+    const THIRD: &str = "a third test password";
+    let input = json!({"current_password":NEXT,"new_password":THIRD});
+    let (code, answer) = change(Some(&here), "192.0.2.50", input).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["username"], "keeper");
+    assert!(
+        sign_in_as(&server, "192.0.2.54", "keeper", THIRD)
+            .await
+            .is_ok()
+    );
+
+    // Only the name: the password stays.
+    let rename = json!({"current_password":THIRD,"username":"owner"});
+    let (code, answer) = change(Some(&here), "192.0.2.50", rename).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    server.shutdown().await;
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    assert_eq!(
+        sign_in(&server, "192.0.2.53", PASSWORD).await.err(),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+    assert!(sign_in(&server, "192.0.2.53", THIRD).await.is_ok());
 }
