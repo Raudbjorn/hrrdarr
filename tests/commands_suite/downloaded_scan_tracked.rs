@@ -2372,10 +2372,41 @@ async fn a_completed_usenet_pack_is_moved() {
         .join(title)
         .join("Harbor.S01E02.PROPER.1080p.WEB-DL.flv");
     write(&foreign, &payload(9));
+    // #372: each episode takes its own subtitle along. One that names no episode stays behind.
+    c.execute(
+        "UPDATE import_policies SET import_extra_files=1,revision=revision+1 WHERE media_type='tv'",
+        (),
+    )
+    .await
+    .unwrap();
+    let subtitle = |n: i32| {
+        folder
+            .join(title)
+            .join(format!("Harbor.S01E0{n}.1080p.WEB-DL.en.srt"))
+    };
+    for n in 1..=3 {
+        write(&subtitle(n), format!("subtitle {n}").as_bytes());
+    }
+    let loose = folder.join(title).join("Subs/English.srt");
+    std::fs::create_dir(loose.parent().unwrap()).unwrap();
+    write(&loose, b"whose?");
     let row = until(&f, &candidate, finished).await;
     assert_eq!(row["status"], "imported", "{row}");
     let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
     assert_eq!(f.h.get("tv", id).await.1["mode"], "move");
+    let mut rows = c
+        .query("SELECT path FROM episode_files ORDER BY id", ())
+        .await
+        .unwrap();
+    let mut imported = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let video = std::path::PathBuf::from(row.get::<String>(0).unwrap());
+        imported.extend(std::fs::read_to_string(video.with_extension("en.srt")));
+    }
+    imported.sort();
+    assert_eq!(imported, ["subtitle 1", "subtitle 2", "subtitle 3"]);
+    assert!((1..=3).all(|n| !subtitle(n).exists()));
+    assert!(loose.is_file());
     assert!(files.iter().all(|n| !folder.join(n).exists()));
     assert!(foreign.is_file());
 }

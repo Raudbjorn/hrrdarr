@@ -765,6 +765,23 @@ async fn companion_lists_scope_equal_ids_and_report_current_files_only() -> Resu
         }
     }
     assert!(!film.to_string().contains(movies.to_str().unwrap()));
+    // An extension that the import policy brings in is listed as well.
+    std::fs::write(movies.join("Film.json"), b"{}")?;
+    assert_eq!(read(movie).await.1["items"].as_array().unwrap().len(), 5);
+    c
+        .execute(
+            "UPDATE import_policies SET extra_file_extensions='srt,json',revision=revision+1 WHERE media_type='movies'",
+            (),
+        )
+        .await?;
+    let listed = read(movie).await.1;
+    assert!(
+        listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["relative_path"] == "Film.json" && i["kind"] == "other")
+    );
     assert_eq!(
         read("/api/v1/movies/files/7/extras?seriesId=2").await.0,
         400

@@ -518,7 +518,7 @@ async fn settings_writes(
         ),
         (
             "mediamanagement",
-            json!({"downloadPropersAndRepacks":"doNotPrefer","minimumFreeSpaceWhenImporting":765}),
+            json!({"downloadPropersAndRepacks":"doNotPrefer","minimumFreeSpaceWhenImporting":765,"importExtraFiles":true,"extraFileExtensions":"srt,sub"}),
         ),
         ("naming", json!({(key):template})),
     ] {

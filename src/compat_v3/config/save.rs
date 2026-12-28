@@ -144,6 +144,8 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 skip_free_space_check_when_importing: old.skip_free_space_check_when_importing,
                 minimum_free_space_mib: old.minimum_free_space_mib,
                 use_hardlinks: old.use_hardlinks,
+                import_extra_files: old.import_extra_files,
+                extra_file_extensions: old.extra_file_extensions.clone(),
             };
             if matches!(section, Section::Downloads) {
                 policy.download_client_working_folders = field(
@@ -170,6 +172,10 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     policy.minimum_free_space_mib,
                 )?;
                 policy.use_hardlinks = field(v, "copyUsingHardlinks", policy.use_hardlinks)?;
+                policy.import_extra_files =
+                    field(v, "importExtraFiles", policy.import_extra_files)?;
+                policy.extra_file_extensions =
+                    field(v, "extraFileExtensions", policy.extra_file_extensions)?;
                 if let Some(mode) = v.remove("downloadPropersAndRepacks") {
                     use revision_policy::Mode;
                     let mode = match mode.as_str() {
@@ -195,6 +201,8 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     != old.skip_free_space_check_when_importing
                 || policy.minimum_free_space_mib != old.minimum_free_space_mib
                 || policy.use_hardlinks != old.use_hardlinks
+                || policy.import_extra_files != old.import_extra_files
+                || policy.extra_file_extensions != old.extra_file_extensions
             {
                 import_policy::set(c, domain, &policy, true)
                     .await

@@ -1,4 +1,5 @@
 //! Initial manual imports and receipt-bound singleton replacements with durable recovery.
+mod extras;
 mod fs;
 mod owned;
 pub(crate) mod probe;
@@ -801,6 +802,67 @@ pub(crate) fn checked_path_failure(row: &libsql::Row, index: i32) -> Result<Opti
     }
     Ok(code)
 }
+/// Runs before the video's source is retired, because what is beside it decides which extra files are
+/// its own.
+async fn import_extras(
+    c: &Connection,
+    opid: &str,
+    target: &MediaTarget,
+    plan: &Plan,
+    stage: &Stage,
+    lease: &Arc<Permit>,
+) -> Result<()> {
+    let media = media(target);
+    let policy = crate::import_policy::read(c, media)
+        .await
+        .map_err(|_| Error::internal())?;
+    if !policy.import_extra_files {
+        return Ok(());
+    }
+    let folder = std::path::Path::new(&plan.source).parent();
+    let mut rows = c
+        .query(
+            "SELECT o.source_path FROM downloaded_scan_children c JOIN downloaded_scan_children o ON o.command_id=c.command_id AND o.id!=c.id WHERE c.operation_id=?1 AND json_extract(o.decision_json,'$.entry_kind')='file'
+             UNION SELECT p.source FROM manual_import_commands m JOIN manual_import_commands n ON n.batch_id=m.batch_id AND n.id!=m.id JOIN operations p ON p.id=n.operation_id WHERE m.operation_id=?1",
+            [opid],
+        )
+        .await?;
+    let mut siblings = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let other = row.get::<String>(0)?;
+        let other = std::path::Path::new(&other);
+        if other.parent() == folder
+            && let Some(name) = other.file_name().and_then(|name| name.to_str())
+        {
+            siblings.push(name.to_owned());
+        }
+    }
+    drop(rows);
+    let request = extras::Request {
+        media,
+        source: plan.source.clone(),
+        destination: plan.destination.clone(),
+        mode: plan.mode,
+        extensions: policy.extra_extensions().map(str::to_owned).collect(),
+        siblings,
+        reserve: (!policy.skip_free_space_check_when_importing)
+            .then(|| policy.minimum_bytes())
+            .transpose()
+            .map_err(|_| Error::internal())?
+            .and_then(|bytes| bytes.try_into().ok()),
+        operation: opid.to_owned(),
+    };
+    let (p, s) = (plan.clone(), stage.clone());
+    leased(lease, move || {
+        // After a restart the video may be gone, and another download may have its place. The library
+        // folder may have been replaced too. Then the files stay where they are.
+        if p.source_in_place(&s) && p.verify_destination(&s).is_ok() {
+            extras::follow(&request);
+        }
+        Ok(())
+    })
+    .await
+}
 fn media(target: &MediaTarget) -> crate::api::MediaDomain {
     match target {
         MediaTarget::Episode(_) => crate::api::MediaDomain::Tv,
@@ -1394,6 +1456,7 @@ async fn run_inner(
     }
     if rec.phase == "committed" {
         committed_owner(&c, opid, &rec.target, &plan).await?;
+        import_extras(&c, opid, &rec.target, &plan, &stage, lease).await?;
         let p = plan.clone();
         stage = leased(lease, move || p.prepare_cleanup(stage))
             .await

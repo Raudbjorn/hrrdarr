@@ -321,9 +321,14 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "mapping_json",
                 "prefer_hardlink",
             ],
-            "import_policies" => &["use_hardlinks"],
-            // Early PR #32 databases have the older markers. Imports before 0236 did not read this.
-            "snapshot_imports" => &["use_hardlinks_version"],
+            "import_policies" => &[
+                "use_hardlinks",
+                "import_extra_files",
+                "extra_file_extensions",
+            ],
+            // Early PR #32 databases have the older markers. Imports before 0236 and 0237 did not
+            // read these settings.
+            "snapshot_imports" => &["extra_files_version", "use_hardlinks_version"],
             // Filled in after the copy.
             "download_processing_policies" => &["mode_override"],
             // 0176 marks only refusals recorded after it.

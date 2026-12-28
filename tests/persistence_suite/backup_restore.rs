@@ -2004,7 +2004,12 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
                 ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
                 ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",
-            // Restore 0054's trigger, then drop the added columns.
+            "import_extra_files" => {
+                "ALTER TABLE import_policies DROP COLUMN import_extra_files;
+                 ALTER TABLE import_policies DROP COLUMN extra_file_extensions;
+                 ALTER TABLE snapshot_imports DROP COLUMN extra_files_version;"
+            }
+            // Restore 0054's trigger, then drop the three columns.
             "import_transfer_default" => {
                 let source = include_str!("../../migrations/0054_downloaded_scan.sql");
                 let start = source.find("CREATE TRIGGER scan_import_facts_admit ").unwrap();

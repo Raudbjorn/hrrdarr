@@ -69,7 +69,7 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
     raw_request(base, method, path, body.to_string()).await
 }
 fn input(revision: i64) -> Value {
-    json!({"revision":revision,"skip_free_space_check_when_importing":false,"minimum_free_space_mib":100,"download_client_working_folders":"_UNPACK_|_FAILED_","use_hardlinks":true})
+    json!({"revision":revision,"skip_free_space_check_when_importing":false,"minimum_free_space_mib":100,"download_client_working_folders":"_UNPACK_|_FAILED_","use_hardlinks":true,"import_extra_files":false,"extra_file_extensions":"srt"})
 }
 async fn get(base: &str, media: &str) -> Value {
     let (status, value) = request(
@@ -107,7 +107,7 @@ async fn import_policy_defaults_domain_isolation_and_cas() {
         let value = get(&base, media).await;
         assert_eq!(
             value,
-            json!({"media_type":media,"revision":1,"skip_free_space_check_when_importing":false,"minimum_free_space_mib":100,"download_client_working_folders":"_UNPACK_|_FAILED_","use_hardlinks":true})
+            json!({"media_type":media,"revision":1,"skip_free_space_check_when_importing":false,"minimum_free_space_mib":100,"download_client_working_folders":"_UNPACK_|_FAILED_","use_hardlinks":true,"import_extra_files":false,"extra_file_extensions":"srt"})
         );
         assert_eq!(local(&c, media).await, 0);
     }
@@ -116,11 +116,15 @@ async fn import_policy_defaults_domain_isolation_and_cas() {
     tv["minimum_free_space_mib"] = json!(250);
     tv["download_client_working_folders"] = json!(" custom||prefix ");
     tv["use_hardlinks"] = json!(false);
+    tv["import_extra_files"] = json!(true);
+    tv["extra_file_extensions"] = json!("SRT, .sub,,srt");
     let (status, saved) = request(&base, "PUT", "/api/v1/tv/import-policy", tv.clone()).await;
     assert_eq!(status, 200);
     assert_eq!(saved["revision"], 2);
     assert_eq!(saved["download_client_working_folders"], " custom||prefix ");
     assert_eq!(saved["use_hardlinks"], false);
+    assert_eq!(saved["import_extra_files"], true);
+    assert_eq!(saved["extra_file_extensions"], "srt,sub");
     assert_eq!(local(&c, "tv").await, 1);
     assert_eq!(local(&c, "movies").await, 0);
     assert_eq!(get(&base, "movies").await["revision"], 1);
@@ -177,7 +181,7 @@ async fn import_policy_strict_http_bounds_and_canonical_empty() {
     }
     assert_eq!(raw_request(&base, "PUT", path, "{".into()).await.0, 400);
     assert_eq!(
-        raw_request(&base, "PUT", path, " ".repeat(32 * 1024 + 1))
+        raw_request(&base, "PUT", path, " ".repeat(64 * 1024 + 1))
             .await
             .0,
         400
@@ -196,8 +200,9 @@ async fn import_policy_strict_http_bounds_and_canonical_empty() {
     );
     // Legal maximum decoded text must remain accepted when escaped at six bytes per character.
     let escaped = format!(
-        "{{\"revision\":2,\"skip_free_space_check_when_importing\":false,\"minimum_free_space_mib\":100,\"download_client_working_folders\":\"{}\",\"use_hardlinks\":true}}",
-        "\\u0061".repeat(4096)
+        "{{\"revision\":2,\"skip_free_space_check_when_importing\":false,\"minimum_free_space_mib\":100,\"download_client_working_folders\":\"{}\",\"use_hardlinks\":true,\"import_extra_files\":false,\"extra_file_extensions\":\"{}srt\"}}",
+        "\\u0061".repeat(4096),
+        "\\u0020".repeat(4093)
     );
     assert_eq!(raw_request(&base, "PUT", path, escaped).await.0, 200);
     let mut empty = input(3);

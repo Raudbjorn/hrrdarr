@@ -3,8 +3,9 @@
 Media management → Import policy edits separate TV and movie configuration through
 `GET /api/v1/{tv|movies}/import-policy` and `PUT` on the same route. Responses include
 `media_type`, `revision`, `skip_free_space_check_when_importing`,
-`minimum_free_space_mib`, `download_client_working_folders` and `use_hardlinks`. Updates include the
-saved revision and all four settings, without a media-type member.
+`minimum_free_space_mib`, `download_client_working_folders`, `use_hardlinks`, `import_extra_files` and
+`extra_file_extensions`. Updates include the saved revision and all six settings, without a
+media-type member.
 
 Minimum free space is an integer from 100 through 2,147,483,647 **MiB**. One MiB is
 1,048,576 bytes. Enabling “Skip free-space check when importing” retains the minimum
@@ -35,6 +36,33 @@ applied, and the V3 media management settings read and write it as `copyUsingHar
 A hardlink is a second name for the same file. Whoever can write to the download, such as the torrent
 client, can therefore also change the imported file. Turn the setting off, or choose Copy for one
 client, if a program that writes to the download folder is not trusted with the library.
+
+## Extra files
+
+`import_extra_files` is off by default, as in Sonarr and Radarr. When it is on, a file whose extension
+is in `extra_file_extensions` is imported with the video it belongs to, by the same transfer: copy,
+hardlink or move. The list is normalized to lower case without dots, and an empty list restores
+`srt`. Video extensions are refused. V3 reads and writes the settings as `importExtraFiles` and
+`extraFileExtensions`, and an imported Sonarr or Radarr value is applied. An extension that is not
+supported is left out of an imported list and reported.
+
+A file belongs to a video in these cases:
+
+- Its name starts with the video's name: `Film.en.forced.srt` beside `Film.mkv`.
+- It is in a `Subs`, `Subtitles` or `Sub` folder beside the video, and either has the video's name, is
+  in a folder with the video's name, or there is no other video in that folder. A video that the same
+  scan or manual batch found there counts, even after it was moved away.
+
+It takes the video's name in the library and keeps its language and flag tags. In a subtitle folder,
+`2_English (SDH).srt` becomes `.en.sdh.srt`. If that name is taken by different contents, the file gets
+a number, such as `Film.2.en.srt`. A library file is never replaced. An upgrade therefore keeps the old
+subtitles beside the new ones. The client's own list of files is not consulted, so an unfinished file
+that has a matching name is imported as well. A copy is skipped when it would leave less than the minimum free space.
+
+The files follow after the video is committed. A failure is logged as `import_extra_file_failed` and
+does not fail the import. A folder scan lists extra files as `extra_file`, or as `extra_files_off`
+while the setting is off. After a restart they are only
+looked for while the imported video is still at its original path.
 
 ## Where it applies
 

@@ -1050,7 +1050,10 @@ CREATE TABLE import_policies (
  locally_edited INTEGER NOT NULL DEFAULT 0
   CHECK(typeof(locally_edited)='integer' AND locally_edited IN (0,1))
 , use_hardlinks INTEGER NOT NULL DEFAULT 1
- CHECK(typeof(use_hardlinks)='integer' AND use_hardlinks IN (0,1)));
+ CHECK(typeof(use_hardlinks)='integer' AND use_hardlinks IN (0,1)), import_extra_files INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(import_extra_files)='integer' AND import_extra_files IN (0,1)), extra_file_extensions TEXT NOT NULL DEFAULT 'srt'
+ CHECK(typeof(extra_file_extensions)='text' AND length(CAST(extra_file_extensions AS BLOB)) BETWEEN 1 AND 1024
+  AND extra_file_extensions NOT GLOB '*[^a-z0-9,]*'));
 CREATE TABLE indexer_options (
     media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
     revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
@@ -2447,7 +2450,8 @@ CREATE TABLE snapshot_imports (
  CHECK(typeof(autotag_metadata_version)='integer' AND autotag_metadata_version IN (0,1)), series_runtime_version INTEGER NOT NULL DEFAULT 0
  CHECK(series_runtime_version IN (0,1)), import_policy_version INTEGER NOT NULL DEFAULT 0
  CHECK(typeof(import_policy_version)='integer' AND import_policy_version IN (0,1)), collection_version INTEGER NOT NULL DEFAULT 0 CHECK(collection_version IN(0,1)), provider_authority_version INTEGER NOT NULL DEFAULT 0 CHECK(typeof(provider_authority_version)='integer' AND provider_authority_version IN(0,1)), use_hardlinks_version INTEGER NOT NULL DEFAULT 0
- CHECK(typeof(use_hardlinks_version)='integer' AND use_hardlinks_version IN (0,1)),
+ CHECK(typeof(use_hardlinks_version)='integer' AND use_hardlinks_version IN (0,1)), extra_files_version INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(extra_files_version)='integer' AND extra_files_version IN (0,1)),
     PRIMARY KEY (application, fingerprint)
 );
 CREATE TABLE snapshot_mappings (
