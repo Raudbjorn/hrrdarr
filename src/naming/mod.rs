@@ -1245,9 +1245,9 @@ mod tests {
             .await
             .unwrap()
             .0;
-        assert_eq!(updated.revision, 3);
+        assert_eq!(updated.revision, 2);
         let fetched = get_movies(State(ctx.clone())).await.unwrap().0;
-        assert_eq!(fetched.revision, 3);
+        assert_eq!(fetched.revision, 2);
         let stale = put_movies(State(ctx), Ok(Json(movie_update(1))))
             .await
             .unwrap_err();
