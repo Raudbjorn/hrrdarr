@@ -1398,10 +1398,16 @@ pub(super) struct ScanClaim {
     supersedes: Option<String>,
 }
 pub(super) async fn claim(c: &Connection, id: Uuid, timestamp: i64) -> Result<Option<ScanClaim>> {
+    let key = id.hyphenated().to_string();
+    // Turning imports off stops the scans that they started, like a user's cancel would.
+    let revoked = format!(
+        "UPDATE downloaded_scan_commands AS p SET cancel_requested=1 WHERE p.id=? AND p.cancel_requested=0 AND p.status IN ('queued','running','retry_wait') AND {}",
+        crate::import::SCAN_REVOKED
+    );
+    c.execute(&revoked, [key.clone()]).await?;
     let Some(p) = read_parent(c, id).await? else {
         return Ok(None);
     };
-    let key = id.hyphenated().to_string();
     if matches!(p.status, CommandStatus::Running) && p.revision == 1 {
         // A continuation is a new scheduling generation, never another attempt.
         c.execute(
