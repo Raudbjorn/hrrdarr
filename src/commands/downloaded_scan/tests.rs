@@ -741,6 +741,14 @@ fn the_nearest_release_folder_identifies_a_file_and_a_container_never_does() {
             true,
             Some("Harbor.S01.1080p.WEB-DL"),
         ),
+        // A folder that only adds a revision still speaks for the file: it is a PROPER.
+        (
+            "Harbor.S01E01.1080p.WEB-DL.mkv",
+            "Harbor.1080p.PROPER",
+            false,
+            true,
+            Some("Harbor.1080p.PROPER"),
+        ),
         // An untitled file still needs the scanned folder's title.
         ("S01E02.mkv", "Harbor", false, false, Some("Harbor")),
         // A tracked scan names one download; its folder keeps speaking for every file.
