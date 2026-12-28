@@ -6,6 +6,9 @@ The UI uses dependency-free hash routing (`#/...`), implemented by the pure tabl
 | --- | --- |
 | `#/` (also empty, `#`) | Library |
 | `#/setup` | Setup wizard: folders, quality, download client, indexer. A new installation opens it once, when the hash is empty, no preferences are saved and the library is empty. Finishing the quality step or skipping saves preferences, so it does not open by itself again |
+| `#/tv/series`, `#/movies` | Library for one media type |
+| `#/tv/series/{id}`, `#/movies/{id}` | One title. Library titles link here |
+| `#/tv/series/scans/{id}`, `#/movies/scans/{id}` | One downloaded-folder scan, opened in the library's scan panel. Opening it never starts a scan |
 | `#/settings` | Settings index |
 | `#/settings/providers` | Providers (indexers and download clients) |
 | `#/settings/quality` | Quality definitions |

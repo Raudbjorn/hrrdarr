@@ -34,8 +34,10 @@
   let options = $state<ConsumerOptions>({});
   let titleId = $state(0),
     rootId = $state(0);
+  let writing = $state(false);
   let busy = $state(''),
     error = $state(''),
+    previewCode = $state(''),
     message = $state('');
   let pending = $state<'settings' | 'file' | null>(null);
   let reviewed = $state<{ target: ConsumerTarget; preview: ConsumerPreview } | null>(null);
@@ -84,6 +86,19 @@
 
   const title = $derived(titles?.items.find((row) => row.id === titleId));
   const root = $derived(roots?.items.find((row) => row.id === rootId));
+  const previewProblem = $derived.by(() => {
+    if (!title) return '';
+    const companion = !tv && (writer === 'roksbox' || writer === 'wdtv' || (writer === 'kodi' && movieFilename));
+    if (companion && title.statistics?.file_count === 0) {
+      const name = title.year ? `${title.title} (${title.year})` : title.title;
+      return `${labels[writer]} names this document after the movie file. ${name} has no file yet. Import one first.`;
+    }
+    const folder = title.path.replace(/\/+$/, '');
+    const parent = folder.slice(0, folder.lastIndexOf('/')) || '/';
+    if (root && (root.path.replace(/\/+$/, '') || '/') !== parent)
+      return `The title's folder is not directly inside ${root.path}. Choose ${parent}.`;
+    return '';
+  });
   const dirty = $derived(
     !!saved && (enabled !== saved.enabled || episodes !== saved.episode_mappings || !sameOptions(options, saved.options)),
   );
@@ -145,7 +160,7 @@
   }
   function changed() {
     reviewed = null;
-    message = error = '';
+    message = error = previewCode = '';
   }
   function readJobs(value: ConsumerJobs | undefined): ConsumerJobs | null {
     if (!value || !Number.isSafeInteger(value.pending) || !Array.isArray(value.failed)) return null;
@@ -158,8 +173,10 @@
   async function retry(owner?: number) {
     if (locked) return;
     busy = 'Queuing metadata writes again…';
-    error = message = '';
+    error = message = previewCode = '';
+    writing = true;
     const result = await retryConsumerJobs(domain, owner === undefined ? {} : { owner_id: owner });
+    writing = false;
     if (!result.ok) {
       busy = '';
       error = result.error;
@@ -233,11 +250,13 @@
     busy = 'Saving metadata settings…';
     changed();
     const revision = saved.revision;
+    writing = true;
     const result = await saveConsumer(
       domain,
       { enabled, episode_mappings: writer === 'plex' && episodes, options: { ...options }, revision },
       writer,
     );
+    writing = false;
     busy = '';
     if (!result.ok) {
       if (uncertainFailure(result)) pending = 'settings';
@@ -274,7 +293,7 @@
     );
   }
   async function preview() {
-    if (locked || dirty || !saved?.enabled || !title || !root || needsEpisode) return;
+    if (locked || dirty || !saved?.enabled || !title || !root || needsEpisode || previewProblem) return;
     const target: ConsumerTarget = {
       library_id: title.id,
       root_folder_id: root.id,
@@ -287,10 +306,10 @@
     const result = await previewConsumer(domain, target, writer);
     busy = '';
     if (!result.ok) {
-      error =
-        result.code === 'metadata_option_disabled'
-          ? "This writer's options turn that file off."
-          : 'Preview failed. Check the saved settings, title and parent folder. ' + result.error;
+      previewCode = result.code ?? '';
+      error = failures[previewCode] ?? (previewCode === 'metadata_option_disabled'
+        ? "This writer's options turn that file off."
+        : 'Could not preview this file. Reload metadata settings to check the current title and folder.');
       return;
     }
     if (!validPreview(result.data)) {
@@ -315,8 +334,10 @@
     )
       return;
     busy = 'Writing metadata file…';
-    message = error = '';
+    message = error = previewCode = '';
+    writing = true;
     const result = await writeConsumer(domain, { target, proof: preview.proof }, writer);
+    writing = false;
     busy = '';
     if (!result.ok) {
       if (uncertainFailure(result)) pending = 'file';
@@ -340,7 +361,7 @@
   async function check() {
     if (busy || !pending) return;
     busy = 'Checking saved state…';
-    message = error = '';
+    message = error = previewCode = '';
     try {
       const result = await listConsumers(domain);
       const settings = result.ok ? result.data?.consumers : null;
@@ -389,7 +410,7 @@
   });
 </script>
 
-<svelte:window onbeforeunload={event=>{if(dirty||pending||busy){event.preventDefault();event.returnValue='';}}} />
+<svelte:window onbeforeunload={event=>{if(dirty||pending||writing){event.preventDefault();event.returnValue='';}}} />
 
 <h1>Metadata</h1>
 <section class="surface" aria-label="Metadata files">
@@ -401,7 +422,10 @@
   </div>
   {#if busy}<p role="status">{busy}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error}
+    <p role="alert">{error}</p>
+    {#if previewCode}<details><summary>Technical details</summary><code>{previewCode}</code></details>{/if}
+  {/if}
   {#if pending}
     <p role="alert">The {pending} write is unconfirmed. Check its outcome before another change.</p>
     <button disabled={!!busy} onclick={check}>Check metadata outcome</button>
@@ -484,7 +508,8 @@
             <button disabled={roots.offset+roots.limit>=roots.total} onclick={()=>load(domain,titles!.offset,roots!.offset+roots!.limit)}>Next roots</button>
           </div>
         {/if}
-        <button disabled={!title||!root||needsEpisode} onclick={preview}>Preview metadata file</button>
+        {#if previewProblem}<p role="status">{previewProblem}</p>{/if}
+        <button disabled={!title||!root||needsEpisode||!!previewProblem} onclick={preview}>Preview metadata file</button>
         {#if reviewed}
           <h3>{reviewed.preview.file_name}</h3>
           <pre>{reviewed.preview.content}</pre>

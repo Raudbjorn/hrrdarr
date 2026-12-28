@@ -165,7 +165,7 @@ pub(crate) async fn submit(
         request_id,
         source,
         target,
-        release,
+        mut release,
     } = input;
     let source = source.normalize()?;
     let valid = match &target {
@@ -223,6 +223,7 @@ pub(crate) async fn submit(
         .await?
         .ok_or_else(bad)?;
     let fingerprint = digest(release.guid.as_bytes());
+    release.title = crate::text::show_direction_controls(&release.title).into_owned();
     let title = release.title.clone();
     let release = release.into_release(source.media_type, protocol, &config.get::<String>(0)?)?;
     let mut operation = crate::search::operation_evidence(&db)

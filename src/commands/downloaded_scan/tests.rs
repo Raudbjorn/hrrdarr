@@ -749,6 +749,21 @@ fn the_nearest_release_folder_identifies_a_file_and_a_container_never_does() {
             true,
             Some("Harbor.1080p.PROPER"),
         ),
+        // It does so from inside a scanned container too, but a category folder never does.
+        (
+            "Harbor.1080p.PROPER/Harbor.S01E01.1080p.WEB-DL.mkv",
+            "downloads",
+            false,
+            true,
+            Some("Harbor.1080p.PROPER"),
+        ),
+        (
+            "Series.1080p/Harbor.S01E01.1080p.WEB-DL.mkv",
+            "downloads",
+            false,
+            true,
+            None,
+        ),
         // An untitled file still needs the scanned folder's title.
         ("S01E02.mkv", "Harbor", false, false, Some("Harbor")),
         // A tracked scan names one download; its folder keeps speaking for every file.
@@ -769,7 +784,14 @@ fn the_nearest_release_folder_identifies_a_file_and_a_container_never_does() {
         ),
     ] {
         assert_eq!(
-            release_folder(relative, Some(root), tracked, titled, true).as_deref(),
+            release_folder(
+                relative,
+                Some(root),
+                tracked,
+                titled.then_some("Harbor"),
+                true
+            )
+            .as_deref(),
             expected,
             "{root}/{relative}"
         );

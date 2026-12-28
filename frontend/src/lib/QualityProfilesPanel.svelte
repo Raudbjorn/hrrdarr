@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload, confirmation } from './confirmation';
   import { onMount } from 'svelte';
   import type { MediaDomain, QualityProfilePage, QualityProfileInput, QualityDefinition, CustomFormat, CustomFormatChoice, QualityProfileLeafInput } from './api.generated';
   import type { SettingsWriteState } from './api';
@@ -98,6 +99,7 @@
   }
   onMount(() => { void load(); return () => { alive = false; ++epoch; }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-label="Quality profiles" class="profiles">
   <h2>Quality profiles</h2>
@@ -159,7 +161,7 @@
         {#if id !== null}<button type="button" onclick={() => deleting=true}>Delete profile</button>{/if}
       </fieldset>
     </form>
-    {#if deleting}<div role="group" aria-label="Confirm profile deletion"><p>Delete quality profile “{savedName}”? This cannot be undone. Assigned profiles cannot be deleted.</p><button disabled={busy || loading || uncertain || stale || relatedWrites[domain]!=='idle'} onclick={remove}>Confirm delete profile</button><button disabled={busy || loading} onclick={() => deleting=false}>Cancel deletion</button></div>{/if}
+    {#if deleting}<div role="group" aria-label="Confirm profile deletion" {@attach confirmation(()=>{if(!busy&&!loading)deleting=false;})}><p>Delete quality profile “{savedName}”? This cannot be undone. Assigned profiles cannot be deleted.</p><button disabled={busy || loading || uncertain || stale || relatedWrites[domain]!=='idle'} onclick={remove}>Confirm delete profile</button><button disabled={busy || loading} onclick={() => deleting=false}>Cancel deletion</button></div>{/if}
     {#if dirty}<p role="status">Unsaved changes</p>{/if}
   {/if}
 </section>
@@ -175,5 +177,5 @@
   <label>Move {title(quality)} to <select aria-label={`Move ${title(quality)} to`} value="" onchange={event=>{if(event.currentTarget.value){moveLeaf(draft!,index,child,event.currentTarget.value);dirty=true;}}}><option value="">Choose destination</option>{#if child !== null}<option value="root">Top level (end)</option>{/if}{#each draft?.roots ?? [] as target,targetIndex}{#if target.item.kind==='group' && targetIndex!==index}<option value={target.key}>{target.item.name}</option>{/if}{/each}</select></label>
 {/snippet}
 <style>
-  .profiles{max-width:1100px;margin:1rem auto}label{display:block;margin:.5rem 0}button{margin:.2rem}input,select{margin-left:.4rem}fieldset{border:1px solid #777;padding:1rem;margin:.7rem 0}.quality-row{padding:.6rem;border-bottom:1px solid #777}.sizes{display:flex;flex-wrap:wrap;gap:.6rem}.sizes label{display:inline-block}[role=alert]{color:#b42318}
+  .profiles{max-width:1100px;margin:1rem auto}label{display:block;margin:.5rem 0}button{margin:.2rem}input,select{margin-left:.4rem}fieldset{border:1px solid #777;padding:1rem;margin:.7rem 0}.quality-row{padding:.6rem;border-bottom:1px solid #777}.sizes{display:flex;flex-wrap:wrap;gap:.6rem}.sizes label{display:inline-block}[role=alert]{color:var(--danger, #b42318)}
 </style>

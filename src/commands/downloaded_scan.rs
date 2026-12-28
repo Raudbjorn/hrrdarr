@@ -1747,14 +1747,15 @@ fn owner_key(raw: &str, tv: bool) -> (String, Option<i64>) {
 /// The folder name that identifies the release of one nested file.
 ///
 /// A tracked scan names one download, so its scanned folder speaks for every file. Otherwise the
-/// nearest folder naming a release does, up to and including the scanned folder. A scanned folder
+/// nearest folder naming a release, or adding a quality or revision to the file's own title, does,
+/// up to and including the scanned folder. A scanned folder
 /// that is only a container (`downloads`) identifies nothing, except as the last resort for a
 /// file whose own name has no title.
 fn release_folder(
     relative_path: &str,
     root: Option<&str>,
     tracked: bool,
-    titled: bool,
+    file_title: Option<&str>,
     tv: bool,
 ) -> Option<String> {
     let strip = |name: &str| {
@@ -1764,14 +1765,14 @@ fn release_folder(
             .to_owned()
     };
     if !tracked
-        && let Some(nearest) = relative_path
-            .rsplit('/')
-            .skip(1)
-            .find(|name| parser::names_release(&strip(name), tv))
+        && let Some(nearest) = relative_path.rsplit('/').skip(1).find(|name| {
+            let name = strip(name);
+            parser::names_release(&name, tv) || parser::adds_release_facts(&name, file_title, tv)
+        })
     {
         return Some(nearest.to_owned());
     }
-    root.filter(|root| tracked || !titled || !parser::plain_folder(&strip(root), tv))
+    root.filter(|root| tracked || file_title.is_none() || !parser::plain_folder(&strip(root), tv))
         .map(str::to_owned)
 }
 fn entry_kind_text(kind: Kind) -> &'static str {
@@ -1906,14 +1907,17 @@ async fn discover(
             items.push(item);
             continue;
         }
-        let titled = parser::parse_downloaded(stem, tv).is_ok_and(|p| !p.parsed.title.is_empty());
+        let file_title = parser::parse_downloaded(stem, tv)
+            .ok()
+            .map(|p| p.parsed.title)
+            .filter(|title| !title.is_empty());
         // A file source has no identity-bearing folder.
         if item.source_path != claim.path {
             item.folder = release_folder(
                 &item.relative_path,
                 folder_root.as_deref(),
                 tracking.is_some(),
-                titled,
+                file_title.as_deref(),
                 tv,
             );
         }
@@ -1922,7 +1926,7 @@ async fn discover(
         let authority = if let Some(r) = &tracking {
             r.authority(claim.media)
         } else {
-            let identified = if titled {
+            let identified = if file_title.is_some() {
                 Ok(stem.to_owned())
             } else {
                 item.folder.clone().ok_or("missing_owner_identification")

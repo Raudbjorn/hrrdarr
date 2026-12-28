@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import type { ColonReplacement, MediaDomain, MovieNamingConfig, MovieNamingUpdate, TvNamingConfig, TvNamingUpdate, TvNamingExamples, MultiEpisodeNamingExample } from './api.generated';
   import { getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from './api';
@@ -61,7 +62,8 @@
   }
   function changeDomain(next: MediaDomain) {
     if (busy || loading || domain === next) return;
-    domain = next; void load();
+    if ((dirty || uncertain) && !window.confirm('Discard unsaved naming changes?')) return;
+    dirty = false; domain = next; void load();
   }
 
   function schedulePreview() { clearTimeout(previewTimer); ++previewVersion; multiExamples = []; previewTimer = setTimeout(() => void loadPreview(), 400); }
@@ -148,6 +150,7 @@
 
   onMount(() => { alive = true; void load(); return () => { alive = false; ++loadVersion; ++previewVersion; clearTimeout(previewTimer); }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-labelledby="naming-heading" class="naming-panel">
   <div class="heading">
@@ -261,11 +264,11 @@
   .heading{display:flex;justify-content:space-between;align-items:start;gap:1rem;flex-wrap:wrap}
   .conflict{border-left:3px solid #a12637;padding:.8rem;background:#fff0f2;margin:1rem 0}
   .conflict button{margin-top:.5rem}
-  .preview{margin:0 0 .8rem;font-size:.85rem;color:#245ba8;min-height:1.2em}
-  .preview-status{font-size:.85rem;color:#596b7b;min-height:1.2em}
+  .preview{margin:0 0 .8rem;font-size:.85rem;color:var(--link, #245ba8);min-height:1.2em}
+  .preview-status{font-size:.85rem;color:var(--muted, #596b7b);min-height:1.2em}
   .multi-examples dt{font-weight:600;margin-top:.6rem;font-size:.85rem}
   .multi-examples dd{margin:.2rem 0 .8rem;overflow-wrap:anywhere;font-size:.85rem}
-  .muted{font-size:.85rem;color:#596b7b}
+  .muted{font-size:.85rem;color:var(--muted, #596b7b)}
   .token-reference{margin-top:2rem;background:#fff;border:1px solid #cbd5de;padding:1rem}
   .token-reference summary{cursor:pointer;font-weight:600}
   .token-reference h2{font-size:.95rem;margin:1rem 0 .3rem}

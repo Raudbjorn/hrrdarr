@@ -24,9 +24,7 @@ const errors=[],external=[],writes=[],reconciliations=[],overlays=[];
 const reconcilePath='/api/v1/manual-import/commands/reconcile';
 const retainedParents=new Map();
 page.on('pageerror',error=>errors.push(error.message));
-let expectedLegacyBeforeUnload=false;
 page.on('dialog',dialog=>{
- if(expectedLegacyBeforeUnload&&dialog.type()==='beforeunload'){expectedLegacyBeforeUnload=false;void dialog.accept();return;}
  errors.push(`Unexpected ${dialog.type()} dialog: ${dialog.message()}`);void dialog.dismiss();
 });
 page.on('request',request=>{
@@ -141,11 +139,10 @@ async function oldReceiptRefresh(operation){
  });
  let timeout;
  try{
-  // The retained authorized entry deliberately warns before this explicit migration reload.
-  expectedLegacyBeforeUnload=true;
+  // A stored receipt survives the reload without an unsaved-draft warning.
   // Restoring a retained receipt opens the panel automatically. Clicking its
   // summary here would hide the readback whose freshness we are verifying.
-  try{await page.reload();await manual.waitFor();}finally{expectedLegacyBeforeUnload=false;}
+  await page.reload();await manual.waitFor();
   await Promise.race([held,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error('Saved receipt reconciliation did not enter gate')),10000);})]);
   await row.getByText('Check status before authorizing this operation. Saved receipts never restore action freshness.',{exact:true}).waitFor();
   assert.equal(await row.getByRole('button',{name:'Resume import',exact:true}).count(),0);
@@ -167,14 +164,14 @@ async function completedOverlay(operation){
  // is malformed. Preserve the identity, invalidate actions and reject the observation.
  await manual.getByRole('alert').filter({hasText:'Reconciliation operation target or status is invalid.'}).waitFor();
  await row.getByText('Check status before authorizing this operation. Saved receipts never restore action freshness.',{exact:true}).waitFor();
- assert.equal(await row.getByRole('button',{name:'Prepare another import',exact:true}).count(),0,'An invalid projection cannot authorize forgetting recovery identity');
+ assert.equal(await row.getByRole('button',{name:'Dismiss receipt',exact:true}).count(),0,'An invalid projection cannot authorize forgetting recovery identity');
  assert.equal(await row.getByRole('button',{name:'Resume import',exact:true}).count(),0);
  assert.equal(await row.getByRole('button',{name:'Execute import',exact:true}).count(),0);
  assert.equal(await row.getByText(/denied access|unresolved evidence|previous import attempt/).count(),0);
  assert.equal(writes.length,count,'Malformed completion must not authorize any mutation');
  assert.equal((await receipt(operation.id)).operationId,operation.id);
  const actual=await get(`/api/v1/imports/${operation.id}`);assert.equal(actual.status,'complete');assert.equal(actual.path_failure_code,null);assert.equal(actual.recovery_required,false);
- await page.unroute(match);await manualRead();await ready(row.getByRole('button',{name:'Prepare another import',exact:true}));
+ await page.unroute(match);await manualRead();await ready(row.getByRole('button',{name:'Dismiss receipt',exact:true}));
  overlays.push('Manual read-only reconciliation: contradictory completed recovery projection rejected; identity retained and every action fenced, no effects');
 }
 async function processingProjectionOverlays(owners,operations){
@@ -192,15 +189,17 @@ async function processingProjectionOverlays(owners,operations){
  for(const domain of ['tv','movies']){
   await ready(activity.getByLabel('Refresh media'));await activity.getByLabel('Refresh media').selectOption(domain);
   await processing.getByText('This import attempt has unresolved evidence. Check status before another action; this does not establish a specific filesystem failure.',{exact:true}).waitFor();
-  assert.equal(await processing.getByRole('button',{name:/^Resume import /}).count(),0);
+  assert.equal(await processing.getByRole('button',{name:/^Resume import of /}).count(),0);
   rows.set(domain,{...rows.get(domain),recovery_required:true});await read();
-  await ready(processing.getByRole('button',{name:`Resume import ${operations[domain].id}`,exact:true}));
+  // The button names the title (#326); its operation ID stays in the row.
+  await processing.getByText(`Import ${operations[domain].id}:`,{exact:false}).waitFor();
+  await ready(processing.getByRole('button',{name:/^Resume import of /}));
   await processing.getByText('The previous import attempt has no confirmed outcome. Check retained files and explicitly resume the same operation when ready.',{exact:true}).waitFor();
   rows.set(domain,{...rows.get(domain),resume_requested:true});await read();
   await processing.getByText('Resume requested; waiting for an import worker. The same operation will continue.',{exact:true}).waitFor();
-  assert.equal(await processing.getByRole('button',{name:/^Resume import /}).count(),0);
+  assert.equal(await processing.getByRole('button',{name:/^Resume import of /}).count(),0);
   rows.set(domain,{...rows.get(domain),status:'imported',import_phase:'complete',resume_requested:false,path_failure_code:'source_denied_precommit'});await read();
-  assert.equal(await processing.getByRole('button',{name:/^Resume import /}).count(),0);
+  assert.equal(await processing.getByRole('button',{name:/^Resume import of /}).count(),0);
   assert.equal(await processing.getByText(/denied access|unresolved evidence|previous import attempt/).count(),0);
  }
  assert.equal(writes.length,count,'Synthetic processing projections must never trigger an import/recovery write');
@@ -213,7 +212,7 @@ try{
  const owners={},operations={};
  for(const domain of ['tv','movies']){
   await navigate(page, 'Library');
-  if(domain==='movies'){await manualRow(operations.tv.id).getByRole('button',{name:'Prepare another import',exact:true}).click();assert.equal(await manualRow(operations.tv.id).count(),0);}
+  if(domain==='movies'){await manualRow(operations.tv.id).getByRole('button',{name:'Dismiss receipt',exact:true}).click();assert.equal(await manualRow(operations.tv.id).count(),0);}
   owners[domain]=await add(domain);await enableCdh(domain);
   if(domain==='tv')await page.getByRole('button',{name:'Import Pilot',exact:true}).click();
   const parent=join(scratch,`path-diagnostic-${domain}`),hidden=join(scratch,`path-diagnostic-${domain}-retained`);
@@ -252,7 +251,7 @@ try{
   }
   const completedReply=page.waitForResponse(response=>new URL(response.url()).pathname===executePath&&response.request().method()==='POST');
   await row.getByRole('button',{name:'Resume import',exact:true}).click();assert.equal((await completedReply).status(),200);
-  await ready(row.getByRole('button',{name:'Prepare another import',exact:true}));
+  await ready(row.getByRole('button',{name:'Dismiss receipt',exact:true}));
   const complete=await get(`/api/v1/imports/${id}`);assert.equal(complete.id,id);assert.equal(complete.status,'complete');assert.equal(complete.path_failure_code,null);assert.equal(complete.recovery_required,false);
   assert.equal((await receipt(id)).operationId,id);assert.deepEqual(await readFile(destination),original);assert.deepEqual(await readFile(source),original);
   assert.equal(writes.filter(([,path])=>path===executePath).length-before,2,'Only explicit failure and explicit recovery may execute this operation');
@@ -261,8 +260,8 @@ try{
  }
  // Retire the final completed browser identity before unrelated processing projections.
  await navigate(page, 'Library');
- await ready(manualRow(operations.movies.id).getByRole('button',{name:'Prepare another import',exact:true}));
- await manualRow(operations.movies.id).getByRole('button',{name:'Prepare another import',exact:true}).click();
+ await ready(manualRow(operations.movies.id).getByRole('button',{name:'Dismiss receipt',exact:true}));
+ await manualRow(operations.movies.id).getByRole('button',{name:'Dismiss receipt',exact:true}).click();
  assert.equal(await manualRow(operations.movies.id).count(),0);
  await processingProjectionOverlays(owners,operations);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);

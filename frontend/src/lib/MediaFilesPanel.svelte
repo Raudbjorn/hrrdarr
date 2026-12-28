@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   import { onDestroy, untrack } from 'svelte';
   import ExtraFilesPanel from './ExtraFilesPanel.svelte';
   import type { ApiPage, FilePatch, FileResource, MediaDomain } from './api.generated';
@@ -27,8 +28,7 @@
   let attempted = $state<{ ids: number[]; patch: FilePatch } | null>(null), reconciled = $state(false);
   let seenRefresh = $state(0);
   // Deletion: confirmation is bound to the owner whose files were prepared.
-  let confirming = $state<{ owner: Owner; ids: number[]; paths: string[]; plan: DeletionPlan } | null>(null), deleting = $state(false), preparing = $state(false);
-  let confirmButton = $state<HTMLButtonElement | null>(null);
+  let confirming = $state<{ owner: Owner; ids: number[]; paths: string[]; opener: HTMLButtonElement; plan: DeletionPlan } | null>(null), deleting = $state(false), preparing = $state(false);
   const stale = $derived(refreshVersion !== seenRefresh);
   let alive = true, epoch = 0, seenDiscard = -1, wasActive = false;
   const dirty = $derived(Object.values(actions).some(action => action !== 'keep'));
@@ -39,7 +39,6 @@
     ...(owner?.domain === 'tv' ? [{ key: 'release_type' as const, label: 'Release type' }] : [{ key: 'edition' as const, label: 'Edition' }]),
   ]);
   $effect(() => onwrite(busy || deleting || preparing || confirming ? 'busy' : uncertain ? 'uncertain' : 'idle'));
-  $effect(() => { if (confirming && confirmButton) confirmButton.focus(); });
   $effect(() => ondirty(dirty));
   $effect(() => {
     if (stale && owner && same(owner, target) && active && !editing.length && !dirty && !loading && !busy && !uncertain && relatedWrite === 'idle' && !error)
@@ -188,7 +187,7 @@
     clearDraft(); notice = 'Current metadata retained. Select files to start a new edit.';
   }
   function closeEdit() { if (!locked && discard()) { clearDraft(); error = ''; } }
-  async function askDelete(files: FileResource[]) {
+  async function askDelete(opener: HTMLButtonElement, files: FileResource[]) {
     if (!owner || locked || editing.length || !files.length || files.length > MAX_DELETE_FILES) return;
     const captured = { ...owner }, token = ++epoch; preparing = true; error = ''; notice = '';
     const settings = await getRecycleBin(captured.domain);
@@ -197,7 +196,7 @@
     if (!settings.ok) { error = `Recycle bin settings could not be read, so nothing will be deleted. ${settings.error}`; return; }
     if (settings.data.media_type !== captured.domain) { error = 'Recycle bin settings did not match this media type; nothing will be deleted.'; return; }
     const ids = files.map(file => file.id);
-    confirming = { owner: captured, ids, paths: files.map(file => file.path), plan: deletionPlan(settings.data, ids) };
+    confirming = { opener, owner: captured, ids, paths: files.map(file => file.path), plan: deletionPlan(settings.data, ids) };
   }
   function cancelDelete() { if (!deleting) { confirming = null; notice = 'Deletion cancelled; nothing was changed.'; } }
   async function confirmDelete() {
@@ -286,11 +285,11 @@
           <td>{qualityLabel(file)}<br />{languageLabel(file.languages)}
             {#if file.quality_cutoff_not_met !== null}<br />{file.quality_cutoff_not_met ? 'Below quality cutoff' : 'Quality cutoff met'}{/if}
           </td>
-          <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={() => askDelete([file])}>Delete file {file.id}</button></td>
+          <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDelete(event.currentTarget, [file])}>Delete file {file.id}</button></td>
         </tr>{:else}<tr><td colspan="4">No file records for this library item.</td></tr>{/each}
       </tbody></table></div>
       <div class="actions"><button type="button" disabled={locked || !catalogs || !selected.length} onclick={() => begin(page!.items.filter(file => selected.includes(file.id)))}>Edit selected files ({selected.length})</button>
-        <button type="button" class="danger" disabled={locked || editing.length > 0 || !selected.length || selected.length > MAX_DELETE_FILES} onclick={() => askDelete(page!.items.filter(file => selected.includes(file.id)))}>Delete selected files ({selected.length})</button>
+        <button type="button" class="danger" disabled={locked || editing.length > 0 || !selected.length || selected.length > MAX_DELETE_FILES} onclick={event => askDelete(event.currentTarget, page!.items.filter(file => selected.includes(file.id)))}>Delete selected files ({selected.length})</button>
         <button type="button" disabled={locked || offset === 0} onclick={() => changePage(Math.max(0, offset - 25))}>Previous files</button>
         <button type="button" disabled={locked || offset + 25 >= page.total} onclick={() => changePage(offset + 25)}>Next files</button></div>
     {/if}
@@ -298,11 +297,11 @@
     {#if deleting}<p role="status">Deleting files… Cross-device recycling copies and verifies each file and can take a while.</p>{/if}
     {#if confirming}
       <div class="confirm" role="alertdialog" aria-modal="false" aria-labelledby="file-delete-title" aria-describedby="file-delete-detail" tabindex="-1"
-        onkeydown={event => { if (event.key === 'Escape') { event.preventDefault(); cancelDelete(); } }}>
+        {@attach confirmation(cancelDelete, confirming.opener)}>
         <h3 id="file-delete-title">{confirming.plan.title}</h3>
         <p id="file-delete-detail">{confirming.plan.detail}</p>
         <ul aria-label="Files to delete">{#each confirming.paths as path, index (confirming.ids[index])}<li>File {confirming.ids[index]}: <span class="path">{path}</span></li>{/each}</ul>
-        <div class="actions"><button type="button" class="danger" bind:this={confirmButton} disabled={deleting} onclick={confirmDelete}>{confirming.plan.confirm}</button><button type="button" disabled={deleting} onclick={cancelDelete}>Cancel deletion</button></div>
+        <div class="actions"><button type="button" class="danger" disabled={deleting} onclick={confirmDelete}>{confirming.plan.confirm}</button><button type="button" disabled={deleting} onclick={cancelDelete}>Cancel deletion</button></div>
       </div>
     {/if}
     {#if inspected}
@@ -356,5 +355,5 @@
 </section>
 
 <style>
-  section{margin-block:1.5rem}h2,h3{overflow-wrap:anywhere}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:.65rem;border-bottom:1px solid #cbd5de}td .path{display:block;overflow-wrap:anywhere;max-width:28rem}td button{display:block;margin-bottom:.4rem}.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}fieldset{min-width:0;border:1px solid #cbd5de;padding:1rem;margin-block:1rem}.field{padding-block:.75rem;border-bottom:1px solid #cbd5de}label{display:grid;gap:.35rem;margin-block:.5rem}.check{display:flex;align-items:center;gap:.5rem}.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.2rem .8rem}input:not([type=checkbox]),select{width:100%;max-width:32rem;min-width:0;box-sizing:border-box}dl{display:grid;grid-template-columns:minmax(8rem,1fr) 3fr;gap:.5rem}dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}p{overflow-wrap:anywhere}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637}.confirm{border:2px solid #a12637;padding:1rem;background:#fff7f8}.confirm .path{overflow-wrap:anywhere}.danger{color:#a12637}button,select{min-height:2.5rem}@media(max-width:600px){dl{grid-template-columns:1fr}dd{margin-bottom:.5rem}fieldset{padding:.65rem}.choices{grid-template-columns:1fr}}
+  section{margin-block:1.5rem}h2,h3{overflow-wrap:anywhere}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:.65rem;border-bottom:1px solid #cbd5de}td .path{display:block;overflow-wrap:anywhere;max-width:28rem}td button{display:block;margin-bottom:.4rem}.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}fieldset{min-width:0;border:1px solid #cbd5de;padding:1rem;margin-block:1rem}.field{padding-block:.75rem;border-bottom:1px solid #cbd5de}label{display:grid;gap:.35rem;margin-block:.5rem}.check{display:flex;align-items:center;gap:.5rem}.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.2rem .8rem}input:not([type=checkbox]),select{width:100%;max-width:32rem;min-width:0;box-sizing:border-box}dl{display:grid;grid-template-columns:minmax(8rem,1fr) 3fr;gap:.5rem}dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}p{overflow-wrap:anywhere}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:var(--danger, #a12637)}.confirm{border:2px solid #a12637;padding:1rem;background:#fff7f8}.confirm .path{overflow-wrap:anywhere}.danger{color:var(--danger, #a12637)}button,select{min-height:2.5rem}@media(max-width:600px){dl{grid-template-columns:1fr}dd{margin-bottom:.5rem}fieldset{padding:.65rem}.choices{grid-template-columns:1fr}}
 </style>

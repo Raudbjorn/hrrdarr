@@ -91,7 +91,8 @@ try {
   await button(seasons,'Save season changes (3)').waitFor();
   assert.ok(await button(detail,'Season 1: monitored').isDisabled(),
     'An individual season edit must not overwrite a pending mixed selection');
-  const other=collection.getByRole('button',{name:/^Calendar Daily/});
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  const other=collection.getByRole('link',{name:/^Calendar Daily/});
   let discard='';
   page.once('dialog',async dialog=>{discard=dialog.message();await dialog.dismiss();});
   await other.click();
@@ -127,7 +128,7 @@ try {
   await other.click();
   assert.equal(confirmed,'Discard unsaved season changes?');
   await detail.getByRole('heading',{name:'Calendar Daily',exact:true}).waitFor();
-  await collection.getByRole('button',{name:/^Calendar Harbor/}).click();
+  await collection.getByRole('link',{name:/^Calendar Harbor/}).click();
   await detail.getByText('Edit multiple seasons',{exact:true}).press('Enter');
   assert.ok(await button(seasons,'Reset changes').isDisabled());
 

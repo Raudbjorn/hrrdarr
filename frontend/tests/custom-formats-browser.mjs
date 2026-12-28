@@ -189,6 +189,11 @@ try {
     assert.equal((await (await page.request.get(`${origin}/api/v1/${media}/custom-formats`)).json()).length,before);
     await panel.getByRole('button',{name:'Save custom format',exact:true}).click();
     await panel.getByText('Custom format saved.',{exact:true}).waitFor();
+    // Saving the form must not silently discard a separate rejected paste on the next domain switch.
+    assert.equal(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true}))),true);
+    await panel.getByText('Import or export JSON',{exact:true}).click();
+    await panel.getByLabel('Custom format JSON',{exact:true}).fill('');
+    assert.equal(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true}))),false);
     const saved=(await (await page.request.get(`${origin}/api/v1/${media}/custom-formats`)).json()).find(f=>f.name===`Community ${media}`);
     assert.equal(saved.include_when_renaming,false);assert.equal(saved.media_type,media);assert.notEqual(saved.id,123);assert.equal(JSON.stringify(saved).includes('private'),false);assert.equal(JSON.stringify(saved).includes('trash_'),false);
     assert.equal(saved.specifications[0].condition.pattern,'edited-community');assert.equal(saved.specifications[0].required,true);assert.equal(saved.specifications[0].negate,true);
