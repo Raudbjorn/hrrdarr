@@ -544,7 +544,7 @@ impl Auth {
             .iter()
             .position(|s| bool::from(s.token.as_bytes().ct_eq(supplied.as_bytes())))?;
         let s = &sessions[i];
-        // Cookies span ports. Require the tab's separate proof even for status and reads.
+        // Cookies span ports. Require the browser's separate proof even for status and reads.
         let mut proofs = headers.get_all("x-csrf-token").iter();
         if !bool::from(proofs.next()?.as_bytes().ct_eq(s.csrf.as_bytes()))
             || proofs.next().is_some()

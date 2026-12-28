@@ -36,7 +36,7 @@ try {
     const heading = name => page.getByRole('heading', { level: 1, name, exact: true }).waitFor();
     const alert = text => page.getByRole('alert').filter({ hasText: text }).waitFor();
     const shot = name => shots ? page.screenshot({ path: join(shots, name + '.png'), fullPage: true }) : undefined;
-    const read = path => page.evaluate(async path => (await fetch(path, { headers: { 'X-CSRF-Token': sessionStorage.getItem('hrrdarr.session-proof') } })).json(), path);
+    const read = path => page.evaluate(async path => (await fetch(path, { headers: { 'X-CSRF-Token': localStorage.getItem('hrrdarr.session-proof') } })).json(), path);
 
     step('sign up and land in the wizard');
     await page.goto(origin + '/');
@@ -246,7 +246,7 @@ try {
 
     step('suggest the folder the saved format gives the title');
     const status = await page.evaluate(async () => {
-      const headers = { 'X-CSRF-Token': sessionStorage.getItem('hrrdarr.session-proof'), 'Content-Type': 'application/json' };
+      const headers = { 'X-CSRF-Token': localStorage.getItem('hrrdarr.session-proof'), 'Content-Type': 'application/json' };
       const naming = await (await fetch('/api/v1/movies/config/naming', { headers })).json();
       const body = JSON.stringify({ ...naming, movie_folder_format: '{Release Year} {Movie Title}' });
       return (await fetch('/api/v1/movies/config/naming', { method: 'PUT', headers, body })).status;

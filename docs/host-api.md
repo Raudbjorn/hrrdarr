@@ -44,6 +44,12 @@ the right password. At most two passwords are checked at once, which bounds the 
 client spending its budget does not affect other clients; if the operator is still locked out,
 use the local reset described in the README.
 
+The proof (`csrf_token` in the sign-in response) is kept in the browser's `localStorage`, under a
+key that includes the URL base. Every tab of the same address uses it, so a link opened in a new
+tab is signed in, and signing in or out in one tab applies to the others. Cookies ignore ports, so
+another service on the same host can receive the session cookie; it cannot read this storage, and
+the cookie alone is refused.
+
 ### Changing the administrator account
 
 **Settings > General > Authentication** changes the username, the password or both while signed
@@ -451,8 +457,8 @@ The plan retains “System parity includes authentication/API keys and host sett
 The installed browser sends an HttpOnly cookie and the separate `X-CSRF-Token`
 returned by setup or login. Every session request requires both, including status,
 artwork and downloads. A cookie alone yields public status. Mutations also require
-the approved Origin. The browser stores the proof in sessionStorage for its origin
-and tab, clears it on sign-out or expiry, and sends it only to the same origin.
+the approved Origin. The browser stores the proof in localStorage for its origin
+and URL base, clears it on sign-out or expiry, and sends it only to the same origin.
 If storage is disabled the proof lives in memory until reload.
 
 Installed setup, login, logout and preference persistence are covered by

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import App from './App.svelte';
-  import { authStatus, enableInstalledSession, rememberSessionProof, resumeInstalledSession, getUiSettings, resetOwner, setupOwner, signIn, signInBasic, signOut, startOidc } from './lib/api';
+  import { authStatus, enableInstalledSession, forgetSessionProof, getUiSettings, pendingProof, rememberPendingProof, sessionProofKey, sharedProof, shareSessionProof, resetOwner, setupOwner, signIn, signInBasic, signOut, startOidc } from './lib/api';
   import type { AuthStatus } from './lib/api.generated';
   import { onReconnect, watchConnection } from './lib/connection';
 
@@ -32,14 +32,28 @@
     (recovering ? resetField : usernameField)?.focus();
   }
 
-  function expire() {
-    rememberSessionProof(null);
+  function expire(reason = 'Your session ended.') {
     ++generation;
     initialSettings = undefined;
     stage = 'login';
     busy = false;
     password = setupToken = '';
-    message = 'Your session ended. Sign in again, then check any pending changes before trying them again.';
+    message = reason + ' Sign in again, then check any pending changes before trying them again.';
+  }
+
+  const ended = () => expire();
+
+  // The tabs of this browser share one session. Follow a sign-in or sign-out made in another tab.
+  function sessionChanged(event: StorageEvent) {
+    if (!installed || (event.key !== null && event.key !== sessionProofKey())) return;
+    const proof = sharedProof();
+    const inside = stage === 'ready' || stage === 'loading';
+    if (proof && inside) enableInstalledSession(proof, ended);
+    else if (proof && stage === 'login' && !busy) void check();
+    else if (!proof && inside) {
+      enableInstalledSession(null, ended);
+      expire('Your session ended in another tab.');
+    }
   }
 
   function loadPreferences() {
@@ -60,7 +74,7 @@
   }
 
   function unavailable(reason: string) {
-    enableInstalledSession(null, expire);
+    enableInstalledSession(null, ended);
     stage = 'unavailable';
     message = reason;
   }
@@ -72,12 +86,11 @@
     if (status?.configured === true && status.authenticated === true && typeof status.username === 'string' &&
         status.username.trim() && typeof status.csrf_token === 'string' && status.csrf_token.trim()) {
       username = status.username;
-      rememberSessionProof(status.csrf_token);
-      enableInstalledSession(status.csrf_token, expire);
+      shareSessionProof(status.csrf_token);
+      enableInstalledSession(status.csrf_token, ended);
       loadPreferences();
     } else if (status?.authenticated === false && typeof status.configured === 'boolean') {
-      rememberSessionProof(null);
-      enableInstalledSession(null, expire);
+      enableInstalledSession(null, ended);
       stage = status.configured ? 'login' : 'setup';
     } else {
       unavailable('The server returned an invalid sign-in status.');
@@ -89,9 +102,17 @@
     message = '';
     const oidcFailed = location.search === '?signin=oidc-failed';
     if (oidcFailed) history.replaceState(history.state, '', location.pathname + location.hash);
-    resumeInstalledSession(expire);
-    const result = await authStatus();
-    if (result.ok) {
+    // Returning from the identity provider, this tab holds the proof of the new session.
+    const proofs = [...new Set([pendingProof(), sharedProof()])].filter(proof => proof !== null);
+    let result;
+    for (const proof of proofs.length ? proofs : [null]) {
+      enableInstalledSession(proof, ended);
+      result = await authStatus();
+      if (!result.ok || result.data?.authenticated !== false) break;
+      forgetSessionProof(proof);
+    }
+    if (result?.ok) {
+      rememberPendingProof(null);
       enter(result.data);
       if (oidcFailed && result.data?.configured && result.data.authenticated === false) {
         message = 'OpenID Connect sign-in did not finish. Try again or sign in with your local account.';
@@ -153,7 +174,7 @@
     if (!result.ok || url?.protocol !== 'https:' || url.username || url.password ||
         typeof result.data.csrf_token !== 'string' || !result.data.csrf_token.trim()) {
       message = 'Could not start OpenID Connect. Try again or sign in with your local account.';
-    } else if (!rememberSessionProof(result.data.csrf_token)) {
+    } else if (!rememberPendingProof(result.data.csrf_token)) {
       message = 'OpenID Connect requires tab storage. Allow it or sign in with your local account.';
     } else {
       location.assign(url.href);
@@ -166,8 +187,12 @@
     stage = 'leaving';
     initialSettings = undefined;
     username = '';
+    const proof = sharedProof();
     const result = await signOut();
-    if (result.ok && result.data?.authenticated === false) enter(result.data);
+    if (result.ok && result.data?.authenticated === false) {
+      forgetSessionProof(proof);
+      enter(result.data);
+    }
     else if (!result.ok && result.status === 401) message = 'Your session has ended.';
     else unavailable('Sign-out could not be confirmed. Check the session before leaving this device.');
   }
@@ -181,6 +206,8 @@
     return () => { unwatch(); forget(); };
   });
 </script>
+
+<svelte:window onstorage={sessionChanged} />
 
 <svelte:head>
   {#if installed && stage !== 'ready'}
