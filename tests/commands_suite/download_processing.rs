@@ -1917,6 +1917,81 @@ async fn completed_download_imports_from_the_clients_own_path_without_a_mapping(
     }
 }
 
+// #412: the import policy stops a completed download before anything is written, and says why.
+#[tokio::test]
+async fn completed_download_waits_for_the_import_policy() {
+    for movie in [false, true] {
+        let media = if movie { "movies" } else { "tv" };
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        let set = async |minimum: i64, skip: bool, folders: &str| {
+            c.execute("UPDATE import_policies SET minimum_free_space_mib=?,skip_free_space_check_when_importing=?,download_client_working_folders=?,revision=revision+1 WHERE media_type=?",
+                libsql::params![minimum, skip, folders, media]).await.unwrap();
+        };
+        let folder = if movie { "source-mov" } else { "source-t" };
+        // No disk keeps 2 PiB free.
+        set(i64::from(i32::MAX), false, "_UNPACK_").await;
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        for (reason, next) in [
+            ("minimum_free_space", (i64::from(i32::MAX), true, folder)),
+            ("working_folder", (100, true, "_UNPACK_")),
+        ] {
+            let (code, admitted) = naming_process(&ctx, &receipt).await;
+            assert_eq!(code, 202, "{admitted}");
+            let blocked = wait_status(&ctx.base, &path, "blocked").await;
+            assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
+            assert_eq!(blocked["reasons"], json!([reason]), "{blocked}");
+            assert_import_count(&c, movie, 0).await;
+            set(next.0, next.1, next.2).await;
+        }
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        wait_status(&ctx.base, &path, "imported").await;
+        assert_import_count(&c, movie, 1).await;
+        ctx.shutdown().await;
+    }
+}
+
+// #412: the space can go between the preview and the start, while another import holds the permit.
+#[tokio::test]
+async fn prepared_download_waits_when_the_import_policy_no_longer_allows_it() {
+    for movie in [false, true] {
+        let media = if movie { "movies" } else { "tv" };
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        c.execute_batch(&format!("CREATE TRIGGER space_used AFTER INSERT ON rss_candidate_imports BEGIN UPDATE import_policies SET minimum_free_space_mib={},revision=revision+1 WHERE media_type='{media}'; END", i32::MAX)).await.unwrap();
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let reported = |item: &Value| {
+            let reasons = item["reasons"].as_array().unwrap();
+            reasons.contains(&json!("minimum_free_space"))
+        };
+        let mut waiting = Value::Null;
+        for _ in 0..200 {
+            waiting = wait_status(&ctx.base, &path, "importing").await;
+            if reported(&waiting) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(reported(&waiting), "{waiting}");
+        assert_eq!(waiting["import_phase"], "preview", "{waiting}");
+        assert_eq!(waiting["error_code"], Value::Null, "{waiting}");
+        assert_import_count(&c, movie, 0).await;
+        c.execute("UPDATE import_policies SET minimum_free_space_mib=100,revision=revision+1 WHERE media_type=?", [media]).await.unwrap();
+        c.execute("UPDATE download_processing SET next_attempt_at=0", ())
+            .await
+            .unwrap();
+        let imported = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(imported["reasons"], json!([]), "{imported}");
+        assert_import_count(&c, movie, 1).await;
+        ctx.shutdown().await;
+    }
+}
+
 // The client's path is not on this host. Saving the mapping is the only user action.
 #[tokio::test]
 async fn saving_a_mapping_retries_the_imports_that_were_blocked_without_it() {

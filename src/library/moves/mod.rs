@@ -18,6 +18,8 @@ pub struct MovePreview {
     pub owner_ids: Vec<i64>,
     pub destination_root_id: i64,
     pub apply_naming: bool,
+    #[ts(optional)]
+    pub folder_name: Option<String>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +49,8 @@ struct Plan {
     media: Domain,
     owner: i64,
     root: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder_name: Option<String>,
     source: String,
     destination: String,
     incarnation: i64,
@@ -117,7 +121,14 @@ struct Facts {
     naming_revision: Option<i64>,
     files: Vec<(i64, String)>,
 }
-async fn facts(c: &Connection, media: Domain, id: i64, root: i64, naming: bool) -> Result<Facts> {
+async fn facts(
+    c: &Connection,
+    media: Domain,
+    id: i64,
+    root: i64,
+    naming: bool,
+    folder_name: Option<&str>,
+) -> Result<Facts> {
     let domain = media.name();
     let table = media.table();
     let external = if media == Domain::Tv {
@@ -139,7 +150,7 @@ async fn facts(c: &Connection, media: Domain, id: i64, root: i64, naming: bool) 
             .await
             .map_err(|_| changed())?;
         let f = result.folders.pop().ok_or_else(changed)?;
-        let name = if f.unchanged {
+        let name = if f.unchanged || result.format.is_none() {
             f.old_abs
         } else {
             f.new_abs.ok_or_else(changed)?
@@ -148,9 +159,9 @@ async fn facts(c: &Connection, media: Domain, id: i64, root: i64, naming: bool) 
     } else {
         (None, source.clone())
     };
-    let leaf = rendered.rsplit_once('/').ok_or_else(changed)?.1;
+    let leaf = folder_name.unwrap_or(rendered.rsplit_once('/').ok_or_else(changed)?.1);
     let destination = format!("{base}/{leaf}");
-    if leaf.starts_with('.') || path(&destination)? != destination || source == destination {
+    if leaf.starts_with('.') || leaf.contains('/') || path(&destination)? != destination {
         return Err(changed());
     }
     let mut files = Vec::new();
@@ -214,8 +225,17 @@ async fn available(c: &Connection, media: Domain, id: i64, source: &str, dest: &
     Ok(())
 }
 async fn recheck(c: &Connection, p: &Plan) -> Result<()> {
-    let fresh = facts(c, p.media, p.owner, p.root, p.naming_revision.is_some()).await?;
-    if fresh.incarnation != p.incarnation
+    let fresh = facts(
+        c,
+        p.media,
+        p.owner,
+        p.root,
+        p.naming_revision.is_some(),
+        p.folder_name.as_deref(),
+    )
+    .await?;
+    if fresh.source == fresh.destination
+        || fresh.incarnation != p.incarnation
         || fresh.external != p.external
         || fresh.source != p.source
         || fresh.destination != p.destination
@@ -234,7 +254,18 @@ async fn prepare(
     id: i64,
     req: &MovePreview,
 ) -> Result<Plan> {
-    let f = facts(c, media, id, req.destination_root_id, req.apply_naming).await?;
+    let f = facts(
+        c,
+        media,
+        id,
+        req.destination_root_id,
+        req.apply_naming,
+        req.folder_name.as_deref(),
+    )
+    .await?;
+    if f.source == f.destination {
+        return Err(changed());
+    }
     available(c, media, id, &f.source, &f.destination).await?;
     let database = database.to_owned();
     let src = f.source.clone();
@@ -264,6 +295,7 @@ async fn prepare(
         media,
         owner: id,
         root: req.destination_root_id,
+        folder_name: req.folder_name.clone(),
         source: f.source,
         destination: f.destination,
         incarnation: f.incarnation,
@@ -290,6 +322,20 @@ async fn preview(
     {
         return Err(bad(
             "Choose one to twenty distinct owners and a destination root",
+        ));
+    }
+    if let Some(name) = &req.folder_name
+        && (req.owner_ids.len() != 1
+            || req.apply_naming
+            || name.is_empty()
+            || name.len() > 255
+            || name.trim() != name
+            || name.starts_with('.')
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control))
+    {
+        return Err(bad(
+            "Choose one title and a single folder name without separators, a leading dot or surrounding spaces",
         ));
     }
     let c = local(&ctx.db).await?;
@@ -324,9 +370,15 @@ async fn preview(
                     owner,
                     req.destination_root_id,
                     req.apply_naming,
+                    req.folder_name.as_deref(),
                 )
                 .await
                 .ok();
+                let reason = if f.as_ref().is_some_and(|v| v.source == v.destination) {
+                    "already_in_folder"
+                } else {
+                    "source_destination_or_activity_conflict"
+                };
                 batch.items.push(MoveItem {
                     owner_id: owner,
                     source: f.as_ref().map(|v| v.source.clone()).unwrap_or_default(),
@@ -335,7 +387,7 @@ async fn preview(
                     file_count: 0,
                     bytes: 0,
                     phase: "blocked".into(),
-                    error_code: Some("source_destination_or_activity_conflict".into()),
+                    error_code: Some(reason.into()),
                 });
             }
         }

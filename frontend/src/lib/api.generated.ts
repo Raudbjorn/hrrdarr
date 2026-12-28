@@ -1171,7 +1171,7 @@ export type MoveConfirmation = { preview_id: string, confirm: boolean, };
 
 export type MoveItem = { owner_id: number, source: string, destination: string, recovery: string | null, file_count: number, bytes: number, phase: string, error_code: string | null, };
 
-export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, };
+export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, folder_name?: string, };
 
 export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
@@ -1641,7 +1641,7 @@ export type ReleaseCheckResult = { "state": "available", version: string, } | { 
 
 export type ReleaseChecks = { channel: string | null, target: string, unsupported: string | null, checking: boolean, history: Array<ReleaseCheck>, install_unavailable: string | null, installations: Array<ReleaseInstallation>, };
 
-export type ReleaseDecision = { target: ReleaseTarget | null, disposition: Disposition, reasons: Array<string>, not_before: number | null, quality_id: number | null, parsed: ParsedRelease | null, custom_formats: Score | null,
+export type ReleaseDecision = { indexer_flags?: number, target: ReleaseTarget | null, disposition: Disposition, reasons: Array<string>, not_before: number | null, quality_id: number | null, parsed: ParsedRelease | null, custom_formats: Score | null,
 /**
  * The download that already covers the target, when that is a reason for the rejection.
  */
@@ -1757,8 +1757,23 @@ export type RootObservationStatus = "available" | "inaccessible" | "timeout" | "
 
 export type RootQuery = { path?: string, limit?: number, offset?: number, };
 
-/** What the library already keeps at one path, whether or not it is registered as a root. */
-export type RootUsage = { media_type: MediaDomain, path: string, titles: number, title_folder: string | null, overlapping_root: string | null, import_lists: Array<string>, collections: Array<string>, };
+export type RootUsage = { media_type: MediaDomain, path: string,
+/**
+ * Titles whose folder is this path or below it.
+ */
+titles: number,
+/**
+ * A title whose own folder is this path or above it.
+ */
+title_folder: string | null,
+/**
+ * Another registered root that contains this path or lies below it.
+ */
+overlapping_root: string | null,
+/**
+ * Import lists and collections that add titles to this root.
+ */
+import_lists: Array<string>, collections: Array<string>, };
 
 export type RootUsageQuery = { path: string, };
 
