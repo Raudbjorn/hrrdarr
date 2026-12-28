@@ -299,7 +299,8 @@ async fn historical_presets_are_static_and_apply_only_the_requested_scope() -> R
         // Replace historical endpoint metadata with an owned listener BEFORE any discovery, test or save request.
         let mut proposed = baseline.clone();
         proposed.as_object_mut().unwrap().remove("credentials");
-        proposed["name"] = preset["name"].clone();
+        // The same preset is applied once per domain here, and names are unique (#291).
+        proposed["name"] = json!(format!("{} {media}", preset["name"].as_str().unwrap()));
         proposed["enabled"] = preset["enabled"].clone();
         proposed["settings"]["endpoint"] = json!(endpoint);
         proposed["settings"][media] = preset["defaults"]["settings"].clone();

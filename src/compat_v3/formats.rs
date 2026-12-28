@@ -273,7 +273,7 @@ pub(super) async fn save(
         i64::from(i32::MAX),
     )
     .await
-    .map_err(|e| Failure(e.0))?;
+    .map_err(|e| Failure(e.status()))?;
     Ok((
         if selected.is_some() {
             StatusCode::ACCEPTED

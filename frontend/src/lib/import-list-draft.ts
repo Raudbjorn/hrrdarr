@@ -59,6 +59,56 @@ export const domainFields = (media: MediaDomain) => ({
 /** Domains a draft may choose for an implementation. */
 export const supportedDomains = (impl: ImportListImplementation): MediaDomain[] => impl.domains.filter(d => d === 'tv' || d === 'movies');
 
+const TRAKT_CHARTS = ['popular', 'trending', 'anticipated', 'watched', 'recommended', 'boxoffice'];
+/** TV user lists Trakt filters by years, rating and genres. */
+const TRAKT_FILTERED_USER_LISTS = ['user_watchlist', 'user_watched', 'user_list'];
+const TMDB_CHARTS = ['popular', 'top_rated', 'upcoming', 'now_playing'];
+/** Options of a mode select that the server refuses for TV lists. */
+const MOVIE_ONLY_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  'rss.preset': ['imdb_list', 'imdb_watchlist'], 'trakt.list_type': ['boxoffice'],
+};
+
+/** The options of a select the server accepts for this domain. */
+export const fieldOptions = (impl: ImportListImplementation, field: ImportListImplementation['fields'][number], media: MediaDomain): string[] =>
+  media === 'movies' ? field.options : field.options.filter(o => !MOVIE_ONLY_OPTIONS[`${impl.implementation}.${field.name}`]?.includes(o));
+
+/**
+ * Whether the chosen preset, list type or status uses a field. Mirrors the cross-field rules in
+ * `src/import_lists/providers` (rss, trakt, tmdb, anilist): a field that does not apply is neither
+ * shown nor submitted. The draft keeps its value, so switching back restores it.
+ */
+export function fieldApplies(impl: ImportListImplementation, settings: Readonly<Record<string, unknown>>, media: MediaDomain, name: string): boolean {
+  // An unset mode means the server's default, which the schema declares.
+  const mode = (field: string) => String(settings[field] || (impl.fields.find(f => f.name === field)?.default ?? ''));
+  const tv = media === 'tv';
+  switch (impl.implementation) {
+    case 'rss':
+      if (name === 'url') return mode('preset') === 'custom';
+      return name !== 'imdb_id' || mode('preset') !== 'custom';
+    case 'trakt': {
+      const type = mode('list_type'), chart = TRAKT_CHARTS.includes(type);
+      switch (name) {
+        case 'period': return type === 'watched' || type === 'recommended';
+        case 'watchlist_sort': return type === 'user_watchlist';
+        case 'watched_progress': return tv && type === 'user_watched';
+        case 'years': case 'rating': case 'genres': return chart || (tv && TRAKT_FILTERED_USER_LISTS.includes(type));
+        case 'certifications': return chart && !tv;
+        case 'username': return type.startsWith('user_');
+        case 'list_slug': return type === 'user_list';
+        case 'smart_list_id': return type === 'smart_list';
+        default: return true;
+      }
+    }
+    case 'tmdb': {
+      const chart = TMDB_CHARTS.includes(mode('list_type'));
+      if (name === 'target_id') return !chart;
+      return chart || !['vote_average_min', 'vote_count_min', 'certification', 'with_genres', 'without_genres', 'original_language'].includes(name);
+    }
+    case 'anilist': return !name.startsWith('import_') || mode('status') === 'multiple';
+    default: return true;
+  }
+}
+
 export function blankDraft(impl: ImportListImplementation, media: MediaDomain = supportedDomains(impl)[0] ?? 'tv'): ImportListDraft {
   const settings: Record<string, ImportListSettingValue> = {};
   for (const f of impl.fields) if (!f.secret && f.default !== null) settings[f.name] = f.default;
@@ -78,10 +128,17 @@ export function blankDraft(impl: ImportListImplementation, media: MediaDomain = 
  */
 export function withDomain(draft: ImportListDraft, media: MediaDomain, impl?: ImportListImplementation): ImportListDraft {
   if (draft.media === media) return draft;
-  const floor = impl ? minimumInterval(impl, draft.settings, media) : 0;
+  const settings = { ...draft.settings };
+  // A preset or list type the new domain does not offer falls back to its default.
+  for (const f of impl?.fields ?? []) {
+    const value = settings[f.name];
+    if (!impl || f.kind !== 'select' || typeof value !== 'string' || !f.options.includes(value) || fieldOptions(impl, f, media).includes(value)) continue;
+    if (f.default === null) delete settings[f.name]; else settings[f.name] = f.default;
+  }
+  const floor = impl ? minimumInterval(impl, settings, media) : 0;
   const current = Number(draft.intervalMinutes);
   return {
-    ...draft, media, tagIds: [], qualityProfileId: '', rootFolderId: '',
+    ...draft, media, settings, tagIds: [], qualityProfileId: '', rootFolderId: '',
     monitor: media === 'movies' && draft.monitor !== 'all' && draft.monitor !== 'none' ? 'all' : draft.monitor,
     intervalMinutes: Number.isFinite(current) && current < floor ? floor : draft.intervalMinutes,
   };
@@ -167,6 +224,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
   const settings: Record<string, ImportListSettingValue> = {};
   const secrets: Record<string, string | null> = {};
   for (const f of impl.fields) {
+    if (!fieldApplies(impl, draft.settings, draft.media, f.name)) continue;
     if (f.secret) {
       const typed = draft.secrets[f.name] ?? '';
       if (typed !== '') {
@@ -192,7 +250,10 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
     if (text === '') { if (f.required) return fail(`${f.label} is required.`); continue; }
     if (text !== text.trim() || CONTROL.test(text)) return fail(`${f.label} must not contain control characters or surrounding whitespace.`);
     if (bytes(text) > (f.max_length ?? 512)) return fail(`${f.label} is too long.`);
-    if (f.kind === 'select' && !f.options.includes(text)) return fail(`${f.label} must be one of ${f.options.join(', ')}.`);
+    if (f.kind === 'select') {
+      const options = fieldOptions(impl, f, draft.media);
+      if (!options.includes(text)) return fail(`${f.label} must be one of ${options.join(', ')}.`);
+    }
     if (f.kind === 'url' && text !== '' && !validHttpUrl(text)) return fail(`${f.label} must be an http(s) URL without credentials or a fragment.`);
     if (text !== '') settings[f.name] = text;
   }
@@ -248,6 +309,10 @@ export const ERROR_MESSAGES: Readonly<Record<string, string>> = {
 };
 export const describeError = (code: string | null | undefined): string =>
   !code ? '' : ERROR_MESSAGES[code] ?? 'The sync failed for an unrecognised reason.';
+
+/** The sentence for a failed import-list sync in System tasks (key `list-<id>`), or '' when the text is not a failure code. */
+export const describeTaskFailure = (key: string, detail: string | null): string =>
+  key.startsWith('list-') && detail !== null && Object.hasOwn(ERROR_MESSAGES, detail) ? ERROR_MESSAGES[detail] : '';
 
 /** Search-on-add progress fields of a membership item. */
 export type SearchProgress = Pick<ImportListItem, 'search_progress' | 'search_targets_total' | 'search_targets_admitted' | 'search_commands_admitted'>;

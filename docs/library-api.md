@@ -314,6 +314,10 @@ are a separate server-validated workflow:
 | POST `/api/v1/tv/series/lookup` | `{tvdb_id,path,settings?}`; HTTP 201 library resource |
 | POST `/api/v1/movies/lookup` | `{tmdb_id,path,settings?,monitor?,collection_expected_revision?}`; HTTP 201 library resource |
 
+A term that ends in a year searches for the title and lists that year first. `Dune (2021)`
+always does. `Dune 2021` does so only when the whole term finds nothing, because the number can
+belong to the title (`Blade Runner 2049`). Other years stay in the results.
+
 Lookup results include `media_type` so equal TV/movie external IDs remain distinct.
 POST accepts a canonical selected ID, never a caller-supplied title/episode payload
 or an upstream URL. The server fetches details again, validating the complete catalog
