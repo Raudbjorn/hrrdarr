@@ -26,6 +26,7 @@ mod library;
 mod mappings;
 mod preferences;
 mod providers;
+mod release_facts;
 mod releases;
 mod system;
 mod tag_details;
@@ -117,7 +118,13 @@ async fn boundary(request: Request, next: Next) -> Response {
             .collect::<Vec<_>>();
         return Failure::unknown("query parameter", names.iter()).into_response();
     }
-    match tokio::time::timeout(Duration::from_secs(8), next.run(request)).await {
+    // Interactive search waits for the indexers, so it needs longer than a stored read.
+    let limit = if request.uri().path() == "/api/v3/release" {
+        releases::WAIT + Duration::from_secs(8)
+    } else {
+        Duration::from_secs(8)
+    };
+    match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
         Err(_) => Failure::new(StatusCode::SERVICE_UNAVAILABLE).into_response(),
     }

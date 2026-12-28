@@ -24,7 +24,7 @@ Query filters:
 - `series_ids` or `movie_ids`: comma-separated lists of 1–100 distinct positive JSON-safe integers, requiring the matching media domain; the two selectors cannot be combined.
 - `protocols`: distinct comma-separated protocol names.
 - `sort`: `date` (default) or `source_title`; `sort_direction`: `desc` (default) or `asc`.
-- `limit`: 1–100, default 50; `offset`: 0–10000, default zero.
+- `limit`: 1–100, default 50; `offset`: 0–100000, default zero.
 
 All sorts use source application, fingerprint and descending source ID as stable tie breakers. Count and page share a read transaction. Paging selects compact identities before loading at most 100 full records and their episode sets. Each episode set is bounded to 10000 IDs; the serialized response is capped at 1 MiB and fails rather than truncates. Reads and removals have a five-second deadline. Mutation bodies are capped at 32 KiB. Unknown fields, filters, sort names and malformed identities are rejected.
 

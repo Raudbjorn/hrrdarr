@@ -115,21 +115,21 @@ pub struct BlocklistEntry {
     pub quality: Option<crate::media_files::FileQuality>,
     pub languages: Option<Vec<i64>>,
 }
-#[derive(Default, Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, Default, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum BlocklistSort {
     #[default]
     Date,
     SourceTitle,
 }
-#[derive(Default, Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, Default, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 pub enum BlocklistSortDirection {
     Asc,
     #[default]
     Desc,
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Clone, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct BlocklistQuery {
@@ -189,8 +189,7 @@ fn ids(raw: &str) -> Result<Vec<Value>> {
     Ok(ids.into_iter().map(Value::Integer).collect())
 }
 fn predicate(q: &BlocklistQuery) -> Result<(String, Vec<Value>)> {
-    if !(1..=100).contains(&q.limit)
-        || q.offset > 10000
+    if q.offset > 100_000
         || q.series_ids.is_some()
             && (q.movie_ids.is_some() || q.media_type != Some(MediaDomain::Tv))
         || q.movie_ids.is_some() && q.media_type != Some(MediaDomain::Movies)
@@ -349,11 +348,15 @@ pub(crate) fn page_sql(
         "WITH selected AS (SELECT application,fingerprint,source_id,{column} FROM blocklist_entries {predicate} ORDER BY {column} {direction},application,fingerprint,source_id DESC LIMIT ? OFFSET ?) SELECT {columns} FROM selected s JOIN blocklist_entries e USING(application,fingerprint,source_id) ORDER BY s.{column} {direction},s.application,s.fingerprint,s.source_id DESC"
     )
 }
+/// Bytes one V3 page may hold before it is rendered.
+const MAX_RANGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// One V3 page, up to the caller's own limit, from one snapshot.
 pub(crate) async fn read_page(
     db: Arc<Database>,
     query: BlocklistQuery,
 ) -> std::result::Result<ApiPage<BlocklistEntry>, axum::response::Response> {
-    list(State(db), Ok(Query(query)))
+    read(db, query, MAX_RANGE_BYTES)
         .await
         .map(|page| page.0)
         .map_err(axum::response::IntoResponse::into_response)
@@ -364,6 +367,17 @@ async fn list(
     query: std::result::Result<Query<BlocklistQuery>, QueryRejection>,
 ) -> Result<Json<ApiPage<BlocklistEntry>>> {
     let q = query.map_err(|_| bad())?.0;
+    if !(1..=100).contains(&q.limit) {
+        return Err(bad());
+    }
+    read(db, q, MAX_BYTES).await
+}
+
+async fn read(
+    db: Arc<Database>,
+    q: BlocklistQuery,
+    max_bytes: usize,
+) -> Result<Json<ApiPage<BlocklistEntry>>> {
     let (predicate, values) = predicate(&q)?;
     tokio::time::timeout(Duration::from_secs(5), async {
         let c = db.connect().await.map_err(|_| storage())?;
@@ -400,7 +414,7 @@ async fn list(
         while let Some(row) = rows.next().await? {
             let item = entry(&tx, row).await?;
             bytes += serde_json::to_vec(&item).map_err(|_| storage())?.len();
-            if bytes > MAX_BYTES {
+            if bytes > max_bytes {
                 return Err(limit());
             }
             items.push(item);
@@ -413,7 +427,7 @@ async fn list(
             limit: q.limit,
             offset: q.offset,
         };
-        if serde_json::to_vec(&page).map_err(|_| storage())?.len() > MAX_BYTES {
+        if serde_json::to_vec(&page).map_err(|_| storage())?.len() > max_bytes {
             return Err(limit());
         }
         Ok(Json(page))

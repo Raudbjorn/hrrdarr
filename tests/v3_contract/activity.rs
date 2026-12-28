@@ -391,10 +391,72 @@ async fn check(tv: bool) -> Result<(), Error> {
         "history?page=1&page=2",
         "history/since?date=invalid",
         "queue?page=0",
-        "blocklist?pageSize=101",
+        "queue?pageSize=0",
     ] {
         get(&client, format!("{api}/{path}"), 400).await;
     }
+    // Clients read whole lists with large pages and may send sort keys this server ignores.
+    // Both degrade to what is supported and are reported back, as upstream does (#334).
+    for list in [
+        "queue",
+        "history",
+        "blocklist",
+        "wanted/missing",
+        "wanted/cutoff",
+    ] {
+        let large = get(&client, format!("{api}/{list}?page=1&pageSize=2000"), 200).await;
+        assert_eq!(large["pageSize"], 1000, "{list}");
+        let total = large["totalRecords"].as_u64().unwrap() as usize;
+        assert_eq!(large["records"].as_array().unwrap().len(), total, "{list}");
+        let usual = get(&client, format!("{api}/{list}"), 200).await;
+        let sorted = get(&client, format!("{api}/{list}?sortKey=unsupported"), 200).await;
+        assert_eq!(sorted["sortKey"], usual["sortKey"], "{list}");
+    }
+    let (parents, name) = if tv {
+        ("includeSeries=true&includeEpisode=true", "series")
+    } else {
+        ("includeMovie=true", "movie")
+    };
+    let queue = format!("queue?{unknown}=true&");
+    for list in [queue.as_str(), "history?"] {
+        let page = get(&client, format!("{api}/{list}{parents}"), 200).await;
+        let records = page["records"].as_array().unwrap();
+        assert!(!records.is_empty(), "{list}");
+        for record in records
+            .iter()
+            .filter(|r| r.get(format!("{name}Id")).is_some())
+        {
+            assert_eq!(record[name]["id"], record[format!("{name}Id")], "{list}");
+            if tv {
+                assert_eq!(record["episode"]["id"], record["episodeId"], "{list}");
+            }
+        }
+        get(
+            &client,
+            format!("{api}/{list}{}", parents.replace("true", "maybe")),
+            400,
+        )
+        .await;
+    }
+    let newest = get(&client, format!("{api}/history"), 200).await;
+    let oldest = get(
+        &client,
+        format!("{api}/history?sortDirection=ascending"),
+        200,
+    )
+    .await;
+    let dates = |page: &Value| {
+        page["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["date"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        dates(&oldest),
+        dates(&newest).into_iter().rev().collect::<Vec<_>>()
+    );
     // The public integer identifies both the domain and the resource kind.
     // A mixed request cannot remove the valid subset.
     let other = api.replace(prefix, if tv { "radarr" } else { "sonarr" });

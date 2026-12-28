@@ -22,26 +22,25 @@ async fn project(app: &Application, ids: Vec<i64>, includes: Includes) -> Result
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    if ids.len() > 200 {
-        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
-    }
-    let records = if app.is_tv() {
-        library::schedule::selected_episodes(
-            app,
-            ids.clone(),
-            crate::episodes::Includes {
-                include_series: includes.series,
-                include_episode_file: includes.file,
-                include_images: includes.images,
-            },
-        )
-        .await?
-    } else {
-        library::schedule::movies(app, ids.clone()).await?
-    };
     let mut indexed = BTreeMap::new();
-    for record in records {
-        indexed.insert(record["id"].as_i64().ok_or_else(unavailable)?, record);
+    for ids in ids.chunks(NATIVE_PAGE) {
+        let records = if app.is_tv() {
+            library::schedule::selected_episodes(
+                app,
+                ids.to_vec(),
+                crate::episodes::Includes {
+                    include_series: includes.series,
+                    include_episode_file: includes.file,
+                    include_images: includes.images,
+                },
+            )
+            .await?
+        } else {
+            library::schedule::members(app, ids.to_vec()).await?
+        };
+        for record in records {
+            indexed.insert(record["id"].as_i64().ok_or_else(unavailable)?, record);
+        }
     }
     // A concurrent removal must not produce a deceptively shorter page.
     ids.into_iter()
@@ -134,7 +133,7 @@ pub(super) async fn wanted(
     args.0
         .entry("sortDirection".into())
         .or_insert_with(|| "ascending".into());
-    let page = Page::new(
+    let mut page = Page::new(
         &mut args,
         false,
         if app.is_tv() {
@@ -144,24 +143,40 @@ pub(super) async fn wanted(
         },
     )?;
     args.finish()?;
-    let sort = match (app.is_tv(), page.sort.to_ascii_lowercase().as_str()) {
-        (true, "episodes.airdateutc") => "air_date",
-        (true, "episodes.lastsearchtime") | (false, "movies.lastsearchtime") => "last_search",
-        (true, "series.sorttitle") => "series_title",
-        (false, "moviemetadata.digitalrelease") => "digital_release",
-        (false, "moviemetadata.incinemas") => "in_cinemas",
-        (false, "moviemetadata.physicalrelease") => "physical_release",
-        (false, "moviemetadata.sorttitle") => "title",
-        (false, "moviemetadata.year") => "year",
-        _ => return Err(bad()),
+    // Upstream accepts a key with or without its table and ignores keys it cannot sort by.
+    let keys: &[(&str, &str)] = if app.is_tv() {
+        &[
+            ("episodes.airDateUtc", "air_date"),
+            ("episodes.lastSearchTime", "last_search"),
+            ("series.sortTitle", "series_title"),
+        ]
+    } else {
+        &[
+            ("movieMetadata.sortTitle", "title"),
+            ("movieMetadata.digitalRelease", "digital_release"),
+            ("movieMetadata.inCinemas", "in_cinemas"),
+            ("movieMetadata.physicalRelease", "physical_release"),
+            ("movieMetadata.year", "year"),
+            ("movies.lastSearchTime", "last_search"),
+        ]
     };
+    let (key, sort) = keys
+        .iter()
+        .find(|(key, _)| {
+            key.eq_ignore_ascii_case(&page.sort)
+                || key
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|bare| bare.eq_ignore_ascii_case(&page.sort))
+        })
+        .unwrap_or(&keys[0]);
+    page.sort = (*key).into();
+    let direction = if page.asc { "asc" } else { "desc" };
     let raw = format!(
-        "monitored={monitored}&sort={sort}&direction={}&offset={}&limit={}",
-        if page.asc { "asc" } else { "desc" },
-        page.offset,
-        page.limit
+        "monitored={monitored}&sort={sort}&direction={direction}&offset={}",
+        page.offset
     );
-    let (total, ids) = wanted::ordered_targets(&app.db, app.domain, kind, &raw)
+    let (total, ids) = wanted::ordered_targets(&app.db, app.domain, kind, &raw, page.wanted())
         .await
         .map_err(Failure::native)?;
     let records = project(&app, ids, includes).await?;

@@ -23,6 +23,11 @@ use uuid::Uuid;
 const MAX_PROVIDERS: usize = 256;
 const MAX_COMMANDS: usize = 32;
 const MAX_RESULTS: usize = 500;
+/// How long one interactive search request waits for its results before answering 202.
+pub(super) const WAIT: Duration = Duration::from_secs(45);
+const POLL: Duration = Duration::from_millis(500);
+/// Requests that may wait at the same time, shared by both applications. Others get the 202.
+static WAITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 const REUSE_SECONDS: i64 = 120;
 fn bad() -> Failure {
     Failure::new(StatusCode::BAD_REQUEST)
@@ -348,9 +353,33 @@ fn wire(
     Ok(row)
 }
 
+/// Wait until none of the searches is active, reading only. False when `deadline` comes first.
+async fn finished(
+    app: &Application,
+    ids: &[String],
+    deadline: tokio::time::Instant,
+) -> Result<bool> {
+    let sql = format!(
+        "SELECT 1 FROM search_commands WHERE id IN ({}) AND status IN ('queued','running','retry_wait') LIMIT 1",
+        vec!["?"; ids.len()].join(",")
+    );
+    let c = app.db.connect().await?;
+    while tokio::time::Instant::now() + POLL <= deadline {
+        tokio::time::sleep(POLL).await;
+        let mut rows = c
+            .query(&sql, libsql::params_from_iter(ids.iter().cloned()))
+            .await?;
+        if rows.next().await?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) async fn list(
     State(app): State<Application>,
     client: Option<Extension<RefreshClient>>,
+    headers: axum::http::HeaderMap,
     query: std::result::Result<Query<Filter>, QueryRejection>,
 ) -> Result<Response> {
     let targets = targets(&app, query.map_err(Failure::query)?.0).await?;
@@ -368,19 +397,38 @@ pub(super) async fn list(
         .map(|s| ids::digest(&s.id))
         .collect::<Result<Vec<_>>>()?;
     let ids = ids::resolve(&app, ids::Resource::Provider, &keys).await?;
-    let now = chrono::Utc::now().timestamp();
+    // The pinned clients expect one answer with the results. `Prefer: respond-async` (RFC 7240)
+    // keeps the immediate 202 for clients that poll.
+    let respond_async = headers.get_all("prefer").iter().any(|value| {
+        value.to_str().is_ok_and(|v| {
+            v.split(',')
+                .any(|p| p.trim().eq_ignore_ascii_case("respond-async"))
+        })
+    });
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let slot = (!respond_async).then(|| WAITS.try_acquire().ok()).flatten();
+    let mut now;
     let mut commands = vec![];
-    let mut pending = false;
-    for (source, indexer) in sources.iter().zip(ids) {
-        for &target in &targets {
-            let command = admit(&app, state.clone(), source, target, &policy, now).await?;
-            match command.status {
-                CommandStatus::Succeeded => commands.push((command, source, indexer, target)),
-                CommandStatus::Failed | CommandStatus::Cancelled => return Err(unavailable()),
-                _ => pending = true,
+    let pending = loop {
+        now = chrono::Utc::now().timestamp();
+        commands.clear();
+        let mut waiting = vec![];
+        for (source, &indexer) in sources.iter().zip(&ids) {
+            for &target in &targets {
+                let command = admit(&app, state.clone(), source, target, &policy, now).await?;
+                match command.status {
+                    CommandStatus::Succeeded => commands.push((command, source, indexer, target)),
+                    CommandStatus::Failed | CommandStatus::Cancelled => return Err(unavailable()),
+                    _ => waiting.push(command.id.to_string()),
+                }
             }
         }
-    }
+        // Admission takes the write lock, so only its first and last rounds go through it.
+        if waiting.is_empty() || slot.is_none() || !finished(&app, &waiting, deadline).await? {
+            break !waiting.is_empty();
+        }
+    };
+    drop(slot);
     if pending {
         return Ok((
             StatusCode::ACCEPTED,
