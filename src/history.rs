@@ -93,7 +93,8 @@ pub struct NativeHistoryEvent {
     pub source: String,
     pub destination: String,
     pub size_bytes: i64,
-    pub sha256: String,
+    /// Null for a hardlink, whose contents an import does not read.
+    pub sha256: Option<String>,
     pub imported_at: String,
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -333,7 +334,7 @@ fn native_event(row: libsql::Row) -> Result<NativeHistoryEvent> {
         source: row.get(6)?,
         destination: row.get(7)?,
         size_bytes,
-        sha256: row.get(9)?,
+        sha256: Some(row.get::<String>(9)?).filter(|v| v != crate::import::UNREAD_DIGEST),
         imported_at: timestamp
             .and_utc()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -864,7 +865,7 @@ mod tests {
                         source: "\"".repeat(length),
                         destination: "\"".repeat(length),
                         size_bytes: 1,
-                        sha256: "a".repeat(64),
+                        sha256: Some("a".repeat(64)),
                         imported_at: "2026-09-25T00:00:00Z".into(),
                     })
                 })
