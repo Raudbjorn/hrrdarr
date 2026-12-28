@@ -28,6 +28,7 @@
   import { landsNotificationAnswer } from './lib/notification-draft';
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import type { EpisodeMonitoringPreset } from './lib/api.generated';
+  import LookupResults from './lib/LookupResults.svelte';
   import {changedSettings, type TitleSettings} from './lib/title-settings';
   import LibraryDestination from './lib/LibraryDestination.svelte';
   import { editLibrary, findLibraryByExternalId, saveSelectedSeasons } from './lib/api';
@@ -561,6 +562,20 @@
     searching = false; searched = result.ok;
     if (result.ok) results = result.data.filter(item => item.media_type === scope); else error = result.error;
   }
+  let choiceHeading = $state<HTMLHeadingElement>();
+  // The form replaces the result list, so it opens where the user is looking, and focus announces it.
+  async function choose(result: LookupResult) {
+    resetDestination(); choice = result;
+    await tick();
+    choiceHeading?.focus({preventScroll: true});
+    choiceHeading?.scrollIntoView({block: 'start', behavior: 'instant'});
+  }
+  async function backToResults() {
+    const id = choice?.external_id;
+    choice = null; conflictingItem = null;
+    await tick();
+    document.querySelector<HTMLButtonElement>(`.lookup-results [data-result="${id}"] button`)?.focus();
+  }
   async function add() {
     if (!choice || libraryLocked || !creationReady || tagWrites[domain]!=='idle') return;
     const scope = domain, externalId = choice.external_id, version = searchVersion; ++importReadEpoch; saving = true; error = '';
@@ -801,10 +816,12 @@
     <section class="add-section" aria-labelledby="add-heading"><h1 id="add-heading">{domain === 'tv' ? 'Add series' : 'Add movie'}</h1>
       <form onsubmit={(event) => {event.preventDefault(); void search();}}><label>Search catalogue<input bind:value={term} required maxlength="256" placeholder={domain === 'tv' ? 'Title or tvdb:123' : 'Title, tmdb:123 or imdb:tt1234567'} /></label><button disabled={searching||libraryLocked}>Search</button></form>
       {#if searching}<p role="status">Searching catalogue…</p>{:else if searched && !results.length}<p>No matches. Try a different title or catalogue ID.</p>{/if}
-      <ul class="lookup-results">{#each results as result (`${result.media_type}:${result.external_id}`)}<li><button disabled={libraryLocked} aria-pressed={choice?.external_id === result.external_id} onclick={() => {resetDestination();choice=result;}}>{result.title} {result.year ?? ''}<small>{domain === 'tv' ? 'TVDB' : 'TMDB'} {result.external_id}</small></button></li>{/each}</ul>
+      {#if choice}<button type="button" disabled={libraryLocked} onclick={backToResults}>Back to results</button>
+      {:else}<LookupResults {results} disabled={libraryLocked} onchoose={choose} />{/if}
       {#if choice}
         <form onsubmit={(event) => {event.preventDefault(); void add();}}>
-          <h2>{choice.title}</h2>
+          <h2 class="choice-heading" bind:this={choiceHeading} tabindex="-1">{choice.title}</h2>
+          {#if choice.library_id !== null}<p role="note">This title is already in your library. <a href={libraryHash(choice.media_type,choice.library_id)}>Open {choice.title}</a></p>{/if}
           {#key `${domain}:${choice.external_id}`}
             <LibraryDestination {domain} disabled={saving||creationUncertain}
               title={choice.title} year={choice.year} preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={preferences?.[domain].quality_profile_id}
@@ -1004,7 +1021,7 @@
   .series-facts dd{margin:0}
   td details{margin:.5rem 0;overflow-wrap:anywhere}
 
-  :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted),small{color:var(--muted, #596b7b)} :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}
+  :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted), :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}
   fieldset{display:contents}
   .workspace.overview{grid-template-columns:minmax(0,1fr)}
   .back-to-list{display:inline-block;margin-bottom:1rem;color:var(--link, #164f95)}
@@ -1025,7 +1042,8 @@
   .account span{overflow-wrap:anywhere}
   .account button{white-space:nowrap}
   @media(max-width:800px){.shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}}
-  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.lookup-results{list-style:none;margin:0;padding:0}small{display:block;font-size:.8rem}.pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}.lookup-results{max-width:620px}.lookup-results button{width:100%;text-align:left;margin-bottom:.4rem}.seasons{display:flex;flex-wrap:wrap;gap:.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:.8rem .5rem;border-bottom:1px solid #dce3e9;vertical-align:top}th{font-size:.85rem}td button{font-size:.85rem}
+  .choice-heading{scroll-margin-top:1rem}
+  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}.seasons{display:flex;flex-wrap:wrap;gap:.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:.8rem .5rem;border-bottom:1px solid #dce3e9;vertical-align:top}th{font-size:.85rem}td button{font-size:.85rem}
   @media(max-width:380px){.masthead > span{display:none}.masthead{gap:.5rem}}
   @media(max-width:800px){.workspace{grid-template-columns:1fr}main{padding:1rem}article{padding:1rem}.masthead{padding:1rem}.toolbar{align-items:center}:global(dl){grid-template-columns:1fr}:global(dd){margin-bottom:.5rem}.pagination{flex-wrap:wrap}}
 </style>
