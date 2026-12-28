@@ -69,6 +69,24 @@ try {
   assert.equal(series.harbor,movies.triple);
   assert.equal(episodes.pilot,movies.triple);
   await page.goto(origin+'/#/tv/series/'+series.harbor);
+  await page.setViewportSize({width:390,height:844});
+  const facts = detail.getByRole('region',{name:'Series details'});
+  await facts.getByText('Harbor Net').waitFor();
+  for(const text of ['Harbor story','45 min','Drama','continuing','First aired','Next airing']) await facts.getByText(text,{exact:true}).waitFor();
+  assert.match(await facts.getByRole('link',{name:'IMDb'}).getAttribute('href'),/tt1234567/);
+  assert.match(await facts.getByRole('link',{name:'TVDB'}).getAttribute('href'),/97101/);
+  const table=detail.getByRole('region',{name:'Episode list'});
+  await table.getByRole('columnheader',{name:'Air date'}).waitFor();
+  const pilotRow=table.getByRole('row').filter({hasText:'Calendar pilot'});
+  await pilotRow.getByText('Not aired yet').waitFor();
+  await pilotRow.getByText('Overview',{exact:true}).click();
+  await pilotRow.getByText('Pilot story',{exact:false}).first().waitFor();
+  await table.getByText('HDTV-720p',{exact:true}).waitFor();
+  await table.getByText('s01e02.mkv',{exact:true}).waitFor();
+  await table.getByText('Full path',{exact:true}).click();
+  await table.getByText('/owned-calendar/tv/harbor/s01e02.mkv',{exact:true}).waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'390px series detail overflow');
+  await page.setViewportSize({width:1280,height:900});
   // The last page is short. Reversing only its two rows would miss most of the latest season.
   const order = button(detail,'Highest season and episode first');
   await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
@@ -326,5 +344,10 @@ try {
     if(isTv) assert.deepEqual((await api('movies/'+movies.triple)).tag_ids,[]);
   }
   assert.equal((await api('tv/series/'+series.harbor)).settings.series_type,'anime');
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin+'/#/movies/'+movies.triple);
+  const movieFacts=detail.getByRole('region',{name:'Movie details'});
+  for (const text of ['98 min','released','Cinema','Digital','Physical']) await movieFacts.getByText(text,{exact:true}).waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'390px movie detail overflow');
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}

@@ -59,6 +59,7 @@
   import MetadataRefreshPanel from './lib/MetadataRefreshPanel.svelte';
   import MovieFactsPanel from './lib/MovieFactsPanel.svelte';
   import MovieFileStatus from './lib/MovieFileStatus.svelte';
+  import { calendarClock, episodeAirDate, parseLocalDate } from './lib/calendar-view';
   import MovieCreditsPanel from './lib/MovieCreditsPanel.svelte';
   import QualityDefinitionsPanel from './lib/QualityDefinitionsPanel.svelte';
   import QualityProfilesPanel from './lib/QualityProfilesPanel.svelte';
@@ -253,6 +254,7 @@
   let profileWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), qualityWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
   let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
   const display = $derived(preferences?.[domain].display);
+  const clock = $derived(display && calendarClock(display));
   $effect(() => {
     const theme = display?.theme;
     const media = matchMedia('(prefers-color-scheme: dark)');
@@ -831,8 +833,28 @@
           <button class="primary" onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>Search movie releases</button>
           {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{/if}
           {@render releaseSearch()}
-          {#if view === 'library'}{#key `movies:${selected.id}`}<MovieFactsPanel movieId={selected.id} />{/key}{/if}
-        {:else}{@render metadataRefresh(selected)}{/if}
+          {#if view === 'library'}{#key `movies:${selected.id}`}<MovieFactsPanel movieId={selected.id} {clock} />{/key}{/if}
+        {:else}
+          {#if selected.series_facts}
+            {@const facts = selected.series_facts}
+            {@const next = episodeAirDate(facts.next_airing, null, clock)}
+            <section aria-label="Series details">
+              <h2>Details</h2>
+              {#if facts.overview}<p>{facts.overview}</p>{/if}
+              <dl class="series-facts">
+                {#if facts.status}<dt>Status</dt><dd>{facts.status}</dd>{/if}
+                {#if facts.network}<dt>Network</dt><dd>{facts.network}</dd>{/if}
+                {#if selected.runtime}<dt>Runtime</dt><dd>{selected.runtime} min</dd>{/if}
+                {#if facts.genres.length}<dt>Genres</dt><dd>{facts.genres.join(', ')}</dd>{/if}
+                {#if facts.first_aired && parseLocalDate(facts.first_aired)}<dt>First aired</dt><dd>{clock?.label(facts.first_aired) ?? facts.first_aired}</dd>{/if}
+                {#if next}<dt>Next airing</dt><dd>{next.label}</dd>{/if}
+              </dl>
+              {#if selected.tvdb_id}<a href={`https://thetvdb.com/dereferrer/series/${selected.tvdb_id}`} target="_blank" rel="noopener noreferrer">TVDB</a>{/if}
+              {#if selected.imdb_id && /^tt\d+$/.test(selected.imdb_id)}<a href={`https://www.imdb.com/title/${selected.imdb_id}/`} target="_blank" rel="noopener noreferrer">IMDb</a>{/if}
+            </section>
+          {/if}
+          {@render metadataRefresh(selected)}
+        {/if}
         <details><summary>Library settings</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
           <fieldset disabled={saving||seasonDirty}>
           {#if domain === 'tv'}<label>Series type<select aria-label="Series type" bind:value={seriesType}><option value="">Unknown</option><option value="standard">Standard</option><option value="daily">Daily</option><option value="anime">Anime</option></select></label><label>Season folders<select aria-label="Season folders" bind:value={seasonFolder}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Scene numbering<select aria-label="Scene numbering" bind:value={sceneNumbering}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Monitor new seasons<select aria-label="Monitor new seasons" bind:value={newItems}><option value="">Unknown</option><option value="all">All</option><option value="none">None</option></select></label>
@@ -887,7 +909,40 @@
               {/if}
             </div>
           {/if}
-          <div class="table-scroll" role="region" aria-label="Episode list" use:scrollable><table><thead><tr><th scope="col">Episode</th><th scope="col">Monitoring</th><th scope="col">File / import</th></tr></thead><tbody>{#each episodes as episode (episode.id)}<tr><td><input type="checkbox" aria-label={`Select S${episode.season} E${episode.number} ${episode.title}`} bind:group={selectedEpisodes} value={episode.id} disabled={libraryLocked}/> <strong>S{episode.season} E{episode.number}</strong><br />{episode.title}</td><td><button disabled={libraryLocked} aria-pressed={episode.monitored} onclick={() => monitor(episode)}>{episode.monitored ? 'Unmonitor' : 'Monitor'} {episode.title}</button></td><td><button onclick={() => searchTarget = {media_type:'episode',id:episode.id}}>Search releases for {episode.title}</button>{#if episode.has_file}<span class="path">{episode.file_path ?? 'File associated'}</span>{:else}<button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>Import {episode.title}</button>{/if}</td></tr>{:else}<tr><td colspan="3">No episodes in this catalogue.</td></tr>{/each}</tbody></table></div>
+          <div class="table-scroll" role="region" aria-label="Episode list" use:scrollable>
+            <table>
+              <thead><tr><th scope="col">Episode</th><th scope="col">Air date</th><th scope="col">Monitoring</th><th scope="col">File / import</th></tr></thead>
+              <tbody>
+                {#each episodes as episode (episode.id)}
+                  {@const air = episodeAirDate(episode.air_date_utc, episode.air_date, clock)}
+                  <tr>
+                    <td>
+                      <input type="checkbox" aria-label={`Select S${episode.season} E${episode.number} ${episode.title}`} bind:group={selectedEpisodes} value={episode.id} disabled={libraryLocked}/>
+                      <strong>S{episode.season} E{episode.number}</strong><br />{episode.title}
+                      {#if episode.overview}<details><summary>Overview</summary>{episode.overview}</details>{/if}
+                    </td>
+                    <td>{air?.label ?? 'Unknown'}{#if air?.future}<br /><strong>Not aired yet</strong>{/if}</td>
+                    <td><button disabled={libraryLocked} aria-pressed={episode.monitored} onclick={() => monitor(episode)}>{episode.monitored ? 'Unmonitor' : 'Monitor'} {episode.title}</button></td>
+                    <td>
+                      <button onclick={() => searchTarget = {media_type:'episode',id:episode.id}}>Search releases for {episode.title}</button>
+                      {#if episode.has_file}
+                        <p>{episode.quality_name || 'Quality unknown'}</p>
+                        {#if episode.file_path}
+                          {@const root = selected.path.replace(/\/$/, '') + '/'}
+                          {#if episode.file_path.startsWith(root)}
+                            <span class="path">{episode.file_path.slice(root.length)}</span>
+                            <details><summary>Full path</summary><span class="path">{episode.file_path}</span></details>
+                          {:else}<span class="path">{episode.file_path}</span>{/if}
+                        {/if}
+                      {:else}
+                        <button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>Import {episode.title}</button>
+                      {/if}
+                    </td>
+                  </tr>
+                {:else}<tr><td colspan="4">No episodes in this catalogue.</td></tr>{/each}
+              </tbody>
+            </table>
+          </div>
           {@render releaseSearch()}
         {/if}
       {:else if !detailLoading}<div class="empty">{#if route.kind==='detail'}<h2>Title unavailable</h2><a href={libraryHash(domain)}>Return to Library</a>{:else}<h2>Select a title</h2><p>Review monitoring, inspect episodes and import an existing media file.</p>{/if}</div>{/if}
@@ -919,6 +974,10 @@
 </div>
 
 <style>
+  .series-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.3rem 1rem;overflow-wrap:anywhere}
+  .series-facts dd{margin:0}
+  td details{margin:.5rem 0;overflow-wrap:anywhere}
+
   :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted),small{color:var(--muted, #596b7b)} :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}
   fieldset{display:contents}
   .workspace.overview{grid-template-columns:minmax(0,1fr)}
