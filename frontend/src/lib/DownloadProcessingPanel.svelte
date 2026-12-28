@@ -83,11 +83,12 @@
     {#if policy.provider_revision!==provider.revision}<p role="alert">The saved policy uses an older provider revision. Review and save it for the current provider.</p>{/if}
   {/if}
   <h3>Import processing</h3>
+  <svelte:boundary>
   {#if rows}
     <p>{rows.total} processing records for {media}.</p>
     <ul>{#each rows.items as row (row.receipt_id)}
       {@const diagnostic = processingDiagnostic(row)}
-      <li><strong>{row.target.media_type==='tv'?`Episode ${row.target.episode_ids.join(', ')}`:`Movie ${row.target.movie_id}`}: {row.status}</strong>
+      <li><strong>{row.target.media_type==='tv'?`Episode${row.target.episode_ids.length===1?'':'s'} ${row.target.episode_ids.join(', ')}`:`Movie ${row.target.movie_id}`}: {row.status}</strong>
         <p>Preflight attempts: {row.preflight_attempts} this round, {row.total_preflight_attempts} total. Provider revision {row.provider_revision}.</p>
         {#if row.operation_id}<p>Import {row.operation_id}: {row.import_phase??'Awaiting status'}</p>{/if}
         {#if row.resume_requested}<p role="status">Resume requested; waiting for an import worker. The same operation will continue.</p>{/if}
@@ -111,6 +112,11 @@
     {:else}<li>No processing records. Eligible confirmed completed submissions appear here after observation; inherited defaults need no per-client opt-in.</li>{/each}</ul>
     <div class="actions"><button disabled={reading||saving||offset===0} onclick={()=>{offset=Math.max(0,offset-25);void read();}}>Previous imports</button><button disabled={reading||saving||offset+25>=rows.total} onclick={()=>{offset+=25;void read();}}>Next imports</button></div>
   {/if}
+  {#snippet failed(_,reset)}
+    <p role="alert">Import processing records could not be displayed.</p>
+    <button disabled={reading||locked} onclick={async()=>{if(await read())reset();}}>Reload processing records</button>
+  {/snippet}
+  </svelte:boundary>
 </section>
 
 <style>
