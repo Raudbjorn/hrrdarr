@@ -918,13 +918,13 @@ async fn early_pr32_79_and_80_histories_convert_to_canonical_ledger_preserving_s
                 count(
                     &c,
                     &format!(
-                        "SELECT count(*) FROM wanted_search_receipts WHERE request_id='{}'",
+                        "SELECT count(*) FROM wanted_search_receipts WHERE deferred=0 AND request_id='{}'",
                         request[3]
                     )
                 )
                 .await?,
                 1,
-                "conversion preserves expired receipts verbatim"
+                "legacy receipts survive with zero deferrals because the old batch was all-or-nothing"
             );
             drop(c);
             let source_in = RssTargetInput {

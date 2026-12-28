@@ -305,8 +305,19 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
         // backoff, no wait) are exactly the state of a row the source never retried or deferred.
         let appended: &[&str] = match table.as_str() {
             "episodes" | "movies" => &["native_last_search_at"],
-            // 0144 only acquires TV IMDb identities on validated catalog refresh.
-            "series" => &["imdb_id"],
+            // 0144 TV IMDb identities and 0175 catalog facts arrive only with a validated refresh.
+            "series" => &[
+                "certification",
+                "first_aired",
+                "imdb_id",
+                "overview",
+                "rating",
+                "tmdb_id",
+            ],
+            // 0176 marks only refusals recorded after it.
+            "metadata_refresh_commands" => &["response_too_large"],
+            // 0179 historical Wanted batches were admitted without deferrals.
+            "wanted_search_receipts" => &["deferred"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
             // with the next metadata refresh.
             "movie_metadata" => &[

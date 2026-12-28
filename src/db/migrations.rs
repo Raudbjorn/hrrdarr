@@ -673,4 +673,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "wanted_deferred",
         include_str!("../../migrations/0179_wanted_deferred.sql"),
     ),
+    (
+        "scan_multiple_owners",
+        include_str!("../../migrations/0180_scan_multiple_owners.sql"),
+    ),
 ];

@@ -21,7 +21,32 @@ pub(crate) struct Error(StatusCode, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (self.0, Json(ApiErrorEnvelope::new(self.1, self.1))).into_response()
+        (self.0, Json(ApiErrorEnvelope::new(self.1, message(self.1)))).into_response()
+    }
+}
+/// What a client can do about a refused request. An unlisted code speaks for itself.
+fn message(code: &'static str) -> &'static str {
+    match code {
+        "invalid_mapping_request" => "The request has an unknown, missing or malformed field",
+        "invalid_mapping_host" => "Enter the client host without a scheme, port or path",
+        "invalid_mapping_remote_path" => {
+            "The remote directory must be an absolute path such as /downloads, C:\\Downloads or \\\\server\\share"
+        }
+        "invalid_mapping_local_path" => {
+            "The local directory must be an absolute path outside system directories"
+        }
+        "mapping_local_directory_unavailable" => {
+            "The local directory must exist and be readable by hrrdarr"
+        }
+        "mapping_local_directory_protected" => {
+            "The local directory cannot be hrrdarr's data directory or be inside a library folder or recycle bin"
+        }
+        "mapping_conflict" => {
+            "The remote or local directory is already mapped on this host, or the mapping changed"
+        }
+        "mapping_not_found" => "The mapping does not exist",
+        "mapping_storage_error" => "Mapping storage is unavailable",
+        other => other,
     }
 }
 impl From<libsql::Error> for Error {
@@ -309,6 +334,42 @@ pub(crate) fn normalize(
         key,
     ))
 }
+/// [`normalize`] for a request, naming the refused field.
+fn accept(input: MappingInput) -> Result<(MappingInput, String, String)> {
+    let refused = |code| Error(StatusCode::BAD_REQUEST, code);
+    host(&input.host).map_err(|_| refused("invalid_mapping_host"))?;
+    parse(&input.remote_path).map_err(|_| refused("invalid_mapping_remote_path"))?;
+    normalize(input).map_err(|_| refused("invalid_mapping_local_path"))
+}
+/// Whether `local` holds files hrrdarr already owns: it is the data directory, or is a library
+/// folder or recycle bin of either domain or inside one. A folder that merely contains a library is
+/// a normal shared download and media mount.
+async fn protected(c: &Connection, local: &str) -> Result<bool> {
+    use crate::library::STORED_PATH;
+    let mut rows = c
+        .query(
+            // Titles saved by older versions can hold repeated separators.
+            &format!(
+                "SELECT 1 FROM (SELECT {STORED_PATH} AS p FROM (SELECT path FROM root_folders
+                 UNION ALL SELECT path FROM series UNION ALL SELECT path FROM movies
+                 UNION ALL SELECT path FROM recycle_bin_settings WHERE path IS NOT NULL) r)
+                 WHERE p!='' AND (p=?1 OR substr(?1,1,length(p)+1)=p||'/') LIMIT 1"
+            ),
+            [local],
+        )
+        .await?;
+    if rows.next().await?.is_some() {
+        return Ok(true);
+    }
+    let mut rows = c.query("PRAGMA database_list", ()).await?;
+    while let Some(row) = rows.next().await? {
+        let file = row.get::<Option<String>>(2)?.unwrap_or_default();
+        if std::path::Path::new(&file).parent() == Some(std::path::Path::new(local)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 fn name(media: MediaDomain) -> &'static str {
     if media == MediaDomain::Tv {
         "tv"
@@ -591,7 +652,21 @@ pub(crate) async fn write(
     old: Option<(i64, i64)>,
     maximum_id: i64,
 ) -> Result<Mapping> {
-    let (input, kind, key) = normalize(input).map_err(|_| bad())?;
+    let (input, kind, key) = accept(input)?;
+    // A client reports absolute paths, so a relative directory could never match one. Rows saved
+    // before this rule stay readable, removable and usable for reverse translation.
+    if parse(&input.remote_path)?.prefix.is_empty() {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_mapping_remote_path",
+        ));
+    }
+    if ["/dev", "/etc", "/sys"]
+        .iter()
+        .any(|p| std::path::Path::new(&input.local_path).starts_with(p))
+    {
+        return Err(Error(StatusCode::BAD_REQUEST, "invalid_mapping_local_path"));
+    }
     if !crate::root_folders::existing_directory(input.local_path.clone()).await {
         return Err(Error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -622,6 +697,12 @@ pub(crate) async fn write(
             .is_some()
         {
             return Err(conflict());
+        }
+        if protected(&tx, &input.local_path).await? {
+            return Err(Error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "mapping_local_directory_protected",
+            ));
         }
         let id = if let Some((id, revision)) = old {
             if !(1..9007199254740991).contains(&revision) {
@@ -679,7 +760,7 @@ async fn lookup(
     input: std::result::Result<Json<MappingInput>, JsonRejection>,
 ) -> Result<Json<Mapping>> {
     q.map_err(|_| bad())?;
-    let (input, _, key) = normalize(input.map_err(|_| bad())?.0).map_err(|_| bad())?;
+    let (input, _, key) = accept(input.map_err(|_| bad())?.0)?;
     // Translation may select an older parent mapping. A lost save needs the exact row.
     let saved = connection(&db)
         .await?
