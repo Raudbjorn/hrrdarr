@@ -2,7 +2,7 @@
 // Explicit overlays cover a missing bulk target, lost accepted response, malformed readback,
 // and delayed reads. Pagination and shared-TV associations use the opt-in actual fixture seed.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 import {readFile, realpath, stat, writeFile} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
@@ -68,7 +68,7 @@ async function add(domain, title, directory) {
   await page.getByLabel('Search catalogue', {exact: true}).fill('Fixture');
   await page.getByRole('button', {name: 'Search', exact: true}).click();
   await page.getByRole('button', {name: new RegExp(`^${title} `)}).click();
-  await page.getByLabel('Existing library directory', {exact: true}).fill(directory);
+  await (await catalogDirectory(page)).fill(directory);
   await page.getByRole('button', {name: 'Add to library', exact: true}).click();
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
   const result = (await get(domain === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies')).items.find(item => item.title === title);

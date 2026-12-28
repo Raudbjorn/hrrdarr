@@ -1,6 +1,6 @@
 // Real endpoints on an owned ephemeral fixture; held routes make write races deterministic.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, catalogDirectory } from './workspace.mjs';
 import {mkdir} from 'node:fs/promises';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,scratch=process.env.UI_SCRATCH;assert.ok(origin&&scratch);assert.equal(new URL(origin).hostname,'127.0.0.1');
@@ -21,7 +21,7 @@ try{
   await create('temporary');await tags.getByRole('button',{name:'Rename temporary',exact:true}).click();await tags.getByLabel('Tag label').fill('secondary');await tags.getByRole('button',{name:'Save tag',exact:true}).click();await tags.getByText('Tag saved.',{exact:true}).waitFor();
   catalog=await read(`${domain}/tags`);const primary=catalog.find(t=>t.label==='primary'),secondary=catalog.find(t=>t.label==='secondary');assert.ok(primary&&secondary);
   // Create-time tags use the actual metadata lookup and settings writer.
-  await library(domain);await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();await page.getByLabel('Search catalogue').fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();await page.getByRole('button',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'} .*`)}).click();await page.getByLabel('Existing library directory').fill(`${scratch}/${domain==='tv'?'tv':'movies'}`);
+  await library(domain);await page.getByRole('button',{name:domain==='tv'?'Add series':'Add movie',exact:true}).click();await page.getByLabel('Search catalogue').fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();await page.getByRole('button',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'} .*`)}).click();await (await catalogDirectory(page)).fill(`${scratch}/${domain==='tv'?'tv':'movies'}`);
   const creation=page.getByRole('group',{name:'Tags for new library item'});await creation.getByRole('button',{name:'Load creation tags',exact:true}).click();await creation.getByLabel('primary',{exact:true}).check();
   const createPattern=`**/api/v1/${root(domain)}/lookup`;await page.route(createPattern,async route=>{if(route.request().method()==='POST'){await route.fetch();await route.abort('failed');}else await route.continue();});await page.getByRole('button',{name:'Add to library',exact:true}).click();await page.getByText('Add outcome unknown.',{exact:false}).waitFor();await navigate(page, 'Tags');assert.equal(await tags.getByRole('button',{name:'Create tag',exact:true}).isDisabled(),true);await library(domain);assert.equal(await page.getByRole('button',{name:'Add to library',exact:true}).isDisabled(),true);assert.equal(await creation.getByLabel('primary',{exact:true}).isChecked(),true);await page.unroute(createPattern);await page.getByRole('button',{name:'Check creation outcome',exact:true}).click();await page.getByRole('article').getByRole('heading',{name:`Fixture ${domain==='tv'?'series':'movie'}`,exact:true}).waitFor();
   const item=(await read(root(domain))).items.find(i=>i.title.startsWith('Fixture'));assert.deepEqual(item.tag_ids,[primary.id]);const settings=item.settings;

@@ -1,5 +1,6 @@
 // Owned fixture: real add/read/refresh. Read-error, incomplete-page and delayed-response cases use overlays.
 import assert from 'node:assert/strict';
+import { catalogDirectory } from './workspace.mjs';
 import {realpath, readFile} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -53,7 +54,7 @@ async function add(media, search, title, directory, availability = 'released') {
   await page.getByLabel('Search catalogue', {exact: true}).fill(search);
   await page.getByRole('button', {name: 'Search', exact: true}).click();
   await page.getByRole('button', {name: new RegExp(`^${title} `)}).click();
-  await page.getByLabel('Existing library directory', {exact: true}).fill(directory);
+  await (await catalogDirectory(page)).fill(directory);
   const minimum = page.getByRole('region', {name: 'Add movie', exact: true}).getByLabel('Minimum availability');
   if (media === 'movies') {
     // A second add must start from the normal default even after an explicit override.
