@@ -124,6 +124,11 @@ impl Entry {
         self.identity.size
     }
 
+    /// Modification time in Unix seconds.
+    pub fn modified(&self) -> i64 {
+        self.identity.mtime
+    }
+
     pub fn physical_key(&self) -> (u64, u64) {
         (self.identity.dev, self.identity.ino)
     }

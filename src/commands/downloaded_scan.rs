@@ -1697,26 +1697,37 @@ async fn live(c: &Connection, claim: &ScanClaim) -> std::result::Result<(), Fail
         Fence::Stale => Err(Failure::Stale),
     }
 }
-/// Already-imported sources are historical coverage; one scan of history per discovery.
+/// What a completed import read from a source path.
+struct ImportedSource {
+    size: i64,
+    imported_at: i64,
+}
+/// Sources whose import still stands: the title it was imported for still has that file. A
+/// deleted library file leaves its source importable again. One scan of history per discovery.
 async fn imported_sources(
     c: &Connection,
     path: &str,
-) -> std::result::Result<HashSet<String>, Failure> {
+) -> std::result::Result<HashMap<String, Vec<ImportedSource>>, Failure> {
     let escaped = path
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
     let mut rows = c
         .query(
-            "SELECT DISTINCT h.source FROM import_history h JOIN import_journal j ON j.operation_id=h.operation_id WHERE j.phase='complete' AND (h.source=?1 OR h.source LIKE ?2 ESCAPE '\\') LIMIT ?3",
+            "SELECT h.source,h.size,CAST(strftime('%s',h.imported_at) AS INTEGER) FROM import_history h JOIN import_journal j ON j.operation_id=h.operation_id WHERE j.phase='complete' AND (h.source=?1 OR h.source LIKE ?2 ESCAPE '\\') AND ((h.media_type='movie' AND EXISTS(SELECT 1 FROM movie_files f WHERE f.id=h.movie_file_id AND f.movie_id=h.movie_id)) OR (h.media_type='episode' AND EXISTS(SELECT 1 FROM episodes e WHERE e.episode_file_id=h.episode_file_id AND (e.id=h.episode_id OR EXISTS(SELECT 1 FROM import_history_episodes m WHERE m.operation_id=h.operation_id AND m.episode_id=e.id))))) LIMIT ?3",
             params![path, format!("{escaped}/%"), HISTORY_MAX_ROWS as i64],
         )
         .await?;
-    let mut sources = HashSet::new();
+    let mut sources: HashMap<String, Vec<ImportedSource>> = HashMap::new();
+    let mut count = 0;
     while let Some(r) = rows.next().await? {
-        sources.insert(r.get::<String>(0)?);
+        count += 1;
+        sources.entry(r.get(0)?).or_default().push(ImportedSource {
+            size: r.get(1)?,
+            imported_at: r.get(2)?,
+        });
     }
-    if sources.len() >= HISTORY_MAX_ROWS {
+    if count >= HISTORY_MAX_ROWS {
         return Err(Failure::Fail("scan_history_limit"));
     }
     Ok(sources)
@@ -1889,7 +1900,13 @@ async fn discover(
             items.push(item);
             continue;
         }
-        if history.contains(&item.source_path) {
+        // A different size, or a change after the import, means other content at the same path.
+        if history.get(&item.source_path).is_some_and(|imports| {
+            imports.iter().any(|import| {
+                u64::try_from(import.size) == Ok(item.size)
+                    && entry.modified() <= import.imported_at
+            })
+        }) {
             item.state = Verdict::AlreadyImported;
             items.push(item);
             continue;

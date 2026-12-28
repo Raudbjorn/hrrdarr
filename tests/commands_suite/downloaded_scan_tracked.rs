@@ -1602,6 +1602,56 @@ async fn a_container_folder_imports_each_release_and_survives_a_move() {
     h.stop_worker().await;
 }
 
+/// #311: a source path is only "already imported" while its import still stands.
+#[tokio::test]
+async fn a_source_imports_again_once_its_library_file_is_gone_or_its_content_changed() {
+    let mut h = Harness::new().await;
+    let (_, movie_root) = h.library().await;
+    let name = "Harbor.2020.1080p.WEB-DL";
+    let folder = h.dir("again").join(name);
+    let source = folder.join(format!("{name}.flv"));
+    let destination = movie_root.join(format!("{name}.flv"));
+    write(&source, &payload(51));
+    h.start_worker().await;
+    let scan = async |h: &Harness| {
+        let id = Uuid::new_v4();
+        assert_eq!(h.admit("movies", id, &folder, "copy").await.0, 202);
+        h.settled("movies", id).await["counts"].clone()
+    };
+    assert_eq!(scan(&h).await["imported"], 1);
+    // Unchanged source, library file in place.
+    let counts = scan(&h).await;
+    assert_eq!(
+        (&counts["imported"], &counts["already_imported"]),
+        (&json!(0), &json!(1)),
+        "{counts}"
+    );
+    // The library file was deleted, so the movie is missing it again.
+    std::fs::remove_file(&destination).unwrap();
+    h.db.connect()
+        .await
+        .unwrap()
+        .execute_batch("DELETE FROM file_metadata WHERE movie_file_id IN(SELECT id FROM movie_files WHERE movie_id=1);DELETE FROM movie_files WHERE movie_id=1;")
+        .await
+        .unwrap();
+    let counts = scan(&h).await;
+    assert_eq!(counts["imported"], 1, "{counts}");
+    assert_eq!(std::fs::read(&destination).unwrap(), payload(51));
+    // Other content at the same path is judged like any other file instead of being dismissed by
+    // its path. Equal quality may replace the file in place, as it does from a new path.
+    let mut larger = payload(52);
+    larger.extend([0; 512]);
+    write(&source, &larger);
+    let counts = scan(&h).await;
+    assert_eq!(
+        (&counts["imported"], &counts["already_imported"]),
+        (&json!(1), &json!(0)),
+        "{counts}"
+    );
+    assert_eq!(std::fs::read(&destination).unwrap(), larger);
+    h.stop_worker().await;
+}
+
 #[tokio::test]
 async fn an_uncertain_cleanup_after_intent_stays_pending_until_a_generation_fenced_resume() {
     let mut h = Harness::new().await;
