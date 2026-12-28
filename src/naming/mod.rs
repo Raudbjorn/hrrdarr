@@ -25,7 +25,7 @@ use uuid::Uuid;
 const MAX_TITLE_BYTES: usize = 1024;
 
 #[derive(Debug)]
-struct Error {
+pub(crate) struct Error {
     status: StatusCode,
     code: &'static str,
     message: Cow<'static, str>,
@@ -640,55 +640,55 @@ struct Context {
 // routes without exposing private naming errors or accepting raw paths.
 pub(crate) async fn tv_config(
     db: Arc<Database>,
-) -> std::result::Result<TvNamingConfig, StatusCode> {
+) -> std::result::Result<TvNamingConfig, axum::response::Response> {
     get_tv(State(Context { db }))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn movie_config(
     db: Arc<Database>,
-) -> std::result::Result<MovieNamingConfig, StatusCode> {
+) -> std::result::Result<MovieNamingConfig, axum::response::Response> {
     get_movies(State(Context { db }))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn save_tv_config(
     db: Arc<Database>,
     input: TvNamingUpdate,
-) -> std::result::Result<(), StatusCode> {
+) -> std::result::Result<(), axum::response::Response> {
     put_tv(State(Context { db }), Ok(Json(input)))
         .await
         .map(|_| ())
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn save_movie_config(
     db: Arc<Database>,
     input: MovieNamingUpdate,
-) -> std::result::Result<(), StatusCode> {
+) -> std::result::Result<(), axum::response::Response> {
     put_movies(State(Context { db }), Ok(Json(input)))
         .await
         .map(|_| ())
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn tv_samples(
     db: Arc<Database>,
     query: TvNamingExamplesQuery,
-) -> std::result::Result<TvNamingExamples, StatusCode> {
+) -> std::result::Result<TvNamingExamples, axum::response::Response> {
     examples_tv(State(Context { db }), Ok(Query(query)))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 pub(crate) async fn movie_samples(
     db: Arc<Database>,
     query: MovieNamingExamplesQuery,
-) -> std::result::Result<MovieNamingExamples, StatusCode> {
+) -> std::result::Result<MovieNamingExamples, axum::response::Response> {
     examples_movies(State(Context { db }), Ok(Query(query)))
         .await
         .map(|v| v.0)
-        .map_err(|e| e.status)
+        .map_err(axum::response::IntoResponse::into_response)
 }
 
 pub fn router(db: Arc<Database>) -> Router {
@@ -1032,7 +1032,21 @@ async fn title_folder(
     if query.title.trim().is_empty() || query.title.len() > MAX_TITLE_BYTES {
         return Err(bad("title must be 1 to 1024 bytes"));
     }
-    let row = fetch(&ctx.db.connect().await?, if tv { "tv" } else { "movies" }).await?;
+    let c = ctx.db.connect().await?;
+    let folder = new_title_folder(&c, tv, query.title, query.year).await?;
+    Ok(Json(TitleFolder {
+        folder: folder.filter(|name| !name.contains('/')),
+    }))
+}
+/// Render the saved folder format for a title that is not in the library yet. `None` when no
+/// usable format is saved; the result may name nested folders.
+pub(crate) async fn new_title_folder(
+    c: &Connection,
+    tv: bool,
+    title: String,
+    year: Option<i64>,
+) -> Result<Option<String>> {
+    let row = fetch(c, if tv { "tv" } else { "movies" }).await?;
     // A legacy constant would suggest the same directory for every new title.
     let (field, template) = if tv {
         (TemplateField::SeriesFolder, &row.series_folder_format)
@@ -1040,7 +1054,7 @@ async fn title_folder(
         (TemplateField::MovieFolder, &row.movie_folder_format)
     };
     if validate_template(field, template).is_err() {
-        return Ok(Json(TitleFolder { folder: None }));
+        return Ok(None);
     }
     let colon = colon_from_db(&row.colon_replacement)?;
     validate_common(colon, row.custom_colon_replacement.as_deref())?;
@@ -1048,29 +1062,26 @@ async fn title_folder(
         replace_illegal_characters: row.replace_illegal_characters,
         colon: colon_policy(colon, row.custom_colon_replacement.as_deref()),
     };
-    let folder = if tv {
+    if tv {
         // Series folders take only title tokens, so the example's episode numbers never show.
         let facts = render::EpisodeNamingFacts {
-            series_title: query.title,
+            series_title: title,
             ..example_episode_facts()
         };
         let format = row.series_folder_format.as_deref();
         let facts = RenderFacts::Episode(&facts);
-        render_field(TemplateField::SeriesFolder, format, facts, &config)?
+        render_field(TemplateField::SeriesFolder, format, facts, &config)
     } else {
         let facts = render::MovieNamingFacts {
-            movie_title: query.title,
-            release_year: query.year,
+            movie_title: title,
+            release_year: year,
             edition: None,
             ..example_movie_facts()
         };
         let format = row.movie_folder_format.as_deref();
         let facts = RenderFacts::Movie(&facts);
-        render_field(TemplateField::MovieFolder, format, facts, &config)?
-    };
-    Ok(Json(TitleFolder {
-        folder: folder.filter(|name| !name.contains('/')),
-    }))
+        render_field(TemplateField::MovieFolder, format, facts, &config)
+    }
 }
 
 async fn get_movies(State(ctx): State<Context>) -> Result<Json<MovieNamingConfig>> {

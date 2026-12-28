@@ -77,5 +77,50 @@ pub(super) async fn check(
     assert_eq!(client.delete(&path).send().await?.status(), 200);
     write(client.delete(&bulk), json!({"ids":[other_id]}), 200).await;
     assert_eq!(response(client, &base, 200).await, json!([]));
+
+    // Guides send only the fields that differ from the upstream defaults (#409).
+    let sparse = write(
+        client.post(&base),
+        json!({"name":"Not English","specifications":[
+            {"name":"Not English","implementation":"LanguageSpecification","negate":true,
+             "fields":[{"name":"value","value":1}]},
+            {"name":"Small","implementation":"SizeSpecification","fields":[{"name":"max","value":9}]}]}),
+        201,
+    )
+    .await;
+    assert_eq!(sparse["includeCustomFormatWhenRenaming"], false);
+    let language = &sparse["specifications"][0];
+    assert_eq!(
+        (&language["negate"], &language["required"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(language["fields"][1]["name"], "exceptLanguage");
+    assert_eq!(language["fields"][1]["value"], false);
+    assert_eq!(sparse["specifications"][1]["fields"][0]["value"], 0.0);
+    let sparse = format!("{base}/{}", sparse["id"]);
+    assert_eq!(client.delete(sparse).send().await?.status(), 200);
+    // Upstream defaults a missing maximum to 0 and then refuses it, so name it instead.
+    for (fields, property, message) in [
+        (
+            json!([{"name":"min","value":2}]),
+            "max",
+            "Condition 'Odd': The field 'max' is required",
+        ),
+        (
+            json!([{"name":"max","value":2},{"name":"extra","value":1}]),
+            "extra",
+            "Condition 'Odd': Unsupported field 'extra'",
+        ),
+    ] {
+        let refused = write(
+            client.post(&base),
+            json!({"name":"Odd","specifications":[
+                {"name":"Odd","implementation":"SizeSpecification","fields":fields}]}),
+            400,
+        )
+        .await;
+        assert_eq!(refused[0]["propertyName"], property);
+        assert_eq!(refused[0]["errorMessage"], message);
+    }
     Ok(())
 }

@@ -11,13 +11,10 @@ use serde::Deserialize;
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 const MAX_WIRE_ID: i64 = i32::MAX as i64;
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
-}
-fn conflict() -> Failure {
-    Failure(StatusCode::CONFLICT)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn native(error: impl IntoResponse) -> Failure {
-    Failure(error.into_response().status())
+    Failure::native(error)
 }
 fn path_id(path: Option<Path<String>>, payload: Option<i32>) -> Result<Option<i64>> {
     let id = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
@@ -57,7 +54,7 @@ pub(in crate::v3) async fn save_delay(
     path: Option<Path<String>>,
     body: Body<Delay>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     let id = path_id(path, input.id)?;
     let before = delay::catalog(&app.db.connect().await?, app.domain)
         .await
@@ -74,7 +71,9 @@ pub(in crate::v3) async fn save_delay(
             wire_id(current.position)?
         };
         if input.order.is_some_and(|v| v != order) {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "The delay profile order cannot be changed here; reorder profiles in hrrdarr",
+            ));
         }
     }
     let profile = delay::Input {
@@ -110,7 +109,9 @@ pub(in crate::v3) async fn save_delay(
                 .find(|p| before.profiles.iter().all(|old| old.id != p.id))
                 .map(|p| p.id)
         })
-        .ok_or_else(conflict)?;
+        .ok_or_else(|| {
+            Failure::conflict("The delay profiles changed while saving; reload and try again")
+        })?;
     Ok((
         status(id.is_none()),
         delay_output(after, Some(wire_id(selected)?))?,
@@ -140,7 +141,7 @@ pub(in crate::v3) async fn reorder(
     query: std::result::Result<Query<Placement>, QueryRejection>,
 ) -> Result {
     let id = i64::from(parse_id(&raw)?);
-    let after = query.map_err(|_| invalid())?.0.after;
+    let after = query.map_err(Failure::query)?.0.after;
     let before = delay::catalog(&app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
@@ -177,14 +178,37 @@ pub(in crate::v3) async fn reorder(
     delay_output(catalog, None)
 }
 
+/// Older clients still send these terms as one comma-separated string.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "expected an array of terms or a comma-separated string"
+)]
+enum Terms {
+    List(Vec<String>),
+    Joined(String),
+}
+impl From<Terms> for Vec<String> {
+    fn from(terms: Terms) -> Self {
+        match terms {
+            Terms::List(list) => list,
+            Terms::Joined(text) => text
+                .split(',')
+                .map(str::trim)
+                .filter(|term| !term.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::v3) struct Release {
     id: Option<i32>,
     name: Option<String>,
     enabled: bool,
-    required: Vec<String>,
-    ignored: Vec<String>,
+    required: Terms,
+    ignored: Terms,
     tags: Vec<i32>,
     indexer_id: Option<i32>,
     excluded_tags: Option<Vec<i32>>,
@@ -200,7 +224,7 @@ impl Release {
             let item = transport::reference(app, ProviderKind::Indexer, id)
                 .await
                 .map_err(|err| match err {
-                    Failure(StatusCode::NOT_FOUND) => invalid(),
+                    f if f.is(StatusCode::NOT_FOUND) => invalid(),
                     other => other,
                 })?;
             indexers.push(release::IndexerReference::Provider { id: item.id });
@@ -227,8 +251,8 @@ impl Release {
         Ok(release::Definition {
             name: self.name,
             enabled: self.enabled,
-            required: self.required,
-            ignored: self.ignored,
+            required: self.required.into(),
+            ignored: self.ignored.into(),
             tag_ids: tags(self.tags),
             indexers,
             tv: policy,
@@ -240,7 +264,7 @@ pub(in crate::v3) async fn save_release(
     path: Option<Path<String>>,
     body: Body<Release>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     let id = path_id(path, input.id)?;
     let value = input.convert(&app).await?;
     let before = release::catalog(&app.db.connect().await?, app.domain)
@@ -255,7 +279,9 @@ pub(in crate::v3) async fn save_release(
         // Never turn a restricted or unresolved source profile into an unrestricted rule.
         let bound = current.definition().indexers;
         if !bound.is_empty() && bound != value.indexers {
-            return Err(conflict());
+            return Err(Failure::conflict(
+                "This release profile is limited to other indexers; change its indexers in hrrdarr",
+            ));
         }
     }
     let Json(after) = release::save_bounded(
@@ -276,7 +302,9 @@ pub(in crate::v3) async fn save_release(
                 .find(|p| before.profiles.iter().all(|old| old.id() != p.id()))
                 .map(release::Profile::id)
         })
-        .ok_or_else(conflict)?;
+        .ok_or_else(|| {
+            Failure::conflict("The release profiles changed while saving; reload and try again")
+        })?;
     Ok((
         status(id.is_none()),
         release_output(&app, after, Some(wire_id(selected)?)).await?,
@@ -364,7 +392,7 @@ pub(in crate::v3) async fn sizes(
     State(app): State<Application>,
     body: Body<Vec<DefinitionEdit>>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let edits = body.map_err(|_| invalid())?.0;
+    let edits = body.map_err(Failure::json)?.0;
     let saved = edit_sizes(&app, edits).await?;
     let status = if app.is_tv() {
         StatusCode::ACCEPTED
@@ -386,7 +414,7 @@ pub(in crate::v3) async fn size(
     Path(raw): Path<String>,
     body: Body<DefinitionEdit>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let edit = body.map_err(|_| invalid())?.0;
+    let edit = body.map_err(Failure::json)?.0;
     let id = parse_id(&raw)?;
     if id != edit.id {
         return Err(invalid());

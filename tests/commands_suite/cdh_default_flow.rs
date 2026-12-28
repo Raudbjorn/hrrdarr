@@ -591,7 +591,15 @@ async fn default_flow(search: bool) {
         ))
         .merge(hrrdarr::remote_paths::router(db.clone()))
         .merge(hrrdarr::naming::router(db.clone()))
-        .merge(hrrdarr::history::router(db.clone()));
+        .merge(hrrdarr::history::router(db.clone()))
+        .nest(
+            "/sonarr",
+            hrrdarr::v3::router(db.clone(), hrrdarr::api::MediaDomain::Tv),
+        )
+        .nest(
+            "/radarr",
+            hrrdarr::v3::router(db.clone(), hrrdarr::api::MediaDomain::Movies),
+        );
     let (base, _api) = serve(router).await;
     let c = db.connect().await.unwrap();
     // Profiles are configuration fixtures; all catalog targets, receipts, import journals and history use real producers.
@@ -890,6 +898,50 @@ async fn default_flow(search: bool) {
         );
         assert_eq!(current[i]["id"], files[i]["id"]);
         assert_eq!(event["destination"], current[i]["path"]);
+        // A client must be able to follow the same receipt through import after restart.
+        let mount = if media == "tv" { "sonarr" } else { "radarr" };
+        let path = format!("/{mount}/api/v3/history?downloadId={hash}");
+        let (status, feed) = request(&base, "GET", &path, Value::Null).await;
+        assert_eq!(status, 200, "{feed}");
+        assert_eq!(feed["totalRecords"], 2, "{feed}");
+        let records = feed["records"].as_array().unwrap();
+        let grab = records
+            .iter()
+            .find(|v| v["eventType"] == "grabbed")
+            .unwrap();
+        let imported = records
+            .iter()
+            .find(|v| v["eventType"] == "downloadFolderImported")
+            .unwrap();
+        assert_eq!(imported["sourceTitle"], grab["sourceTitle"]);
+        assert_eq!(imported["downloadId"], hash);
+        // Both releases have provider language facts. Only search stores the selected format score.
+        for record in [grab, imported] {
+            assert_eq!(record["languages"][0]["name"], "English", "{feed}");
+            if search {
+                assert_eq!(record["customFormatScore"], 10, "{feed}");
+                assert_eq!(
+                    record["customFormats"],
+                    json!([{"id":i+1,"name":"Provider facts"}])
+                );
+            }
+        }
+        assert_eq!(imported["data"]["droppedPath"], event["source"]);
+        assert_eq!(imported["data"]["importedPath"], event["destination"]);
+        assert_eq!(imported["quality"]["quality"]["resolution"], 1080, "{feed}");
+        assert_eq!(grab["quality"]["quality"]["resolution"], 1080, "{feed}");
+        assert!(
+            grab["data"]["indexer"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(
+            grab["data"]["downloadClient"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        let (_, only) = request(&base, "GET", &format!("{path}&eventType=3"), Value::Null).await;
+        assert_eq!(only["records"], json!([imported]));
     }
     assert_single_submission_per_domain(&state);
     assert_eq!(

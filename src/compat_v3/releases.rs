@@ -23,18 +23,20 @@ use uuid::Uuid;
 const MAX_PROVIDERS: usize = 256;
 const MAX_COMMANDS: usize = 32;
 const MAX_RESULTS: usize = 500;
+/// How long one interactive search request waits for its results before answering 202.
+pub(super) const WAIT: Duration = Duration::from_secs(45);
+const POLL: Duration = Duration::from_millis(500);
+/// Requests that may wait at the same time, shared by both applications. Others get the 202.
+static WAITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 const REUSE_SECONDS: i64 = 120;
 fn bad() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 fn unavailable() -> Failure {
-    Failure(StatusCode::SERVICE_UNAVAILABLE)
-}
-fn conflict() -> Failure {
-    Failure(StatusCode::CONFLICT)
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE)
 }
 fn command_error(error: commands::Error) -> Failure {
-    Failure(error.0)
+    Failure::native(error)
 }
 fn context(
     app: &Application,
@@ -351,15 +353,39 @@ fn wire(
     Ok(row)
 }
 
+/// Wait until none of the searches is active, reading only. False when `deadline` comes first.
+async fn finished(
+    app: &Application,
+    ids: &[String],
+    deadline: tokio::time::Instant,
+) -> Result<bool> {
+    let sql = format!(
+        "SELECT 1 FROM search_commands WHERE id IN ({}) AND status IN ('queued','running','retry_wait') LIMIT 1",
+        vec!["?"; ids.len()].join(",")
+    );
+    let c = app.db.connect().await?;
+    while tokio::time::Instant::now() + POLL <= deadline {
+        tokio::time::sleep(POLL).await;
+        let mut rows = c
+            .query(&sql, libsql::params_from_iter(ids.iter().cloned()))
+            .await?;
+        if rows.next().await?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) async fn list(
     State(app): State<Application>,
     client: Option<Extension<RefreshClient>>,
+    headers: axum::http::HeaderMap,
     query: std::result::Result<Query<Filter>, QueryRejection>,
 ) -> Result<Response> {
-    let targets = targets(&app, query.map_err(|_| bad())?.0).await?;
+    let targets = targets(&app, query.map_err(Failure::query)?.0).await?;
     let sources = sources(&app, targets[0]).await?;
     if targets.len() * sources.len() > MAX_COMMANDS {
-        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
     }
     if sources.is_empty() {
         return Ok(Json(json!([])).into_response());
@@ -371,19 +397,38 @@ pub(super) async fn list(
         .map(|s| ids::digest(&s.id))
         .collect::<Result<Vec<_>>>()?;
     let ids = ids::resolve(&app, ids::Resource::Provider, &keys).await?;
-    let now = chrono::Utc::now().timestamp();
+    // The pinned clients expect one answer with the results. `Prefer: respond-async` (RFC 7240)
+    // keeps the immediate 202 for clients that poll.
+    let respond_async = headers.get_all("prefer").iter().any(|value| {
+        value.to_str().is_ok_and(|v| {
+            v.split(',')
+                .any(|p| p.trim().eq_ignore_ascii_case("respond-async"))
+        })
+    });
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let slot = (!respond_async).then(|| WAITS.try_acquire().ok()).flatten();
+    let mut now;
     let mut commands = vec![];
-    let mut pending = false;
-    for (source, indexer) in sources.iter().zip(ids) {
-        for &target in &targets {
-            let command = admit(&app, state.clone(), source, target, &policy, now).await?;
-            match command.status {
-                CommandStatus::Succeeded => commands.push((command, source, indexer, target)),
-                CommandStatus::Failed | CommandStatus::Cancelled => return Err(unavailable()),
-                _ => pending = true,
+    let pending = loop {
+        now = chrono::Utc::now().timestamp();
+        commands.clear();
+        let mut waiting = vec![];
+        for (source, &indexer) in sources.iter().zip(&ids) {
+            for &target in &targets {
+                let command = admit(&app, state.clone(), source, target, &policy, now).await?;
+                match command.status {
+                    CommandStatus::Succeeded => commands.push((command, source, indexer, target)),
+                    CommandStatus::Failed | CommandStatus::Cancelled => return Err(unavailable()),
+                    _ => waiting.push(command.id.to_string()),
+                }
             }
         }
-    }
+        // Admission takes the write lock, so only its first and last rounds go through it.
+        if waiting.is_empty() || slot.is_none() || !finished(&app, &waiting, deadline).await? {
+            break !waiting.is_empty();
+        }
+    };
+    drop(slot);
     if pending {
         return Ok((
             StatusCode::ACCEPTED,
@@ -415,12 +460,12 @@ pub(super) async fn list(
             let count = page.items.len();
             for offer in page.items {
                 if rows.len() >= MAX_RESULTS {
-                    return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+                    return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
                 }
                 let row = wire(&app, source, indexer, target, offer, &listing)?;
                 bytes += serde_json::to_vec(&row).map_err(|_| unavailable())?.len() + 1;
                 if bytes > 4 * 1024 * 1024 {
-                    return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+                    return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
                 }
                 rows.push(row);
             }
@@ -452,7 +497,7 @@ pub(super) async fn grab(
     input: std::result::Result<Json<Selection>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>)> {
     catalog::no_parameters(query)?;
-    let Json(body) = input.map_err(|_| bad())?;
+    let Json(body) = input.map_err(Failure::json)?;
     if body.should_override == Some(true)
         || body.other.keys().any(|name| {
             !matches!(
@@ -509,7 +554,9 @@ pub(super) async fn grab(
     if body.episode_id.is_some() && body.episode_id != row.get::<Option<i64>>(1)?
         || body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
     {
-        return Err(conflict());
+        return Err(Failure::conflict(
+            "The episode or movie differs from the one this release was searched for",
+        ));
     }
     issued(&c, &app, body.indexer_id, source).await?;
     // A selected client can be retired before a lost response is retried.
@@ -518,7 +565,7 @@ pub(super) async fn grab(
         issued(
             &c,
             &app,
-            body.download_client_id.ok_or_else(conflict)?,
+            body.download_client_id.ok_or_else(|| Failure::conflict("A download client was already chosen for this release; repeat the request with its ID"))?,
             provider_id,
         )
         .await?;
@@ -603,7 +650,7 @@ fn grab_refusal(reason: &str) -> Failure {
             "The release could not be submitted. Check the release and download client in Activity.",
         ),
     };
-    Detail(StatusCode::CONFLICT, code, message.into())
+    Failure::because(StatusCode::CONFLICT, code, message, None)
 }
 
 // Poll the durable selection only. A slow client may already have accepted the download.

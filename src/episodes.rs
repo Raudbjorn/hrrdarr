@@ -33,7 +33,7 @@ pub(crate) const METADATA_COLUMNS: &[&str] = &[
     "images_json",
 ];
 #[derive(Debug)]
-pub(crate) struct Error(pub(crate) StatusCode, &'static str, &'static str);
+pub(crate) struct Error(pub(crate) StatusCode, pub(crate) &'static str, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -45,7 +45,14 @@ impl IntoResponse for Error {
     }
 }
 impl From<libsql::Error> for Error {
-    fn from(_: libsql::Error) -> Self {
+    fn from(error: libsql::Error) -> Self {
+        if crate::db::is_busy(&error) {
+            return Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_busy",
+                "Database is busy. Try again shortly.",
+            );
+        }
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
             "database_error",
@@ -494,9 +501,7 @@ pub(crate) async fn set_monitoring(
     validate_ids(&ids)?;
     let (filter, values) = ids_filter(&ids);
     let conn = db.connect().await?;
-    let tx = conn
-        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
-        .await?;
+    let tx = db.begin_write(&conn).await?;
     let result: Result<Vec<Episode>> = async {
         let existing = fetch(
             &tx,

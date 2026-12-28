@@ -27,13 +27,7 @@ pub(super) async fn bulk(
     input: std::result::Result<Json<Batch>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode> {
     Args::new(query)?.finish()?;
-    let Json(batch) = input.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            Failure(e.status())
-        } else {
-            bad()
-        }
-    })?;
+    let Json(batch) = input.map_err(Failure::json)?;
     remove(&app, batch.ids).await
 }
 
@@ -89,6 +83,6 @@ async fn remove(app: &Application, requested: Vec<i32>) -> Result<StatusCode> {
     }
     blocklist::remove_scoped(&app.db, ids)
         .await
-        .map_err(Failure)?;
+        .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }

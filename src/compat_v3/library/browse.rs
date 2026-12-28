@@ -19,7 +19,7 @@ pub(super) async fn contents(raw: RawQuery) -> Result {
     q.finish()?;
     let Json(tree) = fs::contents(Ok(Query(input)))
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     Ok(Json(json!({"path":tree.path,"parent":tree.parent,
         "directories":tree.directories.into_iter().map(entry).collect::<Vec<_>>(),
         "files":tree.files.into_iter().map(entry).collect::<Vec<_>>()})))
@@ -38,7 +38,7 @@ pub(super) async fn kind(raw: RawQuery) -> Result {
         path: required_path(raw)?,
     })))
     .await
-    .map_err(|e| Failure(e.0))?;
+    .map_err(Failure::native)?;
     Ok(Json(json!(kind)))
 }
 
@@ -48,7 +48,7 @@ pub(super) async fn media(State(app): State<Application>, raw: RawQuery) -> Resu
         media_type: app.domain,
     })))
     .await
-    .map_err(|e| Failure(e.0))?;
+    .map_err(Failure::native)?;
     let files = tree
         .files
         .into_iter()
@@ -65,7 +65,9 @@ pub(super) fn snapshot_id(path: &str, seen: &mut BTreeSet<i32>) -> Result<i32> {
         & i32::MAX)
         .max(1);
     if !seen.insert(id) {
-        return Err(Failure(StatusCode::CONFLICT));
+        return Err(Failure::conflict(
+            "Two files in this folder share an ID; narrow the folder and try again",
+        ));
     }
     Ok(id)
 }
@@ -91,7 +93,7 @@ pub(super) async fn extras(State(app): State<Application>, raw: RawQuery) -> Res
     drop(c);
     let extras = crate::media_files::extras::scan(&app.db, app.domain, &root, &media)
         .await
-        .map_err(|e| Failure(e.into_response().status()))?;
+        .map_err(Failure::native)?;
     let mut seen = BTreeSet::new();
     let mut out = Output::default();
     for item in extras {

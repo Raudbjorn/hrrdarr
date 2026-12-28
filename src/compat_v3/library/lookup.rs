@@ -38,7 +38,9 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
     } else {
         client.lookup_movie(term).await
     }
-    .map_err(|error| Failure(error.into_response().status()))?;
+    .map_err(Failure::native)?;
+    let ids = entries.iter().map(|entry| entry.external_id).collect();
+    let mut owned = owned(app, ids).await?;
     let mut out = Output::default();
     for entry in entries {
         if entry.media_type != app.domain {
@@ -46,6 +48,40 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
         }
         let mut item = json!({"id":0,"title":entry.title,"year":entry.year,"imdbId":entry.imdb_id});
         item[if app.is_tv() { "tvdbId" } else { "tmdbId" }] = json!(wire_id(entry.external_id)?);
+        let facts = &entry.facts;
+        item["runtime"] = json!(facts.runtime);
+        item["overview"] = json!(facts.overview);
+        titles::merge(
+            &mut item,
+            titles::forms(app.domain, &entry.title, Some(entry.external_id)),
+        )?;
+        titles::merge(&mut item, titles::facts(app.domain, facts)?)?;
+        titles::merge(
+            &mut item,
+            if app.is_tv() {
+                // Specials start unmonitored, as they do when a title is added upstream.
+                let seasons = facts
+                    .seasons
+                    .iter()
+                    .map(|number| json!({"seasonNumber":number,"monitored":*number > 0}))
+                    .collect::<Vec<_>>();
+                json!({"firstAired":instant(facts.first_aired.clone()),"seasons":seasons})
+            } else {
+                json!({"originalTitle":facts.original_title,"certification":facts.certification,
+                    "inCinemas":instant(facts.in_cinemas.clone()),
+                    "digitalRelease":instant(facts.digital_release.clone()),
+                    "physicalRelease":instant(facts.physical_release.clone()),
+                    "ratings":v3_ratings(&facts.ratings)})
+            },
+        )?;
+        // A title that is already in the library keeps its own id, path, files and choices, so
+        // clients update it instead of adding it again. Unknown library facts stay the catalog's.
+        if let Some(mut row) = owned.remove(&entry.external_id) {
+            if let Some(row) = row.as_object_mut() {
+                row.retain(|_, value| !value.is_null());
+            }
+            titles::merge(&mut item, row)?;
+        }
         out.push(item)?;
     }
     if one {
@@ -54,43 +90,121 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
     out.finish(None)
 }
 
+/// Library resources by catalog id.
+async fn owned(app: &Application, ids: Vec<i64>) -> Result<BTreeMap<i64, Value>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let (column, key) = if app.is_tv() {
+        ("r.tvdb_id", "tvdbId")
+    } else {
+        ("m.tmdb_id", "tmdbId")
+    };
+    let Json(Value::Array(rows)) = membership_output(app, select(column, ids), None).await? else {
+        return Err(unavailable());
+    };
+    rows.into_iter()
+        .map(|row| Ok((row[key].as_i64().ok_or_else(unavailable)?, row)))
+        .collect()
+}
+
+/// What a client asks for beyond the stored settings when it adds a title.
+#[derive(Default)]
+pub(super) struct AddOptions {
+    pub search: bool,
+    pub collection: bool,
+}
+
 pub(super) fn add_options(
     app: &Application,
     options: Value,
     patch: &mut native::Patch,
-) -> Result<()> {
-    let Value::Object(mut options) = options else {
-        return Err(invalid());
+) -> Result<AddOptions> {
+    let refuse = |message: &str| {
+        Failure::because(
+            StatusCode::BAD_REQUEST,
+            "invalid_add_options",
+            message,
+            Some("addOptions"),
+        )
     };
-    let disabled: &[&str] = if app.is_tv() {
-        &[
-            "searchForMissingEpisodes",
-            "searchForCutoffUnmetEpisodes",
-            "ignoreEpisodesWithFiles",
-            "ignoreEpisodesWithoutFiles",
-        ]
+    let mut options = match options {
+        Value::Object(options) => options,
+        Value::Null => return Ok(AddOptions::default()),
+        _ => return Err(refuse("addOptions must be an object")),
+    };
+    let mut flag = |key: &str| match options.remove(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(value),
+        Some(_) => Err(refuse(&format!("{key} must be true or false"))),
+    };
+    // A title that was just added has no files. Leaving out episodes with files, or searching
+    // for ones below the cutoff, therefore selects nothing.
+    let _with_files = flag("ignoreEpisodesWithFiles")?;
+    let without_files = flag("ignoreEpisodesWithoutFiles")?;
+    let mut out = AddOptions::default();
+    if app.is_tv() {
+        out.search = flag("searchForMissingEpisodes")?;
+        let _cutoff = flag("searchForCutoffUnmetEpisodes")?;
     } else {
-        &[
-            "searchForMovie",
-            "ignoreEpisodesWithFiles",
-            "ignoreEpisodesWithoutFiles",
-        ]
-    };
-    for key in disabled {
-        if options.remove(*key).is_some_and(|flag| flag != false) {
-            return Err(invalid());
-        }
+        out.search = flag("searchForMovie")?;
     }
-    if let Some(monitor) = options.remove("monitor") {
-        let mode = monitor.as_str().ok_or_else(invalid)?;
-        if app.is_tv() {
-            patch.episode_monitor = episode_preset(mode)?;
-        } else if mode != "movieOnly" {
-            return Err(invalid());
+    // How the title was added; upstream records it for its own statistics.
+    options.remove("addMethod");
+    let monitor = match options.remove("monitor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(mode)) => Some(mode).filter(|mode| mode != "unknown"),
+        Some(_) => return Err(refuse("monitor must be a string")),
+    };
+    match (app.is_tv(), monitor.as_deref()) {
+        // Only clients that name no preset still rely on the file options.
+        (true, None) if without_files => {
+            patch.episode_monitor = Some(native::EpisodeMonitor::None);
         }
+        (_, None) | (false, Some("movieOnly")) => {}
+        (true, Some(mode)) => {
+            patch.episode_monitor =
+                episode_preset(mode).map_err(|_| refuse("monitor is not a known preset"))?;
+        }
+        (false, Some("movieAndCollection")) => out.collection = true,
+        (false, Some("none")) => patch.monitored = native::Change::Value(false),
+        (false, Some(_)) => return Err(refuse("monitor is not a known preset")),
+    }
+    // Clients send the looked-up seasons back. Like upstream, a named preset replaces their flags.
+    if patch.episode_monitor.is_some() {
+        patch.seasons = None;
     }
     if !options.is_empty() {
-        return Err(invalid());
+        return Err(Failure::unknown("field", options.keys()));
     }
-    Ok(())
+    Ok(out)
+}
+
+/// Queue the search a client asked for with the new title. The title is already saved, so a
+/// search that cannot start is logged instead of failing the addition.
+pub(super) async fn search_added(
+    app: &Application,
+    client: &crate::providers::RefreshClient,
+    id: i64,
+) {
+    use crate::commands::{self, search::groups};
+    let queued = async {
+        let c = commands::connection(&app.db).await?;
+        let tx = c
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
+        if app.is_tv() {
+            groups::admit(&tx, client, None, id, None).await?;
+        } else {
+            groups::admit_title(&tx, client, &crate::db::MediaTarget::Movie(id), true).await?;
+        }
+        tx.commit().await?;
+        Ok::<_, commands::Error>(())
+    };
+    if let Err(commands::Error(_, code)) = queued.await {
+        eprintln!(
+            "event=v3_search_on_add_skipped media={} id={id} code={code}",
+            app.media()
+        );
+    }
 }

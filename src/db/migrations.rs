@@ -714,6 +714,10 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0189_metadata_writer_sources.sql"),
     ),
     (
+        "v3_command_batches",
+        include_str!("../../migrations/0207_v3_command_batches.sql"),
+    ),
+    (
         "naming_defaults",
         include_str!("../../migrations/0216_naming_defaults.sql"),
     ),

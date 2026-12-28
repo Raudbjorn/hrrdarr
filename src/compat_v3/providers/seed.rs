@@ -32,7 +32,7 @@ pub(in crate::v3) fn read(
     stored: SeedCriteria,
 ) -> Result<Option<SeedCriteria>> {
     fn refuse(key: &'static str, message: String) -> Failure {
-        Failure::Field("invalid_field", message, key)
+        Failure::because(StatusCode::BAD_REQUEST, "invalid_field", message, Some(key))
     }
     let mut out = stored;
     let mut sent = false;

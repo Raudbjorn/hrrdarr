@@ -50,9 +50,9 @@ INSERT INTO file_metadata(media_type,movie_file_id,quality_id) VALUES('movies',2
 INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);
 INSERT INTO snapshot_imports(application,fingerprint,schema_version) VALUES
 ('sonarr',lower(hex(zeroblob(32))),1),('radarr',lower(hex(zeroblob(32))),1);
-INSERT INTO snapshot_history_events(application,fingerprint,source_id,media_type,episode_id,movie_id,occurred_at,event_type,source_event_type,source_title,download_id)
-VALUES ('sonarr',lower(hex(zeroblob(32))),1,'episode',1,NULL,'2026-10-10 10:00:00','file_renamed',6,'tv','shared'),
-('radarr',lower(hex(zeroblob(32))),1,'movie',NULL,1,'2026-10-10 10:00:00','file_renamed',8,'movies','shared');
+INSERT INTO snapshot_history_events(application,fingerprint,source_id,media_type,episode_id,movie_id,occurred_at,event_type,source_event_type,source_title,download_id,quality_id,quality_revision_json,languages_json)
+VALUES ('sonarr',lower(hex(zeroblob(32))),1,'episode',1,NULL,'2026-10-10 10:00:00','file_renamed',6,'tv','shared',3,'{"version":2,"real":1,"is_repack":true}','[1]'),
+('radarr',lower(hex(zeroblob(32))),1,'movie',NULL,1,'2026-10-10 10:00:00','file_renamed',8,'movies','shared',3,'{"version":2,"real":1,"is_repack":true}','[1]');
 INSERT INTO snapshot_blocklist(application,fingerprint,source_id,facts_digest)
 SELECT application,fingerprint,source_id,fingerprint FROM snapshot_history_events;
 INSERT INTO blocklist_entries(application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol)
@@ -181,6 +181,14 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(events["totalRecords"], 1);
     let item = &events["records"][0];
     assert_eq!(item["sourceTitle"], media);
+    // The imported quality is below this owner's cutoff, even without a current file.
+    assert_eq!(item["quality"]["quality"]["id"], 3);
+    assert_eq!(
+        item["quality"]["revision"],
+        json!({"version":2,"real":1,"isRepack":true})
+    );
+    assert_eq!(item["languages"][0]["name"], "English");
+    assert_eq!(item["qualityCutoffNotMet"], true);
     assert_eq!(
         item["eventType"],
         if tv {
@@ -383,10 +391,72 @@ async fn check(tv: bool) -> Result<(), Error> {
         "history?page=1&page=2",
         "history/since?date=invalid",
         "queue?page=0",
-        "blocklist?pageSize=101",
+        "queue?pageSize=0",
     ] {
         get(&client, format!("{api}/{path}"), 400).await;
     }
+    // Clients read whole lists with large pages and may send sort keys this server ignores.
+    // Both degrade to what is supported and are reported back, as upstream does (#334).
+    for list in [
+        "queue",
+        "history",
+        "blocklist",
+        "wanted/missing",
+        "wanted/cutoff",
+    ] {
+        let large = get(&client, format!("{api}/{list}?page=1&pageSize=2000"), 200).await;
+        assert_eq!(large["pageSize"], 1000, "{list}");
+        let total = large["totalRecords"].as_u64().unwrap() as usize;
+        assert_eq!(large["records"].as_array().unwrap().len(), total, "{list}");
+        let usual = get(&client, format!("{api}/{list}"), 200).await;
+        let sorted = get(&client, format!("{api}/{list}?sortKey=unsupported"), 200).await;
+        assert_eq!(sorted["sortKey"], usual["sortKey"], "{list}");
+    }
+    let (parents, name) = if tv {
+        ("includeSeries=true&includeEpisode=true", "series")
+    } else {
+        ("includeMovie=true", "movie")
+    };
+    let queue = format!("queue?{unknown}=true&");
+    for list in [queue.as_str(), "history?"] {
+        let page = get(&client, format!("{api}/{list}{parents}"), 200).await;
+        let records = page["records"].as_array().unwrap();
+        assert!(!records.is_empty(), "{list}");
+        for record in records
+            .iter()
+            .filter(|r| r.get(format!("{name}Id")).is_some())
+        {
+            assert_eq!(record[name]["id"], record[format!("{name}Id")], "{list}");
+            if tv {
+                assert_eq!(record["episode"]["id"], record["episodeId"], "{list}");
+            }
+        }
+        get(
+            &client,
+            format!("{api}/{list}{}", parents.replace("true", "maybe")),
+            400,
+        )
+        .await;
+    }
+    let newest = get(&client, format!("{api}/history"), 200).await;
+    let oldest = get(
+        &client,
+        format!("{api}/history?sortDirection=ascending"),
+        200,
+    )
+    .await;
+    let dates = |page: &Value| {
+        page["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["date"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        dates(&oldest),
+        dates(&newest).into_iter().rev().collect::<Vec<_>>()
+    );
     // The public integer identifies both the domain and the resource kind.
     // A mixed request cannot remove the valid subset.
     let other = api.replace(prefix, if tv { "radarr" } else { "sonarr" });
@@ -436,7 +506,12 @@ async fn preference_scope(client: &reqwest::Client, api: &str, tv: bool) {
             400,
         )
         .await;
-        assert_eq!(rejected, json!({"message":"Invalid request"}));
+        // Refused before the handler runs, naming the selector instead of a fixed string (#398).
+        assert_eq!(rejected[0]["propertyName"], "media_type");
+        assert_eq!(
+            rejected[0]["errorMessage"],
+            "Unsupported query parameter 'media_type'"
+        );
     }
     assert_eq!(
         get(client, format!("{api}/customfilter"), 200).await,
@@ -544,6 +619,91 @@ async fn wire_ids_and_scoped_removal_survive_a_local_restart() -> Result<(), Err
         }
         server.0.abort();
         let _ = (&mut server.0).await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 24)]
+async fn mixed_v3_reads_and_monitoring_writes() -> Result<(), Error> {
+    let dir = Temp(std::env::temp_dir().join(format!("v3-contention-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&dir.0)?;
+    let db = Arc::new(Database::open_local(dir.0.join("instance.db")).await?);
+    seed(&db, "qbittorrent").await?;
+    let router = Router::new()
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", socket.local_addr()?);
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(socket, router).await.unwrap()
+    }));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let episode = || {
+        client
+            .put(format!("{base}/sonarr/api/v3/episode/monitor"))
+            .header("content-type", "application/json")
+            .body(json!({"episodeIds":[1],"monitored":true}).to_string())
+    };
+    let movie = || {
+        client
+            .put(format!("{base}/radarr/api/v3/movie/editor"))
+            .header("content-type", "application/json")
+            .body(json!({"movieIds":[1],"monitored":true}).to_string())
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut failures = vec![];
+    let start = std::time::Instant::now();
+    for n in 0..200 {
+        let req = match n % 8 {
+            0 => episode(),
+            1 => client.get(format!("{base}/sonarr/api/v3/series")),
+            2 => client.get(format!("{base}/radarr/api/v3/movie")),
+            3 => client.get(format!("{base}/sonarr/api/v3/episode?seriesId=2")),
+            4 => movie(),
+            5 => client.get(format!("{base}/radarr/api/v3/queue")),
+            6 => client.get(format!("{base}/sonarr/api/v3/history")),
+            _ => client.get(format!("{base}/sonarr/api/v3/wanted/missing")),
+        };
+        tasks.spawn(async move {
+            let res = req.send().await.unwrap();
+            let status = res.status();
+            let body = res.bytes().await.unwrap();
+            (!status.is_success())
+                .then(|| (n % 8, status, String::from_utf8_lossy(&body).into_owned()))
+        });
+        if tasks.len() == 64
+            && let Some(failure) = tasks.join_next().await.unwrap().unwrap()
+        {
+            failures.push(failure);
+        }
+    }
+    while let Some(task) = tasks.join_next().await {
+        if let Some(failure) = task.unwrap() {
+            failures.push(failure);
+        }
+    }
+    eprintln!(
+        "200 mixed requests in {:?}, {} failures",
+        start.elapsed(),
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{:?}",
+        &failures[..failures.len().min(10)]
+    );
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let (tv, film) = tokio::join!(episode().send(), movie().send());
+    tx.rollback().await?;
+    for response in [tv?, film?] {
+        assert_eq!(response.status(), 503);
+        assert_eq!(response.headers()["retry-after"], "1");
     }
     Ok(())
 }

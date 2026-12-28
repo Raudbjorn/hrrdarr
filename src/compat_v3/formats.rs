@@ -13,7 +13,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 fn invalid() -> Failure {
-    Failure(StatusCode::BAD_REQUEST)
+    Failure::new(StatusCode::BAD_REQUEST)
 }
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
@@ -22,7 +22,10 @@ type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 pub(super) struct Format {
     id: Option<i32>,
     name: String,
+    // Upstream binds an absent flag to false.
+    #[serde(default)]
     include_custom_format_when_renaming: bool,
+    #[serde(default)]
     specifications: Vec<Spec>,
 }
 #[derive(Deserialize)]
@@ -30,8 +33,11 @@ pub(super) struct Format {
 struct Spec {
     name: String,
     implementation: String,
+    #[serde(default)]
     negate: bool,
+    #[serde(default)]
     required: bool,
+    #[serde(default)]
     fields: Vec<Field>,
     // These are display metadata supplied by the schema, never evaluator inputs.
     #[serde(rename = "implementationName")]
@@ -58,14 +64,46 @@ fn take<T: serde::de::DeserializeOwned>(
     fields: &mut BTreeMap<String, Value>,
     key: &str,
 ) -> Result<T> {
-    serde_json::from_value(fields.remove(key).ok_or_else(invalid)?).map_err(|_| invalid())
+    let value = fields
+        .remove(key)
+        .ok_or_else(|| refuse(key, format!("The field '{key}' is required")))?;
+    serde_json::from_value(value).map_err(|e| Failure::value(e).on(key))
+}
+/// Guides and sync tools leave out fields that keep their upstream default.
+fn take_or_default<T: serde::de::DeserializeOwned + Default>(
+    fields: &mut BTreeMap<String, Value>,
+    key: &str,
+) -> Result<T> {
+    if fields.contains_key(key) {
+        take(fields, key)
+    } else {
+        Ok(T::default())
+    }
+}
+fn refuse(property: &str, message: String) -> Failure {
+    Failure::because(
+        StatusCode::BAD_REQUEST,
+        "invalid_field",
+        message,
+        Some(property),
+    )
 }
 impl Spec {
     fn convert(self) -> Result<Specification> {
+        let name: String = self
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        self.condition()
+            .map_err(|failure| failure.within(&format!("Condition '{name}'")))
+    }
+    fn condition(self) -> Result<Specification> {
         let mut fields = BTreeMap::new();
         for field in self.fields {
             if fields.insert(field.name, field.value).is_some() {
-                return Err(invalid());
+                return Err(refuse("fields", "A field is given twice".into()));
             }
         }
         let condition = match self.implementation.as_str() {
@@ -80,10 +118,10 @@ impl Spec {
             },
             "LanguageSpecification" => C::Language {
                 value: take(&mut fields, "value")?,
-                except_language: take(&mut fields, "exceptLanguage")?,
+                except_language: take_or_default(&mut fields, "exceptLanguage")?,
             },
             "SizeSpecification" => C::Size {
-                min_gib: take(&mut fields, "min")?,
+                min_gib: take_or_default(&mut fields, "min")?,
                 max_gib: take(&mut fields, "max")?,
             },
             "YearSpecification" => C::Year {
@@ -105,10 +143,15 @@ impl Spec {
             "ReleaseTypeSpecification" => C::ReleaseType {
                 value: take(&mut fields, "value")?,
             },
-            _ => return Err(invalid()),
+            _ => {
+                return Err(refuse(
+                    "implementation",
+                    "Unsupported condition type".into(),
+                ));
+            }
         };
         if !fields.is_empty() {
-            return Err(invalid());
+            return Err(Failure::unknown("field", fields.keys()));
         }
         Ok(Specification {
             name: self.name,
@@ -193,7 +236,7 @@ pub(super) async fn schema(State(app): State<Application>) -> Result {
     let media = app.media().to_owned();
     let Json(schema) = native::schema(State(app.db), Extension(media))
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     let mut result = Vec::new();
     for condition in schema.conditions {
         let key = native::condition_kind(&condition);
@@ -233,7 +276,7 @@ pub(super) async fn read(State(app): State<Application>, path: Option<Path<Strin
     let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
     let all = native::catalog(&app.db.connect().await?, app.domain)
         .await
-        .map_err(|e| Failure(e.0))?;
+        .map_err(Failure::native)?;
     if let Some(id) = selected {
         return Ok(Json(output(
             all.into_iter().find(|v| v.id == id).ok_or_else(missing)?,
@@ -248,7 +291,7 @@ pub(super) async fn save(
     path: Option<Path<String>>,
     body: Body<Format>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
     if input
         .id
@@ -274,7 +317,7 @@ pub(super) async fn save(
         None,
     )
     .await
-    .map_err(|e| Failure(e.status()))?;
+    .map_err(Failure::native)?;
     Ok((
         if selected.is_some() {
             StatusCode::ACCEPTED
@@ -291,13 +334,13 @@ async fn change(app: &Application, body: Batch, delete: bool) -> Result<Vec<nati
     };
     native::mutate(&app.db, app.domain, input, delete)
         .await
-        .map_err(|e| Failure(e.0))
+        .map_err(Failure::native)
 }
 pub(super) async fn update_many(
     State(app): State<Application>,
     body: Body<Batch>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     if input.include_custom_format_when_renaming.is_none() {
         return Err(invalid());
     }
@@ -317,7 +360,7 @@ pub(super) async fn update_many(
     ))
 }
 pub(super) async fn remove_many(State(app): State<Application>, body: Body<Batch>) -> Result {
-    let Json(input) = body.map_err(|_| invalid())?;
+    let Json(input) = body.map_err(Failure::json)?;
     change(&app, input, true).await?;
     Ok(Json(json!({})))
 }
@@ -335,6 +378,6 @@ pub(super) async fn remove(
         true,
     )
     .await
-    .map_err(|e| Failure(e.0))?;
+    .map_err(Failure::native)?;
     Ok(StatusCode::OK)
 }

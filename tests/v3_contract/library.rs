@@ -1,5 +1,6 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
+use super::catalog::write;
 use axum::Router;
 use hrrdarr::{
     api::MediaDomain,
@@ -439,7 +440,9 @@ async fn check(tv: bool) -> Result<(), Error> {
     }
     let mut added = write(client.post(url(resource)), new.clone(), 201).await;
     assert_eq!(added["title"], "Extra");
-    write(client.post(url(resource)), new, 409).await;
+    // A duplicate is the validation failure clients show, no longer a bare conflict (#335).
+    let duplicate = write(client.post(url(resource)), new, 400).await;
+    assert_eq!(duplicate[0]["propertyName"], external);
     let new_id = added["id"].as_i64().unwrap();
     let detail = url(&format!("{resource}/{new_id}"));
     added["monitored"] = json!(false);
@@ -491,7 +494,8 @@ async fn check(tv: bool) -> Result<(), Error> {
         client.put(&detail),
         // Mixed edits are explicitly unsupported so neither half can commit alone.
         json!({"path":"/unrequested","monitored":true}),
-        422,
+        // The pinned clients read validation failures from a 400 array, never from a 422 (#398).
+        400,
     )
     .await;
     assert_eq!(response(&client, &detail, 200).await["monitored"], false);
@@ -617,7 +621,6 @@ async fn check(tv: bool) -> Result<(), Error> {
     };
     let commands = url("command");
     write(client.post(&commands), foreign_refresh, 400).await;
-    write(client.post(&commands), json!({"name":refresh["name"]}), 400).await;
     assert_eq!(response(&client, &commands, 200).await, json!([]));
     let started = write(client.post(&commands), refresh.clone(), 201).await;
     let id = started["id"].as_i64().unwrap();
@@ -768,21 +771,14 @@ async fn check(tv: bool) -> Result<(), Error> {
     Ok(())
 }
 
-async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Value {
-    let reply = request
-        .header("content-type", "application/json")
-        .body(body.to_string())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
-    serde_json::from_str(&reply.text().await.unwrap()).unwrap()
-}
-
 mod collections;
 mod covers;
 mod credits;
+mod facts;
+mod failures;
 mod file_deletion;
 mod imports;
+mod instants;
+mod long_lists;
 mod lookup;
 mod manual;
