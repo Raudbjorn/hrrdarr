@@ -159,6 +159,7 @@
 /api/v1/movies/rescan-commands/{id}/cancel
 /api/v1/movies/revision-policy
 /api/v1/movies/root-folders
+/api/v1/movies/root-folders/usage
 /api/v1/movies/root-folders/{id}
 /api/v1/movies/statistics
 /api/v1/movies/tags
@@ -313,6 +314,7 @@
 /api/v1/tv/rescan-commands/{id}/cancel
 /api/v1/tv/revision-policy
 /api/v1/tv/root-folders
+/api/v1/tv/root-folders/usage
 /api/v1/tv/root-folders/{id}
 /api/v1/tv/scene-refresh/{series_id}
 /api/v1/tv/search/groups

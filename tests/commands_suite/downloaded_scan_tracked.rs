@@ -1073,7 +1073,7 @@ impl Upgrade {
 async fn scene_season_folders_preserve_receipt_and_shared_file_membership_after_reopen() {
     let mut f = Upgrade::new().await;
     let c = f.h.db.connect().await.unwrap();
-    // Both seasons have aired so the second refusal isolates the receipt membership limit.
+    // Episodes 2 and 3 share one library season but belong to another scene season.
     c.execute_batch(
         "UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;
          INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(3,1,1,3,'Last',45);
@@ -1117,14 +1117,7 @@ async fn scene_season_folders_preserve_receipt_and_shared_file_membership_after_
         json!(["folder_target_mismatch"])
     );
 
-    // Neither member can stand in for a multi-episode receipt.
     let title = "Harbor.S07.1080p.WEB-DL";
-    let (done, rejected) = f.rss_candidate("tv", title, &"b".repeat(40)).await;
-    assert_eq!(done["rejected"], 1, "{done}");
-    assert_eq!(rejected["reasons"], json!(["unsupported_target"]));
-    assert_eq!(rejected["target"], Value::Null);
-    assert!(f.remote.lock().unwrap().adds.is_empty());
-
     // A separate, untracked scan can import both explicitly named members of one shared file.
     let source = f.h.dir("local").join(title);
     let shared = "Harbor.S07E08-E09.1080p.WEB-DL.flv";

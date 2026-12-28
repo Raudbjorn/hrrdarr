@@ -702,11 +702,15 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0186_member_search.sql"),
     ),
     (
+        "queue_refresh_failure",
+        include_str!("../../migrations/0187_queue_refresh_failure.sql"),
+    ),
+    (
         "release_push_packs",
-        include_str!("../../migrations/0190_release_push_packs.sql"),
+        include_str!("../../migrations/0191_release_push_packs.sql"),
     ),
     (
         "failed_downloads_free_targets",
-        include_str!("../../migrations/0191_failed_downloads_free_targets.sql"),
+        include_str!("../../migrations/0192_failed_downloads_free_targets.sql"),
     ),
 ];

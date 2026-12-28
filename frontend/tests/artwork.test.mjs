@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { artworkAttemptKey, artworkPath } from '../src/lib/artwork.ts';
+import { artworkAttemptKey, artworkPath, thumbnailPath } from '../src/lib/artwork.ts';
 
 test('artwork paths name a safe provider identity and a cover the kind can have', () => {
   assert.equal(artworkPath('movie', 603, 'poster'), '/api/v1/artwork/movie/603/poster');
@@ -25,4 +25,11 @@ test('a failed artwork load is remembered per attempt, so a later attempt retrie
   assert.notEqual(artworkAttemptKey(path, 1), failed);
   assert.notEqual(artworkAttemptKey('/api/v1/artwork/movie/603/poster', 0), failed);
   assert.equal(artworkAttemptKey(null, 3), null);
+});
+
+test('only posters and headshots have a small copy', () => {
+  assert.equal(thumbnailPath('/api/v1/artwork/movie/603/poster'), '/api/v1/artwork/movie/603/thumbnail');
+  assert.equal(thumbnailPath('/api/v1/artwork/person/6384/headshot'), '/api/v1/artwork/person/6384/thumbnail');
+  assert.equal(thumbnailPath('/api/v1/artwork/movie/603/fanart'), '/api/v1/artwork/movie/603/fanart');
+  assert.equal(thumbnailPath(null), null);
 });
