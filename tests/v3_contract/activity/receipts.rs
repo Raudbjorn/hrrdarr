@@ -159,7 +159,7 @@ async fn failed_history_requires_a_current_owned_receipt() {
         assert_eq!(code, 200, "{page}");
         assert_eq!(page["queued_ids"], expected);
     }
-    assert_eq!(count(&app.db,"SELECT count(*) FROM download_failures WHERE manual=1 AND replacement='disabled' AND blocklisted=0").await,2);
+    assert_eq!(count(&app.db,"SELECT count(*) FROM download_failures WHERE manual=1 AND replacement!='disabled' AND blocklisted=1").await,2);
 }
 
 #[tokio::test]
@@ -167,6 +167,18 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
     use hrrdarr::{api::MediaDomain, v3};
     let _flow = FLOW_LOCK.lock().await;
     let app = usenet_app("v3-pending", UsenetFixture::Sab).await;
+    // A pack is one row, under its first episode, and is cancelled as one (#441).
+    app.state.season_pack.store(true, Ordering::SeqCst);
+    app.db
+        .connect()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES(2,1,1,2,'Next',45,'2020-01-08 00:00:00')",
+            (),
+        )
+        .await
+        .unwrap();
     let (base, _server) = serve(
         axum::Router::new()
             .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
@@ -231,6 +243,10 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
         assert_eq!(code, 200, "{queue}");
         let row = &queue["records"][0];
         assert_eq!(row["status"], "queued", "{queue}");
+        assert_eq!(queue["totalRecords"], 1, "{queue}");
+        if media == "tv" {
+            assert_eq!(row["episodeId"], 1, "{queue}");
+        }
         let id = row["id"].as_i64().unwrap();
         let one = format!("{base}{path}/{id}");
         let url = format!("{one}?removeFromClient=false");

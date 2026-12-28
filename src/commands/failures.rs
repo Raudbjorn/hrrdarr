@@ -29,8 +29,9 @@ macro_rules! reportable_sql {
 }
 pub(super) use reportable_sql;
 
+/// Both choices are on until one is saved, as upstream. A saved choice survives provider edits.
 async fn read(c: &Connection, id: &str, m: &str) -> Result<DownloadFailurePolicy> {
-    let row=c.query(concat!("SELECT p.revision,f.revision,coalesce(f.blocklist AND f.provider_revision=p.revision,0),coalesce(f.retry AND f.provider_revision=p.revision,0)
+    let row=c.query(concat!("SELECT p.revision,f.revision,coalesce(f.blocklist,1),coalesce(f.retry,1)
         FROM providers p JOIN provider_scopes s ON s.provider_id=p.id LEFT JOIN download_failure_policies f ON f.provider_id=p.id AND f.media_type=s.media_type
         WHERE p.id=? AND s.media_type=? AND p.implementation ",reportable_sql!()),params![id,m]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"provider_not_found"))?;
     Ok(DownloadFailurePolicy {
@@ -101,10 +102,10 @@ async fn record(
     manual: bool,
 ) -> Result<u64> {
     Ok(c.execute(concat!("INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
-            SELECT r.id,?1,?2,p.revision,coalesce(p.blocklist,0),CASE WHEN p.retry=1 THEN 'pending' ELSE 'disabled' END
+            SELECT r.id,?1,?2,p.revision,coalesce(p.blocklist,1),CASE WHEN coalesce(p.retry,1)=1 THEN 'pending' ELSE 'disabled' END
             FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision AND v.enabled=1 AND v.implementation ",reportable_sql!(),"
               AND (?2=1 OR v.implementation IN ('sabnzbd','nzbget'))
-            LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.tracking_revision
+            LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
             WHERE r.status='observed' AND r.client_id=?3 AND r.tracking_revision=?4 AND r.media_type=?5 AND r.observed_hash=?6
               AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
               AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)
@@ -246,24 +247,89 @@ pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i6
     }
 }
 
+/// Failures of one episode or movie within a day that are followed by another automatic download, from
+/// a replacement search or from RSS. An indexer that keeps offering broken releases must not use up
+/// the connection or the account. It has a limit of its own, so that it cannot stop the others. A pack
+/// counts once for each of its episodes, and is refused when one of them has reached the limit. A user
+/// can still ask for another.
+const DAILY_FAILURES: i64 = 5;
+const DAY_SECONDS: i64 = 24 * 60 * 60;
+pub(super) async fn within_limit(
+    c: &Connection,
+    indexer: Uuid,
+    movie: Option<i64>,
+    episodes: &[i64],
+    timestamp: i64,
+) -> Result<bool> {
+    let failed: i64 = c
+        .query(
+            "SELECT max((SELECT count(*) FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND r.indexer_id=?4 AND r.movie_id=?2),
+               coalesce((SELECT max(failed) FROM (SELECT count(*) AS failed FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id JOIN rss_candidate_episodes e ON e.candidate_id=f.candidate_id WHERE f.recovery_action IS NULL AND f.failed_at>?1 AND r.indexer_id=?4 AND e.episode_id IN (SELECT value FROM json_each(?3)) GROUP BY e.episode_id)),0))",
+            params![
+                timestamp - DAY_SECONDS,
+                movie,
+                serde_json::to_string(episodes).map_err(|_| bad())?,
+                indexer.to_string()
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    Ok(failed <= DAILY_FAILURES)
+}
+/// Whether `command` is an automatic replacement search and `target` has used up its limit. A search
+/// that a user asked for has no limit.
+pub(super) async fn replacement_exhausted(
+    c: &Connection,
+    command: Uuid,
+    indexer: Uuid,
+    target: &crate::search::ReleaseTarget,
+    timestamp: i64,
+) -> Result<bool> {
+    let automatic = c
+        .query(
+            // A failed pack records its first search only. The others were made with it.
+            "SELECT 1 FROM download_failures f WHERE f.recovery_action IS NULL AND (f.command_id=?1 OR EXISTS(
+               SELECT 1 FROM search_commands s
+               JOIN search_commands o ON o.id=f.command_id AND o.created_at=s.created_at AND o.indexer_id=s.indexer_id
+               JOIN rss_candidate_episodes e ON e.candidate_id=f.candidate_id AND e.episode_id=s.requested_episode_id
+               WHERE s.id=?1 AND s.mode='automatic'))",
+            [command.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    if !automatic {
+        return Ok(false);
+    }
+    let (movie, episodes) = match target {
+        crate::search::ReleaseTarget::Movies { movie_id } => (Some(*movie_id), &[][..]),
+        crate::search::ReleaseTarget::Tv { episode_ids, .. } => (None, episode_ids.as_slice()),
+    };
+    Ok(!within_limit(c, indexer, movie, episodes, timestamp).await?)
+}
+
 // One local admission per claim transaction, leaving half the pool for ordinary work.
 // No downloads or network calls run under this lock.
+//
+// Each episode of a failed pack gets its own search, because no search covers a season. The first
+// one that finds another pack takes the target, and the others then find it taken.
 pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
-    let Some(row)=c.query("SELECT f.candidate_id,r.indexer_id,r.indexer_revision,r.client_id,r.tracking_revision,r.movie_id,e.episode_id,
-        (p.retry=1 AND p.revision=f.policy_revision AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)) IS TRUE
+    let Some(row)=c.query("SELECT f.candidate_id,r.indexer_id,r.indexer_revision,r.client_id,r.tracking_revision,r.movie_id,
+        (coalesce(p.retry,1)=1 AND p.revision IS f.policy_revision AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)) IS TRUE
         FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
-        LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.provider_revision=r.tracking_revision
+        LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
         LEFT JOIN search_release_identities i ON i.candidate_id=r.id
-        LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
         WHERE f.replacement='pending' ORDER BY f.failed_at,f.candidate_id LIMIT 1",()).await?.next().await? else{return Ok(())};
-    if command_capacity(c).await? >= MAX_COMMANDS / 2 {
-        return Ok(());
-    }
     let receipt: String = row.get(0)?;
-    let (media_type, target) = match (row.get::<Option<i64>>(5)?, row.get::<Option<i64>>(6)?) {
-        (Some(id), None) => (MediaDomain::Movies, MediaTarget::Movie(id)),
-        (None, Some(id)) => (MediaDomain::Tv, MediaTarget::Episode(id)),
-        _ => return Err(bad()),
+    let movie: Option<i64> = row.get(5)?;
+    let media_type = if movie.is_some() {
+        MediaDomain::Movies
+    } else {
+        MediaDomain::Tv
     };
     let source = rss::RssTarget {
         media_type,
@@ -273,10 +339,21 @@ pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
         client_id: Some(Uuid::parse_str(&row.get::<String>(3)?).map_err(|_| bad())?),
         client_revision: row.get(4)?,
     };
-    if !row.get::<bool>(7)?
-        || !eligible(c, &target, timestamp).await?
-        || !rss::valid_target(c, source, IndexerOperation::Automatic).await?
-    {
+    let mut wanted = Vec::new();
+    if row.get::<bool>(6)? && rss::valid_target(c, source, IndexerOperation::Automatic).await? {
+        for target in failed_targets(c, &receipt, movie).await? {
+            let (movie, episode) = match &target {
+                MediaTarget::Movie(id) => (Some(*id), None),
+                MediaTarget::Episode(id) => (None, Some(*id)),
+            };
+            if eligible(c, &target, timestamp).await?
+                && within_limit(c, source.indexer_id, movie, episode.as_slice(), timestamp).await?
+            {
+                wanted.push(target);
+            }
+        }
+    }
+    if wanted.is_empty() {
         c.execute(
             "UPDATE download_failures SET replacement='skipped' WHERE candidate_id=?",
             [receipt],
@@ -284,13 +361,42 @@ pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
         .await?;
         return Ok(());
     }
-    let id = insert_replacement(c, &target, source, timestamp).await?;
+    if command_capacity(c).await? + wanted.len() as i64 > MAX_COMMANDS / 2 {
+        return Ok(());
+    }
+    let mut first = None;
+    for target in &wanted {
+        let id = insert_replacement(c, target, source, timestamp).await?;
+        first.get_or_insert(id);
+    }
     c.execute(
         "UPDATE download_failures SET replacement='admitted',command_id=? WHERE candidate_id=?",
-        params![id.to_string(), receipt],
+        params![first.map(|id| id.to_string()), receipt],
     )
     .await?;
     Ok(())
+}
+/// The most episodes of one failed pack that are searched for. RSS still finds the others.
+const MAX_REPLACEMENT_SEARCHES: i64 = 100;
+async fn failed_targets(
+    c: &Connection,
+    receipt: &str,
+    movie: Option<i64>,
+) -> Result<Vec<MediaTarget>> {
+    if let Some(id) = movie {
+        return Ok(vec![MediaTarget::Movie(id)]);
+    }
+    let mut rows = c
+        .query(
+            "SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=? ORDER BY episode_id LIMIT ?",
+            params![receipt, MAX_REPLACEMENT_SEARCHES],
+        )
+        .await?;
+    let mut targets = Vec::new();
+    while let Some(row) = rows.next().await? {
+        targets.push(MediaTarget::Episode(row.get(0)?));
+    }
+    Ok(targets)
 }
 
 async fn insert_replacement(
@@ -432,6 +538,155 @@ pub(super) async fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn automatic_downloads_of_one_title_stop_after_the_daily_limit() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap();
+        let c = db.connect().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tracked_downloads(id,movie_id,indexer_id);
+          CREATE TABLE rss_candidate_episodes(candidate_id,episode_id);
+          CREATE TABLE search_commands(id,mode,indexer_id,requested_episode_id,created_at);
+          CREATE TABLE download_failures(candidate_id,failed_at,replacement,recovery_action,command_id);",
+        )
+        .await
+        .unwrap();
+        let now = 1_800_000_000;
+        let (hostile, trusted) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        for movie in [true, false] {
+            let limit = async |at: i64| {
+                let episodes: &[i64] = if movie { &[] } else { &[1, 7] };
+                within_limit(&c, hostile, movie.then_some(1), episodes, at)
+                    .await
+                    .unwrap()
+            };
+            let add = async |id: i64, owner: i64, at: i64, recovery: Option<&str>| {
+                c.execute(
+                    "INSERT INTO tracked_downloads VALUES(?,?,?)",
+                    params![id, movie.then_some(owner), hostile.to_string()],
+                )
+                .await
+                .unwrap();
+                if !movie {
+                    c.execute(
+                        "INSERT INTO rss_candidate_episodes VALUES(?,?)",
+                        params![id, owner],
+                    )
+                    .await
+                    .unwrap();
+                }
+                c.execute(
+                    "INSERT INTO download_failures VALUES(?,?,'skipped',?,NULL)",
+                    params![id, at, recovery],
+                )
+                .await
+                .unwrap();
+            };
+            for n in 1..=DAILY_FAILURES {
+                add(n, 1, now - n, None).await;
+            }
+            // Another title, an old failure and a user's own retry do not count.
+            add(20, 2, now, None).await;
+            add(21, 1, now - DAY_SECONDS, None).await;
+            add(22, 1, now, Some("retry")).await;
+            assert!(limit(now).await);
+            add(23, 1, now, None).await;
+            assert!(!limit(now).await);
+            let (owner, episodes) = (movie.then_some(1), if movie { &[][..] } else { &[1][..] });
+            assert!(
+                within_limit(&c, trusted, owner, episodes, now)
+                    .await
+                    .unwrap(),
+                "another indexer keeps its own limit"
+            );
+            assert!(limit(now + DAY_SECONDS).await);
+            c.execute_batch("DELETE FROM tracked_downloads; DELETE FROM rss_candidate_episodes; DELETE FROM download_failures;").await.unwrap();
+        }
+        // Failures of different episodes are not added up, and a failed pack counts once for each.
+        let all: Vec<i64> = (1..=DAILY_FAILURES + 1).collect();
+        for id in &all {
+            c.execute(
+                "INSERT INTO tracked_downloads VALUES(?,NULL,?)",
+                params![*id, hostile.to_string()],
+            )
+            .await
+            .unwrap();
+            c.execute("INSERT INTO rss_candidate_episodes VALUES(?1,?1)", [*id])
+                .await
+                .unwrap();
+            c.execute(
+                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL,NULL)",
+                [*id, now],
+            )
+            .await
+            .unwrap();
+        }
+        assert!(within_limit(&c, hostile, None, &all, now).await.unwrap());
+        for pack in 100..100 + DAILY_FAILURES {
+            c.execute(
+                "INSERT INTO tracked_downloads VALUES(?,NULL,?)",
+                params![pack, hostile.to_string()],
+            )
+            .await
+            .unwrap();
+            for episode in [1, 2] {
+                c.execute(
+                    "INSERT INTO rss_candidate_episodes VALUES(?,?)",
+                    [pack, episode],
+                )
+                .await
+                .unwrap();
+            }
+            c.execute(
+                "INSERT INTO download_failures VALUES(?,?,'skipped',NULL,NULL)",
+                [pack, now],
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!within_limit(&c, hostile, None, &all, now).await.unwrap());
+        assert!(within_limit(&c, hostile, None, &[3], now).await.unwrap());
+        // A replacement search for episode 3 may not take a pack that also covers episode 1.
+        let command = Uuid::new_v4();
+        let pack = |episode_ids: &[i64]| crate::search::ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: episode_ids.to_vec(),
+        };
+        let exhausted = async |ids: &[i64]| {
+            replacement_exhausted(&c, command, hostile, &pack(ids), now)
+                .await
+                .unwrap()
+        };
+        assert!(!exhausted(&[1, 3]).await);
+        let link = "UPDATE download_failures SET command_id=? WHERE candidate_id=3";
+        c.execute(link, [command.to_string()]).await.unwrap();
+        assert!(exhausted(&[1, 3]).await);
+        assert!(!exhausted(&[3]).await);
+        // The other searches for a failed pack are automatic too; a later one of a user is not.
+        let (other, own) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, at) in [(command, now), (other, now), (own, now + 9)] {
+            c.execute(
+                "INSERT INTO search_commands VALUES(?,'automatic',?,3,?)",
+                params![id.to_string(), hostile.to_string(), at],
+            )
+            .await
+            .unwrap();
+        }
+        for (id, limited) in [(other, true), (own, false)] {
+            let target = pack(&[1, 3]);
+            let refused = replacement_exhausted(&c, id, hostile, &target, now).await;
+            assert_eq!(refused.unwrap(), limited);
+        }
+        c.execute(
+            "UPDATE download_failures SET recovery_action='retry' WHERE candidate_id=3",
+            (),
+        )
+        .await
+        .unwrap();
+        assert!(!exhausted(&[1, 3]).await);
+    }
     #[tokio::test]
     async fn replacement_checks_current_monitoring_and_availability_before_network_io() {
         let db = libsql::Builder::new_local(":memory:")

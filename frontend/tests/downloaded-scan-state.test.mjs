@@ -307,6 +307,14 @@ test('each episode of a pack shows its own outcome and reason', () => {
   assert.equal(state, 'Missing');
   assert.match(reason, /No file/);
   assert.equal(episodeOutcomes([episode(8)], files, members, done, false)[0].state, 'Unknown');
+  // A file that was not read may be the good one, so only an import or work in progress is certain.
+  const partly = number => episodeOutcomes([episode(number)], files, members, done, false)[0].state;
+  assert.deepEqual([1, 2, 4].map(partly), ['Imported', 'Unknown', 'Unknown']);
+  // An imported daily file cannot be tied to an episode, so none may be called missing.
+  const before = name => [...files, file(9, name, 'already_imported', {selected: false, reasons: ['already_imported']})];
+  const placed = (name, n) => episodeOutcomes([episode(n)], before(name), members, done)[0].state;
+  assert.deepEqual([8, 4].map(n => placed('Harbor.2026.09.24.mkv', n)), ['Unknown', 'Not imported']);
+  assert.deepEqual([8, 9].map(n => placed('Harbor.S01E08.mkv', n)), ['Already imported', 'Missing']);
   // Another season with the same number is not this episode, and a resolution is not a number.
   assert.equal(episodeOutcomes([episode(4, 2)], files, members, done)[0].state, 'Missing');
   assert.equal(outcomes([1080])[0][0], 'Missing');

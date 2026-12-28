@@ -53,6 +53,8 @@ struct Remote {
     fail_original: AtomicBool,
     mixed_history: AtomicBool,
     recent_release: AtomicBool,
+    /// Offer the whole season instead of its first episode.
+    season_pack: AtomicBool,
 }
 fn caps() -> &'static str {
     r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#
@@ -195,7 +197,7 @@ async fn remote(
                 return caps().into_response();
             }
             let tv = q.get("cat").is_some_and(|v| v.contains("5030"));
-            let (title, category, id) = if tv { (title(true), 5030, 1) } else { (title(false), 2030, 2) };
+            let (title, category, id) = if tv && s.season_pack.load(Ordering::SeqCst) { ("Harbor.S01.1080p.WEB-DL", 5030, 1) } else if tv { (title(true), 5030, 1) } else { (title(false), 2030, 2) };
             let link = format!("{}/getnzb/{id}.nzb?apikey=PRIVATE_RSS_LOCATOR", s.origin.lock().unwrap());
             let link = link.replace('&', "&amp;");
             let published = if s.recent_release.load(Ordering::SeqCst) {

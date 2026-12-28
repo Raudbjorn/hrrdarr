@@ -1986,7 +1986,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_tracking;
         let previous_push;
         let previous_transfer;
+        let previous_owners;
         let undo = match name.as_str() {
+            // This only narrows two triggers; restore 0102's.
+            "failed_downloads_free_targets" => {
+                let source = include_str!("../../migrations/0102_download_failures.sql");
+                let start = source.find("DROP TRIGGER rss_movie_target_owned;").unwrap();
+                let last = "'episode target already owned'); END;";
+                previous_owners = source[start..source.find(last).unwrap() + last.len()].to_owned();
+                previous_owners.as_str()
+            }
             "metadata_writer_sources" => "DROP TABLE episode_stills; DROP TABLE season_posters;
                 ALTER TABLE movie_metadata DROP COLUMN localized_plots_json;
                 ALTER TABLE movie_metadata DROP COLUMN regional_certifications_json;",

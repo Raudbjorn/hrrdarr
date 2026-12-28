@@ -1622,7 +1622,11 @@ export type QualityResetCommand = { id: string, media_type: MediaDomain, reset_t
 
 export type QualityResetInput = { media_type: MediaDomain, reset_titles: boolean, priority: CommandPriority, };
 
-export type QueueObservation = { can_mark_failed: boolean, failed: boolean, association: MediaTarget | null, association_name: TargetName | null, receipt_id: string | null, processing: ProcessingStatus | null, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
+export type QueueObservation = { can_mark_failed: boolean, failed: boolean,
+/**
+ * No replacement was searched for this failed download, and one can be requested.
+ */
+can_replace: boolean, association: MediaTarget | null, association_name: TargetName | null, receipt_id: string | null, processing: ProcessingStatus | null, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, q?: string, sort?: QueueSort, descending?: boolean, limit?: number, offset?: number, };
 
@@ -1673,7 +1677,11 @@ export type ReleaseCheckResult = { "state": "available", version: string, } | { 
 
 export type ReleaseChecks = { channel: string | null, target: string, unsupported: string | null, checking: boolean, history: Array<ReleaseCheck>, install_unavailable: string | null, installations: Array<ReleaseInstallation>, };
 
-export type ReleaseDecision = { indexer_flags?: number, preference?: [[[number, number, number, number], boolean, number, number, number], string], target: ReleaseTarget | null, disposition: Disposition, reasons: Array<string>, not_before: number | null, quality_id: number | null, parsed: ParsedRelease | null, custom_formats: Score | null, };
+export type ReleaseDecision = { indexer_flags?: number, preference?: [[[number, number, number, number], boolean, number, number, number], string], target: ReleaseTarget | null, disposition: Disposition, reasons: Array<string>, not_before: number | null, quality_id: number | null, parsed: ParsedRelease | null, custom_formats: Score | null,
+/**
+ * The download that already covers the target, when that is a reason for the rejection.
+ */
+held_by: TargetHolder | null, };
 
 export type ReleaseInstallation = { version: string, previous_version: string, at: number, state: InstallationState, message: string, };
 
@@ -1805,7 +1813,11 @@ import_lists: Array<string>, collections: Array<string>, };
 
 export type RootUsageQuery = { path: string, };
 
-export type RssCandidate = { queue_grab_requested: boolean, client_attempts: Array<ClientAttempt>, origin: CandidateOrigin, id: string, command_id: string | null, source: RssTarget, indexer_name: string | null, client_name: string | null, title: string, target: ReleaseTarget | null, target_name: TargetName | null, status: string, reasons: Array<string>, not_before: number | null, attempts: number, created_at: number, updated_at: number, error_code: string | null, };
+export type RssCandidate = { queue_grab_requested: boolean, client_attempts: Array<ClientAttempt>, origin: CandidateOrigin, id: string, command_id: string | null, source: RssTarget, indexer_name: string | null, client_name: string | null, title: string, target: ReleaseTarget | null, target_name: TargetName | null, status: string, reasons: Array<string>, not_before: number | null, attempts: number, created_at: number, updated_at: number, error_code: string | null,
+/**
+ * The download that still holds the target of a release refused with `target_conflict`.
+ */
+held_by: TargetHolder | null, };
 
 export type RssCandidateQuery = { media_type?: MediaDomain, command_id?: string, status?: string, limit?: number, offset?: number, };
 
@@ -1950,6 +1962,8 @@ export type TagInput = { label: string, };
 export type TagOwners = { ids: Array<number>, total: number, limit: number, offset: number, };
 
 export type TagOwnersQuery = { limit?: number, offset?: number, };
+
+export type TargetHolder = { receipt_id: string, title: string, };
 
 export type TargetName = { title: string, year: number | null,
 /**

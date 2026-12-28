@@ -331,10 +331,9 @@ impl Context {
                     WHERE (r.client_id=?1 OR r.indexer_id=?1)
                     AND (r.status IN ('pending','prepared','submitting','reconciling','needs_attention')
                          OR EXISTS (SELECT 1 FROM client_controls cc WHERE cc.candidate_id=r.id AND cc.status IN ('pending','running','unknown'))
-                         -- Match receipt ownership in 0102. A cancelled preflight can still resume.
+                         -- Match receipt ownership in failed_downloads_free_targets. A cancelled preflight can still resume.
                          OR (r.status='observed'
-                             AND NOT EXISTS (SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id
-                                             AND f.replacement IN ('admitted','released'))
+                             AND NOT EXISTS (SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
                              AND NOT EXISTS (SELECT 1 FROM rss_candidate_imports i
                                              JOIN import_journal j ON j.operation_id=i.operation_id
                                              JOIN import_history h ON h.operation_id=j.operation_id

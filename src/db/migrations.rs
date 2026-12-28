@@ -726,6 +726,10 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0212_release_push_packs.sql"),
     ),
     (
+        "failed_downloads_free_targets",
+        include_str!("../../migrations/0213_failed_downloads_free_targets.sql"),
+    ),
+    (
         "import_transfer_default",
         include_str!("../../migrations/0214_import_transfer_default.sql"),
     ),
