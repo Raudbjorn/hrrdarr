@@ -26,6 +26,7 @@ pub enum IndexerError {
     Authentication,
     RateLimited { retry_after_seconds: Option<u32> },
     InvalidResponse,
+    TooManyItems,
     Transport(HttpError),
 }
 type Result<T> = std::result::Result<T, IndexerError>;
@@ -1636,8 +1637,10 @@ fn parse_item(
     torrent: bool,
     domain: MediaDomain,
 ) -> Result<Release> {
-    let title = optional_text(item, "title", 8192)?
-        .map(|value| html_escape::decode_html_entities(&value).into_owned());
+    let title = optional_text(item, "title", 8192)?.map(|value| {
+        let value = html_escape::decode_html_entities(&value);
+        crate::text::show_direction_controls(&value).into_owned()
+    });
     if title.as_ref().is_some_and(|value| !valid_text(value, 2048)) {
         return Err(IndexerError::InvalidResponse);
     }
@@ -1900,8 +1903,9 @@ pub fn parse_page(
     let mut warnings = Vec::new();
     let mut raw_count = 0;
     for item in channel.children().filter(|n| n.has_tag_name("item")) {
-        if raw_count >= limit {
-            return Err(IndexerError::InvalidResponse);
+        // `limit` is only a hint to many servers. Only the absolute cap is enforced.
+        if raw_count >= MAX_ITEMS {
+            return Err(IndexerError::TooManyItems);
         }
         let index = offset
             .checked_add(raw_count)
@@ -1935,7 +1939,9 @@ pub fn parse_page(
     }
     let next_offset = if raw_count == 0
         || total.is_some_and(|t| end >= t)
-        || (total.is_none() && raw_count < limit)
+        // Without a total only an exactly full page suggests more. A longer one shows the server
+        // does not page by our limit, and it may repeat the same items for any offset.
+        || (total.is_none() && raw_count != limit)
     {
         None
     } else {
@@ -2355,6 +2361,19 @@ pub async fn search(
 #[cfg(test)]
 mod locator_tests {
     use super::*;
+    #[test]
+    fn titles_cannot_hide_their_ending() {
+        for title in ["GRP\u{202E}vkm.exe", "GRP&amp;#x202E;vkm.exe"] {
+            let body = format!(
+                "<rss><channel><item><title>{title}</title><pubDate>2024-01-02</pubDate><link>https://indexer.example/1</link></item></channel></rss>"
+            );
+            let page = parse_page(&body, 0, 10, true, MediaDomain::Movies).unwrap();
+            assert_eq!(
+                page.items[0].metadata.title.as_deref(),
+                Some("GRP⟨U+202E⟩vkm.exe")
+            );
+        }
+    }
     #[test]
     fn pending_release_decoding_normalizes_older_magnet_links() {
         let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";

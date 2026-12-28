@@ -40,6 +40,7 @@ impl Drop for Server {
 #[derive(Default)]
 struct Remote {
     origin: Mutex<String>,
+    local_tv: AtomicBool,
     /// Local directory that the `/remote` SABnzbd root maps to, per category.
     local_roots: Mutex<HashMap<String, PathBuf>>,
     queue: Mutex<Vec<Value>>,
@@ -101,7 +102,10 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
                 for slot in done {
                     let name = slot["filename"].as_str().unwrap();
                     let failed=s.fail_original.load(Ordering::SeqCst)&&!name.contains(".ALT");
-                    s.history.lock().unwrap().push(json!({"fail_message":"","loaded":false,"size":"1 MB","category":category,"pp":"D","retry":0,"script":"None","nzb_name":format!("{name}.nzb"),"download_time":1,"storage":format!("/remote/{category}/{name}"),"status":if failed {"Failed"}else{"Completed"},"completed":1700000000,"nzo_id":slot["nzo_id"],"downloaded":FILE_BYTES,"report":"","password":"","path":"/incomplete/x","postproc_time":1,"name":name,"url":"","md5sum":"","archive":false,"bytes":FILE_BYTES,"url_info":"","stage_log":[]}));
+                    let storage = if category=="tv" && s.local_tv.load(Ordering::SeqCst) {
+                        s.local_roots.lock().unwrap()[&category].join(&category).join(name).display().to_string()
+                    } else {format!("/remote/{category}/{name}")};
+                    s.history.lock().unwrap().push(json!({"fail_message":"","loaded":false,"size":"1 MB","category":category,"pp":"D","retry":0,"script":"None","nzb_name":format!("{name}.nzb"),"download_time":1,"storage":storage,"status":if failed {"Failed"}else{"Completed"},"completed":1700000000,"nzo_id":slot["nzo_id"],"downloaded":FILE_BYTES,"report":"","password":"","path":"/incomplete/x","postproc_time":1,"name":name,"url":"","md5sum":"","archive":false,"bytes":FILE_BYTES,"url_info":"","stage_log":[]}));
                 }
             }
             let slots: Vec<_> = s.queue.lock().unwrap().iter().filter(|v| matches(v, q, "cat", "filename")).cloned().collect();
@@ -336,7 +340,7 @@ async fn usenet_app(label: &str, variant: UsenetFixture) -> App {
             Value::Null,
         ),
     ] {
-        let mut body = json!({"name":"owned","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }
@@ -443,6 +447,9 @@ async fn count(db: &Database, sql: &str) -> i64 {
 async fn usenet_flow(client: UsenetFixture) {
     let mut app = usenet_app("flow", client).await;
     if client == UsenetFixture::Sab {
+        // Exercise one direct loopback path alongside a mapped movie path on the same client.
+        app.state.local_tv.store(true, Ordering::SeqCst);
+        app.db.connect().await.unwrap().execute("DELETE FROM remote_path_mappings WHERE media_type='tv'",()).await.unwrap();
         enable_upload(&mut app).await;
     }
     let base = &app.base.clone();
@@ -666,7 +673,7 @@ async fn lost_usenet_response(client: UsenetFixture) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|v| v["status"] == "needs_attention")
+                .find(|v| v["status"] == "observed")
             {
                 return item.clone();
             }
@@ -686,13 +693,21 @@ async fn lost_usenet_response(client: UsenetFixture) {
             )
             .await;
             panic!(
-                "an unconfirmed add must surface for attention: {v} {c} adds={}",
+                "a lost add must be found again: {v} {c} adds={}",
                 app.state.adds.lock().unwrap().len()
             )
         }
     };
-    // The job was found by its marker, but an uncertain add is never silently promoted.
-    assert_eq!(receipt["error_code"], "presence_unconfirmed");
+    // Reasoning: was presence_unconfirmed. The marker names this exact receipt and the add was
+    // journaled as sent, so the job is adopted and imported.
+    assert!(receipt["error_code"].is_null(), "{receipt}");
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while count(&app.db, "SELECT count(*) FROM import_history WHERE media_type='episode'").await == 0 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("the recovered job must be imported");
     assert_eq!(receipt["target"]["media_type"], "tv");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
     // A later RSS pass over the same release does not submit it again.
@@ -706,6 +721,11 @@ async fn lost_usenet_response(client: UsenetFixture) {
         "retry after a lost response must not double-submit"
     );
     runtime.shutdown().await;
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        1,
+        "one import, for the episode only"
+    );
 }
 
 fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {

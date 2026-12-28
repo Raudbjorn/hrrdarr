@@ -166,7 +166,8 @@ async fn tv_put_stale_revision_conflicts_and_leaves_state_unchanged() {
     let (status, _) = request(address, "PUT", TV_ROUTE, &first.to_string()).await;
     assert_eq!(status, 200);
     let mut stale = fresh_tv_body(1);
-    stale["standard_episode_format"] = json!("{Series Title}");
+    // Keep the stale request valid so it reaches revision validation.
+    stale["standard_episode_format"] = json!("S{season:00}E{episode:00}");
     let (status, error) = request(address, "PUT", TV_ROUTE, &stale.to_string()).await;
     assert_eq!(status, 409, "{error}");
     assert_eq!(error["error"]["code"], "naming_revision_conflict");
@@ -344,7 +345,7 @@ async fn examples_query_override_previews_without_persisting() {
     let (address, server) = serve(db).await;
     let mut body = fresh_tv_body(1);
     body["colon_replacement"] = json!("dash");
-    body["standard_episode_format"] = json!("{Series Title}");
+    body["standard_episode_format"] = json!("{Series Title} {season:0}x{episode:0}");
     let (status, _) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 200);
 
@@ -358,7 +359,7 @@ async fn examples_query_override_previews_without_persisting() {
 
     let (_, stored) = request(address, "GET", TV_ROUTE, "").await;
     assert_eq!(
-        stored["standard_episode_format"], "{Series Title}",
+        stored["standard_episode_format"], "{Series Title} {season:0}x{episode:0}",
         "the query override must not have been persisted"
     );
     server.abort();
@@ -372,7 +373,7 @@ async fn examples_override_away_from_custom_colon_does_not_require_stored_custom
     let mut body = fresh_tv_body(1);
     body["colon_replacement"] = json!("custom");
     body["custom_colon_replacement"] = json!("~");
-    body["standard_episode_format"] = json!("{Episode Title}");
+    body["standard_episode_format"] = json!("S{season:00}E{episode:00} {Episode Title}");
     let (status, _) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 200);
 
@@ -382,7 +383,8 @@ async fn examples_override_away_from_custom_colon_does_not_require_stored_custom
     let overridden = format!("{TV_ROUTE}/examples?colon_replacement=smart");
     let (status, preview) = request(address, "GET", &overridden, "").await;
     assert_eq!(status, 200, "{preview}");
-    assert_eq!(preview["standard_episode_format"], "The Long Dark");
+    // The saved template includes the required numbering.
+    assert_eq!(preview["standard_episode_format"], "S03E07 The Long Dark");
     server.abort();
     let _ = server.await;
 }
@@ -418,7 +420,7 @@ async fn put_tv_config_does_not_affect_movie_config_and_vice_versa() {
 
     let mut tv_body = fresh_tv_body(1);
     tv_body["rename_enabled"] = json!(true);
-    tv_body["standard_episode_format"] = json!("{Series Title}");
+    tv_body["standard_episode_format"] = json!("{Series Title} {season:0}x{episode:0}");
     let (status, _) = request(address, "PUT", TV_ROUTE, &tv_body.to_string()).await;
     assert_eq!(status, 200);
     let (_, movies_after_tv_put) = request(address, "GET", MOVIES_ROUTE, "").await;
@@ -437,7 +439,7 @@ async fn put_tv_config_does_not_affect_movie_config_and_vice_versa() {
     assert_eq!(tv_after_movie_put["revision"], 2);
     assert_eq!(tv_after_movie_put["rename_enabled"], true);
     assert_eq!(
-        tv_after_movie_put["standard_episode_format"], "{Series Title}",
+        tv_after_movie_put["standard_episode_format"], "{Series Title} {season:0}x{episode:0}",
         "a movie write must not touch the TV singleton row"
     );
     server.abort();
@@ -448,18 +450,15 @@ async fn put_tv_config_does_not_affect_movie_config_and_vice_versa() {
 async fn examples_renders_episode_title_only_template_against_fixture_with_title() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut body = fresh_tv_body(1);
-    body["standard_episode_format"] = json!("{Episode Title}");
-    let (status, _) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
-    assert_eq!(status, 200);
-    let (status, preview) = request(address, "GET", &format!("{TV_ROUTE}/examples"), "").await;
+    // #294: such a format can no longer be saved, so the preview takes it as a draft.
+    let draft = encode_query_value("{Episode Title}");
+    let path = format!("{TV_ROUTE}/examples?standard_episode_format={draft}");
+    let (status, preview) = request(address, "GET", &path, "").await;
     assert_eq!(status, 200, "{preview}");
     assert_eq!(preview["standard_episode_format"], "The Long Dark");
     // Residual risk (docs/naming-api.md): the fixed example episode always has a
-    // title, so this only proves the happy path renders. `PUT` accepts
-    // `standard_episode_format = "{Episode Title}"` alone without checking that it
-    // renders for an episode with no title, and this API exposes no way to inject
-    // a no-title fixture into `/examples` to exercise that failure over HTTP.
+    // title, so this only proves the happy path renders. This API exposes no way to
+    // inject a no-title fixture into `/examples` to exercise that failure over HTTP.
     server.abort();
     let _ = server.await;
 }
@@ -468,17 +467,180 @@ async fn examples_renders_episode_title_only_template_against_fixture_with_title
 async fn custom_format_examples_are_available_in_both_domains() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    for (route, field, mut body) in [
-        (TV_ROUTE, "standard_episode_format", fresh_tv_body(1)),
-        (MOVIES_ROUTE, "standard_movie_format", fresh_movie_body(1)),
+    // #294: saved formats must identify their item, so each starts with its own tokens.
+    for (route, field, mut body, identity, shown) in [
+        (
+            TV_ROUTE,
+            "standard_episode_format",
+            fresh_tv_body(1),
+            "{season:0}x{episode:0}",
+            "3x7",
+        ),
+        (
+            MOVIES_ROUTE,
+            "standard_movie_format",
+            fresh_movie_body(1),
+            "{Movie Title}",
+            "The Wandering Harbor",
+        ),
     ] {
-        body[field] =
-            json!("title {[Custom Formats:-x265]} {CUSTOM.FORMAT:x265} {-Custom Format:absent}");
+        let formats = "{[Custom Formats:-x265]} {CUSTOM.FORMAT:x265} {-Custom Format:absent}";
+        body[field] = json!(format!("{identity} {formats}"));
         let (status, result) = request(address, "PUT", route, &body.to_string()).await;
         assert_eq!(status, 200, "{result}");
         let (status, result) = request(address, "GET", &format!("{route}/examples"), "").await;
         assert_eq!(status, 200, "{result}");
-        assert_eq!(result[field], "title [Surround Sound] X265");
+        assert_eq!(result[field], format!("{shown} [Surround Sound] X265"));
+    }
+    server.abort();
+    let _ = server.await;
+}
+
+/// #294: a format has to tell apart what it names. Previews of drafts still render.
+#[tokio::test]
+async fn formats_that_cannot_identify_an_item_are_refused_and_older_ones_reported() {
+    let (_scratch, db) = open_db().await;
+    let (address, server) = serve(db.clone()).await;
+    let save = async |route: &str, field: &str, format: &str| {
+        let (_, mut body) = request(address, "GET", route, "").await;
+        body[field] = json!(format);
+        request(address, "PUT", route, &body.to_string()).await
+    };
+    for (route, field, label, refused, accepted) in [
+        (
+            TV_ROUTE,
+            "standard_episode_format",
+            "Standard episode format",
+            "{Series Title} S{season:00}",
+            "S{season:00}E{episode:00}",
+        ),
+        (
+            TV_ROUTE,
+            "daily_episode_format",
+            "Daily episode format",
+            "{Series Title}",
+            "{Air-Date}",
+        ),
+        (
+            TV_ROUTE,
+            "anime_episode_format",
+            "Anime episode format",
+            "{Episode Title}",
+            "{absolute:000}",
+        ),
+        (
+            TV_ROUTE,
+            "series_folder_format",
+            "Series folder format",
+            "-1",
+            "{Series Title}",
+        ),
+        (
+            TV_ROUTE,
+            "season_folder_format",
+            "Season folder format",
+            "{Series Title}",
+            "Season {season:0}",
+        ),
+        (
+            MOVIES_ROUTE,
+            "standard_movie_format",
+            "Standard movie format",
+            "{Release Year}",
+            "{Movie Title}",
+        ),
+        (
+            MOVIES_ROUTE,
+            "movie_folder_format",
+            "Movie folder format",
+            "ZZZZ",
+            "{Movie Title} ({Release Year})",
+        ),
+    ] {
+        let (status, error) = save(route, field, refused).await;
+        assert_eq!(status, 400, "{field} {error}");
+        assert_eq!(error["error"]["code"], "naming_format_not_identifying");
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(&format!("{label} must contain")),
+            "{message}"
+        );
+        let (status, saved) = save(route, field, accepted).await;
+        assert_eq!(status, 200, "{field} {saved}");
+    }
+    // Every season-zero episode shares one folder, so a fixed name is right there.
+    let (status, saved) = save(TV_ROUTE, "specials_folder_format", "Specials").await;
+    assert_eq!(status, 200, "{saved}");
+    assert!(saved.get("format_problems").is_none(), "{saved}");
+    let (status, error) = save(TV_ROUTE, "series_folder_format", "{Series Title}//x").await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        error["error"]["message"],
+        "Series folder format produces an empty path component"
+    );
+
+    // Saved before this rule: reported, unchanged.
+    let conn = db.connect().await.unwrap();
+    conn.execute(
+        "UPDATE naming_settings SET series_folder_format='-1',revision=revision+1 WHERE domain='tv'",
+        (),
+    )
+    .await
+    .unwrap();
+    let (_, stored) = request(address, "GET", TV_ROUTE, "").await;
+    assert_eq!(stored["series_folder_format"], "-1");
+    let problems = stored["format_problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{stored}");
+    assert_eq!(problems[0]["field"], "series_folder_format");
+    // The Add form should fall back to a per-title name instead of reusing "-1".
+    let (status, suggestion) = request(
+        address,
+        "GET",
+        &format!("{TV_ROUTE}/title-folder?title=Arrival"),
+        "",
+    )
+    .await;
+    assert_eq!((status, suggestion), (200, json!({"folder":null})));
+    server.abort();
+    let _ = server.await;
+}
+
+/// #288: the Add form suggests the folder the saved format would give the title.
+#[tokio::test]
+async fn title_folder_applies_the_saved_folder_format() {
+    let (_scratch, db) = open_db().await;
+    let (address, server) = serve(db).await;
+    let folder = async |route: &str, query: &str| {
+        request(address, "GET", &format!("{route}/title-folder?{query}"), "").await
+    };
+    for route in [TV_ROUTE, MOVIES_ROUTE] {
+        let (status, unset) = folder(route, "title=Arrival").await;
+        assert_eq!((status, unset), (200, json!({"folder":null})));
+    }
+    let mut body = fresh_tv_body(1);
+    body["series_folder_format"] = json!("{Series Title} [tv]");
+    let (status, saved) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, tv) = folder(TV_ROUTE, "title=The%20Expanse%20(2015)&year=2015").await;
+    assert_eq!(tv, json!({"folder":"The Expanse (2015) [tv]"}));
+
+    let mut body = fresh_movie_body(1);
+    body["movie_folder_format"] = json!("{Release Year} {Movie Title}");
+    let (status, saved) = request(address, "PUT", MOVIES_ROUTE, &body.to_string()).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, movie) = folder(MOVIES_ROUTE, "title=Arrival&year=2016").await;
+    assert_eq!(movie, json!({"folder":"2016 Arrival"}));
+
+    // Adding a title creates one directory, so a nested format has no usable suggestion.
+    body["revision"] = json!(2);
+    body["movie_folder_format"] = json!("{Release Year}/{Movie Title}");
+    let (status, saved) = request(address, "PUT", MOVIES_ROUTE, &body.to_string()).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, movie) = folder(MOVIES_ROUTE, "title=Arrival&year=2016").await;
+    assert_eq!(movie, json!({"folder":null}));
+
+    for query in ["", "title=", "title=A&edition=x"] {
+        assert_eq!(folder(TV_ROUTE, query).await.0, 400, "{query}");
     }
     server.abort();
     let _ = server.await;

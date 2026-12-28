@@ -4,6 +4,8 @@
     cancelSystemTask, canManageProcess, getSystemTask, getSystemTaskRun,
     listSystemTasks, runSystemTask, validTaskKey, validUuid,
   } from './api';
+  import { describeTaskFailure } from './import-list-draft';
+  import { hashFor } from './routes';
   import type { ApiPage, SystemTask, SystemTaskRun } from './api.generated';
 
   const storageKey = 'hrrdarr.system-task';
@@ -139,8 +141,13 @@
   });
 </script>
 
-{#snippet result(run: SystemTaskRun)}
-  <p role="status"><strong>{run.status}</strong> {run.detail}</p>
+{#snippet outcome(key: string, text: string | null)}
+  {@const failure = describeTaskFailure(key, text)}
+  {#if failure}{failure} <a href={hashFor('import-lists')}>Open import lists</a>{:else}{text ?? 'No result recorded'}{/if}
+{/snippet}
+
+{#snippet result(key: string, run: SystemTaskRun)}
+  <p role="status"><strong>{run.status}</strong> {@render outcome(key, run.detail)}</p>
   <dl>
     <dt>Command</dt><dd><code>{run.id}</code></dd>
     <dt>Priority</dt><dd>{run.priority}</dd>
@@ -167,7 +174,7 @@
       {#if busy}<p role="status">Waiting for acknowledgement…</p>
       {:else}<p role="alert">No command ID received. Check task details before retrying. The latest run may be unrelated.</p>{/if}
     {:else if command}
-      {@render result(command)}
+      {@render result(tracked, command)}
     {:else}
       <p>Checking command <code>{commandId}</code>…</p>
     {/if}
@@ -188,11 +195,11 @@
         <dt>Interval</dt><dd>{interval(row.interval_seconds)}</dd>
         <dt>Last run</dt><dd>{stamp(row.last_run_at)}</dd>
         <dt>Next run</dt><dd>{stamp(row.next_run_at)}</dd>
-        <dt>Last result</dt><dd>{row.result ?? 'No result recorded'}</dd>
+        <dt>Last result</dt><dd>{@render outcome(row.key, row.result)}</dd>
       </dl>
       {#if row.command && row.command.id !== commandId}
         <h3>Latest command</h3>
-        {@render result(row.command)}
+        {@render result(row.key, row.command)}
       {/if}
       <div class="actions">
         {#if canManageProcess() && row.can_run}
@@ -226,7 +233,7 @@
               <td data-label="Interval">{interval(row.interval_seconds)}</td>
               <td data-label="Last run">{stamp(row.last_run_at)}</td>
               <td data-label="Next run">{stamp(row.next_run_at)}</td>
-              <td data-label="Result">{row.command?.completed_at === null ? row.command.status : row.result ?? 'No result recorded'}</td>
+              <td data-label="Result">{#if row.command?.completed_at === null}{row.command.status}{:else}{@render outcome(row.key, row.result)}{/if}</td>
             </tr>
           {/each}
         </tbody>

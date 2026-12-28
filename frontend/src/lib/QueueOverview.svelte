@@ -3,9 +3,10 @@
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
   import {savedQueueView, type QueueView} from './saved-views';
-  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients } from './api';
+  import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients, processDownloads } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
   import { hashFor, receiptHash } from './routes';
+  import { targetLabel } from './target-label';
 
   type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'>;
   type Scope = RefreshScope & { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
@@ -34,7 +35,7 @@
         policy.data.blocklist ? 'Block this title.' : 'Leave the title unblocked.',
         policy.data.retry ? 'Request an automatic replacement search.' : 'Keep the target reserved without searching.'
       ];
-      if (!window.confirm(`Mark ${item.download.name} (${item.association.media_type} #${item.association.id}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`)) return;
+      if (!window.confirm(`Mark ${item.download.name} (${targetLabel(item.association, item.association_name)}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`)) return;
       const result = await markQueueFailed({
         receipt_id: item.receipt_id, target: item.association, command_id: snapshot.command_id,
         provider_id, media_type, provider_revision: snapshot.provider_revision,
@@ -44,6 +45,16 @@
       else markError = result.error + ' Check the refreshed queue and failure history before retrying.';
       refresh++;
     } finally { marking = false; }
+  }
+  async function retryImport(snapshot: QueueSnapshot, item: QueueObservation) {
+    if (marking || !item.receipt_id) return;
+    marking = true;
+    markNotice = markError = '';
+    const result = await processDownloads({ ...snapshot.target, provider_revision: snapshot.provider_revision, receipt_ids: [item.receipt_id] });
+    if (result.ok) markNotice = `Import of ${item.download.name} queued again.`;
+    else markError = `Import of ${item.download.name} was not confirmed as queued: ${result.error}`;
+    marking = false;
+    refresh++;
   }
   function defaults():QueueView{return {media:'',search:'',sort:'name',descending:false};}
   let view=$state<QueueView>(defaults()), search=$state('');
@@ -119,7 +130,7 @@
 
 <section aria-labelledby="queue-title" aria-busy={busy}>
   <header><h2 id="queue-title">Client downloads</h2><button disabled={busy} onclick={() => refresh++}>Reload client downloads</button></header>
-  {#if marking}<p role="status">Checking failure request...</p>{/if}
+  {#if marking}<p role="status">Sending the request…</p>{/if}
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
   <div role="search" aria-label="Queue filters">
@@ -163,7 +174,10 @@
               <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
                 <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
-                  <a href={receiptHash(item.receipt_id)}>{item.association.media_type} {item.association.id} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
+                  <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
+                  {#if item.processing === 'blocked' && !item.failed}
+                    <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                  {/if}
                   {#if item.can_mark_failed}
                     <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
                   {/if}
@@ -195,10 +209,10 @@
 <style>
   section{background:white;border:1px solid #cbd5de;padding:clamp(.8rem,2vw,1.25rem);margin:1rem 0;overflow-wrap:anywhere}
   header,footer,div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem}footer,div{margin-top:1rem}
-  h2{margin:0}.scope{margin:1.25rem 0 .35rem}h3{margin:0;font-size:1rem}small{display:block;color:#485f72;font-weight:400}
+  h2{margin:0}.scope{margin:1.25rem 0 .35rem}h3{margin:0;font-size:1rem}small{display:block;color:var(--muted, #485f72);font-weight:400}
   label{min-width:0;max-width:100%}input,select{min-width:0;width:100%}
   table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:30%}th:last-child{width:32%}
-  a{color:#194a8e;text-underline-offset:.15em}[role=alert]{color:#86232e}
+  a{color:var(--link, #194a8e);text-underline-offset:.15em}[role=alert]{color:var(--danger, #86232e)}
   @media(max-width:740px){
     table{font-size:.9rem}
     tr{display:grid;grid-template-columns:36% 32% 32%}

@@ -1,10 +1,14 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { confirmUnload, confirmation } from './confirmation';
+  import { onMount, untrack } from 'svelte';
   import type { AutoTag, AutoTagPreview, AutoTagSchemaEntry, MediaDomain, Tag } from './api.generated';
   import { previewAutoTagReapply, reapplyAutoTags, listAutoTags, getAutoTagSchema, createAutoTag, updateAutoTag, deleteAutoTag, listTags } from './api';
   import { unknownTagWrite } from './tag-draft';
-  import { emptyRule, newSpec, initFields, draftFromRule, toInput, summarizeSpecification, MAX_RULE_TAGS, MAX_SPECIFICATIONS, type RuleDraft, type SpecDraft } from './autotag-draft';
+  import { emptyRule, newSpec, initFields, draftFromRule, toInput, parseIntList, summarizeSpecification, valueLabel, MAX_RULE_TAGS, MAX_SPECIFICATIONS, type RuleDraft, type SpecDraft } from './autotag-draft';
+  import { loadChoices, offeredChoices, pickerFor, type Choice } from './autotag-choices';
 
+  // A rule another workspace asked to open; taken once, so a later visit starts normally.
+  let { target = null, ontaken }: { target?: { domain: MediaDomain; id: number } | null; ontaken?: () => void } = $props();
   let domain = $state<MediaDomain>('tv'), rules = $state<AutoTag[]>([]), tags = $state<Tag[]>([]), schema = $state<AutoTagSchemaEntry[]>([]);
   let loading = $state(false), loaded = $state(false), busy = $state(false), uncertain = $state(false);
   let error = $state(''), notice = $state('');
@@ -17,6 +21,29 @@
   const scopeName = $derived(domain === 'tv' ? 'TV series' : 'movies');
   const titles = (count:number) => domain === 'movies' && count===1 ? 'movie' : scopeName;
   const tagLabel = (id: number) => tags.find(t => t.id === id)?.label ?? `tag ${id}`;
+  // Picker lists by domain and implementation. A failed refresh keeps the last complete list.
+  let choices = $state<Record<string, Choice[]>>({}), choiceErrors = $state<Record<string, string>>({});
+  const choiceRequests = new Map<string, object>();
+  const choiceKey = (scope: MediaDomain, impl: string) => `${scope}:${impl}`;
+  const choicesFor = (impl: string): Choice[] | undefined => choices[choiceKey(domain, impl)];
+  const idsOf = (text: string | undefined) => (parseIntList(text ?? '') ?? []).map(String);
+  const usedPickers = $derived([...new Set([
+    ...rules.flatMap(r => r.specifications.map(s => s.condition.implementation as string)),
+    ...(draft?.specs ?? []).map(s => s.implementation)])].filter(pickerFor));
+  async function readChoices(scope: MediaDomain, impl: string) {
+    const key = choiceKey(scope, impl), request = {};
+    choiceRequests.set(key, request);
+    delete choiceErrors[key];
+    const result = await loadChoices(scope, impl);
+    if (!alive || choiceRequests.get(key) !== request) return;
+    if (result.ok) choices[key] = result.data;
+    else choiceErrors[key] = `${pickerFor(impl)?.label ?? impl} could not be loaded: ${result.error}`;
+  }
+  $effect(() => {
+    if (!loaded) return;
+    const scope = domain, used = usedPickers;
+    untrack(() => { for (const impl of used) if (!choiceRequests.has(choiceKey(scope, impl))) void readChoices(scope, impl); });
+  });
   const entryFor = (impl: string) => schema.find(e => e.implementation === impl);
 
   async function review() {
@@ -114,10 +141,14 @@
     if (!r.ok) { error = r.error; return; }
     if (!t.ok) { error = t.error; return; }
     if (!s.ok) { error = s.error; return; }
+    choiceRequests.clear();
     rules = r.data; tags = t.data; schema = s.data; loaded = true; uncertain = false;
   }
+  let baseline = $state('');
+  const dirty = $derived(draft !== null && JSON.stringify(draft) !== baseline);
   function switchDomain(next: MediaDomain) {
     if (busy || uncertain || next === domain) return;
+    if (dirty && !window.confirm('Discard unsaved auto tagging changes?')) return;
     domain = next; rules = []; tags = []; schema = []; draft = null; editingId = null; notice = '';
     void load();
   }
@@ -125,10 +156,12 @@
     if (blocked || !loaded) return;
     notice = ''; error = ''; deleting = null; editingId = null;
     draft = emptyRule(); draft.specs.push(newSpec(schema[0]));
+    baseline = JSON.stringify(draft);
   }
   function startEdit(rule: AutoTag) {
     if (blocked || !loaded) return;
     notice = ''; error = ''; deleting = null; editingId = rule.id; draft = draftFromRule(rule, schema);
+    baseline = JSON.stringify(draft);
   }
   function cancel() { if (busy) return; draft = null; editingId = null; error = ''; }
   function addSpec() { if (draft && draft.specs.length < MAX_SPECIFICATIONS) draft.specs.push(newSpec(schema[0])); }
@@ -141,6 +174,10 @@
   function toggleTag(id: number, on: boolean) {
     if (!draft) return;
     draft.tagIds = on ? [...new Set([...draft.tagIds, id])] : draft.tagIds.filter(t => t !== id);
+  }
+  function toggleChoice(spec: SpecDraft, field: string, value: string, on: boolean) {
+    const ids = idsOf(spec.text[field]).filter(id => id !== value);
+    spec.text[field] = (on ? [...ids, value] : ids).join(', ');
   }
   async function save() {
     if (blocked || !loaded || !draft) return;
@@ -169,8 +206,17 @@
     await load();
     if (alive && scope === domain) notice = 'Rule deleted.';
   }
-  onMount(() => { void load(); return () => { alive = false; ++epoch; }; });
+  async function start() {
+    const wanted = target;
+    if (wanted) { domain = wanted.domain; ontaken?.(); }
+    await load();
+    if (!alive || !wanted || !loaded || domain !== wanted.domain) return;
+    const rule = rules.find(r => r.id === wanted.id);
+    if (rule) startEdit(rule); else error = `Auto tagging rule ${wanted.id} no longer exists.`;
+  }
+  onMount(() => { void start(); return () => { alive = false; ++epoch; }; });
 </script>
+<svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-label="Auto tagging settings">
   <h1>Auto tagging</h1>
@@ -228,9 +274,36 @@
               {:else if field.kind === 'enum_list'}
                 <fieldset><legend>{field.label}</legend>
                   {#each field.options as option (option)}
-                    <label><input type="checkbox" value={option} bind:group={spec.pick[field.name]} /> {option}</label>
+                    <label><input type="checkbox" value={option} bind:group={spec.pick[field.name]} /> {valueLabel(option)}</label>
                   {/each}
                 </fieldset>
+              {:else if pickerFor(spec.implementation)}
+                {@const picker = pickerFor(spec.implementation)!}
+                {@const known = choicesFor(spec.implementation)}
+                {@const failure = choiceErrors[choiceKey(domain, spec.implementation)]}
+                {#if failure}
+                  <div role="alert"><p>{failure}{known ? ' Showing the list loaded earlier.' : ''}</p>
+                    <button type="button" onclick={() => void readChoices(domain, spec.implementation)}>Retry {picker.label.toLowerCase()}</button></div>
+                {:else if !known}<p role="status">Loading {picker.label.toLowerCase()}…</p>
+                {:else if !known.length}<p>{picker.empty}</p>{/if}
+                {#if field.kind === 'integer_list'}
+                  {@const picked = idsOf(spec.text[field.name])}
+                  {@const offered = offeredChoices(spec.implementation, known, idsOf(spec.saved[field.name]), picked)}
+                  {#if offered.length}
+                    <fieldset class="choices"><legend>{picker.label}</legend>
+                      {#each offered as choice (choice.value)}
+                        <label><input type="checkbox" checked={picked.includes(choice.value)} onchange={event => toggleChoice(spec, field.name, choice.value, event.currentTarget.checked)} /> {choice.label}</label>
+                      {/each}
+                    </fieldset>
+                  {/if}
+                {:else}
+                  <label>{picker.label}
+                    <select aria-label={picker.label} bind:value={spec.text[field.name]}>
+                      <option value="">Choose…</option>
+                      {#each offeredChoices(spec.implementation, known, [spec.saved[field.name] ?? '', spec.text[field.name] ?? '']) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
+                    </select>
+                  </label>
+                {/if}
               {:else if field.kind === 'text_list' || field.kind === 'integer_list'}
                 <label>{field.label} (comma or newline separated)<textarea rows="2" bind:value={spec.text[field.name]}></textarea></label>
               {:else if field.kind === 'integer'}
@@ -256,7 +329,7 @@
           <strong>{rule.name}</strong>
           · tags: {#each rule.tag_ids as id, i (id)}{i ? ', ' : ''}{tagLabel(id)}{/each}
           {#if rule.remove_tags_automatically}· removes tags automatically{/if}
-          <ul>{#each rule.specifications as spec (spec.id)}<li>{summarizeSpecification(spec)}</li>{/each}</ul>
+          <ul>{#each rule.specifications as spec (spec.id)}<li>{summarizeSpecification(spec, choicesFor(spec.condition.implementation))}</li>{/each}</ul>
           <button disabled={blocked || !!draft} onclick={() => startEdit(rule)}>Edit {rule.name}</button>
           <button disabled={blocked} onclick={() => { deleting = rule; }}>Delete {rule.name}</button>
         </li>
@@ -282,10 +355,14 @@
     </fieldset>
   {/if}
   {#if deleting}
-    <div role="group" aria-label="Confirm rule deletion">
+    <div role="group" aria-label="Confirm rule deletion" {@attach confirmation(() => { if (!busy) deleting = null; })}>
       <p>Delete rule “{deleting.name}”? Tags it already applied stay on library items.</p>
       <button disabled={blocked} onclick={remove}>Confirm delete rule</button>
       <button disabled={busy} onclick={() => { deleting = null; }}>Cancel rule deletion</button>
     </div>
   {/if}
 </section>
+
+<style>
+  .choices { max-height: 16rem; overflow-y: auto; }
+</style>

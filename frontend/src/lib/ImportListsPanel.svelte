@@ -6,7 +6,7 @@
   let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,completeImportListAuthorization,type SettingsWriteState,type Result} from './api';
-  import {blankDraft,draftFromList,buildInput,minimumInterval,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,legacyAiringNote,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,completionInSection,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
+  import {blankDraft,draftFromList,buildInput,minimumInterval,fieldApplies,fieldOptions,targetIdLabel,buildExclusion,describeTest,describeRun,describeError,describeSearch,isRunActive,isRunResumable,pollDelay,MAX_POLLS,formatTime,listStatus,monitorOptions,domainFields,supportedDomains,withDomain,pageCount,legacyAiringNote,SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,ITEM_STATE_LABELS,describeAuthorization,describeSession,sessionActive,grantLabel,redirectAnswer,completionInSection,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS,type ImportListDraft} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {bulkReadback,describeBulkReadback,type BulkPending} from './import-list-bulk';
   import {createTagSections,validImportLists} from './settings-reads';
@@ -587,7 +587,7 @@
             <span class="badge">{l.enable_automatic_add?'Automatic add':'Record only'}</span>
           </div>
           <p class="meta">Every {l.interval_minutes} min{l.tag_ids.length?`, ${l.tag_ids.length} tag${l.tag_ids.length===1?'':'s'}`:''}. {listStatus(l)}.</p>
-          {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run)}</p>{/if}
+          {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run,true,!l.enable_automatic_add)}</p>{/if}
           {#if runErrors[l.id]}<p role="alert">{runErrors[l.id]}</p>{/if}
           <div class="actions">
             <button type="button" disabled={writeLocked||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={`Sync now ${l.name}`}>Sync now</button>
@@ -647,9 +647,10 @@
             </div>
           {/if}
           {#if historyFor===l.id}
+            {@const snapshot=history.find(h=>h.fetched)}
             <div role="group" aria-label={`Recent syncs for ${l.name}`} class="sub">
               {#if historyError}<p role="alert">{historyError}</p>{/if}
-              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
+              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h,h===snapshot,!l.enable_automatic_add)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
             </div>
           {/if}
           {#if itemsFor?.id===l.id}
@@ -726,7 +727,7 @@
           {/if}
         {/if}
         {#if legacyAiringNote(draft,impl)}<p class="meta" role="note">{legacyAiringNote(draft,impl)}</p>{/if}
-        {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>impl?.implementation!=='trakt'||f.name!=='smart_list_id'||draft?.settings.list_type==='smart_list') as f (f.name)}
+        {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>fieldApplies(impl!,draft!.settings,draft!.media,f.name)) as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
               <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]}/>
@@ -734,16 +735,17 @@
             {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> Clear {f.label}</label>{/if}
           {:else if f.kind==='boolean'}
             <label class="inline"><input type="checkbox" checked={draft.settings[f.name]===true} onchange={e=>draft!.settings[f.name]=e.currentTarget.checked}/> {f.label}</label>
-          {:else if f.kind==='select'}
+          {:else if f.kind==='select'||f.options.length>0}
             <label>{f.label}<select aria-label={f.label} value={String(draft.settings[f.name]??"")} onchange={e=>{
                 if(!draft||!impl)return;
                 const value=e.currentTarget.value;
-                if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=value;
+                if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=f.kind==='number'?Number(value):value;
                 const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
-              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
+              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each fieldOptions(impl,f,draft.media) as o (o)}<option value={o}>{f.option_labels?.[o]??o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
-            <label>{f.label}{f.required?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
+            {@const target=targetIdLabel(draft,f.name)}
+            <label>{target??f.label}{f.required||target?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
           {:else}
             <label>{f.label}{f.required?' *':''}<input type={f.kind==='url'?'url':'text'} autocomplete="off" spellcheck="false" bind:value={draft.settings[f.name]}/></label>
           {/if}
@@ -853,5 +855,5 @@
   </section>
 </section>
 <style>
-  section{margin-top:1.5rem;min-width:0}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=text],input[type=url],input[type=password],input[type=number],input:not([type]),select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:#a12637;overflow-wrap:anywhere}button{min-height:2.5rem}.list-items{padding-left:0;list-style:none}.device{display:grid;gap:.3rem}.code-row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.user-code{font-size:1.4em;letter-spacing:.12em;padding:.1rem .5rem;border:1px solid #cbd5de;background:#fff}.list-items li{margin:.6rem 0;padding:.6rem;border:1px solid #dde3e8;overflow-wrap:anywhere}.head{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}.badge{border:1px solid #cbd5de;border-radius:.6rem;padding:0 .5rem;font-size:.85em;color:#3d4f5c}.meta{color:#5b6e7c;margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.toolbar{margin:.5rem 0}.sub{margin-top:.6rem;padding:.5rem;background:#f4f7f9}form.add{display:flex;gap:.6rem;flex-wrap:wrap;align-items:end;margin:1rem 0}form.add label{flex:1 1 10rem}
+  section{margin-top:1.5rem;min-width:0}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem;min-width:0}label.inline{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}input[type=text],input[type=url],input[type=password],input[type=number],input:not([type]),select{max-width:40rem;width:100%;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:var(--danger, #a12637);overflow-wrap:anywhere}button{min-height:2.5rem}.list-items{padding-left:0;list-style:none}.device{display:grid;gap:.3rem}.code-row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}.user-code{font-size:1.4em;letter-spacing:.12em;padding:.1rem .5rem;border:1px solid #cbd5de;background:var(--panel, #fff)}.list-items li{margin:.6rem 0;padding:.6rem;border:1px solid #dde3e8;overflow-wrap:anywhere}.head{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}.badge{border:1px solid #cbd5de;border-radius:.6rem;padding:0 .5rem;font-size:.85em;color:var(--muted, #3d4f5c)}.meta{color:var(--muted, #5b6e7c);margin:.3rem 0}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.toolbar{margin:.5rem 0}.sub{margin-top:.6rem;padding:.5rem;background:var(--panel, #f4f7f9)}form.add{display:flex;gap:.6rem;flex-wrap:wrap;align-items:end;margin:1rem 0}form.add label{flex:1 1 10rem}
 </style>

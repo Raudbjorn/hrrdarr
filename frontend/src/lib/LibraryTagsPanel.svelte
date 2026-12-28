@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
   import type { MediaDomain, LibraryItem, Tag, TagAssignmentMode } from './api.generated';
   import type { SettingsWriteState } from './api';
   import { listTags, assignLibraryTags, getLibrary } from './api';
@@ -9,6 +10,10 @@
   const stale=$derived(loaded&&version!==catalogVersion);
   const blocked=$derived(busy||loading||uncertain||stale||relatedWrite!=='idle');
   $effect(()=>{if(domain!==scope){scope=domain;++epoch;loading=false;loaded=false;catalog=[];targets=[];ids=[];mode='add';readback=[];error='';notice='';}});
+  $effect(()=>{
+    if(!loaded && !loading && !error && relatedWrite==='idle')untrack(()=>void reload());
+  });
+  onDestroy(()=>{++epoch;});
   function matchingOwners(rows:LibraryItem[], owners:number[], media:MediaDomain) {
     return Array.isArray(rows) && rows.length===owners.length &&
       owners.every(id=>rows.some(item=>item?.id===id && item.media_type===media && Array.isArray(item.tag_ids)));
@@ -19,7 +24,8 @@
   let panel: HTMLElement;
   export async function useSelection(owners: number[], source: LibraryItem[]) {
     panel.focus();
-    if (busy || loading || uncertain || relatedWrite!=='idle') return;
+    // A bulk selection can supersede the initial catalogue request before it resolves.
+    if (busy || (loading && targets.length) || uncertain || relatedWrite!=='idle') return;
     if (!owners.length || owners.length>25 || new Set(owners).size!==owners.length || owners.some(id=>!source.some(item=>item.id===id && item.media_type===domain))) {
       error='The library selection changed. Select titles again.';
       return;
@@ -32,6 +38,7 @@
     if(busy||relatedWrite!=='idle')return;const token=++epoch, media=domain, revision=catalogVersion, ownerIds=[...targets];loading=true;error='';
     const result=await listTags(media);
     // At most 25 selected targets are read, preserving drafts until all reads succeed.
+    if(token!==epoch||media!==domain)return;
     const owners=result.ok?await Promise.all(ownerIds.map(id=>getLibrary(media,id))):[];
     if(token!==epoch||media!==domain)return;loading=false;
     if(!result.ok){error=result.error;return;}const failure=owners.find(result=>!result.ok);if(failure&&!failure.ok){error=failure.error;return;}
@@ -42,7 +49,12 @@
       error='Tag assignments did not match the selected titles. Reload and review the selection.';
       return;
     }
-    const changed=loaded&&version!==revision;if(changed)ids=[];catalog=result.data;readback=current;loaded=true;version=revision;uncertain=false;onwrite(media,'idle');onsaved(readback);notice=changed?'Catalog changed: tag selection cleared. Choose current labels before applying.':'Current assignments loaded below. Your selection is retained; review before applying.';
+    const changed=loaded&&version!==revision;
+    if(changed)ids=[];
+    catalog=result.data;readback=current;loaded=true;version=revision;uncertain=false;
+    onwrite(media,'idle');
+    if(current.length)onsaved(current);
+    notice=changed?'Catalog changed: tag selection cleared. Choose current labels before applying.':current.length?'Current assignments loaded below. Your selection is retained; review before applying.':'';
   }
   async function save(){
     if(blocked||!loaded||!targets.length||targets.length>25)return;error=assignmentError(ids,catalog,mode);if(error)return;
@@ -57,6 +69,8 @@
     }
     readback=result.data;onsaved(result.data);onwrite(media,'idle');notice=`Tags saved for ${result.data.length} library items.`;
   }
+  // Library pages already carry assignments. Only selected owners need separate readback.
+  const assignments=$derived(choices.filter(item=>item.media_type===domain && Array.isArray(item.tag_ids) && (!targets.length || targets.includes(item.id))));
   const labels=(item:LibraryItem)=>item.tag_ids.map(id=>catalog.find(tag=>tag.id===id)?.label??`Unknown tag ${id}`).join(', ')||'No tags';
 </script>
 <section bind:this={panel} tabindex="-1" aria-label="Library tags">
@@ -73,8 +87,8 @@
     <p>{targets.length} selected</p><button type="button" onclick={()=>{targets=[];readback=[];}}>Clear owner selection</button>
   </fieldset>
   <form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!loaded}><legend>Tag assignment</legend><label>Tag action<select bind:value={mode}><option value="add">Add tags</option><option value="remove">Remove tags</option><option value="replace">Replace all tags</option></select></label>
-    {#each catalog as tag(tag.id)}<label><input type="checkbox" value={tag.id} bind:group={ids} />{tag.label}</label>{:else}<p>No tags. Create tags in Tags settings.</p>{/each}
+    {#each catalog as tag(tag.id)}<label><input type="checkbox" value={tag.id} bind:group={ids} />{tag.label}</label>{:else}{#if loaded && !loading && !error && !stale}<p>No tags. Create tags in Tags settings.</p>{/if}{/each}
     {#if mode==='replace'&&!ids.length}<p>Applying this empty selection intentionally removes all tags from the selected owners.</p>{/if}
     <button disabled={!targets.length}>Apply tags</button></fieldset></form>
-  {#if readback.length}<section aria-label="Current tag assignments"><h3>Current assignments</h3><ul>{#each readback as item(item.id)}<li>{item.title}: {labels(item)}</li>{/each}</ul></section>{/if}
+  {#if loaded && assignments.length}<section aria-label="Current tag assignments"><h3>Current assignments</h3><ul>{#each assignments as item(item.id)}<li>{item.title}: {labels(item)}</li>{/each}</ul></section>{/if}
 </section>

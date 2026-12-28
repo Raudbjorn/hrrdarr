@@ -472,6 +472,89 @@ async fn receive(
     Ok(())
 }
 
+/// The snapshot was taken by a backup command that was still running, so that command's row says
+/// `running` in the archive it produced. Startup recovery would report it as an interrupted backup.
+/// Record in the candidate what the archive itself proves: the command succeeded. An uploaded
+/// archive has no listed name or ID to record, so its command is left out of the history instead.
+/// Returns whether the candidate changed. A pre-migration (`update`) snapshot was not taken by a
+/// command: one running there really was interrupted.
+async fn settle_own_command(
+    path: &Path,
+    manifest: &BackupManifest,
+    listed: Option<&super::BackupFile>,
+) -> libsql::Result<bool> {
+    let backup_type = match manifest.backup_type {
+        super::BackupType::Manual => "manual",
+        super::BackupType::Scheduled => "scheduled",
+        super::BackupType::Update => return Ok(false),
+    };
+    let candidate = libsql::Builder::new_local(path)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .build()
+        .await?;
+    let c = candidate.connect()?;
+    // Archives from before migration 0081 have no command history.
+    let mut tables = c
+        .query(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='backup_commands'",
+            (),
+        )
+        .await?;
+    if tables.next().await?.is_none() {
+        return Ok(false);
+    }
+    drop(tables);
+    let tx = c.transaction().await?;
+    let running = "status='running' AND backup_type=?1 AND started_at<=?2";
+    let changed = match listed {
+        Some(backup) => {
+            tx.execute(
+                &format!("UPDATE backup_commands SET status='succeeded',completed_at=?2,backup_id=?3,backup_name=?4,size_bytes=?5 WHERE {running}"),
+                libsql::params![
+                    backup_type,
+                    manifest.created_at,
+                    backup.id.clone(),
+                    backup.name.clone(),
+                    backup.size_bytes as i64
+                ],
+            )
+            .await?
+        }
+        None => {
+            let id = tx
+                .query(
+                    &format!("SELECT id FROM backup_commands WHERE {running}"),
+                    libsql::params![backup_type, manifest.created_at],
+                )
+                .await?
+                .next()
+                .await?
+                .map(|row| row.get::<String>(0))
+                .transpose()?;
+            match id {
+                // An active command cannot be deleted, so it is finished first.
+                Some(id) => {
+                    tx.execute("UPDATE backup_commands SET status='failed',completed_at=?2,error_code='interrupted' WHERE id=?1", libsql::params![id.clone(), manifest.created_at]).await?;
+                    tx.execute("DELETE FROM backup_commands WHERE id=?1", [id])
+                        .await?
+                }
+                None => 0,
+            }
+        }
+    };
+    if changed > 0 && backup_type == "scheduled" {
+        // Finishing a scheduled command dates the next one from it. Start a full interval after
+        // the restore instead, so that an old archive does not cause an immediate backup.
+        tx.execute(
+            "UPDATE backup_settings SET next_backup_at=NULL WHERE id=1",
+            (),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(changed > 0)
+}
+
 /// Validates a candidate fully and publishes it as the pending restore. Live state is unchanged.
 pub(crate) async fn stage(
     db: &Database,
@@ -557,7 +640,8 @@ pub(crate) async fn stage(
     })
     .await
     .map_err(|_| io_failure())??;
-    // Read-only: the verified candidate bytes are never modified before the restart applies them.
+    // Read-only: the candidate is verified exactly as archived. Only its own backup command is
+    // settled afterwards, and the marker then records the digest of what the restart will apply.
     let candidate = staging_path.join(DATABASE_NAME);
     let handle = tokio::runtime::Handle::current();
     let inspect = candidate.clone();
@@ -578,6 +662,39 @@ pub(crate) async fn stage(
     if Instant::now() > deadline {
         return Err(budget());
     }
+    let settle = candidate;
+    let settle_manifest = manifest.clone();
+    let settle_backup = backup.clone();
+    let handle = tokio::runtime::Handle::current();
+    let (database_bytes, database_sha256) = tokio::task::spawn_blocking(move || {
+        let changed = handle
+            .block_on(settle_own_command(
+                &settle,
+                &settle_manifest,
+                settle_backup.as_ref(),
+            ))
+            .map_err(|_| io_failure())?;
+        if !changed {
+            let file = &settle_manifest.files[0];
+            return Ok((file.size, file.sha256.clone()));
+        }
+        // Validate the bytes we will actually install after command-history triggers have run.
+        let facts = handle
+            .block_on(db::inspect_snapshot(&settle, SnapshotOpen::ReadOnly))
+            .map_err(|_| integrity())?;
+        if !snapshot_matches_manifest(&facts, &settle_manifest) {
+            return Err(history());
+        }
+        File::open(&settle)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| io_failure())?;
+        file_sha256(&settle).map_err(|_| io_failure())
+    })
+    .await
+    .map_err(|_| io_failure())??;
+    if Instant::now() > deadline {
+        return Err(budget());
+    }
     let record = PendingRestore {
         source: source_kind,
         backup_id: backup.as_ref().map(|b| b.id.clone()),
@@ -587,8 +704,8 @@ pub(crate) async fn stage(
         schema_version: manifest.schema_version,
         application_version: manifest.application_version.clone(),
         staged_at: now(),
-        database_sha256: manifest.files[0].sha256.clone(),
-        database_bytes: manifest.files[0].size,
+        database_sha256,
+        database_bytes,
         restart_required: true,
     };
     let marker = serde_json::to_vec_pretty(&record).map_err(|_| io_failure())?;

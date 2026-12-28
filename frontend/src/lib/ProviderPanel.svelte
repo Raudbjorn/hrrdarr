@@ -9,7 +9,7 @@
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
@@ -84,6 +84,13 @@
   }
   let credentialAction = $state('preserve'), credentialKind = $state<'api_key' | 'username_password'>('api_key'), apiKey = $state(''), username = $state(''), password = $state('');
   let loading = $state(false), busy = $state(false), dirty = $state(false), confirmingDelete = $state(false), conflict = $state(false), uncertain = $state(false);
+  function showMappings() {
+    const mappings = document.querySelector<HTMLDetailsElement>('#remote-path-mappings');
+    if (mappings) {
+      mappings.open = true;
+      mappings.querySelector('summary')?.focus();
+    }
+  }
   let error = $state(''), notice = $state(''), testResult: ProviderTestResult | ProviderDraftResult | null = $state(null);
   const providerLocked=$derived(busy||uncertain||relatedWrite!=='idle'||batchWrite!=='idle');
   const locked=$derived(providerLocked||mappingWrite!=='idle'||optionsWrite!=='idle');
@@ -175,7 +182,7 @@
     animeCategories=indexer?.tv.anime_categories.join(', ')??'';
     movieCategories=indexer?.movies.categories.join(', ')??'';
   }
-  function changeImplementation() {clearSecrets(); credentialKind = implementation === 'qbittorrent' || (implementation === 'transmission' || implementation === 'vuze') || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || (implementation === 'downloadstation' || implementation === 'usenetdownloadstation' || implementation === 'freebox' || implementation === 'hadouken' || implementation === 'rqbit') ? 'username_password' : 'api_key'; credentialAction = 'preserve'; defaults(); dirty = true;}
+  function changeImplementation() {clearSecrets(); credentialKind = implementation === 'qbittorrent' || (implementation === 'transmission' || implementation === 'vuze') || implementation === 'nzbget' || implementation === 'rtorrent' || implementation === 'utorrent' || implementation === 'flood' || (implementation === 'downloadstation' || implementation === 'usenetdownloadstation' || implementation === 'freebox' || implementation === 'hadouken' || implementation === 'rqbit') ? 'username_password' : 'api_key'; credentialAction = requiresCredentials(implementation) ? 'replace' : 'preserve'; defaults(); dirty = true;}
   async function loadSchema(){
     schemaLoading=true;schemaError='';
     const results=await Promise.all([getProviderSchema('tv','indexer'),getProviderSchema('tv','download_client')]);
@@ -393,6 +400,10 @@
   function changed(){
     dirty=true;confirmingDelete=false;testResult=null;notice='';
   }
+  function savedNotice(saved:Provider) {
+    if(saved.test_status==='failure')return `Provider saved${saved.enabled?' and enabled':''}, but these settings failed their last test${saved.last_test?.error_code?` (${saved.last_test.error_code.replaceAll('_',' ')})`:''}. Test it again before relying on it.`;
+    return saved.test_status==='success'?'Provider saved. Its connection settings are unchanged since the last successful test.':'Provider saved. Test it to check the saved connection.';
+  }
   async function submit(event:SubmitEvent) {
     event.preventDefault();
     if(cannotSubmit||!(event.submitter instanceof HTMLButtonElement))return;
@@ -423,7 +434,7 @@
     if (!alive || version !== selectionVersion) return;
     busy = false;
     if(result.ok){
-      fill(result.data);notice='Provider saved. Test it to check the saved connection.';busy=true;
+      fill(result.data);notice=savedNotice(result.data);busy=true;
       const checked=await readDownloadHandling(result.data.id);
       if(!alive||version!==selectionVersion)return;
       busy=false;
@@ -737,12 +748,13 @@
           </fieldset>
           {#if !isBlackhole}<fieldset disabled={locked || loading || conflict}><legend>Credentials</legend>
             <label>Credential action<select bind:value={credentialAction} onchange={clearSecrets}><option value="preserve">{selected ? 'Preserve stored credentials' : 'No credentials'}</option><option value="replace">Replace entire credential bundle</option><option value="clear">Clear entire credential bundle</option></select></label>
-            {#if credentialAction !== 'preserve'}<p class="credential-warning">{credentialAction === 'clear' ? 'Clearing removes' : 'Replacing discards'} the entire saved credential bundle, including any private TV/movie parameters not shown here.</p>{/if}
+            {#if credentialAction !== 'replace' && !selected?.has_credentials && requiresCredentials(implementation)}<p role="note">This client cannot be used without credentials.</p>{/if}
+            {#if credentialAction !== 'preserve' && selected}<p class="credential-warning">{credentialAction === 'clear' ? 'Clearing removes' : 'Replacing discards'} the entire saved credential bundle, including any private TV/movie parameters not shown here.</p>{/if}
             {#if credentialAction==='replace'&&tracker}
               <TrackerSecretFields info={tracker} bind:secrets={trkSecrets} {tv} {movies}/>
             {:else if credentialAction==='replace'}
               {#if implementation==='transmission'||implementation==='vuze'}<p>{labels[implementation]} uses its RPC username and password (HTTP basic authentication).</p>{/if}
-              {#if implementation==='deluge'}<p>Deluge uses the Web UI password; there is no username.</p>{/if}
+              {#if implementation==='deluge'}<p>Deluge asks only for its Web UI password; there is no username.</p>{/if}
               {#if implementation==='rtorrent'}<p>rTorrent itself has no authentication; use the HTTP basic username and password of the web server in front of it, or no credentials if it requires none.</p>{/if}
               {#if implementation==='downloadstation'||implementation==='usenetdownloadstation'}<p>Download Station uses a DSM account with permission for the Download Station application; accounts that require a second factor cannot be used. Both values are required.</p>{/if}
               {#if implementation==='flood'}<p>Flood uses its user name and password; leave credentials unset only if Flood runs with authentication disabled.</p>{/if}
@@ -755,7 +767,7 @@
               {#if credentialKind==='username_password'}
                 <label>{implementation==='freebox'?'App ID':'Username'}<input bind:value={username} autocomplete="off" required maxlength="4096" /></label>
                 <label>{implementation==='freebox'?'App token':'Password'}<input type="password" bind:value={password} autocomplete="new-password" required maxlength="4096" /></label>
-              {:else}<label>API key<input type="password" bind:value={apiKey} autocomplete="new-password" required maxlength="4096" /></label>{/if}
+              {:else}<label>{implementation==='deluge'?'Web UI password':'API key'}<input type="password" bind:value={apiKey} autocomplete="new-password" required maxlength="4096" /></label>{/if}
             {/if}
           </fieldset>{/if}
           <p>Test draft checks the connection for each selected scope. It does not save settings or change the saved test result.</p>
@@ -789,6 +801,10 @@
           {@const result=testResult.result}
           <div role="status"><h3>Connection test result</h3>
             <p>{'source' in testResult?(testResult.source?`Tested draft based on revision ${testResult.source.revision}`:'Tested new draft'):`Tested revision ${testResult.revision}`}: {result.domains.map(domain => typeof domain === 'string' ? domain : `${domain.media_type} (${domain.parsed} items, ${domain.rejected} rejected${domain.below_minimum_seeders ? `, ${domain.below_minimum_seeders} below minimum seeders` : ''})`).join(', ')}.</p>
+            {#each testResult.unresolved_folders as [domain, path]}
+              <p role="alert">{domain==='tv'?'TV':'Movies'}: {path ? `Cannot access the completed folder ${path}.` : 'The client did not report a usable completed folder.'}
+                Imports can block until the folder is accessible. <button type="button" onclick={showMappings}>Open remote path mappings</button></p>
+            {/each}
             {#if 'grace_seconds' in result}{#if implementation==='pneumatic'}<p>Both NZB and STRM category folders are accessible.</p>{:else}<p>Category folders are accessible. Watch folders are read-only. Output grace period is {result.grace_seconds} seconds.</p>{/if}
             {:else if 'nzbvortex_version' in result}<p>NZBVortex {result.nzbvortex_version}, API {result.api_level}. The configured groups are available.</p>
             {:else if 'sabnzbd_version' in result}
@@ -832,5 +848,5 @@
   .providers-workspace :global(textarea){max-width:100%}
   .pagination{flex-wrap:wrap}
   dl{grid-template-columns:auto minmax(0,1fr)}
-  .heading{display:flex;justify-content:space-between;align-items:start;gap:1rem}.providers-workspace{display:grid;grid-template-columns:minmax(240px,320px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}aside{padding:1.25rem;border-right:1px solid #cbd5de}article{padding:1.5rem;min-width:0}ul{list-style:none;padding:0}li{border-bottom:1px solid #dce3e9}li button{width:100%;text-align:left;border:0;border-radius:0;padding:.8rem .4rem}li span{display:block;font-size:.85rem;color:#596b7b}fieldset{display:grid;gap:.8rem;border:1px solid #cbd5de;padding:1rem;margin:0;min-width:0}legend{font-weight:700}.check{display:flex;align-items:center;gap:.6rem}.check input{width:auto}fieldset p{margin:0;font-size:.9rem}.pagination{display:flex;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.credential-warning,.delete-confirm{border-left:3px solid #a12637;padding:.8rem;background:#fff0f2}.delete-confirm{margin-top:1rem}.delete-confirm button{margin-right:.5rem}@media(max-width:800px){.providers-workspace{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid #cbd5de}article{padding:1rem}.heading{flex-wrap:wrap}}
+  .heading{display:flex;justify-content:space-between;align-items:start;gap:1rem}.providers-workspace{display:grid;grid-template-columns:minmax(240px,320px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}aside{padding:1.25rem;border-right:1px solid #cbd5de}article{padding:1.5rem;min-width:0}ul{list-style:none;padding:0}li{border-bottom:1px solid #dce3e9}li button{width:100%;text-align:left;border:0;border-radius:0;padding:.8rem .4rem}li span{display:block;font-size:.85rem;color:var(--muted, #596b7b)}fieldset{display:grid;gap:.8rem;border:1px solid #cbd5de;padding:1rem;margin:0;min-width:0}legend{font-weight:700}.check{display:flex;align-items:center;gap:.6rem}.check input{width:auto}fieldset p{margin:0;font-size:.9rem}.pagination{display:flex;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.credential-warning,.delete-confirm{border-left:3px solid #a12637;padding:.8rem;background:#fff0f2}.delete-confirm{margin-top:1rem}.delete-confirm button{margin-right:.5rem}@media(max-width:800px){.providers-workspace{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid #cbd5de}article{padding:1rem}.heading{flex-wrap:wrap}}
 </style>

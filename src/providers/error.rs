@@ -62,10 +62,45 @@ pub(super) fn capacity() -> Error {
 }
 
 pub(super) fn bad() -> Error {
+    invalid("Invalid provider configuration")
+}
+/// `bad`, naming the field and its rule as the provider form labels it. Never quotes the value.
+pub(super) fn invalid(message: &'static str) -> Error {
+    Error::Plain(StatusCode::BAD_REQUEST, "invalid_provider_config", message)
+}
+pub(super) fn no_scope() -> Error {
+    invalid("Scopes: enable TV, movies or both")
+}
+pub(super) fn bad_tags() -> Error {
+    invalid("Eligibility tags: choose at most 200 different existing tags")
+}
+pub(super) fn bad_endpoint() -> Error {
+    invalid(
+        "Endpoint: enter an http:// or https:// address without a user name, password, query or fragment",
+    )
+}
+pub(super) fn bad_category(tv: bool) -> Error {
+    invalid(if tv {
+        "TV download category: use 1 to 64 characters without , * / \\ { } or outer spaces"
+    } else {
+        "Movie download category: use 1 to 64 characters without , * / \\ { } or outer spaces"
+    })
+}
+pub(super) fn bad_label(tv: bool) -> Error {
+    invalid(if tv {
+        "TV download category: use 1 to 64 lowercase letters, digits, dots, dashes or underscores"
+    } else {
+        "Movie download category: use 1 to 64 lowercase letters, digits, dots, dashes or underscores"
+    })
+}
+pub(super) fn same_category() -> Error {
+    invalid("Download category: TV and movies need different ones")
+}
+pub(super) fn credentials_required() -> Error {
     Error::Plain(
         StatusCode::BAD_REQUEST,
-        "invalid_provider_config",
-        "Invalid provider configuration",
+        "provider_credentials_required",
+        "Credentials: this client cannot be used without them",
     )
 }
 pub(super) fn conflict() -> Error {

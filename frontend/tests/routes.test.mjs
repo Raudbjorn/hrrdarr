@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {parseHash,hashFor,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
+import {parseHash,hashFor,scanHash,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
 
 // Movie discovery is addressable independently of the current library.
 // System status is a directly addressable view, separate from health diagnostics.
@@ -80,6 +80,13 @@ test('deep links retain the domain, safe ID or receipt identity without segment 
   for(const invalid of ['1',id+'a',id.replace('-',''),id+'%2Fmore','not-a-receipt']) {
     assert.equal(parseHash(`#/activity/queue/receipts/${invalid}`).kind,'not-found');
   }
+});
+
+test('a downloaded-folder scan has an address in its own library',()=>{
+  const id='2c4c6bd4-f9e4-4cf9-836c-4af99fe19da7';
+  assert.equal(scanHash('tv',id),`#/tv/series/scans/${id}`);
+  for(const domain of ['tv','movies']) assert.deepEqual(parseHash(scanHash(domain,id)),{kind:'scan',domain,id});
+  for(const invalid of ['1',id+'a',id+'%2Fmore','']) assert.equal(parseHash(`#/movies/scans/${invalid}`).kind,'not-found',invalid);
 });
 
 test('unknown paths are not-found with a display path',()=>{

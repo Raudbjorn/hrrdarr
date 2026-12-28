@@ -48,7 +48,7 @@ The credits panel loads headshots only through the `headshot` artwork route (#12
 
 ## Library UI
 
-Open a movie in Library to view its stored cast and crew. Each provider credit remains a separate card: namesakes, multiple characters, and multiple crew jobs are not combined by name or person ID. Cast cards show characters; crew cards show jobs and departments. Names link to numeric TMDb person pages. Missing or failed headshots retain readable names and roles.
+Open a movie in Library to view its stored cast and crew, below the file status, release search, library settings and files. One card is one person within cast or crew, joined by the provider's person ID, listing all their characters or jobs with departments; namesakes with different IDs stay apart. The panel starts with the ten top-billed cast members and the director and writers. **Show all cast and crew** adds the rest. Names link to numeric TMDb person pages. Missing or failed headshots retain readable names and roles.
 
 The panel reads `GET /api/v1/movies/credits?movie_id=ID&limit=500`, using generated `MovieCredit` and `ApiPage` types. The metadata contract permits at most 500 credits per movie. The panel requests the complete bounded collection, including records beyond the API's default 100, and reports an error rather than presenting an incomplete page as complete. Loading, empty, error, and retry states are visible. Movie changes and navigation unmount the panel; late responses cannot replace another movie's credits or appear in TV details.
 

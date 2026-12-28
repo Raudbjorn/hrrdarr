@@ -93,7 +93,10 @@ async fn remote(
     // Health probes share the mock origin with metadata reads. An unhandled
     // qBittorrent request must not signal the metadata arrival or block the
     // worker before it claims the queued refresh after a database reopen.
-    if uri.path() == "/search/is" {
+    if matches!(uri.path(), "/search/de" | "/shows/de/101") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if matches!(uri.path(), "/search/is" | "/search/en") {
         return axum::Json(json!([{"tvdbId":101,"title":"Series 0","firstAired":"2020-01-01"}]))
             .into_response();
     }
@@ -103,6 +106,15 @@ async fn remote(
         return StatusCode::NOT_FOUND.into_response();
     }
     let mode = s.mode.load(Ordering::SeqCst);
+    if mode == 8 && series {
+        let episodes: Vec<_> = (1..=1600).map(|n| json!({"tvdbId":n,"seasonNumber":1,"episodeNumber":n,"title":"Episode","overview":"x".repeat(768)})).collect();
+        let body = json!({"tvdbId":101,"title":"Long series","seasons":[{"seasonNumber":1}],"episodes":episodes});
+        assert!(body.to_string().len() > 1024 * 1024);
+        return axum::Json(body).into_response();
+    }
+    if mode == 7 {
+        return "x".repeat(16 * 1024 * 1024 + 1).into_response();
+    }
     if mode == 6 {
         let gate = s
             .held404
@@ -295,6 +307,46 @@ async fn seed(base: &str, scratch: &Scratch) -> [Value; 2] {
     }
     targets.try_into().unwrap()
 }
+#[tokio::test]
+async fn long_series_lookup_and_add_keep_all_episodes() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let origin = format!("{endpoint}/");
+    let client = Arc::new(MetadataClient::with_origins(&origin, &origin).unwrap());
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, _) = app(db.clone(), client).await;
+    let path = "/api/v1/tv/series/lookup/101";
+    state.mode.store(8, Ordering::SeqCst);
+    let (code, detail) = request(&base, "GET", path, Value::Null).await;
+    assert_eq!(code, 200);
+    assert_eq!(detail["episodes"].as_array().unwrap().len(), 1600);
+    seed(&base, &scratch).await;
+    let row = db
+        .connect()
+        .await
+        .unwrap()
+        .query("SELECT count(*) FROM episodes WHERE series_id=1", ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get::<i64>(0).unwrap(), 1600);
+    state.mode.store(7, Ordering::SeqCst);
+    let (code, failure) = request(&base, "GET", path, Value::Null).await;
+    assert_eq!(code, 502);
+    assert_eq!(failure["error"]["code"], "metadata_response_too_large");
+    stop(server).await;
+    stop(upstream).await;
+}
+
 #[tokio::test]
 async fn metadata_commands_share_worker_preserve_targets_and_recover_atomic_updates() {
     let scratch = Scratch::new();
@@ -585,6 +637,14 @@ async fn cancellation_stale_identity_and_remote_failures_never_publish_partial_m
         assert_eq!(title(&db, media).await, original);
         assert_eq!(lifecycle(&db).await, original_statuses);
         assert_eq!(removed_generations(&db).await, generations);
+        if media == "tv" {
+            state.mode.store(7, Ordering::SeqCst);
+            let oversized = enqueue(&base, target, "normal").await;
+            let refused = until(&base, &oversized["id"], "failed").await;
+            assert_eq!(refused["error_code"], "metadata_response_too_large");
+            assert_eq!(refused["attempts"], 1);
+            assert_eq!(title(&db, media).await, original);
+        }
         state.mode.store(3, Ordering::SeqCst);
         let invalid = enqueue(&base, target, "normal").await;
         let failed = until(&base, &invalid["id"], "failed").await;
@@ -1046,6 +1106,70 @@ async fn until_removed_health(base: &str, media: &str, has_issue: bool) -> Value
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+#[tokio::test]
+async fn rejected_tv_language_retries_in_english_without_changing_preferences() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let origin = format!("{endpoint}/");
+    let client = Arc::new(MetadataClient::with_origins(&origin, &origin).unwrap());
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let global = "/api/v1/tv/metadata-source";
+    assert_eq!(
+        request(&base, "PUT", global, json!({"language":"de","revision":1}))
+            .await
+            .0,
+        200
+    );
+    let (code, items) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/series/lookup?term=Series",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(items[0]["external_id"], 101);
+    let targets = seed(&base, &scratch).await;
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    state.version.store(1, Ordering::SeqCst);
+    let job = enqueue(&base, &targets[0], "normal").await;
+    assert_eq!(until(&base, &job["id"], "succeeded").await["attempts"], 1);
+    assert_eq!(title(&db, "tv").await, "Series 1");
+    assert_eq!(
+        request(&base, "GET", global, Value::Null).await.1["effective_language"],
+        "de"
+    );
+    let calls = state.calls.lock().unwrap().clone();
+    assert!(
+        calls
+            .windows(2)
+            .any(|w| w[0] == "/search/de?term=Series" && w[1] == "/search/en?term=Series"),
+        "{calls:?}"
+    );
+    for lang in ["de", "en"] {
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|p| p.trim_end_matches('?') == format!("/shows/{lang}/101"))
+                .count(),
+            2,
+            "{calls:?}"
+        );
+    }
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
 }
 
 #[tokio::test]

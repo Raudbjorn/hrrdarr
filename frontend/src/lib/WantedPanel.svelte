@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   // Wanted lists: read-only pages from the native Wanted API plus explicit search admission.
   // Nothing here retries a write automatically; an uncertain search is resent only as the SAME
   // request after the user asks, which the server reads back instead of admitting twice.
@@ -143,7 +144,11 @@
       await readStatuses(); void load();
       return;
     }
-    searchError = `${result.error}${result.code ? ` (${result.code})` : ''}`;
+    searchError = result.code === 'wanted_search_target_limit'
+      ? 'This selection is too large. Select fewer titles or use Search all to search in batches.'
+      : result.code === 'command_history_full'
+        ? 'The queue has too little space. Wait for commands to finish and try again.'
+        : `${result.error}${result.code ? ` (${result.code})` : ''}`;
     // A missing status, server failure or timeout does not prove nothing was admitted.
     uncertain = !result.status || result.status >= 500;
     if (!uncertain) pending = null;
@@ -328,9 +333,9 @@
       </div>
     </fieldset>
     {#if confirmAll && page}
-      <div role="alertdialog" aria-labelledby="wanted-confirm-title" aria-describedby="wanted-confirm-body" class="confirm">
+      <div role="alertdialog" aria-labelledby="wanted-confirm-title" aria-describedby="wanted-confirm-body" class="confirm" tabindex="-1" {@attach confirmation(() => { confirmAll = false; })}>
         <h3 id="wanted-confirm-title">Search all {listName.toLowerCase()}?</h3>
-        <p id="wanted-confirm-body">This queues an automatic search for every current {page.monitored === 'all' ? '' : `${page.monitored} `}member of this list ({page.total} now; at most {MAX_WANTED_SEARCH_TARGETS}), not only this page, oldest-searched first (never-searched targets first). Targets already being searched are skipped. Requests larger than the limit or the free command capacity are refused as a whole.</p>
+        <p id="wanted-confirm-body">Search across this list ({page.total} now), up to {MAX_WANTED_SEARCH_TARGETS} per batch as queue space allows. Never-searched targets come first, then the oldest searches. Active searches are skipped. Run Search all again after this batch finishes to reach deferred targets.</p>
         <button class="primary" disabled={!searchReady} onclick={searchAll}>Confirm search all</button><button onclick={() => { confirmAll = false; }}>Cancel search all</button>
       </div>
     {/if}

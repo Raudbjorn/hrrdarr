@@ -40,7 +40,39 @@ struct Error(StatusCode, &'static str);
 type Result<T> = std::result::Result<T, Error>;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (self.0, Json(ApiErrorEnvelope::new(self.1, self.1))).into_response()
+        (self.0, Json(ApiErrorEnvelope::new(self.1, message(self.1)))).into_response()
+    }
+}
+/// What a person reads. Clients branch on the code, which stays as it was.
+fn message(code: &'static str) -> &'static str {
+    match code {
+        "invalid_root_request" => {
+            "Enter an absolute path such as /library/tv. The top-level folder /, relative paths and \"..\" are not allowed."
+        }
+        "root_exists" => "This path is already registered as a root folder.",
+        "root_not_found" => "This root folder no longer exists.",
+        "root_unavailable_or_not_writable" => {
+            "That path could not be confirmed as an accessible, writable directory."
+        }
+        "root_storage_error" => "Root folders could not be read or saved. Try again.",
+        "root_library_limit" => {
+            "The library has too many titles to list folders under a root safely."
+        }
+        "root_response_limit" => "This root folder has too much content to list safely.",
+        "root_scan_failed" => "The folder could not be read. Check its permissions and try again.",
+        "root_scan_changed" => "The folder changed while it was being read. Try again.",
+        "root_non_utf8_name" => {
+            "The folder contains a name that is not valid UTF-8. Rename that entry and try again."
+        }
+        "root_probe_cleanup_failed" => {
+            "A temporary write-test file could not be removed. Check the folder's permissions."
+        }
+        "root_worker_failed" => "The folder check stopped unexpectedly. Try again.",
+        "root_id_exhausted" => "No more root folders can be added.",
+        "system_status_timeout" => "System status took too long to read. Try again.",
+        "system_status_busy" => "System status is already being read. Try again shortly.",
+        "system_status_error" => "System status could not be read.",
+        _ => code,
     }
 }
 impl From<libsql::Error> for Error {
@@ -679,12 +711,16 @@ mod tests {
 
 /// Existence-only check shares the bounded worker pool; no write probe or enumeration.
 pub(crate) async fn existing_directory(path: String) -> bool {
+    observe_path(move || crate::import::root_directory(FsPath::new(&path)).is_some()).await
+}
+
+pub(crate) async fn observe_path(check: impl FnOnce() -> bool + Send + 'static) -> bool {
     let Ok(permit) = OBSERVERS.try_acquire() else {
         return false;
     };
     let worker = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        crate::import::root_directory(FsPath::new(&path)).is_some()
+        check()
     });
     matches!(tokio::time::timeout(BUDGET, worker).await, Ok(Ok(true)))
 }

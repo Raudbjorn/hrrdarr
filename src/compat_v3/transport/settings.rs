@@ -542,27 +542,30 @@ pub(in crate::v3) async fn save(
         return Ok(failure);
     }
     let ProviderDraftInput { source, config } = draft;
-    let id = if let Some(source) = source {
-        if changed {
-            let _ = native::update_with_options(
-                state,
-                source.id.to_string(),
-                native::ProviderUpdate {
-                    revision: source.revision,
-                    config,
-                },
-                tags,
-                preferences,
-            )
+    let saved = match source {
+        Some(source) if !changed => Ok(source.id),
+        Some(source) => native::update_with_options(
+            state,
+            source.id.to_string(),
+            native::ProviderUpdate {
+                revision: source.revision,
+                config,
+            },
+            tags,
+            preferences,
+        )
+        .await
+        .map(|Json(p)| p.id),
+        None => native::create_with_options(state, config, tags, preferences)
             .await
-            .map_err(error)?;
+            .map(|(_, Json(p))| p.id),
+    };
+    let id = match saved {
+        Ok(id) => id,
+        Err(native::Error::Plain(_, "provider_name_conflict", message)) => {
+            return Ok(validation("Name", message, false));
         }
-        source.id
-    } else {
-        let (_, Json(p)) = native::create_with_options(state, config, tags, preferences)
-            .await
-            .map_err(error)?;
-        p.id
+        Err(e) => return Err(error(e)),
     };
     let ids = ids::resolve(&app, ids::Resource::Provider, &[ids::digest(&id)?]).await?;
     let (headers, row) = providers::records(

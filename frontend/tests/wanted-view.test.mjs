@@ -90,3 +90,9 @@ test('saved Wanted filters retain only valid options for this list and restart o
   for(const invalid of ['{', '[]', 'null', JSON.stringify({...options,limit:1}), JSON.stringify({...options,sort:'quality'})])
     assert.equal(savedWantedOptions(invalid,'movies','missing'),null);
 });
+
+test('deferred work remains visible on replay', () => {
+  for (const replayed of [false, true]) {
+    assert.match(receiptSummary({media_type:'movies',replayed,matched:1024,admitted:1024,skipped_active:0,deferred:166}), /166 deferred.*Search all again/);
+  }
+});

@@ -39,8 +39,11 @@ export function wantedQuery(domain: MediaDomain, kind: WantedKind, options: Want
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
+/** Season zero holds specials, which have no season to name. */
+export const episodeCode = (season: number, number: number) => season === 0 ? `Special ${number}` : `S${pad(season)}E${pad(number)}`;
+
 export function episodeLabel(item: TvWantedItem): string {
-  const parts = [item.season === 0 ? `Special ${item.number}` : `S${pad(item.season)}E${pad(item.number)}`];
+  const parts = [episodeCode(item.season, item.number)];
   if (item.series_type === 'anime' && item.absolute_episode_number !== null) parts.push(`absolute ${item.absolute_episode_number}`);
   if (item.scene_season_number !== null && item.scene_episode_number !== null) parts.push(`scene S${pad(item.scene_season_number)}E${pad(item.scene_episode_number)}`);
   return parts.join(' · ');
@@ -97,11 +100,12 @@ export function selectedIds(selection: ReadonlySet<number>): number[] {
 export function receiptSummary(receipt: WantedSearchReceipt): string {
   const noun = receipt.media_type === 'tv' ? 'episode' : 'movie';
   const plural = (count: number) => `${count} ${noun}${count === 1 ? '' : 's'}`;
-  if (receipt.replayed) return `Earlier identical request read back: ${plural(receipt.admitted)} already queued for search.`;
+  const deferred = receipt.deferred ? ` ${receipt.deferred} deferred. Run Search all again after this batch finishes.` : '';
+  if (receipt.replayed) return `Earlier identical request read back: ${plural(receipt.admitted)} already queued for search.${deferred}`;
   const parts = [`Queued ${plural(receipt.admitted)} for automatic search`];
   if (receipt.matched !== null) parts.push(`${receipt.matched} matched`);
   if (receipt.skipped_active) parts.push(`${receipt.skipped_active} skipped because a search is already active`);
-  return `${parts.join('; ')}.`;
+  return `${parts.join('; ')}.${deferred}`;
 }
 
 /** Keeps only selections still visible on the current page; scope changes clear selection. */

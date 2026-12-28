@@ -15,7 +15,8 @@ try {
   const operationId='742bfdeb-9080-4584-8f19-7758246b877a';
   const receipt={version:2,entries:[{operationId,request:{target:{media_type:'movie',id:1},source:'/incoming/a',destination:'/media/show/a',mode:'copy'},
     label:'Retained film',owner:{domain:'movies',id:1},authorized:true,commands:[],admissionUncertain:false,executionUncertain:false,cancelUncertainIds:[]}]};
-  let writes=0,hold=false,release;
+  let writes=0,hold=false,release,holdWrite=false,releaseWrite;
+  const writeGate=new Promise(resolve=>{releaseWrite=resolve;});
   const gate=new Promise(resolve=>{release=resolve;});
   await page.route('**/api/**',async route=>{
     const req=route.request(),url=new URL(req.url()),path=url.pathname;
@@ -23,6 +24,7 @@ try {
     const list=items=>send({items,offset:0,total:items.length,limit:25});
     if(path==='/api/v1/config/ui')return send({revision:1,library:{default_domain:'movies',tv:defaults,movies:defaults}});
     if(path===base+'/editor'){
+      if(holdWrite)await writeGate;
       if(++writes===1)return send({error:'Uncertain bulk write'},500);
       return send([{...existing,monitored:false}]);
     }
@@ -40,9 +42,28 @@ try {
   const home=page.getByRole('link',{name:'Library',exact:true});
   const check=page.getByLabel('Select Aurora',{exact:true});
   await page.goto(origin+'/#/movies');
+
+  // Titles in both layouts are links with an address, and a modified click leaves this page alone.
+  const title=page.getByRole('link',{name:/^Aurora/});
+  for(const layout of ['Posters','Table']){
+    await button(layout).click();
+    assert.equal(await title.getAttribute('href'),'#/movies/1',layout);
+    const opened=page.context().waitForEvent('page');
+    await title.click({modifiers:['ControlOrMeta']});
+    const tab=await opened;
+    await tab.waitForURL('**/#/movies/1');
+    await tab.close();
+    assert.equal(new URL(page.url()).hash,'#/movies',layout);
+  }
   await check.check();
   const readback=page.waitForResponse(r=>new URL(r.url()).pathname===base);
+  holdWrite=true;
   await button('Unmonitor selected').click();
+  // A write in progress keeps this page, and says so instead of ignoring the click.
+  await title.click();
+  await page.getByText('A library change was still in progress',{exact:false}).waitFor();
+  assert.equal(new URL(page.url()).hash,'#/movies');
+  holdWrite=false;releaseWrite();
   await readback;
   await page.locator('aside[aria-label="Library collection"][aria-busy=false]').first().waitFor();
   await page.getByText('Uncertain bulk write',{exact:true}).waitFor();
@@ -51,14 +72,15 @@ try {
   // Hold both GETs until after the second write has updated the visible row.
   hold=true;
   const detail=page.waitForRequest(r=>new URL(r.url()).pathname===base+'/1');
-  await page.getByRole('button',{name:/Aurora/}).click();
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  await page.getByRole('link',{name:/Aurora/}).click();
   await detail;
   const collection=page.waitForRequest(r=>new URL(r.url()).pathname===base);
   await button('Refresh library').click();
   await collection;
   await check.check();
   await button('Unmonitor selected').click();
-  const saved=page.getByRole('button',{name:/Aurora.*Unmonitored/});
+  const saved=page.getByRole('link',{name:/Aurora.*Unmonitored/});
   await saved.waitFor();
   hold=false;release();
   await button('Monitor movie').waitFor();

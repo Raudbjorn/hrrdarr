@@ -14,8 +14,8 @@ pub(crate) struct OwnedImport {
     pub edition: Option<String>,
     pub policy_revision: i64,
     pub total_preflight_attempts: i64,
-    pub mapping_id: i64,
-    pub mapping_revision: i64,
+    /// None when the client's own path is used unchanged.
+    pub mapping: Option<crate::remote_paths::MappingRef>,
     pub host: String,
 }
 pub(super) struct Facts {
@@ -103,6 +103,33 @@ pub(super) async fn ownership(
         .await?
         .ok_or_else(Error::missing)?;
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+}
+/// The configured root folder that holds a title.
+pub(super) struct LibraryRoot {
+    pub path: String,
+    /// The library has recorded files under this root, so an empty directory is suspect.
+    pub has_files: bool,
+}
+pub(super) async fn library_root(
+    c: &Connection,
+    t: &MediaTarget,
+    title: &str,
+) -> Result<Option<LibraryRoot>> {
+    let (media, files) = match t {
+        MediaTarget::Episode(_) => ("tv", "episode_files"),
+        MediaTarget::Movie(_) => ("movies", "movie_files"),
+    };
+    let sql = format!(
+        "SELECT r.path,EXISTS(SELECT 1 FROM {files} f WHERE substr(f.path,1,length(r.path)+1)=r.path||'/') FROM root_folders r WHERE r.media_type=? AND substr(?,1,length(r.path)+1)=r.path||'/' ORDER BY length(r.path) DESC LIMIT 1"
+    );
+    let row = c.query(&sql, params![media, title]).await?.next().await?;
+    row.map(|r| {
+        Ok(LibraryRoot {
+            path: r.get(0)?,
+            has_files: r.get::<i64>(1)? == 1,
+        })
+    })
+    .transpose()
 }
 pub(super) async fn old_record(
     c: &Connection,
@@ -221,6 +248,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         return Err(Error::bad("Invalid file facts"));
     }
     let own = ownership(&c, &input.target).await?;
+    let library = library_root(&c, &input.target, &own.1).await?;
     source_unmanaged(&c, &input.source).await?;
     let old = match own.3 {
         Some(fid) => Some((fid, old_record(&c, &input.target, fid).await?)),
@@ -248,6 +276,9 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         let old = old
             .map(|(fid, (path, metadata))| OldFile::capture(fid, path, metadata, &root, &op))
             .transpose()?;
+        if let Some(library) = &library {
+            fs::create_title_folder(library, &root)?;
+        }
         let plan = Plan::preview_replacement(
             own.0,
             root.clone(),
@@ -423,8 +454,17 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         MediaTarget::Episode(_) => "tv",
         MediaTarget::Movie(_) => "movies",
     };
-    let guard=tx.query("SELECT 1 FROM rss_candidates r JOIN download_processing d ON d.candidate_id=r.id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type JOIN remote_path_mappings m ON m.id=? AND m.media_type=r.media_type WHERE r.id=? AND r.status='observed' AND r.media_type=? AND d.status='checking' AND d.policy_revision=? AND d.total_preflight_attempts=? AND p.revision=d.policy_revision AND p.provider_revision=r.client_revision AND p.enabled=1 AND p.mode=? AND v.revision=r.client_revision AND v.enabled=1 AND m.revision=? AND m.host=?",params![input.mapping_id,input.candidate_id.clone(),domain,input.policy_revision,input.total_preflight_attempts,input.mode.name(),input.mapping_revision,input.host.clone()]).await?.next().await?;
-    if guard.is_none() {
+    let guard=tx.query("SELECT 1 FROM rss_candidates r JOIN download_processing d ON d.candidate_id=r.id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=? AND r.status='observed' AND r.media_type=? AND d.status='checking' AND d.policy_revision=? AND d.total_preflight_attempts=? AND p.revision=d.policy_revision AND p.provider_revision=r.client_revision AND p.enabled=1 AND p.mode=? AND v.revision=r.client_revision AND v.enabled=1",params![input.candidate_id.clone(),domain,input.policy_revision,input.total_preflight_attempts,input.mode.name()]).await?.next().await?;
+    let translated = crate::remote_paths::still_selected(
+        &tx,
+        super::media(&input.target),
+        &input.host,
+        &input.source,
+        input.mapping,
+    )
+    .await
+    .map_err(|_| Error::internal())?;
+    if guard.is_none() || !translated {
         return Err(Error::conflict(
             "preflight_changed",
             "Download processing policy, provider or mapping changed",
@@ -437,7 +477,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         params![operation.clone(), json(&plan)?],
     )
     .await?;
-    let provenance = serde_json::json!({"policy_revision":input.policy_revision,"mapping_id":input.mapping_id,"mapping_revision":input.mapping_revision,"host":input.host,"expected_size":input.expected_size,"comparison_facts":accepted.evidence,"revision_binding":accepted.revision_binding});
+    let provenance = serde_json::json!({"policy_revision":input.policy_revision,"mapping_id":input.mapping.map(|m| m.id),"mapping_revision":input.mapping.map(|m| m.revision),"host":input.host,"expected_size":input.expected_size,"comparison_facts":accepted.evidence,"revision_binding":accepted.revision_binding});
     if json(&provenance)?.len() > 16384 {
         return Err(Error::bad("Import factual provenance exceeds limit"));
     }

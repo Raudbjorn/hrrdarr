@@ -23,10 +23,13 @@ const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(20000);
 const errors=[],external=[],requests=[],overlays=[],retainedParents=new Map(),heldResponses=new Set();
-let allowUnload=false, expectedConfirm=false;
+let expectedConfirm=false, mismatch;
 page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{
-  if(dialog.type()==='beforeunload' && allowUnload){void dialog.accept();return;}
+  if(dialog.type()==='confirm' && dialog.message().startsWith('Discard this unpreviewed import form')){void dialog.accept();return;}
+  if(dialog.type()==='confirm' && dialog.message().startsWith('The filename does not match')){
+    mismatch=dialog.message();void dialog.dismiss();return;
+  }
   if(dialog.type()==='confirm' && expectedConfirm && /Discard unsaved file metadata changes/.test(dialog.message())){expectedConfirm=false;void dialog.accept();return;}
   errors.push(`Unexpected dialog: ${dialog.type()} ${dialog.message()}`);void dialog.dismiss();
 });
@@ -67,11 +70,13 @@ async function until(read,predicate,label,timeout=30000){
 }
 async function ready(control){await control.waitFor();await until(()=>control.isEnabled(),Boolean,'Control did not become enabled');}
 async function check(){const button=manual.getByRole('button',{name:'Check status',exact:true});await ready(button);await button.click();await ready(button);}
-async function reload(){allowUnload=true;try{await page.reload();await page.locator('details > summary').filter({hasText:/^Manual import$/}).click();await manual.waitFor();}finally{allowUnload=false;}}
+// Unfinished receipts reopen automatically. A second click would collapse the restored panel.
+async function reload(){await page.reload();await manual.waitFor();}
 async function choose(domain,title,episodeTitle=null){
   await navigate(page, 'Library');
   await domains.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
-  await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^${title}`)}).click();
+  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+  await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:new RegExp(`^${title}`)}).click();
   await detail.getByRole('heading',{name:title,exact:true}).waitFor();
   if(episodeTitle)await detail.getByRole('button',{name:`Import ${episodeTitle}`,exact:true}).click();
 }
@@ -186,11 +191,12 @@ async function resumeFailure(failure){
   const reply=page.waitForResponse(r=>new URL(r.url()).pathname===failure.executePath&&r.request().method()==='POST');
   await control.click();const response=await reply;assert.equal(response.status(),200,await response.text());
   const complete=await waitComplete(failure.entry.operationId);assert.equal(complete.path_failure_code,null);assert.equal(complete.recovery_required,false);
-  await ready(row(failure.entry.operationId).getByRole('button',{name:'Prepare another import',exact:true}));
+  await ready(row(failure.entry.operationId).getByRole('button',{name:'Dismiss receipt',exact:true}));
   assert.equal(countWrites(failure.executePath),failure.beforeExecute+1,'Only explicit Resume executes the failed same UUID');
   const retained=(await receipt()).entries.find(e=>e.operationId===failure.entry.operationId);
   assert.equal(retained.admissionUncertain,true,'Completion must not pretend the lost HTTP admission response was recovered');
-  assert.equal(retained.executionUncertain,true,'Direct execution provenance is retained until explicit removal');
+  assert.equal(retained.executionUncertain,false,'Verified completion resolves the import even if the queue response was lost');
+  assert.equal(retained.completed,true);
   await assertMedia(failure.entry,failure.bytes);
   assert.equal((await get(`${COMMANDS}/${failure.wrapper.id}`)).status,'failed','Explicit recovery must not rewrite historical wrapper failure');
 }
@@ -201,17 +207,45 @@ try{
   const tv=await add('tv','Fixture series',join(scratch,'tv'));
   const episodes=(await get(`/api/v1/episodes?series_id=${tv.id}`)).items;assert.equal(episodes.length,2,'Use fresh metadata mode0');
   await detail.getByRole('button',{name:'Import Pilot',exact:true}).click();
-  await useCurrentTarget('Fixture series: Pilot');
+  await useCurrentTarget('Fixture series S01E01: Pilot');
+  const sourceField=manual.getByLabel('Source file',{exact:true});
+  const previewButton=manual.getByRole('button',{name:'Preview import',exact:true});
+  const keep=manual.getByRole('button',{name:'Keep current draft',exact:true});
+  const focused=control=>control.evaluate(el=>el===document.activeElement && el.getBoundingClientRect().top>=0 && el.getBoundingClientRect().top<innerHeight);
+  await detail.getByRole('button',{name:'Import Second episode',exact:true}).click();
+  await useCurrentTarget('Fixture series S01E02: Second episode');
+  assert.equal(await keep.count(),0);
+  assert.ok(await focused(sourceField));
+  await sourceField.fill('/incoming/Fixture.series.S01E01.mkv');
+  await manual.getByLabel('Destination file',{exact:true}).fill('/tv/test.mkv');
+  await previewButton.click();
+  assert.match(mismatch,/Fixture.series.S01E01.mkv.*Fixture series S01E02/s);
+  assert.equal(countWrites('/api/v1/imports'),0,'Cancelling a mismatch must not even create a preview');
+  await detail.getByRole('button',{name:'Import Pilot',exact:true}).click();
+  assert.ok(await focused(keep));
+  assert.ok(await previewButton.isDisabled());
+  await manual.getByRole('button',{name:/^Discard form and use Fixture series S01E01/}).click();
+  assert.equal(await sourceField.inputValue(),'');
   const tvSource=join(scratch,'incoming/episode.mkv'),tvDestination=join(scratch,'tv/manual-batch-pilot.mkv');
   await manual.getByLabel('Source file',{exact:true}).fill(tvSource);
   await manual.getByLabel('Destination file',{exact:true}).fill(tvDestination);
+  assert.equal(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true}))),true,'An unpreviewed draft would be lost');
   const movie=await add('movies','Fixture movie',join(scratch,'movies'));
-  await manual.getByText('The selected library target changed. This form still belongs to Fixture series: Pilot.',{exact:true}).waitFor();
-  await manual.getByRole('button',{name:'Keep current draft',exact:true}).click();
+  await manual.getByText('The selected library target changed. This form still belongs to Fixture series S01E01: Pilot.',{exact:true}).waitFor();
+  await detail.getByRole('button',{name:'Import movie',exact:true}).click();
+  assert.ok(await focused(keep));
+  assert.ok(await previewButton.isDisabled());
+  await keep.click();
   assert.equal(await manual.getByLabel('Source file',{exact:true}).inputValue(),tvSource);
   const tvEntry=await preview(tvSource,tvDestination,{media_type:'episode',id:episodes[0].id});
   assert.deepEqual(tvEntry.owner,{domain:'tv',id:tv.id});
-  await useCurrentTarget('Fixture movie');
+  await useCurrentTarget('Fixture movie (2021)');
+  await choose('tv','Fixture series','Pilot');
+  await choose('movies','Fixture movie');
+  await detail.getByRole('button',{name:'Import movie',exact:true}).click();
+  assert.ok(await focused(sourceField));
+  assert.equal(await keep.count(),0);
+  await useCurrentTarget('Fixture movie (2021)');
   const movieEntry=await preview(join(scratch,'incoming/movie.mkv'),join(scratch,'movies/manual-batch-movie.mkv'),{media_type:'movie',id:movie.id});
   assert.deepEqual(movieEntry.owner,{domain:'movies',id:movie.id});
   assert.equal(tvEntry.request.target.id,movieEntry.request.target.id,'Fresh typed target IDs intentionally collide');
@@ -263,7 +297,7 @@ try{
   const selectionGate=await holdOnce(url=>url.pathname===`/api/v1/tv/series/${tv.id}`);
   try{
     await domains.getByRole('button',{name:'TV',exact:true}).click();
-    await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:/^Fixture series/}).click();
+    await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:/^Fixture series/}).click();
     await until(()=>Promise.resolve(selectionGate.body),Boolean,'Selection detail did not enter response gate');
     assert.equal(selectionGate.body.statistics.file_count,0,'Held selection response must predate import');
     const started=await page.request.post(origin+'/api/fixture/start-command-worker',{timeout:10000});
@@ -276,17 +310,17 @@ try{
     await navigate(page, 'Library');await check();
     selectionGate.release();
     await detail.getByRole('heading',{name:'Fixture series',exact:true}).waitFor();
-    await detail.getByText(/^1 associated files · /).waitFor();
+    await detail.getByText(/^1 associated file · /).waitFor();
     overlays.push('Actual pre-import TV detail GET held across real completion and then delivered; refreshed owner statistics required');
   }finally{await selectionGate.close();}
   const tvFile=await assertMedia(tvEntry,originalTv);await assertMedia(movieEntry,originalMovie);
-  await ready(row(tvEntry.operationId).getByRole('button',{name:'Prepare another import',exact:true}));
-  await ready(row(movieEntry.operationId).getByRole('button',{name:'Prepare another import',exact:true}));
+  await ready(row(tvEntry.operationId).getByRole('button',{name:'Dismiss receipt',exact:true}));
+  await ready(row(movieEntry.operationId).getByRole('button',{name:'Dismiss receipt',exact:true}));
   assert.equal(countWrites(`/api/v1/imports/${tvEntry.operationId}/execute`),0,'Worker execution is not a browser direct Execute');
 
   // Real TV source-parent loss. Reload while failed, then preserve a same-owner file draft on Resume.
   await choose('tv','Fixture series','Second episode');
-  const tvFailure=await prepareFailure('tv',{media_type:'episode',id:episodes[1].id},tv,'Fixture series: Second episode');
+  const tvFailure=await prepareFailure('tv',{media_type:'episode',id:episodes[1].id},tv,'Fixture series S01E02: Second episode');
   const beforeFailedReload=writes().length;await reload();await check();
   assert.equal(writes().length,beforeFailedReload,'Failed receipt reload cannot resume or re-admit automatically');
   await choose('tv','Fixture series');
@@ -325,7 +359,7 @@ try{
   // Real movie failure/recovery while an unrelated TV file draft is visible.
   const movieRoot=join(scratch,'search-movies-202');await mkdir(movieRoot,{recursive:true});
   const otherMovie=await add('movies','Search movie 202',movieRoot,'Search 202');
-  const movieFailure=await prepareFailure('movies',{media_type:'movie',id:otherMovie.id},otherMovie,'Search movie 202');
+  const movieFailure=await prepareFailure('movies',{media_type:'movie',id:otherMovie.id},otherMovie,'Search movie 202 (2030)');
   assert.equal(movieFailure.entry.request.target.id,tvFailure.entry.request.target.id,'Failed operation targets also collide across typed domains');
   await restoreFailure(movieFailure);
   await choose('tv','Fixture series');await beginMetadata(tvFile.id,'retained unrelated-owner draft');
@@ -349,6 +383,17 @@ try{
   assert.equal((await receipt()).entries.length,4);
   assert.equal(countWrites('/api/v1/imports'),4,'Recovery/re-admission must never create replacement preview UUIDs');
   assert.equal(countWrites(COMMANDS),4,'Exactly initial batch, explicit re-admission, and two explicit lost-response admissions');
+  assert.ok((await receipt()).entries.every(e=>e.completed && !e.executionUncertain));
+  await navigate(page,'Health');
+  for(let i=0;i<2;i++){
+    // Activate the page so Chromium would actually show a beforeunload dialog.
+    await page.locator('body').press('Tab');
+    await page.reload();
+    await page.getByRole('heading',{name:/Health/i}).first().waitFor();
+  }
+  await navigate(page,'Library');
+  await page.locator('summary').filter({hasText:/^Manual import$/}).waitFor();
+  assert.equal(await manual.isVisible(),false,'Completed receipts do not reopen the panel');
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   console.log('PASS real mixed-domain preview/navigation, queued batch/cancel/re-admission, reload without autoPOST, actual worker completion, both-domain source identity failure/restoration and explicit sameUUID recovery, scoped file-draft retention and mobile layout.');
   console.log('Disclosed controlled overlays: '+JSON.stringify(overlays));

@@ -21,5 +21,5 @@
 </section>
 
 <style>
-  .settings-index ul{padding-left:1.25rem}.settings-index li{margin:.35rem 0}.settings-index span{color:#5b6e7c}
+  .settings-index ul{padding-left:1.25rem}.settings-index li{margin:.35rem 0}.settings-index span{color:var(--muted, #5b6e7c)}
 </style>

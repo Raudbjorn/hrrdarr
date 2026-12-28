@@ -60,7 +60,8 @@ async function addLibrary(domain,external=202){
 async function openSearch(domain,indexer,clientId='',external=202){
  await navigate(page, 'Library');
  await page.getByRole('navigation',{name:'Library type'}).getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
- await page.getByRole('complementary',{name:'Library collection'}).getByRole('button',{name:new RegExp(`^Search ${domain==='tv'?'series':'movie'} ${external}`)}).click();
+ // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
+ await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:new RegExp(`^Search ${domain==='tv'?'series':'movie'} ${external}`)}).click();
  await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
  await ready(search.getByLabel(/^Download search indexer/));await search.getByLabel(/^Download search indexer/).selectOption(indexer.id);
  await ready(search.getByLabel(/^Search download client/));await search.getByLabel(/^Search download client/).selectOption(clientId);
@@ -74,12 +75,14 @@ async function automaticSearch(domain,indexer,clientId='',external=202,accept=va
  assert.equal(command.source.selection_kind,clientId?'explicit':'default');assert.equal(command.source.client_id,clientId||null);assert.equal(command.source.media_type,domain);
  return until(()=>api('get',`/api/v1/search/commands/${command.id}`),accept,`Search ${command.id} download did not settle`);
 }
+let clientNames=new Map();
 async function showAttempts(command,expected){
  await search.getByRole('button',{name:'Check search status',exact:true}).click();
  const attempts=search.getByRole('list',{name:'Selected download client attempts'});
  for(const [id,state,label] of expected){
   const attempt=command.selected_client_attempts.find(value=>value.client_id===id);assert.ok(attempt);assert.equal(attempt.state,state);
-  await attempts.getByText(new RegExp(`^Client ${id}: ${label} · Round ${attempt.selection_round}`)).waitFor();
+  // Attempts name the client instead of its ID (#326).
+  await attempts.getByText(new RegExp(`^${clientNames.get(id)}: ${label} · Round ${attempt.selection_round}`)).waitFor();
  }
  assert.equal(command.selected_client_attempts.length,expected.length);assert.equal(await attempts.getByRole('listitem').count(),expected.length);
 }
@@ -88,6 +91,7 @@ try{
  const download=category=>({category,imported_category:null,recent_priority:0,older_priority:0,tags:[]});
  const createClient=(name,endpoint,priority)=>api('post','/api/v1/providers',{name,enabled:true,priority,settings:{implementation:'qbittorrent',endpoint,tv:download('tv'),movies:download('movies')},credentials:{kind:'username_password',username:'fixture-user',password:'fixture-good'}},201);
  const primary=await createClient('Selection primary',primaryOrigin,1),alternate=await createClient('Selection alternate',alternateOrigin,2);
+ clientNames=new Map([primary,alternate].map(client=>[client.id,client.name]));
  const setEnabled=async(provider,enabled)=>{const saved=await api('get',`/api/v1/providers/${provider.id}`);return api('put',`/api/v1/providers/${provider.id}`,{revision:saved.revision,name:saved.name,enabled,priority:saved.priority,settings:saved.settings});};
  const indexer=await api('post','/api/v1/providers',{name:'Selection indexer',enabled:true,priority:1,settings:{implementation:'torznab',endpoint:`${primaryOrigin}/torznab`,tv:{categories:[5030],anime_categories:[5070]},movies:{categories:[2000]}},credentials:{kind:'api_key',api_key:'fixture-good'}},201);
  const tags={};for(const domain of ['tv','movies'])tags[domain]=await api('post',`/api/v1/${domain}/tags`,{label:`selection-${domain}`},201);
@@ -143,7 +147,7 @@ try{
  const tv=await automaticSearch('tv',indexer);assert.equal(tv.selected_candidate_status,'observed');assert.equal(tv.selected_client_id,alternate.id);
  assert.deepEqual(tv.selected_client_attempts.map(attempt=>attempt.client_id),[primary.id,alternate.id]);
  await showAttempts(tv,[[primary.id,'definitely_not_submitted','Not submitted'],[alternate.id,'observed','Confirmed in client']]);
- await search.getByText(`Selected client ${alternate.id}`,{exact:true}).waitFor();
+ await search.getByText(`Selected client ${alternate.name}`,{exact:true}).waitFor();
  const alternateAfterTv=await observations(alternateOrigin);assert.equal(addCount(alternateAfterTv),addCount(alternateAfterMovie)+1);
  let downloads=await request(alternateOrigin,'get','/fixture-completed');assert.equal(downloads.length,1);assert.equal(downloads[0].category,'tv');
  // Explicit user choice overrides a saved preference, including a currently failing client.
@@ -151,7 +155,7 @@ try{
  assert.equal((await api('get',`/api/v1/providers/${indexer.id}`)).settings.movies.download_client_id,primary.id);
  const beforeExplicit=await observations(primaryOrigin);
  const movie=await automaticSearch('movies',indexer,alternate.id);assert.equal(movie.selected_candidate_status,'observed');assert.equal(movie.selected_client_id,alternate.id);
- await showAttempts(movie,[[alternate.id,'observed','Confirmed in client']]);await search.getByText(`Selected client ${alternate.id}`,{exact:true}).waitFor();
+ await showAttempts(movie,[[alternate.id,'observed','Confirmed in client']]);await search.getByText(`Selected client ${alternate.name}`,{exact:true}).waitFor();
  assert.equal(addCount(await observations(primaryOrigin)),addCount(beforeExplicit));
  assert.equal(addCount(await observations(alternateOrigin)),addCount(alternateAfterTv)+1);
  downloads=await request(alternateOrigin,'get','/fixture-completed');assert.deepEqual(downloads.map(value=>value.category).sort(),['movies','tv']);
@@ -196,15 +200,14 @@ try{
  const uncertainReceipt=rss.getByRole('listitem').filter({hasText:unknown.selected_candidate_id});
  await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Outcome uncertain`)).waitFor();await uncertainReceipt.getByText(/^Next check /).waitFor();
  await request(primaryOrigin,'post','/fixture-mode?mode=0',undefined,204);
- // Remote presence after response loss cannot prove the requested options or ownership.
- const reconciled=await until(()=>api('get',`/api/v1/search/commands/${unknown.id}`),value=>value.selected_candidate_status==='needs_attention','Unknown receipt did not reconcile with its original client',60000);
- assert.equal(reconciled.selected_candidate_error_code,'presence_unconfirmed');
- assert.equal(reconciled.selected_candidate_id,unknown.selected_candidate_id);assert.equal(reconciled.selected_client_id,primary.id);assert.equal(reconciled.selected_client_attempts.length,1);assert.equal(reconciled.selected_client_attempts[0].state,'unknown');
- await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Outcome uncertain`)).waitFor();
- await uncertainReceipt.getByText('presence_unconfirmed',{exact:true}).waitFor();
- await openSearch('movies',indexer,'',203);await showAttempts(reconciled,[[primary.id,'unknown','Outcome uncertain']]);
- await search.getByRole('alert').filter({hasText:'presence_unconfirmed'}).waitFor();
+ // The add was journaled as sent before its response was lost, so finding its hash in the
+ // configured category confirms it (this used to settle as presence_unconfirmed).
+ const reconciled=await until(()=>api('get',`/api/v1/search/commands/${unknown.id}`),value=>value.selected_candidate_status==='observed','Unknown receipt did not reconcile with its original client',60000);
+ assert.equal(reconciled.selected_candidate_error_code,null);
+ assert.equal(reconciled.selected_candidate_id,unknown.selected_candidate_id);assert.equal(reconciled.selected_client_id,primary.id);assert.equal(reconciled.selected_client_attempts.length,1);assert.equal(reconciled.selected_client_attempts[0].state,'observed');
+ await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Confirmed in client`)).waitFor();
+ await openSearch('movies',indexer,'',203);await showAttempts(reconciled,[[primary.id,'observed','Confirmed in client']]);
  assert.equal(addCount(await observations(primaryOrigin)),unknownPrimary+1);assert.equal(addCount(await observations(alternateOrigin)),unknownAlternate);
  assert.deepEqual(errors,[]);
- console.log('PASS real scoped client tags/editor/TagDetail usage and explicit clearing; both-domain default schedules; movie default first-failure stop; TV safe fallback with attempts/winner; explicit movie choice overrides bound primary; actual add observations; unavailable receipt UI, safe exhaustion and same-client round2 recovery on real deadlines; ambiguous real add remains visibly uncertain after same-client presence reconciliation, without resubmission.');
+ console.log('PASS real scoped client tags/editor/TagDetail usage and explicit clearing; both-domain default schedules; movie default first-failure stop; TV safe fallback with attempts/winner; explicit movie choice overrides bound primary; actual add observations; unavailable receipt UI, safe exhaustion and same-client round2 recovery on real deadlines; ambiguous real add is shown as uncertain, then confirmed by same-client reconciliation without resubmission.');
 }finally{await browser.close();}

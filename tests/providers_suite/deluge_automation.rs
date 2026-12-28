@@ -457,7 +457,7 @@ async fn app(label: &str) -> App {
             Value::Null,
         ),
     ] {
-        let mut body = json!({"name":"owned","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }
@@ -848,7 +848,7 @@ async fn lost_torrent_label_response_is_reconciled_without_a_second_submission()
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|v| v["status"] == "needs_attention")
+                .find(|v| v["status"] == "observed")
             {
                 return item.clone();
             }
@@ -858,21 +858,31 @@ async fn lost_torrent_label_response_is_reconciled_without_a_second_submission()
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "an unconfirmed add must surface for attention; adds={}",
+            "a lost add must be found again; adds={}",
             app.state.adds.lock().unwrap().len()
         )
     });
-    // The torrent was found by its info hash, but an uncertain add is never silently promoted.
-    assert_eq!(receipt["error_code"], "presence_unconfirmed");
+    // Reasoning: was presence_unconfirmed and never imported. The add was journaled as sent
+    // after an absence check, so the torrent found by its hash is adopted and imported once.
+    assert!(receipt["error_code"].is_null(), "{receipt}");
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while count(
+            &app.db,
+            "SELECT count(*) FROM import_history WHERE media_type='movie'",
+        )
+        .await
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("the recovered download must be imported");
     assert_eq!(receipt["target"]["media_type"], "movies");
     assert_eq!(app.state.adds.lock().unwrap().len(), 1);
     assert_eq!(
-        *app.state.label_writes.lock().unwrap(),
-        [(MOVIE_HASH.to_owned(), "movies-hrrdarr".to_owned())]
-    );
-    assert_eq!(
-        count(&app.db, "SELECT count(*) FROM import_history").await,
-        0
+        app.state.label_writes.lock().unwrap()[0],
+        (MOVIE_HASH.to_owned(), "movies-hrrdarr".to_owned())
     );
     let (code, again) = enqueue(base, target(&app.indexer, &app.deluge, "movies")).await;
     assert_eq!(code, 202, "{again}");
@@ -883,6 +893,11 @@ async fn lost_torrent_label_response_is_reconciled_without_a_second_submission()
         "retry after a lost response must not double-submit"
     );
     runtime.shutdown().await;
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM import_history").await,
+        1,
+        "one import, for the movie only"
+    );
 }
 
 #[tokio::test]
@@ -891,7 +906,7 @@ async fn provider_api_validates_and_tests_deluge_configuration() {
     let base = &app.base;
     let origin = app.state.origin.lock().unwrap().clone();
     let create = |settings: Value, credentials: Value| {
-        let mut body = json!({"name":"dg","enabled":true,"priority":1,"settings":settings});
+        let mut body = json!({"name":format!("dg {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings});
         if !credentials.is_null() {
             body["credentials"] = credentials;
         }

@@ -100,6 +100,7 @@ struct RevisionGuard<'a> {
     db: &'a crate::db::Database,
     provider: &'a super::Provider,
     indexer: Option<(Uuid, i64)>,
+    receipt: Option<Uuid>,
     add_armed: AtomicBool,
     add_sent: AtomicBool,
     confirming: AtomicBool,
@@ -107,6 +108,7 @@ struct RevisionGuard<'a> {
 }
 
 pub struct HttpOperation<'a> {
+    max_response_bytes: usize,
     client: &'a HttpClient,
     issued: Option<&'a AtomicBool>,
     revision_guard: Option<RevisionGuard<'a>>,
@@ -210,6 +212,7 @@ impl HttpClient {
             }
         }
         Ok(HttpOperation {
+            max_response_bytes: MAX_BODY_BYTES,
             client: self,
             issued: None,
             revision_guard: None,
@@ -221,6 +224,11 @@ impl HttpClient {
     }
 }
 impl<'a> HttpOperation<'a> {
+    pub(crate) fn with_response_limit(mut self, bytes: usize) -> Self {
+        self.max_response_bytes = bytes;
+        self
+    }
+
     /// No local validation, unsupported operation or cancelled pacing wait counts as a send.
     pub(super) fn observe_dispatch(&mut self, issued: &'a AtomicBool) {
         self.issued = Some(issued);
@@ -238,11 +246,19 @@ impl<'a> HttpOperation<'a> {
             db,
             provider,
             indexer,
+            receipt: None,
             add_armed: AtomicBool::new(false),
             add_sent: AtomicBool::new(false),
             confirming: AtomicBool::new(false),
             refused: OnceLock::new(),
         });
+    }
+
+    /// Journal this receipt's add immediately before it is sent.
+    pub(super) fn journal_add(&mut self, receipt: Uuid) {
+        if let Some(guard) = &mut self.revision_guard {
+            guard.receipt = Some(receipt);
+        }
     }
 
     // Login and presence probes are not an add. Only the transport can say
@@ -595,6 +611,17 @@ impl<'a> HttpOperation<'a> {
                         let _ = guard.refused.set(error);
                         return Err(unavailable);
                     }
+                    // Without this row a later sighting could be someone else's download, so an
+                    // add that cannot be journaled is not sent.
+                    if let Some(receipt) = guard.receipt
+                        && guard.add_armed.load(Ordering::SeqCst)
+                        && !guard.add_sent.load(Ordering::SeqCst)
+                        && let Err(error) =
+                            super::journal_add_dispatch(guard.db, guard.provider, receipt).await
+                    {
+                        let _ = guard.refused.set(error);
+                        return Err(unavailable);
+                    }
                 }
                 let mut state = self.lane.state.lock().map_err(|_| unavailable)?;
                 let now = Instant::now();
@@ -652,7 +679,7 @@ impl<'a> HttpOperation<'a> {
             }
             if response
                 .content_length()
-                .is_some_and(|n| n > MAX_BODY_BYTES as u64)
+                .is_some_and(|n| n > self.max_response_bytes as u64)
             {
                 return Err(HttpError::ResponseTooLarge);
             }
@@ -683,7 +710,7 @@ impl<'a> HttpOperation<'a> {
             };
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(classify)? {
-                if chunk.len() > MAX_BODY_BYTES - bytes.len() {
+                if chunk.len() > self.max_response_bytes - bytes.len() {
                     return Err(HttpError::ResponseTooLarge);
                 }
                 bytes.extend_from_slice(&chunk);

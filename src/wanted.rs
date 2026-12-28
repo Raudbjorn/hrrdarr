@@ -307,6 +307,7 @@ pub struct WantedSearchReceipt {
     pub replayed: bool,
     pub matched: Option<u32>,
     pub skipped_active: Option<u32>,
+    pub deferred: u32,
     pub admitted: u32,
     pub commands: Vec<WantedSearchCommand>,
 }
@@ -1078,11 +1079,8 @@ async fn list(
     outcome
 }
 
-/// Every current list member under `filter`, oldest-searched-first (never searched first, ties
-/// by typed ID), at most `MAX_WANTED_TARGETS + 1` so the admission layer can refuse an
-/// over-capacity capture rather than truncate it. The order is total, so the read bound and the
-/// admission/claim order are deterministic.
-async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Vec<i64>> {
+/// Capture the oldest batch and its full filtered count in the same transaction.
+async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<(Vec<i64>, Option<u32>)> {
     let cte = ranks_cte(c, filter.media, filter.kind).await?;
     let from = from(filter.media);
     let filter_sql = format!(
@@ -1099,13 +1097,17 @@ async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Vec<i64>> {
             oldest_first_sql(MediaDomain::Movies)
         );
         let items = filtered_movies(c, &sql, &filter, now, delay).await?;
-        return Ok(items
-            .into_iter()
-            .take(MAX_WANTED_TARGETS + 1)
-            .map(|item| match item.target {
-                MediaTarget::Movie(id) | MediaTarget::Episode(id) => id,
-            })
-            .collect());
+        let total = u32::try_from(items.len()).map_err(|_| state_invalid())?;
+        return Ok((
+            items
+                .into_iter()
+                .take(MAX_WANTED_TARGETS)
+                .map(|item| match item.target {
+                    MediaTarget::Movie(id) | MediaTarget::Episode(id) => id,
+                })
+                .collect(),
+            Some(total),
+        ));
     }
     let id = match filter.media {
         MediaDomain::Tv => "e.id",
@@ -1114,18 +1116,20 @@ async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Vec<i64>> {
     let mut rows = c
         .query(
             &format!(
-                "{cte} SELECT {id}{from} {filter_sql}{} LIMIT {}",
+                "{cte} SELECT {id},count(*) OVER (){from} {filter_sql}{} LIMIT {}",
                 oldest_first_sql(filter.media),
-                MAX_WANTED_TARGETS + 1
+                MAX_WANTED_TARGETS
             ),
             (),
         )
         .await?;
     let mut ids = Vec::new();
+    let mut total = 0;
     while let Some(row) = rows.next().await? {
+        total = u32::try_from(row.get::<i64>(1)?).map_err(|_| state_invalid())?;
         ids.push(row.get::<i64>(0)?);
     }
-    Ok(ids)
+    Ok((ids, Some(total)))
 }
 #[derive(Clone, Copy)]
 pub(crate) struct TvScope {
@@ -1399,9 +1403,11 @@ async fn search(
         async move |c: &Connection, now: i64| match (scope, filter) {
             (Some(scope), _) => scoped_targets(c, scope, input.indexer_id, now, None, false)
                 .await
+                .map(|ids| (ids, None))
                 .map_err(|e| commands::Error(e.0, e.1)),
             (_, None) => order_explicit(c, media, &explicit)
                 .await
+                .map(|ids| (ids, None))
                 .map_err(|error| commands::Error(error.0, error.1)),
             (_, Some(filter)) => capture(c, filter, now)
                 .await
@@ -1426,6 +1432,7 @@ async fn search(
             replayed: admission.replayed,
             matched: admission.matched,
             skipped_active: admission.skipped_active,
+            deferred: admission.deferred,
             admitted: commands.len() as u32,
             commands,
         }),

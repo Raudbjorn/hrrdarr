@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { onEscape } from './confirmation';
   // Polling reads calendar data only. Release search always requires an explicit action.
   import { onMount, tick } from 'svelte';
   import type { LibraryPreferences, Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
   import { downloadFile, installedFiles, listCalendar, listTags } from './api';
   import ReleaseSearchPanel from './ReleaseSearchPanel.svelte';
+  import CalendarSubscribe from './CalendarSubscribe.svelte';
   import { hashFor, libraryHash } from './routes';
   import {
     calendarClock, POLL_INTERVAL_MS, RELEASE_LABELS, RELEASE_TYPES, STATUS_LABELS, WEEKDAYS, countLabel, dateLabel, defaultOptions, readCalendarDefaults, feedPath, focusInRange,
@@ -163,6 +165,11 @@
   function focusDay(date: LocalDate) {
     void tick().then(() => grid?.querySelector<HTMLButtonElement>(`button[data-date="${date}"]`)?.focus());
   }
+  function closeDay() {
+    const date = selectedDate;
+    if (!date || mode === 'agenda') return;
+    selectedDate = null; focusDay(date);
+  }
   function go(direction: -1 | 1) {
     anchor = step(mode, anchor, direction); focusDate = anchor; selectedDate = null; void load();
   }
@@ -236,7 +243,7 @@
   </li>
 {/snippet}
 
-<section class="calendar" aria-labelledby="calendar-heading">
+<section class="calendar" aria-labelledby="calendar-heading" {@attach onEscape(closeDay)}>
   <h1 id="calendar-heading">Calendar</h1>
   {#if (showsTv && tvClock?.fallback) || (showsMovies && movieClock?.fallback)}
     <p role="alert">This browser does not recognize a saved time zone. Calendar uses UTC for that library. You can change the zone in UI settings.</p>
@@ -311,7 +318,7 @@
       <h2 id="calendar-search-heading">{selectedSearch.title} · {selectedSearch.detail}</h2>
       <button onclick={()=>{searchKey='';opener?.focus();}}>Close release search</button>
       {#key selectedSearch.key}
-        <ReleaseSearchPanel target={{media_type:selectedSearch.domain==='tv'?'episode':'movie',id:selectedSearch.targetId}} {onsettings} />
+        <ReleaseSearchPanel target={{media_type:selectedSearch.domain==='tv'?'episode':'movie',id:selectedSearch.targetId}} label={selectedSearch.domain==='tv'?`${selectedSearch.title} · ${selectedSearch.detail}`:selectedSearch.title} {onsettings} />
       {/key}
     </section>
   {/if}
@@ -356,7 +363,7 @@
         </tbody>
       </table>
     </div>
-    <p id="calendar-keys" class="muted">Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, and Enter to show a day's details.</p>
+    <p id="calendar-keys" class="muted">Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, Enter to show a day's details, and Escape to close them.</p>
   {/if}
 
   {#if selectedDate && mode !== 'agenda'}
@@ -365,14 +372,14 @@
       <h2 id="calendar-day-heading">{label(selectedDate)}</h2>
       {#if dayItems.length}<ul aria-label={`Entries for ${label(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
       {:else}<p>Nothing scheduled on this day.</p>{/if}
-      <button type="button" onclick={() => { const date = selectedDate; selectedDate = null; if (date) focusDay(date); }}>Close day details</button>
+      <button type="button" onclick={closeDay}>Close day details</button>
     </section>
   {/if}
 
   <section class="feeds" aria-labelledby="calendar-feeds-heading">
     <h2 id="calendar-feeds-heading">iCalendar feeds</h2>
     {#if installedFiles()}
-      <p class="muted">Download a snapshot from 7 days back to 28 days ahead (UTC). All filters except the title search apply. Live subscriptions are unavailable because feeds require sign-in.</p>
+      <p class="muted">Download a snapshot from 7 days back to 28 days ahead (UTC). All filters except the title search apply. To keep a calendar app up to date, subscribe with an application key instead.</p>
     {:else}
       <p class="muted">Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
     {/if}
@@ -380,6 +387,7 @@
       <div class="feed">
         {#if installedFiles() && feed.path}
           <button type="button" disabled={downloading} onclick={() => exportCalendar(feed.path!, feed.domain)}>Download {DOMAIN_NAMES[feed.domain]} calendar</button>
+          <CalendarSubscribe domain={feed.domain} {options} />
         {:else if feed.url}
           <label>{DOMAIN_NAMES[feed.domain]} feed link<input readonly value={feed.url} onfocus={(e) => e.currentTarget.select()} /></label>
           <button type="button" onclick={() => copy(feed.url!, feed.domain)}>Copy {DOMAIN_NAMES[feed.domain]} feed link</button>
@@ -411,7 +419,7 @@
   .swatch.type-physical{border-color:#a35a00;background:#fbefe0}
   .mark{display:inline-block;min-width:1rem;text-align:center;font-weight:700}
   .preferences summary{padding:.6rem 0;cursor:pointer}
-  .entry a{color:#164f95}
+  .entry a{color:var(--link, #164f95)}
   .search,.queue{grid-column:1/-1;justify-self:start;max-width:100%;margin:.25rem 0}
   .day-count{display:none}
   .grid-scroll{position:relative;overflow-x:auto;container-type:inline-size}
@@ -429,7 +437,7 @@
   .entry.type-digital{border-color:#1f7a6a;background:#e6f5f2}
   .entry.type-physical{border-color:#a35a00;background:#fbefe0}
   .entry.status-unmonitored{opacity:.75;border-left-style:dashed}
-  .entry.enhanced{border-left-width:6px;outline:1px solid currentColor;outline-offset:-1px;color:#15212b;opacity:1}
+  .entry.enhanced{border-left-width:6px;outline:1px solid currentColor;outline-offset:-1px;color:var(--ink, #15212b);opacity:1}
   .entry.enhanced.type-in_cinemas{border-left-style:double}
   .entry.enhanced.type-digital{border-left-style:dashed}
   .entry.enhanced.type-physical{border-left-style:dotted}

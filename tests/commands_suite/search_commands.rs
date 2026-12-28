@@ -288,7 +288,7 @@ async fn providers(base: &str, remote: &str) -> (Value, Value) {
             base,
             "POST",
             "/api/v1/providers",
-            json!({"name":"owned","enabled":true,"priority":1,"settings":settings}),
+            json!({"name":format!("owned {}",uuid::Uuid::new_v4()),"enabled":true,"priority":1,"settings":settings}),
         )
         .await;
         assert_eq!(code, 201, "{value}");
@@ -775,6 +775,14 @@ async fn automatic_and_interactive_search_preserve_context_targets_and_replay() 
             );
             if selection != "legacy_fixed" {
                 assert_eq!(selected["selected_client_attempts"][0]["state"], "observed");
+                assert_eq!(
+                    receipt["client_attempts"][0]["client_name"],
+                    download["name"]
+                );
+                assert_eq!(
+                    selected["selected_client_attempts"][0]["client_name"],
+                    download["name"]
+                );
             }
             assert_eq!(
                 receipt["target"]["media_type"],
@@ -1319,11 +1327,10 @@ async fn interrupted_selected_submission_reopens_and_only_reconciles() {
         let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
         let (base, server, client) = app(db.clone()).await;
         let runtime = commands::start(db, client).await.unwrap();
-        // A lost add acknowledgement cannot prove that remote presence belongs to
-        // this attempt. Reuse the existing conservative reconciliation contract.
-        let recovered =
-            candidate_status(&base, receipt["id"].as_str().unwrap(), "needs_attention").await;
-        assert_eq!(recovered["error_code"], "presence_unconfirmed");
+        // Reasoning: was needs_attention/presence_unconfirmed. The journal shows that this
+        // add was sent after the hash was found absent, so its presence is ours.
+        let recovered = candidate_status(&base, receipt["id"].as_str().unwrap(), "observed").await;
+        assert!(recovered["error_code"].is_null(), "{recovered}");
         assert_eq!(
             recovered["target"]["media_type"],
             if tv { "tv" } else { "movies" }
@@ -2518,6 +2525,55 @@ async fn observe_seeded_selections(db: &Database) {
 }
 
 use super::receipt_retention;
+
+#[tokio::test]
+async fn searches_and_receipts_name_their_targets_and_providers() {
+    let (_scratch, db, _peer, base, _api, _remote, client, indexer, download) =
+        policy_fixture().await;
+    let driver = capacity_driver(&db, client).await;
+    let c = db.connect().await.unwrap();
+    let pilot = json!({"title":"Harbor","year":null,
+        "episodes":[{"season":1,"number":1,"title":"Pilot"}]});
+    let film = json!({"title":"Harbor","year":2020,"episodes":[]});
+    // The episode and the movie share the numeric ID 1.
+    let tv = drive_search(&driver, &base, &indexer, &download, true, "interactive").await;
+    let movie = drive_search(&driver, &base, &indexer, &download, false, "interactive").await;
+    assert_eq!(tv["target_name"], pilot, "{tv}");
+    assert_eq!(movie["target_name"], film, "{movie}");
+    assert_eq!(movie["indexer_name"], indexer["name"]);
+    assert!(movie["selected_client_name"].is_null());
+
+    let path = grab_path(&base, &tv).await;
+    let (code, grabbed) = request(&base, "POST", &path, json!({})).await;
+    assert_eq!(code, 202, "{grabbed}");
+    drive_grab(&db, &driver).await;
+    let receipt = format!("/api/v1/rss/candidates/{}", grabbed["id"].as_str().unwrap());
+    let (_, receipt) = request(&base, "GET", &receipt, Value::Null).await;
+    assert_eq!(receipt["target_name"], pilot, "{receipt}");
+    assert_eq!(receipt["indexer_name"], indexer["name"]);
+    assert_eq!(receipt["client_name"], download["name"]);
+    // Legacy fixed selections expose the chosen client without an attempt history.
+    assert_eq!(receipt["client_attempts"], json!([]));
+    let done = command_row(&base, &tv["id"]).await;
+    assert_eq!(done["selected_client_name"], download["name"], "{done}");
+    // Legacy fixed selections expose the chosen client without an attempt history.
+    assert_eq!(done["selected_client_attempts"], json!([]));
+
+    // Names follow a rename, and a finished search keeps one after its movie leaves the library.
+    c.execute("UPDATE movie_metadata SET title='Harbour' WHERE id=1", ())
+        .await
+        .unwrap();
+    let renamed = command_row(&base, &movie["id"]).await;
+    assert_eq!(renamed["target_name"]["title"], "Harbour");
+    c.execute_batch(
+        "DELETE FROM library_settings WHERE movie_id=1; DELETE FROM movies WHERE id=1;",
+    )
+    .await
+    .unwrap();
+    let removed = command_row(&base, &movie["id"]).await;
+    assert_eq!(removed["target"], json!({"media_type":"movie","id":1}));
+    assert_eq!(removed["target_name"], film, "{removed}");
+}
 
 #[tokio::test]
 async fn retained_selections_and_observed_hashes_leave_search_and_grab_capacity() {

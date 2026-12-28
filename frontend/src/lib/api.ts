@@ -17,7 +17,7 @@ import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
 import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
 import type { DownloadedScanInput, DownloadedScanCommand, DownloadedScanQuery, DownloadedScanChildQuery, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanChildMember, ScanMemberQuery } from './api.generated';
 import type { QualityProfile, QualityProfileInput, QualityDefinition } from './api.generated';
-import type { SearchCommandInput, SearchCommand, SearchResult, MediaTarget, ProcessingPolicy, ProcessingPolicyInput, ProcessingInput, DownloadProcessing, RssTargetInput, RssInput, RssCommand, RssCandidate, RssScheduleInput, RssSchedule, ReleasePolicy, ReleaseSearchInput, ReleaseSearchPage, QualityProfilePage, BlocklistClearCommand, BlocklistClearInput, BlocklistEntry, BlocklistIdentity, BlocklistQuery, BlocklistRemoval, MetadataCommand, MetadataCommandInput, MetadataCommandQuery, MetadataRefreshSchedule, SceneRefreshSchedule, SceneRefreshUpdate, MetadataRefreshTarget, Command, CommandInput, CommandQuery, CommandPriority, RefreshTarget, RefreshSchedule, RefreshScheduleInput, RefreshScheduleDelete, QueueSnapshot, Provider, ProviderInput, ProviderUpdate, ProviderSchema, ProviderKind, ProviderTestResult, ApiPage, MovieCredit, Episode, LibraryItem, LibraryPage, LibraryPatch, LookupResult, ManualImportRequest, MediaDomain, ApiErrorEnvelope, ImportRequest, LegacyEpisode, LegacyError, LegacySeries, Operation, TvNamingConfig, TvNamingUpdate, TvNamingExamples, TvNamingExamplesQuery, MovieNamingConfig, MovieNamingUpdate, MovieNamingExamples, MovieNamingExamplesQuery, RootFolder, RescanBatch, RescanCommand } from './api.generated';
+import type { SearchCommandInput, SearchCommand, SearchResult, MediaTarget, ProcessingPolicy, ProcessingPolicyInput, ProcessingInput, DownloadProcessing, RssTargetInput, RssInput, RssCommand, RssCandidate, RssScheduleInput, RssSchedule, ReleasePolicy, ReleaseSearchInput, ReleaseSearchPage, QualityProfilePage, BlocklistClearCommand, BlocklistClearInput, BlocklistEntry, BlocklistIdentity, BlocklistQuery, BlocklistRemoval, MetadataCommand, MetadataCommandInput, MetadataCommandQuery, MetadataRefreshSchedule, SceneRefreshSchedule, SceneRefreshUpdate, MetadataRefreshTarget, Command, CommandInput, CommandQuery, CommandPriority, RefreshTarget, RefreshSchedule, RefreshScheduleInput, RefreshScheduleDelete, QueueSnapshot, Provider, ProviderInput, ProviderUpdate, ProviderSchema, ProviderKind, ProviderTestResult, ApiPage, MovieCredit, Episode, LibraryItem, LibraryPage, LibraryPatch, LookupResult, ManualImportRequest, MediaDomain, ApiErrorEnvelope, ImportRequest, LegacyEpisode, LegacyError, LegacySeries, Operation, TvNamingConfig, TvNamingUpdate, TvNamingExamples, TvNamingExamplesQuery, MovieNamingConfig, MovieNamingUpdate, MovieNamingExamples, TitleFolder, MovieNamingExamplesQuery, RootFolder, RescanBatch, RescanCommand } from './api.generated';
 
 /** The URL base this app is served under (`HRRDARR_URL_BASE`, announced by the served page), or ''. */
 export const appBase = (): string =>
@@ -347,7 +347,16 @@ export const listDirectories = (path: string) =>
 export const libraryDirectoryType = (path:string) =>
   request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();
-export const lookupLibrary = (domain: MediaDomain, term: string) => request<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, undefined, undefined, true, 35_000);
+export async function lookupLibrary(domain: MediaDomain, term: string, signal?: AbortSignal): Promise<Result<LookupResult[]>> {
+  const result = await send<LookupResult[]>(`${collection(domain)}/lookup?${new URLSearchParams({term})}`, {signal}, undefined, true, 35_000);
+  if (!result.ok) return result;
+  const rows = result.data;
+  if (!Array.isArray(rows) || rows.some(item => item?.media_type !== domain || !validId(item.external_id) ||
+      typeof item.title !== 'string' || !item.title.trim() || (item.year != null && !Number.isInteger(item.year))) ||
+      new Set(rows.map(item => item.external_id)).size !== rows.length)
+    return {ok: false, error: 'Invalid catalogue response.'};
+  return result;
+}
 export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}) {
   if (!validId(id)) return invalid<LibraryItem>();
   const body: SeriesLookupAdd | MovieLookupAdd = domain === 'tv'
@@ -357,7 +366,8 @@ export function addLibrary(domain: MediaDomain, id: number, path: string, settin
 }
 export const findLibraryByExternalId = (domain: MediaDomain, externalId: number) => validId(externalId) ? request<LibraryPage>(`${collection(domain)}?limit=1&${domain === 'tv' ? 'tvdb_id' : 'tmdb_id'}=${externalId}`, undefined, undefined, true) : invalid<LibraryPage>();
 export const updateLibrary = (domain: MediaDomain, id: number, patch: LibraryPatch) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, patch, 'PUT', true) : invalid<LibraryItem>();
-export const listEpisodes = (seriesId: number, offset = 0) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=25&offset=${offset}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
+export const EPISODE_PAGE_SIZE = 25;
+export const listEpisodes = (seriesId: number, offset = 0, descending = false) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=${EPISODE_PAGE_SIZE}&offset=${offset}${descending ? '&descending=true' : ''}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) ? request<string[]>(`/api/v1/movies/${movieId}/alternative-titles`, undefined, undefined, true) : invalid<string[]>();
 /** Descriptive facts of a library movie: titles, overview, certification, ratings and artwork routes. Read-only. */
 export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
@@ -620,6 +630,10 @@ export const getMovieNamingExamples = (query: MovieNamingExamplesQuery = {}) => 
   const qs = params.toString();
   return request<MovieNamingExamples>(`/api/v1/movies/config/naming/examples${qs ? `?${qs}` : ''}`, undefined, undefined, true);
 };
+
+/** The folder the saved format gives a title; `folder` is null when there is no usable format. */
+export const getTitleFolder = (domain: MediaDomain, title: string, year: number | null) =>
+  request<TitleFolder>(`/api/v1/${domain}/config/naming/title-folder?${new URLSearchParams({ title, ...(year === null ? {} : { year: String(year) }) })}`, undefined, undefined, true);
 
 export const listSearchCommands = (target:MediaTarget,offset=0) => validId(target.id) ? request<ApiPage<SearchCommand>>(`/api/v1/search/commands?target_type=${target.media_type}&target_id=${target.id}&limit=25&offset=${offset}`,undefined,undefined,true) : invalid<ApiPage<SearchCommand>>();
 /** All search commands, newest first; `query` comes from `searchActivityQuery`. */

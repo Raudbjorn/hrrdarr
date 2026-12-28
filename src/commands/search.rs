@@ -50,7 +50,10 @@ pub struct SearchCommand {
     pub id: Uuid,
     pub mode: SearchMode,
     pub target: MediaTarget,
+    // The captured identity names a target that has since left the library.
+    pub target_name: Option<names::TargetName>,
     pub source: rss::RssTarget,
+    pub indexer_name: Option<String>,
     pub priority: CommandPriority,
     pub status: CommandStatus,
     pub attempts: u8,
@@ -62,6 +65,7 @@ pub struct SearchCommand {
     pub fetched: u32,
     pub fetch_complete: bool,
     pub selected_client_id: Option<Uuid>,
+    pub selected_client_name: Option<String>,
     pub selected_client_attempts: Vec<rss::ClientAttempt>,
     pub selected_candidate_id: Option<Uuid>,
     pub selected_candidate_status: Option<String>,
@@ -121,7 +125,11 @@ pub(crate) struct Context {
     pub(crate) db: Arc<Database>,
     pub(crate) client: RefreshClient,
 }
-const COLUMNS: &str = "c.id,c.mode,c.media_type,c.requested_episode_id,c.requested_movie_id,c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,c.priority,c.status,c.attempts,c.next_attempt_at,c.created_at,c.started_at,c.completed_at,c.error_code,c.fetched,c.fetch_complete,(SELECT selected_candidate_id FROM search_results WHERE command_id=c.id AND selected_candidate_id IS NOT NULL),(SELECT r.status FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.error_code FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.decision_reasons_json FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),c.selection_kind,(SELECT r.client_id FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),coalesce((SELECT json_group_array(json_object('ordinal',a.ordinal,'selection_round',a.selection_round,'client_id',a.client_id,'client_revision',a.client_revision,'state',a.state,'error_code',a.error_code,'created_at',a.created_at,'updated_at',a.updated_at)) FROM (SELECT a.* FROM rss_client_attempts a JOIN search_results s ON s.selected_candidate_id=a.candidate_id WHERE s.command_id=c.id ORDER BY a.ordinal) a),'[]'),c.dispatch_completed_at";
+const COLUMNS: &str = concat!(
+    "c.id,c.mode,c.media_type,c.requested_episode_id,c.requested_movie_id,c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,c.priority,c.status,c.attempts,c.next_attempt_at,c.created_at,c.started_at,c.completed_at,c.error_code,c.fetched,c.fetch_complete,(SELECT selected_candidate_id FROM search_results WHERE command_id=c.id AND selected_candidate_id IS NOT NULL),(SELECT r.status FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.error_code FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.decision_reasons_json FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),c.selection_kind,(SELECT r.client_id FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),coalesce((SELECT json_group_array(json_object('ordinal',a.ordinal,'selection_round',a.selection_round,'client_id',a.client_id,'client_name',(SELECT name FROM providers WHERE id=a.client_id),'client_revision',a.client_revision,'state',a.state,'error_code',a.error_code,'created_at',a.created_at,'updated_at',a.updated_at)) FROM (SELECT a.* FROM rss_client_attempts a JOIN search_results s ON s.selected_candidate_id=a.candidate_id WHERE s.command_id=c.id ORDER BY a.ordinal) a),'[]'),c.dispatch_completed_at,(SELECT name FROM providers WHERE id=c.indexer_id),(SELECT p.name FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id JOIN providers p ON p.id=r.client_id WHERE s.command_id=c.id),coalesce(",
+    names::target_name_sql!("c.requested_movie_id", "=c.requested_episode_id"),
+    ",CASE WHEN json_type(c.captured_target_json,'$.title')='text' THEN json_object('title',json_extract(c.captured_target_json,'$.title'),'year',json_extract(c.captured_target_json,'$.year'),'episodes',CASE c.media_type WHEN 'tv' THEN json_array(json_object('season',json_extract(c.captured_target_json,'$.season'),'number',json_extract(c.captured_target_json,'$.number'),'title',NULL)) ELSE json_array() END) END)"
+);
 fn parse_mode(s: &str) -> Result<SearchMode> {
     match s {
         "automatic" => Ok(SearchMode::Automatic),
@@ -147,6 +155,9 @@ fn command_row(r: libsql::Row) -> Result<SearchCommand> {
             MediaDomain::Tv => MediaTarget::Episode(r.get(3)?),
             MediaDomain::Movies => MediaTarget::Movie(r.get(4)?),
         },
+        target_name: names::target(&r, 29)?,
+        indexer_name: r.get(27)?,
+        selected_client_name: r.get(28)?,
         source: rss::RssTarget {
             media_type: media,
             indexer_id: uuid(r.get(5)?)?,
@@ -840,6 +851,7 @@ pub(crate) struct WantedAdmission {
     pub replayed: bool,
     pub matched: Option<u32>,
     pub skipped_active: Option<u32>,
+    pub deferred: u32,
     pub children: Vec<WantedChild>,
 }
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -939,7 +951,7 @@ async fn wanted_receipt(
 ) -> Result<Option<WantedAdmission>> {
     let Some(row) = c
         .query(
-            "SELECT media_type,digest,matched,skipped_active FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
+            "SELECT media_type,digest,matched,skipped_active,deferred FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
             params![request_id.to_string(), now],
         )
         .await?
@@ -996,6 +1008,7 @@ async fn wanted_receipt(
         replayed: true,
         matched: Some(matched as u32),
         skipped_active: Some(skipped as u32),
+        deferred: u32::try_from(row.get::<i64>(4)?).map_err(|_| bad())?,
         children,
     }))
 }
@@ -1029,7 +1042,7 @@ where
         priority,
         skip_active,
         None,
-        select,
+        async move |c: &Connection, now| Ok((select(c, now).await?, None)),
     )
     .await
 }
@@ -1047,7 +1060,7 @@ pub(crate) async fn admit_wanted_scoped<F>(
     select: F,
 ) -> Result<WantedAdmission>
 where
-    F: AsyncFnOnce(&Connection, i64) -> Result<Vec<i64>>,
+    F: AsyncFnOnce(&Connection, i64) -> Result<(Vec<i64>, Option<u32>)>,
 {
     let media = source.media_type;
     let source = source.normalize()?;
@@ -1115,6 +1128,7 @@ where
                 replayed: true,
                 matched: None,
                 skipped_active: None,
+                deferred: 0,
                 children,
             });
         }
@@ -1125,7 +1139,7 @@ where
         )
         .await?;
         preflight(&tx, client, source, mode).await?;
-        let mut ids = select(&*tx, timestamp).await?;
+        let (mut ids, list_total) = select(&*tx, timestamp).await?;
         let mut seen = std::collections::BTreeSet::new();
         ids.retain(|id| seen.insert(*id));
         if ids.len() > MAX_WANTED_TARGETS {
@@ -1152,9 +1166,16 @@ where
             }
             ids.retain(|id| !active.contains(id));
         }
-        if command_capacity(&tx).await? + ids.len() as i64 > MAX_COMMANDS {
-            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+        let skipped = matched - ids.len();
+        let free = (MAX_COMMANDS - command_capacity(&tx).await?).max(0) as usize;
+        if ids.len() > free {
+            if list_total.is_none() || free == 0 {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+            }
+            ids.truncate(free);
         }
+        let matched = skipped + ids.len();
+        let deferred = list_total.unwrap_or(matched as u32) - matched as u32;
         let live = tx
             .query(
                 "SELECT count(*),coalesce(sum(admitted),0) FROM wanted_search_receipts WHERE expires_at>?",
@@ -1189,7 +1210,7 @@ where
         // Same transaction as the children: either the whole admission and its receipt exist, or
         // neither does. An empty result is recorded like any other.
         tx.execute(
-            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at,deferred)VALUES(?,?,?,?,?,?,?,?,?)",
             params![
                 request_id.to_string(),
                 domain(media),
@@ -1198,7 +1219,8 @@ where
                 (matched - ids.len()) as i64,
                 ids.len() as i64,
                 timestamp,
-                timestamp + WANTED_RECEIPT_SECONDS
+                timestamp + WANTED_RECEIPT_SECONDS,
+                i64::from(deferred)
             ],
         )
         .await?;
@@ -1212,7 +1234,8 @@ where
         Ok(WantedAdmission {
             replayed: false,
             matched: Some(matched as u32),
-            skipped_active: Some((matched - ids.len()) as u32),
+            skipped_active: Some(skipped as u32),
+            deferred,
             children,
         })
     }

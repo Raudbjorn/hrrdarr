@@ -347,7 +347,7 @@ impl MetadataClient {
     ) -> Result<CollectionDetails> {
         input_id(id)?;
         let wire: WireCollection = self
-            .fetch(false, &format!("movie/collection/{id}"), &[])
+            .fetch_movie(&format!("movie/collection/{id}"), &[])
             .await?;
         wire.normalize_for(id, country)
     }

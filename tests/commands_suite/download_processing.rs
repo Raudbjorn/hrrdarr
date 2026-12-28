@@ -56,9 +56,21 @@ struct Remote {
     // in this file relies on. The wire hash stays the plain `TV` constant either way -- only
     // the advertised/observed filename changes.
     release_override: Mutex<Option<String>>,
+    // Overrides the save path the client reports for a torrent (default "/remote").
+    save_path: Mutex<Option<String>>,
 }
 const TV: &str = "1111111111111111111111111111111111111111";
 const MOVIE: &str = "2222222222222222222222222222222222222222";
+impl Remote {
+    // qBittorrent reports the same root in both the listing and the properties response.
+    fn reported_path(&self) -> String {
+        self.save_path
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "/remote".into())
+    }
+}
 fn item(hash: &str, category: &str) -> Value {
     json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"safe item","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"priority":5,"force_start":false,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""})
 }
@@ -131,7 +143,8 @@ async fn remote(
         return axum::Json(json!(files)).into_response();
     }
     if uri.path().ends_with("torrents/properties") {
-        return axum::Json(json!({"save_path":"/remote","total_size":1048576,"addition_date":1,"completion_date":2,"seeding_time":0})).into_response();
+        let save_path = s.reported_path();
+        return axum::Json(json!({"save_path":save_path,"total_size":1048576,"addition_date":1,"completion_date":2,"seeding_time":0})).into_response();
     }
     if uri.path() == "/api" || uri.path() == "/" {
         if q.get("t").is_some_and(|v| v == "caps") {
@@ -245,12 +258,14 @@ async fn remote(
                     item["progress"] = json!(1.0);
                     item["amount_left"] = json!(0);
                     item["size"] = json!(1048576);
-                    item["save_path"] = json!("/remote");
-                    item["content_path"] = json!(if tv {
-                        "/remote/Harbor.S01E01.1080p.WEB-DL.mkv"
+                    let root = s.reported_path();
+                    let file = if tv {
+                        "Harbor.S01E01.1080p.WEB-DL.mkv"
                     } else {
-                        "/remote/Harbor.2020.1080p.WEB-DL.mkv"
-                    });
+                        "Harbor.2020.1080p.WEB-DL.mkv"
+                    };
+                    item["save_path"] = json!(root);
+                    item["content_path"] = json!(format!("{root}/{file}"));
                 }
                 item
             })
@@ -457,7 +472,7 @@ async fn mixed_client(imported: bool) -> MixedClient {
     assert_eq!(movie_defaults["rename_enabled"], false);
     assert_eq!(movie_defaults["revision"], 1);
     assert!(movie_defaults["standard_movie_format"].is_null());
-    let(code,v)=request(&base,"PUT","/api/v1/tv/config/naming",json!({"revision":1,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_episode_format":"DISABLED-{Series Title}","daily_episode_format":null,"anime_episode_format":null,"series_folder_format":null,"season_folder_format":null,"specials_folder_format":null,"multi_episode_style":null})).await;
+    let(code,v)=request(&base,"PUT","/api/v1/tv/config/naming",json!({"revision":1,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_episode_format":"DISABLED-{Series Title} S{season:00}E{episode:00}","daily_episode_format":null,"anime_episode_format":null,"series_folder_format":null,"season_folder_format":null,"specials_folder_format":null,"multi_episode_style":null})).await;
     assert_eq!(code, 200, "{v}");
     let(code,v)=request(&base,"PUT","/api/v1/movies/config/naming",json!({"revision":1,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_movie_format":"DISABLED-{Movie Title}","movie_folder_format":null})).await;
     assert_eq!(code, 200, "{v}");
@@ -623,6 +638,16 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         assert_eq!(item["receipt_id"], receipts[i]);
         assert_eq!(item["processing"], "blocked");
         assert_eq!(item["download"]["domain"], *media);
+        // Both targets have the numeric ID 1, so a name joined to the wrong table would show here.
+        let name = if *media == "tv" {
+            json!({"title":"Harbor","year":null,"episodes":[{"season":1,"number":1,"title":"Pilot"}]})
+        } else {
+            json!({"title":"Harbor","year":2020,"episodes":[]})
+        };
+        assert_eq!(item["association_name"], name);
+        assert_eq!(exhausted["target_name"], name);
+        let (_, refreshes) = request(&base, "GET", "/api/v1/commands", Value::Null).await;
+        assert_eq!(refreshes["items"][0]["provider_name"], download["name"]);
         assert_eq!(exhausted["preflight_attempts"], 3);
         assert_eq!(exhausted["total_preflight_attempts"], 3);
         assert!(exhausted["operation_id"].is_null());
@@ -1827,6 +1852,104 @@ async fn preparation_blocks_stale_policy_provider_and_mapping_before_link() {
     }
 }
 
+// Titles added by import lists, collections or the V3 API have no folder until a file arrives.
+#[tokio::test]
+async fn completed_download_creates_the_missing_title_folder_below_its_root_folder() {
+    for movie in [false, true] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        let media = if movie { "movies" } else { "tv" };
+        c.execute(
+            "INSERT INTO root_folders(media_type,path) VALUES(?,?)",
+            [media, ctx.scratch.0.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        std::fs::remove_dir(&ctx.root).unwrap();
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{done}");
+        assert_import_count(&c, movie, 1).await;
+        assert!(ctx.root.is_dir());
+        ctx.shutdown().await;
+    }
+}
+
+// A client on this host reports paths that already exist here, so no mapping is needed.
+#[tokio::test]
+async fn completed_download_imports_from_the_clients_own_path_without_a_mapping() {
+    for movie in [false, true] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        c.execute("DELETE FROM remote_path_mappings", ())
+            .await
+            .unwrap();
+        let top = ctx
+            .scratch
+            .0
+            .join(if movie { "source-movies" } else { "source-tv" });
+        *ctx.state.save_path.lock().unwrap() = Some(top.to_str().unwrap().into());
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{done}");
+        assert_import_count(&c, movie, 1).await;
+        let provenance: Value = serde_json::from_str(
+            &c.query("SELECT provenance_json FROM rss_candidate_imports", ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(provenance["mapping_id"].is_null(), "{provenance}");
+        assert_eq!(provenance["host"], "127.0.0.1", "{provenance}");
+        ctx.shutdown().await;
+    }
+}
+
+// The client's path is not on this host. Saving the mapping is the only user action.
+#[tokio::test]
+async fn saving_a_mapping_retries_the_imports_that_were_blocked_without_it() {
+    let ctx = naming_ctx(false, "standard", None).await;
+    let c = ctx.db.connect().await.unwrap();
+    c.execute("DELETE FROM remote_path_mappings", ())
+        .await
+        .unwrap();
+    let absent = ctx.scratch.0.join("absent");
+    *ctx.state.save_path.lock().unwrap() = Some(absent.to_str().unwrap().into());
+    let receipt = naming_grab_and_complete(&ctx).await;
+    let (code, admitted) = naming_process(&ctx, &receipt).await;
+    assert_eq!(code, 202, "{admitted}");
+    let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+    let stopped = wait_status(&ctx.base, &path, "blocked").await;
+    assert_eq!(stopped["error_code"], "path_mapping_missing", "{stopped}");
+    assert_eq!(stopped["reasons"][0], "hc021_mapping_missing", "{stopped}");
+    assert_import_count(&c, false, 0).await;
+    let (code, mapping) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/tv/remote-path-mappings",
+        json!({"host":"127.0.0.1","remote_path":absent,"local_path":ctx.scratch.0.join("source-tv")}),
+    )
+    .await;
+    assert_eq!(code, 201, "{mapping}");
+    let done = wait_status(&ctx.base, &path, "imported").await;
+    assert_eq!(done["import_phase"], "complete", "{done}");
+    assert_eq!(done["total_preflight_attempts"], 2, "{done}");
+    assert_import_count(&c, false, 1).await;
+    ctx.shutdown().await;
+}
+
 async fn fallback_import_uses_winning_client_http() {
     let mut ctx = naming_ctx(false, "standard", None).await;
     let (code, updated) = request(&ctx.base, "PUT", &format!("/api/v1/providers/{}", ctx.download["id"].as_str().unwrap()), json!({"revision":ctx.download["revision"],"name":"winning client","enabled":true,"priority":2,"settings":ctx.download["settings"]})).await;
@@ -1981,7 +2104,7 @@ async fn naming_renders_tv_destination_http() {
         true,
         Some("{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}] {[Custom Formats]}"),
         Some("DAILY-{Series Title}-S{season:00}E{episode:00}"),
-        Some("ANIME-{Series Title}-{episode:00}"),
+        Some("ANIME-{Series Title}-{absolute:00}"),
     )
     .await;
     let receipt = naming_grab_and_complete(&ctx).await;
@@ -2158,7 +2281,7 @@ async fn naming_null_format_falls_back_to_basename_not_another_column_http() {
         true,
         None,
         Some("DAILY-{Series Title}-S{season:00}E{episode:00}"),
-        Some("ANIME-{Series Title}-{episode:00}"),
+        Some("ANIME-{Series Title}-{absolute:00}"),
     )
     .await;
     let receipt = naming_grab_and_complete(&ctx).await;
@@ -2288,7 +2411,10 @@ async fn naming_rendered_collision_uses_same_path_replacement_http() {
 // still hold (no operation/journal ever created, no file ever touched, in any of the 3 attempts).
 async fn naming_render_failure_blocks_and_touches_nothing_http() {
     let ctx = naming_ctx(false, "standard", None).await;
-    put_tv_naming(&ctx.base, 1, true, Some("{Episode Title}"), None, None).await;
+    // Only a legacy setting can render an empty title without identifying numbers.
+    ctx.db.connect().await.unwrap().execute(
+        "UPDATE naming_settings SET rename_enabled=1,standard_episode_format='{Episode Title}',revision=revision+1 WHERE domain='tv'", ()
+    ).await.unwrap();
     let c = ctx.db.connect().await.unwrap();
     // `episodes.title` is `NOT NULL` with no emptiness check; an empty title is the only
     // schema-legal way to make `{Episode Title}` alone render to an empty path component.
@@ -2466,7 +2592,15 @@ async fn naming_resume_uses_captured_destination_not_reconfigured_one_http() {
 // `src/naming/render.rs`'s own unit tests for the pure sanitization rules in isolation.
 async fn naming_hostile_episode_title_renders_safely_http() {
     let ctx = naming_ctx(false, "standard", None).await;
-    put_tv_naming(&ctx.base, 1, true, Some("{Episode Title}"), None, None).await;
+    put_tv_naming(
+        &ctx.base,
+        1,
+        true,
+        Some("{Episode Title} S{season:00}E{episode:00}"),
+        None,
+        None,
+    )
+    .await;
     let c = ctx.db.connect().await.unwrap();
     let hostile = format!("Face/Off: {}", "x".repeat(300));
     c.execute("UPDATE episodes SET title=? WHERE id=1", [hostile])
@@ -2478,13 +2612,10 @@ async fn naming_hostile_episode_title_renders_safely_http() {
     let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
     let done = wait_status(&ctx.base, &path, "imported").await;
     assert_eq!(done["import_phase"], "complete");
-    // `fs.rs::cleanup` intentionally retains the emptied `.hrrdarr-import-<opid>` staging
-    // directory as a durable ownership receipt after every completed import; filter it out
-    // rather than asserting an exact directory entry count.
+    // A completed import removes its stage, so the file is the only entry, hidden ones included.
     let entries: Vec<_> = std::fs::read_dir(&ctx.root)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| !n.starts_with(".hrrdarr-"))
         .collect();
     assert_eq!(entries.len(), 1, "{entries:?}");
     let name = &entries[0];
@@ -2496,6 +2627,13 @@ async fn naming_hostile_episode_title_renders_safely_http() {
     assert_eq!(name.len(), 255, "{name}");
     assert!(!name.contains('/'), "{name}");
     assert!(!name.contains(':'), "{name}");
+    // A plain new file shows what this process's umask allows; the import must match it.
+    let plain = ctx.scratch.0.join("plain");
+    std::fs::write(&plain, b"").unwrap();
+    let mode = |path: &std::path::Path| {
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(path).unwrap().permissions())
+    };
+    assert_eq!(mode(&ctx.root.join(name)), mode(&plain));
     ctx.shutdown().await;
 }
 
@@ -2586,7 +2724,7 @@ async fn anime_series_completed_download_imports_and_renders_http() {
         true,
         None,
         None,
-        Some("{Series Title} - {episode:00} [{Quality Title}]"),
+        Some("{Series Title} - {absolute:00} [{Quality Title}]"),
     )
     .await;
     let receipt = naming_grab_and_complete(&ctx).await;
@@ -2871,7 +3009,7 @@ async fn search_revision_import_preserves_durable_origin_http() {
                 &ctx.base,
                 1,
                 true,
-                Some("{Series Title} [{Quality Full}]"),
+                Some("{Series Title} S{season:00}E{episode:00} [{Quality Full}]"),
                 None,
                 None,
             )
@@ -2984,7 +3122,13 @@ async fn search_revision_import_preserves_durable_origin_http() {
             vec![1u8; 1048576]
         );
         assert_eq!(
-            std::fs::read(ctx.root.join("Harbor [WEBDL-1080p Proper].mkv")).unwrap(),
+            // TV filenames now include the required episode identity.
+            std::fs::read(ctx.root.join(if movie {
+                "Harbor [WEBDL-1080p Proper].mkv"
+            } else {
+                "Harbor S01E01 [WEBDL-1080p Proper].mkv"
+            }))
+            .unwrap(),
             vec![1u8; 1048576]
         );
         let row=c.query("SELECT i.revision_json,i.provenance_json,m.revision_json FROM rss_candidate_imports i JOIN operations o ON o.id=i.operation_id JOIN file_metadata m ON m.media_type=? AND ((o.media_type='episode' AND m.episode_file_id=(SELECT episode_file_id FROM episodes WHERE id=o.episode_id)) OR (o.media_type='movie' AND m.movie_file_id=(SELECT id FROM movie_files WHERE movie_id=o.movie_id))) WHERE i.candidate_id=?",libsql::params![media,receipt.as_str().unwrap()]).await.unwrap().next().await.unwrap().unwrap();
