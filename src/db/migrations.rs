@@ -715,6 +715,6 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "system_health_scope",
-        include_str!("../../migrations/0194_system_health_scope.sql"),
+        include_str!("../../migrations/0217_system_health_scope.sql"),
     ),
 ];
