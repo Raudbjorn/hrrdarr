@@ -72,7 +72,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { view: 'qualities', label: 'Quality', description: 'Quality definitions' },
   { view: 'profiles', label: 'Profiles', description: 'Quality, delay and release profiles' },
   { view: 'naming', label: 'Naming', description: 'Episode and movie file naming' },
-  { view: 'media-management', label: 'Media management', description: 'Revision, import policy and recycle bin' },
+  { view: 'media-management', label: 'Media management', description: 'Root folders, revision, import policy and recycle bin' },
   { view: 'custom-formats', label: 'Custom formats', description: 'Release matching formats' },
   { view: 'tags', label: 'Tags', description: 'Tags shared by library items and settings' },
   { view: 'autotagging', label: 'Auto tagging', description: 'Rules that apply tags from catalog facts' },
