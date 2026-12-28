@@ -158,14 +158,15 @@ async fn access(tv: bool) -> Result<(), Error> {
         naming["colonReplacementFormat"],
         if tv { json!(4) } else { json!("smart") }
     );
-    assert!(naming[key].is_null() && naming.get(foreign_query).is_none());
+    // TV formats have defaults; the movie format starts empty.
+    assert!(naming[key].is_string() == tv && naming.get(foreign_query).is_none());
     let mut url = reqwest::Url::parse(&format!("{route}/examples"))?;
     url.query_pairs_mut().append_pair(key, template);
     let rendered = response(&client, url.as_str(), 200).await;
     assert_eq!(rendered[example], expected);
     url.query_pairs_mut().append_pair(foreign_query, "invalid");
     response(&client, url.as_str(), 400).await;
-    // Preview renders a draft only. An unset naming policy stays unset.
+    // Preview renders a draft only. The stored naming policy stays as it was.
     assert_eq!(response(&client, &route, 200).await, naming);
     connection
         .execute_batch(

@@ -153,10 +153,9 @@ async fn naming_and_shared_provider_same_revision_choose_one_complete_winner() {
         assert_eq!(statuses, [200, 409], "{results:?}");
         let winner_index = results.iter().position(|r| r.0 == 200).unwrap();
         let mut expected = inputs[winner_index].clone();
-        expected["revision"] = json!(2);
+        expected["revision"] = json!(expected["revision"].as_i64().unwrap() + 1);
         let winner = results.into_iter().find(|r| r.0 == 200).unwrap().1;
         assert_eq!(winner, expected);
-        assert_eq!(winner["revision"], 2);
         saved.push((route, winner));
     }
     let input = json!({"name":"Shared","enabled":true,"priority":10,"settings":{"implementation":"torznab","endpoint":format!("{base}/owned-no-network"),"tv":{"categories":[5030],"anime_categories":[]},"movies":{"categories":[2000]}},"credentials":{"kind":"api_key","api_key":"ORIGINAL_PRIVATE"}});

@@ -341,6 +341,7 @@ export function cleanupResumeRequest(parent: DownloadedScanCommand): ScanCleanup
   return { inventory_revision: 1, expected_cleanup_resume_generation: parent.cleanup.resume_generation };
 }
 const REASON_TEXT: Record<string, string> = {
+  original_name_kept_no_format: 'Kept its original name: renaming is on, but no format is set in Settings → Naming',
   download_without_folder: 'The files of this download lie loose in a folder it shares with others. Scan them yourself with Scan downloaded files',
   not_in_download: 'Not one of the files the download client listed for this download',
   download_partly_selected: 'Some video files of this download were not selected in the client and are unfinished',
