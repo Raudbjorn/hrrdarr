@@ -127,9 +127,21 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
             request(&wire, "POST", &path, relabeled),
             request(&wire, "POST", &path, explicit.clone())
         );
-        assert_eq!(first.0, 200, "{first:?}");
-        assert_eq!(replay.0, 200, "{replay:?}");
-        // The worker may advance the same receipt between responses.
+        // Either concurrent request can hit the wait limit before the peer responds.
+        // Only an observed client submission may report success. Replay below must confirm it.
+        for (code, body) in [&first, &replay] {
+            match *code {
+                200 => assert_eq!(body["submissionStatus"], "observed"),
+                202 => {
+                    assert!(body.get("rejected").is_none());
+                    assert!(matches!(
+                        body["submissionStatus"].as_str(),
+                        Some("pending" | "prepared" | "submitting" | "reconciling")
+                    ));
+                }
+                _ => panic!("unexpected grab response {code}: {body}"),
+            }
+        }
         assert!(first.1["receiptId"].is_string());
         assert_eq!(first.1["receiptId"], replay.1["receiptId"]);
         assert_eq!(first.1["downloadClientId"], client);
@@ -501,7 +513,10 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         state.mode.store(4, Ordering::SeqCst);
         let chosen = unaffected[1].clone();
         let selected = request(&wire, "POST", other, chosen.clone()).await;
-        assert_eq!(selected.0, 200);
+        // The peer is deliberately stalled. No success or rejection can be inferred yet.
+        assert_eq!(selected.0, 202);
+        assert!(selected.1.get("rejected").is_none());
+        assert!(selected.1["receiptId"].is_string());
         tokio::time::timeout(Duration::from_secs(15), state.started.notified())
             .await
             .expect("client received the grab");
@@ -518,7 +533,7 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         let db = Arc::new(Database::open_local(&file).await.unwrap());
         let (base, server, client) = app(db.clone()).await;
         let (wire, wire_server) = mount(db.clone(), client.clone()).await;
-        let runtime = commands::start(db, client).await.unwrap();
+        let runtime = commands::start(db.clone(), client).await.unwrap();
         let recovered = candidate_status(&base, receipt["id"].as_str().unwrap(), "observed").await;
         assert!(recovered["error_code"].is_null(), "{recovered}");
         assert_eq!(
@@ -536,6 +551,26 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         assert_eq!(replay["receiptId"], selected.1["receiptId"]);
         assert_eq!(replay["submissionStatus"], "observed");
         assert!(replay["submissionError"].is_null(), "{replay}");
+        // A fresh search for the same target may still list eligible offers. Its grab must
+        // report the existing owner, even when the caller repeats the refused request.
+        db.connect().await.unwrap().execute_batch(if edit_tv {
+            "INSERT INTO tags VALUES(91,'movies','again'); INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,91);"
+        } else {
+            "INSERT INTO tags VALUES(91,'tv','again'); INSERT INTO series_tags(series_id,tag_id) VALUES(1,91);"
+        }).await.unwrap();
+        let fresh = listed(&wire, other, other_query).await;
+        let offer = fresh.iter().find(|r| r["downloadAllowed"] == true).unwrap();
+        for _ in 0..2 {
+            let (status, denied) = request(&wire, "POST", other, offer.clone()).await;
+            assert_eq!(status, 409, "{denied}");
+            assert_eq!(denied["errorCode"], "target_conflict", "{denied}");
+            assert!(
+                denied["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Another download")
+            );
+        }
         assert_eq!(state.adds.lock().unwrap().len(), 1);
         runtime.shutdown().await;
         wire_server.stop().await;

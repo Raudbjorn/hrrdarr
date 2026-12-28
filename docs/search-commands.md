@@ -8,6 +8,18 @@ Client selection uses the [shared RSS selection contract](rss.md): `client_selec
 
 Identity, requested target, media category, current quality/profile, size, cutoff, blocklist and client capability checks still apply. This accepted-result selection is not a forced override. Forced target, quality and language overrides remain future work. Episode/season/series/missing/cutoff command fanout, full ranking/custom-format breadth, packs and other clients also remain incomplete. These native routes do not claim V3 wire compatibility or upstream runtime equivalence.
 
+## Interactive V3 grab
+
+On both mounts, `POST /api/v3/release` selects a stored offer by `guid` and `indexerId`.
+A 200 response requires an observed download client submission. A refusal returns 409
+with `errorCode` and `message`. For example, `target_conflict` means another download
+already holds the target. If submission needs attention, check Activity before retrying.
+
+After three seconds without a settled result, 202 includes the receipt ID and latest
+submission status and omits `rejected`. Repeat the same POST with the original GUID,
+indexer and client choice to read that selection again. A timeout does not cancel
+the worker or authorize another submission. Release push follows its own contract.
+
 ## External release push
 
 `POST /api/v1/release-push` admits one external release under background RSS policy. Successful admission can lead to a download. The caller must provide a fresh nonzero `request_id` UUID, the [RSS source](rss.md) under `source`, a matching domain-specific `target`, and a `release` object. The request limit is 8192 bytes.

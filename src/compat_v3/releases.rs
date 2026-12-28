@@ -17,6 +17,7 @@ use axum::{
 };
 use libsql::params;
 use serde::Deserialize;
+use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_PROVIDERS: usize = 256;
@@ -360,7 +361,7 @@ pub(super) async fn grab(
     client: Option<Extension<RefreshClient>>,
     query: RawQuery,
     input: std::result::Result<Json<Selection>, JsonRejection>,
-) -> Result {
+) -> Result<(StatusCode, Json<Value>)> {
     catalog::no_parameters(query)?;
     let Json(body) = input.map_err(|_| bad())?;
     if body.should_override == Some(true)
@@ -428,10 +429,18 @@ pub(super) async fn grab(
     } else {
         client_selection(&app, body.download_client_id).await?
     };
-    let (_, Json(candidate)) =
+    drop(row);
+    let (_, Json(mut candidate)) =
         search::grab_with_client(context(&app, client)?.0, body.guid, Some(selection))
             .await
-            .map_err(command_error)?;
+            .map_err(|error| {
+                if error.0 == StatusCode::CONFLICT {
+                    grab_refusal(error.1)
+                } else {
+                    command_error(error)
+                }
+            })?;
+    let status = wait_for_grab(&c, &mut candidate).await?;
     // Project only the confirmed native selection. Never reflect forged title,
     // metadata or locator fields from a submitted resource.
     let mut result = receipt(&app, body.indexer_id, &candidate)?;
@@ -453,7 +462,87 @@ pub(super) async fn grab(
         }
         None => {}
     }
-    Ok(Json(result))
+    if status == StatusCode::ACCEPTED {
+        result
+            .as_object_mut()
+            .ok_or_else(unavailable)?
+            .remove("rejected");
+        result["message"] = json!(
+            "Submission is still pending. Repeat this POST with the same selection to check its receipt."
+        );
+    }
+    Ok((status, Json(result)))
+}
+
+fn grab_refusal(reason: &str) -> Failure {
+    let (code, message) = match reason {
+        "target_conflict" => (
+            "target_conflict",
+            "Another download already holds this title or episode. Check Activity.",
+        ),
+        "target_changed" => (
+            "target_changed",
+            "The title or its release rules changed. Search again.",
+        ),
+        "provider_changed" => (
+            "provider_changed",
+            "The indexer or download client changed. Search again.",
+        ),
+        "result_expired" => ("result_expired", "This offer expired. Search again."),
+        "command_conflict" => (
+            "command_conflict",
+            "The selection conflicts with an existing request. Check Activity.",
+        ),
+        "needs_attention" => (
+            "needs_attention",
+            "The client submission is uncertain. Check Activity before trying another grab.",
+        ),
+        "cancelled" => ("cancelled", "The grab was cancelled."),
+        _ => (
+            "grab_rejected",
+            "The release could not be submitted. Check the release and download client in Activity.",
+        ),
+    };
+    Detail(StatusCode::CONFLICT, code, message.into())
+}
+
+// Poll the durable selection only. A slow client may already have accepted the download.
+async fn wait_for_grab(
+    c: &libsql::Connection,
+    candidate: &mut commands::rss::RssCandidate,
+) -> Result<StatusCode> {
+    const WAIT: Duration = Duration::from_secs(3);
+    const POLL: Duration = Duration::from_millis(100);
+    let id = candidate.id.to_string();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match candidate.status.as_str() {
+                "observed" => return Ok(StatusCode::OK),
+                "needs_attention" | "cancelled" => return Err(grab_refusal(&candidate.status)),
+                "rejected" => {
+                    return Err(grab_refusal(
+                        candidate.error_code.as_deref().unwrap_or("grab_rejected"),
+                    ));
+                }
+                "pending" | "prepared" | "submitting" | "reconciling" => (),
+                _ => return Err(unavailable()),
+            }
+            tokio::time::sleep(POLL).await;
+            let row = c
+                .query(
+                    "SELECT status,error_code FROM rss_candidates WHERE id=?",
+                    [id.as_str()],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(missing)?;
+            candidate.status = row.get(0)?;
+            candidate.error_code = row.get(1)?;
+        }
+    })
+    .await
+    .unwrap_or(Ok(StatusCode::ACCEPTED))
 }
 
 async fn issued(c: &libsql::Connection, app: &Application, id: i32, provider: Uuid) -> Result<()> {
