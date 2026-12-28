@@ -881,9 +881,19 @@ async fn queue(
                     item.can_replace = match &item.association {
                         Some(target) if command_id.is_some() && row.get::<bool>(8)? => {
                             let receipt: String = row.get(0)?;
-                            !failures::replaceable(&c, &receipt, target, now()?)
-                                .await?
-                                .is_empty()
+                            let client = RefreshTarget {
+                                provider_id: q.provider_id,
+                                media_type: q.media_type,
+                            };
+                            failures::can_replace(
+                                &c,
+                                &receipt,
+                                target,
+                                client,
+                                provider_revision,
+                                now()?,
+                            )
+                            .await?
                         }
                         _ => false,
                     };
