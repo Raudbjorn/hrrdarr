@@ -576,7 +576,7 @@ async function importExisting(domain) {
   peers.allowLookup(domain);
   await button(row, 'Retry create for Archive').click();
   await row.getByText('Done', { exact: true }).waitFor({ timeout: 30000 });
-  assert.match(await row.innerText(), /1 file\(s\) adopted, 0 removed/);
+  await row.getByText("Scan finished. 1 file added to the library.", { exact: true }).waitFor();
   assert.ok((await readFile(source)).equals(bytes));
 }
 

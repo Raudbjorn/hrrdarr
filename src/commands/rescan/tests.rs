@@ -289,11 +289,13 @@ async fn adoption_measures_files_whose_name_states_no_quality() {
         relative: "Movie (2020).webm".into(),
         absolute: path.clone(),
         size: 1,
+        supported: true,
     };
     let later = Instant::now() + Duration::from_secs(20);
     assert_eq!(
         reconcile_movie(&c, 1, &movie_path, vec![file()], later)
             .await
+            .map(|found| (found.adopted, found.removed))
             .unwrap(),
         (1, 0)
     );
@@ -616,6 +618,7 @@ async fn movie_stale_cleanup_refuses_a_target_or_record_changed_during_the_walk(
     assert_eq!(
         reconcile_movie(&c, 1, &path, Vec::new(), Instant::now())
             .await
+            .map(|found| (found.adopted, found.removed))
             .unwrap(),
         (0, 1)
     );
@@ -845,6 +848,15 @@ async fn does_not_displace_an_episode_that_already_has_a_different_present_file(
     let done = read(&c, created.commands[0].id).await.unwrap();
     assert!(matches!(done.status, RescanStatus::Succeeded));
     // Neither file was touched: the original stays associated, the candidate stays unmatched.
+    // The original's own name says nothing, but the library uses it, so it isn't reported.
+    assert_eq!(done.files_unmatched, Some(1));
+    assert_eq!(
+        done.unmatched_files,
+        [UnmatchedFile {
+            path: "Show.S01E01.1080p.WEB-DL.mkv".into(),
+            reason: UnmatchedReason::EpisodeHasFile,
+        }]
+    );
     assert_eq!(done.files_adopted, Some(0));
     assert_eq!(done.files_removed, Some(0));
     let path: String = c
@@ -899,6 +911,7 @@ async fn cross_series_path_collision_is_left_unmatched() {
     assert!(matches!(done.status, RescanStatus::Succeeded));
     assert_eq!(done.files_adopted, Some(0));
     assert_eq!(done.files_removed, Some(0));
+    assert_eq!(done.unmatched_files[0].reason, UnmatchedReason::OtherTitle);
     let owner: i64 = c
         .query("SELECT series_id FROM episode_files WHERE id=1", ())
         .await
@@ -1244,6 +1257,29 @@ async fn local_daily_and_absolute_files_follow_catalog_rules_and_recover_after_r
             Some(i64::from(expected.is_some())),
             "case {index}"
         );
+        // Every file that provides no episode is reported with what stopped it.
+        let reason = match index {
+            2 | 3 => Some(UnmatchedReason::NamedByDate),
+            4 | 12 => Some(UnmatchedReason::EpisodeNotFound),
+            5 | 8 | 11 => Some(UnmatchedReason::SeveralEpisodes),
+            _ => None,
+        };
+        assert_eq!(
+            done.files_unmatched,
+            Some(i64::from(reason.is_some())),
+            "case {index}"
+        );
+        assert_eq!(
+            done.unmatched_files,
+            reason
+                .map(|reason| UnmatchedFile {
+                    path: (*name).into(),
+                    reason
+                })
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "case {index}"
+        );
         let mut rows = c
             .query(
                 "SELECT season FROM episodes WHERE series_id=? AND episode_file_id IS NOT NULL",
@@ -1347,6 +1383,7 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
         relative: "Show.2020.01.02.mkv".into(),
         absolute: filename.clone(),
         size: 9,
+        supported: true,
     };
     let parsed = parser::parse("Show.2020.01.02", true).unwrap();
     let present = HashSet::from([filename.clone()]);
@@ -1362,14 +1399,14 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
         reconcile_episode_candidate(&c, 1, &path, &walk, &parsed, &present, &empty)
             .await
             .unwrap(),
-        (false, vec![])
+        Candidate::Unmatched(UnmatchedReason::NamedByDate)
     );
     c.execute_batch("UPDATE library_settings SET series_type='daily' WHERE series_id=1;UPDATE episodes SET air_date='2020-01-04' WHERE id=1;UPDATE episodes SET air_date='2020-01-02' WHERE id=2;").await.unwrap();
     assert_eq!(
         reconcile_episode_candidate(&c, 1, &path, &walk, &parsed, &present, &empty)
             .await
             .unwrap(),
-        (true, vec![2])
+        Candidate::Added(vec![2])
     );
     c.execute(
         "UPDATE series SET path=? WHERE id=1",
@@ -1430,7 +1467,7 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
         reconcile_episode_candidate(&c, 1, &path, &walk, &parsed, &present, &empty)
             .await
             .unwrap(),
-        (true, vec![1])
+        Candidate::Added(vec![1])
     );
     // Ordinary multi-episode local names remain all-or-nothing even with scene policy set.
     c.execute_batch("UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1")
@@ -1441,14 +1478,14 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
         reconcile_episode_candidate(&c, 1, &path, &walk, &multi, &present, &empty)
             .await
             .unwrap(),
-        (true, vec![1, 2])
+        Candidate::Added(vec![1, 2])
     );
     let missing = parser::parse("Show.S01E01E03", true).unwrap();
     assert_eq!(
         reconcile_episode_candidate(&c, 1, &path, &walk, &missing, &present, &empty)
             .await
             .unwrap(),
-        (false, vec![])
+        Candidate::Unmatched(UnmatchedReason::EpisodeNotFound)
     );
     // The same atomic rollback contract applies to the pre-existing SxxExx sibling path.
     let single = parser::parse("Show.S01E01", true).unwrap();
@@ -1478,7 +1515,7 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
         local_episode_ids(&c, 1, &Numbering::Absolute { episode: 23 })
             .await
             .unwrap()
-            .is_none()
+            .is_err()
     );
     assert!(
         local_episode_ids(
@@ -1490,7 +1527,7 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
         )
         .await
         .unwrap()
-        .is_none()
+        .is_err()
     );
     assert_eq!(std::fs::read(&filename).unwrap(), b"same-file");
 }
@@ -1522,5 +1559,155 @@ async fn a_movie_under_list_cleanup_is_busy_for_rescans() {
             !busy(&c, MediaDomain::Tv, 7).await.unwrap(),
             "{result}: series never match"
         );
+    }
+}
+
+/// The count covers every unused file, the names stop at a cap, and only the single-command read
+/// carries them.
+#[tokio::test]
+async fn unused_files_are_counted_and_the_first_are_named() {
+    let scratch = Scratch::new();
+    let series = scratch.dir("tv/Show");
+    let movie = scratch.dir("movies/Film (2020)");
+    let db = scratch.database().await;
+    let c = connection(&db).await.unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO series(id,title,path) VALUES(1,'Show','{series}');
+         INSERT INTO movie_metadata(id,title,year) VALUES(1,'Film',2020);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{movie}');"
+    ))
+    .await
+    .unwrap();
+    scratch.dir("tv/Show/Season 1");
+    let total = MAX_UNMATCHED_FILES + 5;
+    for n in 0..total {
+        write_file(&format!("{series}/Season 1/clip {n:03}x.mkv"), b"x");
+    }
+    let done = execute_rescan(&db, 1).await;
+    assert_eq!(done.files_adopted, Some(0));
+    assert_eq!(done.files_unmatched, Some(total as i64));
+    assert_eq!(done.unmatched_files.len(), MAX_UNMATCHED_FILES);
+    assert_eq!(
+        done.unmatched_files[0],
+        UnmatchedFile {
+            path: "Season 1/clip 000x.mkv".into(),
+            reason: UnmatchedReason::NoEpisodeNumber,
+        }
+    );
+    let page = list(
+        State(db.clone()),
+        MediaDomain::Tv,
+        Ok(Query(RescanQuery {
+            status: None,
+            limit: 100,
+            offset: 0,
+        })),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(page.items[0].files_unmatched, Some(total as i64));
+    assert!(page.items[0].unmatched_files.is_empty());
+
+    for name in [
+        "A trailerless clip.mkv",
+        "Film.2020.1080p.mkv",
+        "Film.2020.720p.mkv",
+    ] {
+        write_file(&format!("{movie}/{name}"), b"x");
+    }
+    let batch = create(
+        State(db.clone()),
+        MediaDomain::Movies,
+        Ok(Query(Empty {})),
+        Ok(Json(input(Some(1)))),
+    )
+    .await
+    .unwrap()
+    .1
+    .0;
+    let command = actual_claim(&db, batch.commands[0].id).await;
+    run(&db, command).await.unwrap();
+    let done = read(&c, batch.commands[0].id).await.unwrap();
+    assert_eq!(done.files_adopted, Some(1));
+    let found: Vec<_> = done
+        .unmatched_files
+        .iter()
+        .map(|file| (file.path.as_str(), file.reason))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("A trailerless clip.mkv", UnmatchedReason::NoReleaseYear),
+            ("Film.2020.720p.mkv", UnmatchedReason::MovieHasFile),
+        ]
+    );
+}
+
+/// The reason must not ask for something the name already has, and a video the library does not
+/// take is reported instead of passed over. Its record, if one was imported, stays.
+#[tokio::test]
+async fn unreadable_names_and_formats_are_reported_as_what_they_are() {
+    let scratch = Scratch::new();
+    let series = scratch.dir("tv/Show");
+    let movie = scratch.dir("movies/Film (2020)");
+    let db = scratch.database().await;
+    let c = connection(&db).await.unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO series(id,title,path) VALUES(1,'Show','{series}');
+         INSERT INTO seasons VALUES(1,1,1);
+         INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');
+         INSERT INTO episode_files(id,series_id,path) VALUES(7,1,'{series}/Show.S01E01.wmv');
+         UPDATE episodes SET episode_file_id=7 WHERE id=1;
+         INSERT INTO movie_metadata(id,title,year) VALUES(1,'Film',2020);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{movie}');"
+    ))
+    .await
+    .unwrap();
+    use UnmatchedReason::*;
+    let tv = [
+        ("2024-01-15.mkv", NoTitle),
+        ("S01E01 - Pilot.mkv", NoTitle),
+        ("S01E01.mkv", NoTitle),
+        ("Show - S01E01 - S01E02.mkv", UnclearName),
+        ("Show.S01E02.MOV", UnsupportedFormat),
+        ("clip.mkv", NoEpisodeNumber),
+    ];
+    let movies = [
+        ("4x4 (2019).mkv", UnclearName),
+        ("Film.2020.webm", UnsupportedFormat),
+        ("Film.mkv", NoReleaseYear),
+    ];
+    write_file(&format!("{series}/Show.S01E01.wmv"), b"x");
+    write_file(&format!("{series}/Show.S01E01.srt"), b"x");
+    for (folder, names) in [(&series, &tv[..]), (&movie, &movies[..])] {
+        for (name, _) in names {
+            write_file(&format!("{folder}/{name}"), b"x");
+        }
+    }
+    for (media, expected) in [
+        (MediaDomain::Tv, &tv[..]),
+        (MediaDomain::Movies, &movies[..]),
+    ] {
+        let batch = create(
+            State(db.clone()),
+            media,
+            Ok(Query(Empty {})),
+            Ok(Json(input(Some(1)))),
+        )
+        .await
+        .unwrap()
+        .1
+        .0;
+        let id = batch.commands[0].id;
+        run(&db, actual_claim(&db, id).await).await.unwrap();
+        let done = read(&c, id).await.unwrap();
+        assert_eq!((done.files_adopted, done.files_removed), (Some(0), Some(0)));
+        let found: Vec<_> = done
+            .unmatched_files
+            .iter()
+            .map(|file| (file.path.as_str(), file.reason))
+            .collect();
+        assert_eq!(found, expected);
     }
 }

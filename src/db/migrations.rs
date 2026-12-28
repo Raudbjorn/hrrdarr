@@ -745,4 +745,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "naming_defaults",
         include_str!("../../migrations/0238_naming_defaults.sql"),
     ),
+    (
+        "rescan_unmatched_files",
+        include_str!("../../migrations/0240_rescan_unmatched_files.sql"),
+    ),
 ];

@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { hashFor, importRootHash, type Route } from './routes';
+  import { hashFor, importRootHash, libraryHash, type Route } from './routes';
   import { confirmNewRoot, freeSpace } from './root-usage';
   import { checkRootPage, matchesRoot, validRoot } from './root-readback';
   import type { MediaDomain, RootFolder, UnmappedFolder, LookupResult, RescanCommand, RescanStatus } from './api.generated';
-  import ImportProfile from './ImportProfile.svelte';
+  import ImportReview from './ImportReview.svelte';
+  import UnmatchedFiles from './UnmatchedFiles.svelte';
+  import { choicePatch, defaultChoices, type ImportChoices } from './import-choices';
+  import { rescanText } from './rescan-state';
   import { certainMatch, folderIdentity } from './folder-match';
   import { listRootFolders, getRootFolder, createRootFolder, lookupLibrary, addLibrary, findLibraryByExternalId, createRescanCommand, getRescanCommand, ROOT_FOLDER_PAGE_SIZE } from './api';
 
@@ -28,6 +31,8 @@
     /** A person has searched, chosen, rejected or skipped here, so automatic matching stays away. */
     manual: boolean;
     skipped: boolean;
+    /** The library settings the title is created with. */
+    settings: ImportChoices;
     phase: Phase;
     libraryItemId: number | null;
     createError: string;
@@ -56,8 +61,6 @@
   let rows: Row[] = $state([]);
   let foldersLoading = $state(false), foldersError = $state('');
   let batchRunning = $state(false);
-  // Undefined until the review step has read the profiles; an import then waits for the choice.
-  let profiles = $state<Partial<Record<MediaDomain, number | null>>>({});
 
   let alive = true, rootsVersion = 0, foldersVersion = 0;
   const lastPageOffset = (total: number) => Math.max(0, Math.floor((total - 1) / ROOT_FOLDER_PAGE_SIZE) * ROOT_FOLDER_PAGE_SIZE);
@@ -65,7 +68,7 @@
 
   function freshRow(folder: UnmappedFolder): Row {
     return {
-      key: folder.path, folder, included: false, term: folderIdentity(folder.name, domain).term, matchedByName: false, manual: false, searching: false, searched: false, searchError: '', results: [], choice: null, skipped: false,
+      key: folder.path, folder, included: false, term: folderIdentity(folder.name, domain).term, matchedByName: false, manual: false, searching: false, searched: false, searchError: '', results: [], choice: null, skipped: false, settings: defaultChoices(),
       phase: 'idle', libraryItemId: null, createError: '', rescanId: null, rescanStatus: null, rescanDetail: null, rescanError: '',
     };
   }
@@ -342,7 +345,14 @@
     updateRow(row.key, { included: !row.included });
   }
 
+  function changeSettings(keys: readonly string[], change: Partial<ImportChoices>) {
+    const targets = new Set(keys);
+    rows = rows.map(row => targets.has(row.key) ? { ...row, settings: { ...row.settings, ...change } } : row);
+  }
+
   const importable = $derived(rows.filter(row => row.included && row.choice));
+  // What Start import acts on; a title that exists already keeps the settings it was created with.
+  const pending = $derived(importable.filter(row => row.phase === 'idle' || row.phase === 'create_failed'));
   // Only rows after the first with a given match are flagged: the first will actually be
   // created; later ones sharing its catalogue id will be rejected as duplicates.
   const duplicateRowKeys = $derived.by(() => {
@@ -353,9 +363,6 @@
     }
     return duplicateOf;
   });
-  function isDuplicate(row: Row): boolean {
-    return duplicateRowKeys.has(row.key);
-  }
 
   function schedulePoll() {
     clearTimeout(pollTimer);
@@ -401,7 +408,7 @@
     const row = rows.find(r => r.key === key);
     if (!row || !row.choice) return;
     updateRow(key, { phase: 'creating', createError: '' });
-    const result = await addLibrary(scope, row.choice.external_id, row.folder.path, profiles[scope] ? { quality_profile_id: profiles[scope] } : {});
+    const result = await addLibrary(scope, row.choice.external_id, row.folder.path, choicePatch(scope, $state.snapshot(row.settings)));
     if (!alive || scope !== domain) return;
     if (result.ok) {
       updateRow(key, { phase: 'created', libraryItemId: result.data.id });
@@ -417,7 +424,7 @@
     if (batchRunning) return;
     batchRunning = true; step = 'progress';
     const scope = domain;
-    const targets = rows.filter(row => row.included && row.choice && row.phase === 'idle').map(row => row.key);
+    const targets = pending.map(row => row.key);
     for (const key of targets) {
       if (!alive || scope !== domain) break;
       await createAndRescan(key);
@@ -604,7 +611,7 @@
       {/if}
       <div class="actions">
         <button disabled={switchingLocked} onclick={() => onroute(hashFor('import-existing'))}>Back to root folders</button>
-        <button class="primary" disabled={matching || foldersLoading || importable.length === 0} onclick={() => step = 'summary'}>Review {importable.length} selected folder(s)</button>
+        <button class="primary" disabled={matching || foldersLoading || pending.length === 0} onclick={() => step = 'summary'}>Review {pending.length} selected folder(s)</button>
       </div>
     </div>
   {/if}
@@ -612,28 +619,15 @@
   {#if step === 'summary'}
     <div class="step-body">
       <h2>Review before importing</h2>
-      {#if importable.length === 0}
+      {#if pending.length === 0}
         <p>No folders are matched and included yet.</p>
       {:else}
-        <p>{importable.length} folder(s) will be created in {domain === 'tv' ? 'TV' : 'movie'} library and immediately rescanned for existing files.</p>
-        <table>
-          <thead><tr><th scope="col">Folder</th><th scope="col">Matched title</th></tr></thead>
-          <tbody>
-            {#each importable as row (row.key)}
-              <tr>
-                <td>{row.folder.path}</td>
-                <td>{row.choice!.title} {row.choice!.year ?? ''} <small>{domain === 'tv' ? 'TVDB' : 'TMDB'} {row.choice!.external_id}</small>
-                  {#if isDuplicate(row)}<p role="alert" class="error">Another selected folder matches the same title. Only the first will be created; this one will fail as a duplicate.</p>{/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-        {#key domain}<ImportProfile {domain} preferred={preferredProfiles[domain]} bind:value={profiles[domain]} />{/key}
+        <p>{pending.length} folder(s) will be created in {domain === 'tv' ? 'TV' : 'movie'} library and immediately rescanned for existing files.</p>
+        {#key domain}<ImportReview {domain} rows={pending} duplicates={duplicateRowKeys} preferred={preferredProfiles[domain]} onchange={changeSettings} />{/key}
       {/if}
       <div class="actions">
         <button onclick={() => step = 'folders'}>Back to folder matching</button>
-        <button class="primary" disabled={importable.length === 0 || profiles[domain] === undefined} onclick={runImport}>Start import</button>
+        <button class="primary" disabled={pending.length === 0 || pending.some(row => row.settings.profile === undefined)} onclick={runImport}>Start import</button>
       </div>
     </div>
   {/if}
@@ -655,7 +649,8 @@
               <button disabled={batchRunning} onclick={() => void runSingle(() => retryRescan(row))}>Retry file scan for {row.folder.name}</button>
             {/if}
             {#if row.phase === 'succeeded'}
-              <p>File scan {row.rescanStatus}. {row.rescanDetail?.files_adopted ?? 0} file(s) adopted, {row.rescanDetail?.files_removed ?? 0} removed.</p>
+{#if row.rescanDetail}<p>{rescanText(row.rescanDetail)}</p><UnmatchedFiles command={row.rescanDetail} />{/if}
+              <a href={libraryHash(domain, row.libraryItemId!)}>Open {row.choice!.title}</a>
             {/if}
           </li>
         {/each}
@@ -684,7 +679,5 @@
   .collection{list-style:none;margin:0 0 1rem;padding:0}
   .collection li{border-bottom:1px solid #dce3e9}
   .collection button{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;border:0;border-radius:0;gap:.8rem;padding:1rem .5rem}
-  table{border-collapse:collapse;width:100%;margin-top:.5rem}
-  th,td{padding:.6rem;border-bottom:1px solid #dce3e9;text-align:left;vertical-align:top}
   @media(max-width:700px){.import-existing{padding:1rem}}
 </style>
