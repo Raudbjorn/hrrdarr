@@ -671,7 +671,8 @@ CREATE TABLE health_checks (
  reason TEXT CHECK(reason IS NULL OR (typeof(reason)='text' AND length(CAST(reason AS BLOB)) BETWEEN 1 AND 128)),
  message TEXT CHECK(message IS NULL OR (typeof(message)='text' AND length(CAST(message AS BLOB)) BETWEEN 1 AND 4096)),
  wiki_url TEXT CHECK(wiki_url IS NULL OR (typeof(wiki_url)='text' AND length(CAST(wiki_url AS BLOB)) BETWEEN 1 AND 2048)),
- compatibility_type TEXT NOT NULL CHECK(typeof(compatibility_type)='text' AND length(CAST(compatibility_type AS BLOB)) BETWEEN 1 AND 128),
+ compatibility_type TEXT NOT NULL CHECK(typeof(compatibility_type)='text' AND length(CAST(compatibility_type AS BLOB)) BETWEEN 1 AND 128), valid_generation INTEGER CHECK(valid_generation IS NULL OR
+ (typeof(valid_generation)='integer' AND valid_generation BETWEEN 0 AND generation AND observed_generation IS NOT NULL)),
  PRIMARY KEY(scope,check_key),
  CHECK((pending_reasons=0 AND due_at IS NULL) OR (pending_reasons>0 AND due_at IS NOT NULL)),
  CHECK(observed_generation IS NULL OR observed_generation<=generation),
@@ -1266,7 +1267,8 @@ CREATE TABLE metadata_refresh_commands (
  started_at INTEGER CHECK(started_at IS NULL OR (typeof(started_at)='integer' AND started_at BETWEEN 0 AND 9007199254740991)),
  completed_at INTEGER CHECK(completed_at IS NULL OR (typeof(completed_at)='integer' AND completed_at BETWEEN 0 AND 9007199254740991)),
  error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','storage_error','metadata_not_found','metadata_unavailable','metadata_busy','metadata_rate_limited','invalid_metadata_response','target_changed','metadata_conflict')),
- records_updated INTEGER NOT NULL DEFAULT 0 CHECK(typeof(records_updated)='integer' AND records_updated BETWEEN 0 AND 11001),
+ records_updated INTEGER NOT NULL DEFAULT 0 CHECK(typeof(records_updated)='integer' AND records_updated BETWEEN 0 AND 11001), response_too_large INTEGER NOT NULL DEFAULT 0
+    CHECK(response_too_large = 0 OR (response_too_large = 1 AND status='failed' AND error_code IS 'invalid_metadata_response')),
  CHECK((name='refresh_series' AND media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL AND metadata_id IS NULL) OR (name='refresh_movie' AND media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL AND metadata_id IS NOT NULL)),
  CHECK((status IN ('queued','running','retry_wait') AND completed_at IS NULL) OR (status IN ('succeeded','failed','cancelled') AND completed_at IS NOT NULL)),
  CHECK(status!='queued' OR (attempts=0 AND started_at IS NULL)),
@@ -3178,9 +3180,9 @@ END;
 CREATE TRIGGER credential_health_rotate AFTER UPDATE OF revision ON application_credentials
 WHEN NEW.revision<>OLD.revision BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
-   SELECT 1 FROM health_checks WHERE check_key='api_key' AND (NEW.application='native' OR scope=CASE NEW.application WHEN 'sonarr' THEN 'tv' ELSE 'movies' END) AND generation=9007199254740991);
+   SELECT 1 FROM health_checks WHERE scope='system' AND check_key='api_key' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
- WHERE check_key='api_key' AND (NEW.application='native' OR scope=CASE NEW.application WHEN 'sonarr' THEN 'tv' ELSE 'movies' END) AND generation<9007199254740991;
+ WHERE scope='system' AND check_key='api_key' AND generation<9007199254740991;
 END;
 CREATE TRIGGER custom_filter_limit BEFORE INSERT ON custom_filters
 WHEN (SELECT count(*) FROM custom_filters WHERE media_type = NEW.media_type) >= 256
@@ -4997,9 +4999,9 @@ BEGIN
 END;
 CREATE TRIGGER reset_health_consumed AFTER DELETE ON administrator_reset BEGIN
  UPDATE health_lifecycle SET schedule_error='health_invariant' WHERE id=1 AND EXISTS(
-   SELECT 1 FROM health_checks WHERE scope='tv' AND check_key='password_reset_token' AND generation=9007199254740991);
+   SELECT 1 FROM health_checks WHERE scope='system' AND check_key='password_reset_token' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
- WHERE scope='tv' AND check_key='password_reset_token' AND generation<9007199254740991;
+ WHERE scope='system' AND check_key='password_reset_token' AND generation<9007199254740991;
 END;
 CREATE TRIGGER retire_custom_formats_id AFTER DELETE ON custom_formats WHEN OLD.id > 0 BEGIN
     INSERT INTO retired_resource_ids(resource, high_water) VALUES ('custom_formats', OLD.id)
