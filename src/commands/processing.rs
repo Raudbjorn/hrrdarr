@@ -253,13 +253,13 @@ impl ProcessingStatus {
     }
 }
 const COLUMNS: &str = concat!(
-    "d.candidate_id,r.media_type,r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id ORDER BY episode_id)),r.client_id,r.client_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1),",
+    "d.candidate_id,r.media_type,r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id ORDER BY episode_id)),r.client_id,r.tracking_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1),",
     names::target_name_sql!(
         "r.movie_id",
         "IN (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id)"
     )
 );
-const FROM: &str = "download_processing d JOIN rss_candidates r ON r.id=d.candidate_id LEFT JOIN rss_candidate_imports i ON i.candidate_id=r.id LEFT JOIN import_journal j ON j.operation_id=i.operation_id";
+const FROM: &str = "download_processing d JOIN tracked_downloads r ON r.id=d.candidate_id LEFT JOIN rss_candidate_imports i ON i.candidate_id=r.id LEFT JOIN import_journal j ON j.operation_id=i.operation_id";
 fn positive(value: i64) -> Result<i64> {
     if (1..=MAX_REVISION).contains(&value) {
         Ok(value)
@@ -569,7 +569,7 @@ pub(crate) async fn requeue_mapping_blocked(
     media: MediaDomain,
     host: &str,
 ) -> Result<()> {
-    let mut rows = c.query("SELECT d.candidate_id,p.revision,v.endpoint FROM download_processing d JOIN rss_candidates r ON r.id=d.candidate_id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id WHERE d.status='blocked' AND d.error_code IN ('path_mapping_missing','path_mapping_changed') AND r.media_type=? AND r.status='observed' AND p.enabled=1 AND p.provider_revision=r.client_revision AND v.enabled=1 AND v.revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id) ORDER BY d.created_at DESC,d.candidate_id DESC LIMIT 100",[domain(media)]).await?;
+    let mut rows = c.query("SELECT d.candidate_id,p.revision,v.endpoint FROM download_processing d JOIN tracked_downloads r ON r.id=d.candidate_id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id WHERE d.status='blocked' AND d.error_code IN ('path_mapping_missing','path_mapping_changed') AND r.media_type=? AND r.status='observed' AND p.enabled=1 AND p.provider_revision=r.tracking_revision AND v.enabled=1 AND v.revision=r.tracking_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id) ORDER BY d.created_at DESC,d.candidate_id DESC LIMIT 100",[domain(media)]).await?;
     let mut waiting = Vec::new();
     while let Some(row) = rows.next().await? {
         let endpoint = row.get::<String>(2)?;
@@ -621,7 +621,7 @@ async fn process(
         }
         let mut rows = Vec::new();
         for id in input.receipt_ids {
-            let valid=tx.query("SELECT 1 FROM rss_candidates WHERE id=? AND status='observed' AND client_id=? AND client_revision=? AND media_type=? AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=rss_candidates.id)",params![id.to_string(),input.provider_id.to_string(),input.provider_revision,domain(input.media_type)]).await?.next().await?.is_some();
+            let valid=tx.query("SELECT 1 FROM tracked_downloads WHERE id=? AND status='observed' AND client_id=? AND tracking_revision=? AND media_type=? AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=tracked_downloads.id)",params![id.to_string(),input.provider_id.to_string(),input.provider_revision,domain(input.media_type)]).await?.next().await?.is_some();
             if !valid { return Err(Error(StatusCode::CONFLICT,"invalid_processing_receipt")); }
             // A scan-reserved receipt is retried only through coverage-aware scan authority.
             if scan_reserved(&tx,id).await? || tx.query("SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=? AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=downloaded_scan_commands.candidate_id)",[id.to_string()]).await?.next().await?.is_some() { return Err(reserved_by_scan()); }
@@ -732,7 +732,7 @@ pub(super) async fn observe(
         return Ok(());
     }
     for item in items.iter().filter(|item| item.completed) {
-        c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at) SELECT r.id,p.revision,'queued',?,?,? FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed' AND r.client_id=? AND r.client_revision=? AND r.media_type=? AND r.observed_hash=? AND p.enabled=1 AND p.provider_revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)",params![timestamp,timestamp,timestamp,scope.provider_id.to_string(),revision,domain(scope.media_type),item.hash.clone()]).await?;
+        c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at) SELECT r.id,p.revision,'queued',?,?,? FROM tracked_downloads r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed' AND r.client_id=? AND r.tracking_revision=? AND r.media_type=? AND r.observed_hash=? AND p.enabled=1 AND p.provider_revision=r.tracking_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)",params![timestamp,timestamp,timestamp,scope.provider_id.to_string(),revision,domain(scope.media_type),item.hash.clone()]).await?;
     }
     Ok(())
 }

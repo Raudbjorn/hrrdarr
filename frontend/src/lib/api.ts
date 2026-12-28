@@ -13,6 +13,7 @@ import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, Libra
 import type { IndexerOptions, ProviderDraftInput, ProviderDraftResult } from './api.generated';
 import type { FilesystemContents, FilesystemType, LibraryBulk, LibraryEditor, LibraryQuery, LibraryUpdate, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
+import type { ReleaseProfileTermProblem } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
 import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
 import type { DownloadedScanInput, DownloadedScanCommand, DownloadedScanQuery, DownloadedScanChildQuery, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanChildMember, ScanMemberQuery } from './api.generated';
@@ -28,7 +29,13 @@ export const appAddress = (): string => `${location.origin}${appBase()}/`;
 
 
 export type SettingsWriteState = 'idle' | 'busy' | 'uncertain';
-export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; status?: number };
+export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; status?: number; term?: ReleaseProfileTermProblem };
+/** Which submitted release-profile term an error is about. */
+function termOf(error: unknown): { term?: ReleaseProfileTermProblem } {
+  const term = error && typeof error === 'object' && 'term' in error ? error.term as Partial<ReleaseProfileTermProblem> | null : null;
+  return term && (term.list === 'required' || term.list === 'ignored') && Number.isSafeInteger(term.index) && term.index! >= 0
+    ? { term: { list: term.list, index: term.index! } } : {};
+}
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -181,7 +188,7 @@ async function send<T>(path: string, init: RequestInit, method: string | undefin
       const message = typeof error === 'string' ? error :
         error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message :
         `API request failed (${response.status}).`;
-      return { ok: false, error: message, ...(native ? { status: response.status, ...(error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? { code: error.code } : {}) } : {}) };
+      return { ok: false, error: message, ...(native ? { status: response.status, ...(error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? { code: error.code } : {}), ...termOf(error) } : {}) };
     }
     return { ok: true, data: data as T };
   } catch (error) {
@@ -744,7 +751,7 @@ export async function readDownloadHandling(providerId?: string): Promise<Result<
 }
 
 // Native health is scoped by registry identity, never by a synthetic media ID.
-import type { HealthScope, HealthSnapshot, HealthAdmission, HealthCommand, HealthTransitions, CommandStatus } from './api.generated';
+import type { HealthScope, HealthSnapshot, HealthAdmission, HealthSelectionToken, HealthCommand, HealthTransitions, CommandStatus } from './api.generated';
 const healthScope = (scope:HealthScope) => ['all','tv','movies','system'].includes(scope);
 const healthOffset = (value:number,max:number) => Number.isSafeInteger(value)&&value>=0&&value<=max;
 const invalidHealth = <T>():Promise<Result<T>> => Promise.resolve({ok:false,error:'Invalid health scope, identifier or pagination.'});
@@ -806,6 +813,19 @@ export async function getHealthOverview(scope:HealthScope):Promise<Result<Health
 }
 export function healthRequestObserved(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):boolean {
   return !!observation&&observation.epoch===epoch&&admission.selection.every(token=>observation.checks.some(check=>healthIdentity(check.identity)===healthIdentity(token.identity)&&check.observed_generation!==null&&check.observed_generation>=token.generation&&check.observed_epoch===epoch&&check.evaluation==='current'&&!check.last_error));
+}
+/** Counts the checks of a request that still wait, and those that ended without a result. */
+export function healthRequestProgress(admission:HealthAdmission,observation:HealthRequestObservation|null,epoch:string):{waiting:number;failed:HealthSelectionToken[]} {
+  let waiting=0;
+  const failed:HealthSelectionToken[]=[];
+  for(const token of admission.selection) {
+    if(healthRequestObserved({...admission,selection:[token]},observation,epoch))continue;
+    const check=observation?.epoch===epoch?observation.checks.find(item=>healthIdentity(item.identity)===healthIdentity(token.identity)):undefined;
+    // A retry keeps the pending bits, so an error without them is final for this request.
+    if(check?.last_error&&check.pending_reasons===0)failed.push(token);
+    else waiting++;
+  }
+  return {waiting,failed};
 }
 export const createHealthCommand = (scope:HealthScope) => healthScope(scope)?request<HealthAdmission>('/api/v1/health/commands',{scope,priority:'normal'},'POST',true):invalidHealth<HealthAdmission>();
 export const listHealthCommands = (scope:HealthScope='all',offset=0,status:CommandStatus|''='') => {

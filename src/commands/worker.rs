@@ -1223,7 +1223,11 @@ mod tests {
         }
         let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         let tv = path.join("tv").to_str().unwrap().to_owned();
-        let source = path.join("downloads/media").to_str().unwrap().to_owned();
+        let source = path
+            .join("downloads/media.mkv")
+            .to_str()
+            .unwrap()
+            .to_owned();
         let dest = path.join("tv/media.mkv").to_str().unwrap().to_owned();
         std::fs::write(&source, b"kind7-deferral-content").unwrap();
         let c = connection(&db).await.unwrap();

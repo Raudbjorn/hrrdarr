@@ -677,4 +677,12 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "scan_multiple_owners",
         include_str!("../../migrations/0180_scan_multiple_owners.sql"),
     ),
+    (
+        "season_folder_health",
+        include_str!("../../migrations/0181_season_folder_health.sql"),
+    ),
+    (
+        "client_tracking",
+        include_str!("../../migrations/0182_client_tracking.sql"),
+    ),
 ];

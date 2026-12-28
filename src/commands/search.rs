@@ -231,11 +231,11 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
     let stored = c
         .query(
             "SELECT captured_target_json,
-                 NOT EXISTS (SELECT 1 FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id
+                 NOT EXISTS (SELECT 1 FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
                    LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
                    WHERE f.command_id=search_commands.id AND CASE WHEN f.recovery_action='retry'
                      THEN p.revision IS NOT f.recovery_policy_revision
-                     ELSE (p.provider_revision=r.client_revision AND p.revision=f.policy_revision AND p.retry=1) IS NOT TRUE END),
+                     ELSE (p.provider_revision=r.tracking_revision AND p.revision=f.policy_revision AND p.retry=1) IS NOT TRUE END),
                  EXISTS (SELECT 1 FROM download_failures WHERE command_id=search_commands.id),
                  EXISTS (SELECT 1 FROM wanted_tv_scopes WHERE command_id=search_commands.id)
                FROM search_commands WHERE id=?",

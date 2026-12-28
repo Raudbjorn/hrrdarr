@@ -138,7 +138,7 @@ pub(super) async fn resolve(
     // (client, observed hash) is unique across domains, so this is the only possible receipt.
     let Some(row) = c
         .query(
-            "SELECT r.id,r.media_type,r.status,r.client_revision,v.enabled,v.revision,EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) FROM rss_candidates r JOIN providers v ON v.id=r.client_id WHERE r.client_id=? AND r.observed_hash=?",
+            "SELECT r.id,r.media_type,r.status,r.tracking_revision,v.enabled,v.revision,EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) FROM tracked_downloads r JOIN providers v ON v.id=r.client_id WHERE r.client_id=? AND r.observed_hash=?",
             params![provider.clone(), remote.clone()],
         )
         .await?

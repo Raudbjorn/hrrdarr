@@ -1277,6 +1277,71 @@ async fn target_identity_is_checked_again_after_remote_preparation() {
 }
 
 #[tokio::test]
+async fn late_observation_does_not_inherit_a_bulk_tag_edit() {
+    for tv in [true, false] {
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("hrrdarr-late-observation-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir(&scratch.0).unwrap();
+        let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+        seed(&db).await;
+        let remote_state = Arc::new(Remote::default());
+        remote_state.mode.store(4, Ordering::SeqCst);
+        let (remote_base, remote_server) = serve(
+            axum::Router::new()
+                .fallback(remote)
+                .with_state(remote_state.clone()),
+        )
+        .await;
+        let (base, server, client) = app(db.clone()).await;
+        let (indexer, download) = providers(&base, &remote_base).await;
+        let runtime = commands::start(db.clone(), client).await.unwrap();
+        let intent = input(&indexer, &download, tv, "automatic");
+        let (code, command) = request(&base, "POST", "/api/v1/search/commands", intent).await;
+        assert_eq!(code, 202, "{command}");
+        tokio::time::timeout(Duration::from_secs(15), remote_state.started.notified())
+            .await
+            .expect("client accepted selected submission before losing reply");
+        let (_, page) = request(&base, "GET", "/api/v1/rss/candidates", Value::Null).await;
+        let receipt = page["items"][0].clone();
+        assert_eq!(receipt["status"], "submitting");
+        // The peer has accepted the transfer, but no observation exists at edit time.
+        let c = db.connect().await.unwrap();
+        let media = if tv { "tv" } else { "movies" };
+        c.execute(
+            "INSERT INTO tags(id,media_type,label) VALUES(91,?,'late')",
+            [media],
+        )
+        .await
+        .unwrap();
+        let patch = json!({"media_type":media,"kind":"download_client","items":[{"id":download["id"],"revision":1}],"changes":{"tags":{"mode":"add","ids":[91]}}});
+        let (code, body) = request(&base, "PUT", "/api/v1/providers/bulk", patch).await;
+        assert_eq!(code, 200, "{body}");
+        let id = receipt["id"].as_str().unwrap();
+        // Force the late observation at the DB boundary while the reply is held.
+        // Releasing HTTP first can instead stop reconciliation on provider_changed.
+        let hash = remote_state.adds.lock().unwrap()[0].clone();
+        assert_eq!(c.execute("UPDATE rss_candidates SET status='observed',observed_hash=?,error_code=NULL,not_before=NULL WHERE id=? AND status='submitting'", [hash.as_str(),id]).await.unwrap(),1);
+        remote_state.release.notify_one();
+        let row = c
+            .query(
+                "SELECT tracking_revision FROM tracked_downloads WHERE id=?",
+                [id],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 1);
+        runtime.shutdown().await;
+        server.stop().await;
+        remote_server.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn interrupted_selected_submission_reopens_and_only_reconciles() {
     for tv in [true, false] {
         let scratch = Scratch(std::env::temp_dir().join(format!(
@@ -1471,7 +1536,10 @@ async fn movie_language_policy_is_enforced_at_search_and_grab() {
     let (base, server, client) = app(db.clone()).await;
     let (indexer, download) = providers(&base, &remote_base).await;
     let runtime = commands::start(db.clone(), client).await.unwrap();
-    for language in [-2, 1, -1] {
+    c.execute("UPDATE movie_metadata SET original_language=1", ())
+        .await
+        .unwrap();
+    for language in [57, 2, -1] {
         c.execute(
             "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
             [language],
@@ -1494,8 +1562,7 @@ async fn movie_language_policy_is_enforced_at_search_and_grab() {
                 offer["decision"]["disposition"],
                 if language == -1 { "accept" } else { "reject" }
             );
-            // These filenames have no audio evidence: real language matching now
-            // reports a mismatch instead of the former blanket unsupported guard.
+            // These filenames name no language, so they count as the movie's own, English.
             assert_eq!(
                 offer["decision"]["reasons"]
                     .as_array()
@@ -1513,7 +1580,7 @@ async fn movie_language_policy_is_enforced_at_search_and_grab() {
             continue;
         }
         // A previously accepted Any offer cannot bypass a newly restrictive policy.
-        for restrictive in [-2, 1] {
+        for restrictive in [57, 2] {
             c.execute(
                 "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
                 [restrictive],

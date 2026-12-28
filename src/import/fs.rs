@@ -998,6 +998,21 @@ impl OldFile {
         )?;
         Ok(dir)
     }
+    /// Removes the recovery directory after its original went to the recycle bin. Anything else
+    /// put in it stays, and so does the directory.
+    pub(super) fn remove_recovery_directory(&self, checkpoint: &Retirement) -> Result<()> {
+        (|| {
+            self.recovery_directory(checkpoint)?;
+            let parent = self.parent(PathRole::Retirement)?;
+            match fs::unlinkat(&parent, self.quarantine_name.as_str(), AtFlags::REMOVEDIR) {
+                Ok(()) | Err(rustix::io::Errno::NOTEMPTY | rustix::io::Errno::EXIST) => {
+                    sync(&parent)
+                }
+                Err(e) => Err(io(e)),
+            }
+        })()
+        .map_err(|e: Error| e.at(PathRole::Retirement))
+    }
     pub(super) fn retire(&self, checkpoint: &Retirement) -> Result<()> {
         (|| {
             let dir = self.recovery_directory(checkpoint)?;

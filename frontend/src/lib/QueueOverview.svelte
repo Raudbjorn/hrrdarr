@@ -4,13 +4,14 @@
   import SavedViews from './SavedViews.svelte';
   import {savedQueueView, type QueueView} from './saved-views';
   import { failurePolicy, markQueueFailed, getQueueSnapshot, listQueueClients, processDownloads } from './api';
-  import type { MediaDomain, QueueObservation, QueueSnapshot } from './api.generated';
+  import type { MediaDomain, QueueObservation, QueueSnapshot, RefreshSchedule } from './api.generated';
   import { hashFor, receiptHash } from './routes';
   import { targetLabel } from './target-label';
 
   type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'>;
   type Scope = RefreshScope & { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
-  let { providerVersion, clientControls, disabled, onrefresh }: {
+  let { schedules, providerVersion, clientControls, disabled, onrefresh }: {
+    schedules: RefreshSchedule[];
     providerVersion: number;
     clientControls: Snippet<[QueueSnapshot, QueueObservation, string, boolean]>;
     disabled: boolean;
@@ -163,6 +164,9 @@
         <button type="button" disabled={disabled || busy || marking} aria-label={`Refresh ${scope.media} downloads for ${scope.name}`}
           onclick={() => onrefresh(scope)}>Refresh {scope.media} downloads</button>
       </header>
+      {#if schedules.some(s=>s.target.provider_id===scope.target.provider_id&&s.target.media_type===scope.domain&&!s.enabled&&s.error_code==='provider_changed')}
+        <p role="alert">{label}: Automatic refresh stopped because the client settings changed. Review and save the refresh schedule to resume observation.</p>
+      {/if}
       {#if scope.error}<p role="alert">{label} unavailable: {scope.error}</p>
       {:else if !snapshot}<p>{label}: no successful observation yet.</p>
       {:else}

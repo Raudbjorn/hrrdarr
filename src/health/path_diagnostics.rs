@@ -9,10 +9,10 @@ use libsql::{Connection, TransactionBehavior, params};
 use serde_json::Value;
 use std::{io::Read, path::Path, time::Duration};
 
-const JOURNAL_QUERY: &str = "SELECT substr(CAST(j.operation_id AS BLOB),1,37),substr(CAST(j.path_failure_code AS BLOB),1,65),substr(CAST(j.error_code AS BLOB),1,65),substr(CAST(j.plan_json AS BLOB),1,16385),substr(CAST(i.provenance_json AS BLOB),1,16385),substr(CAST(j.phase AS BLOB),1,17),EXISTS(SELECT 1 FROM scan_import_facts f WHERE f.operation_id=j.operation_id),EXISTS(SELECT 1 FROM scan_import_facts f JOIN downloaded_scan_children c ON c.id=f.child_id AND c.command_id=f.command_id AND c.operation_id=f.operation_id JOIN downloaded_scan_commands p ON p.id=f.command_id WHERE f.operation_id=j.operation_id AND p.media_type=CASE o.media_type WHEN 'episode' THEN 'tv' WHEN 'movie' THEN 'movies' END AND i.operation_id IS NULL) FROM import_journal j JOIN operations o ON o.id=j.operation_id LEFT JOIN rss_candidate_imports i ON i.operation_id=j.operation_id WHERE j.phase!='complete' AND (j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL OR j.phase!='preview') AND o.media_type=? AND (i.candidate_id IS NULL OR EXISTS(SELECT 1 FROM rss_candidates r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=i.candidate_id AND p.enabled=1 AND p.revision=r.client_revision AND ((o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id) OR (o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN episodes ep ON ep.id=e.episode_id WHERE e.candidate_id=r.id AND e.episode_id=o.episode_id AND ep.series_id=r.series_id))))) ORDER BY j.operation_id LIMIT 1025";
+const JOURNAL_QUERY: &str = "SELECT substr(CAST(j.operation_id AS BLOB),1,37),substr(CAST(j.path_failure_code AS BLOB),1,65),substr(CAST(j.error_code AS BLOB),1,65),substr(CAST(j.plan_json AS BLOB),1,16385),substr(CAST(i.provenance_json AS BLOB),1,16385),substr(CAST(j.phase AS BLOB),1,17),EXISTS(SELECT 1 FROM scan_import_facts f WHERE f.operation_id=j.operation_id),EXISTS(SELECT 1 FROM scan_import_facts f JOIN downloaded_scan_children c ON c.id=f.child_id AND c.command_id=f.command_id AND c.operation_id=f.operation_id JOIN downloaded_scan_commands p ON p.id=f.command_id WHERE f.operation_id=j.operation_id AND p.media_type=CASE o.media_type WHEN 'episode' THEN 'tv' WHEN 'movie' THEN 'movies' END AND i.operation_id IS NULL) FROM import_journal j JOIN operations o ON o.id=j.operation_id LEFT JOIN rss_candidate_imports i ON i.operation_id=j.operation_id WHERE j.phase!='complete' AND (j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL OR j.phase!='preview') AND o.media_type=? AND (i.candidate_id IS NULL OR EXISTS(SELECT 1 FROM tracked_downloads r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=i.candidate_id AND p.enabled=1 AND p.revision=r.tracking_revision AND ((o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id) OR (o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN episodes ep ON ep.id=e.episode_id WHERE e.candidate_id=r.id AND e.episode_id=o.episode_id AND ep.series_id=r.series_id))))) ORDER BY j.operation_id LIMIT 1025";
 // Start with the ordered partial index of unresolved receipts. Otherwise the
 // failed-release media index can drive a scan and sort of all historical candidates.
-const RECEIPT_QUERY: &str = "SELECT substr(CAST(d.reasons_json AS BLOB),1,8193),substr(CAST(d.error_code AS BLOB),1,65),d.total_preflight_attempts,substr(CAST(d.status AS BLOB),1,17) FROM download_processing d INDEXED BY download_processing_path_unresolved CROSS JOIN rss_candidates r ON r.id=d.candidate_id JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE d.status NOT IN ('imported','cancelled') AND r.media_type=? AND p.enabled=1 AND p.revision=r.client_revision AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=d.candidate_id AND (j.phase!='preview' OR j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL)) ORDER BY d.candidate_id LIMIT 1025";
+const RECEIPT_QUERY: &str = "SELECT substr(CAST(d.reasons_json AS BLOB),1,8193),substr(CAST(d.error_code AS BLOB),1,65),d.total_preflight_attempts,substr(CAST(d.status AS BLOB),1,17) FROM download_processing d INDEXED BY download_processing_path_unresolved CROSS JOIN tracked_downloads r ON r.id=d.candidate_id JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE d.status NOT IN ('imported','cancelled') AND r.media_type=? AND p.enabled=1 AND p.revision=r.tracking_revision AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=d.candidate_id AND (j.phase!='preview' OR j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL)) ORDER BY d.candidate_id LIMIT 1025";
 
 /// Downloaded-scan source cleanup: only running parents can hold a pending removal intent, so
 /// the 1024-command pool bounds this read (status-prefixed `downloaded_scan_ready` index).
@@ -175,6 +175,33 @@ fn receipt_marker(code: &str) -> Result<Option<Finding>> {
             anchor: "remote-path-import-failed",
         })),
         other => path_code(other, true).map(Some),
+    }
+}
+/// A receipt's own error when it carries no measured path cause. The codes are the closed set of
+/// `download_processing.error_code`; only some of them say anything about paths.
+fn receipt_error(code: &str) -> Result<Option<Finding>> {
+    match code {
+        "path_mapping_missing"
+        | "path_mapping_changed"
+        | "source_unavailable"
+        | "import_failed"
+        | "import_conflict" => Ok(Some(GENERIC)),
+        // Decisions about the release, the client's own state, and work that is retried.
+        "quality_rejected"
+        | "target_changed"
+        | "unsupported_download"
+        | "ambiguous_files"
+        | "invalid_download_files"
+        | "processing_disabled"
+        | "provider_changed"
+        | "download_not_complete"
+        | "download_failed"
+        | "download_unavailable"
+        | "download_timeout"
+        | "import_busy"
+        | "interrupted"
+        | "storage_error" => Ok(None),
+        _ => Err("check_failed"),
     }
 }
 fn receipt_reasons(raw: &str) -> Result<(bool, Option<Finding>)> {
@@ -414,20 +441,7 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
             }
             match diagnosed {
                 Some(finding) => Ok(Some(finding)),
-                None if matches!(
-                    error.as_deref(),
-                    Some(
-                        "path_mapping_missing"
-                            | "path_mapping_changed"
-                            | "source_unavailable"
-                            | "import_failed"
-                            | "import_conflict"
-                    )
-                ) =>
-                {
-                    Ok(Some(GENERIC))
-                }
-                None => Err("check_failed"),
+                None => receipt_error(error.as_deref().ok_or("check_failed")?),
             }
         })();
         evidence.record(result);
@@ -798,6 +812,23 @@ mod tests {
             malformed[field] = value;
             assert!(valid_plan(&malformed.to_string()).is_err());
         }
+    }
+    #[test]
+    fn every_stored_receipt_error_is_classified() {
+        let schema = include_str!("../../docs/architecture/schema.snapshot.sql");
+        let table = &schema[schema.find("CREATE TABLE download_processing (").unwrap()..];
+        let list = &table[table.find("error_code IN (").unwrap() + "error_code IN (".len()..];
+        let codes: Vec<_> = list[..list.find(')').unwrap()]
+            .split(',')
+            .map(|code| code.trim().trim_matches('\''))
+            .collect();
+        assert!(codes.len() > 15, "{codes:?}");
+        for code in codes {
+            assert!(receipt_error(code).is_ok(), "{code}");
+        }
+        assert!(receipt_error("quality_rejected").unwrap().is_none());
+        assert!(receipt_error("path_mapping_missing").unwrap().is_some());
+        assert_eq!(receipt_error("unknown_code").err(), Some("check_failed"));
     }
     #[test]
     fn marker_validation_never_hides_corrupt_evidence() {
