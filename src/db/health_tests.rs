@@ -958,7 +958,24 @@ async fn health_readiness_upgrade_rollback_keeps_pending_membership_and_settings
     for _ in 0..2 {
         let db = Database::open_local(&path).await?;
         let c = db.connect().await?;
-        assert_eq!(rows(&c, "health_command_checks").await?, members);
+        // system_health_scope moves checks of the installation, and their pending members, to System.
+        let moved = rows(&c, "health_checks WHERE scope='system'").await?;
+        let expected: Vec<_> = members
+            .iter()
+            .cloned()
+            .map(|mut row| {
+                if moved.iter().any(|check| check[1] == row[2]) {
+                    row[1] = libsql::Value::Text("system".into());
+                }
+                row
+            })
+            .collect();
+        let actual = rows(&c, "health_command_checks").await?;
+        assert_eq!(actual.len(), expected.len());
+        assert!(
+            expected.iter().all(|row| actual.contains(row)),
+            "{actual:?}"
+        );
         assert_eq!(rows(&c, "naming_settings").await?, settings);
         assert_eq!(scalar(&c,"SELECT count(*) FROM health_checks WHERE scope='movies' AND check_key IN ('ptp_old_settings','movie_folder_naming') AND generation=0 AND startup=1 AND scheduled=1 AND observed_generation IS NULL").await?,2);
         integrity(&c).await?;

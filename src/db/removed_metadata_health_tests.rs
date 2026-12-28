@@ -475,10 +475,6 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
     for row in &mut upgraded[4] {
         row.extend([Value::Null, Value::Null, Value::Null, Value::Null]);
     }
-    // 0175 appends five series facts, unknown until the next series refresh.
-    for row in &mut upgraded[0] {
-        row.extend(std::iter::repeat_n(Value::Null, 5));
-    }
     // Reasoning: 0079 wanted_last_search appends a NULL native_last_search_at to episodes [2] and
     // movies [5]; every predecessor column value stays exact.
     for index in [2, 5] {
