@@ -414,7 +414,8 @@ CREATE TABLE download_processing_policies (
  provider_revision INTEGER NOT NULL CHECK(typeof(provider_revision)='integer' AND provider_revision BETWEEN 1 AND 9007199254740991),
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  enabled INTEGER NOT NULL CHECK(typeof(enabled)='integer' AND enabled IN (0,1)),
- mode TEXT NOT NULL CHECK(mode IN ('copy','hardlink')), enabled_override INTEGER CHECK(enabled_override IS NULL OR (typeof(enabled_override)='integer' AND enabled_override IN (0,1))),
+ mode TEXT NOT NULL CHECK(mode IN ('copy','hardlink')), enabled_override INTEGER CHECK(enabled_override IS NULL OR (typeof(enabled_override)='integer' AND enabled_override IN (0,1))), mode_override TEXT
+ CHECK(mode_override IS NULL OR mode_override IN ('copy','hardlink','move')),
  PRIMARY KEY(provider_id,media_type)
 );
 CREATE TABLE download_refresh_schedules (
@@ -535,7 +536,8 @@ CREATE TABLE downloaded_scan_commands (
  cleanup_json TEXT CHECK(cleanup_json IS NULL OR (typeof(cleanup_json)='text' AND length(CAST(cleanup_json AS BLOB)) BETWEEN 1 AND 4096 AND instr(cleanup_json,char(0))=0)) CHECK(cleanup_json IS NULL OR (json_valid(cleanup_json) AND json_type(cleanup_json)='object')),
  cleanup_resume_generation INTEGER NOT NULL DEFAULT 0 CHECK(typeof(cleanup_resume_generation)='integer' AND cleanup_resume_generation BETWEEN 0 AND 9007199254740991),
  cleanup_resume_requested INTEGER NOT NULL DEFAULT 0 CHECK(typeof(cleanup_resume_requested)='integer' AND cleanup_resume_requested BETWEEN 0 AND 1), client_files_json TEXT CHECK(client_files_json IS NULL OR
-    (typeof(client_files_json)='text' AND length(CAST(client_files_json AS BLOB))<=1048576 AND json_valid(client_files_json) AND json_type(client_files_json)='array')),
+    (typeof(client_files_json)='text' AND length(CAST(client_files_json AS BLOB))<=1048576 AND json_valid(client_files_json) AND json_type(client_files_json)='array')), prefer_hardlink INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(prefer_hardlink)='integer' AND prefer_hardlink IN (0,1)),
  CHECK((requested_provider_id IS NULL)=(requested_remote_id IS NULL)),
  CHECK(requested_provider_id IS NULL OR (length(requested_provider_id)=36 AND substr(requested_provider_id,9,1)='-' AND substr(requested_provider_id,14,1)='-' AND substr(requested_provider_id,19,1)='-' AND substr(requested_provider_id,24,1)='-' AND length(replace(requested_provider_id,'-',''))=32 AND replace(requested_provider_id,'-','') NOT GLOB '*[^0-9a-f]*')),
  CHECK(substr(source_path,1,1)='/'),
@@ -1029,7 +1031,8 @@ CREATE TABLE import_policies (
   CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  locally_edited INTEGER NOT NULL DEFAULT 0
   CHECK(typeof(locally_edited)='integer' AND locally_edited IN (0,1))
-);
+, use_hardlinks INTEGER NOT NULL DEFAULT 1
+ CHECK(typeof(use_hardlinks)='integer' AND use_hardlinks IN (0,1)));
 CREATE TABLE indexer_options (
     media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
     revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
@@ -5568,7 +5571,7 @@ END;
 CREATE TRIGGER scan_history_member_immutable BEFORE UPDATE ON import_history_episodes
 BEGIN SELECT RAISE(ABORT,'scan history membership is immutable'); END;
 CREATE TRIGGER scan_import_facts_admit BEFORE INSERT ON scan_import_facts BEGIN
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id JOIN operations o ON o.id=NEW.operation_id JOIN import_journal j ON j.operation_id=o.id JOIN quality_definitions q ON q.media_type=p.media_type AND q.quality_id=NEW.quality_id WHERE c.id=NEW.child_id AND c.command_id=NEW.command_id AND c.selected=1 AND c.disposition='ready' AND c.operation_id IS NULL AND p.status='running' AND p.cancel_requested=0 AND p.inventory_revision=NEW.inventory_revision AND p.run_generation=NEW.run_generation AND (p.predecessor_operation_id IS NULL OR EXISTS(SELECT 1 FROM import_journal predecessor JOIN import_history h ON h.operation_id=predecessor.operation_id WHERE predecessor.operation_id=p.predecessor_operation_id AND predecessor.phase='complete')) AND j.phase='preview' AND j.path_failure_code IS NULL AND j.error_code IS NULL AND o.source=c.source_path AND o.destination=c.destination AND o.mode=c.resolved_mode AND NEW.quality_id=c.quality_id AND NEW.revision_json=c.revision_json AND NEW.edition IS c.edition AND ((p.media_type='movies' AND o.media_type='movie' AND o.movie_id=c.movie_id) OR (p.media_type='tv' AND o.media_type='episode' AND o.episode_id=(SELECT min(m.episode_id) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id)))) THEN RAISE(ABORT,'invalid scan producer authority') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id JOIN operations o ON o.id=NEW.operation_id JOIN import_journal j ON j.operation_id=o.id JOIN quality_definitions q ON q.media_type=p.media_type AND q.quality_id=NEW.quality_id WHERE c.id=NEW.child_id AND c.command_id=NEW.command_id AND c.selected=1 AND c.disposition='ready' AND c.operation_id IS NULL AND p.status='running' AND p.cancel_requested=0 AND p.inventory_revision=NEW.inventory_revision AND p.run_generation=NEW.run_generation AND (p.predecessor_operation_id IS NULL OR EXISTS(SELECT 1 FROM import_journal predecessor JOIN import_history h ON h.operation_id=predecessor.operation_id WHERE predecessor.operation_id=p.predecessor_operation_id AND predecessor.phase='complete')) AND j.phase='preview' AND j.path_failure_code IS NULL AND j.error_code IS NULL AND o.source=c.source_path AND o.destination=c.destination AND (o.mode=c.resolved_mode OR (o.mode='hardlink' AND c.resolved_mode='copy' AND p.prefer_hardlink=1)) AND NEW.quality_id=c.quality_id AND NEW.revision_json=c.revision_json AND NEW.edition IS c.edition AND ((p.media_type='movies' AND o.media_type='movie' AND o.movie_id=c.movie_id) OR (p.media_type='tv' AND o.media_type='episode' AND o.episode_id=(SELECT min(m.episode_id) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id)))) THEN RAISE(ABORT,'invalid scan producer authority') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_imports WHERE operation_id=NEW.operation_id) OR EXISTS(SELECT 1 FROM manual_import_commands WHERE operation_id=NEW.operation_id) THEN RAISE(ABORT,'operation already has a producer') END;
  -- Quality revisions are bounded nonnegative integers, distinct from protocol envelope version1.
  SELECT CASE WHEN json_type(NEW.revision_json,'$.version') IS NOT 'integer' OR json_extract(NEW.revision_json,'$.version') NOT BETWEEN 0 AND 2147483647 OR json_type(NEW.revision_json,'$.real') IS NOT 'integer' OR json_extract(NEW.revision_json,'$.real') NOT BETWEEN 0 AND 2147483647 OR json_type(NEW.revision_json,'$.is_repack') NOT IN ('true','false') OR json_type(NEW.revision_json,'$.is_repack') IS NULL OR (SELECT count(*) FROM json_each(NEW.revision_json))!=3 THEN RAISE(ABORT,'invalid scan quality revision') END;

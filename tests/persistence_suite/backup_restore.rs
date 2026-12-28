@@ -1985,7 +1985,22 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_reconciliation;
         let previous_tracking;
         let previous_push;
+        let previous_transfer;
         let undo = match name.as_str() {
+            // Restore 0054's trigger, then drop the three columns.
+            "import_transfer_default" => {
+                let source = include_str!("../../migrations/0054_downloaded_scan.sql");
+                let start = source.find("CREATE TRIGGER scan_import_facts_admit ").unwrap();
+                let end = start + source[start..].find("\nEND;").unwrap() + "\nEND;".len();
+                previous_transfer = format!(
+                    "DROP TRIGGER scan_import_facts_admit; {}
+                     ALTER TABLE downloaded_scan_commands DROP COLUMN prefer_hardlink;
+                     ALTER TABLE download_processing_policies DROP COLUMN mode_override;
+                     ALTER TABLE import_policies DROP COLUMN use_hardlinks;",
+                    &source[start..end]
+                );
+                previous_transfer.as_str()
+            }
             // This only widens one trigger; restore 0111's.
             "release_push_packs" => {
                 let source = include_str!("../../migrations/0111_release_push.sql");

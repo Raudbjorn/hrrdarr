@@ -717,4 +717,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "release_push_packs",
         include_str!("../../migrations/0192_release_push_packs.sql"),
     ),
+    (
+        "import_transfer_default",
+        include_str!("../../migrations/0196_import_transfer_default.sql"),
+    ),
 ];

@@ -531,3 +531,44 @@ async fn retired_snapshot_episode_file_cannot_be_reactivated_by_exact_reupload()
     );
     Ok(())
 }
+
+/// #454: only transfers that someone saved survive as a client's own choice.
+#[tokio::test]
+async fn saved_transfer_modes_survive_the_new_default() -> Result<(), Error> {
+    let db = libsql::Builder::new_local(":memory:").build().await?;
+    let c = db.connect()?;
+    c.execute_batch("PRAGMA legacy_alter_table=ON").await?;
+    let at = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "import_transfer_default")
+        .unwrap();
+    for (_, sql) in &MIGRATIONS[..at] {
+        c.execute_batch(sql).await?;
+    }
+    let cases = [
+        ("tv", None, "copy", None),
+        ("movies", None, "hardlink", Some("hardlink")),
+        ("tv", Some(1), "copy", Some("copy")),
+        ("movies", Some(0), "copy", Some("copy")),
+    ];
+    for (i, (media, enabled, mode, _)) in cases.iter().enumerate() {
+        let id = format!("00000000-0000-4000-8000-00000000000{i}");
+        c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?1,'qbittorrent',?1,1,1,1,1,'http://fixture.invalid')", [id.clone()]).await?;
+        c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,'media',0,0,'started','default',0,0,0)", [id.clone(), (*media).into()]).await?;
+        c.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override) VALUES(?,?,1,1,0,?,?)", libsql::params![id, *media, *mode, *enabled]).await?;
+    }
+    c.execute_batch(MIGRATIONS[at].1).await?;
+    let mut rows = c
+        .query(
+            "SELECT mode_override,revision FROM download_processing_policies ORDER BY provider_id",
+            (),
+        )
+        .await?;
+    for (_, _, _, expected) in cases {
+        let row = rows.next().await?.unwrap();
+        assert_eq!(row.get::<Option<String>>(0)?.as_deref(), expected);
+        // Queued imports hold this revision, so an upgrade must not change it.
+        assert_eq!(row.get::<i64>(1)?, 1);
+    }
+    Ok(())
+}

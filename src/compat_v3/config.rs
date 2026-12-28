@@ -378,6 +378,7 @@ async fn settings(
             };
             json!({"id":1,"downloadPropersAndRepacks":proper,"recycleBin":recycle.path,
                 "recycleBinCleanupDays":recycle.cleanup_days,"skipFreeSpaceCheckWhenImporting":policy.skip_free_space_check_when_importing,
+                "copyUsingHardlinks":policy.use_hardlinks,
                 "minimumFreeSpaceWhenImporting":wire_id(policy.minimum_free_space_mib)?})
         }
         Section::Indexers => {

@@ -1,5 +1,6 @@
 //! Receipt-bound imports. The sidecar is authority for replacement and factual metadata.
 use super::*;
+use crate::import_policy::TRANSFER_MODE;
 use fs::{OldFile, Retirement};
 
 pub(crate) struct OwnedImport {
@@ -239,9 +240,6 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
     if let Some(op) = linked(&c, &input.candidate_id).await? {
         return status(db, &op).await;
     }
-    if !matches!(input.mode, Mode::Copy | Mode::Hardlink) {
-        return Err(Error::bad("Owned downloads require copy or hardlink"));
-    }
     let revision: crate::media_files::FileRevision = serde_json::from_str(&input.revision_json)
         .map_err(|_| Error::bad("Invalid factual revision"))?;
     if revision.validate().is_err() || input.edition.as_ref().is_some_and(|v| v.len() > 1024) {
@@ -279,6 +277,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         if let Some(library) = &library {
             fs::create_title_folder(library, &root)?;
         }
+        let mode = fs::usable_mode(mode, &source, &destination, &op);
         let plan = Plan::preview_replacement(
             own.0,
             root.clone(),
@@ -454,7 +453,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         MediaTarget::Episode(_) => "tv",
         MediaTarget::Movie(_) => "movies",
     };
-    let guard=tx.query("SELECT 1 FROM tracked_downloads r JOIN download_processing d ON d.candidate_id=r.id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=? AND r.status='observed' AND r.media_type=? AND d.status='checking' AND d.policy_revision=? AND d.total_preflight_attempts=? AND p.revision=d.policy_revision AND p.provider_revision=r.tracking_revision AND p.enabled=1 AND p.mode=? AND v.revision=r.tracking_revision AND v.enabled=1",params![input.candidate_id.clone(),domain,input.policy_revision,input.total_preflight_attempts,input.mode.name()]).await?.next().await?;
+    let guard=tx.query(&format!("SELECT 1 FROM tracked_downloads r JOIN download_processing d ON d.candidate_id=r.id JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=? AND r.status='observed' AND r.media_type=? AND d.status='checking' AND d.policy_revision=? AND d.total_preflight_attempts=? AND p.revision=d.policy_revision AND p.provider_revision=r.tracking_revision AND p.enabled=1 AND {TRANSFER_MODE}=? AND v.revision=r.tracking_revision AND v.enabled=1"),params![input.candidate_id.clone(),domain,input.policy_revision,input.total_preflight_attempts,input.mode.name()]).await?.next().await?;
     let translated = crate::remote_paths::still_selected(
         &tx,
         super::media(&input.target),

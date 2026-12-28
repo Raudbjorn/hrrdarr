@@ -7,13 +7,14 @@
   import { scanHash } from './routes';
   import { cancelDownloadProcessing, inheritProcessingPolicy, listDownloadProcessing, processDownloads, saveProcessingPolicy } from './api';
   let { provider, media, currentPolicy, active=true, relatedWrite='idle', onreload, onwrite=()=>{}, ondirty=()=>{} }: {provider:Provider; media:MediaDomain;currentPolicy:ProcessingPolicy|null;active?:boolean;relatedWrite?:SettingsWriteState;onreload:()=>Promise<boolean>;onwrite?:(state:SettingsWriteState)=>void;ondirty?:(dirty:boolean)=>void} = $props();
+  const TRANSFER:Record<ProcessingMode,string>={copy:'copy',hardlink:'hardlink',move:'move'};
   let policy:ProcessingPolicy|null = $state(null), rows:ApiPage<DownloadProcessing>|null = $state(null);
-  let override=$state<'inherit'|'on'|'off'>('inherit'), mode:ProcessingMode = $state('copy'), offset = $state(0), dirty = $state(false), stale=$state(false);
+  let override=$state<'inherit'|'on'|'off'>('inherit'), mode=$state<ProcessingMode|''>(''), offset = $state(0), dirty = $state(false), stale=$state(false);
   let writeReadback=$state(false);
   let reading = $state(false), saving = $state(false), uncertain = $state(false), error = $state(''), notice = $state('');
   let alive = true, timer:ReturnType<typeof setTimeout>|undefined;
   const locked=$derived(saving||writeReadback||uncertain||relatedWrite!=='idle');
-  function fill(value:ProcessingPolicy){policy=value;override=value.enabled_override===null?'inherit':value.enabled_override?'on':'off';mode=value.mode;dirty=false;stale=false;}
+  function fill(value:ProcessingPolicy){policy=value;override=value.enabled_override===null?'inherit':value.enabled_override?'on':'off';mode=value.mode_override??'';dirty=false;stale=false;}
   $effect(()=>{const value=currentPolicy;if(value){if(dirty||uncertain||stale){if(policy && (policy.revision!==value.revision||policy.provider_revision!==value.provider_revision||provider.revision!==policy.provider_revision))stale=true;}else fill(value);}else if(policy)stale=true;});
   $effect(()=>onwrite(saving||writeReadback?'busy':uncertain?'uncertain':'idle'));
   $effect(()=>ondirty(dirty||stale));
@@ -42,7 +43,7 @@
     // A scan-owned receipt is continued only by a coverage-aware scan, never by singleton retry.
     if (action !== 'policy' && row?.scan_reserved) return;
     saving=true; clearTimeout(timer); error=''; notice='';
-    const input={provider_revision:policy.provider_revision,revision:policy.revision,mode};
+    const input={provider_revision:policy.provider_revision,revision:policy.revision,mode:mode||null};
     const result=action==='policy'
       ? override==='inherit'?await inheritProcessingPolicy(provider.id,media,input):await saveProcessingPolicy(provider.id,media,{...input,enabled:override==='on'})
       : action==='retry'
@@ -60,7 +61,7 @@
 <section class="surface" aria-labelledby="processing-heading">
   <h2 id="processing-heading">Completed downloads</h2>
   <p>Import confirmed {media==='tv'?'TV':'movie'} downloads from {provider.name}. Enabled processing uses download refreshes to find completed downloads. For remote clients or folders that use a different path here, open Remote path mappings in Providers and map its download directory for this library.</p>
-  <p>Copy and hardlink preserve torrent source files. Replacements keep the previous file in a private recovery location; shared TV files stay in place.</p>
+  <p>Copy and hardlink keep the downloaded files. Replacements keep the previous file in a private recovery location; shared TV files stay in place.</p>
   {#if reading}<p role="status">Reading processing status…</p>{/if}
   {#if saving}<p role="status">Saving processing request…</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
@@ -77,8 +78,8 @@
       <fieldset disabled={reading||locked}>
         <legend>{media==='tv'?'TV':'Movie'} import policy</legend>
         <label>Completed-download imports<select aria-label="Completed-download imports" bind:value={override}><option value="inherit">Use domain setting</option><option value="on">Explicitly on</option><option value="off">Explicitly off</option></select></label>
-        <label>Import transfer<select aria-label="Import transfer" bind:value={mode}><option value="copy">Copy</option><option value="hardlink">Hardlink</option></select></label>
-        <p>Hardlink requires the same filesystem. Disabling processing stops new imports; already-started operations continue recovery.</p>
+        <label>Import transfer<select aria-label="Import transfer" bind:value={mode}><option value="">Use default{policy.mode_override===null?` (${TRANSFER[policy.mode]})`:''}</option><option value="copy">Copy</option><option value="hardlink">Hardlink</option>{#if policy.move_supported}<option value="move">Move</option>{/if}</select></label>
+        <p>{policy.move_supported?'By default, completed Usenet downloads are moved into the library.':'The default is set in Media management under Import policy. A torrent keeps seeding with either Copy or Hardlink.'} When a file cannot be linked or moved, it is copied. Disabling processing stops new imports; already-started operations continue recovery.</p>
         <button disabled={stale || override==='on' && (!provider.enabled||!provider.settings[media])}>Save import policy</button><p>{dirty?'Unsaved changes. ':''}Choose “Use domain setting” and save to reset this override, retaining the transfer mode.</p>
       </fieldset>
     </form>
@@ -93,7 +94,7 @@
       {@const label = targetLabel(row.target, row.target_name)}
       <li><strong>{label}: {row.status}</strong>
         <p>Preflight attempts: {row.preflight_attempts} this round, {row.total_preflight_attempts} total. Provider revision {row.provider_revision}.<small>Receipt {row.receipt_id}</small></p>
-        {#if row.operation_id}<p>Import {row.operation_id}: {row.import_phase??'Awaiting status'}</p>{/if}
+        {#if row.operation_id}<p>Import {row.operation_id}: {row.import_phase??'Awaiting status'}{row.import_mode?` (${TRANSFER[row.import_mode]})`:''}</p>{/if}
         {#if row.resume_requested}<p role="status">Resume requested; waiting for an import worker. The same operation will continue.</p>{/if}
         {#if row.retirement_state==='quarantined' && row.recycle_state==='complete'}<p>Previous file moved to the recycle bin. Recycle bin cleanup removes it after the configured retention.</p>
         {:else if row.retirement_state==='quarantined' && row.recycle_state==='retained'}<p role="alert">Previous file could not be moved to the recycle bin. It is retained in a private recovery location and is not automatically deleted; check the recycle bin health.</p>

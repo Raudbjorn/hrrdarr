@@ -5,14 +5,14 @@
   import {importPolicyUpdate,MIN_FREE_SPACE_MIB,MAX_FREE_SPACE_MIB,type ImportPolicyDraft} from './import-policy-draft';
 
   let domain=$state<MediaDomain>('tv'),saved=$state<ImportPolicy|null>(null);
-  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:''});
+  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:'',use_hardlinks:true});
   let write=$state<SettingsWriteState>('idle'),loading=$state(false),stale=$state(false),dirty=$state(false),error=$state(''),notice=$state('');
   const busy=$derived(write==='busy'),uncertain=$derived(write==='uncertain');
   let alive=true,epoch=0;
 
   function fill(policy:ImportPolicy) {
     saved=policy;
-    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders};
+    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders,use_hardlinks:policy.use_hardlinks};
     dirty=false;stale=false;write='idle';
   }
   async function load() {
@@ -56,6 +56,8 @@
   <form onsubmit={event=>{event.preventDefault();void save();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?'TV':'Movie'} import settings</legend>
+      <label class="check"><input type="checkbox" bind:checked={draft.use_hardlinks} aria-describedby="import-hardlink-hint"/>Use hardlinks instead of copy</label>
+      <p id="import-hardlink-hint">A completed torrent is linked into the library, so it takes no extra space while it seeds. It is copied when a link is not possible, for example across filesystems. Usenet downloads are moved. A download client can have its own setting under Activity.</p>
       <label class="check"><input type="checkbox" bind:checked={draft.skip_free_space_check_when_importing}/>Skip free-space check when importing</label>
       <label>Minimum free space (MiB)<input type="number" required min={MIN_FREE_SPACE_MIB} max={MAX_FREE_SPACE_MIB} step="1" bind:value={draft.minimum_free_space_mib} aria-describedby="import-space-hint"/></label>
       <p id="import-space-hint">One MiB is 1,048,576 bytes. The minimum is retained when skipping the check.</p>

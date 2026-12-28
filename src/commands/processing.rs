@@ -1,6 +1,6 @@
 //! Completed owned downloads use one immutable import operation per submission receipt.
 use super::*;
-use crate::search::ReleaseTarget;
+use crate::{import_policy::TRANSFER_MODE, search::ReleaseTarget};
 const PATH_MARKER: &str = "hc021_unresolved_attempt";
 /// A downloaded-folder scan that captured a receipt owns it until its settled handback (and
 /// a handed-back receipt stays scan-owned). Only an exact captured predecessor operation may
@@ -123,6 +123,7 @@ async fn changed(
 pub enum ProcessingMode {
     Copy,
     Hardlink,
+    Move,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -131,7 +132,9 @@ pub struct ProcessingPolicyInput {
     #[serde(deserialize_with = "required_nullable")]
     pub revision: Option<i64>,
     pub enabled: bool,
-    pub mode: ProcessingMode,
+    /// Null follows the default for the media type and the client's protocol.
+    #[serde(deserialize_with = "required_nullable")]
+    pub mode: Option<ProcessingMode>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -139,7 +142,8 @@ pub struct ProcessingPolicyReset {
     pub provider_revision: i64,
     #[serde(deserialize_with = "required_nullable")]
     pub revision: Option<i64>,
-    pub mode: ProcessingMode,
+    #[serde(deserialize_with = "required_nullable")]
+    pub mode: Option<ProcessingMode>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct ProcessingPolicy {
@@ -152,7 +156,12 @@ pub struct ProcessingPolicy {
     pub provider_revision: i64,
     pub revision: Option<i64>,
     pub enabled: bool,
+    /// The saved choice for this client, or null for the default.
+    pub mode_override: Option<ProcessingMode>,
+    /// The transfer in effect.
     pub mode: ProcessingMode,
+    /// Only a Usenet client can be told to move: moving a torrent's files stops it from seeding.
+    pub move_supported: bool,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -189,6 +198,8 @@ pub struct DownloadProcessing {
     pub next_attempt_at: i64,
     pub operation_id: Option<Uuid>,
     pub import_phase: Option<String>,
+    // How the linked import transfers its file, after any fallback to a copy.
+    pub import_mode: Option<ProcessingMode>,
     pub resume_requested: bool,
     pub retirement_state: Option<String>,
     // Upgrade recycle of the replaced file: admitted/copied (moving to the recycle bin),
@@ -233,12 +244,14 @@ impl ProcessingMode {
         match self {
             Self::Copy => "copy",
             Self::Hardlink => "hardlink",
+            Self::Move => "move",
         }
     }
     fn parse(value: &str) -> Result<Self> {
         match value {
             "copy" => Ok(Self::Copy),
             "hardlink" => Ok(Self::Hardlink),
+            "move" => Ok(Self::Move),
             _ => Err(bad()),
         }
     }
@@ -271,8 +284,11 @@ const COLUMNS: &str = concat!(
     names::target_name_sql!(
         "r.movie_id",
         "IN (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id)"
-    )
+    ),
+    ",(SELECT mode FROM operations WHERE id=i.operation_id)"
 );
+/// The last of `COLUMNS`, after the target name.
+const IMPORT_MODE_COLUMN: i32 = 27;
 const FROM: &str = "download_processing d JOIN tracked_downloads r ON r.id=d.candidate_id LEFT JOIN rss_candidate_imports i ON i.candidate_id=r.id LEFT JOIN import_journal j ON j.operation_id=i.operation_id";
 fn positive(value: i64) -> Result<i64> {
     if (1..=MAX_REVISION).contains(&value) {
@@ -332,6 +348,10 @@ fn row(r: libsql::Row) -> Result<DownloadProcessing> {
         next_attempt_at: r.get(12)?,
         operation_id,
         import_phase,
+        import_mode: r
+            .get::<Option<String>>(IMPORT_MODE_COLUMN)?
+            .map(|mode| ProcessingMode::parse(&mode))
+            .transpose()?,
         error_code,
         path_failure_code,
         recovery_required,
@@ -381,46 +401,49 @@ fn media(value: &ReleaseTarget) -> MediaDomain {
 }
 async fn policy(c: &Connection, id: Uuid, media: MediaDomain) -> Result<ProcessingPolicy> {
     // cdh_scope_authority is the reconciler's own projection, so reads cannot drift from it.
-    let provider=c.query("SELECT provider_revision,desired_enabled FROM cdh_scope_authority WHERE provider_id=? AND media_type=?",params![id.to_string(),domain(media)]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"provider_not_found"))?;
-    let revision: i64 = provider.get(0)?;
-    let desired_enabled = provider.get::<i64>(1)? == 1;
-    let stored=c.query("SELECT provider_revision,revision,enabled,mode,enabled_override FROM download_processing_policies WHERE provider_id=? AND media_type=?",params![id.to_string(),domain(media)]).await?.next().await?;
+    let provider = c
+        .query(
+            &format!("SELECT s.provider_revision,s.desired_enabled,{TRANSFER_MODE},(SELECT protocol FROM provider_implementations WHERE implementation=v.implementation)='usenet' FROM cdh_scope_authority s JOIN providers v ON v.id=s.provider_id LEFT JOIN download_processing_policies p ON p.provider_id=s.provider_id AND p.media_type=s.media_type WHERE s.provider_id=? AND s.media_type=?"),
+            params![id.to_string(), domain(media)],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::NOT_FOUND, "provider_not_found"))?;
+    let stored=c.query("SELECT provider_revision,revision,enabled,mode_override,enabled_override FROM download_processing_policies WHERE provider_id=? AND media_type=?",params![id.to_string(),domain(media)]).await?.next().await?;
     let observation=c.query("SELECT intent,enabled FROM download_refresh_schedules WHERE provider_id=? AND media_type=?",params![id.to_string(),domain(media)]).await?.next().await?;
     let (observation_suppressed, observation_enabled) = match observation {
         Some(r) => (r.get::<String>(0)? == "suppressed", r.get::<i64>(1)? == 1),
         None => (false, false),
     };
+    let mut policy = ProcessingPolicy {
+        observation_suppressed,
+        observation_enabled,
+        enabled_override: None,
+        desired_enabled: provider.get::<i64>(1)? == 1,
+        provider_id: id,
+        media_type: media,
+        provider_revision: provider.get(0)?,
+        revision: None,
+        enabled: false,
+        mode_override: None,
+        mode: ProcessingMode::parse(&provider.get::<String>(2)?)?,
+        move_supported: provider.get::<i64>(3)? == 1,
+    };
     if let Some(r) = stored {
-        let enabled_override = r.get::<Option<i64>>(4)?.map(|v| v == 1);
-        Ok(ProcessingPolicy {
-            observation_suppressed,
-            observation_enabled,
-            enabled_override,
-            desired_enabled,
-            provider_id: id,
-            media_type: media,
-            provider_revision: r.get(0)?,
-            revision: Some(r.get(1)?),
-            enabled: r.get::<i64>(2)? == 1,
-            mode: ProcessingMode::parse(&r.get::<String>(3)?)?,
-        })
-    } else {
-        Ok(ProcessingPolicy {
-            observation_suppressed,
-            observation_enabled,
-            enabled_override: None,
-            desired_enabled,
-            provider_id: id,
-            media_type: media,
-            provider_revision: revision,
-            revision: None,
-            enabled: false,
-            mode: ProcessingMode::Copy,
-        })
+        policy.provider_revision = r.get(0)?;
+        policy.revision = Some(r.get(1)?);
+        policy.enabled = r.get::<i64>(2)? == 1;
+        policy.mode_override = r
+            .get::<Option<String>>(3)?
+            .map(|mode| ProcessingMode::parse(&mode))
+            .transpose()?;
+        policy.enabled_override = r.get::<Option<i64>>(4)?.map(|v| v == 1);
     }
+    Ok(policy)
 }
 async fn authorization(c: &Connection, item: &DownloadProcessing) -> Result<ProcessingMode> {
-    let Some(r)=c.query("SELECT p.revision,p.enabled,v.revision,v.enabled,p.provider_revision,p.mode FROM download_processing_policies p JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=p.media_type WHERE p.provider_id=? AND p.media_type=?",params![item.provider_id.to_string(),domain(media(&item.target))]).await?.next().await? else{return Err(Error(StatusCode::CONFLICT,"provider_changed"))};
+    let Some(r)=c.query(&format!("SELECT p.revision,p.enabled,v.revision,v.enabled,p.provider_revision,{TRANSFER_MODE} FROM download_processing_policies p JOIN providers v ON v.id=p.provider_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=p.media_type WHERE p.provider_id=? AND p.media_type=?"),params![item.provider_id.to_string(),domain(media(&item.target))]).await?.next().await? else{return Err(Error(StatusCode::CONFLICT,"provider_changed"))};
     if r.get::<i64>(2)? != item.provider_revision
         || r.get::<i64>(4)? != item.provider_revision
         || r.get::<i64>(3)? != 1
@@ -532,7 +555,7 @@ async fn write_policy(
     provider_revision: i64,
     revision: Option<i64>,
     enabled: Option<bool>,
-    mode: ProcessingMode,
+    mode: Option<ProcessingMode>,
 ) -> Result<Json<ProcessingPolicy>> {
     positive(provider_revision)?;
     let c = connection(db).await?;
@@ -543,8 +566,9 @@ async fn write_policy(
         let current=policy(&tx,id,m).await?;
         if current.revision!=revision || revision.is_some_and(|v| !(1..MAX_REVISION).contains(&v)){return Err(conflict())}
         if tx.query("SELECT 1 FROM providers WHERE id=? AND revision=? AND (?=0 OR enabled=1)",params![id.to_string(),provider_revision,i64::from(enabled==Some(true))]).await?.next().await?.is_none(){return Err(Error(StatusCode::CONFLICT,"provider_changed"))}
+        if matches!(mode,Some(ProcessingMode::Move)) && !current.move_supported {return Err(Error(StatusCode::BAD_REQUEST,"move_requires_usenet"))}
         // Store intent without temporarily granting authority; the same transaction reconciles it.
-        tx.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,enabled_override)VALUES(?,?,?,1,0,?,?) ON CONFLICT(provider_id,media_type)DO UPDATE SET provider_revision=excluded.provider_revision,revision=download_processing_policies.revision+1,enabled=0,mode=excluded.mode,enabled_override=excluded.enabled_override",params![id.to_string(),domain(m),provider_revision,mode.text(),enabled.map(i64::from)]).await?;
+        tx.execute("INSERT INTO download_processing_policies(provider_id,media_type,provider_revision,revision,enabled,mode,mode_override,enabled_override)VALUES(?,?,?,1,0,'copy',?,?) ON CONFLICT(provider_id,media_type)DO UPDATE SET provider_revision=excluded.provider_revision,revision=download_processing_policies.revision+1,enabled=0,mode_override=excluded.mode_override,enabled_override=excluded.enabled_override",params![id.to_string(),domain(m),provider_revision,mode.map(ProcessingMode::text),enabled.map(i64::from)]).await?;
         crate::completed_download_handling::reconcile(&tx,Some(&id.to_string()),Some(m)).await.map_err(|e|Error(e.0,e.1))?;
         bounded(policy(&tx,id,m).await?)
     }.await;
@@ -1147,6 +1171,10 @@ async fn hand_to_scan(
     {
         return Err(Error(StatusCode::CONFLICT, "invalid_download_files"));
     }
+    let folder = path.clone();
+    let movable = crate::import::file_task(move || crate::import::can_remove_from(&folder))
+        .await
+        .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
     let attempt = item.total_preflight_attempts;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1156,7 +1184,17 @@ async fn hand_to_scan(
         if !same_attempt(&current, item) || !matches!(current.status, ProcessingStatus::Checking) {
             return Ok(());
         }
-        authorization(&tx, &current).await?;
+        let transfer = match authorization(&tx, &current).await? {
+            ProcessingMode::Move if movable => ProcessingMode::Move,
+            ProcessingMode::Move => ProcessingMode::Copy,
+            mode => mode,
+        };
+        // A scan resolves copy or move. For each copied file it tries a hardlink first.
+        let requested = if matches!(transfer, ProcessingMode::Move) {
+            "move"
+        } else {
+            "copy"
+        };
         // The previous attempt's scan ended without taking the receipt: another would end the same.
         let failed = if current.preflight_attempts > 1 {
             tx.query(
@@ -1180,17 +1218,19 @@ async fn hand_to_scan(
                 return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "storage_error"));
             }
             tx.execute(
-                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,client_files_json) VALUES(?,?,?,'copy',?,?,0,?,?,?,?)",
+                "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,client_files_json,prefer_hardlink) VALUES(?,?,?,?,?,?,0,?,?,?,?,?)",
                 params![
                     handoff_scan(item.receipt_id, attempt).to_string(),
                     domain(media(&item.target)),
                     path,
+                    requested,
                     item.provider_id.to_string(),
                     item.remote_id.clone(),
                     timestamp,
                     timestamp,
                     timestamp,
-                    files
+                    files,
+                    matches!(transfer, ProcessingMode::Hardlink)
                 ],
             )
             .await?;
@@ -1443,6 +1483,7 @@ async fn preflight(
                 mode: match mode {
                     ProcessingMode::Copy => crate::import::Mode::Copy,
                     ProcessingMode::Hardlink => crate::import::Mode::Hardlink,
+                    ProcessingMode::Move => crate::import::Mode::Move,
                 },
                 expected_size: file.size_bytes,
                 quality_id: facts.quality_id,

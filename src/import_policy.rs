@@ -22,6 +22,10 @@ pub(crate) const MAXIMUM_FREE_SPACE_MIB: i64 = i32::MAX as i64;
 const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const MAX_PREFIX_BYTES: usize = 4096;
 const BYTES_PER_MIB: i64 = 1024 * 1024;
+/// How a completed download is transferred: the client's own choice, or the default of its media
+/// type. `v` is the provider, `s` its scope and `p` its stored processing policy, which may be
+/// missing. A torrent keeps seeding, so only Usenet downloads are moved by default.
+pub(crate) const TRANSFER_MODE: &str = "coalesce(p.mode_override,CASE WHEN (SELECT protocol FROM provider_implementations WHERE implementation=v.implementation)='usenet' THEN 'move' WHEN (SELECT use_hardlinks FROM import_policies WHERE media_type=s.media_type)=1 THEN 'hardlink' ELSE 'copy' END)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(rename = "ImportPolicy")]
@@ -31,6 +35,8 @@ pub struct Policy {
     pub skip_free_space_check_when_importing: bool,
     pub minimum_free_space_mib: i64,
     pub download_client_working_folders: String,
+    /// Torrents are hardlinked into the library when the filesystem allows it, not copied.
+    pub use_hardlinks: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +46,7 @@ pub struct Update {
     pub skip_free_space_check_when_importing: bool,
     pub minimum_free_space_mib: i64,
     pub download_client_working_folders: String,
+    pub use_hardlinks: bool,
 }
 #[derive(Debug)]
 pub struct Error(StatusCode, &'static str);
@@ -134,12 +141,13 @@ impl Policy {
     }
 }
 pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
-    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
+    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
     let revision: i64 = row.get(0)?;
     let skip: i64 = row.get(1)?;
     let minimum: i64 = row.get(2)?;
     let bytes: Vec<u8> = row.get(3)?;
     let locally_edited: i64 = row.get(4)?;
+    let use_hardlinks: i64 = row.get(5)?;
     let working = String::from_utf8(bytes)
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid"))?;
     let input = Update {
@@ -147,8 +155,13 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         skip_free_space_check_when_importing: skip == 1,
         minimum_free_space_mib: minimum,
         download_client_working_folders: working,
+        use_hardlinks: use_hardlinks == 1,
     };
-    if !matches!(skip, 0 | 1) || !matches!(locally_edited, 0 | 1) || validate(&input).is_err() {
+    if [skip, locally_edited, use_hardlinks]
+        .iter()
+        .any(|v| !matches!(v, 0 | 1))
+        || validate(&input).is_err()
+    {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
             "import_policy_invalid",
@@ -164,6 +177,7 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         )
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid"))?
         .into(),
+        use_hardlinks: input.use_hardlinks,
     })
 }
 /// Caller owns an IMMEDIATE transaction. The transaction presence guard and exact
@@ -185,7 +199,7 @@ pub(crate) async fn set(
     if input.revision != old.revision || input.revision == MAX_REVISION {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }
-    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,local,domain(media),input.revision]).await?;
+    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,local,domain(media),input.revision]).await?;
     if changed != 1 {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }
@@ -267,6 +281,7 @@ mod tests {
             skip_free_space_check_when_importing: false,
             minimum_free_space_mib: 100,
             download_client_working_folders: prefix.into(),
+            use_hardlinks: true,
         }
     }
     #[test]

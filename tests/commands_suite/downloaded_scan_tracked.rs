@@ -14,6 +14,7 @@ use hrrdarr::{
 };
 use serde_json::{Value, json};
 use std::{
+    os::unix::fs::MetadataExt,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -2303,6 +2304,41 @@ async fn a_completed_pack_imports_every_episode_and_survives_a_restart() {
     );
     let folder = f.h.dir("client-a");
     assert!(files.iter().all(|n| folder.join(n).is_file()));
+    // #454: a torrent's files are linked, which the scan shows once each file has its operation.
+    for file in &files {
+        let name = file.rsplit('/').next().unwrap();
+        assert_eq!(children[name]["resolved_mode"], "hardlink", "{children:?}");
+        assert_eq!(std::fs::metadata(folder.join(file)).unwrap().nlink(), 2);
+    }
+}
+
+/// #454: a Usenet pack is moved, and only its own files leave the download folder.
+#[tokio::test]
+async fn a_completed_usenet_pack_is_moved() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let c = f.h.db.connect().await.unwrap();
+    c.execute(
+        "UPDATE provider_implementations SET protocol='usenet' WHERE implementation='qbittorrent'",
+        (),
+    )
+    .await
+    .unwrap();
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let listed: Vec<&str> = files.iter().map(String::as_str).collect();
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'a', &listed).await;
+    let folder = f.h.dir("client-a");
+    let foreign = folder
+        .join(title)
+        .join("Harbor.S01E02.PROPER.1080p.WEB-DL.flv");
+    write(&foreign, &payload(9));
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
+    let id = Uuid::parse_str(row["scan_command_id"].as_str().unwrap()).unwrap();
+    assert_eq!(f.h.get("tv", id).await.1["mode"], "move");
+    assert!(files.iter().all(|n| !folder.join(n).exists()));
+    assert!(foreign.is_file());
 }
 
 /// #434: scanning the remaining files keeps to the files of this download too.

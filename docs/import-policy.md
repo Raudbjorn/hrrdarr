@@ -3,8 +3,8 @@
 Media management → Import policy edits separate TV and movie configuration through
 `GET /api/v1/{tv|movies}/import-policy` and `PUT` on the same route. Responses include
 `media_type`, `revision`, `skip_free_space_check_when_importing`,
-`minimum_free_space_mib`, and `download_client_working_folders`. Updates include the
-saved revision and all three settings, without a media-type member.
+`minimum_free_space_mib`, `download_client_working_folders` and `use_hardlinks`. Updates include the
+saved revision and all four settings, without a media-type member.
 
 Minimum free space is an integer from 100 through 2,147,483,647 **MiB**. One MiB is
 1,048,576 bytes. Enabling “Skip free-space check when importing” retains the minimum
@@ -24,6 +24,11 @@ component lifetime and request epoch. A response for another domain is not adopt
 
 This singleton uses the existing settings-write states independently of unrelated
 revision, naming, and quality settings. No new dependency is introduced.
+
+“Use hardlinks instead of copy” is on by default and decides how completed torrents are imported when
+their download client has no setting of its own. Usenet downloads are moved. See
+[transfer modes](download-processing.md). An imported Sonarr or Radarr `CopyUsingHardlinks` value is
+applied, and the V3 media management settings read and write it as `copyUsingHardlinks`.
 
 ## Where it applies
 

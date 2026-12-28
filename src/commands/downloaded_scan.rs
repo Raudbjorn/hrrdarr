@@ -312,6 +312,7 @@ pub enum ScanEntryKind {
 pub enum ScanResolvedMode {
     Copy,
     Move,
+    Hardlink,
 }
 #[derive(Clone, Copy, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -934,7 +935,7 @@ async fn create(
         let timestamp = now()?;
         // A successor stays within the files the client listed for the same download.
         tx.execute(
-            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id,client_files_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,(SELECT client_files_json FROM downloaded_scan_commands WHERE id=?11))",
+            "INSERT INTO downloaded_scan_commands(id,media_type,source_path,requested_mode,requested_provider_id,requested_remote_id,priority,ready_order_at,next_attempt_at,created_at,supersedes_command_id,client_files_json,prefer_hardlink) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,(SELECT client_files_json FROM downloaded_scan_commands WHERE id=?11),coalesce((SELECT prefer_hardlink FROM downloaded_scan_commands WHERE id=?11),0))",
             params![
                 request.id.clone(),
                 domain(media),
@@ -1125,7 +1126,7 @@ async fn detail(
     .await;
     finish(tx, outcome).await
 }
-const CHILD_COLUMNS: &str = "c.id,c.ordinal,c.relative_path,c.source_path,json_extract(c.decision_json,'$.entry_kind'),c.disposition,c.selected,c.reasons_json,c.series_id,c.movie_id,(SELECT min(m.episode_id) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),(SELECT count(*) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),c.expected_old_movie_file_id,c.destination,c.resolved_mode,c.quality_id,c.revision_json,c.edition,json_extract(c.source_identity_json,'$.size'),json_extract(c.decision_json,'$.observation.state'),c.error_code,c.operation_id,c.resume_generation,c.resume_requested,j.phase,CASE WHEN length(CAST(j.path_failure_code AS BLOB))<=64 THEN j.path_failure_code END,j.error_code IS NOT NULL";
+const CHILD_COLUMNS: &str = "c.id,c.ordinal,c.relative_path,c.source_path,json_extract(c.decision_json,'$.entry_kind'),c.disposition,c.selected,c.reasons_json,c.series_id,c.movie_id,(SELECT min(m.episode_id) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),(SELECT count(*) FROM downloaded_scan_child_episodes m WHERE m.child_id=c.id),c.expected_old_movie_file_id,c.destination,coalesce((SELECT mode FROM operations WHERE id=c.operation_id),c.resolved_mode),c.quality_id,c.revision_json,c.edition,json_extract(c.source_identity_json,'$.size'),json_extract(c.decision_json,'$.observation.state'),c.error_code,c.operation_id,c.resume_generation,c.resume_requested,j.phase,CASE WHEN length(CAST(j.path_failure_code AS BLOB))<=64 THEN j.path_failure_code END,j.error_code IS NOT NULL";
 /// Child rows always join their (optional) linked journal for the operation projection.
 const CHILD_FROM: &str =
     "downloaded_scan_children c LEFT JOIN import_journal j ON j.operation_id=c.operation_id";
@@ -1169,6 +1170,7 @@ fn child(r: libsql::Row) -> Result<ScanChild> {
             None => None,
             Some("copy") => Some(ScanResolvedMode::Copy),
             Some("move") => Some(ScanResolvedMode::Move),
+            Some("hardlink") => Some(ScanResolvedMode::Hardlink),
             Some(_) => return Err(bad()),
         },
         quality_id: r.get(15)?,

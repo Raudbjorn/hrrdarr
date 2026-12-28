@@ -317,6 +317,55 @@ fn optional(dir: &File, name: &str) -> Result<Option<File>> {
 fn sync(dir: &File) -> Result<()> {
     dir.sync_all().map_err(io)
 }
+/// The transfer that works for this file. An automatic import must not fail because a link cannot be
+/// made or a source cannot be removed, so it copies instead. Device numbers do not tell: two mounts
+/// of one filesystem share them and refuse links, and so does a file of another user. A link is
+/// therefore tried once, before anything is recorded. Any other error is left to the import.
+pub(super) fn usable_mode(mode: Mode, source: &str, destination: &str, id: &str) -> Mode {
+    use rustix::io::Errno;
+    let refused = match mode {
+        Mode::Copy => false,
+        Mode::Move => Path::new(source)
+            .parent()
+            .is_some_and(|p| !p.to_str().is_some_and(can_remove_from)),
+        Mode::Hardlink => {
+            let attempt = || {
+                let (from, name) = parts(source)?;
+                let (to, _) = parts(destination)?;
+                let (from, to) = (directory(from)?, directory(to)?);
+                let probe = format!(".hrrdarr-link-{id}");
+                let linked = fs::linkat(&from, name, &to, probe.as_str(), AtFlags::empty());
+                if linked.is_ok() {
+                    fs::unlinkat(&to, probe.as_str(), AtFlags::empty()).map_err(io)?;
+                }
+                Ok::<_, Error>(linked)
+            };
+            matches!(
+                attempt(),
+                Ok(Err(Errno::XDEV
+                    | Errno::PERM
+                    | Errno::ACCESS
+                    | Errno::OPNOTSUPP
+                    | Errno::NOSYS
+                    | Errno::MLINK))
+            )
+        }
+    };
+    if refused { Mode::Copy } else { mode }
+}
+/// Whether files can be removed from a folder. A missing folder is not a refusal.
+pub(crate) fn can_remove_from(folder: &str) -> bool {
+    use rustix::{fs::Access, io::Errno};
+    !matches!(
+        fs::accessat(
+            fs::CWD,
+            folder,
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS
+        ),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS)
+    )
+}
 impl Plan {
     pub fn preview(
         owner_id: i64,

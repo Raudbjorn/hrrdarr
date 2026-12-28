@@ -365,7 +365,7 @@ async fn snapshots_policy_defaults_supported_shapes_and_whole_policy_rejection()
     }
     for modern in [false, true] {
         let bytes = source(&s, &format!("movie-supported-{modern}.db"), Application::Radarr, modern,
-            "INSERT INTO Config VALUES(1,'skipfreespacecheckwhenimporting','true'),(2,'minimumfreespacewhenimporting','201'),(3,'downloadclientworkingfolders',' lead ||尾|'||char(9)||char(10)||char(0));").await?;
+            "INSERT INTO Config VALUES(1,'skipfreespacecheckwhenimporting','true'),(2,'minimumfreespacewhenimporting','201'),(3,'downloadclientworkingfolders',' lead ||尾|'||char(9)||char(10)||char(0)),(4,'copyusinghardlinks','False');").await?;
         let target =
             Database::open_local(s.0.join(format!("movie-supported-target-{modern}.db"))).await?;
         let c = target.connect().await?;
@@ -408,8 +408,8 @@ async fn snapshots_policy_defaults_supported_shapes_and_whole_policy_rejection()
         let archived: String = c.query("SELECT record_json FROM snapshot_records WHERE source_table='Config' AND ordinal=2",()).await?.next().await?.ok_or("missing archived folders")?.get(0)?;
         let archived: serde_json::Value = serde_json::from_str(&archived)?;
         assert_eq!(archived["Value"], serde_json::json!(["text", expected]));
-        assert_eq!(scalar(&c,"SELECT count(*) FROM import_policies WHERE media_type='movies' AND revision=2 AND minimum_free_space_mib=201 AND skip_free_space_check_when_importing=1 AND locally_edited=0").await?,1);
-        assert_eq!(scalar(&c,"SELECT count(*) FROM import_policies WHERE media_type='tv' AND revision=1 AND minimum_free_space_mib=100 AND skip_free_space_check_when_importing=0 AND download_client_working_folders='_UNPACK_|_FAILED_' AND locally_edited=0").await?,1);
+        assert_eq!(scalar(&c,"SELECT count(*) FROM import_policies WHERE media_type='movies' AND revision=2 AND minimum_free_space_mib=201 AND skip_free_space_check_when_importing=1 AND use_hardlinks=0 AND locally_edited=0").await?,1);
+        assert_eq!(scalar(&c,"SELECT count(*) FROM import_policies WHERE media_type='tv' AND use_hardlinks=1 AND revision=1 AND minimum_free_space_mib=100 AND skip_free_space_check_when_importing=0 AND download_client_working_folders='_UNPACK_|_FAILED_' AND locally_edited=0").await?,1);
         let retained = dump(&c, "SELECT * FROM snapshot_records ORDER BY rowid").await?;
         assert!(
             snapshots::import(&target, Application::Radarr, bytes, false)
