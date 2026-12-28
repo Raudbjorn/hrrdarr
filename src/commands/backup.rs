@@ -5,6 +5,9 @@ use super::*;
 use crate::backup::{BackupLimits, BackupType};
 
 const RETAINED_TERMINAL: i64 = 100;
+/// Long enough for a double click or a resent request, short enough that a page left open does
+/// not get an old backup back when a new one is wanted.
+const REPEAT_SECONDS: i64 = 60;
 const DAY_SECONDS: i64 = 86_400;
 
 #[derive(Serialize, ts_rs::TS)]
@@ -20,7 +23,19 @@ pub enum BackupCommandType {
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
-pub struct BackupCommandInput {}
+pub struct BackupCommandInput {
+    /// The newest backup command the caller had seen, or null when it had seen none. A manual
+    /// backup created since then (at most [`REPEAT_SECONDS`] ago) answers this request too, so a
+    /// repeated request does not write a second archive. Omit it to always start a backup.
+    #[serde(default, deserialize_with = "present")]
+    #[ts(as = "Option<Uuid>", optional = nullable)]
+    pub last_seen: Option<Option<Uuid>>,
+}
+fn present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<Uuid>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
 #[derive(Serialize, ts_rs::TS)]
 pub struct BackupCommand {
     pub id: Uuid,
@@ -103,18 +118,44 @@ pub(super) async fn enqueue(
     .await?;
     read(c, id).await
 }
+/// The manual backup a repeated request already started, whatever its state is now. An unknown
+/// `seen` ID (pruned, or from before a restore) proves nothing, so it matches no command.
+async fn repeated(
+    c: &Connection,
+    seen: Option<Uuid>,
+    timestamp: i64,
+) -> Result<Option<BackupCommand>> {
+    c.query(
+        &format!("SELECT {COLUMNS} FROM backup_commands WHERE backup_type='manual' AND created_at>=?2 AND rowid>CASE WHEN ?1 IS NULL THEN 0 ELSE (SELECT rowid FROM backup_commands WHERE id=?1) END ORDER BY rowid DESC LIMIT 1"),
+        params![seen.map(|id| id.to_string()), timestamp - REPEAT_SECONDS],
+    )
+    .await?
+    .next()
+    .await?
+    .map(row)
+    .transpose()
+}
 async fn create(
     State(db): State<Arc<Database>>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
     input: std::result::Result<Json<BackupCommandInput>, JsonRejection>,
 ) -> Result<(StatusCode, Json<BackupCommand>)> {
     q.map_err(|_| bad())?;
-    let _ = input.map_err(|_| bad())?;
+    let Json(input) = input.map_err(|_| bad())?;
     let c = connection(&db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome = async { bounded(enqueue(&tx, "manual", now()?).await?) }.await;
+    let outcome = async {
+        let timestamp = now()?;
+        if let Some(seen) = input.last_seen
+            && let Some(command) = repeated(&tx, seen, timestamp).await?
+        {
+            return bounded(command);
+        }
+        bounded(enqueue(&tx, "manual", timestamp).await?)
+    }
+    .await;
     Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
 #[derive(Deserialize, ts_rs::TS)]

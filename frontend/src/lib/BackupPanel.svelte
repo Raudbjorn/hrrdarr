@@ -6,7 +6,7 @@
 
   const POLL_MS=500,POLL_LIMIT=240;
   let backups=$state<BackupFile[]>([]),total=$state(0),offset=$state(0),listing=$state(false),listError=$state('');
-  let command=$state<BackupCommand|null>(null),running=$state(false),commandError=$state('');
+  let command=$state<BackupCommand|null>(null),historyRead=false,running=$state(false),commandError=$state('');
   let pending=$state<PendingRestore|null>(null),pendingError=$state(''),pendingUncertain=$state(false),pendingLoading=$state(true);
   type Confirm={kind:'delete';backup:BackupFile}|{kind:'restore';backup:BackupFile}|{kind:'upload';file:File};
   let confirm=$state<Confirm|null>(null);
@@ -46,9 +46,13 @@
     if(pendingUncertain)notice=result.data.pending?'Pending restore status checked. Review the staged restore below.':'No pending restore was found. Review the archive before trying again.';
     pendingUncertain=false;pendingError='';pending=result.data.pending;
   }
+  const active=(c:BackupCommand|null):c is BackupCommand=>c?.status==='queued'||c?.status==='running';
   async function loadLatestCommand(){
     const result=await listBackupCommands(1);
-    if(alive&&result.ok&&!running)command=result.data.items[0]??null;
+    if(!alive||!result.ok||running)return;
+    command=result.data.items[0]??null;historyRead=true;
+    // A backup started before this page opened, or in another tab, blocks a new one as well.
+    if(active(command)){running=true;await follow(command.id,++commandEpoch);}
   }
   function fill(settings:BackupSettings){saved=settings;draft={folder:settings.folder??'',interval_days:settings.interval_days,retention_days:settings.retention_days};dirty=false;stale=false;write='idle';}
   async function loadSettings(){
@@ -72,14 +76,17 @@
   async function backupNow(){
     if(running)return;
     running=true;commandError='';notice='';
-    const token=++commandEpoch,created=await createBackupCommand();
+    const token=++commandEpoch,created=await createBackupCommand(historyRead?command?.id??null:undefined);
     if(!alive||token!==commandEpoch)return;
     if(!created.ok){running=false;commandError=`Backup could not be started: ${created.error}`;return;}
-    command=created.data;
-    for(let attempt=0;attempt<POLL_LIMIT&&command&&(command.status==='queued'||command.status==='running');attempt++){
+    command=created.data;historyRead=true;
+    await follow(created.data.id,token);
+  }
+  async function follow(id:string,token:number){
+    for(let attempt=0;attempt<POLL_LIMIT&&active(command);attempt++){
       await new Promise(resolve=>setTimeout(resolve,POLL_MS));
       if(!alive||token!==commandEpoch)return;
-      const next=await getBackupCommand(created.data.id);
+      const next=await getBackupCommand(id);
       if(!alive||token!==commandEpoch)return;
       if(!next.ok){commandError=`Backup status could not be read: ${next.error}`;break;}
       command=next.data;

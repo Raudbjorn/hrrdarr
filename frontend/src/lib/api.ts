@@ -1166,7 +1166,8 @@ export const getPendingRestore = () => request<RestoreStatus>('/api/v1/system/re
 export const cancelPendingRestore = () => request<void>('/api/v1/system/restore', undefined, 'DELETE', true);
 export const getBackupSettings = () => request<BackupSettings>('/api/v1/system/backup-settings', undefined, undefined, true);
 export const updateBackupSettings = (input: BackupSettingsUpdate) => request<BackupSettings>('/api/v1/system/backup-settings', input, 'PUT', true);
-export const createBackupCommand = () => request<BackupCommand>('/api/v1/system/backup-commands', {}, 'POST', true);
+/** `lastSeen` is the newest command the caller knows (null: none), so a repeated request returns the first one's backup. */
+export const createBackupCommand = (lastSeen?: string | null) => request<BackupCommand>('/api/v1/system/backup-commands', lastSeen === undefined ? {} : { last_seen: lastSeen }, 'POST', true);
 export const listBackupCommands = (limit = 1) => Number.isInteger(limit) && limit >= 1 && limit <= 100
   ? request<ApiPage<BackupCommand>>(`/api/v1/system/backup-commands?${new URLSearchParams({ limit: String(limit) })}`, undefined, undefined, true)
   : Promise.resolve<Result<ApiPage<BackupCommand>>>({ ok: false, error: 'Invalid command page.' });
