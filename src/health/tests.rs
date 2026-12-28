@@ -3548,7 +3548,6 @@ async fn deployment_health_uses_effective_host_identity_and_scoped_sanitized_war
     use std::sync::Arc;
     let (_scratch, db, _c) = fixture_all().await;
     let db = Arc::new(db);
-    let (_, client) = crate::providers::router_with_refresh(db.clone(), None);
     let bound = "127.0.0.1:8912".parse().unwrap();
     assert!(HostConfig::from_values(None, Some("*")).is_err());
     for (hosts, installed, warning) in [
@@ -3570,7 +3569,7 @@ async fn deployment_health_uses_effective_host_identity_and_scoped_sanitized_war
             scope: HealthScope::System,
             check_key: "allowed_hosts".into(),
         };
-        let issue = discovery::evaluate(&db, &client, &check).await.unwrap();
+        let issue = discovery::installation(&db, &check).await.unwrap();
         assert_eq!(issue.is_some(), warning);
         if let Some(issue) = issue {
             assert_eq!(issue.severity, HealthSeverity::Warning);

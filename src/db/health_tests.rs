@@ -468,7 +468,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
             "SELECT count(*) FROM health_checks WHERE scope='movies' AND severity=0"
         )
         .await?,
-        34 // Reasoning: 0153 adds ten movie checks.
+        24 // Reasoning: 0153 adds ten movie checks; system_health_scope moves ten to System.
     );
     assert!(
         c.execute(
