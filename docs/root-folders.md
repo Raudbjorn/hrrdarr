@@ -5,17 +5,20 @@ Native endpoints are scoped to `tv` or `movies`:
 - `GET /api/v1/{media}/root-folders?limit=50&offset=0` returns a page (maximum 100). An optional `path` restricts the page and total to that exact normalized path in the requested domain. Use it to reconcile a lost create response without scanning changing pages.
 - `POST /api/v1/{media}/root-folders` accepts only `{"path":"/absolute/directory"}`.
 - `GET /api/v1/{media}/root-folders/{id}` reads one configured root and observations.
+- `GET /api/v1/{media}/root-folders/usage?path=/absolute/directory` says what the library keeps at a path, registered or not: the number of titles in it (`titles`), the title whose own folder it is or is inside (`title_folder`), another root that contains it or lies inside it (`overlapping_root`), and the import lists and collections that add titles to it. It reads the database only.
 - `DELETE /api/v1/{media}/root-folders/{id}` deletes configuration only, returning 204.
 
 There is no path-edit endpoint. Deletion does not delete/move files, library records
-or snapshot mappings. A missing or wrong-domain ID returns 404. Malformed paths,
+or snapshot mappings. Import lists that use the root stop adding titles, and
+collections that use it stop being monitored. A missing or wrong-domain ID returns 404. Malformed paths,
 IDs, bodies and unknown query options return 400; duplicate normalized paths within
 a domain return 409. The same path can be configured independently for both domains.
 This is not a Sonarr/Radarr wire-compatible route.
 
 Paths are absolute POSIX UTF-8 paths of at most 4096 bytes. Repeated/trailing slashes
 are normalized; traversal, control characters, backslashes and `/` itself are
-rejected. Native creation requires an existing writable directory. Every component
+rejected. Native creation requires an existing writable directory. It accepts a root that
+overlaps another root or a title's folder; the UI asks first, using `usage`. Every component
 is opened relative to the preceding directory with symlink following disabled.
 Symlink aliases are rejected; this does not detect bind-mount aliases or establish
 distributed filesystem ownership. Existing library paths remain independent; adding

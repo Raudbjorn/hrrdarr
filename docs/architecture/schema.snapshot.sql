@@ -1819,6 +1819,14 @@ CREATE TABLE quality_reset_commands (
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL)),
  CHECK((status='succeeded' AND definitions_reset IS NOT NULL) OR (status!='succeeded' AND definitions_reset IS NULL))
 );
+CREATE TABLE queue_refresh_failures (
+ provider_id TEXT NOT NULL,
+ media_type TEXT NOT NULL,
+ failed_at INTEGER NOT NULL CHECK(failed_at BETWEEN 0 AND 9007199254740991),
+ error_code TEXT NOT NULL CHECK(length(error_code) BETWEEN 1 AND 64),
+ PRIMARY KEY(provider_id,media_type),
+ FOREIGN KEY(provider_id,media_type) REFERENCES download_refresh_snapshots(provider_id,media_type) ON DELETE CASCADE
+) STRICT;
 CREATE TABLE recycle_bin_cleanup_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='clean_up_recycle_bin'),
@@ -4774,6 +4782,19 @@ BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.reset_titles IS NOT OLD.reset_titles OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
+END;
+CREATE TRIGGER queue_refresh_failure AFTER UPDATE OF status ON commands
+ WHEN NEW.status IN ('failed','retry_wait') AND OLD.status!=NEW.status
+BEGIN
+ INSERT INTO queue_refresh_failures
+ SELECT provider_id,media_type,coalesce(NEW.completed_at,unixepoch()),NEW.error_code
+ FROM download_refresh_snapshots
+ WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND provider_revision=NEW.provider_revision
+ ON CONFLICT(provider_id,media_type) DO UPDATE SET failed_at=excluded.failed_at,error_code=excluded.error_code;
+END;
+CREATE TRIGGER queue_refresh_recovered AFTER UPDATE OF observed_at ON download_refresh_snapshots
+BEGIN
+ DELETE FROM queue_refresh_failures WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type;
 END;
 CREATE TRIGGER recycle_bin_cleanup_admit BEFORE INSERT ON recycle_bin_cleanup_commands
 BEGIN
