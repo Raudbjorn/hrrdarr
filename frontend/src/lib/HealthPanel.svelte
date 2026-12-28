@@ -195,7 +195,8 @@
           {#if check.last_error}<p role="alert">Evaluation error: {check.last_error}. Any previous observation is retained.</p>{/if}
           {#if issue}
             <p>{issue.severity}: {issue.message}</p>
-            {#if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">Check help</a>{/if}
+            {#if issue.reason==="season_folder_naming"}<a href="#/settings/naming">Open Naming</a>
+            {:else if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">Check help</a>{/if}
           {:else}
             <p class="quiet">No cached issue.</p>
           {/if}

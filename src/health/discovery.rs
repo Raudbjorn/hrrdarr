@@ -235,6 +235,16 @@ pub(super) async fn evaluate(
             }
             (HealthSeverity::Warning,"PTPOldSettingsCheck","ptp_old_settings","A saved PassThePopcorn indexer has no API user. Review its API user and key, including disabled entries.".to_owned(),"passthepopcorn-settings-out-of-date")
         }
+        "season_folder_naming" if media == "tv" => {
+            let missing = c.query("SELECT EXISTS(SELECT 1 FROM library_settings WHERE media_type='tv' AND season_folder=1)
+                AND NOT EXISTS(SELECT 1 FROM naming_settings WHERE domain='tv' AND trim(season_folder_format)<>'')", ())
+                .await.map_err(|_| "storage_error")?.next().await.map_err(|_| "storage_error")?
+                .ok_or("check_failed")?.get::<i64>(0).map_err(|_| "storage_error")?;
+            if missing == 0 {
+                return Ok(None);
+            }
+            (HealthSeverity::Warning,"NamingConfigCheck","season_folder_naming","Season folders are enabled without a season folder format. Set one in Settings → Naming, then preview Rename. Automatic imports still place episodes in the series folder.".to_owned(),"media-management")
+        }
         "movie_folder_naming" if media == "movies" => {
             if !invalid_folder(&c).await? {
                 return Ok(None);

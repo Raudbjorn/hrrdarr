@@ -106,7 +106,8 @@ try {
   await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
   await order.click();
   await detail.getByRole('checkbox',{name:'Select S1 E1 Calendar pilot'}).waitFor();
-  const settings=detail.getByText('Library settings',{exact:true});
+  // The same text also labels the settings overview. Open the disclosure.
+  const settings=detail.locator('summary').filter({hasText:/^Library settings$/});
   await settings.click();
   await detail.getByLabel('Series type',{exact:true}).selectOption('anime');
   assert.ok(await button(detail,'Unmonitor series').isDisabled(),'A title refresh must preserve unsaved settings');
@@ -281,6 +282,8 @@ try {
     const patch={quality_profile_id:profile.id};
     if(isTv) {
       await editor.getByLabel(/^New seasons/).selectOption('none');
+      // The preference controls Rename only, even with a format saved.
+      await editor.getByText(/Automatic imports use the series folder/).waitFor();
       await editor.getByLabel(/^Season folders/).selectOption({label:'Do not use folders'});
       Object.assign(patch,{monitor_new_items:'none',season_folder:false});
     } else {
