@@ -38,6 +38,9 @@ pub struct MediaInfo {
     audio_channels: Option<f64>,
     audio_codec: Option<String>,
     audio_languages: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(super) known_audio_languages: Option<Vec<String>>,
     audio_stream_count: Option<i64>,
     video_bit_depth: Option<i64>,
     video_bitrate: Option<i64>,

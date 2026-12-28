@@ -36,6 +36,15 @@ pub(crate) enum Observation {
     Unavailable(&'static str),
 }
 
+/// Manual transfers already hold the file-operation permit and a verified descriptor.
+pub(super) fn manual(file: &File, domain: &str) -> Option<String> {
+    let deadline = Instant::now() + MAX_WALL_TIME;
+    run(&mut command(), file, deadline, &AtomicBool::new(false))
+        .and_then(|raw| parse(&raw))
+        .and_then(|media| media.normalized_info(domain))
+        .ok()
+}
+
 pub(crate) fn observe(
     inventory: &Inventory,
     index: usize,

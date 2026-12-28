@@ -392,7 +392,7 @@ Controller differences remain explicit. Listing requires a target and uses polli
 | api.079 | TV | S `SeasonPass/SeasonPassController.cs` | library | api.034 | 6 | Partial | `POST seasonpass` |
 | api.080 | TV | S `Series/SeriesController.cs`, `Series/SeriesEditorController.cs`, `Series/SeriesFolderController.cs`, `Series/SeriesImportController.cs`, `Series/SeriesLookupController.cs` | library | api.035 | 6 | Partial | `GET,POST series`; `DELETE,GET,PUT series/{id}`; `GET series/{id}/folder`; `DELETE,PUT series/editor`; `POST series/import`; `GET series/lookup` |
 | api.081 | Movie | R `Movies/AlternativeTitleController.cs` | library | api.049 | 6 | Partial | `GET alttitle`; `GET alttitle/{id}` |
-| api.082 | Movie | R `Collections/CollectionController.cs` | library | api.036 | 6 | Partial | V3 omits unknown missing counts (#464, `tests/v3_contract/library/collections.rs`). `GET,PUT collection`; `GET,PUT collection/{id}` |
+| api.082 | Movie | R `Collections/CollectionController.cs` | library | api.036 | 6 | Partial | `GET,PUT collection`; `GET,PUT collection/{id}` |
 | api.083 | Movie | R `Credits/CreditController.cs` | library | api.037 | 6 | Partial | `GET credit`; `GET credit/{id}` |
 | api.084 | Movie | R `ExtraFiles/ExtraFileController.cs` | library | api.038 | 6 | Partial | `GET extrafile` |
 | api.085 | Movie | R `FileSystem/FileSystemController.cs` | library | api.011 | 6 | Partial | `GET filesystem`; `GET filesystem/mediafiles`; `GET filesystem/type` |

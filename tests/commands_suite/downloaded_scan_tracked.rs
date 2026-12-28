@@ -2132,3 +2132,66 @@ async fn a_measured_prepare_refusal_is_health_evidence_until_the_source_is_resca
     assert!(recheck(&h, "tv").await["issue"].is_null());
     h.stop_worker().await;
 }
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and ffprobe"]
+async fn scan_commits_retained_media_and_maps_audio_languages() {
+    let mut h = Harness::new().await;
+    h.library().await;
+    h.start_worker().await;
+    for (domain, name) in [
+        ("tv", "Harbor.S01E01.1080p.WEB-DL"),
+        ("movies", "Harbor.2020.1080p.WEB-DL"),
+    ] {
+        let folder = h.dir("probe").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{name}.mkv"));
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=size=1920x1080:rate=1/60",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=8000:cl=mono",
+                    // Untagged commentary must not hide the known English track.
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "1:a",
+                    "-t",
+                    "620", // Longer than the ten-minute sample cutoff.
+                    "-threads",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    "-metadata:s:a:0",
+                    "language=eng"
+                ])
+                .arg(file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let id = Uuid::new_v4();
+        assert_eq!(h.admit(domain, id, &folder, "copy").await.0, 202);
+        let result = h.settled(domain, id).await;
+        assert_eq!(
+            result["counts"]["imported"],
+            1,
+            "{}",
+            h.children(domain, id, "?limit=10").await
+        );
+        assert_eq!(h.count("SELECT count(*) FROM file_metadata f JOIN downloaded_scan_media_observations o ON o.command_id=? AND o.media_info_json=f.media_info_json WHERE f.media_type=? AND f.languages_json='[1]' AND json_extract(f.media_info_json,'$.resolution')='1920x1080'", vec![text(&id.to_string()),text(domain)]).await,1);
+    }
+    h.stop_worker().await;
+}

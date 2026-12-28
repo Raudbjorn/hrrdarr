@@ -396,6 +396,9 @@ pub struct SeriesFacts {
 pub struct LibraryItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub collection_metadata_pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub series_facts: Option<SeriesFacts>,
     pub runtime: Option<i64>,
     pub tag_ids: Vec<i64>,
@@ -1373,9 +1376,9 @@ pub(crate) async fn fetch(
         "r.id,r.metadata_id,m.title,m.year,NULL,m.tmdb_id,m.imdb_id,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='movie' AND a.owner_id=m.tmdb_id AND a.cover_type='poster'),r.monitored"
     };
     let runtime = if d == Domain::Tv {
-        "r.runtime"
+        "r.runtime,NULL"
     } else {
-        "m.runtime"
+        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id)"
     };
     let sql = format!(
         "SELECT {core},s.quality_profile_id,p.name,s.series_type,s.season_folder,s.use_scene_numbering,s.monitor_new_items,s.minimum_availability,s.added,{runtime} FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -1402,6 +1405,7 @@ pub(crate) async fn fetch(
             .then(|| crate::collections::artwork_path(kind, artwork_id, "poster"))
             .flatten();
         let item = LibraryItem {
+            collection_metadata_pending: (r.get::<Option<i64>>(19)? == Some(1)).then_some(true),
             series_facts: None,
             runtime: r.get(18)?,
             tag_ids: crate::tags::assigned(c, d, r.get(0)?)

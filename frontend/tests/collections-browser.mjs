@@ -189,6 +189,13 @@ try{
  assert.equal(await row2.getByRole('checkbox',{name:'Monitor Fixture Saga',exact:true}).isChecked(),false);
  await page.screenshot({path:join(artifacts,'collections-reloaded.png'),fullPage:true});
 
+ // The fixture serves collection summaries but no individual detail for this member.
+ const member=movies.find(m=>m.tmdb_id===7002);
+ assert.equal((await api('get',`/api/v1/movies/${member.id}`)).collection_metadata_pending,true);
+ await page.goto(`${origin}/#/movies/${member.id}`);
+ const metadata=page.getByRole('region',{name:'Metadata refresh',exact:true});
+ await metadata.getByText('Full movie details have not loaded yet.',{exact:false}).waitFor();
+ await metadata.getByRole('button',{name:'Refresh metadata',exact:true}).click({trial:true});
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({collections_browser:'passed',collection:CID,library_movies:(await inCollection()).map(m=>m.id)}));
 }finally{await browser.close();}
