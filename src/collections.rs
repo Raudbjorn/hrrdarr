@@ -280,6 +280,12 @@ const LIST_EXCLUSION: &str = "(SELECT x.id FROM import_list_exclusions x WHERE x
 const IMPORTED_EXCLUSION: &str =
     "EXISTS(SELECT 1 FROM movie_import_exclusions x WHERE x.tmdb_id=d.tmdb_id AND x.excluded=1)";
 /// [`MemberState`] of member `m` with catalog row `d` and optional library movie `mv`.
+pub(crate) async fn available_member(c: &Connection, collection: i64, tmdb: i64) -> Result<bool> {
+    Ok(c.query(&format!("SELECT 1 FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+        LEFT JOIN movies mv ON mv.metadata_id=d.id WHERE m.collection_id=? AND d.tmdb_id=? AND ({})='available'", member_state_sql()),
+        params![collection,tmdb]).await?.next().await?.is_some())
+}
+
 fn member_state_sql() -> String {
     format!(
         "CASE WHEN mv.id IS NOT NULL THEN CASE WHEN EXISTS(SELECT 1 FROM movie_files f WHERE f.movie_id=mv.id) THEN 'downloaded' ELSE 'no_file' END WHEN {LIST_EXCLUSION} IS NOT NULL OR {IMPORTED_EXCLUSION} THEN 'excluded' WHEN m.release_status='announced' THEN 'announced' WHEN m.release_status IN ('in_cinemas','released') THEN 'available' ELSE 'unknown' END"
