@@ -42,7 +42,9 @@ for inspection. Refresh downloads requires an enabled provider and the chosen TV
 movie scope. Queue reads show the latest successful snapshot's observation time,
 provider revision and optional originating command ID. A missing snapshot (404) is
 unknown state, separate from a successful empty page. Old successes may survive a
-failed refresh and are always dated. Client-reported download progress is distinct
+failed refresh and are always dated. A warning on the affected client and library
+shows the failed attempt time, reason and earlier observation time. It remains during
+retries and clears when a new snapshot arrives. Client-reported download progress is distinct
 from command progress; null associations are visibly unknown/unassociated.
 
 Schedules list all bounded persisted rows, including disabled and `provider_changed`
