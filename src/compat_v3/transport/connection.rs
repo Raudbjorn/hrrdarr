@@ -76,6 +76,27 @@ pub(super) fn apply(
                 .ok_or_else(invalid);
         };
         let raw = value.as_str().ok_or_else(invalid)?;
+        // A withheld path stands for the stored one, which only an edit has.
+        let (raw, withheld) = match raw.strip_suffix(MASK) {
+            Some(origin) => (origin, true),
+            None => (raw, api_path.as_ref().is_some_and(|path| path == MASK)),
+        };
+        if withheld {
+            let same = url::Url::parse(raw).is_ok_and(|url| {
+                previous
+                    .as_ref()
+                    .is_some_and(|old| old.origin() == url.origin())
+            });
+            return if same {
+                Ok(())
+            } else {
+                Err(Failure::WithheldPath(if value.as_str() == Some(raw) {
+                    "apiPath"
+                } else {
+                    "baseUrl"
+                }))
+            };
+        }
         if raw.trim() != raw || raw.contains('\\') || raw.chars().any(char::is_control) {
             return Err(invalid());
         }
@@ -98,13 +119,8 @@ pub(super) fn apply(
                 path
             }
             None if previous.is_some() => "",
-            None => match key {
-                "filelist" => "/api.php",
-                "hdbits" => "/api/torrents",
-                "passthepopcorn" => "/torrents.php",
-                "newznab" | "torznab" if base.is_empty() => "/api",
-                _ => "",
-            },
+            None if matches!(key, "newznab" | "torznab") && !base.is_empty() => "",
+            None => providers::default_path(key),
         };
         if !base.ends_with(suffix) {
             endpoint.set_path(&format!("{base}{suffix}"));

@@ -446,6 +446,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     reject_foreign_queries(&client, &probe_api, tv, &expected).await;
     probe_transports(&client, &base, &probe_api, tv).await;
     indexer_fields::check(&client, &base, &probe_api, tv).await;
+    indexer_fields::addresses(&client, &base, &probe_api, tv).await;
     client_fields::check(&client, &base, &probe_api, tv).await;
     let source_url = format!("{probe_api}/indexer");
     let created = write(client.post(&source_url),json!({"implementation":"Newznab","name":"Tagged fixture","enableRss":true,"fields":[
@@ -1102,6 +1103,13 @@ async fn check(tv: bool) -> Result<(), Error> {
         .await;
         let mut redirected = saved.clone();
         redirected["fields"][0]["value"] = if route == "indexer" {
+            // Supply an explicit path so the credential redirect guard runs after mask validation.
+            redirected["fields"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|field| field["name"] == "apiPath")
+                .unwrap()["value"] = json!("/api");
             json!("http://127.0.0.1:1/other")
         } else {
             json!("localhost")
