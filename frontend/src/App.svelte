@@ -647,7 +647,7 @@
     page=collection.data; importSeen={...importSeen,[scope]:revision};
     if(owner!==null && selected?.id===owner && item?.ok) {
       // Refresh import observations without replacing local library settings or file drafts.
-      selected={...selected,statistics:item.data.statistics};
+      selected={...selected,path:item.data.path,statistics:item.data.statistics};
       if(rows?.ok){episodes=rows.data.items;episodeTotal=rows.data.total;if(episodeId!==null && !episodes.some(e=>e.id===episodeId && !e.has_file))episodeId=null;}
       if(importVersions[scope]===revision)importDetailOwner=null;
     }
