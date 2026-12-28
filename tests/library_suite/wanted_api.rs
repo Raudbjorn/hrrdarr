@@ -413,7 +413,7 @@ async fn missing_and_cutoff_lists_classify_both_domains_without_writes() {
     assert_eq!(unsaved["items"], movies["items"]);
     assert_eq!(
         ids(&get(base, "/api/v1/movies/wanted/missing?availability=available").await),
-        [1, 2]
+        [1] // Movie 2 has not reached its minimum availability even without a saved adjustment.
     );
     observer
         .execute(
