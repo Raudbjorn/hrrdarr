@@ -17,8 +17,21 @@ characters), at most 4096 bytes and not `/`. It must not equal, contain or lie i
 folder, series folder or movie folder of either domain. Both directions are enforced: the settings
 write checks Rust and SQL, and root-folder/series/movie insert and update triggers refuse a library
 path that would overlap a configured bin. TV and movies may share one bin but cannot nest. Overlap
-is lexical; bind mounts or symlinked aliases of the same directory are not detected. Saving does
-not create the folder: Health reports a missing or unwritable bin.
+is lexical; bind mounts or symlinked aliases of the same directory are not detected.
+
+A newly chosen folder must exist (400 `recycle_bin_folder_missing`). Because cleanup deletes
+everything old enough in it, these are refused with 409 `recycle_bin_protected`, with symbolic
+links resolved:
+
+- the database folder, a folder above it, and the artwork cache and restore folders inside it;
+- the backup folder, and anything above or inside it;
+- the handoff and watch folders of a blackhole client, and anything above or inside them;
+- the local folder of a remote path mapping, and anything above it. A bin beside the downloads
+  inside a mapped folder is allowed.
+
+A folder that already contains something returns 409 `recycle_bin_not_empty` until the request sets
+`accept_existing_files: true`. Neither check runs again for a folder that either domain already
+uses. Health reports a bin that goes missing or becomes unwritable later.
 
 The first scheduled cleanup is one day after choosing or changing the path. The UI is under
 Settings → Media management (`/settings/mediamanagement`).

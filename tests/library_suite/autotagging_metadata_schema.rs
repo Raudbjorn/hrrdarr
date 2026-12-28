@@ -319,9 +319,7 @@ async fn upgrade_witness(
     // 0059 resolves client kind through provider_implementations: map only that predicate back
     // to the qBittorrent literal, and exclude the provider tables/guards it rebuilds (their rows
     // and constraints are covered by db::download_client_registry_tests).
-    // 0176 appends only the exact oversized-response marker to metadata_refresh_commands.
-    let mut result = witness_with_schema(c, &format!("SELECT type,name,tbl_name,replace(replace(replace(replace(replace(replace(sql,', response_too_large INTEGER NOT NULL DEFAULT 0
-    CHECK(response_too_large = 0 OR (response_too_large = 1 AND status=''failed'' AND error_code IS ''invalid_metadata_response''))',''),'+(SELECT count(*) FROM rename_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),'+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),'+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),' IN (SELECT implementation FROM provider_implementations WHERE kind=''download_client'')','=''qbittorrent'''),', native_last_search_at INTEGER CHECK(native_last_search_at IS NULL OR (typeof(native_last_search_at)=''integer'' AND native_last_search_at BETWEEN 0 AND 9007199254740991))','') AS sql FROM ({PRESERVED_SCHEMA}) WHERE
+    let mut result = witness_with_schema(c, &format!("SELECT type,name,tbl_name,replace(replace(replace(replace(replace(sql,'+(SELECT count(*) FROM rename_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),'+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),'+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN (''queued'',''running'',''retry_wait''))',''),' IN (SELECT implementation FROM provider_implementations WHERE kind=''download_client'')','=''qbittorrent'''),', native_last_search_at INTEGER CHECK(native_last_search_at IS NULL OR (typeof(native_last_search_at)=''integer'' AND native_last_search_at BETWEEN 0 AND 9007199254740991))','') AS sql FROM ({PRESERVED_SCHEMA}) WHERE
         name IN ({predecessor_names}) AND
         NOT (type='table' AND name IN ('providers','provider_scopes','movie_collections','movie_collection_members')) AND
         name NOT IN ('cdh_scope_authority','provider_client_options_insert','provider_client_options_update','provider_scope_options_insert','provider_scope_options_update','provider_test_insert_owner','provider_test_update_owner') AND
@@ -359,6 +357,17 @@ async fn upgrade_witness(
         *object = object
             .replace("NEW.private_payload IS NOT NULL AND (SELECT count(*) FROM search_offer_slots)>=1024", "(SELECT count(*) FROM search_results)>=1024")
             .replace("(SELECT bytes FROM release_payload_usage)", "(SELECT coalesce(sum(length(private_payload)),0) FROM search_results)+(SELECT coalesce(sum(length(private_payload)),0) FROM rss_candidates)");
+    }
+    // 0176 appends one column to this table. Strip exactly that text.
+    for object in result
+        .iter_mut()
+        .flatten()
+        .filter(|s| s.contains("CREATE TABLE metadata_refresh_commands"))
+    {
+        *object = object.replace(
+            ", response_too_large INTEGER NOT NULL DEFAULT 0\\n    CHECK(response_too_large = 0 OR (response_too_large = 1 AND status='failed' AND error_code IS 'invalid_metadata_response'))",
+            "",
+        );
     }
     // 0054 adds new producer objects (outside the actual44 object set), extends only
     // the exact capacity term above, and rebuilds processing / ownership guards.
@@ -579,6 +588,10 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     let predecessor_names = predecessor_names.join(",");
     drop(names);
     let mut upgrade_before = upgrade_witness(&c, &predecessor_names).await?;
+    // 0176 marks retained commands as not refused for their size.
+    for row in &mut upgrade_before[15] {
+        row.push_str("|Integer(0)");
+    }
     // sqlite_sequence is ordered by name. Migration 0124 rebuilds an empty V3 map,
     // and 0134 allocates one move identity for each of the two seeded owners.
     let sequences = &mut upgrade_before[17];
@@ -590,10 +603,6 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         r#"Text("library_move_incarnations")|Integer(2)"#.into(),
         r#"Text("v3_wire_ids")|Integer(0)"#.into(),
     ]);
-    // 0176 appends the oversized-response marker, off for every earlier command.
-    for row in &mut upgrade_before[15] {
-        row.push_str("|Integer(0)");
-    }
     drop(c);
     drop(old);
     let db = Database::open_local(scratch.database()).await?;

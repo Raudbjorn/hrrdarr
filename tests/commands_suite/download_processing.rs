@@ -1252,7 +1252,7 @@ async fn same_basename_http() {
             source.join(name)
         };
         std::fs::write(&new, vec![9u8; 1048576]).unwrap();
-        let old_source = scratch.0.join(format!("original-{media}"));
+        let old_source = scratch.0.join(format!("original-{media}.mkv"));
         std::fs::write(&old_source, b"original-same-path-media").unwrap();
         let route = if i == 0 {
             "/api/v1/tv/series/lookup"
@@ -2312,7 +2312,7 @@ async fn naming_null_format_falls_back_to_basename_not_another_column_http() {
 async fn naming_rendered_collision_uses_same_path_replacement_http() {
     let ctx = naming_ctx(false, "standard", None).await;
     let existing_name = "Collide S01E01.mkv";
-    let old_source = ctx.scratch.0.join("original-tv");
+    let old_source = ctx.scratch.0.join("original-tv.mkv");
     std::fs::write(&old_source, b"original-collision-media").unwrap();
     let (code, op) = request(
         &ctx.base,
@@ -3293,7 +3293,7 @@ async fn cdh_refresh(ctx: &Ctx, revision: &Value, media: &str) {
 // admit an existing current receipt, but must never rewrite an old provider fence.
 async fn cdh_master_and_receipt_revision_http() {
     for movie in [false, true] {
-        for stale in [false, true] {
+        for (stale, tag_only) in [(false, false), (true, false), (false, true)] {
             let ctx = naming_ctx(movie, "standard", None).await;
             let media = if movie { "movies" } else { "tv" };
             cdh_master(&ctx.base, media, false).await;
@@ -3326,6 +3326,22 @@ async fn cdh_master_and_receipt_revision_http() {
             let (code, value) = naming_process(&ctx, &receipt).await;
             assert_eq!(code, 409, "{value}");
             let mut revision = ctx.download["revision"].clone();
+            if tag_only {
+                // A settings revision still advances. The completed job must import from the
+                // original immutable receipt when only the client eligibility tags changed.
+                c.execute(
+                    "INSERT INTO tags(id,media_type,label) VALUES(991,?,'client')",
+                    [media],
+                )
+                .await
+                .unwrap();
+                let (status,result)=request(&ctx.base,"PUT","/api/v1/providers/bulk",json!({
+                    "media_type":media,"kind":"download_client","items":[{"id":ctx.download["id"],"revision":revision}],
+                    "changes":{"tags":{"mode":"add","ids":[991]}}
+                })).await;
+                assert_eq!(status, 200, "{result}");
+                revision = result["items"][0]["revision"].clone();
+            }
             if stale {
                 let path = format!("/api/v1/providers/{}", ctx.download["id"].as_str().unwrap());
                 let mut input = ctx.download.clone();

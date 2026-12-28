@@ -290,7 +290,7 @@ async fn draft_and_saved_probes_enforce_scope_auth_version_and_redaction() {
             assert_eq!(
                 error["error"]["code"],
                 if local {
-                    "listing_unstable"
+                    "watch_category_missing"
                 } else {
                     "authentication"
                 }

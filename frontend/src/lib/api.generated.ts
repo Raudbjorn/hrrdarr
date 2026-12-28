@@ -1617,7 +1617,7 @@ export type RecycleBinCleanupTarget = { media_type: MediaDomain, };
 
 export type RecycleBinSettings = { media_type: MediaDomain, revision: number, path: string | null, cleanup_days: number, };
 
-export type RecycleBinSettingsUpdate = { revision: number, path: string | null, cleanup_days: number, };
+export type RecycleBinSettingsUpdate = { revision: number, path: string | null, cleanup_days: number, accept_existing_files?: boolean, };
 
 export type RefreshSchedule = { provider_name: string | null, intent: RefreshScheduleIntent, requested_enabled: boolean | null, target: RefreshTarget, revision: number, provider_revision: number, enabled: boolean, interval_seconds: number, next_run_at: number, last_run_at: number | null, error_code: string | null, };
 
@@ -1651,9 +1651,21 @@ export type ReleaseProfileCatalog = { media_type: MediaDomain, revision: number,
 
 export type ReleaseProfileDetail = { revision: number, profile: ReleaseProfile, };
 
+export type ReleaseProfileErrorDetail = { code: string, message: string,
+/**
+ * Present when one term of the submitted profile is at fault.
+ */
+term?: ReleaseProfileTermProblem, };
+
+export type ReleaseProfileErrorEnvelope = { error: ReleaseProfileErrorDetail, };
+
 export type ReleaseProfileIndexer = { "kind": "provider", id: string, } | { "kind": "unresolved_source", application: ReleaseProfileSourceApplication, fingerprint: string, source_id: number, };
 
 export type ReleaseProfileSourceApplication = "sonarr" | "radarr";
+
+export type ReleaseProfileTermList = "required" | "ignored";
+
+export type ReleaseProfileTermProblem = { list: ReleaseProfileTermList, index: number, };
 
 export type ReleaseProfileWrite<T> = { revision: number, profile: T, };
 

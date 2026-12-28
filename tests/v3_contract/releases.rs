@@ -175,6 +175,51 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         2
     );
     runtime.shutdown().await;
+    // Native tag edits on this shared client must keep both observed V3 grabs trackable.
+    c.execute("UPDATE download_refresh_schedules SET enabled=0,error_code='provider_changed',revision=revision+1 WHERE media_type='tv'",()).await.unwrap();
+    for (mode, rev) in [("add", 1), ("remove", 2)] {
+        let patch = json!({"media_type":"tv","kind":"download_client","items":[{"id":download["id"],"revision":rev}],"changes":{"tags":{"mode":mode,"ids":[11]}}});
+        let (status, result) = request(&base, "PUT", "/api/v1/providers/bulk", patch.clone()).await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["items"][0]["revision"], rev + 1);
+        assert_eq!(
+            request(&base, "PUT", "/api/v1/providers/bulk", patch)
+                .await
+                .0,
+            409
+        );
+        let active=c.query("SELECT count(*) FROM tracked_downloads r
+            JOIN download_refresh_schedules s ON s.provider_id=r.client_id AND s.media_type=r.media_type
+            JOIN download_processing_policies p ON p.provider_id=s.provider_id AND p.media_type=s.media_type
+            WHERE r.client_revision=1 AND r.tracking_revision=?1 AND s.provider_revision=?1 AND p.provider_revision=?1
+              AND s.enabled=1 AND s.error_code IS NULL AND p.enabled=1 AND s.next_run_at=0",[rev+1]).await.unwrap().next().await.unwrap().unwrap();
+        assert_eq!(active.get::<i64>(0).unwrap(), 2);
+    }
+    // The processing trigger must also authorize the original observations at the new revision.
+    assert_eq!(c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
+        SELECT r.id,p.revision,'queued',100,100,100 FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed'",()).await.unwrap(),2);
+    // A non-tag revision breaks continuity. A later tag edit must never bridge it.
+    c.execute(
+        "UPDATE providers SET endpoint='http://127.0.0.1:1',revision=revision+1 WHERE id=?",
+        [download["id"].as_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    let patch = json!({"media_type":"tv","kind":"download_client","items":[{"id":download["id"],"revision":4}],"changes":{"tags":{"mode":"add","ids":[11]}}});
+    let (status, result) = request(&base, "PUT", "/api/v1/providers/bulk", patch).await;
+    assert_eq!(status, 200, "{result}");
+    assert!(
+        c.query(
+            "SELECT 1 FROM tracked_downloads WHERE tracking_revision=5",
+            ()
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_none()
+    );
     wire_server.stop().await;
     server.stop().await;
     remote_server.stop().await;

@@ -602,7 +602,7 @@ mod tests {
             assert_eq!(accepted.quality_id, 3);
             assert!(!accepted.basename.contains('/'));
         }
-        // No filename/receipt audio evidence exists here, so restricted policies still reject.
+        // The name carries no language, so it is taken to be in the movie's own (1, English).
         c.execute("UPDATE movie_metadata SET original_language=1", ())
             .await
             .unwrap();
@@ -621,10 +621,11 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(result.accepted.is_some(), language == -1);
+            let wanted = [-1, -2, 1].contains(&language);
+            assert_eq!(result.accepted.is_some(), wanted, "{language}");
             assert_eq!(
                 result.reasons.contains(&"language_not_wanted".into()),
-                language != -1
+                !wanted
             );
             assert!(
                 evaluate_fresh_release(
@@ -1640,7 +1641,7 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
     {
         return Err(SearchError("invalid_receipt_authority"));
     }
-    let r=c.query("SELECT r.media_type,r.series_id,r.movie_id,r.client_id,r.client_revision,r.observed_hash,r.status,substr(CAST(r.title AS BLOB),1,1025),substr(CAST(r.comparison_facts_json AS BLOB),1,16385),substr(CAST(r.submission_identity_json AS BLOB),1,4097),r.created_at,r.updated_at,r.search_result_id,p.revision,p.enabled,p.implementation FROM rss_candidates r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=?",[candidate_id.to_string()]).await?.next().await?.ok_or(SearchError("release_authority_changed"))?;
+    let r=c.query("SELECT r.media_type,r.series_id,r.movie_id,r.client_id,r.tracking_revision,r.observed_hash,r.status,substr(CAST(r.title AS BLOB),1,1025),substr(CAST(r.comparison_facts_json AS BLOB),1,16385),substr(CAST(r.submission_identity_json AS BLOB),1,4097),r.created_at,r.updated_at,r.search_result_id,p.revision,p.enabled,p.implementation FROM tracked_downloads r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=?",[candidate_id.to_string()]).await?.next().await?.ok_or(SearchError("release_authority_changed"))?;
     if r.get::<String>(0)? != super::domain(*media_type)
         || r.get::<String>(3)? != provider_id.to_string()
         || r.get::<i64>(4)? != *provider_revision
@@ -2769,6 +2770,30 @@ mod scan_tests {
             .await
             .unwrap();
         }
+    }
+
+    /// Neither name states a language, so a language format scores both files the same.
+    #[tokio::test]
+    async fn scan_movie_replacement_without_a_language_ties_the_current_file() {
+        let (_s, _db, c) = fixture().await;
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Movies { movie_id: 1 },
+        };
+        c.execute_batch(
+            r#"UPDATE movie_metadata SET original_language=1;
+            INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,'/fictional/movie/current.mkv');
+            INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json)
+            VALUES('movies',1,3,'{"version":1,"real":0,"is_repack":false}');
+            INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json)
+            VALUES(1,'movies','English',0,'[{"name":"English","required":false,"negate":false,"condition":{"kind":"language","value":1,"except_language":false}}]');
+            INSERT INTO quality_profile_format_scores VALUES(2,1,'movies',40);"#,
+        )
+        .await
+        .unwrap();
+        let file = input("Harbor.2020.1080p.WEB-DL.mkv");
+        let decided = eligible(assess(&c, &authority, file).await);
+        assert_eq!(decided.quality.score, 40);
+        assert_eq!(decided.quality.originals[0].score, 40);
     }
 
     #[tokio::test]

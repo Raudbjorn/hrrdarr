@@ -285,6 +285,56 @@ async fn initial_import_http_both_domains_modes_and_preservation() -> Result<(),
             .0,
         409
     );
+    // Each wrong destination is named; "changed since preview" is only for actual changes.
+    let subtitle = incoming.join("untouched.srt");
+    std::fs::write(&subtitle, b"text")?;
+    for (from, to, code) in [
+        (
+            &source,
+            scratch.0.join("escape.mkv"),
+            "destination_outside_title",
+        ),
+        (&source, tv_root.clone(), "destination_outside_title"),
+        (
+            &source,
+            movie_root.join("4/new.mkv"),
+            "destination_in_other_title",
+        ),
+        (
+            &source,
+            tv_root.join("video.txt"),
+            "destination_extension_mismatch",
+        ),
+        (
+            &source,
+            tv_root.join("video"),
+            "destination_extension_mismatch",
+        ),
+        (
+            &source,
+            tv_root.join("video.mp4"),
+            "destination_extension_mismatch",
+        ),
+        (
+            &subtitle,
+            tv_root.join("video.srt"),
+            "unsupported_file_type",
+        ),
+        (
+            &source,
+            tv_root.join("gone/video.mkv"),
+            "destination_folder_missing",
+        ),
+        (&source, destination.clone(), "destination_exists"),
+    ] {
+        let mut wrong = base.clone();
+        wrong["source"] = json!(from);
+        wrong["destination"] = json!(to);
+        let (status, error) = request(address, "POST", "/api/v1/imports", &wrong.to_string()).await;
+        assert_eq!(status, 409, "{to:?} {error}");
+        assert_eq!(error["error"]["code"], code, "{to:?}");
+    }
+    assert_eq!(std::fs::read(&destination)?, b"keep");
     let alias = incoming.join("symlink.mkv");
     symlink(&source, &alias)?;
     let mut linked = base.clone();

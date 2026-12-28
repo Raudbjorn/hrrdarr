@@ -31,6 +31,7 @@
   import LookupResults from './lib/LookupResults.svelte';
   import {changedSettings, type TitleSettings} from './lib/title-settings';
   import LibraryDestination from './lib/LibraryDestination.svelte';
+  import { rememberRoot } from './lib/library-root';
   import { editLibrary, findLibraryByExternalId, saveSelectedSeasons } from './lib/api';
   import { unknownTagWrite } from './lib/tag-draft';
   import { onMount, tick, untrack } from 'svelte';
@@ -589,6 +590,7 @@
     saving = false;
     if (!alive || scope !== domain || version !== searchVersion) return;
     if (result.ok) {
+      if (rootId!==null) rememberRoot(scope,rootId);
       adding = false; choice = null;
       if (view==='library') {
         searchAddedId=openSearch?result.data.id:null;
@@ -596,7 +598,7 @@
         scanAdded=rootId===null?'':`${scope}:${result.data.id}`;
         transition(libraryHash(scope,result.data.id));
       }
-      notice = rootId===null?'Added to library. Catalog only; directory not checked.':'Added to library. Import folder checked.';
+      notice = rootId===null?'Added to library. Catalog only: the folder was not checked, and nothing can be imported until it exists.':'Added to library. Import folder checked.';
       await load();
     }
     else {

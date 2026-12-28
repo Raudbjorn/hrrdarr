@@ -13,6 +13,7 @@ import type { LibraryFilterInput, LibraryFilterDelete, LibrarySavedFilter, Libra
 import type { IndexerOptions, ProviderDraftInput, ProviderDraftResult } from './api.generated';
 import type { FilesystemContents, FilesystemType, LibraryBulk, LibraryEditor, LibraryQuery, LibraryUpdate, SeriesLookupAdd, MovieLookupAdd } from './api.generated';
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
+import type { ReleaseProfileTermProblem } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
 import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
 import type { DownloadedScanInput, DownloadedScanCommand, DownloadedScanQuery, DownloadedScanChildQuery, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanChildMember, ScanMemberQuery } from './api.generated';
@@ -28,7 +29,13 @@ export const appAddress = (): string => `${location.origin}${appBase()}/`;
 
 
 export type SettingsWriteState = 'idle' | 'busy' | 'uncertain';
-export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; status?: number };
+export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; status?: number; term?: ReleaseProfileTermProblem };
+/** Which submitted release-profile term an error is about. */
+function termOf(error: unknown): { term?: ReleaseProfileTermProblem } {
+  const term = error && typeof error === 'object' && 'term' in error ? error.term as Partial<ReleaseProfileTermProblem> | null : null;
+  return term && (term.list === 'required' || term.list === 'ignored') && Number.isSafeInteger(term.index) && term.index! >= 0
+    ? { term: { list: term.list, index: term.index! } } : {};
+}
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -181,7 +188,7 @@ async function send<T>(path: string, init: RequestInit, method: string | undefin
       const message = typeof error === 'string' ? error :
         error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message :
         `API request failed (${response.status}).`;
-      return { ok: false, error: message, ...(native ? { status: response.status, ...(error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? { code: error.code } : {}) } : {}) };
+      return { ok: false, error: message, ...(native ? { status: response.status, ...(error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? { code: error.code } : {}), ...termOf(error) } : {}) };
     }
     return { ok: true, data: data as T };
   } catch (error) {

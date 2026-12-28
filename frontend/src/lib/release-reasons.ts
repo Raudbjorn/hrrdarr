@@ -6,6 +6,8 @@ const reasonText:Record<string,string>={
     size_outside_profile:'The size is outside the profile limits',
     cutoff_met:'The existing file meets the cutoff',
     custom_format_minimum_score:'The custom format score is too low',
+    language_not_wanted:'The profile excludes this language',
+    original_language_unknown:'The original language of this movie is not known yet. Refresh its metadata and search again',
     not_quality_upgrade:'This release would not improve quality',
     upgrades_disabled:'Upgrades are disabled for this profile',
     tag_mismatch:'The indexer tags do not match this title',
