@@ -20,6 +20,12 @@ export const reasonText: Record<RenameReason, string> = {
 };
 export const isTerminal = (c: Pick<RenameCommand, 'status'>) => c.status === 'succeeded' || c.status === 'failed' || c.status === 'cancelled';
 /** Selected file IDs that can still be renamed, in display order. */
+export function renameFailures(command: RenameCommand | RenameCommandDetail) {
+  return isTerminal(command) && 'items' in command
+    ? command.items.filter(item => item.state === 'failed' || item.state === 'rolled_back')
+    : [];
+}
+
 export const selectedChangeIds = (items: { id: number; status: string }[], selected: ReadonlySet<number>): number[] =>
   items.filter(i => i.status === 'change' && selected.has(i.id)).map(i => i.id);
 export const changeIds = (items: { id: number; status: string }[]): number[] => items.filter(i => i.status === 'change').map(i => i.id);

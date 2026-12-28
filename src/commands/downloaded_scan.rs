@@ -1021,7 +1021,7 @@ async fn successor_admission(tx: &Connection, request: &Request, previous: &str)
     let current = tx
         .query(
             "WITH RECURSIVE ancestry(id,previous,depth) AS (SELECT id,supersedes_command_id,1 FROM downloaded_scan_commands WHERE id=?5 UNION ALL SELECT a.id,a.supersedes_command_id,x.depth+1 FROM downloaded_scan_commands a JOIN ancestry x ON a.id=x.previous WHERE x.depth<1024)
-             SELECT EXISTS(SELECT 1 FROM rss_candidates r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=?1 AND r.status='observed' AND r.media_type=?2 AND r.client_id=?3 AND r.observed_hash=?4 AND v.enabled=1 AND v.revision=r.client_revision),
+             SELECT EXISTS(SELECT 1 FROM tracked_downloads r JOIN providers v ON v.id=r.client_id JOIN provider_scopes s ON s.provider_id=v.id AND s.media_type=r.media_type WHERE r.id=?1 AND r.status='observed' AND r.media_type=?2 AND r.client_id=?3 AND r.observed_hash=?4 AND v.enabled=1 AND v.revision=r.tracking_revision),
              coalesce((SELECT d.status='checking' OR (d.scan_command_id IS NOT NULL AND d.scan_command_id NOT IN (SELECT id FROM ancestry)) FROM download_processing d WHERE d.candidate_id=?1),0),
              EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=?1 AND s.status IN ('queued','running','retry_wait'))",
             params![
@@ -1637,6 +1637,7 @@ struct Item {
     size: u64,
     /// The folder whose name was this file's release identity, if any.
     folder: Option<String>,
+    pack: Option<String>,
     state: Verdict,
     observed: Option<Observed>,
 }
@@ -1764,6 +1765,24 @@ fn release_folder(
     root.filter(|root| tracked || file_title.is_none() || !parser::plain_folder(&strip(root), tv))
         .map(str::to_owned)
 }
+// Keep the episode folder as identity. Only a matching season pack may supply missing facts.
+fn enclosing_pack(relative: &str, root: Option<&str>, folder: &str) -> Option<String> {
+    use parser::DownloadedNumbering::{Episodes, Season};
+    let episode = parser::parse_downloaded(folder, true).ok()?;
+    let Episodes { season, .. } = episode.numbering? else {
+        return None;
+    };
+    let mut parents = relative.rsplit('/').skip(1);
+    parents.find(|name| *name == folder)?;
+    let outer = parents
+        .chain(root)
+        .find(|name| parser::names_release(name, true))?;
+    let pack = parser::parse_downloaded(outer, true).ok()?;
+    (pack.numbering == Some(Season { season })
+        && parser::same_title(outer, folder, true)
+        && (pack.parsed.quality_name.is_some() || pack.parsed.revision_marker))
+        .then(|| outer.to_owned())
+}
 fn entry_kind_text(kind: Kind) -> &'static str {
     match kind {
         Kind::File => "file",
@@ -1854,6 +1873,7 @@ async fn discover(
             ino,
             size: entry.size(),
             folder: None,
+            pack: None,
             state: Verdict::Rejected(Vec::new()),
             observed: None,
         };
@@ -1904,6 +1924,12 @@ async fn discover(
                 tv,
             );
         }
+        if tv
+            && tracking.is_none()
+            && let Some(folder) = item.folder.as_deref()
+        {
+            item.pack = enclosing_pack(&item.relative_path, folder_root.as_deref(), folder);
+        }
         // A captured receipt fixes the owner and expected members; the evaluator validates the
         // filename/folder/receipt identities against it instead of resolving a local owner.
         let authority = if let Some(r) = &tracking {
@@ -1953,6 +1979,7 @@ async fn discover(
             size: item.size,
             source_identity_json: &item.identity_json,
             folder_name: item.folder.as_deref(),
+            pack_name: item.pack.as_deref(),
             download_name: None,
         };
         let decided = async {
@@ -2279,6 +2306,7 @@ async fn publish_in(
                 size: item.size,
                 source_identity_json: &item.identity_json,
                 folder_name: item.folder.as_deref(),
+                pack_name: item.pack.as_deref(),
                 download_name: None,
             };
             match evaluate_scan_file(

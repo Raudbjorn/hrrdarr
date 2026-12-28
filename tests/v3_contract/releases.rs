@@ -23,9 +23,50 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     )
     .await;
     let (base, server, client) = app(db.clone()).await;
-    let (_, download) = providers(&base, &peer).await;
+    let (indexer, download) = providers(&base, &peer).await;
     let (wire, wire_server) = mount(db.clone(), client.clone()).await;
     let c = db.connect().await.unwrap();
+    // A restricted tracker must see no query before a title gains a matching domain tag.
+    c.execute_batch("INSERT INTO tags(id,media_type,label) VALUES(11,'tv','series'),(12,'movies','film'),(13,'tv','other');
+        INSERT INTO provider_scope_tags SELECT p.id,t.media_type,t.id FROM providers p CROSS JOIN tags t WHERE p.implementation='torznab';").await.unwrap();
+    for (tv, media, path) in [
+        (true, "tv", "/sonarr/api/v3/release?episodeId=1"),
+        (false, "movies", "/radarr/api/v3/release?movieId=1"),
+    ] {
+        let picker = format!("/api/v1/providers?media_type={media}&search_target_id=1");
+        let (status, page) = request(&base, "GET", &picker, Value::Null).await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["id"], download["id"]);
+        for mode in ["interactive", "automatic"] {
+            let intent = input(&indexer, &download, tv, mode);
+            let (status, rejected) =
+                request(&base, "POST", "/api/v1/search/commands", intent.clone()).await;
+            assert_eq!(status, 409, "{rejected}");
+            assert_eq!(rejected["error"]["code"], "tag_mismatch");
+            if mode == "interactive" {
+                let (_,preview)=request(&base,"POST","/api/v1/release-search",json!({"target":intent["target"],"provider_id":indexer["id"],"provider_revision":1,"offset":0,"query_index":0,"limit":10})).await;
+                assert_eq!(preview["error"]["code"], "tag_mismatch", "{preview}");
+            }
+        }
+        assert_eq!(
+            request(&wire, "GET", path, Value::Null).await,
+            (200, json!([]))
+        );
+        c.execute(
+            if tv {
+                "INSERT INTO series_tags(series_id,tag_id) VALUES(1,11)"
+            } else {
+                "INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,12)"
+            },
+            (),
+        )
+        .await
+        .unwrap();
+        let (_, page) = request(&base, "GET", &picker, Value::Null).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    }
+    assert!(state.indexer_requests.lock().unwrap().is_empty());
     let runtime = commands::start(db.clone(), client).await.unwrap();
     for (app, other, query, bad, before) in [
         ("sonarr", "radarr", "episodeId=1", "movieId=1", 0),
@@ -134,6 +175,51 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         2
     );
     runtime.shutdown().await;
+    // Native tag edits on this shared client must keep both observed V3 grabs trackable.
+    c.execute("UPDATE download_refresh_schedules SET enabled=0,error_code='provider_changed',revision=revision+1 WHERE media_type='tv'",()).await.unwrap();
+    for (mode, rev) in [("add", 1), ("remove", 2)] {
+        let patch = json!({"media_type":"tv","kind":"download_client","items":[{"id":download["id"],"revision":rev}],"changes":{"tags":{"mode":mode,"ids":[11]}}});
+        let (status, result) = request(&base, "PUT", "/api/v1/providers/bulk", patch.clone()).await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["items"][0]["revision"], rev + 1);
+        assert_eq!(
+            request(&base, "PUT", "/api/v1/providers/bulk", patch)
+                .await
+                .0,
+            409
+        );
+        let active=c.query("SELECT count(*) FROM tracked_downloads r
+            JOIN download_refresh_schedules s ON s.provider_id=r.client_id AND s.media_type=r.media_type
+            JOIN download_processing_policies p ON p.provider_id=s.provider_id AND p.media_type=s.media_type
+            WHERE r.client_revision=1 AND r.tracking_revision=?1 AND s.provider_revision=?1 AND p.provider_revision=?1
+              AND s.enabled=1 AND s.error_code IS NULL AND p.enabled=1 AND s.next_run_at=0",[rev+1]).await.unwrap().next().await.unwrap().unwrap();
+        assert_eq!(active.get::<i64>(0).unwrap(), 2);
+    }
+    // The processing trigger must also authorize the original observations at the new revision.
+    assert_eq!(c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
+        SELECT r.id,p.revision,'queued',100,100,100 FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed'",()).await.unwrap(),2);
+    // A non-tag revision breaks continuity. A later tag edit must never bridge it.
+    c.execute(
+        "UPDATE providers SET endpoint='http://127.0.0.1:1',revision=revision+1 WHERE id=?",
+        [download["id"].as_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    let patch = json!({"media_type":"tv","kind":"download_client","items":[{"id":download["id"],"revision":4}],"changes":{"tags":{"mode":"add","ids":[11]}}});
+    let (status, result) = request(&base, "PUT", "/api/v1/providers/bulk", patch).await;
+    assert_eq!(status, 200, "{result}");
+    assert!(
+        c.query(
+            "SELECT 1 FROM tracked_downloads WHERE tracking_revision=5",
+            ()
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_none()
+    );
     wire_server.stop().await;
     server.stop().await;
     remote_server.stop().await;

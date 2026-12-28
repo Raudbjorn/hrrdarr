@@ -446,17 +446,8 @@ pub(crate) async fn evaluate_with_pending(
     .await?;
     let delay = super::delay::select(c, media, &candidate.target).await?;
     if context == SearchContext::Rss && !tv {
-        let availability = c
-            .query(
-                "SELECT availability_delay_days FROM release_delay_policies WHERE media_type=?",
-                [domain(media)],
-            )
-            .await?
-            .next()
-            .await?;
-        if let Some(policy) = availability
-            && !available(&candidate, now, policy.get(0)?)
-        {
+        let delay = movie_availability_delay(c).await?;
+        if !available(&candidate, now, delay) {
             result.deny("movie_unavailable");
         }
     }
@@ -527,7 +518,8 @@ pub(crate) fn movie_available(c: &MovieReleaseFacts<'_>, now: i64, delay_days: i
     let threshold = match c.minimum {
         Some("tba" | "announced") => return true,
         Some("in_cinemas") if c.cinema.is_some() => c.cinema.and_then(timestamp),
-        Some("released" | "in_cinemas") => {
+        // Unset means released, like the add form's default.
+        None | Some("released" | "in_cinemas") => {
             if c.digital.is_none() && c.physical.is_none() {
                 c.cinema.and_then(timestamp).map(|t| t + 90 * 86400)
             } else {
@@ -542,18 +534,19 @@ pub(crate) fn movie_available(c: &MovieReleaseFacts<'_>, now: i64, delay_days: i
     };
     threshold.is_some_and(|t| t.saturating_add(delay_days * 86400) <= now)
 }
-/// Background availability delay in days; `None` means no movie availability policy is
-/// persisted, in which case background decisions apply no availability gate.
-pub(crate) async fn movie_availability_delay(c: &Connection) -> Result<Option<i64>> {
-    Ok(c.query(
-        "SELECT availability_delay_days FROM release_delay_policies WHERE media_type='movies'",
-        (),
-    )
-    .await?
-    .next()
-    .await?
-    .map(|row| row.get::<i64>(0))
-    .transpose()?)
+/// Background availability delay in days: zero until one is saved.
+pub(crate) async fn movie_availability_delay(c: &Connection) -> Result<i64> {
+    let saved = c
+        .query(
+            "SELECT availability_delay_days FROM release_delay_policies WHERE media_type='movies'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .map(|row| row.get::<i64>(0))
+        .transpose()?;
+    Ok(saved.unwrap_or(0))
 }
 
 /// Shared profile/rank/size/cutoff checks for releases and already downloaded files.
@@ -642,6 +635,11 @@ pub(super) async fn apply_quality(
 ) -> Result<QualityAssessment> {
     let mut assessment = QualityAssessment::default();
     let tv = matches!(media, MediaDomain::Tv);
+    let mut assumed = evidence.clone();
+    if !tv {
+        crate::custom_formats::assume_original(&mut assumed.languages, original_language);
+    }
+    let evidence = &assumed;
     let quality = if let Some(name) = &parsed.quality_name {
         c.query("SELECT quality_id,min_size,max_size FROM quality_definitions WHERE media_type=? AND name=?",params![domain(media),name.as_str()]).await?.next().await?
     } else {
@@ -714,20 +712,28 @@ pub(super) async fn apply_quality(
                     }
                     result.custom_formats = Some(score.clone());
                     if !tv && policy.language_id != Some(-1) {
-                        let wanted = if policy.language_id == Some(-2) {
-                            original_language
-                                .filter(|v| *v > 0)
-                                .and_then(|v| i32::try_from(v).ok())
+                        let original = original_language
+                            .filter(|v| *v > 0)
+                            .and_then(|v| i32::try_from(v).ok());
+                        let wants_original = policy.language_id == Some(-2);
+                        let wanted = if wants_original {
+                            original
                         } else {
                             policy.language_id
                         };
-                        if !wanted.is_some_and(|id| {
-                            evidence
-                                .languages
-                                .as_ref()
-                                .is_some_and(|langs| langs.contains(&id))
-                        }) {
-                            result.deny("language_not_wanted");
+                        // Without catalog facts only a release that names a language can be
+                        // checked. An unnamed one is in the original language, whichever it is.
+                        let named = evidence
+                            .languages
+                            .as_ref()
+                            .filter(|ids| ids.iter().any(|id| *id > 0));
+                        match (named, wanted) {
+                            (Some(ids), Some(id)) if ids.contains(&id) => {}
+                            (None, _) if wants_original => {}
+                            (Some(_), None) | (None, Some(_)) if original.is_none() => {
+                                result.deny("original_language_unknown");
+                            }
+                            _ => result.deny("language_not_wanted"),
                         }
                     }
                     let cutoff = match policy.cutoff {
@@ -959,6 +965,12 @@ pub(super) async fn assess_downloaded_quality(
     if files.len() > parser::MAX_DOWNLOADED_MEMBERS {
         return Err(SearchError("episode_match_limit"));
     }
+    // The stored file gets the same assumption, so two unnamed languages compare as equal.
+    let mut assumed = evidence.clone();
+    if media == MediaDomain::Movies {
+        crate::custom_formats::assume_original(&mut assumed.languages, original_language);
+    }
+    let evidence = &assumed;
     let quality_name = parsed
         .quality_name
         .as_deref()

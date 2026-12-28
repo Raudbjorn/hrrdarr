@@ -3,7 +3,7 @@
   import type { MovieRenamePreview, MovieRenamePreviewReason } from './api.generated';
   import type { FolderRenamePreview, RenameCommand, RenameCommandDetail } from './api.generated';
   import { getFolderRenamePreview, getMovieRenamePreview } from './api';
-  import { cancelRename, isTerminal, reasonText, runRename, selectedChangeIds, summarize } from './rename-state';
+  import { renameFailures, cancelRename, isTerminal, reasonText, runRename, selectedChangeIds, summarize } from './rename-state';
   let { movieId, onrenamed }: { movieId: number; onrenamed?: () => void } = $props();
   let folder: FolderRenamePreview | null = $state(null);
   let selected: Set<number> = $state(new Set());
@@ -117,7 +117,7 @@
   {#if command}
     <p role="status">{summarize(command as RenameCommandDetail)}</p>
     {#if running && !isTerminal(command)}<button type="button" onclick={() => void cancel()}>Cancel rename</button>{/if}
-    {#if 'items' in command}{#each command.items.filter(i => i.state !== 'committed') as item}<p>Not renamed: {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}{/if}
+    {#each renameFailures(command) as item}<p>Not renamed: {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}
   {/if}
   {#if runError}<p class="error" role="alert">{runError}</p>{/if}
 </section>

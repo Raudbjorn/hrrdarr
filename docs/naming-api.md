@@ -113,11 +113,7 @@ preservation under a name the operator did not ask for. Once a
 again, so a mid-flight settings change cannot alter a destination already
 committed to disk.
 
-**Still not wired.** Folder-format templates
-(`series_folder_format`/`season_folder_format`/`specials_folder_format`/`movie_folder_format`)
-are not rendered anywhere; the automated path's destination parent directory
-is always the library root, unchanged, because there is no journaled
-directory-creation capability yet. Multi-episode rendering and its read-only
+**Folder placement.** Add forms can suggest series and movie folder names. Rename applies configured season and specials folder formats to series with season folders enabled. Health warns when an enabled series lacks a season format. Automatic episode imports still use the series folder and movie imports use the movie folder. Multi-episode rendering and its read-only
 destination resolver are described below; scan execution has separate acceptance
 requirements. Manual import
 (`src/import/mod.rs`'s `preview`/`ManualImportRequest`, the

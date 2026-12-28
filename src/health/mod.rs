@@ -23,6 +23,7 @@ mod indexers;
 mod library_roots;
 mod mounts;
 mod path_diagnostics;
+pub(crate) use path_diagnostics::accessible_output;
 #[cfg(test)]
 pub(crate) use path_diagnostics::retained_path_diagnostic;
 mod recycle_bin;

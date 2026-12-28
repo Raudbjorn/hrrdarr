@@ -101,6 +101,31 @@ async fn check(tv: bool) -> Result<(), Error> {
     std::fs::create_dir(&dir.0)?;
     let db = Arc::new(Database::open_local(dir.0.join("instance.db")).await?);
     seed(&db, "qbittorrent").await?;
+    // Both right-side joins must probe the receipt indexes, not materialize the view.
+    let c = db.connect().await?;
+    for (join, index) in [
+        (
+            "r.client_id=s.provider_id AND r.tracking_revision=s.provider_revision AND r.status='observed' AND r.observed_hash=json_extract(j.value,'$.hash')",
+            "rss_observed_remote_owned",
+        ),
+        ("r.id=s.command_id", "sqlite_autoindex_rss_candidates_1"),
+    ] {
+        let mut plan=c.query(&format!("EXPLAIN QUERY PLAN SELECT r.tracking_revision FROM download_refresh_snapshots s CROSS JOIN json_each(s.items_json) j LEFT JOIN tracked_downloads r ON {join}"),()).await?;
+        let mut steps = Vec::new();
+        while let Some(row) = plan.next().await? {
+            steps.push(row.get::<String>(3)?);
+        }
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("SEARCH") && s.contains(index)),
+            "{steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|s| s.contains("MATERIALIZE")),
+            "{steps:?}"
+        );
+    }
     let router = Router::new()
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db, MediaDomain::Movies));

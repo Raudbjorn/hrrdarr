@@ -988,3 +988,13 @@ async fn a_known_tracked_receipt_is_captured_exactly_once_and_never_degrades_to_
     assert!(matches!(parent.status, CommandStatus::Running));
     assert_eq!(parent.revision, 1);
 }
+
+#[test]
+fn only_a_matching_enclosing_season_supplies_episode_quality() {
+    let file = "Harbor.S01E01/Harbor.S01E01.mkv";
+    let pack = "Harbor.S01.1080p.WEB-DL";
+    let find = |root| enclosing_pack(file, Some(root), "Harbor.S01E01");
+    assert_eq!(find(pack).as_deref(), Some(pack));
+    assert_eq!(find("Harbor.S02.1080p.WEB-DL"), None);
+    assert_eq!(find("Other.S01.1080p.WEB-DL"), None);
+}

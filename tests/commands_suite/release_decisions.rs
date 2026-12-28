@@ -225,6 +225,32 @@ async fn both_domain_decisions_and_real_search_consumer() {
     let fixture_indexer_id = fixture_indexer(&c).await;
     // Any (-1) keeps this fixture language-unrestricted; Original (-2) requires audio matching.
     c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/synthetic/tv'); INSERT INTO seasons(series_id,number) VALUES(1,1); INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(1,1,1,1,'Pilot',45),(2,1,1,2,'Second',45); UPDATE episodes SET air_date_utc='2026-09-23 12:00:00'; INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,digital_release) VALUES(1,201,'Harbor',2026,100,'2026-09-25 12:00:00'); INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/synthetic/movie'); INSERT INTO movie_alternative_titles VALUES(1,'Safe Harbor'); INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',5,0,1),(1,'tv',3,1,1),(2,'movies',5,0,1),(2,'movies',3,1,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1); INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES('tv',1,1,'standard',0); INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability) VALUES('movies',1,2,'released'); INSERT INTO release_delay_policies VALUES('tv',60,60,0),('movies',60,60,0);").await.unwrap();
+    // Feed requests are shared. Block unrelated titles once RSS identifies their owners.
+    c.execute_batch("INSERT INTO tags(id,media_type,label) VALUES(91,'tv','private-tv'),(92,'movies','private-film');
+        INSERT INTO provider_scope_tags SELECT p.id,t.media_type,t.id FROM providers p CROSS JOIN tags t;").await.unwrap();
+    for (media, title) in [
+        (MediaDomain::Tv, "Harbor.S01E01.1080p.WEB-DL"),
+        (MediaDomain::Movies, "Harbor.2026.1080p.WEB-DL"),
+    ] {
+        let denied = search::evaluate(
+            &c,
+            media,
+            fixture_indexer_id,
+            &release(title, media == MediaDomain::Tv),
+            SearchContext::Rss,
+            1790253000,
+        )
+        .await
+        .unwrap();
+        assert!(
+            denied.reasons.iter().any(|reason| reason == "tag_mismatch"),
+            "{:?}",
+            denied.reasons
+        );
+    }
+    c.execute_batch("DELETE FROM provider_scope_tags; DELETE FROM tags WHERE id IN (91,92);")
+        .await
+        .unwrap();
     // Compare complete release membership with scored custom-format inputs, then
     // restore the baseline policy used by the remaining availability assertions.
     c.execute_batch(r#"INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES
@@ -536,6 +562,60 @@ async fn both_domain_decisions_and_real_search_consumer() {
             );
         }
     }
+    // Most English releases name no language. Like Radarr, take them to be in the movie's own.
+    // Before a refresh has recorded that language, "Original" still accepts them, and anything that
+    // needs the comparison says what is missing.
+    let untagged = release("Safe.Harbor.2026.1080p.WEB-DL", false);
+    let mut french = release("Safe.Harbor.2026.1080p.WEB-DL", false);
+    french.metadata.languages = vec!["French".into()];
+    for (original, policy, item, reason) in [
+        (Some(1), -2, &untagged, None),
+        (Some(1), 1, &untagged, None),
+        (Some(1), 2, &untagged, Some("language_not_wanted")),
+        (Some(1), -2, &french, Some("language_not_wanted")),
+        (Some(2), -2, &untagged, None),
+        (Some(2), -2, &french, None),
+        (Some(2), 1, &untagged, Some("language_not_wanted")),
+        (None, -2, &untagged, None),
+        (None, 1, &untagged, Some("original_language_unknown")),
+        (None, -2, &french, Some("original_language_unknown")),
+        (None, 2, &french, None),
+        (None, 1, &french, Some("language_not_wanted")),
+    ] {
+        c.execute("UPDATE movie_metadata SET original_language=?", [original])
+            .await
+            .unwrap();
+        c.execute(
+            "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
+            [policy],
+        )
+        .await
+        .unwrap();
+        for context in [SearchContext::UserSearch, SearchContext::Rss] {
+            let decision = search::evaluate(
+                &c,
+                MediaDomain::Movies,
+                fixture_indexer_id,
+                item,
+                context,
+                now + 172800,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                decision.reasons,
+                reason.into_iter().collect::<Vec<_>>(),
+                "original {original:?} policy {policy} languages {:?}",
+                item.metadata.languages
+            );
+        }
+    }
+    c.execute_batch(
+        "UPDATE movie_metadata SET original_language=1;
+         UPDATE quality_profile_policies SET language_id=-1 WHERE media_type='movies'",
+    )
+    .await
+    .unwrap();
     // Pilot opts in one episode without subscribing to the season or later discoveries.
     c.execute_batch("UPDATE seasons SET monitored=0; UPDATE episodes SET monitored=0 WHERE id=2")
         .await
@@ -867,8 +947,11 @@ async fn both_domain_decisions_and_real_search_consumer() {
         );
     }
 
-    // Missing audio evidence now rejects with the actual language mismatch reason.
-    for language in [-2, 1, -1] {
+    // The release names no language, so it is taken to be in the movie's own (1, English).
+    c.execute("UPDATE movie_metadata SET original_language=1", ())
+        .await
+        .unwrap();
+    for language in [-2, 1, 57, -1] {
         c.execute(
             "UPDATE quality_profile_policies SET language_id=? WHERE media_type='movies'",
             [language],
@@ -881,14 +964,14 @@ async fn both_domain_decisions_and_real_search_consumer() {
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(
             value["items"][0]["decision"]["disposition"],
-            if language == -1 { "accept" } else { "reject" }
+            if language != 57 { "accept" } else { "reject" }
         );
         assert_eq!(
             value["items"][0]["decision"]["reasons"]
                 .as_array()
                 .unwrap()
                 .contains(&serde_json::json!("language_not_wanted")),
-            language != -1
+            language == 57
         );
     }
 

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { assertIssue, checkAdmission, healthRow, observed, openCheckPage, readHealth } from './health-inventory.mjs';
 import { navigate } from './workspace.mjs';
-import {mkdir, readFile, realpath, stat} from 'node:fs/promises';
+import {mkdir, readFile, realpath, stat, rmdir} from 'node:fs/promises';
 import {basename, isAbsolute, join, relative} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
 
@@ -207,7 +207,8 @@ try {
   assert.equal((await get(`/api/v1/tv/files?series_id=${tv.id}&limit=500`)).items.length, 23, 'Movie deletion leaves TV files');
 
   // Health: a configured but missing movie bin is an error; creating it restores the check.
-  await saveBin('movies', missingBin, 0);
+  // Settings accept only an existing folder, so it goes missing after the save.
+  await mkdir(missingBin); await saveBin('movies', missingBin, 0); await rmdir(missingBin);
   const row = await healthIssue('movies', 'recycle_bin_missing');
   await row.getByText(`error: The configured recycling bin folder does not exist: ${missingBin}. File deletion is refused until it exists.`, {exact: true}).waitFor();
   if (artifacts) {await row.scrollIntoViewIfNeeded(); await page.screenshot({path: join(artifacts, 'file-delete-health-missing-bin.png')});}

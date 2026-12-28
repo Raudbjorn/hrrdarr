@@ -497,7 +497,7 @@ const QUEUE_SQL:&str="
  JOIN providers p ON p.id=s.provider_id AND p.enabled=1 AND p.revision=s.provider_revision
  JOIN provider_scopes sc ON sc.provider_id=p.id AND sc.media_type=s.media_type
  CROSS JOIN json_each(s.items_json) j
- LEFT JOIN rss_candidates r ON r.client_id=s.provider_id AND r.client_revision=s.provider_revision
+ LEFT JOIN tracked_downloads r ON r.client_id=s.provider_id AND r.tracking_revision=s.provider_revision
      AND r.media_type=s.media_type AND r.status='observed' AND r.observed_hash=json_extract(j.value,'$.hash')
      AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id

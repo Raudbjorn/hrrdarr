@@ -1983,8 +1983,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_retired_paths;
         let previous_download_events;
         let previous_reconciliation;
+        let previous_tracking;
         let undo = match name.as_str() {
-            // 0180 only widens two triggers; restore 0028's and 0054's.
+            // 0183 only widens two triggers; restore 0028's and 0054's.
             "retired_files_follow_series" => {
                 let trigger = |source: &'static str, name: &str| {
                     let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
@@ -2000,7 +2001,20 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 previous_retired_paths.as_str()
             }
-            // 0179 only redefines the scan transition trigger; restore 0057's.
+            // Restore the same four guards against the original receipt revision.
+            "client_tracking" => {
+                let (_, guards) = include_str!("../../migrations/0182_client_tracking.sql")
+                    .split_once("DROP TRIGGER ").unwrap();
+                previous_tracking = format!("DROP TRIGGER {} DROP VIEW tracked_downloads; DROP TABLE client_tag_revisions;",
+                    guards.replace("tracked_downloads", "rss_candidates").replace("tracking_revision", "client_revision"));
+                &previous_tracking
+            }
+            "season_folder_health" => "DROP TRIGGER health_season_folder_insert;
+                DROP TRIGGER health_season_folder_delete;
+                DROP TRIGGER health_season_folder_update;
+                DROP TRIGGER health_season_folder_format;
+                DELETE FROM health_checks WHERE check_key='season_folder_naming';",
+            // 0180 only redefines the scan transition trigger; restore 0057's.
             "scan_multiple_owners" => {
                 let source = include_str!("../../migrations/0057_scan_media.sql");
                 let start = source
@@ -2010,6 +2024,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 previous_scan_transition = &source[start..end];
                 previous_scan_transition
             }
+            // 0179 only adds the count outside the admitted Wanted batch.
+            "wanted_deferred" => "ALTER TABLE wanted_search_receipts DROP COLUMN deferred;",
             // 0178 adds the dispatch journal and widens two transition guards; drop the journal
             // and restore the guards from 0146 and 0052.
             "reconciled_downloads" => {

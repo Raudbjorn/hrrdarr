@@ -252,6 +252,11 @@ async fn provider_api_validates_and_tests_sabnzbd_configuration() {
     // Unsaved drafts use the same SABnzbd probe without persisting anything.
     let (code, v) = request(base, "POST", "/api/v1/providers/test-draft", json!({"source":null,"config":{"name":"draft","enabled":false,"priority":1,"settings":sab("tv","movies"),"credentials":{"kind":"api_key","api_key":KEY}}})).await;
     assert_eq!(code, 200, "{v}");
+    // A successful API probe does not imply that the mapped category folder exists.
+    assert_eq!(
+        v["unresolved_folders"],
+        json!([["tv", "/remote/tv"], ["movies", "/remote/movies"]])
+    );
     assert_eq!(v["result"]["sabnzbd_version"], "4.5.1");
     assert_eq!(v["result"]["domains"], json!(["tv", "movies"]));
 }

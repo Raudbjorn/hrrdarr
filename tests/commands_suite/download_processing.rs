@@ -56,9 +56,21 @@ struct Remote {
     // in this file relies on. The wire hash stays the plain `TV` constant either way -- only
     // the advertised/observed filename changes.
     release_override: Mutex<Option<String>>,
+    // Overrides the save path the client reports for a torrent (default "/remote").
+    save_path: Mutex<Option<String>>,
 }
 const TV: &str = "1111111111111111111111111111111111111111";
 const MOVIE: &str = "2222222222222222222222222222222222222222";
+impl Remote {
+    // qBittorrent reports the same root in both the listing and the properties response.
+    fn reported_path(&self) -> String {
+        self.save_path
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "/remote".into())
+    }
+}
 fn item(hash: &str, category: &str) -> Value {
     json!({"hash":hash,"infohash_v1":hash,"infohash_v2":"","category":category,"name":"safe item","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"priority":5,"force_start":false,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""})
 }
@@ -131,7 +143,8 @@ async fn remote(
         return axum::Json(json!(files)).into_response();
     }
     if uri.path().ends_with("torrents/properties") {
-        return axum::Json(json!({"save_path":"/remote","total_size":1048576,"addition_date":1,"completion_date":2,"seeding_time":0})).into_response();
+        let save_path = s.reported_path();
+        return axum::Json(json!({"save_path":save_path,"total_size":1048576,"addition_date":1,"completion_date":2,"seeding_time":0})).into_response();
     }
     if uri.path() == "/api" || uri.path() == "/" {
         if q.get("t").is_some_and(|v| v == "caps") {
@@ -245,12 +258,14 @@ async fn remote(
                     item["progress"] = json!(1.0);
                     item["amount_left"] = json!(0);
                     item["size"] = json!(1048576);
-                    item["save_path"] = json!("/remote");
-                    item["content_path"] = json!(if tv {
-                        "/remote/Harbor.S01E01.1080p.WEB-DL.mkv"
+                    let root = s.reported_path();
+                    let file = if tv {
+                        "Harbor.S01E01.1080p.WEB-DL.mkv"
                     } else {
-                        "/remote/Harbor.2020.1080p.WEB-DL.mkv"
-                    });
+                        "Harbor.2020.1080p.WEB-DL.mkv"
+                    };
+                    item["save_path"] = json!(root);
+                    item["content_path"] = json!(format!("{root}/{file}"));
                 }
                 item
             })
@@ -1237,7 +1252,7 @@ async fn same_basename_http() {
             source.join(name)
         };
         std::fs::write(&new, vec![9u8; 1048576]).unwrap();
-        let old_source = scratch.0.join(format!("original-{media}"));
+        let old_source = scratch.0.join(format!("original-{media}.mkv"));
         std::fs::write(&old_source, b"original-same-path-media").unwrap();
         let route = if i == 0 {
             "/api/v1/tv/series/lookup"
@@ -1863,6 +1878,78 @@ async fn completed_download_creates_the_missing_title_folder_below_its_root_fold
     }
 }
 
+// A client on this host reports paths that already exist here, so no mapping is needed.
+#[tokio::test]
+async fn completed_download_imports_from_the_clients_own_path_without_a_mapping() {
+    for movie in [false, true] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        c.execute("DELETE FROM remote_path_mappings", ())
+            .await
+            .unwrap();
+        let top = ctx
+            .scratch
+            .0
+            .join(if movie { "source-movies" } else { "source-tv" });
+        *ctx.state.save_path.lock().unwrap() = Some(top.to_str().unwrap().into());
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{done}");
+        assert_import_count(&c, movie, 1).await;
+        let provenance: Value = serde_json::from_str(
+            &c.query("SELECT provenance_json FROM rss_candidate_imports", ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(provenance["mapping_id"].is_null(), "{provenance}");
+        assert_eq!(provenance["host"], "127.0.0.1", "{provenance}");
+        ctx.shutdown().await;
+    }
+}
+
+// The client's path is not on this host. Saving the mapping is the only user action.
+#[tokio::test]
+async fn saving_a_mapping_retries_the_imports_that_were_blocked_without_it() {
+    let ctx = naming_ctx(false, "standard", None).await;
+    let c = ctx.db.connect().await.unwrap();
+    c.execute("DELETE FROM remote_path_mappings", ())
+        .await
+        .unwrap();
+    let absent = ctx.scratch.0.join("absent");
+    *ctx.state.save_path.lock().unwrap() = Some(absent.to_str().unwrap().into());
+    let receipt = naming_grab_and_complete(&ctx).await;
+    let (code, admitted) = naming_process(&ctx, &receipt).await;
+    assert_eq!(code, 202, "{admitted}");
+    let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+    let stopped = wait_status(&ctx.base, &path, "blocked").await;
+    assert_eq!(stopped["error_code"], "path_mapping_missing", "{stopped}");
+    assert_eq!(stopped["reasons"][0], "hc021_mapping_missing", "{stopped}");
+    assert_import_count(&c, false, 0).await;
+    let (code, mapping) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/tv/remote-path-mappings",
+        json!({"host":"127.0.0.1","remote_path":absent,"local_path":ctx.scratch.0.join("source-tv")}),
+    )
+    .await;
+    assert_eq!(code, 201, "{mapping}");
+    let done = wait_status(&ctx.base, &path, "imported").await;
+    assert_eq!(done["import_phase"], "complete", "{done}");
+    assert_eq!(done["total_preflight_attempts"], 2, "{done}");
+    assert_import_count(&c, false, 1).await;
+    ctx.shutdown().await;
+}
+
 async fn fallback_import_uses_winning_client_http() {
     let mut ctx = naming_ctx(false, "standard", None).await;
     let (code, updated) = request(&ctx.base, "PUT", &format!("/api/v1/providers/{}", ctx.download["id"].as_str().unwrap()), json!({"revision":ctx.download["revision"],"name":"winning client","enabled":true,"priority":2,"settings":ctx.download["settings"]})).await;
@@ -2225,7 +2312,7 @@ async fn naming_null_format_falls_back_to_basename_not_another_column_http() {
 async fn naming_rendered_collision_uses_same_path_replacement_http() {
     let ctx = naming_ctx(false, "standard", None).await;
     let existing_name = "Collide S01E01.mkv";
-    let old_source = ctx.scratch.0.join("original-tv");
+    let old_source = ctx.scratch.0.join("original-tv.mkv");
     std::fs::write(&old_source, b"original-collision-media").unwrap();
     let (code, op) = request(
         &ctx.base,
@@ -3206,7 +3293,7 @@ async fn cdh_refresh(ctx: &Ctx, revision: &Value, media: &str) {
 // admit an existing current receipt, but must never rewrite an old provider fence.
 async fn cdh_master_and_receipt_revision_http() {
     for movie in [false, true] {
-        for stale in [false, true] {
+        for (stale, tag_only) in [(false, false), (true, false), (false, true)] {
             let ctx = naming_ctx(movie, "standard", None).await;
             let media = if movie { "movies" } else { "tv" };
             cdh_master(&ctx.base, media, false).await;
@@ -3239,6 +3326,22 @@ async fn cdh_master_and_receipt_revision_http() {
             let (code, value) = naming_process(&ctx, &receipt).await;
             assert_eq!(code, 409, "{value}");
             let mut revision = ctx.download["revision"].clone();
+            if tag_only {
+                // A settings revision still advances. The completed job must import from the
+                // original immutable receipt when only the client eligibility tags changed.
+                c.execute(
+                    "INSERT INTO tags(id,media_type,label) VALUES(991,?,'client')",
+                    [media],
+                )
+                .await
+                .unwrap();
+                let (status,result)=request(&ctx.base,"PUT","/api/v1/providers/bulk",json!({
+                    "media_type":media,"kind":"download_client","items":[{"id":ctx.download["id"],"revision":revision}],
+                    "changes":{"tags":{"mode":"add","ids":[991]}}
+                })).await;
+                assert_eq!(status, 200, "{result}");
+                revision = result["items"][0]["revision"].clone();
+            }
             if stale {
                 let path = format!("/api/v1/providers/{}", ctx.download["id"].as_str().unwrap());
                 let mut input = ctx.download.clone();

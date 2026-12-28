@@ -166,6 +166,7 @@ scanned one, whose name has a title plus numbering or a year. Folders that name 
 `Season 1`, `Subs`) are passed over. A scanned folder whose name has no numbering, year or quality
 is a container: it does not contradict a file that carries its own title, and only supplies the
 title of a file that has none. The file name and its release folder must still agree.
+A nested TV episode can inherit missing quality and revision facts from the nearest enclosing season pack with the same title and season. The episode folder still determines membership.
 
 A tracked scan names one download, so its scanned folder remains the identity of every file.
 

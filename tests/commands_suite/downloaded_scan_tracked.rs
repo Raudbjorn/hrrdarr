@@ -1516,9 +1516,13 @@ async fn a_container_folder_imports_each_release_and_survives_a_move() {
     let mut h = Harness::new().await;
     let (tv_root, movie_root) = h.library().await;
     let downloads = h.dir("downloads");
-    let episode = "Harbor.S01E01.1080p.WEB-DL";
+    // Only the enclosing pack supplies quality. The nearest episode still fixes membership.
+    let episode = "Harbor.S01E01";
     write(
-        &downloads.join(episode).join(format!("{episode}.flv")),
+        &downloads
+            .join("Harbor.S01.1080p.WEB-DL")
+            .join(episode)
+            .join(format!("{episode}.flv")),
         &payload(41),
     );
     write(

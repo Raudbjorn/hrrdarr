@@ -73,9 +73,15 @@ keeps the last regular season open for continuing or upcoming shows. Recent
 includes the past 90 days. Specials controls leave regular episode choices alone.
 A preset does not change the series switch or the policy for newly added seasons.
 
-**Add** opens `#/add/tv` or `#/add/movies`. Choose a catalog match and either
-save the path without checking it (catalog only), or select a library root to
-validate the destination for import. **Create folder if missing** creates only
+**Add** opens `#/add/tv` or `#/add/movies`. Choose a catalog match. The form
+starts on the library root you last added to in this browser, then on the saved
+default root, then on the first root that is accessible and writable. If the
+preferred root is unavailable, the form says which root replaced it. With no
+library root, the form asks you to add one first. **Catalog only** must be
+chosen. It records the path without checking it, and starts the title
+unmonitored: finished downloads cannot be imported until that folder exists. If
+the path you type is inside a library root, the form offers to use that root.
+**Create folder if missing** creates only
 the last directory under an existing parent. Choose monitoring and a quality
 profile. Opening release search after adding does not submit a download.
 If the save response is lost, check for the item by its catalog ID before retrying.
@@ -148,7 +154,7 @@ In **Providers**, open **Remote path mappings**. Select TV or movies, enter the 
 
 ## Matching existing folders
 
-**Import existing** looks up every unmapped folder of the selected root, three at a time, and shows its progress. It selects a match only when the folder carries a catalogue ID tag (`{tvdb-…}` for TV, `{tmdb-…}` or `{imdb-…}` for movies) or when exactly one result has the folder's title and year. All other folders list their results and stay unselected. **Stop matching** ends the run, and three failed lookups in a row end it too. A folder you have searched, matched or skipped yourself is never changed. Nothing is added until you review the selection and start the import.
+**Import existing** looks up every unmapped folder of the selected root, three at a time, and shows its progress. It selects a match only when the folder carries a catalogue ID tag (`{tvdb-…}` for TV, `{tmdb-…}` or `{imdb-…}` for movies) or when exactly one result has the folder's title and year. All other folders list their results and stay unselected. **Stop matching** ends the run, and three failed lookups in a row end it too. A folder you have searched, matched or skipped yourself is never changed. The review step sets one quality profile for every imported title, preselected the same way as when adding a title. Nothing is added until you review the selection and start the import.
 
 ## Runnable isolated browser verification
 
@@ -298,7 +304,10 @@ preview. Changing the effective language retires affected in-flight refreshes.
 
 Each library can also store `quality_profile_id` and `root_folder_id`, set by the setup wizard.
 Adding a title starts from them, with a `Title (Year)` folder that is created if missing. Both are
-suggestions: the form ignores an ID that no longer exists. A PUT that omits either one clears it.
+suggestions: the form ignores an ID that no longer exists. Without a saved profile the form
+selects `HD - 720p/1080p`, or the first profile when that one is gone. **Unassigned** stays available,
+with a warning: a monitored title without a profile rejects every release
+(`quality_profile_unconfigured`), and its page says so. The V3 routes omit `qualityProfileId` for such a title. A PUT that omits either one clears it.
 
 Preferences are shared server-wide. GET and PUT `/api/v1/config/ui` read
 and replace the current preferences. The initial revision is zero. A stale

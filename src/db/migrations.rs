@@ -670,11 +670,23 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0178_reconciled_downloads.sql"),
     ),
     (
+        "wanted_deferred",
+        include_str!("../../migrations/0179_wanted_deferred.sql"),
+    ),
+    (
         "scan_multiple_owners",
-        include_str!("../../migrations/0179_scan_multiple_owners.sql"),
+        include_str!("../../migrations/0180_scan_multiple_owners.sql"),
+    ),
+    (
+        "season_folder_health",
+        include_str!("../../migrations/0181_season_folder_health.sql"),
+    ),
+    (
+        "client_tracking",
+        include_str!("../../migrations/0182_client_tracking.sql"),
     ),
     (
         "retired_files_follow_series",
-        include_str!("../../migrations/0180_retired_files_follow_series.sql"),
+        include_str!("../../migrations/0183_retired_files_follow_series.sql"),
     ),
 ];
