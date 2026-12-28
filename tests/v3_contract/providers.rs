@@ -446,6 +446,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     reject_foreign_queries(&client, &probe_api, tv, &expected).await;
     probe_transports(&client, &base, &probe_api, tv).await;
     indexer_fields::check(&client, &base, &probe_api, tv).await;
+    indexer_fields::addresses(&client, &base, &probe_api, tv).await;
     client_fields::check(&client, &base, &probe_api, tv).await;
     let source_url = format!("{probe_api}/indexer");
     let created = write(client.post(&source_url),json!({"implementation":"Newznab","name":"Tagged fixture","enableRss":true,"fields":[

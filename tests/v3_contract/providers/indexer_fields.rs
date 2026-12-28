@@ -148,7 +148,7 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         draft["enableInteractiveSearch"] = json!(false);
         for f in draft["fields"].as_array_mut().unwrap() {
             f["value"] = match f["name"].as_str().unwrap() {
-                "baseUrl" => json!(format!("{base}/private-route")),
+                "baseUrl" => json!(format!("{base}/feed/0a1b2c3d4e5f6a7b")),
                 "apiPath" if key == "Newznab" => json!("/proxy/v2/api"),
                 "categories" if key == "HDBits" => json!("1, 3"),
                 "categories" if key == "FileList" => json!(24),
@@ -163,7 +163,7 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         let mut row = write(client.post(&url), draft, 201).await;
         let detail = format!("{url}/{}", row["id"]);
         assert!(!row.to_string().contains("fixture-hidden-"), "{key}");
-        assert!(!row.to_string().contains("private-route"), "{key}");
+        assert!(!row.to_string().contains("0a1b2c3d4e5f6a7b"), "{key}");
         assert_eq!(response(client, &detail, 200).await, row);
         if row["protocol"] == "torrent" {
             assert_eq!(field(&row, "minimumSeeders"), 2);
@@ -171,7 +171,14 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         match key {
             "HDBits" => assert_eq!(field(&row, "categories"), &json!([1, 3])),
             "FileList" => assert_eq!(field(&row, "categories"), &json!([24])),
-            "Newznab" => assert!(field(&row, "apiPath").is_null()),
+            // A path that may hold a private token is visibly withheld (#420).
+            "Newznab" | "Torznab" => {
+                assert_eq!(field(&row, "baseUrl"), base);
+                assert_eq!(field(&row, "apiPath"), "********");
+            }
+            "TorrentRssIndexer" => {
+                assert_eq!(field(&row, "baseUrl"), &json!(format!("{base}/********")));
+            }
             _ => {}
         }
         // Post the masked response back. Every supported non-default filter must survive
@@ -224,7 +231,7 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         };
         assert_eq!(
             settings["endpoint"],
-            format!("{base}/private-route{suffix}"),
+            format!("{base}/feed/0a1b2c3d4e5f6a7b{suffix}"),
             "{key}"
         );
         for (column, value) in changed {
@@ -239,6 +246,71 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
             row["fields"].as_array_mut().unwrap().push(foreign);
             write(client.put(&detail), row, 400).await;
             assert_eq!(response(client, &detail, 200).await, saved);
+        }
+        assert_eq!(client.delete(&detail).send().await.unwrap().status(), 200);
+    }
+}
+
+/// Clients copy an indexer to another instance, and Prowlarr finds its own by address (#420).
+pub(super) async fn addresses(client: &reqwest::Client, base: &str, api: &str, tv: bool) {
+    let url = format!("{api}/indexer");
+    let draft = |base: &str, path: Value| {
+        json!({"name":"Address","implementation":"Newznab","enableRss":false,"fields":[
+            {"name":"baseUrl","value":base},{"name":"apiPath","value":path},
+            {"name":"categories","value":[if tv { 5030 } else { 2000 }]}]})
+    };
+    for (sent, path, shown, shown_path) in [
+        ("", json!("/api"), "", json!("/api")),
+        ("/1/", json!("/api"), "/1/", json!("/api")),
+        (
+            "/prowlarr/27/",
+            json!("/api"),
+            "/prowlarr/27/",
+            json!("/api"),
+        ),
+        ("/nz", json!(null), "/nz", json!(null)),
+        ("/nz/api", json!(null), "/nz/", json!("/api")),
+        ("/proxy/api/api", json!(null), "/proxy/api/api", json!(null)),
+        (
+            "/indexers/v2.0/",
+            json!("/api"),
+            "/indexers/v2.0/",
+            json!("/api"),
+        ),
+        ("/3fA9c2/", json!("/api"), "", json!("********")),
+        ("/123456/", json!("/api"), "", json!("********")),
+        ("/a1b2c3/", json!("/api"), "", json!("********")),
+        ("/abcdefghijklmnopqrst", json!(null), "", json!("********")),
+    ] {
+        let created = write(
+            client.post(&url),
+            draft(&format!("{base}{sent}"), path),
+            201,
+        )
+        .await;
+        assert_eq!(field(&created, "baseUrl"), &json!(format!("{base}{shown}")));
+        assert_eq!(field(&created, "apiPath"), &shown_path);
+        let detail = format!("{url}/{}", created["id"]);
+        let kept = write(client.put(&detail), created.clone(), 202).await;
+        assert_eq!(kept, created);
+        // A copy either has the real address or is refused; it never gets a shortened one.
+        let mut copy = created.clone();
+        copy["id"] = json!(0);
+        copy["name"] = json!("Address copy");
+        if shown_path == "********" {
+            let refused = write(client.post(&url), copy, 400).await;
+            assert_eq!(refused[0]["propertyName"], "apiPath");
+            assert_eq!(refused[0]["errorCode"], "endpoint_path_withheld");
+            // The mask does not carry the stored path to another host either.
+            let mut moved = created.clone();
+            moved["fields"][0]["value"] = json!("http://192.0.2.1");
+            write(client.put(&detail), moved, 400).await;
+        } else {
+            let copied = write(client.post(&url), copy, 201).await;
+            assert_eq!(field(&copied, "baseUrl"), field(&created, "baseUrl"));
+            assert_eq!(field(&copied, "apiPath"), field(&created, "apiPath"));
+            let copied = format!("{url}/{}", copied["id"]);
+            assert_eq!(client.delete(copied).send().await.unwrap().status(), 200);
         }
         assert_eq!(client.delete(&detail).send().await.unwrap().status(), 200);
     }
