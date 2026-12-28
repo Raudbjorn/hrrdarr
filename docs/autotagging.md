@@ -19,7 +19,7 @@ A rule is `{name, remove_tags_automatically, tag_ids[1..64], specifications[1..6
 `{"implementation":"genre","values":["Drama"]}`.
 
 Implementations. Both domains: `genre`, `year`, `runtime`, `root_folder`, `original_language`, `quality_profile`,
-`status`, `monitored`. TV only: `network`, `original_country`, `series_type`. Movies only: `keyword`, `studio`, `certification`,
+`status`, `monitored`, `tag` (tag ids). TV only: `network`, `original_country`, `series_type`. Movies only: `keyword`, `studio`, `certification`,
 `minimum_availability`, `collection` (TMDB collection ids). Text matches are case-insensitive; `root_folder`
 matches the longest configured root folder that contains the item path.
 
@@ -27,6 +27,8 @@ matches the longest configured root folder that contains the item path.
 
 * A rule matches when every `required` specification matches and, if non-required specifications exist, at
   least one of them matches. A rule needs at least one specification.
+* A `tag` condition reads the tags an item had before the rules ran, so one rule does not see what another
+  adds in the same run. A tag that a condition tests counts as used and cannot be deleted.
 * `negate` flips a known fact. An unknown fact (NULL, not yet fetched) never matches, even when negated.
 * Matching rules add their tags. When `remove_tags_automatically` is set, a rule that does not match removes its
   own tags, unless another matching rule adds the same tag. Other tags are never touched.
@@ -37,11 +39,19 @@ matches the longest configured root folder that contains the item path.
   deleted (409 `tag_in_use`); `GET /tags/detail` lists `auto_tagging_ids` and `collection_ids`.
 
 Storage: migration `0066_autotagging_rules.sql` (rules, tag links with restrictive tag FK, ordered
-specifications with validated JSON conditions). Facts come from migration 0045 columns and library settings.
+specifications with validated JSON conditions) and `0221_autotagging_tested_tags.sql` (tags that conditions test). Facts come from migration 0045 columns and library settings.
+
+## V3 names
+
+`/{sonarr,radarr}/api/v3/autotagging` uses the upstream names and fields: `GenreSpecification` with `value`,
+`StatusSpecification` with a numeric `status`, `MonitoredSpecification` without fields. A native condition with
+several values where upstream allows one is sent as an array, which is also accepted. A native "not monitored"
+is sent as a negated `MonitoredSpecification`. Conditions upstream does not have (`runtime` for TV, `certification`,
+`minimum_availability`, `collection`) follow the same pattern. The native names are only used by the native API.
 
 ## Settings form
 
-Quality profile, original language, collection and root folder conditions are chosen from the lists this
+Quality profile, original language, collection, tag and root folder conditions are chosen from the lists this
 server has; the API still stores IDs (TMDb IDs for collections) and the root folder path. If a list cannot
 be read, the form says so, offers Retry and keeps the values already chosen. A saved value that no longer
 exists is shown as `Unavailable: …` and can be kept, cleared or chosen again. Country codes are checked
@@ -66,6 +76,5 @@ the previous value. No country-specific rating is inferred from the release year
   collection fact (so even a negated collection condition does not match it).
 * Saving a rule alone does not retroactively change assignments. Reapplication is explicit.
 * No snapshot (Sonarr/Radarr backup) import of AutoTagging rules.
-* Upstream V3 wire compatibility is not claimed; the schema and field names are hrrdarr's own.
 * A rule whose application would push an item past 200 tags makes that write fail (400) instead of truncating.
 * Tag application was exercised against mock metadata and an owned fixture only; no live services.
