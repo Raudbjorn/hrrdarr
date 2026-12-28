@@ -73,6 +73,34 @@ try{
  const implementations=await until(()=>panel.getByLabel('Implementation',{exact:true}).locator('option').allTextContents(),o=>o.length>0,'schema options');
  assert.ok(implementations.includes('Custom list'),`implementations: ${implementations}`);
  // Check the generated provider fields without contacting an external account.
+ // TMDb uses different numeric codes for the same watchlist in the two domains.
+ for(const [name,domain,field,code] of [['TMDb TV account','tv','TV list','3'],['TMDb movie user','movies','Movie list','1']]){
+   await addList(name,domain);
+   const choice=panel.getByLabel(field,{exact:true});
+   assert.equal(await choice.inputValue(),code);
+   assert.equal(await choice.locator('option:checked').textContent(),'Watchlist');
+   await panel.getByRole('form',{name:`Add ${name}`}).getByRole('button',{name:'Cancel'}).click();
+ }
+ await addList('TMDb','movies');
+ const tmdb=panel.getByRole('form',{name:'Add TMDb',exact:true});
+ for(const type of ['person','company','keyword','list']){
+   await tmdb.getByLabel('List type',{exact:true}).selectOption(type);
+   await tmdb.getByLabel(`TMDb ${type} ID *`,{exact:true}).waitFor();
+ }
+ await tmdb.getByRole('button',{name:'Cancel'}).click();
+ // The label must survive editing without converting stored numbers to strings.
+ await addList('StevenLu rated movies','movies');
+ const rated=panel.getByRole('form',{name:'Add StevenLu rated movies'});
+ await rated.getByLabel('Rating source').selectOption({label:'Metacritic'});
+ await rated.getByLabel('Name',{exact:true}).fill('Rated films');
+ await rated.getByLabel('Enable automatic add',{exact:true}).uncheck();
+ await rated.getByRole('button',{name:'Save',exact:true}).click();
+ await panel.getByRole('button',{name:'Edit Rated films',exact:true}).click();
+ assert.equal((await lists())[0].settings.source,2);
+ assert.equal(await panel.getByLabel('Rating source').locator('option:checked').textContent(),'Metacritic');
+ await panel.getByRole('form',{name:'Edit Rated films'}).getByRole('button',{name:'Cancel'}).click();
+ await panel.getByRole('button',{name:'Delete Rated films',exact:true}).click();
+ await panel.getByText('Import list "Rated films" deleted.').waitFor();
  await addList('Trakt','tv');
  const smart=panel.getByRole('form',{name:'Add Trakt'});
  await smart.getByLabel('List type',{exact:true}).selectOption('smart_list');
