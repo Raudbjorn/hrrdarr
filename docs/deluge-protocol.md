@@ -14,7 +14,7 @@ Deluge is the first client on the shared **label-torrent engine** (`src/provider
 - Each scope (`TorrentLabelScope`) has `category` (the Deluge label: 1-64 of lowercase letters, digits, `.`, `_`, `-`, the only characters the Label plugin accepts), `recent_priority` and `older_priority` (`last` or `first`; `first` moves a new torrent to the top of the queue), `add_paused` and optional eligibility `tags`.
 - Optional `imported_category` is the label applied after a successful import. All active and imported labels must be distinct.
 - Optional `directory` and `completed_directory` are absolute **remote** paths, not library folders. Use nonoverlapping directories without trailing separators, `.` or `..` components. Map the completed location into the correct library domain.
-- Optional `seed_ratio_percent` is the ratio at which Deluge should stop, in hundredths (125 means 1.25, valid range 1–100000). It never requests removal of data.
+- Optional `seed_ratio_percent` is the ratio at which Deluge should stop, in hundredths (125 means 1.25, valid range 1–100000). It never requests removal of data. A higher minimum from the release or its indexer replaces it for that torrent; a Label rule that seeds longer than such a minimum is accepted.
 - The credential is `{"kind":"api_key","api_key":"<Web UI password>"}`; Deluge's Web UI has no username and always requires a password, so a provider without credentials fails with `invalid_request`. `username_password` is rejected. The password and the session cookie are never projected.
 
 ## Session

@@ -2,12 +2,11 @@
 //! journal entries or authorize transfers. A preview ID never selects a file.
 use super::*;
 use crate::filesystem as fs;
-use axum::extract::Query;
 use std::path::Path;
 
-// Each diagnostic may scan the bounded native title catalog.
-const MAX_CANDIDATES: usize = 32;
-const PREVIEW_BUDGET: Duration = Duration::from_secs(10);
+/// Media files one preview lists. A download root holds many finished and leftover downloads.
+const MAX_CANDIDATES: usize = 1000;
+const PREVIEW_BUDGET: Duration = Duration::from_secs(7);
 
 pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Result {
     let mut q = Selectors::new(raw)?;
@@ -24,8 +23,11 @@ pub(super) async fn reprocess(
 ) -> Result {
     Selectors::new(raw)?.finish()?;
     let Json(rows) = input.map_err(|e| Failure(e.status()))?;
-    if rows.is_empty() || rows.len() > MAX_CANDIDATES {
+    if rows.is_empty() {
         return Err(invalid());
+    }
+    if rows.len() > MAX_CANDIDATES {
+        return Err(too_many());
     }
     let mut requested = BTreeMap::new();
     let mut folders = BTreeSet::new();
@@ -47,6 +49,14 @@ pub(super) async fn reprocess(
     preview(&app, folders, false, Some(requested)).await
 }
 
+fn too_many() -> Failure {
+    Failure::Detail(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "manual_import_limit",
+        format!("More than {MAX_CANDIDATES} media files under this folder; choose a subfolder"),
+    )
+}
+
 async fn preview(
     app: &Application,
     folders: BTreeSet<String>,
@@ -59,12 +69,9 @@ async fn preview(
     let job = async {
         let mut candidates = Vec::new();
         for folder in folders {
-            let Json(tree) = fs::media_files(Ok(Query(fs::FilesystemMediaQuery {
-                path: folder.clone(),
-                media_type: app.domain,
-            })))
-            .await
-            .map_err(|e| Failure(e.0))?;
+            let tree = fs::media_listing(&folder, app.domain)
+                .await
+                .map_err(|e| Failure(e.0))?;
             // Recursive scans overlap when the selection includes a parent and a child.
             candidates.extend(tree.files.into_iter().filter(|f| {
                 requested.as_ref().is_none_or(|r| {
@@ -80,10 +87,11 @@ async fn preview(
             return Err(missing());
         }
         if candidates.len() > MAX_CANDIDATES {
-            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE));
+            return Err(too_many());
         }
         let domain = files::domain(app.media()).map_err(|_| unavailable())?;
         let c = app.db.connect().await?;
+        let diagnostics = parse::Diagnostics::load(app).await?;
         let mut seen = BTreeSet::new();
         let mut out = Output::default();
         for f in candidates {
@@ -119,7 +127,7 @@ async fn preview(
                 .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|s| s.to_str());
-            let parsed = parse::diagnostic(app, title.to_owned()).await?;
+            let parsed = diagnostics.title(app, title.to_owned()).await?;
             let mut row = json!({"id":id,"path":f.path,"relativePath":f.relative_path,"name":f.name,"size":f.size_bytes,"folderName":parent,"rejections":[]});
             let matched = if app.is_tv() {
                 row["series"] = parsed["series"].clone();
@@ -142,11 +150,17 @@ async fn preview(
                 row["rejections"] =
                     json!([{"reason":"No unambiguous library match","type":"permanent"}]);
             }
-            out.push(row)?;
+            out.push_bounded(row, MAX_CANDIDATES)?;
         }
         out.finish(None)
     };
     tokio::time::timeout(PREVIEW_BUDGET, job)
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| {
+            Failure::Detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "manual_import_timeout",
+                "Reading this folder took too long; choose a subfolder".into(),
+            )
+        })?
 }

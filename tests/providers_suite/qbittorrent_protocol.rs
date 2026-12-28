@@ -1600,6 +1600,55 @@ async fn versioned_options_use_supported_wire_fields_and_reject_ignored_features
     }
 }
 
+/// An indexer's own limits apply where the API has share limits and never block a grab (#401).
+#[tokio::test]
+async fn indexer_limits_follow_the_api_version() {
+    for (version, release, expected) in [
+        ("2.0.0", None, None),
+        ("2.0.1", None, Some((1.5, 90))),
+        ("2.8.1", None, Some((1.5, 90))),
+        ("2.8.1", Some(2.0), Some((2.0, 90))),
+    ] {
+        let (f, url, task) = fixture(false).await;
+        {
+            let mut state = f.0.lock().unwrap();
+            state.version = version.into();
+            state.items.clear();
+        }
+        let client = HttpClient::new().unwrap();
+        let operation = client.operation(Uuid::new_v4()).unwrap();
+        submit_source(
+            &operation,
+            &settings(url),
+            Some(&credentials()),
+            &MediaTarget::Episode(1),
+            AddSource::Magnet(format!(
+                "magnet:?xt=urn:btih:{TV_HASH}&tr=http://tracker.invalid"
+            )),
+            false,
+            QbitOptions {
+                ratio_limit: release,
+                preferred_ratio: Some(1.5),
+                preferred_minutes: Some(90),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let state = f.0.lock().unwrap();
+        let (ratio, minutes) = expected.unwrap_or((-2.0, -2));
+        assert_eq!(
+            state.items[0]["ratio_limit"].as_f64(),
+            Some(ratio),
+            "{version}"
+        );
+        assert_eq!(state.items[0]["seeding_time_limit"], minutes, "{version}");
+        drop(state);
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 #[tokio::test]
 async fn detail_seed_facts_keep_domains_unknowns_and_properties_fallback_separate() {
     for legacy in [false] {
