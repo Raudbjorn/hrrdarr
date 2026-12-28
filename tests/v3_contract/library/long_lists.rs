@@ -89,5 +89,14 @@ async fn unpaged_lists_return_every_match_in_large_libraries() -> Result<(), Err
     assert_eq!(series[199]["seasons"].as_array().unwrap().len(), 401);
     let route = format!("{base}/sonarr/api/v3/episode?seriesId=1&includeEpisodeFile=true");
     assert_eq!(ids(&response(&client, &route, 200).await), episodes);
+
+    // Halving cannot help one item that is over the native limit by itself.
+    c.execute(
+        "UPDATE episodes SET title=printf('%.*c',9000000,'x') WHERE id=700",
+        (),
+    )
+    .await?;
+    let route = format!("{base}/sonarr/api/v3/episode?seriesId=1");
+    response(&client, &route, 413).await;
     Ok(())
 }
