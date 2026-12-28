@@ -16,7 +16,7 @@ const LISTS: usize = 2;
 const SMALL: u64 = 1024 * 1024;
 static SLOTS: Semaphore = Semaphore::const_new(LISTS);
 
-pub(super) fn applies(path: &str) -> bool {
+pub(in crate::v3) fn applies(path: &str) -> bool {
     matches!(
         path,
         "/api/v3/series"
@@ -25,12 +25,23 @@ pub(super) fn applies(path: &str) -> bool {
             | "/api/v3/episodefile"
             | "/api/v3/moviefile"
             | "/api/v3/collection"
+            | "/api/v3/calendar"
+            | "/api/v3/history"
+            | "/api/v3/history/since"
+            | "/api/v3/history/series"
+            | "/api/v3/history/movie"
+            | "/api/v3/blocklist"
+            | "/api/v3/blocklist/movie"
+            | "/api/v3/wanted/missing"
+            | "/api/v3/wanted/cutoff"
+            | "/api/v3/queue"
+            | "/api/v3/queue/details"
     )
 }
 
 /// Wait for a slot within the ordinary request timeout, which answers 503 when none is free.
 /// A large answer keeps its slot until the last byte is sent or the client disconnects.
-pub(super) async fn limit(request: Request, next: Next) -> Response {
+pub(in crate::v3) async fn limit(request: Request, next: Next) -> Response {
     // A HEAD request builds the whole list too; only its body is dropped afterwards.
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return next.run(request).await;
