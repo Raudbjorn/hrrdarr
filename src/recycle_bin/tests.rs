@@ -203,6 +203,7 @@ async fn configure(db: &Database, media: MediaDomain, bin: &std::path::Path) {
             revision,
             path: Some(bin.to_str().unwrap().to_owned()),
             cleanup_days: 7,
+            accept_existing_files: None,
         },
         crate::commands::now().unwrap(),
     )
