@@ -137,6 +137,7 @@ cargo build --locked --bin hrrdarr
 target_dir=$(cargo metadata --format-version 1 --no-deps --locked | jq -r .target_directory)
 export HRRDARR_TEST_BINARY="$target_dir/debug/hrrdarr"
 node frontend/tests/installed-navigation-browser.mjs
+node frontend/tests/installed-calendar-browser.mjs
 node frontend/tests/installed-automation-browser.mjs
 node frontend/tests/installed-automation-browser.mjs --manual-tv
 ```

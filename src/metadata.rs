@@ -116,6 +116,11 @@ pub struct LookupResult {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct SeriesDetails {
+    pub overview: Option<String>,
+    pub first_aired: Option<String>,
+    pub certification: Option<String>,
+    pub rating: Option<f64>,
+    pub tmdb_id: Option<i64>,
     pub runtime: Option<i64>,
     pub network: Option<String>,
     pub original_country: Option<String>,
@@ -844,6 +849,14 @@ fn validate_results(results: Vec<LookupResult>) -> Result<Vec<LookupResult>> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Show {
+    // Optional display facts must not make an otherwise valid series unsearchable.
+    #[serde(default, deserialize_with = "lenient")]
+    overview: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    content_rating: Option<String>,
+    rating: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "lenient")]
+    tmdb_id: Option<i64>,
     runtime: Option<i64>,
     network: Option<String>,
     original_country: Option<String>,
@@ -948,8 +961,23 @@ impl Show {
         let genres = canonical_set(self.genres.take())?;
         let runtime = self.runtime;
         let images = title_images(self.images.take());
+        let first_aired = self.first_aired.clone();
+        let overview = self.overview.take();
+        let certification = self.content_rating.take();
+        let rating = self
+            .rating
+            .as_ref()
+            .and_then(|r| r.get("value"))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| (0.0..=10.0).contains(v));
+        let tmdb_id = self.tmdb_id.filter(|id| *id > 0);
         let summary = self.summary()?;
         SeriesDetails {
+            overview,
+            first_aired,
+            certification,
+            rating,
+            tmdb_id,
             runtime,
             network,
             original_country,
@@ -1287,6 +1315,16 @@ impl SeriesDetails {
         text(&self.title, 1024, false)?;
         validate_year(self.year)?;
         self.imdb_id = imdb(self.imdb_id)?;
+        self.first_aired = date(self.first_aired)?;
+        self.certification = canonical_scalar(self.certification)?;
+        self.overview =
+            description::blank_is_none(self.overview, description::MAX_OVERVIEW_BYTES, true)?;
+        if let Some(id) = self.tmdb_id {
+            identity(id)?;
+        }
+        if self.rating.is_some_and(|v| !(0.0..=10.0).contains(&v)) {
+            return Err(MetadataError::InvalidResponse);
+        }
         self.network = canonical_scalar(self.network)?;
         self.original_country = canonical_country(self.original_country)?;
         self.genres = canonical_set(self.genres)?;
@@ -1840,7 +1878,7 @@ mod tests {
                 429 => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")], "PRIVATE_BODY").into_response(),
                 500 => (StatusCode::INTERNAL_SERVER_ERROR, "PRIVATE_BODY").into_response(),
                 1000 => "x".repeat(crate::providers::http::MAX_BODY_BYTES + 1).into_response(),
-                _ => Json(json!({"tvdbId": id, "title":"Catalog TV", "firstAired":"2024-02-29", "seasons":[{"seasonNumber":0}],"episodes":[{"tvdbId":20,"seasonNumber":0,"episodeNumber":1,"title":"Special","airDateUtc":"2024-02-29T21:00:00.123400+01:00"}]})).into_response(),
+                _ => Json(json!({"tvdbId": id, "title":"Catalog TV", "firstAired":"2024-02-29","overview":"Story","contentRating":"TV-14","rating":{"value":8.4,"count":12},"tmdbId":41, "seasons":[{"seasonNumber":0}],"episodes":[{"tvdbId":20,"seasonNumber":0,"episodeNumber":1,"title":"Special","airDateUtc":"2024-02-29T21:00:00.123400+01:00"}]})).into_response(),
             }
         }
         let router = Router::new()
@@ -1914,6 +1952,11 @@ mod tests {
         );
         let series = client.series(1).await.unwrap();
         assert_eq!(series.year, Some(2024));
+        assert_eq!(series.first_aired.as_deref(), Some("2024-02-29"));
+        assert_eq!(series.overview.as_deref(), Some("Story"));
+        assert_eq!(series.certification.as_deref(), Some("TV-14"));
+        assert_eq!(series.rating, Some(8.4));
+        assert_eq!(series.tmdb_id, Some(41));
         assert_eq!(
             series.episodes[0].air_date_utc.as_deref(),
             Some("2024-02-29 20:00:00.1234")
