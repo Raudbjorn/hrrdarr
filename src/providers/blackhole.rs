@@ -296,7 +296,7 @@ pub(super) async fn prepare_source(
                 pneumatic::validate_title(&name, paths.domain)?;
                 title = Some(name);
             }
-            let mut address = url::Url::parse(&url).map_err(|_| Error::InvalidRequest)?;
+            let address = url::Url::parse(&url).map_err(|_| Error::InvalidRequest)?;
             if !matches!(address.scheme(), "http" | "https")
                 || !address.username().is_empty()
                 || address.password().is_some()
@@ -304,9 +304,8 @@ pub(super) async fn prepare_source(
             {
                 return Err(Error::InvalidRequest);
             }
-            let query = address.query_pairs().into_owned().collect::<Vec<_>>();
-            address.set_query(None);
-            let bytes = operation.get(address.as_str(), &query).await?;
+            // Preserve the signed NZB query and apply the locator DNS policy.
+            let bytes = operation.get_locator(&address, &[]).await?;
             nzb(&bytes)?;
             (bytes, "nzb")
         }

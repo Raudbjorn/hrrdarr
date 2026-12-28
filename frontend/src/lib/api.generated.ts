@@ -416,7 +416,11 @@ export type DateStyle = "short" | "medium" | "long" | "full";
 
 export type DelayProfile = { id: number, media_type: MediaDomain, is_global: boolean, position: number, tag_ids: Array<number>, settings: DelaySettings, };
 
-export type DelayProfileCatalog = { revision: number, configured: boolean, availability_delay_days: number | null, profiles: Array<DelayProfile>, };
+export type DelayProfileCatalog = { revision: number,
+/**
+ * Whether the fallback was ever saved or imported. Until then its defaults are in effect.
+ */
+configured: boolean, availability_delay_days: number | null, profiles: Array<DelayProfile>, };
 
 export type DelayProfileInput = { settings: DelayProfileSettings, tag_ids: Array<number>, };
 
@@ -544,7 +548,7 @@ export type DownloadedScanQuery = { status?: CommandStatus, limit?: number, offs
 
 export type DuplicateRoute = { method: string, path: string, count: number, };
 
-export type Episode = { id: number, series_id: number, season: number, number: number, title: string, monitored: boolean, episode_file_id: number | null, has_file: boolean, file_path: string | null, tvdb_id: number | null, air_date: string | null, air_date_utc: string | null, last_search_time: string | null, runtime: number | null, finale_type: string | null, overview: string | null, absolute_episode_number: number | null, scene_absolute_episode_number: number | null, scene_episode_number: number | null, scene_season_number: number | null, unverified_scene_numbering: boolean | null, series?: EpisodeSeriesProjection, episode_file?: EpisodeFileProjection, images?: Array<EpisodeCover> | null, };
+export type Episode = { id: number, series_id: number, season: number, number: number, title: string, monitored: boolean, episode_file_id: number | null, has_file: boolean, file_path: string | null, quality_name: string | null, tvdb_id: number | null, air_date: string | null, air_date_utc: string | null, last_search_time: string | null, runtime: number | null, finale_type: string | null, overview: string | null, absolute_episode_number: number | null, scene_absolute_episode_number: number | null, scene_episode_number: number | null, scene_season_number: number | null, unverified_scene_numbering: boolean | null, series?: EpisodeSeriesProjection, episode_file?: EpisodeFileProjection, images?: Array<EpisodeCover> | null, };
 
 export type EpisodeCover = { coverType: EpisodeCoverType, url?: string | null, remoteUrl?: string | null, };
 
@@ -564,7 +568,7 @@ export type EpisodeMonitoringPreset = "all" | "none" | "future" | "recent" | "mi
 
 export type EpisodeName = { season: number, number: number, title: string | null, };
 
-export type EpisodeQuery = { series_id?: number, season?: number, episode_ids?: string, episode_file_id?: number, offset?: number, limit?: number, include_series?: boolean, include_episode_file?: boolean, include_images?: boolean, };
+export type EpisodeQuery = { series_id?: number, season?: number, descending?: boolean, episode_ids?: string, episode_file_id?: number, offset?: number, limit?: number, include_series?: boolean, include_episode_file?: boolean, include_images?: boolean, };
 
 export type EpisodeSeriesProjection = { runtime: number | null, id: number, tvdb_id: number | null, title: string, year: number | null, path: string, poster: string | null, monitored: boolean, };
 
@@ -1039,7 +1043,7 @@ export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryItem = { series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
 
@@ -1227,7 +1231,7 @@ language: string, overview: string | null,
 /**
  * For the configured certification country.
  */
-certification: string | null, studio: string | null, genres: Array<string>,
+certification: string | null, studio: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, genres: Array<string>,
 /**
  * Sorted by source; empty when the provider supplied none or the movie was never refreshed.
  */
@@ -1314,7 +1318,11 @@ secrets_configured: Array<string>, tv: TvNotificationScope | null, movies: Movie
  * Account authorization state; null for implementations without an authorization flow.
  * The full status is served by `/api/v1/notifications/{id}/authorization`.
  */
-authorization: NotificationAuthorizationState | null, created_at: number, updated_at: number, };
+authorization: NotificationAuthorizationState | null, script_warning: string | null,
+/**
+ * Pending deliveries on disabled or unlisted rows, populated by the list endpoint.
+ */
+held_count: number | null, oldest_held_at: number | null, created_at: number, updated_at: number, };
 
 export type NotificationAuthorization = { notification_id: string,
 /**
@@ -1490,7 +1498,7 @@ export type ProviderDownloadResult = { provider_id: string, revision: number, pa
 
 export type ProviderDraftInput = { source: ProviderDraftSource | null, config: ProviderInput, };
 
-export type ProviderDraftResult = { source: ProviderDraftSource | null, tested_at: number, result: ProviderTestOutcome, };
+export type ProviderDraftResult = { unresolved_folders: Array<[MediaDomain, string | null]>, source: ProviderDraftSource | null, tested_at: number, result: ProviderTestOutcome, };
 
 export type ProviderDraftSource = { id: string, revision: number, };
 
@@ -1510,7 +1518,11 @@ export type ProviderPathPreview = { provider_id: string, provider_revision: numb
 
 export type ProviderPreset = { key: string, name: string, implementation: ProviderImplementation, enabled: boolean, endpoint: string | null, endpoint_hint: string | null, defaults: PresetScope, };
 
-export type ProviderQuery = { enabled_clients?: boolean, limit?: number, offset?: number, media_type?: MediaDomain, };
+export type ProviderQuery = {
+/**
+ * Episode (tv) or movie ID for indexer tag filtering.
+ */
+search_target_id?: number, enabled_clients?: boolean, limit?: number, offset?: number, media_type?: MediaDomain, };
 
 export type ProviderRevision = { revision: number, };
 
@@ -1530,7 +1542,7 @@ export type ProviderTestObservation = { revision: number, tested_at: number, sta
 
 export type ProviderTestOutcome = IndexerTest | FeedTest | ClientTest | SabnzbdTest | VortexTest | NzbgetTest | TransmissionTest | LabelClientTest | FolderTest;
 
-export type ProviderTestResult = { provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
+export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, string | null]>, provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
 
 export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
@@ -1811,6 +1823,8 @@ export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
 export type SeriesDetails = { overview: string | null, first_aired: string | null, certification: string | null, rating: number | null, tmdb_id: number | null, runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
 
+export type SeriesFacts = { overview: string | null, first_aired: string | null, next_airing: string | null, network: string | null, status: string | null, genres: Array<string>, };
+
 export type SeriesLookupAdd = { tvdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, };
 
 export type SeriesType = "standard" | "daily" | "anime";
@@ -1989,7 +2003,7 @@ export type WantedLastSearchSource = "native" | "imported";
 
 export type WantedMonitored = "monitored" | "unmonitored" | "all";
 
-export type WantedMovieAvailability = "available" | "unavailable" | "ungated";
+export type WantedMovieAvailability = "available" | "unavailable";
 
 export type WantedPage<T> = { media_type: MediaDomain, kind: WantedKind, items: Array<T>, total: number, limit: number, offset: number, sort: WantedSort, direction: WantedDirection, monitored: WantedMonitored, evaluated_at: number, diagnostics: WantedDiagnostics, };
 
@@ -2003,7 +2017,7 @@ export type WantedSearchCommand = { target: MediaTarget, command_id: string, };
 
 export type WantedSearchInput = { request_id: string, kind: WantedKind, selection: WantedSelection, indexer_id: string, indexer_revision: number, client_selection: ClientSelection, priority: CommandPriority, };
 
-export type WantedSearchReceipt = { request_id: string, media_type: MediaDomain, kind: WantedKind, replayed: boolean, matched: number | null, skipped_active: number | null, admitted: number, commands: Array<WantedSearchCommand>, };
+export type WantedSearchReceipt = { request_id: string, media_type: MediaDomain, kind: WantedKind, replayed: boolean, matched: number | null, skipped_active: number | null, deferred: number, admitted: number, commands: Array<WantedSearchCommand>, };
 
 export type WantedSelection = { "kind": "ids", ids: Array<number>, } | { "kind": "series", series_id: number, } | { "kind": "season", series_id: number, season: number, } | { "kind": "all", monitored: WantedMonitored, availability?: WantedAvailability, };
 

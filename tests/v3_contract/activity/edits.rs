@@ -31,7 +31,8 @@ async fn check_edits(tv: bool) -> Result<(), Error> {
     let dir = Temp(std::env::temp_dir().join(format!("v3-edits-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&dir.0)?;
     let db = Arc::new(Database::open_local(dir.0.join("db")).await?);
-    db.connect().await?.execute_batch("INSERT INTO tags(id,media_type,label)VALUES(1,'tv','a'),(2,'movies','b'),(3,'tv','c'),(4,'movies','d');INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);").await?;
+    // Exercise V3 tagged creation before either global fallback has been saved (#366).
+    db.connect().await?.execute_batch("INSERT INTO tags(id,media_type,label)VALUES(1,'tv','a'),(2,'movies','b'),(3,'tv','c'),(4,'movies','d');").await?;
     let router = Router::new()
         .merge(hrrdarr::release_profiles::router(db.clone()))
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
