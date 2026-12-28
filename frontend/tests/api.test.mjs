@@ -666,6 +666,23 @@ test('bulk file deletion waits one per-file transfer bound for every file in the
   assert.deepEqual(timeouts, [31 * 60 * 1000, 3 * 31 * 60 * 1000]);
 });
 
+test('a Discover add outlasts its metadata lookups and is sent once', async () => {
+  const { applyDiscovery } = await import('../src/lib/api.ts');
+  const original = AbortSignal.timeout;
+  const timeouts = [];
+  let requests = 0;
+  AbortSignal.timeout = ms => { timeouts.push(ms); return original.call(AbortSignal, ms); };
+  try {
+    await withFetch(async () => { requests++; throw new Error('Response lost'); }, async () => {
+      assert.equal((await applyDiscovery({ action: 'add', movies: [], revision: 1 })).ok, false);
+    });
+  } finally { AbortSignal.timeout = original; }
+  // Reasoning: 25 movies take three lookups of at most 30 s each, plus the usual 10 s for the write.
+  // A repeated POST could add the batch twice, so a lost answer must not cause one.
+  assert.deepEqual(timeouts, [100_000]);
+  assert.equal(requests, 1);
+});
+
 test('UI settings accept older responses and reject malformed locale and Calendar options', async () => {
   const view = {limit:25, layout:'table', sort:'title', descending:false, filters:[]};
   const legacy = {revision:2, library:{default_domain:'movies', tv:view, movies:view}};

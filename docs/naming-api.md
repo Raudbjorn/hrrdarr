@@ -139,7 +139,7 @@ create or delete.
 
 `title-folder` answers `{"folder": "…"}`. Lists, collections, Discover and V3 additions that name only a root folder use the
 same code. The default, `Title (Year)` for movies and `Title` for series, replaces a missing format
-and a legacy one that fails validation. Brackets around an unknown year are left out, and characters a folder cannot contain are always removed. `folder` is
+and a legacy one that fails validation. Brackets around an unknown year are left out, and characters a folder cannot contain are always removed, also from the fixed text of the format. `folder` is
 `null` when the title gives no usable name or the format nests folders, because adding a title
 creates one directory and never its parents. The Add form then suggests `Title (Year)`.
 

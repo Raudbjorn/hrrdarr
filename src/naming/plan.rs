@@ -1397,6 +1397,10 @@ mod title_folder_tests {
                 Some("Avengers Infinity War"),
             ),
             (
+                "{Movie Title} ([{Release Year}]) [film]",
+                Some("Avengers Infinity War [film]"),
+            ),
+            (
                 "{Release Year}/{Movie Title}",
                 Some("Avengers Infinity War"),
             ),
