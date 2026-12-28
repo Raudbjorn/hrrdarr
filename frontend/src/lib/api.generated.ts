@@ -416,7 +416,11 @@ export type DateStyle = "short" | "medium" | "long" | "full";
 
 export type DelayProfile = { id: number, media_type: MediaDomain, is_global: boolean, position: number, tag_ids: Array<number>, settings: DelaySettings, };
 
-export type DelayProfileCatalog = { revision: number, configured: boolean, availability_delay_days: number | null, profiles: Array<DelayProfile>, };
+export type DelayProfileCatalog = { revision: number,
+/**
+ * Whether the fallback was ever saved or imported. Until then its defaults are in effect.
+ */
+configured: boolean, availability_delay_days: number | null, profiles: Array<DelayProfile>, };
 
 export type DelayProfileInput = { settings: DelayProfileSettings, tag_ids: Array<number>, };
 
