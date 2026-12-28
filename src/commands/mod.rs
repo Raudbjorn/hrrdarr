@@ -346,6 +346,8 @@ pub struct QueueObservation {
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct QueueSnapshot {
+    pub failed_at: Option<i64>,
+    pub refresh_error: Option<String>,
     pub target: RefreshTarget,
     pub provider_revision: i64,
     pub observed_at: i64,
@@ -764,7 +766,9 @@ async fn queue(
         return Err(bad());
     }
     let c = connection(&db).await?;
-    let row=c.query("SELECT provider_revision,observed_at,command_id,items_json FROM download_refresh_snapshots WHERE provider_id=? AND media_type=?",params![q.provider_id.to_string(),domain(q.media_type)]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"queue_snapshot_unavailable"))?;
+    let row=c.query("SELECT s.provider_revision,s.observed_at,s.command_id,s.items_json,f.failed_at,f.error_code
+        FROM download_refresh_snapshots s LEFT JOIN queue_refresh_failures f USING(provider_id,media_type)
+        WHERE s.provider_id=? AND s.media_type=?",params![q.provider_id.to_string(),domain(q.media_type)]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"queue_snapshot_unavailable"))?;
     let bytes = row.get::<String>(3)?;
     if bytes.len() > MAX_BYTES {
         return Err(Error(
@@ -890,6 +894,8 @@ async fn queue(
         items.push(item);
     }
     bounded(QueueSnapshot {
+        failed_at: row.get(4)?,
+        refresh_error: row.get(5)?,
         target: RefreshTarget {
             provider_id: q.provider_id,
             media_type: q.media_type,
