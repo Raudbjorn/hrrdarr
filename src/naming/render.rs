@@ -400,6 +400,10 @@ impl Token {
                 | Token::OriginalTitle
         )
     }
+    /// Whether the value can hold repeated separators on purpose.
+    fn writes_marks(&self, style: &Style) -> bool {
+        style.limit != 0 || matches!(self, Token::Media(_))
+    }
     /// Facts that many files lack. Separators around one that is missing are not repeated.
     fn often_missing(&self) -> bool {
         matches!(
@@ -666,6 +670,23 @@ fn collapses(component: &[Segment]) -> bool {
             if token.often_missing() || !style.prefix.is_empty() || !style.suffix.is_empty())
     })
 }
+/// Custom formats have always shortened repeated separators in the whole name. Marks that a token
+/// writes itself, as `...` for a cut or `--` for other languages, stay.
+fn squeezes(component: &[Segment]) -> bool {
+    component
+        .iter()
+        .any(|s| matches!(s, Segment::Token(Token::CustomFormats { .. }, _)))
+}
+fn squeezed(text: &str) -> String {
+    let mut previous = None;
+    text.chars()
+        .filter(|&c| {
+            let keep = previous != Some(c) || !matches!(c, ' ' | '.' | '-' | '_');
+            previous = Some(c);
+            keep
+        })
+        .collect()
+}
 /// `text` without the separator that `out` already ends with.
 fn joined<'a>(out: &str, text: &'a str, collapse: bool) -> &'a str {
     match out.chars().next_back() {
@@ -712,7 +733,7 @@ impl Template {
             TemplateField::SeasonFolder => (has(|t| matches!(t, Token::Season(_))), "{season:00}"),
             TemplateField::SpecialsFolder => (true, ""),
             TemplateField::StandardMovie | TemplateField::MovieFolder => {
-                (self.uses_movie_title(), "{Movie Title}")
+                (has(|t| matches!(t, Token::MovieTitle(_))), "{Movie Title}")
             }
         };
         (!identified).then_some(needs)
@@ -731,16 +752,32 @@ impl Template {
                 }
             }
         }
-        if !year_known {
-            self.components.iter_mut().for_each(drop_year_brackets);
-            self.components.retain(|level| {
-                !level.iter().all(|segment| match segment {
-                    Segment::Literal(text) => trim_edges(text).is_empty(),
-                    Segment::Token(token, _) => *token == Token::ReleaseYear,
-                })
-            });
+        if year_known {
+            self
+        } else {
+            self.without_year()
         }
+    }
+    fn without_year(mut self) -> Self {
+        self.components.iter_mut().for_each(drop_year_brackets);
+        self.components.retain(|level| {
+            !level.iter().all(|segment| match segment {
+                Segment::Literal(text) => trim_edges(text).is_empty(),
+                Segment::Token(token, _) => {
+                    matches!(token, Token::ReleaseYear | Token::SeriesYear)
+                }
+            })
+        });
         self
+    }
+    /// The template to use for a series without a known year, when that differs.
+    fn for_undated_series(&self, item: &ItemNamingFacts) -> Option<Self> {
+        let dated = self
+            .components
+            .iter()
+            .flatten()
+            .any(|s| matches!(s, Segment::Token(Token::SeriesYear, _)));
+        (dated && item.year.is_none()).then(|| self.clone().without_year())
     }
     pub(super) fn uses_movie_title(&self) -> bool {
         self.components.iter().flatten().any(|s| {
@@ -775,15 +812,26 @@ impl Template {
         self.components.iter().flatten().any(|s| {
             matches!(
                 s,
-                Segment::Token(Token::QualityTitle | Token::QualityFull, _)
+                Segment::Token(
+                    Token::QualityTitle
+                        | Token::QualityFull
+                        | Token::QualityProper
+                        | Token::QualityReal,
+                    _
+                )
             )
         })
     }
     pub(super) fn uses_revision(&self) -> bool {
-        self.components
-            .iter()
-            .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::QualityFull, _)))
+        self.components.iter().flatten().any(|s| {
+            matches!(
+                s,
+                Segment::Token(
+                    Token::QualityFull | Token::QualityProper | Token::QualityReal,
+                    _
+                )
+            )
+        })
     }
     pub(super) fn uses_absolute(&self) -> bool {
         self.components
@@ -819,7 +867,7 @@ fn drop_year_brackets(level: &mut Vec<Segment>) {
         let joined = match &level[at - 1..=at + 1] {
             [
                 Segment::Literal(before),
-                Segment::Token(Token::ReleaseYear, _),
+                Segment::Token(Token::ReleaseYear | Token::SeriesYear, _),
                 Segment::Literal(after),
             ] => {
                 let (mut left, mut right) = (before.as_str(), after.as_str());
@@ -837,8 +885,16 @@ fn drop_year_brackets(level: &mut Vec<Segment>) {
                     (left, right) = outer;
                 }
                 (left.len() < before.len()).then(|| {
-                    if left.is_empty() || left.ends_with(' ') {
-                        right = right.trim_start();
+                    const SEPARATORS: [char; 4] = [' ', '.', '-', '_'];
+                    if at == 1 && left.trim().is_empty() {
+                        right = right.trim_start_matches(SEPARATORS);
+                    } else {
+                        // `A - (YEAR) - B` keeps one of the two separators.
+                        let end = left.trim_end_matches(SEPARATORS).len();
+                        right = right.strip_prefix(&left[end..]).unwrap_or(right);
+                        if left.ends_with(' ') {
+                            right = right.trim_start();
+                        }
                     }
                     format!("{left}{right}")
                 })
@@ -1406,15 +1462,32 @@ pub fn render(
     if template.domain != facts.domain() {
         return Err(RenderError::DomainMismatch);
     }
+    let undated = match facts {
+        RenderFacts::Episode(facts) => template.for_undated_series(&facts.item),
+        RenderFacts::Movie(_) => None,
+    };
+    let template = undated.as_ref().unwrap_or(template);
+    if template.components.is_empty() {
+        return Err(RenderError::EmptyComponent);
+    }
     let mut parts = Vec::with_capacity(template.components.len());
     for component in &template.components {
         let mut buf = String::new();
         let collapse = collapses(component);
+        let squeeze = squeezes(component);
         for segment in component {
             match segment {
+                Segment::Literal(text) if squeeze => {
+                    let text = squeezed(text);
+                    buf.push_str(joined(&buf, &text, collapse));
+                }
                 Segment::Literal(text) => buf.push_str(joined(&buf, text, collapse)),
                 Segment::Token(token, style) => {
-                    let value = finished_value(&token_value(token, facts), token, style, config)?;
+                    let mut value =
+                        finished_value(&token_value(token, facts), token, style, config)?;
+                    if squeeze && !token.writes_marks(style) {
+                        value = squeezed(&value);
+                    }
                     // Conditional punctuation applies after sanitization: a name made
                     // entirely of removed characters must not leave empty brackets.
                     if collapse && value.trim().is_empty() {
@@ -1422,7 +1495,11 @@ pub fn render(
                     }
                     if collapse {
                         buf.push_str(joined(&buf, &style.prefix, true));
-                        buf.push_str(value.trim());
+                        buf.push_str(joined(
+                            &buf,
+                            value.trim(),
+                            squeeze && !token.writes_marks(style),
+                        ));
                     } else {
                         buf.push_str(&value);
                     }
@@ -1615,7 +1692,12 @@ pub fn render_episode_set(
     } else {
         MultiEpisodeStyle::Extend
     };
-    let component = &template.components[0];
+    let undated = template.for_undated_series(&facts.item);
+    let template = undated.as_ref().unwrap_or(template);
+    let component = template
+        .components
+        .first()
+        .ok_or(RenderError::EmptyComponent)?;
     if multi
         && !component.iter().any(|s| {
             matches!(
@@ -1627,6 +1709,7 @@ pub fn render_episode_set(
         return Err(RenderError::MissingMembershipToken);
     }
     let collapse = collapses(component);
+    let squeeze = squeezes(component);
     let first = members[0];
     let single = EpisodeNamingFacts {
         series_title: facts.series_title.clone(),
@@ -1655,11 +1738,17 @@ pub fn render_episode_set(
         let mut i = 0;
         while i + 2 < expanded.len() {
             let block = match (&expanded[i], &expanded[i + 1], &expanded[i + 2]) {
+                // Punctuation inside the braces belongs to the token, which is then not repeated.
                 (
-                    Segment::Token(Token::Season(sp), _),
+                    Segment::Token(Token::Season(sp), season),
                     Segment::Literal(join),
-                    Segment::Token(Token::Episode(ep), _),
-                ) => Some((*sp, join.clone(), *ep)),
+                    Segment::Token(Token::Episode(ep), episode),
+                ) if [season, episode]
+                    .iter()
+                    .all(|s| s.prefix.is_empty() && s.suffix.is_empty()) =>
+                {
+                    Some((*sp, join.clone(), *ep))
+                }
                 _ => None,
             };
             if let Some((sp, join, ep)) = block {
@@ -1709,6 +1798,7 @@ pub fn render_episode_set(
     let mut out = String::new();
     for (i, segment) in expanded.iter().enumerate() {
         let (value, conditional) = match segment {
+            Segment::Literal(text) if squeeze => (squeezed(text), None),
             Segment::Literal(text) => (text.clone(), None),
             Segment::Token(token, style_of) => {
                 let prefix = if i > 0 {
@@ -1767,10 +1857,16 @@ pub fn render_episode_set(
                                 m.title.as_deref().unwrap_or("")
                             };
                             if !value.is_empty() && values.insert(value) {
-                                if !joined.is_empty() {
-                                    bounded_push(&mut joined, " + ")?;
+                                // A limit on the token applies to all titles together, below.
+                                if joined.len() + value.len() > MAX_COMPONENT_BYTES
+                                    && style_of.limit == 0
+                                {
+                                    return Err(RenderError::ComponentTooLong);
                                 }
-                                bounded_push(&mut joined, value)?;
+                                if !joined.is_empty() {
+                                    joined.push_str(" + ");
+                                }
+                                joined.push_str(value);
                             }
                         }
                         // A date-only template cannot distinguish two episodes aired the
@@ -1793,18 +1889,22 @@ pub fn render_episode_set(
                     }
                     _ => token_value(token, RenderFacts::Episode(&single)),
                 };
-                (
-                    finished_value(&value, token, style_of, config)?,
-                    Some(style_of),
-                )
+                let marks = token.writes_marks(style_of);
+                let mut value = finished_value(&value, token, style_of, config)?;
+                if squeeze && !marks {
+                    value = squeezed(&value);
+                }
+                (value, Some((style_of, marks)))
             }
         };
         match conditional {
             Some(_) if collapse && value.trim().is_empty() => {}
-            Some(style) => {
+            Some((style, marks)) => {
                 let prefix = joined(&out, &style.prefix, collapse);
                 bounded_push(&mut out, prefix)?;
-                bounded_push(&mut out, if collapse { value.trim() } else { &value })?;
+                let value = if collapse { value.trim() } else { &value };
+                let value = joined(&out, value, squeeze && !marks);
+                bounded_push(&mut out, value)?;
                 bounded_push(&mut out, &style.suffix)?;
             }
             None => {
@@ -2075,6 +2175,147 @@ mod tests {
             }
             assert_eq!(names[0].as_deref(), Ok(measured), "{input}");
             assert_eq!(names[1].as_deref(), Ok(unmeasured), "{input}");
+        }
+    }
+
+    /// Names that existing formats gave before the wider grammar stay, so no rename moves them.
+    #[test]
+    fn custom_format_names_keep_single_separators() {
+        let mut facts = episode_facts();
+        facts.episode_title = Some("Wait... What".into());
+        facts.custom_formats = vec!["AMZN".into()];
+        facts.item.year = Some(2022);
+        let config = cfg(true, ColonPolicy::Dash);
+        for (input, expected) in [
+            (
+                "S{season:00}E{episode:00}  {Episode Title} {Custom Formats}",
+                "S03E07 Wait. What AMZN",
+            ),
+            (
+                "S{season:00}E{episode:00}  {Episode Title}",
+                "S03E07  Wait... What",
+            ),
+            // The mark of a cut is not a repeated separator.
+            (
+                "S{season:00}E{episode:00} {Episode Title:9} {Custom Formats}",
+                "S03E07 Wait... AMZN",
+            ),
+        ] {
+            let template = parse(TemplateField::StandardEpisode, input).unwrap();
+            assert_eq!(
+                render(&template, RenderFacts::Episode(&facts), &config).as_deref(),
+                Ok(expected),
+                "{input}"
+            );
+            let set = EpisodeSetNamingFacts::from_single(&facts, None);
+            assert_eq!(
+                render_episode_set(&template, &set, None, &config).as_deref(),
+                Ok(expected),
+                "{input}"
+            );
+        }
+    }
+
+    /// Only custom formats shorten separators inside a value; other optional tokens do not.
+    #[test]
+    fn a_title_keeps_its_leading_dots_next_to_an_optional_token() {
+        let mut facts = episode_facts();
+        facts.episode_title = Some("...And Found".into());
+        let config = cfg(true, ColonPolicy::Dash);
+        let input = "S{season:00}E{episode:00}.{Episode.Title}{-Release Group}";
+        let template = parse(TemplateField::StandardEpisode, input).unwrap();
+        let set = EpisodeSetNamingFacts::from_single(&facts, None);
+        for name in [
+            render(&template, RenderFacts::Episode(&facts), &config),
+            render_episode_set(&template, &set, None, &config),
+        ] {
+            assert_eq!(name.as_deref(), Ok("S03E07....And.Found"));
+        }
+        // Several episodes take the other path, which must agree.
+        let mut set = set;
+        let mut second = set.members[0].clone();
+        second.episode_id += 1;
+        second.episode += 1;
+        set.members.push(second);
+        let style = Some(MultiEpisodeStyle::Extend);
+        assert_eq!(
+            render_episode_set(&template, &set, style, &config).as_deref(),
+            Ok("S03E07-08....And.Found")
+        );
+    }
+
+    #[test]
+    fn an_unknown_series_year_leaves_no_brackets() {
+        let mut facts = episode_facts();
+        let config = cfg(true, ColonPolicy::Dash);
+        for (field, input, dated, undated) in [
+            (
+                TemplateField::SeriesFolder,
+                "{Series Title} ({Series Year})",
+                "Halcyon Vale (2022)",
+                "Halcyon Vale",
+            ),
+            (
+                TemplateField::SeriesFolder,
+                "{Series Year}/{Series Title}",
+                "2022/Halcyon Vale",
+                "Halcyon Vale",
+            ),
+            (
+                TemplateField::StandardEpisode,
+                "{Series Title} - ({Series Year}) - {season}x{episode:00}",
+                "Halcyon Vale - (2022) - 3x07",
+                "Halcyon Vale - 3x07",
+            ),
+            (
+                TemplateField::StandardEpisode,
+                "{Series Title}({Series Year}) - {season}x{episode:00}",
+                "Halcyon Vale(2022) - 3x07",
+                "Halcyon Vale - 3x07",
+            ),
+            (
+                TemplateField::StandardEpisode,
+                "({Series Year}) - {Series Title}",
+                "(2022) - Halcyon Vale",
+                "Halcyon Vale",
+            ),
+            (
+                TemplateField::StandardEpisode,
+                "{Series Title} ({Series Year}) - {season}x{episode:00}",
+                "Halcyon Vale (2022) - 3x07",
+                "Halcyon Vale - 3x07",
+            ),
+        ] {
+            let template = parse(field, input).unwrap();
+            for (year, expected) in [(Some(2022), dated), (None, undated)] {
+                facts.item.year = year;
+                assert_eq!(
+                    render(&template, RenderFacts::Episode(&facts), &config).as_deref(),
+                    Ok(expected),
+                    "{input}"
+                );
+            }
+        }
+        // A folder that would only hold the year has no name, rather than the folder above it.
+        let only = parse(TemplateField::SpecialsFolder, "{Series Year}").unwrap();
+        facts.item.year = None;
+        assert_eq!(
+            render(&only, RenderFacts::Episode(&facts), &config),
+            Err(RenderError::EmptyComponent)
+        );
+    }
+
+    #[test]
+    fn every_quality_token_loads_the_facts_it_shows() {
+        for (input, revision) in [
+            ("{Movie Title} {Quality Title}", false),
+            ("{Movie Title} {Quality Full}", true),
+            ("{Movie Title} {Quality Proper}", true),
+            ("{Movie Title} {Quality Real}", true),
+        ] {
+            let template = parse(TemplateField::StandardMovie, input).unwrap();
+            assert!(template.uses_quality(), "{input}");
+            assert_eq!(template.uses_revision(), revision, "{input}");
         }
     }
 

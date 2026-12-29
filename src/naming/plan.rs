@@ -592,7 +592,12 @@ fn plan_file(
         render::preview_original_stem(stem)
             .map_err(|_| unavailable(RenameReason::NamingRenderFailed))?
     };
-    let stem = render::cap_bytes(&stem, 255 - extension.len() - 1).trim_end_matches([' ', '.']);
+    let budget = render::MAX_COMPONENT_BYTES - extension.len() - 1;
+    // Cutting could turn `E10` into `E1`, so a set that does not fit is refused, as at import.
+    if file.members.len() > 1 && stem.len() > budget {
+        return Err(unavailable(RenameReason::NamingRenderFailed));
+    }
+    let stem = render::cap_bytes(&stem, budget).trim_end_matches([' ', '.']);
     if stem.is_empty() {
         return Err(unavailable(RenameReason::NamingRenderFailed));
     }
@@ -1404,6 +1409,83 @@ pub fn router(db: Arc<Database>) -> Router {
             }),
         )
         .with_state(db)
+}
+
+#[cfg(test)]
+mod plan_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_never_loses_part_of_an_episode_number() {
+        let plan = |limit: usize| {
+            let settings = TvSettings {
+                revision: 1,
+                enabled: true,
+                replace: true,
+                colon: super::super::ColonReplacement::Dash,
+                custom: None,
+                standard: Some(
+                    render::parse(
+                        TemplateField::StandardEpisode,
+                        &format!("{{Episode Title:{limit}}} S{{season:00}}E{{episode:00}}"),
+                    )
+                    .unwrap(),
+                ),
+                daily: None,
+                anime: None,
+                series_folder: None,
+                season_folder: None,
+                specials_folder: None,
+                style: Some(MultiEpisodeStyle::Duplicate),
+            };
+            let series = Series {
+                id: 1,
+                title: "Halcyon Vale".into(),
+                item: ItemNamingFacts::default(),
+                path: "/tv/Halcyon Vale".into(),
+                kind: None,
+                season_folder: Some(false),
+                language: None,
+                files: vec![],
+                tracked: BTreeMap::new(),
+            };
+            let file = TvFile {
+                id: 1,
+                path: "/tv/Halcyon Vale/old.mkv".into(),
+                original: None,
+                quality_title: String::new(),
+                revision: None,
+                release: ReleaseNamingFacts::default(),
+                members: (7..=10)
+                    .map(|number| Member {
+                        id: number,
+                        season: 3,
+                        number,
+                        title: "x".repeat(300),
+                        air: None,
+                        absolute: None,
+                    })
+                    .collect(),
+                evidence: None,
+                cf_names: vec![],
+                invalid: false,
+            };
+            plan_file(&settings, &series, &file)
+        };
+        // 252 bytes, and `.mkv` does not fit any more.
+        assert!(matches!(
+            plan(224),
+            Err(Fail(
+                RenameStatus::Unavailable,
+                RenameReason::NamingRenderFailed
+            ))
+        ));
+        let Ok((_, name)) = plan(223) else {
+            panic!("a name of exactly 255 bytes fits");
+        };
+        assert_eq!(name.len(), 255);
+        assert!(name.ends_with("S03E07 S03E08 S03E09 S03E10.mkv"), "{name}");
+    }
 }
 
 #[cfg(test)]

@@ -336,6 +336,14 @@ async fn disabled_original_name_and_required_only_fact_validation() -> Result {
     )
     .await?;
     assert_eq!(row(&api.preview("1").await, 1)["new_path"], "Title.mkv");
+    // A rename keeps the mark of a proper that the import wrote, also without `Quality Full`.
+    c.execute("UPDATE file_metadata SET quality_id=(SELECT quality_id FROM quality_definitions WHERE media_type='movies' AND title='WEBDL-1080p'),revision_json='{\"version\":2,\"real\":0,\"is_repack\":false}' WHERE movie_file_id=1", ()).await?;
+    api.config(true, Some("{Movie Title}{-Quality Proper}"))
+        .await;
+    assert_eq!(
+        row(&api.preview("1").await, 1)["new_path"],
+        "Title-Proper.mkv"
+    );
     api.stop().await;
     Ok(())
 }

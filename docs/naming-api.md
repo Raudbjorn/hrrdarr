@@ -239,8 +239,13 @@ These upstream tokens are not supported: `{TmdbId}` and `{TvMazeId}` for series,
 `MediaInfo` tokens describe the file itself. An import measures the file with `ffprobe` before it is
 named, and stores the result, so a later rename gives the same name. Without a measurement the
 tokens are empty: `ffprobe` is missing, the file cannot be read, or the file was imported before its
-media information was stored. The import still completes. Custom formats that match a filename see
-the name without these tokens.
+media information was stored. The import still completes. `ffprobe` measurements do not say whether a
+video is HDR, so `{MediaInfo VideoDynamicRange}` and `{MediaInfo VideoDynamicRangeType}` only have a
+value for files whose media information came with an imported Sonarr or Radarr library.
+
+When an import checks custom formats against the name the file will get, that name does not have the
+`MediaInfo` values yet. A later rename checks the file's current name, which does. A format that looks
+for text such as `h265` in a file name can therefore match only then and change `{Custom Formats}`.
 
 The language tokens and `{MediaInfo Full}` take a filter: `:EN+DE` keeps only these languages, `:-DE`
 leaves one out, and a final `+`, as in `:EN+`, writes `--` for the languages that are not shown.
@@ -255,7 +260,8 @@ How a token is written shapes its value:
 - **Length:** `{Episode Title:30}` keeps at most 30 bytes including `...`, and `{Episode Title:-30}`
   keeps the end. A name never ends in dots, so a final `...` is dropped. It applies to titles, the edition and the release group, from 5 to 255.
 
-A format that uses conditional text, or a token whose value is often missing, does not repeat the
+A format with a custom-format token writes repeated spaces, dots, dashes and underscores once, also
+within a title. A format that uses conditional text, or a token whose value is often missing, does not repeat the
 separator around a value that is left out.
 
 Each field accepts only the tokens that make sense for it. A token of the other domain is
@@ -469,7 +475,7 @@ Movie detail offers an explicit **Preview filenames** control, then reload and c
 
 ### Remaining naming parity
 
-The verified closed-vocabulary foundation and this preview capability do not claim the full upstream grammar. Required remaining families stay under broader naming/config parity: clean/article/first-character/original/translated/certification/collection titles; IMDb/TMDb tokens; original filename/title/release-group tokens; standalone Quality Proper/Real; media-info codec/depth/channels/language/3D/HDR tokens and filters; general token separator/case/optional punctuation/truncation and nested filename-template behavior. Original/translated/certification/collection metadata authority, certification-country selection, 3D normalization and their producers require separate schema/metadata contracts. Current preview never fabricates those facts or silently treats unsupported stored templates as no change. Future accepted grammar must be shared with this preview rather than implemented in a second parser.
+This preview does not claim the full upstream grammar. The unsupported tokens are listed under [Token vocabulary](#token-vocabulary). Original and translated titles, certification and collection tokens need catalog facts that are not stored yet. The preview never invents missing facts, and it reports a stored template that it cannot parse. Every token the settings accept is rendered by the same code here and at import.
 
 No V3 wire compatibility, full source naming equivalence, movie-folder moves, rename execution or filesystem safety is claimed. Parent verification evidence, not this documentation, establishes observed coverage; this feature adds no persistent state or dependency.
 
