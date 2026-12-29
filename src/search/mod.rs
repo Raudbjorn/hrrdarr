@@ -79,6 +79,12 @@ pub struct TargetHolder {
     pub receipt_id: uuid::Uuid,
     pub title: String,
 }
+/// Whether the receipt `c` still holds its targets. Every reader of that question shares this text.
+pub(crate) const HOLDS_TARGET_SQL: &str = "c.status IN ('prepared','submitting','reconciling','observed','needs_attention')
+         AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=c.id)
+         AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
+             JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete')
+         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id)";
 /// The receipt other than `except` that holds any part of `target`.
 pub(crate) async fn target_holder(
     c: &libsql::Connection,
@@ -97,11 +103,7 @@ pub(crate) async fn target_holder(
         ),
     };
     let sql = format!(
-        "SELECT c.id,c.title FROM {source} AND c.id IS NOT ?2 AND c.status IN ('prepared','submitting','reconciling','observed','needs_attention')
-         AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=c.id)
-         AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
-             JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete')
-         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id) LIMIT 1"
+        "SELECT c.id,c.title FROM {source} AND c.id IS NOT ?2 AND {HOLDS_TARGET_SQL} LIMIT 1"
     );
     let row = c
         .query(&sql, libsql::params![key, except.map(|id| id.to_string())])

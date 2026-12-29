@@ -75,6 +75,12 @@ test('receipt summaries state counts and replay honestly',()=>{
   assert.equal(receiptSummary({request_id:'r',media_type:'movies',kind:'cutoff',replayed:true,matched:null,skipped_active:null,admitted:1,commands:[]}),'Earlier identical request read back: 1 movie already queued for search.');
 });
 
+test('held titles are reported apart from active searches, also on replay',()=>{
+  const receipt={request_id:'r',media_type:'tv',kind:'missing',replayed:false,matched:1,skipped_active:0,skipped_held:2,deferred:0,admitted:1,commands:[]};
+  assert.equal(receiptSummary(receipt),'Queued 1 episode for automatic search; 1 matched. 2 episodes not searched because a download already covers them.');
+  assert.equal(receiptSummary({...receipt,media_type:'movies',replayed:true,skipped_held:1}),'Earlier identical request read back: 1 movie already queued for search. 1 movie not searched because a download already covers it.');
+});
+
 test('last search labels distinguish never, native and imported facts',()=>{
   assert.equal(lastSearchLabel(episode),'Never searched');
   assert.equal(lastSearchLabel({...episode,last_search_time:'2023-11-14T22:13:20Z',last_search_source:'native'}),'14 Nov 2023, 22:13:20');

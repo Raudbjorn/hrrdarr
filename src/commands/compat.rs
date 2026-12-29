@@ -143,19 +143,19 @@ pub(crate) async fn wanted(
     series: Option<i64>,
 ) -> Result<Admission> {
     let at = now()?;
-    let (ids, total) = match series {
+    let captured = match series {
         Some(series_id) => {
             let scope = TvScope {
                 series_id,
                 season: None,
                 kind,
             };
-            let ids = crate::wanted::group_targets(c, scope, Uuid::nil(), at).await?;
-            let total = ids.len();
-            (ids, total)
+            crate::wanted::group_targets(c, scope, Uuid::nil(), at).await?
         }
         None => crate::wanted::monitored_targets(c, media, kind, at).await?,
     };
+    let (ids, held) = (captured.ids, captured.held);
+    let total = captured.total.map_or(ids.len(), |n| n as usize);
     let room = usize::try_from(MAX_COMMANDS - HEADROOM - command_capacity(c).await?).unwrap_or(0);
     let limit = room.min(MAX_TITLES);
     let mut skipped = 0;
@@ -195,7 +195,9 @@ pub(crate) async fn wanted(
         }
     }
     let started = out.members.len();
-    out.message = if total == 0 {
+    out.message = if total == 0 && held > 0 {
+        Some("Every monitored title that needs a search already has a download".into())
+    } else if total == 0 {
         Some("No monitored title needs a search".into())
     } else if started == 0 && limit == 0 {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));

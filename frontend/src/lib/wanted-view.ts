@@ -95,11 +95,12 @@ export function receiptSummary(receipt: WantedSearchReceipt): string {
   const noun = receipt.media_type === 'tv' ? 'episode' : 'movie';
   const plural = (count: number) => `${count} ${noun}${count === 1 ? '' : 's'}`;
   const deferred = receipt.deferred ? ` ${receipt.deferred} deferred. Run Search all again after this batch finishes.` : '';
-  if (receipt.replayed) return `Earlier identical request read back: ${plural(receipt.admitted)} already queued for search.${deferred}`;
+  const held = receipt.skipped_held ? ` ${plural(receipt.skipped_held)} not searched because a download already covers ${receipt.skipped_held === 1 ? 'it' : 'them'}.` : '';
+  if (receipt.replayed) return `Earlier identical request read back: ${plural(receipt.admitted)} already queued for search.${held}${deferred}`;
   const parts = [`Queued ${plural(receipt.admitted)} for automatic search`];
   if (receipt.matched !== null) parts.push(`${receipt.matched} matched`);
   if (receipt.skipped_active) parts.push(`${receipt.skipped_active} skipped because a search is already active`);
-  return `${parts.join('; ')}.${deferred}`;
+  return `${parts.join('; ')}.${held}${deferred}`;
 }
 
 /** Keeps only selections still visible on the current page; scope changes clear selection. */

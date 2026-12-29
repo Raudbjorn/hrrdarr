@@ -402,7 +402,9 @@ pub(crate) async fn admit(
             season,
             kind,
         };
-        let ids = crate::wanted::group_targets(c, scope, source.indexer_id, timestamp).await?;
+        let ids = crate::wanted::group_targets(c, scope, source.indexer_id, timestamp)
+            .await?
+            .ids;
         if ids.len() > MAX_WANTED_TARGETS {
             return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_group_limit"));
         }

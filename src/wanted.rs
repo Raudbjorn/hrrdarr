@@ -227,6 +227,8 @@ pub struct TvWantedItem {
     pub profile_id: Option<i64>,
     pub file: Option<WantedFile>,
     pub cutoff: Option<WantedCutoff>,
+    /// The download that holds this title. Searches leave it out until that is imported or fails.
+    pub held_by: Option<crate::search::TargetHolder>,
 }
 /// The movie's minimum availability plus the saved adjustment (zero until one is saved).
 /// User-invoked searches bypass availability in every case.
@@ -257,13 +259,15 @@ pub struct MovieWantedItem {
     pub profile_id: Option<i64>,
     pub file: Option<WantedFile>,
     pub cutoff: Option<WantedCutoff>,
+    /// The download that holds this title. Searches leave it out until that is imported or fails.
+    pub held_by: Option<crate::search::TargetHolder>,
 }
 
 #[derive(Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WantedSelection {
     /// Explicit targets (episode IDs on TV routes, movie IDs on movie routes), searched even
-    /// when unmonitored or already being searched. Duplicates are removed before bounds.
+    /// when unmonitored or already being searched, but not while a download holds them. Duplicates are removed before bounds.
     Ids {
         ids: Vec<i64>,
     },
@@ -308,6 +312,8 @@ pub struct WantedSearchReceipt {
     pub replayed: bool,
     pub matched: Option<u32>,
     pub skipped_active: Option<u32>,
+    /// Titles left out because a download already holds them, not counted in `matched`.
+    pub skipped_held: Option<u32>,
     pub deferred: u32,
     pub admitted: u32,
     pub commands: Vec<WantedSearchCommand>,
@@ -717,9 +723,51 @@ fn order_sql(media: MediaDomain, sort: WantedSort, direction: WantedDirection) -
     // Unknown sort values stay last in either direction; ties are stable ascending typed IDs.
     format!(" ORDER BY ({key}) IS NULL,{key} {dir},{ties}")
 }
-const TV_COLUMNS: &str = "SELECT e.id,e.series_id,s.title,s.monitored,l.series_type,e.season,se.monitored,e.number,e.absolute_episode_number,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.title,e.monitored,e.air_date,e.air_date_utc,(unixepoch(e.air_date_utc)+s.runtime*60),strftime('%Y-%m-%dT%H:%M:%SZ',coalesce(max(e.native_last_search_at,unixepoch(e.last_search_time)),e.native_last_search_at,unixepoch(e.last_search_time)),'unixepoch'),l.quality_profile_id,f.id,f.path,fm.quality_id,q.title,k.rank,k.threshold,k.basis,CASE WHEN e.native_last_search_at IS NOT NULL AND (unixepoch(e.last_search_time) IS NULL OR e.native_last_search_at>=unixepoch(e.last_search_time)) THEN 'native' WHEN unixepoch(e.last_search_time) IS NOT NULL THEN 'imported' END";
-const MOVIE_COLUMNS: &str = "SELECT m.id,d.id,d.title,d.year,d.tmdb_id,d.imdb_id,m.monitored,d.status,l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release,l.quality_profile_id,f.id,f.path,fm.quality_id,q.title,k.rank,k.threshold,k.basis,strftime('%Y-%m-%dT%H:%M:%SZ',m.native_last_search_at,'unixepoch'),CASE WHEN m.native_last_search_at IS NOT NULL THEN 'native' END";
+/// `{holder}` stands for the receipt that holds the row, see `columns`.
+const TV_COLUMNS: &str = "SELECT e.id,e.series_id,s.title,s.monitored,l.series_type,e.season,se.monitored,e.number,e.absolute_episode_number,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.title,e.monitored,e.air_date,e.air_date_utc,(unixepoch(e.air_date_utc)+s.runtime*60),strftime('%Y-%m-%dT%H:%M:%SZ',coalesce(max(e.native_last_search_at,unixepoch(e.last_search_time)),e.native_last_search_at,unixepoch(e.last_search_time)),'unixepoch'),l.quality_profile_id,f.id,f.path,fm.quality_id,q.title,k.rank,k.threshold,k.basis,CASE WHEN e.native_last_search_at IS NOT NULL AND (unixepoch(e.last_search_time) IS NULL OR e.native_last_search_at>=unixepoch(e.last_search_time)) THEN 'native' WHEN unixepoch(e.last_search_time) IS NOT NULL THEN 'imported' END,{holder}";
+const MOVIE_COLUMNS: &str = "SELECT m.id,d.id,d.title,d.year,d.tmdb_id,d.imdb_id,m.monitored,d.status,l.minimum_availability,d.in_cinemas,d.digital_release,d.physical_release,l.quality_profile_id,f.id,f.path,fm.quality_id,q.title,k.rank,k.threshold,k.basis,strftime('%Y-%m-%dT%H:%M:%SZ',m.native_last_search_at,'unixepoch'),CASE WHEN m.native_last_search_at IS NOT NULL THEN 'native' END,{holder}";
 
+/// The receipts that hold the title `id`, to follow a SELECT list. At most one does at a time.
+fn holders_sql(media: MediaDomain, id: &str) -> String {
+    let source = match media {
+        MediaDomain::Tv => format!(
+            "rss_candidate_episodes ce JOIN rss_candidates c ON c.id=ce.candidate_id WHERE ce.episode_id={id}"
+        ),
+        MediaDomain::Movies => format!("rss_candidates c WHERE c.movie_id={id}"),
+    };
+    format!("FROM {source} AND {}", crate::search::HOLDS_TARGET_SQL)
+}
+fn held_sql(media: MediaDomain, id: &str) -> String {
+    format!("EXISTS(SELECT 1 {})", holders_sql(media, id))
+}
+fn id_column(media: MediaDomain) -> &'static str {
+    match media {
+        MediaDomain::Tv => "e.id",
+        MediaDomain::Movies => "m.id",
+    }
+}
+fn columns(media: MediaDomain) -> String {
+    let columns = match media {
+        MediaDomain::Tv => TV_COLUMNS,
+        MediaDomain::Movies => MOVIE_COLUMNS,
+    };
+    columns.replace(
+        "{holder}",
+        &format!(
+            "(SELECT json_array(c.id,c.title) {} LIMIT 1)",
+            holders_sql(media, id_column(media))
+        ),
+    )
+}
+fn holder(value: Option<String>) -> Result<Option<crate::search::TargetHolder>> {
+    value
+        .map(|value| {
+            serde_json::from_str(&value)
+                .map(|(receipt_id, title)| crate::search::TargetHolder { receipt_id, title })
+                .map_err(|_| state_invalid())
+        })
+        .transpose()
+}
 fn file(row: &libsql::Row, first: i32) -> Result<Option<WantedFile>> {
     let id = row.get::<Option<i64>>(first)?;
     let path = row.get::<Option<String>>(first + 1)?;
@@ -794,6 +842,7 @@ fn tv_item(row: &libsql::Row, kind: WantedKind) -> Result<TvWantedItem> {
         profile_id: profile,
         file: file(row, 19)?,
         cutoff: cutoff(row, kind, profile, 23)?,
+        held_by: holder(row.get(27)?)?,
     })
 }
 fn movie_item(
@@ -845,6 +894,7 @@ fn movie_item(
         profile_id: profile,
         file: file(row, 13)?,
         cutoff: cutoff(row, kind, profile, 17)?,
+        held_by: holder(row.get(22)?)?,
     })
 }
 fn keeps(filter: WantedAvailability, value: WantedMovieAvailability) -> bool {
@@ -951,6 +1001,7 @@ async fn read_page(c: &Connection, query: &ListQuery, now: i64) -> Result<Respon
         membership_sql(filter, now)
     );
     let order = order_sql(filter.media, query.sort, query.direction);
+    let columns = columns(filter.media);
     let diagnostics = diagnostics(c, &cte, filter).await?;
     let body = match filter.media {
         MediaDomain::Tv => {
@@ -958,7 +1009,7 @@ async fn read_page(c: &Connection, query: &ListQuery, now: i64) -> Result<Respon
             let mut rows = c
                 .query(
                     &format!(
-                        "{cte} {TV_COLUMNS}{from} {filter_sql}{order} LIMIT {} OFFSET {}",
+                        "{cte} {columns}{from} {filter_sql}{order} LIMIT {} OFFSET {}",
                         query.limit, query.offset
                     ),
                     (),
@@ -974,7 +1025,7 @@ async fn read_page(c: &Connection, query: &ListQuery, now: i64) -> Result<Respon
             let delay = crate::search::movie_availability_delay(c)
                 .await
                 .map_err(|_| unavailable())?;
-            let sql = format!("{cte} {MOVIE_COLUMNS}{from} {filter_sql}{order}");
+            let sql = format!("{cte} {columns}{from} {filter_sql}{order}");
             let (total, items) = if filter.availability == WantedAvailability::All {
                 let total =
                     single(c, &format!("{cte} SELECT count(*){from} {filter_sql}")).await?[0];
@@ -1086,8 +1137,19 @@ async fn list(
     outcome
 }
 
-/// Capture the oldest batch and its full filtered count in the same transaction.
-async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<(Vec<i64>, Option<u32>)> {
+/// What a search selected, in the order to search it.
+pub(crate) struct Captured {
+    pub ids: Vec<i64>,
+    /// Matching titles left out because a download holds them.
+    pub held: u32,
+    /// Every match that can be searched, when `ids` may be only the first batch of them.
+    pub total: Option<u32>,
+}
+
+/// Capture the oldest batch and its full filtered count in the same transaction. Held titles are
+/// left out before the batch is cut: they are never searched, so they would stay the oldest and
+/// take the place of titles that can be.
+async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Captured> {
     let cte = ranks_cte(c, filter.media, filter.kind).await?;
     let from = from(filter.media);
     let filter_sql = format!(
@@ -1095,35 +1157,43 @@ async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<(Vec<i64>, 
         monitored_sql(&filter),
         membership_sql(&filter, now)
     );
+    let count = |rows: usize| u32::try_from(rows).map_err(|_| state_invalid());
     if filter.media == MediaDomain::Movies && filter.availability != WantedAvailability::All {
         let delay = crate::search::movie_availability_delay(c)
             .await
             .map_err(|_| unavailable())?;
         let sql = format!(
-            "{cte} {MOVIE_COLUMNS}{from} {filter_sql}{}",
+            "{cte} {}{from} {filter_sql}{}",
+            columns(filter.media),
             oldest_first_sql(MediaDomain::Movies)
         );
-        let items = filtered_movies(c, &sql, &filter, now, delay).await?;
-        let total = u32::try_from(items.len()).map_err(|_| state_invalid())?;
-        return Ok((
-            items
+        let (held, free): (Vec<_>, Vec<_>) = filtered_movies(c, &sql, &filter, now, delay)
+            .await?
+            .into_iter()
+            .partition(|item| item.held_by.is_some());
+        return Ok(Captured {
+            held: count(held.len())?,
+            total: Some(count(free.len())?),
+            ids: free
                 .into_iter()
                 .take(MAX_WANTED_TARGETS)
                 .map(|item| match item.target {
                     MediaTarget::Movie(id) | MediaTarget::Episode(id) => id,
                 })
                 .collect(),
-            Some(total),
-        ));
+        });
     }
-    let id = match filter.media {
-        MediaDomain::Tv => "e.id",
-        MediaDomain::Movies => "m.id",
-    };
+    let id = id_column(filter.media);
+    let held_sql = held_sql(filter.media, id);
+    let held = single(
+        c,
+        &format!("{cte} SELECT count(*){from} {filter_sql} AND {held_sql}"),
+    )
+    .await?[0];
     let mut rows = c
         .query(
             &format!(
-                "{cte} SELECT {id},count(*) OVER (){from} {filter_sql}{} LIMIT {}",
+                "{cte} SELECT {id},count(*) OVER (){from} {filter_sql} AND NOT {held_sql}{} LIMIT {}",
                 oldest_first_sql(filter.media),
                 MAX_WANTED_TARGETS
             ),
@@ -1136,7 +1206,11 @@ async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<(Vec<i64>, 
         total = u32::try_from(row.get::<i64>(1)?).map_err(|_| state_invalid())?;
         ids.push(row.get::<i64>(0)?);
     }
-    Ok((ids, Some(total)))
+    Ok(Captured {
+        ids,
+        held: u32::try_from(held).map_err(|_| state_invalid())?,
+        total: Some(total),
+    })
 }
 #[derive(Clone, Copy)]
 pub(crate) struct TvScope {
@@ -1154,7 +1228,7 @@ async fn scoped_targets(
     now: i64,
     member: Option<i64>,
     grouped: bool,
-) -> Result<Vec<i64>> {
+) -> Result<Captured> {
     let filter = Filter {
         media: MediaDomain::Tv,
         kind: scope.kind,
@@ -1178,36 +1252,38 @@ async fn scoped_targets(
     };
     // During dispatch a newly prepared candidate may be this very command's.
     // The submission path independently checks all conflicting owners under its writer.
-    let sql=format!("{ranks} SELECT e.id {from}
+    let held = held_sql(filter.media, "e.id");
+    let sql=format!("{ranks} SELECT e.id,?4 IS NULL AND {held} {from}
         WHERE s.id=?1 AND (?2 IS NULL OR e.season=?2) AND s.monitored=1 AND {monitoring} AND e.monitored=1
           AND {TV_AIRED_END}<={now} AND {membership}
           AND (NOT EXISTS(SELECT 1 FROM provider_scope_tags pt WHERE pt.provider_id=?3 AND pt.media_type='tv')
             OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
                 WHERE pt.provider_id=?3 AND pt.media_type='tv' AND st.series_id=s.id))
-          AND ((?4 IS NOT NULL AND e.id=?4) OR (?4 IS NULL AND NOT EXISTS(
-            SELECT 1 FROM rss_candidate_episodes ce JOIN rss_candidates owner ON owner.id=ce.candidate_id
-            WHERE ce.episode_id=e.id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention')
-              AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id)
-              AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete')
-              AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))))
-        {order} LIMIT ?5");
+          AND (?4 IS NULL OR e.id=?4)
+        {order}");
     let mut rows = c
         .query(
             &sql,
-            params![
-                scope.series_id,
-                scope.season,
-                indexer.to_string(),
-                member,
-                MAX_WANTED_TARGETS as i64 + 1
-            ],
+            params![scope.series_id, scope.season, indexer.to_string(), member],
         )
         .await?;
-    let mut ids = Vec::new();
-    while let Some(r) = rows.next().await? {
-        ids.push(r.get(0)?)
+    let mut captured = Captured {
+        ids: Vec::new(),
+        held: 0,
+        total: None,
+    };
+    while let Some(row) = rows.next().await? {
+        if row.get::<bool>(1)? {
+            captured.held += 1;
+            continue;
+        }
+        captured.ids.push(row.get(0)?);
+        // One more than a request may hold is enough to refuse it.
+        if captured.ids.len() > MAX_WANTED_TARGETS {
+            break;
+        }
     }
-    Ok(ids)
+    Ok(captured)
 }
 
 pub(crate) async fn group_targets(
@@ -1215,20 +1291,20 @@ pub(crate) async fn group_targets(
     scope: TvScope,
     indexer: Uuid,
     now: i64,
-) -> std::result::Result<Vec<i64>, commands::Error> {
+) -> std::result::Result<Captured, commands::Error> {
     scoped_targets(c, scope, indexer, now, None, true)
         .await
         .map_err(|e| commands::Error(e.0, e.1))
 }
 
-/// The monitored titles a bulk search would start next, longest unsearched first, and how many
-/// there are in all. Movies must be available, as in the reference applications' bulk searches.
+/// The monitored titles a bulk search would start next, longest unsearched first. Movies must be
+/// available, as in the reference applications' bulk searches.
 pub(crate) async fn monitored_targets(
     c: &Connection,
     media: MediaDomain,
     kind: WantedKind,
     now: i64,
-) -> std::result::Result<(Vec<i64>, usize), commands::Error> {
+) -> std::result::Result<Captured, commands::Error> {
     let availability = match media {
         MediaDomain::Movies => WantedAvailability::Available,
         MediaDomain::Tv => WantedAvailability::All,
@@ -1239,11 +1315,9 @@ pub(crate) async fn monitored_targets(
         monitored: WantedMonitored::Monitored,
         availability,
     };
-    let (ids, total) = capture(c, filter, now)
+    capture(c, filter, now)
         .await
-        .map_err(|e| commands::Error(e.0, e.1))?;
-    let total = total.map_or(ids.len(), |total| total as usize);
-    Ok((ids, total))
+        .map_err(|e| commands::Error(e.0, e.1))
 }
 
 pub(crate) async fn scope_still_eligible(
@@ -1281,13 +1355,15 @@ pub(crate) async fn scope_still_eligible(
         !scoped_targets(c, scope, indexer, now, Some(id), row.get::<i64>(5)? != 0)
             .await
             .map_err(|e| commands::Error(e.0, e.1))?
+            .ids
             .is_empty(),
     )
 }
 
-/// Explicit selections are admitted oldest-searched-first too. Unknown IDs order as never
-/// searched and still fail admission as a whole (`target_changed`).
-async fn order_explicit(c: &Connection, media: MediaDomain, ids: &[i64]) -> Result<Vec<i64>> {
+/// Explicit selections are admitted oldest-searched-first too, without the held ones: any release
+/// found for those would be refused. Unknown IDs order as never searched and still fail admission
+/// as a whole (`target_changed`).
+async fn order_explicit(c: &Connection, media: MediaDomain, ids: &[i64]) -> Result<Captured> {
     let (join, order) = match media {
         MediaDomain::Tv => (
             "LEFT JOIN episodes e ON e.id=j.value",
@@ -1301,7 +1377,10 @@ async fn order_explicit(c: &Connection, media: MediaDomain, ids: &[i64]) -> Resu
     let json = serde_json::to_string(ids).map_err(|_| state_invalid())?;
     let mut rows = c
         .query(
-            &format!("SELECT j.value FROM json_each(?) j {join}{order}"),
+            &format!(
+                "SELECT j.value FROM json_each(?) j {join} WHERE NOT {}{order}",
+                held_sql(media, "j.value")
+            ),
             [json],
         )
         .await?;
@@ -1309,7 +1388,11 @@ async fn order_explicit(c: &Connection, media: MediaDomain, ids: &[i64]) -> Resu
     while let Some(row) = rows.next().await? {
         ordered.push(row.get::<i64>(0)?);
     }
-    Ok(ordered)
+    Ok(Captured {
+        held: u32::try_from(ids.len() - ordered.len()).map_err(|_| state_invalid())?,
+        ids: ordered,
+        total: None,
+    })
 }
 fn command_error(code: &'static str) -> commands::Error {
     commands::Error(StatusCode::BAD_REQUEST, code)
@@ -1435,11 +1518,9 @@ async fn search(
         async move |c: &Connection, now: i64| match (scope, filter) {
             (Some(scope), _) => scoped_targets(c, scope, input.indexer_id, now, None, false)
                 .await
-                .map(|ids| (ids, None))
                 .map_err(|e| commands::Error(e.0, e.1)),
             (_, None) => order_explicit(c, media, &explicit)
                 .await
-                .map(|ids| (ids, None))
                 .map_err(|error| commands::Error(error.0, error.1)),
             (_, Some(filter)) => capture(c, filter, now)
                 .await
@@ -1464,6 +1545,7 @@ async fn search(
             replayed: admission.replayed,
             matched: admission.matched,
             skipped_active: admission.skipped_active,
+            skipped_held: admission.skipped_held,
             deferred: admission.deferred,
             admitted: commands.len() as u32,
             commands,
