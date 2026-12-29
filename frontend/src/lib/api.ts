@@ -1,5 +1,5 @@
 import type { ClientControlAction, ClientControlInput, ClientControlResult } from './api.generated';
-import type { WaitingDownloads } from './api.generated';
+import type { UncertainAction, WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
 import { validDisplay } from './display.ts';
@@ -697,6 +697,8 @@ export function grabPending(domain: MediaDomain, ids: string[]): Promise<Result<
   return ids.length === 1 ? request<number>(`${base}/${ids[0]}`, undefined, 'POST', true)
     : request<number>(`${base}/bulk`, {ids}, 'POST', true);
 }
+/** Settle a submission that hrrdarr could not confirm. */
+export const resolveUncertain = (id:string, action:UncertainAction) => validOperation(id) ? request<RssCandidate>(`/api/v1/rss/candidates/${id}/resolve`,{action},'POST',true) : invalidProvider<RssCandidate>();
 export const getRssCandidate = (id:string) => validOperation(id) ? request<RssCandidate>(`/api/v1/rss/candidates/${id}`,undefined,undefined,true) : invalidProvider<RssCandidate>();
 export const getDownloadProcessing = (id:string) => validOperation(id) ? request<DownloadProcessing>(`/api/v1/download-processing/${id}`,undefined,undefined,true) : invalidProvider<DownloadProcessing>();
 export const listRssSchedules = () => request<RssSchedule[]>('/api/v1/rss/schedules',undefined,undefined,true);

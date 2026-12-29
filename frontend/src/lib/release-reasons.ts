@@ -26,6 +26,12 @@ const reasonText:Record<string,string>={
     quality_unknown:'The quality cannot be read from the name',
     ambiguous_files:'More than one file fits, so none was chosen',
     path_mapping_missing:'The folder that the client reports cannot be found here',
+    presence_unconfirmed:'The client has this download, but hrrdarr cannot show that it was the one to add it',
+    preexisting_download:'The client already had this download',
+    hash_conflict:'The client still has this download from an earlier grab. Remove it there first',
+    not_observed:'The client does not list this download',
+    submission_unknown:'The client did not confirm the download',
+    released_by_user:'You gave up on this download',
     download_client_unavailable:'No eligible download client is available',
 };
 

@@ -1396,6 +1396,14 @@ export type NamingFormatProblem = { field: string, message: string, };
 
 export type NativeBlockedEvent = { blocked_at: string, error_code: string, reasons: Array<string>, receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null,
 /**
+ * The client stopped listing the job. Nothing says that it failed.
+ */
+vanished: boolean,
+/**
+ * The client never confirmed the grab, and the user released the title.
+ */
+released: boolean,
+/**
  * Null once the indexer or client has been deleted.
  */
 indexer: string | null, client: string | null, };
@@ -1413,6 +1421,14 @@ sha256: string | null, imported_at: string,
 import_anyway: boolean, };
 
 export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null,
+/**
+ * The client stopped listing the job. Nothing says that it failed.
+ */
+vanished: boolean,
+/**
+ * The client never confirmed the grab, and the user released the title.
+ */
+released: boolean,
 /**
  * Null once the indexer or client has been deleted.
  */
@@ -2174,6 +2190,10 @@ export type TvSearchMode = "default" | "ids" | "titles" | "both";
 export type TvWantedItem = { target: MediaTarget, series_id: number, series_title: string, series_monitored: boolean, series_type: SeriesType | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, scene_season_number: number | null, scene_episode_number: number | null, scene_absolute_episode_number: number | null, title: string, monitored: boolean, effective_monitored: boolean, air_date: string | null, air_date_utc: string | null, aired_end_at: number | null, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null, };
 
 export type UiSettings = { certification_country?: string, color_impaired_domains?: Array<MediaDomain>, revision: number, library: LibraryPreferences, };
+
+export type UncertainAction = "adopt" | "release";
+
+export type UncertainResolution = { action: UncertainAction, };
 
 export type UnmappedFolder = { name: string, path: string, relative_path: string, };
 

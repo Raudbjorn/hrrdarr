@@ -1992,12 +1992,31 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_owners;
         let previous_failed_receipt;
         let previous_client_edits;
+        let previous_uncertain;
         let previous_event_subjects;
         let undo = match name.as_str() {
             "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0252 adds a column and widens four guards: put them back.
+            "uncertain_receipts" => {
+                let source = include_str!("../../migrations/0252_uncertain_receipts.sql");
+                let guards = &source[source.find("DROP TRIGGER").unwrap()..];
+                let start = guards.find("\n    OR OLD.adopt_requested=1").unwrap();
+                let end = guards[start..].find("'released_by_user')))").unwrap() + start + 21;
+                previous_uncertain = format!("{})){}", &guards[..start], &guards[end..]).replace(
+                    " AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id AND f.replacement IN ('admitted','released'))",
+                    "",
+                ).replace(
+                    " WHEN NEW.status='reconciling' AND OLD.status='needs_attention' AND OLD.attempts=0 THEN 1",
+                    "",
+                ).replace(
+                    "\n AND NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=OLD.candidate_id AND c.client_id=OLD.client_id\n   AND c.status='cancelled' AND json_extract(c.decision_reasons_json,'$[0]') IS 'released_by_user')",
+                    "",
+                ) + "ALTER TABLE rss_candidates DROP COLUMN adopt_requested;";
+                previous_uncertain.as_str()
+            }
             // 0251 redefines the view from 0182 and the guard from 0246, and replaces one table.
             "download_client_edits" => {
                 let source = include_str!("../../migrations/0182_client_tracking.sql");

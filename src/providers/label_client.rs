@@ -623,7 +623,7 @@ fn validate_identity(
     {
         return Err(QbitError::InvalidRequest);
     }
-    if identity.settings_fingerprint() != settings_fingerprint(settings)? {
+    if !identity.fits(&settings_fingerprint(settings)?) {
         return Err(QbitError::ScopeConflict);
     }
     Ok((domain, hash.clone()))

@@ -148,6 +148,10 @@ pub struct NativeReceiptEvent {
     pub policy_revision: Option<i64>,
     pub observed_at: String,
     pub failed_at: Option<String>,
+    /// The client stopped listing the job. Nothing says that it failed.
+    pub vanished: bool,
+    /// The client never confirmed the grab, and the user released the title.
+    pub released: bool,
     /// Null once the indexer or client has been deleted.
     pub indexer: Option<String>,
     pub client: Option<String>,
@@ -509,6 +513,8 @@ fn receipt_event(row: libsql::Row, failed: bool) -> Result<NativeReceiptEvent> {
         policy_revision,
         observed_at: epoch(row.get(31)?)?,
         failed_at,
+        vanished: failed && row.get(40)?,
+        released: failed && row.get(41)?,
         indexer: row.get(35)?,
         client: row.get(36)?,
     })
@@ -558,16 +564,17 @@ impl Receipts {
 // Observed, hash-claimed receipts only: the same admission rule as the
 // download-filtered V3 history feed. One row per episode for TV packs.
 const RECEIPT_ROWS: &str = "
- SELECT r.id AS candidate_id,e.episode_id,r.movie_id,r.observed_hash AS download_id,
+ SELECT r.id AS candidate_id,e.episode_id,r.movie_id,coalesce(r.observed_hash,json_extract(r.submission_identity_json,'$.hashes[0]')) AS download_id,
         CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END AS media_type,
-        strftime('%Y-%m-%d %H:%M:%S',r.updated_at,'unixepoch') AS grabbed_at,
-        strftime('%Y-%m-%d %H:%M:%S',f.failed_at,'unixepoch') AS failed_at,
+        CASE r.status WHEN 'observed' THEN strftime('%Y-%m-%d %H:%M:%S',r.updated_at,'unixepoch') END AS grabbed_at,
+        CASE WHEN f.imported_operation IS NULL THEN strftime('%Y-%m-%d %H:%M:%S',CASE r.status WHEN 'cancelled' THEN r.updated_at ELSE f.failed_at END,'unixepoch') END AS failed_at,
         strftime('%Y-%m-%d %H:%M:%S',p.updated_at,'unixepoch') AS blocked_at
  FROM rss_candidates r
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
  LEFT JOIN download_failures f ON f.candidate_id=r.id
- LEFT JOIN download_processing p ON p.candidate_id=r.id AND p.status='blocked'
- WHERE r.status='observed' AND EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id)";
+ LEFT JOIN download_processing p ON p.candidate_id=r.id AND f.candidate_id IS NULL AND (p.status='blocked' OR (p.status='importing' AND p.error_code IS NOT NULL))
+ WHERE (r.status='cancelled' AND json_extract(r.decision_reasons_json,'$[0]')='released_by_user')
+  OR r.status='observed' AND (f.candidate_id IS NOT NULL OR EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id))";
 // History event-type integers shared by the Sonarr and Radarr enums for the
 // origins this union produces natively. Snapshot events carry their own
 // source_event_type integer and are filtered on that column directly.
@@ -624,9 +631,7 @@ fn receipt_predicates(
             sql.push_str(if sql.is_empty() { " WHERE " } else { " AND " });
             sql.push_str(clause);
         };
-        if origin != HistoryOrigin::NativeGrab {
-            constrain(&format!("{column} IS NOT NULL"));
-        }
+        constrain(&format!("{column} IS NOT NULL"));
         if q.origin.is_some_and(|v| v != origin) || snapshot_facts(q) {
             constrain("0");
         }
@@ -767,7 +772,7 @@ fn ordered_page_sql(
             ",CASE WHEN r.id IS NOT NULL THEN CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END END".to_string(),
             ",s.extra_id".to_string(),
             ",r.movie_id".to_string(),
-            ",r.id,r.client_id,r.tracking_revision,r.observed_hash,r.title,r.updated_at,rs.command_id,rp.revision,rf.failed_at,(SELECT name FROM providers WHERE id=r.indexer_id),(SELECT name FROM providers WHERE id=r.client_id),pb.updated_at,pb.error_code,pb.reasons_json".to_string(),
+            ",r.id,r.client_id,r.tracking_revision,coalesce(r.observed_hash,json_extract(r.submission_identity_json,'$.hashes[0]')),r.title,r.updated_at,rs.command_id,rp.revision,coalesce(rf.failed_at,r.updated_at),(SELECT name FROM providers WHERE id=r.indexer_id),(SELECT name FROM providers WHERE id=r.client_id),pb.updated_at,pb.error_code,pb.reasons_json,coalesce(rf.vanished,0),r.status='cancelled'".to_string(),
             " LEFT JOIN tracked_downloads r ON s.origin_rank IN (4,5,6) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.tracking_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id LEFT JOIN download_processing pb ON s.origin_rank=6 AND pb.candidate_id=r.id".to_string(),
         )
     } else {

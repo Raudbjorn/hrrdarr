@@ -89,6 +89,8 @@ Removing a job before its import gives up that download:
 - **Search for another release** starts one background search with the same indexer and client. It is skipped when the title is not monitored or not available, or when the indexer changed.
 - History shows it with the failed downloads.
 
+A season pack can be removed as well when its folder scan is over but not every episode was imported. Imported episodes stay in the library, and the others can be downloaded again. The same happens when the pack disappears from its client, when the client is deleted, or when you import the remaining episodes by hand.
+
 An action works on the newest listing of the client. If a refresh arrives while you confirm, the action still goes out when the job is there and still allows it. Otherwise nothing is sent, and the row says so until you dismiss it.
 
 These effects apply once the client confirms the removal. If its answer is lost, they apply when the next refresh no longer lists the job. The API is `POST /api/v1/queue/{receipt}/control` with `action` and the optional `blocklist` and `search`.

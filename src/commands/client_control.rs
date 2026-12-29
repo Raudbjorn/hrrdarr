@@ -197,18 +197,19 @@ impl Owner {
 }
 
 async fn owner(c: &Connection, id: &str) -> Result<Option<Owner>> {
-    let Some(row)=c.query("SELECT r.client_id,r.tracking_revision,r.media_type,r.movie_id,
+    let Some(row)=c.query(concat!("SELECT r.client_id,r.tracking_revision,r.media_type,r.movie_id,
         (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),r.observed_hash,p.implementation,
         coalesce(d.status='imported',0),coalesce(s.imported_category,o.imported_category),
         (d.candidate_id IS NULL OR (d.status IN ('blocked','cancelled') AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)))
-         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id=r.id)
+         AND NOT ", failures::scan_busy_sql!("r.id"), "
+         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id IS NULL AND sc.requested_provider_id=r.client_id AND sc.requested_remote_id=r.observed_hash AND sc.status IN ('queued','running','retry_wait'))
         FROM tracked_downloads r JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.tracking_revision
         JOIN provider_scopes s ON s.provider_id=r.client_id AND s.media_type=r.media_type
         LEFT JOIN download_scope_options o ON o.provider_id=s.provider_id AND o.media_type=s.media_type
         LEFT JOIN download_processing d ON d.candidate_id=r.id
         WHERE r.id=? AND r.status='observed' AND r.observed_hash IS NOT NULL
         AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
-        AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id=r.id AND sc.status IN ('queued','running','retry_wait'))",[id]).await?.next().await? else {return Ok(None)};
+        AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id=r.id AND sc.status IN ('queued','running','retry_wait'))"),[id]).await?.next().await? else {return Ok(None)};
     let target = match (
         row.get::<String>(2)?.as_str(),
         row.get::<Option<i64>>(3)?,
@@ -401,15 +402,15 @@ pub(crate) async fn block_tracked(
     if search {
         failures::reconsider(c, receipt).await?;
     }
-    failures::give_up(
-        c,
-        receipt,
-        GivenUp::Removed {
-            blocklist: true,
-            search,
-        },
-    )
-    .await
+    let reason = GivenUp::Removed {
+        blocklist: true,
+        search,
+    };
+    if failures::give_up(c, receipt, reason).await? {
+        Ok(())
+    } else {
+        Err(Error(StatusCode::CONFLICT, "download_import_started"))
+    }
 }
 
 /// The receipt's owner with its job in the latest listing of that client.
@@ -553,7 +554,9 @@ async fn given_up(c: &Connection, control: i64) -> Result<()> {
         return Ok(());
     };
     let (receipt, blocklist, search) = (row.get::<String>(0)?, row.get(1)?, row.get(2)?);
-    failures::give_up(c, &receipt, GivenUp::Removed { blocklist, search }).await
+    // An import that began before the client confirmed keeps its title and reports for itself.
+    failures::give_up(c, &receipt, GivenUp::Removed { blocklist, search }).await?;
+    Ok(())
 }
 
 /// A removal without a clear answer took effect when the job is gone from the next full listing.

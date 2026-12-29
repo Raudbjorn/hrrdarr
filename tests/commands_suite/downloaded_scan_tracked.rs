@@ -879,6 +879,11 @@ async fn upgrade_remote(
             remote.adds.push((form["category"].to_string(), hash));
             "Ok.".into_response()
         }
+        "/api/v2/torrents/delete" => {
+            let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&body).collect();
+            remote.adds.retain(|(_, hash)| form["hashes"] != hash.as_str());
+            "Ok.".into_response()
+        }
         "/api/v2/torrents/files" => {
             let (_, files) = remote.done.as_ref().unwrap();
             axum::Json(files.iter().enumerate().map(|(index, name)| json!({"index":index,"name":name,"size":20140,"progress":1.0,"priority":1})).collect::<Vec<_>>()).into_response()
@@ -2732,6 +2737,218 @@ async fn a_pack_with_a_bad_file_and_an_owned_episode_imports_the_rest_and_stays_
             "{child}"
         );
     }
+}
+
+impl Upgrade {
+    /// Refreshes the client once and returns its row for `hash`, if it still lists the job.
+    async fn refresh(&self, hash: &str) -> Option<Value> {
+        let target = json!({"provider_id":self.p.client,"media_type":"tv"});
+        let (code, queued) = self
+            .h
+            .call(
+                "POST",
+                "/api/v1/commands",
+                json!({"name":"refresh_downloads","target":target,"provider_revision":1,"priority":"high"}),
+            )
+            .await;
+        assert_eq!(code, 202, "{queued}");
+        let path = format!("/api/v1/commands/{}", queued["id"].as_str().unwrap());
+        let done = self.drive(&path, false).await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let queue = self.queue().await;
+        let items = queue["items"].as_array().unwrap();
+        items
+            .iter()
+            .find(|item| item["download"]["hash"] == hash)
+            .cloned()
+    }
+    async fn queue(&self) -> Value {
+        let path = format!("/api/v1/queue?provider_id={}&media_type=tv", self.p.client);
+        let (code, queue) = self.h.call("GET", &path, Value::Null).await;
+        assert_eq!(code, 200, "{queue}");
+        queue
+    }
+    /// One housekeeping pass.
+    async fn sweep(&self) {
+        commands::housekeeping::prune(
+            &self.h.db,
+            &commands::housekeeping::Policy::default(),
+            1_800_000_000,
+        )
+        .await
+        .unwrap();
+    }
+    /// How many downloads hold one of the three episodes.
+    async fn held(&self) -> i64 {
+        self.h.count("SELECT count(*) FROM rss_candidates r WHERE r.status='observed' AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)", vec![]).await
+    }
+}
+
+/// #463: a pack that was not fully imported does not hold its other episodes for good.
+#[tokio::test]
+async fn a_blocked_pack_can_be_removed_and_is_released_when_its_client_loses_it() {
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let low = |n: u8| format!("{title}/Harbor.S01E0{n}.480p.HDTV.flv");
+    let good = format!("{title}/Harbor.S01E01.1080p.WEB-DL.flv");
+    for (imported, ending) in [
+        (true, "vanish"),
+        (false, "vanish"),
+        (true, "remove"),
+        (false, "remove"),
+        (true, "delete"),
+        (true, "by hand"),
+    ] {
+        let f = Upgrade::new().await;
+        third_episode(&f).await;
+        let first = if imported { good.clone() } else { low(1) };
+        let candidate =
+            completed_pack(&f, title, &[1, 2, 3], 'e', &[&first, &low(2), &low(3)]).await;
+        let row = until(&f, &candidate, finished).await;
+        assert_eq!(row["status"], "blocked", "{row}");
+        assert!(!row["scan_command_id"].is_null(), "{row}");
+        let mut paths: [Option<String>; 3] = [
+            imported.then(|| "Harbor.S01E01.1080p.WEB-DL.flv".into()),
+            None,
+            None,
+        ];
+        assert_eq!(episode_paths(&f).await, paths);
+        assert_eq!(f.held().await, 1);
+        let hash = "e".repeat(40);
+        let c = f.h.db.connect().await.unwrap();
+        match ending {
+            "vanish" => {
+                f.remote.lock().unwrap().adds.clear();
+                for _ in 0..3 {
+                    assert!(f.refresh(&hash).await.is_none());
+                }
+                assert_eq!(f.held().await, 1, "too early");
+                c.execute(
+                    "UPDATE download_absences SET missing_since=missing_since-600",
+                    (),
+                )
+                .await
+                .unwrap();
+                f.refresh(&hash).await;
+            }
+            "remove" => {
+                let item = f.refresh(&hash).await.unwrap();
+                assert_eq!(
+                    item["client_actions"],
+                    json!(["remove_keep", "remove_delete"]),
+                    "{item}"
+                );
+                let queue = f.queue().await;
+                let (code, sent) =
+                    f.h.call(
+                        "POST",
+                        &format!("/api/v1/queue/{candidate}/control"),
+                        json!({
+                            "target":queue["target"],"provider_revision":queue["provider_revision"],
+                            "command_id":queue["command_id"],"action":"remove_keep","search":true
+                        }),
+                    )
+                    .await;
+                assert_eq!(code, 200, "{sent}");
+                for _ in 0..32 {
+                    if f.held().await == 0 {
+                        break;
+                    }
+                    f.driver.step().await.unwrap();
+                }
+                assert!(f.remote.lock().unwrap().adds.is_empty());
+                // One search for each episode that is still missing.
+                let searches =
+                    f.h.count("SELECT count(*) FROM download_failure_searches", vec![])
+                        .await;
+                assert_eq!(searches, if imported { 2 } else { 3 });
+            }
+            "by hand" => {
+                for (episode, n) in [(2, 7_u8), (3, 8)] {
+                    let name = format!("Harbor.S01E0{episode}.1080p.WEB-DL.flv");
+                    let source = f.h.dir("by-hand").join(title).join(&name);
+                    write(&source, &payload(n));
+                    let (code, preview) =
+                        f.h.call(
+                            "POST",
+                            "/api/v1/imports",
+                            json!({
+                                "target":{"media_type":"episode","id":episode},"source":source,
+                                "destination":f.h.dir("lib/tv").join(&name),"mode":"copy"
+                            }),
+                        )
+                        .await;
+                    assert_eq!(code, 202, "{preview}");
+                    let id = preview["id"].as_str().unwrap();
+                    let (code, started) =
+                        f.h.call("POST", &format!("/api/v1/imports/{id}/execute"), json!({}))
+                            .await;
+                    assert_eq!(code, 200, "{started}");
+                    for _ in 0..100 {
+                        if f.h
+                            .count(
+                                "SELECT count(*) FROM import_history WHERE operation_id=?",
+                                vec![id.into()],
+                            )
+                            .await
+                            == 1
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    paths[episode - 1] = Some(name);
+                }
+                let item = f.refresh(&hash).await.unwrap();
+                assert_eq!(item["processing"], "imported", "{item}");
+            }
+            // The client went away while the import still owned the download, so its removal could not
+            // release it. Housekeeping does.
+            _ => {
+                c.execute("DELETE FROM providers WHERE id=?", [f.p.client.clone()])
+                    .await
+                    .unwrap();
+                f.sweep().await;
+            }
+        }
+        assert_eq!(f.held().await, 0, "{imported} {ending}");
+        // What was imported stays, and a new grab can take the other episodes.
+        assert_eq!(episode_paths(&f).await, paths);
+        let vanished =
+            f.h.count("SELECT vanished FROM download_failures", vec![])
+                .await;
+        assert_eq!(vanished, i64::from(matches!(ending, "vanish" | "delete")));
+        assert_eq!(processing(&f.h, &candidate).await["status"], "blocked");
+    }
+}
+
+/// #380: a failed pack holds nothing, so the scan of the next one is not refused, also when nobody
+/// asked for a replacement.
+#[tokio::test]
+async fn a_pack_imports_after_an_earlier_one_failed_without_a_replacement() {
+    let f = Upgrade::new().await;
+    third_episode(&f).await;
+    let old = "Harbor.S01.1080p.WEB-DL.OLD";
+    let (failed, _) = receipt(&f.h, &f.p, "tv", old, &[1, 2, 3], 'a').await;
+    let c = f.h.db.connect().await.unwrap();
+    // The sync that grabbed it is over. Only one can be active for an indexer and client.
+    c.execute(
+        "UPDATE rss_commands SET status='cancelled',completed_at=100",
+        (),
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement) VALUES(?,100,1,0,'disabled')",
+        [failed],
+    )
+    .await
+    .unwrap();
+    let title = "Harbor.S01.1080p.WEB-DL";
+    let files = [1, 2, 3].map(|n| format!("{title}/Harbor.S01E0{n}.1080p.WEB-DL.flv"));
+    let names = files.each_ref().map(String::as_str);
+    let candidate = completed_pack(&f, title, &[1, 2, 3], 'f', &names).await;
+    let row = until(&f, &candidate, finished).await;
+    assert_eq!(row["status"], "imported", "{row}");
 }
 
 /// #434: one file with two episodes is imported once, for both, even without a folder.

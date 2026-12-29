@@ -236,7 +236,9 @@ async fn command_batch(
 }
 
 /// Run the command-history policy directly. Admission receipts retain their
-/// own independent expiration. This entry point never launches another job.
+/// own independent expiration. This entry point never launches another job. It also releases the
+/// downloads of removed clients, as the scheduled pass does.
 pub async fn prune(db: &Database, policy: &Policy, now: i64) -> Result<Report> {
+    failures::release_orphans(db).await?;
     run(&*connection(db).await?, "trim-commands", None, policy, now).await
 }

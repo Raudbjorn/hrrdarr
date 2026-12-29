@@ -892,7 +892,7 @@ async fn v3_clients_block_a_download_and_leave_it_in_the_client() {
 // A download deleted in the client must not hold its title forever (#355).
 #[tokio::test]
 async fn downloads_that_vanish_from_the_client_release_their_titles() {
-    let app = mixed_client(false).await;
+    let mut app = mixed_client(false).await;
     let worker = app.worker().await;
     let receipts = app.grab_both(&worker).await;
     app.state.completed.store(0, Ordering::SeqCst);
@@ -940,6 +940,30 @@ async fn downloads_that_vanish_from_the_client_release_their_titles() {
             .unwrap();
         let left: i64 = left.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(left, 0);
+    }
+    // The same releases can be grabbed again on this client. A new indexer revision makes the feed
+    // offer them once more. History keeps the first grabs.
+    let id = app.indexer["id"].as_str().unwrap();
+    let (code, saved) = request(&app.base, "PUT", &format!("/api/v1/providers/{id}"), json!({"revision":app.indexer["revision"],"name":"Edited","enabled":true,"priority":app.indexer["priority"],"settings":app.indexer["settings"]})).await;
+    assert_eq!(code, 200, "{saved}");
+    app.indexer = saved;
+    app.state.items.lock().unwrap().clear();
+    let again = app.grab_both(&worker).await;
+    assert!(again.iter().all(|receipt| !receipts.contains(receipt)));
+    for media in MEDIA {
+        let grabs = app
+            .get(&format!(
+                "/api/v1/history?media_type={media}&origin=native_grab"
+            ))
+            .await;
+        assert_eq!(grabs["total"], 2, "{grabs}");
+        let ended = app
+            .get(&format!(
+                "/api/v1/history?media_type={media}&origin=native_failure"
+            ))
+            .await;
+        assert_eq!(ended["total"], 1, "{ended}");
+        assert_eq!(ended["items"][0]["vanished"], true, "{ended}");
     }
 }
 

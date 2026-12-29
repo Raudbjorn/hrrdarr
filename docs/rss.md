@@ -56,7 +56,12 @@ The other outcomes stay in `needs_attention`:
 
 Recovery confirms presence, not options: a lost reply can leave the initial state, queue position, tags or seed limits unapplied. It does not ease client backoff, which only a fresh accepted add does. Two cases remain possible: someone adds the same torrent to the same category between our lookup and our add, or after an add that never arrived and before the last observation. Either is adopted for this receipt's target.
 
-Receipts that were already `needs_attention/presence_unconfirmed` before migration 0178 are left unchanged, because nothing recorded whether their add was sent. Receipts that were `reconciling` during that upgrade also settle there. Check the client and import those manually.
+Receipts that were already `needs_attention/presence_unconfirmed` before migration 0178 are left unchanged, because nothing recorded whether their add was sent. Receipts that were `reconciling` during that upgrade also settle there.
+
+The user settles a `needs_attention` receipt on its page, or with `POST /api/v1/rss/candidates/{id}/resolve` and an `action`:
+
+- `adopt` says that the download in the client is this one. The receipt is looked up again as above, but without the need for a journaled add, and with the current settings of the client. If it is found it becomes `observed`. If not, it needs attention again, with the reason.
+- `release` cancels the receipt (`released_by_user`), drops its hash claim and frees the title. Nothing changes in the client.
 
 Client/hash ownership and typed target ownership prevent another release from acquiring the same target, even through another client. Owned receipts and hash claims are retained. Completed owned imports release the corresponding target-admission fence through validated import provenance; retained receipts and hash claims remain durable. Uncertainty evidence is not automatically deleted to free capacity.
 

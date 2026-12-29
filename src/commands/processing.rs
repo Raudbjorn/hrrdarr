@@ -817,6 +817,9 @@ async fn cancel(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
+        if scan_pending(&tx, id).await? {
+            return Err(reserved_by_scan());
+        }
         stop(&tx, id).await?;
         bounded(read(&tx, id).await?)
     }
@@ -829,7 +832,7 @@ async fn stop(c: &Connection, id: Uuid) -> Result<()> {
     if item.operation_id.is_some() {
         return Err(conflict());
     }
-    if scan_reserved(c, id).await? || scan_pending(c, id).await? {
+    if scan_reserved(c, id).await? {
         return Err(reserved_by_scan());
     }
     let reasons = path_reasons(&item.reasons, &[], PathReasonChange::Preserve)?;
@@ -872,8 +875,24 @@ async fn resume_parked(c: &Connection, scope: RefreshTarget, timestamp: i64) -> 
 }
 
 /// Drop a refused or waiting import, so that its download can be given up. Returns false when an
-/// import or a folder scan already owns the download.
+/// import or a folder scan already owns the download. A scan that has not taken the download yet
+/// does not count: it refuses one that was given up.
 pub(super) async fn abandon(c: &Connection, id: Uuid) -> Result<bool> {
+    if scan_reserved(c, id).await? {
+        // The row stays as it is, because it refers to what the scan did.
+        return Ok(c
+            .query(
+                concat!(
+                    "SELECT 1 FROM download_processing p WHERE p.candidate_id=? AND p.status='blocked' AND NOT ",
+                    failures::scan_busy_sql!("p.candidate_id")
+                ),
+                [id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some());
+    }
     match stop(c, id).await {
         Ok(()) | Err(Error(StatusCode::NOT_FOUND, _)) => Ok(true),
         Err(Error(StatusCode::CONFLICT, _)) => Ok(false),

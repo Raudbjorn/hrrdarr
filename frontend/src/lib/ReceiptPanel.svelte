@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, listDownloadedScanMembers, processDownloads } from './api';
+  import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, listDownloadedScanMembers, processDownloads, resolveUncertain } from './api';
   import type { Result } from './api';
-  import type { ApiPage, DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild, ScanChildMember } from './api.generated';
+  import type { ApiPage, DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild, ScanChildMember, UncertainAction } from './api.generated';
   import { formatInstant, formatSeconds } from './instant';
   import { formatBytes } from './backup-view';
   import { HISTORY_DEFAULT_LIMIT } from './history-view';
@@ -34,6 +34,14 @@
       media_type: row.target.media_type, receipt_ids: [row.receipt_id], import_anyway: anyway });
     retrying = false;
     if (!result.ok) retryError = `The import was not confirmed as queued: ${result.error}`;
+    refresh++;
+  }
+  async function settle(action: UncertainAction) {
+    if (!receipt || retrying) return;
+    retrying = true; retryError = '';
+    const result = await resolveUncertain(receipt.id, action);
+    retrying = false;
+    if (!result.ok) retryError = result.error;
     refresh++;
   }
   const target = $derived(receipt?.target);
@@ -169,7 +177,7 @@
       {:else if receipt.status === 'prepared'}Ready to submit to the download client.
       {:else if receipt.status === 'submitting'}Submitting to the download client. The result is not confirmed.
       {:else if receipt.status === 'reconciling'}Submission uncertain. Checking the client before any further action.
-      {:else if receipt.status === 'needs_attention'}Submission uncertain. Check the client before requesting another download.
+      {:else if receipt.status === 'needs_attention'}hrrdarr does not know whether the client accepted this download.
       {:else if receipt.status === 'observed'}Observed in the download client. No import confirmed.
       {:else if receipt.status === 'rejected'}Release rejected. No download confirmed.
       {:else if receipt.status === 'cancelled'}Selection cancelled.
@@ -184,6 +192,13 @@
     {#if processing?.reasons.includes('original_name_kept_no_format')}<p>Renaming is on, but no format is set, so the file kept its original name. Set one in <a href={hashFor('naming')}>Naming settings</a>, then rename the title’s files.</p>{/if}
     {#each (processing?.reasons ?? []).filter(reason => reason === 'download_without_folder' || reason === 'download_partly_selected') as reason}<p>{scanReasonText(reason)}.</p>{/each}
     {#if receipt.held_by}<p>Another download already covers this target: <a href={receiptHash(receipt.held_by.receipt_id)}>{receipt.held_by.title}</a>. It is released when that download is imported or fails.</p>{/if}
+    {#if receipt.status === 'needs_attention'}
+      <p>If the client lists it, choose <strong>It is in the client</strong> and it is imported when it is done. Otherwise release the title, so that it can be downloaded again. Releasing does not change anything in the client.</p>
+      <div class="actions">
+        <button type="button" disabled={retrying || loading} onclick={() => settle('adopt')}>It is in the client</button>
+        <button type="button" disabled={retrying || loading} onclick={() => settle('release')}>Release the title</button>
+      </div>
+    {/if}
     {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>Remote path mappings in Providers</a>. Saving the mapping retries this import.</p>{/if}
     {#each (processing?.reasons ?? []).filter(reason => reason === 'minimum_free_space' || reason === 'working_folder') as reason}<p>{scanReasonText(reason)}. See Import policy in <a href={hashFor('media-management')}>Media management</a>.</p>{/each}
     {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>Retry import</button>

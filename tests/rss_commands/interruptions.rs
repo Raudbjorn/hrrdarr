@@ -194,4 +194,75 @@ async fn interrupt(media: &str, point: Stop, foreign: bool) {
     );
     assert_eq!(scalar(&c, "SELECT count(*) FROM rss_hash_claims").await, 1);
     assert_eq!(scalar(&c, "SELECT count(*) FROM import_history").await, 0);
+    let resolve = format!("/api/v1/rss/candidates/{id}/resolve");
+    let settle =
+        async |action: &str| request(&base, "POST", &resolve, json!({ "action": action })).await;
+    if accepted == 1 {
+        assert_eq!(settle("release").await.0, 409);
+        return;
+    }
+    // The user says that it is theirs. The client does not list it now, so it still needs them.
+    let look = async |expected: &str| {
+        let (code, receipt) = settle("adopt").await;
+        assert_eq!(code, 200, "{receipt}");
+        assert_eq!(receipt["status"], "reconciling");
+        tokio::time::timeout(hang(120), async {
+            loop {
+                driver.step().await.unwrap();
+                let receipt = request(
+                    &base,
+                    "GET",
+                    &format!("/api/v1/rss/candidates/{id}"),
+                    Value::Null,
+                )
+                .await
+                .1;
+                if receipt["status"] == expected {
+                    return receipt;
+                }
+                assert_eq!(receipt["status"], "reconciling", "{receipt}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .await
+        .expect("the lookup did not settle")
+    };
+    assert_eq!(look("needs_attention").await["error_code"], "not_observed");
+    if foreign {
+        let hash = "fd1ecef9f83ef3d11c63557b271320a134a6add7";
+        state.items.lock().unwrap().push(item(hash, media));
+        // An edit of the client in the meantime must not stand in the way.
+        let mut settings = client["settings"].clone();
+        settings[media]["recent_priority"] = json!(1);
+        let (code, edited) = request(&base, "PUT", &format!("/api/v1/providers/{}", client["id"].as_str().unwrap()), json!({"revision":client["revision"],"name":client["name"],"enabled":true,"priority":client["priority"],"settings":settings})).await;
+        assert_eq!(code, 200, "{edited}");
+        assert_eq!(look("observed").await["error_code"], Value::Null);
+        assert_eq!(scalar(&c, "SELECT count(*) FROM rss_hash_claims").await, 1);
+    } else {
+        let (code, released) = settle("release").await;
+        assert_eq!(code, 200, "{released}");
+        assert_eq!(released["status"], "cancelled");
+        assert_eq!(released["error_code"], Value::Null);
+        assert_eq!(released["reasons"], json!(["released_by_user"]));
+        assert_eq!(scalar(&c, "SELECT count(*) FROM rss_hash_claims").await, 0);
+        assert_eq!(settle("adopt").await.0, 409);
+        // The feed still offers the release. The receipt stays, and nothing is sent.
+        let again = enqueue(&base, target(&indexer, &client, media)).await;
+        for _ in 0..10 {
+            if !driver.step().await.unwrap() {
+                break;
+            }
+        }
+        assert_eq!(until(&base, &again["id"]).await["status"], "succeeded");
+        let kept = request(
+            &base,
+            "GET",
+            &format!("/api/v1/rss/candidates/{id}"),
+            Value::Null,
+        )
+        .await
+        .1;
+        assert_eq!(kept["status"], "cancelled", "{kept}");
+    }
+    assert_eq!(state.adds.lock().unwrap().len(), 0, "nothing was sent");
 }
