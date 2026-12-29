@@ -18,6 +18,7 @@
   import type { ClientControlInput, ClientControlResult, QueueObservation, QueueSnapshot } from './api.generated';
   import { clientControlActions, validControlSource, type Result } from './api';
   import { targetLabel } from './target-label';
+  import { confirmation } from './confirmation';
 
   let { snapshot, item, client, disabled, attempt, oncontrol }: {
     snapshot: QueueSnapshot;
@@ -37,12 +38,25 @@
   const last = $derived(attempt?.ok && (actions.length || item.last_control?.action !== attempt.data.action)
     ? attempt.data : item.last_control);
   const pending = $derived(last?.status === 'pending');
+  // Giving up a download that is not imported also decides what happens to its release.
+  let removing = $state<ClientControlAction | null>(null), blocklist = $state(false), search = $state(false);
+  const removes = (action: ClientControlAction) => action === 'remove_keep' || action === 'remove_delete';
 
   function submit(action: ClientControlAction) {
     const { target, command_id, provider_revision } = snapshot;
     const { receipt_id, association, download } = item;
     if (disabled || attempt !== undefined || pending || !owned || !valid || !actions.includes(action)
         || !receipt_id || !association || !command_id) return;
+    if (removes(action) && !item.processing && removing !== action) {
+      removing = action;
+      blocklist = search = false;
+      return;
+    }
+    if (removing) {
+      removing = null;
+      oncontrol(receipt_id, { target, provider_revision, command_id, action, blocklist, search });
+      return;
+    }
     const identity = `${client} · ${targetLabel(association, item.association_name)}\n${download.name}`;
     if (!window.confirm(`${labels[action]}? ${effects[action]}\n\n${identity}`)) return;
     oncontrol(receipt_id, { target, provider_revision, command_id, action });
@@ -72,18 +86,29 @@
   {:else if attempt !== undefined || (last && !actions.length)}
     <small>Refresh downloads before another action.</small>
   {:else if !actions.length}
-    {#if item.download.completed && item.processing !== 'imported'}
-      <small>Removal is unavailable until the import or failure is confirmed.</small>
+    {#if item.processing && item.processing !== 'imported'}
+      <small>Removal is unavailable while the import is in progress or blocked.</small>
     {:else}
       <small>This client has no available actions for the current download state.</small>
     {/if}
   {:else}
     <div class="actions" role="group" aria-label={`Client actions for ${item.download.name}`}>
       {#each actions as action (action)}
-        <button type="button" {disabled} class:destructive={action === 'remove_delete'}
+        <button type="button" disabled={disabled || removing !== null} class:destructive={action === 'remove_delete'}
           onclick={() => submit(action)}>{labels[action]}</button>
       {/each}
     </div>
+    {#if removing}
+      <section class="removal" aria-label={`Remove ${item.download.name}`} {@attach confirmation(() => { removing = null; })}>
+        <p>{effects[removing]} hrrdarr stops waiting for it, so {targetLabel(item.association!, item.association_name)} can be downloaded again.</p>
+        <label><input type="checkbox" bind:checked={blocklist} /> Block this release, so searches skip it</label>
+        <label><input type="checkbox" bind:checked={search} /> Search for another release now</label>
+        <div class="actions">
+          <button type="button" {disabled} class="destructive" onclick={() => submit(removing!)}>{labels[removing]}</button>
+          <button type="button" onclick={() => { removing = null; }}>Cancel removal</button>
+        </div>
+      </section>
+    {/if}
     {#if actions.includes('remove_keep') && !actions.includes('remove_delete')}
       <small>The client does not support deleting files for this job.</small>
     {:else if actions.includes('remove_delete') && !actions.includes('remove_keep')}
@@ -97,6 +122,9 @@
   small{color:var(--muted, #485f72);font-size:.875rem}
   [role="alert"],.destructive{color:var(--danger, #86232e)}
   .destructive{border-color:#a12637}
+  .removal{margin-top:.6rem;padding:.75rem;border-left:3px solid #a12637;max-width:42ch}
+  .removal label{display:flex;gap:.5rem;align-items:start;margin:.4rem 0}
+  .removal input{width:auto}
   .actions{gap:.45rem}
   span + .actions{margin-top:.45rem}
   button{max-width:100%;overflow-wrap:anywhere}

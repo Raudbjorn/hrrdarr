@@ -516,36 +516,136 @@ pub(super) async fn recover_failure(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let result=async{
-        verified_observation(&tx,&receipt,true).await?;
-        let key=receipt.receipt_id.to_string();
-        let row=tx.query("SELECT r.indexer_id,r.indexer_revision,
+    let result = async {
+        verified_observation(&tx, &receipt, true).await?;
+        settle(&tx, &receipt, action).await?;
+        Ok(Json(receipt.receipt_id))
+    }
+    .await;
+    finish(tx, result).await
+}
+
+/// Decide once what happens to the target of a failed download.
+async fn settle(
+    tx: &Connection,
+    receipt: &MarkFailedInput,
+    action: FailureRecoveryAction,
+) -> Result<()> {
+    let key = receipt.receipt_id.to_string();
+    let row=tx.query("SELECT r.indexer_id,r.indexer_revision,
             (r.search_result_id IS NULL OR i.digest IS NOT NULL)
             FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
             LEFT JOIN search_release_identities i ON i.candidate_id=r.id
             WHERE f.candidate_id=? AND f.replacement IN ('disabled','skipped') AND f.recovery_action IS NULL",
             [key.clone()]).await?.next().await?.ok_or_else(conflict)?;
-        if !row.get::<bool>(2)? {return Err(Error(StatusCode::CONFLICT,"failed_release_identity_unknown"))}
-        let timestamp=now()?;
-        let (choice,state,command)=match action{
-            FailureRecoveryAction::Release=>("release","released",None),
-            FailureRecoveryAction::Retry=>{
-                let source=rss::RssTarget{media_type:receipt.media_type,indexer_id:Uuid::parse_str(&row.get::<String>(0)?).map_err(|_|bad())?,
-                    indexer_revision:row.get(1)?,selection_kind:rss::SelectionKind::Explicit,client_id:Some(receipt.provider_id),client_revision:Some(receipt.provider_revision)};
-                let wanted=replaceable(&tx,&key,&receipt.target,timestamp).await?;
-                if wanted.is_empty() || !rss::valid_target(&tx,source,IndexerOperation::Automatic).await?{
-                    return Err(Error(StatusCode::CONFLICT,"replacement_unavailable"))
-                }
-                if command_capacity(&tx).await?+wanted.len() as i64>MAX_COMMANDS{return Err(Error(StatusCode::TOO_MANY_REQUESTS,"command_limit"))}
-                ("retry","admitted",search_all(&tx,&key,&wanted,source,timestamp).await?)
+    if !row.get::<bool>(2)? {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "failed_release_identity_unknown",
+        ));
+    }
+    let timestamp = now()?;
+    let (choice, state, command) = match action {
+        FailureRecoveryAction::Release => ("release", "released", None),
+        FailureRecoveryAction::Retry => {
+            let source = rss::RssTarget {
+                media_type: receipt.media_type,
+                indexer_id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
+                indexer_revision: row.get(1)?,
+                selection_kind: rss::SelectionKind::Explicit,
+                client_id: Some(receipt.provider_id),
+                client_revision: Some(receipt.provider_revision),
+            };
+            let wanted = replaceable(tx, &key, &receipt.target, timestamp).await?;
+            if wanted.is_empty()
+                || !rss::valid_target(tx, source, IndexerOperation::Automatic).await?
+            {
+                return Err(Error(StatusCode::CONFLICT, "replacement_unavailable"));
             }
-        };
-        if tx.execute("UPDATE download_failures SET replacement=?,command_id=?,recovery_action=?,recovery_at=?,recovery_policy_revision=?
+            if command_capacity(tx).await? + wanted.len() as i64 > MAX_COMMANDS {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_limit"));
+            }
+            (
+                "retry",
+                "admitted",
+                search_all(tx, &key, &wanted, source, timestamp).await?,
+            )
+        }
+    };
+    if tx.execute("UPDATE download_failures SET replacement=?,command_id=?,recovery_action=?,recovery_at=?,recovery_policy_revision=?
             WHERE candidate_id=? AND replacement IN ('disabled','skipped') AND recovery_action IS NULL",
             params![state,command,choice,timestamp,receipt.policy_revision,key]).await?!=1{return Err(conflict())}
-        Ok(Json(receipt.receipt_id))
-    }.await;
-    finish(tx, result).await
+    Ok(())
+}
+
+/// Record a download that the user removed before its import, and free its target. The release
+/// stays available to searches unless `blocklist` is set.
+pub(super) async fn give_up(
+    c: &Connection,
+    receipt: &str,
+    blocklist: bool,
+    search: bool,
+) -> Result<()> {
+    c.execute(
+        "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement,allowed_at)
+         SELECT r.id,?1,1,?2,'disabled',CASE ?2 WHEN 0 THEN ?1 END FROM rss_candidates r
+         WHERE r.id=?3 AND r.status='observed'
+           AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)
+           AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)
+         ON CONFLICT(candidate_id) DO UPDATE SET blocklisted=max(blocklisted,excluded.blocklisted),
+           allowed_at=CASE excluded.blocklisted WHEN 1 THEN NULL ELSE allowed_at END",
+        params![now()?, i64::from(blocklist), receipt],
+    )
+    .await?;
+    // An imported download has no failure, and a replacement that was already asked for goes on.
+    let Some(row) = c
+        .query(
+            "SELECT r.client_id,r.client_revision,r.media_type,r.movie_id,
+               (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),p.revision
+             FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id
+             LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
+             WHERE f.candidate_id=? AND f.replacement IN ('disabled','skipped') AND f.recovery_action IS NULL",
+            [receipt],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(());
+    };
+    let (media_type, target) = match (row.get::<Option<i64>>(3)?, row.get::<Option<i64>>(4)?) {
+        (Some(id), None) => (MediaDomain::Movies, MediaTarget::Movie(id)),
+        (None, Some(id)) => (MediaDomain::Tv, MediaTarget::Episode(id)),
+        _ => return Err(bad()),
+    };
+    let input = MarkFailedInput {
+        receipt_id: Uuid::parse_str(receipt).map_err(|_| bad())?,
+        provider_id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
+        provider_revision: row.get(1)?,
+        media_type,
+        target,
+        command_id: Uuid::nil(),
+        policy_revision: row.get(5)?,
+        confirm: true,
+    };
+    if search {
+        match settle(c, &input, FailureRecoveryAction::Retry).await {
+            // The title is not wanted any more, or its indexer changed. Free it all the same.
+            Err(Error(StatusCode::CONFLICT | StatusCode::TOO_MANY_REQUESTS, code)) => {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"level":"WARN","event":"replacement_search_skipped","receipt_id":receipt,"reason":code})
+                );
+            }
+            result => return result,
+        }
+    }
+    c.execute(
+        "UPDATE download_failures SET replacement='released',recovery_action='release',recovery_at=?,recovery_policy_revision=? WHERE candidate_id=?",
+        params![now()?, input.policy_revision, receipt],
+    )
+    .await?;
+    Ok(())
 }
 
 #[derive(Serialize, ts_rs::TS)]

@@ -178,7 +178,7 @@
     {:else}<p>No enabled download clients. <a href={hashFor('providers')}>Configure a client</a></p>{/if}
   {:else}
     <p>Reload reads saved results. Refresh checks the client and can start enabled imports.
-      Actions depend on client support and transfer state. Removal requires a completed import or a confirmed failure.</p>
+      Actions depend on client support and transfer state. A download can be removed until its import starts, and again after it is imported or has failed.</p>
     {#each scopes as scope (scope.key)}
       {@const snapshot = scope.snapshot}
       {@const label = `${scope.name} · ${scope.media}`}

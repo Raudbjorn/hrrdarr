@@ -652,3 +652,65 @@ async fn lost_removal_acknowledgement_reopens_unknown_without_repeating_the_effe
     assert_bytes(app.sources[1].join(NAMES[1]), 2);
     assert!(!app.roots[1].join(NAMES[1]).try_exists().unwrap());
 }
+
+#[tokio::test]
+async fn unfinished_downloads_can_be_removed_with_or_without_a_block() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    app.state.completed.store(0, Ordering::SeqCst);
+    for (i, media) in MEDIA.into_iter().enumerate() {
+        let snapshot = app.refresh(&worker, i).await;
+        let row = by_hash(&snapshot, HASHES[i]);
+        assert_eq!(
+            row["client_actions"],
+            json!(["pause", "remove_keep", "remove_delete"])
+        );
+        // A download that hrrdarr did not start stays out of reach.
+        assert_eq!(
+            by_hash(&snapshot, UNRELATED[i])["client_actions"],
+            json!([])
+        );
+        let route = format!("/api/v1/queue/{}/control", receipts[i]);
+        // The TV release is blocked and replaced; the movie is only cancelled.
+        let mut input = json!({"target":{"provider_id":app.download["id"],"media_type":media},
+            "provider_revision":app.download["revision"],"command_id":snapshot["command_id"],
+            "action":"pause","blocklist":true});
+        let (code, _) = request(&app.base, "POST", &route, input.clone()).await;
+        assert_eq!(code, 400, "a pause cannot block a release");
+        input["action"] = json!(if i == 0 {
+            "remove_delete"
+        } else {
+            "remove_keep"
+        });
+        input["blocklist"] = json!(i == 0);
+        input["search"] = json!(i == 0);
+        let (code, result) = request(&app.base, "POST", &route, input).await;
+        assert_eq!(code, 200, "{result}");
+        settle(&worker).await;
+        let jobs = app.state.items.lock().unwrap().clone();
+        assert!(jobs.iter().all(|job| job["hash"] != HASHES[i]));
+        assert!(jobs.iter().any(|job| job["hash"] == UNRELATED[i]));
+        let client = app.download["id"].as_str().unwrap();
+        let failures = app
+            .get(&format!(
+                "/api/v1/download-processing/failures/{client}/{media}"
+            ))
+            .await;
+        assert_eq!(failures["total"], 1, "{failures}");
+        let failure = &failures["items"][0];
+        assert_eq!(failure["receipt_id"], receipts[i]);
+        assert_eq!(failure["blocklisted"], i == 0);
+        assert_eq!(failure["allowed"], i == 1);
+        let blocked = app
+            .get(&format!("/api/v1/blocklist?media_type={media}"))
+            .await;
+        assert_eq!(blocked["total"], i64::from(i == 0));
+        if i == 0 {
+            assert_eq!(failure["replacement"], "admitted", "{failure}");
+            assert_eq!(failure["recovery_action"], "retry");
+        } else {
+            assert_eq!(failure["replacement"], "released", "{failure}");
+        }
+    }
+}

@@ -1,7 +1,7 @@
 # Activity and download-refresh UI
 
 Activity consumes the existing native command, schedule and queue contracts using
-Rust-generated DTOs. Refresh commands read client state. Completed-download handling defaults on for each domain and authorizes eligible confirmed owned receipts; client removal is not offered.
+Rust-generated DTOs. Refresh commands read client state. Completed-download handling defaults on for each domain and authorizes eligible confirmed owned receipts; client jobs are removed only [when you ask for it](download-processing.md#removing-a-download).
 
 **Workspace → Queue** shows the latest observations for up to four enabled
 download clients at a time, with separate TV and movie results. A failed or

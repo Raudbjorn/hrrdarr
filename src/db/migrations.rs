@@ -773,4 +773,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "failure_exclusions",
         include_str!("../../migrations/0246_failure_exclusions.sql"),
     ),
+    (
+        "removed_downloads",
+        include_str!("../../migrations/0247_removed_downloads.sql"),
+    ),
 ];

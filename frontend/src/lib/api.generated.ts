@@ -205,7 +205,15 @@ export type ClientAttemptState = "selected" | "prepared" | "dispatching" | "defi
 
 export type ClientControlAction = "pause" | "resume" | "remove_keep" | "remove_delete" | "mark_imported";
 
-export type ClientControlInput = { target: RefreshTarget, provider_revision: number, command_id: string, action: ClientControlAction, };
+export type ClientControlInput = { target: RefreshTarget, provider_revision: number, command_id: string, action: ClientControlAction,
+/**
+ * Removing a download that is not imported: keep searches from taking its release again.
+ */
+blocklist?: boolean,
+/**
+ * Removing a download that is not imported: look for another release right away.
+ */
+search?: boolean, };
 
 export type ClientControlResult = { action: ClientControlAction, status: ClientControlStatus, };
 

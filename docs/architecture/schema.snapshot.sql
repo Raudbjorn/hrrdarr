@@ -187,7 +187,7 @@ CREATE TABLE client_controls (
  automatic INTEGER NOT NULL CHECK(automatic IN (0,1)),
  command_id TEXT,
  action TEXT NOT NULL CHECK(action IN ('mark_imported','pause','resume','remove_keep','remove_delete')),
- status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','confirmed','unknown','rejected')),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','confirmed','unknown','rejected')), blocklist INTEGER NOT NULL DEFAULT 0 CHECK(blocklist IN (0,1)), search INTEGER NOT NULL DEFAULT 0 CHECK(search IN (0,1)),
  CHECK((automatic=1 AND command_id IS NULL AND action='mark_imported') OR (automatic=0 AND command_id IS NOT NULL)),
  UNIQUE(candidate_id,automatic)
 );
