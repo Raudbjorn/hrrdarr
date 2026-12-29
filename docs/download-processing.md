@@ -90,3 +90,16 @@ Removing a job before its import gives up that download:
 - History shows it with the failed downloads.
 
 These effects apply once the client confirms the removal. If its answer is lost, they apply when the next refresh no longer lists the job. The API is `POST /api/v1/queue/{receipt}/control` with `action` and the optional `blocklist` and `search`.
+
+### From Sonarr and Radarr clients
+
+`DELETE /api/v3/queue/{id}` and `DELETE /api/v3/queue/bulk` do the same for tools such as Decluttarr and Cleanuparr:
+
+| Parameter | Effect |
+| --- | --- |
+| `removeFromClient` | On unless it is `false`. Removes the job and its files, or only the job when the client cannot delete files. `false` needs `blocklist=true` and leaves the job in the client. |
+| `blocklist=true` | Blocks the release and searches for another one. |
+| `skipRedownload=true` | Blocks the release without that search. |
+| `changeCategory=true` | Refused with `removeFromClient=false`; ignored otherwise. |
+
+The request succeeds once the removal is saved. The job stays in the queue until the client confirms it and the next refresh lists what is left. Downloads that were not started here are refused with a 409, and a refused download leaves the whole bulk request undone. A release whose import has started cannot be blocked.

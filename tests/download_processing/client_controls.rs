@@ -714,3 +714,172 @@ async fn unfinished_downloads_can_be_removed_with_or_without_a_block() {
         }
     }
 }
+
+// The calls that Decluttarr and Cleanuparr make (#406).
+#[tokio::test]
+async fn v3_clients_remove_block_and_replace_tracked_downloads() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    app.state.completed.store(0, Ordering::SeqCst);
+    let (base, _v3) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)),
+    )
+    .await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let delete = async |path: String, body: Value| {
+        let response = http
+            .delete(format!("{base}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    };
+    let client = app.download["id"].as_str().unwrap();
+    for (i, (mount, other)) in [("sonarr", "radarr"), ("radarr", "sonarr")]
+        .into_iter()
+        .enumerate()
+    {
+        app.refresh(&worker, i).await;
+        let path = format!("/{mount}/api/v3/queue");
+        let (code, queue) = request(&base, "GET", &format!("{path}/details"), Value::Null).await;
+        assert_eq!(code, 200, "{queue}");
+        let id = |hash: &str| {
+            let rows = queue.as_array().unwrap();
+            rows.iter().find(|r| r["downloadId"] == hash).unwrap()["id"].clone()
+        };
+        let (own, unrelated) = (id(HASHES[i]), id(UNRELATED[i]));
+        let remove = "removeFromClient=true&blocklist=true";
+        assert_eq!(
+            delete(format!("/{other}/api/v3/queue/{own}?{remove}"), Value::Null)
+                .await
+                .0,
+            404
+        );
+        // One download that was not started here keeps the whole selection.
+        let (code, body) = delete(
+            format!("{path}/bulk?{remove}"),
+            json!({"ids":[own, unrelated]}),
+        )
+        .await;
+        assert_eq!(code, 409, "{body}");
+        assert!(body.contains("was not started here"), "{body}");
+        let (code, body) =
+            delete(format!("{path}/{own}?removeFromClient=false"), Value::Null).await;
+        assert_eq!(code, 409, "{body}");
+        settle(&worker).await;
+        let held = |hash: &str| {
+            let items = app.state.items.lock().unwrap();
+            items.iter().any(|job| job["hash"] == hash)
+        };
+        assert!(held(HASHES[i]) && held(UNRELATED[i]));
+        // Decluttarr leaves the search to Sonarr; Cleanuparr asks for none.
+        for _ in 0..2 {
+            let (code, body) = if i == 0 {
+                delete(format!("{path}/{own}?{remove}"), Value::Null).await
+            } else {
+                delete(
+                    format!("{path}/bulk?{remove}&skipRedownload=true"),
+                    json!({"ids":[own]}),
+                )
+                .await
+            };
+            assert_eq!(code, 200, "{body}");
+            settle(&worker).await;
+        }
+        assert!(!held(HASHES[i]) && held(UNRELATED[i]));
+        let media = MEDIA[i];
+        let failures = app
+            .get(&format!(
+                "/api/v1/download-processing/failures/{client}/{media}"
+            ))
+            .await;
+        assert_eq!(failures["total"], 1, "{failures}");
+        let failure = &failures["items"][0];
+        assert_eq!(failure["receipt_id"], receipts[i]);
+        assert_eq!(failure["blocklisted"], true);
+        assert_eq!(
+            failure["replacement"],
+            if i == 0 { "admitted" } else { "released" },
+            "{failure}"
+        );
+        // A client may still ask for the search while the queue lists the job.
+        let (code, body) = delete(format!("{path}/{own}?{remove}"), Value::Null).await;
+        assert_eq!(code, 200, "{body}");
+        let failures = app
+            .get(&format!(
+                "/api/v1/download-processing/failures/{client}/{media}"
+            ))
+            .await;
+        assert_eq!(
+            failures["items"][0]["replacement"], "admitted",
+            "{failures}"
+        );
+        let (_, blocked) = request(
+            &base,
+            "GET",
+            &format!("/{mount}/api/v3/blocklist"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(blocked["totalRecords"], 1, "{blocked}");
+    }
+}
+
+#[tokio::test]
+async fn v3_clients_block_a_download_and_leave_it_in_the_client() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    app.grab_both(&worker).await;
+    app.state.completed.store(0, Ordering::SeqCst);
+    app.refresh(&worker, 1).await;
+    let (base, _v3) =
+        serve(axum::Router::new().nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)))
+            .await;
+    let path = "/radarr/api/v3/queue";
+    let (_, queue) = request(&base, "GET", &format!("{path}/details"), Value::Null).await;
+    let rows = queue.as_array().unwrap();
+    let row = rows.iter().find(|r| r["downloadId"] == MOVIE).unwrap();
+    let one = format!(
+        "{path}/{}?removeFromClient=false&blocklist=true&skipRedownload=true",
+        row["id"]
+    );
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let response = http.delete(format!("{base}{one}")).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    settle(&worker).await;
+    assert!(app.state.controls.lock().unwrap().is_empty());
+    let blocked = app.get("/api/v1/blocklist?media_type=movies").await;
+    assert_eq!(blocked["total"], 1, "{blocked}");
+    // No failure policy is saved here, so other indexers can still offer the title.
+    assert_eq!(
+        blocked["items"][0]["failure"]["scope"],
+        "title_from_indexer"
+    );
+    // A client may still ask for the search while the queue lists the job.
+    for (query, replacement) in [
+        ("&skipRedownload=true", "released"),
+        ("&skipRedownload=false", "admitted"),
+    ] {
+        let again = one.replace("&skipRedownload=true", query);
+        let response = http.delete(format!("{base}{again}")).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        let client = app.download["id"].as_str().unwrap();
+        let failures = app
+            .get(&format!(
+                "/api/v1/download-processing/failures/{client}/movies"
+            ))
+            .await;
+        assert_eq!(failures["total"], 1, "{failures}");
+        assert_eq!(
+            failures["items"][0]["replacement"], replacement,
+            "{failures}"
+        );
+    }
+}

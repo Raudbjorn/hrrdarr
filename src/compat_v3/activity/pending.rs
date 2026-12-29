@@ -1,10 +1,10 @@
-//! Only native RSS releases with no client attempt can be cancelled or explicitly requested
-//! here. One that covers several episodes is a single row, under its first episode. A client
-//! observation has a distinct, read-only ID.
+//! Queue actions. A release that no client has seen yet can be cancelled or requested at once. One
+//! that covers several episodes is a single row, under its first episode. A tracked download is
+//! removed through the native client controls.
 use super::*;
 use axum::extract::Path;
 use libsql::{Connection, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub(super) struct Pending {
@@ -126,17 +126,41 @@ fn batch_ids(
 }
 async fn cancel(app: &Application, query: Filters, requested: Vec<i32>) -> Result<StatusCode> {
     let mut args = Args::new(query)?;
-    // Upstream defaults removeFromClient to true. Never silently downgrade it.
-    if args.take("removeFromClient").as_deref() != Some("false") {
-        return Err(bad());
-    }
-    for flag in ["blocklist", "changeCategory", "skipRedownload"] {
-        if args.take(flag).is_some_and(|v| v != "false") {
-            return Err(bad());
-        }
-    }
+    let mut flag = |name: &str, default: bool| match args.take(name) {
+        None => Ok(default),
+        Some(value) => value.to_ascii_lowercase().parse::<bool>().map_err(|_| {
+            Failure::because(
+                StatusCode::BAD_REQUEST,
+                "invalid_field",
+                format!("{name} must be true or false"),
+                Some(name),
+            )
+        }),
+    };
+    let from_client = flag("removeFromClient", true)?;
+    let blocklist = flag("blocklist", false)?;
+    let skip_search = flag("skipRedownload", false)?;
+    let change_category = flag("changeCategory", false)?;
     args.finish()?;
-    act(app, requested, Action::Cancel).await
+    if change_category && !from_client {
+        return Err(Failure::because(
+            StatusCode::BAD_REQUEST,
+            "unsupported_field",
+            "Changing the category of a queued download is not supported",
+            Some("changeCategory"),
+        ));
+    }
+    act(
+        app,
+        requested,
+        Action::Remove {
+            from_client,
+            blocklist,
+            // Upstream looks for another release only after it blocked this one.
+            search: blocklist && !skip_search,
+        },
+    )
+    .await
 }
 
 pub(super) async fn grab_one(
@@ -159,7 +183,11 @@ pub(super) async fn grab_bulk(
 
 #[derive(Clone, Copy)]
 enum Action {
-    Cancel,
+    Remove {
+        from_client: bool,
+        blocklist: bool,
+        search: bool,
+    },
     Grab,
 }
 
@@ -188,10 +216,19 @@ async fn act(app: &Application, requested: Vec<i32>, action: Action) -> Result<S
             }
             if keys.remove(&row.key) && !row.cancelled {
                 match action {
-                    Action::Cancel => crate::commands::rss::cancel_pending_in_transaction(&tx,row.id,app.domain).await,
+                    Action::Remove { blocklist: true, .. } => return Err(Failure::because(
+                        StatusCode::CONFLICT,
+                        "release_not_downloaded",
+                        format!("{} is still waiting to be sent to a client, so it cannot be blocked", row.title),
+                        Some("blocklist"),
+                    )),
+                    Action::Remove { .. } => crate::commands::rss::cancel_pending_in_transaction(&tx,row.id,app.domain).await,
                     Action::Grab => crate::commands::rss::grab::request(&tx,row.id,app.domain).await,
                 }.map_err(Failure::native)?;
             }
+        }
+        if let Action::Remove { from_client, blocklist, search } = action && !keys.is_empty() {
+            remove_downloads(&tx, app, &mut keys, from_client, blocklist, search).await?;
         }
         if !keys.is_empty(){return Err(Failure::conflict("A selected release is no longer pending; reload the queue"));}
         Ok(StatusCode::OK)
@@ -202,4 +239,72 @@ async fn act(app: &Application, requested: Vec<i32>, action: Action) -> Result<S
         tx.rollback().await?;
     }
     outcome
+}
+
+/// Give up the downloads named by `keys`, and take each key that was handled.
+async fn remove_downloads(
+    c: &Connection,
+    app: &Application,
+    keys: &mut BTreeSet<String>,
+    from_client: bool,
+    blocklist: bool,
+    search: bool,
+) -> Result<()> {
+    use crate::commands::client_control::{block_tracked, remove_tracked};
+    let mut found = BTreeMap::new();
+    let mut rows = c.query(QUEUE_SQL, [app.media()]).await?;
+    while let Some(row) = rows.next().await? {
+        let item: Value =
+            serde_json::from_str(&row.get::<String>(3)?).map_err(|_| unavailable())?;
+        let hash = item["hash"].as_str().ok_or_else(unavailable)?;
+        let episode: Option<i64> = row.get(6)?;
+        if keys.remove(&ids::digest(&(row.get::<String>(0)?, hash, episode))?) {
+            // Every episode of a pack names the same download.
+            let title = item["name"].as_str().unwrap_or_default().to_owned();
+            found.insert(row.get::<Option<String>>(16)?, title);
+        }
+    }
+    drop(rows);
+    for (receipt, title) in found {
+        let refuse = |code: &str, reason: &str, property: Option<&str>| {
+            Failure::because(
+                StatusCode::CONFLICT,
+                code,
+                format!("{title}: {reason}"),
+                property,
+            )
+        };
+        let Some(receipt) = receipt else {
+            return Err(refuse(
+                "download_not_tracked",
+                "this download was not started here, so it cannot be removed here",
+                None,
+            ));
+        };
+        let result = if from_client {
+            remove_tracked(c, &receipt, app.domain, blocklist, search).await
+        } else if blocklist {
+            block_tracked(c, &receipt, app.domain, search).await
+        } else {
+            return Err(refuse(
+                "unsupported_field",
+                "leaving it in the client needs blocklist=true",
+                Some("removeFromClient"),
+            ));
+        };
+        result.map_err(|error| match error.1 {
+            "download_import_started" => refuse(
+                error.1,
+                "its import has started, so its release cannot be blocked",
+                Some("blocklist"),
+            ),
+            "download_not_removable" => refuse(
+                error.1,
+                "the client cannot remove it in its current state",
+                None,
+            ),
+            _ => Failure::native(error),
+        })?;
+    }
+    Ok(())
 }

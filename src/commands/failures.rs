@@ -578,6 +578,18 @@ async fn settle(
     Ok(())
 }
 
+/// Let a removed download that was released without a search have one after all. `give_up` decides
+/// again, and releases it once more when nothing can be searched for.
+pub(super) async fn reconsider(c: &Connection, receipt: &str) -> Result<()> {
+    c.execute(
+        "UPDATE download_failures SET replacement='skipped',recovery_action=NULL,recovery_at=NULL,recovery_policy_revision=NULL
+         WHERE candidate_id=? AND recovery_action='release'",
+        [receipt],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Record a download that the user removed before its import, and free its target. The release
 /// stays available to searches unless `blocklist` is set.
 pub(super) async fn give_up(
