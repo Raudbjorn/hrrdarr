@@ -685,3 +685,115 @@ async fn title_folder_applies_the_saved_folder_format() {
     server.abort();
     let _ = server.await;
 }
+
+/// fnd.019: TV `{TmdbId}` & `{TvMazeId}` (with `series.tvmaze_id` persistence & exposure) and
+/// Movie `{Movie Certification}`, `{Movie Collection}`, `{Movie CollectionThe}` naming tokens.
+#[tokio::test]
+async fn tv_tmdb_tvmaze_and_movie_certification_collection_tokens_config_examples_and_library_persistence()
+ {
+    let (_scratch, db) = open_db().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = naming::router(db.clone()).merge(hrrdarr::library::router(db.clone()));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    // TV accepts {TmdbId} and {TvMazeId} in both episode and folder formats.
+    let mut tv = fresh_tv_body(2);
+    tv["standard_episode_format"] =
+        json!("{Series Title} S{season:00}E{episode:00} [tmdb-{TmdbId}][tvmaze-{TvMazeId}]");
+    tv["series_folder_format"] = json!("{Series Title} [tmdb-{TmdbId}][tvmaze-{TvMazeId}]");
+    let (st, saved_tv) = request(address, "PUT", TV_ROUTE, &tv.to_string()).await;
+    assert_eq!(st, 200, "{saved_tv}");
+    let (st, tv_ex) = request(address, "GET", &format!("{TV_ROUTE}/examples"), "").await;
+    assert_eq!(st, 200, "{tv_ex}");
+    assert!(
+        tv_ex["standard_episode_format"]
+            .as_str()
+            .unwrap()
+            .contains("[tmdb-12345][tvmaze-67890]")
+    );
+    assert!(
+        tv_ex["series_folder_format"]
+            .as_str()
+            .unwrap()
+            .contains("[tmdb-12345][tvmaze-67890]")
+    );
+
+    // TV rejects movie-only certification/collection tokens as cross-domain.
+    for token in [
+        "{Movie Certification}",
+        "{Movie Collection}",
+        "{Movie CollectionThe}",
+    ] {
+        let mut bad = fresh_tv_body(3);
+        bad["standard_episode_format"] = json!(format!("S{{season:00}}E{{episode:00}} {token}"));
+        let (st, err) = request(address, "PUT", TV_ROUTE, &bad.to_string()).await;
+        assert_eq!(st, 400, "{token}: {err}");
+        assert_eq!(err["error"]["code"], "cross_domain_naming_token");
+    }
+
+    // Movies accept {Movie Certification}, {Movie Collection}, {Movie CollectionThe} and reject {TvMazeId}.
+    let mut mov = fresh_movie_body(1);
+    mov["standard_movie_format"] =
+        json!("{Movie Collection} - {Movie Title} ({Release Year}) [{Movie Certification}]");
+    mov["movie_folder_format"] = json!("{Movie CollectionThe}/{Movie Title} ({Release Year})");
+    let (st, saved_mov) = request(address, "PUT", MOVIES_ROUTE, &mov.to_string()).await;
+    assert_eq!(st, 200, "{saved_mov}");
+    let (st, mov_ex) = request(address, "GET", &format!("{MOVIES_ROUTE}/examples"), "").await;
+    assert_eq!(st, 200, "{mov_ex}");
+    assert_eq!(
+        mov_ex["standard_movie_format"],
+        "The Harbor Collection - The Wandering Harbor (2023) [PG-13]"
+    );
+    assert_eq!(
+        mov_ex["movie_folder_format"],
+        "Harbor Collection, The/The Wandering Harbor (2023)"
+    );
+    let mut bad_mov = fresh_movie_body(2);
+    bad_mov["standard_movie_format"] = json!("{Movie Title} {TvMazeId}");
+    let (st, err) = request(address, "PUT", MOVIES_ROUTE, &bad_mov.to_string()).await;
+    assert_eq!(st, 400, "{err}");
+    assert_eq!(err["error"]["code"], "cross_domain_naming_token");
+
+    // Library series creation persists optional `tvmaze_id` and exposes it on read; movies reject it.
+    let (st, created) = request(
+        address,
+        "POST",
+        "/api/v1/tv/series",
+        &json!({
+            "title": "Maze Show",
+            "year": 2024,
+            "tvdb_id": 55001,
+            "tvmaze_id": 4242,
+            "path": "/tv/Maze Show"
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(st, 201, "{created}");
+    assert_eq!(created["tvmaze_id"], 4242);
+    let sid = created["id"].as_i64().unwrap();
+    let (st, fetched) = request(address, "GET", &format!("/api/v1/tv/series/{sid}"), "").await;
+    assert_eq!(st, 200, "{fetched}");
+    assert_eq!(fetched["tvmaze_id"], 4242);
+    let (st, bad_movie_tvmaze) = request(
+        address,
+        "POST",
+        "/api/v1/movies",
+        &json!({
+            "title": "Wrong Maze",
+            "year": 2024,
+            "tmdb_id": 55002,
+            "tvmaze_id": 4242,
+            "path": "/movies/Wrong Maze"
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(st, 400, "{bad_movie_tvmaze}");
+
+    server.abort();
+    let _ = server.await;
+}

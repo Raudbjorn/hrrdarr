@@ -51,6 +51,7 @@ impl Folder {
             siblings: Vec::new(),
             reserve: None,
             operation: "test".into(),
+            permissions: None,
         }
     }
 }
@@ -197,4 +198,25 @@ fn a_file_that_replaced_the_imported_one_is_told_apart() {
     f.write("other", "text");
     std::fs::rename(f.0.join("other"), f.0.join("Film.srt")).unwrap();
     assert!(!unchanged(&opened, &facts()));
+}
+
+#[test]
+fn movie_imports_carry_unassociated_movie_level_metadata_and_artwork() {
+    let f = Folder::new();
+    f.write("job/film.mkv", "video");
+    f.write("job/movie.nfo", "<movie/>");
+    f.write("job/poster.jpg", "jpg-bytes");
+    f.write("job/fanart.jpg", "fanart-bytes");
+    f.write("job/other.nfo", "ignored");
+    let mut request = f.request("job/film.mkv", Mode::Copy);
+    request.extensions = vec!["nfo".into(), "jpg".into()];
+    follow(&request);
+    assert_eq!(
+        f.files("library"),
+        vec![
+            ("fanart.jpg".into(), "fanart-bytes".into()),
+            ("movie.nfo".into(), "<movie/>".into()),
+            ("poster.jpg".into(), "jpg-bytes".into()),
+        ]
+    );
 }

@@ -1036,3 +1036,264 @@ async fn recycle_bin_health_reports_unwritable_bin_per_domain_and_recovers() {
     assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 0);
     app.stop().await;
 }
+
+/// cmd.009 (`DeleteSeriesFilesCommand`): deletes all active episode files for a series while
+/// retaining the series, seasons, and episode records; honors recycle-bin vs permanent policy,
+/// safety refusals, empty series, active deduplication, and mid-command restart recovery.
+#[tokio::test]
+async fn delete_series_files_command_honors_policy_preserves_series_and_recovers() {
+    let (scratch, db, lib) = sandbox("series-file-delete").await;
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let app = App::start(db.clone()).await;
+    let wait_cmd = async |app: &App, id: &str| -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let v = app
+                .get(&format!("/api/v1/tv/series-file-delete-commands/{id}"))
+                .await;
+            if matches!(
+                v["status"].as_str(),
+                Some("succeeded" | "failed" | "cancelled")
+            ) {
+                return v;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "series_file_delete command {id} did not settle: {v}"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    };
+
+    // Validation & 404.
+    assert_eq!(
+        app.call(
+            reqwest::Method::POST,
+            "/api/v1/tv/series-file-delete-commands",
+            Some(json!({"series_id": 0})),
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        app.call(
+            reqwest::Method::POST,
+            "/api/v1/tv/series-file-delete-commands",
+            Some(json!({"series_id": 1, "extra": true})),
+        )
+        .await
+        .0,
+        400
+    );
+    let (st, missing) = app
+        .call(
+            reqwest::Method::POST,
+            "/api/v1/tv/series-file-delete-commands",
+            Some(json!({"series_id": 999})),
+        )
+        .await;
+    assert_eq!(st, 404, "{missing}");
+    assert_eq!(missing["error"]["code"], "series_not_found");
+
+    // 1) Recycle-bin mode: deletes both episode files (including multi-episode file 1),
+    // retains series/season/episodes, preserves colliding movie file 1 untouched.
+    assert_eq!(app.settings("tv", Some(&bin), 7).await.0, 200);
+    let (st, created) = app
+        .call(
+            reqwest::Method::POST,
+            "/api/v1/tv/series-file-delete-commands",
+            Some(json!({"series_id": 1, "priority": "high"})),
+        )
+        .await;
+    assert_eq!(st, 202, "{created}");
+    let cmd_id = created["id"].as_str().unwrap().to_owned();
+    let settled = wait_cmd(&app, &cmd_id).await;
+    assert_eq!(settled["status"], "succeeded", "{settled}");
+    assert_eq!(settled["files_deleted"], 2);
+    assert!(settled["error_code"].is_null());
+    assert!(!lib.shared.exists() && !lib.single.exists());
+    assert_eq!(
+        std::fs::read(bin.join("Show/Season 1/Show.S01E01E02.mkv")).unwrap(),
+        b"shared episode bytes"
+    );
+    assert_eq!(
+        std::fs::read(bin.join("Show/Season 1/Show.S01E03.mkv")).unwrap(),
+        b"single episode bytes"
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM series WHERE id=1").await,
+        1
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM seasons WHERE series_id=1")
+            .await,
+        1
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM episodes WHERE series_id=1 AND episode_file_id IS NULL")
+            .await,
+        3
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM episode_files WHERE series_id=1")
+            .await,
+        0
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM file_deletions WHERE media_type='tv' AND mode='recycle' AND phase='complete'")
+            .await,
+        2
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM file_deletion_history WHERE media_type='episode'")
+            .await,
+        3
+    );
+    // Colliding movie file id=1 must remain untouched.
+    assert!(lib.film.exists());
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM movie_files WHERE id=1")
+            .await,
+        1
+    );
+
+    // 2) Empty series completes cleanly with files_deleted = 0.
+    let (st, empty_cmd) = app
+        .call(
+            reqwest::Method::POST,
+            "/api/v1/tv/series-file-delete-commands",
+            Some(json!({"series_id": 1})),
+        )
+        .await;
+    assert_eq!(st, 202, "{empty_cmd}");
+    let empty_done = wait_cmd(&app, empty_cmd["id"].as_str().unwrap()).await;
+    assert_eq!(empty_done["status"], "succeeded", "{empty_done}");
+    assert_eq!(empty_done["files_deleted"], 0);
+
+    // 3) Permanent mode when no TV recycle bin is configured.
+    assert_eq!(app.settings("tv", None, 7).await.0, 200);
+    let perm_file = lib.tv.join("Show/Season 1/Show.S01E01.perm.mkv");
+    std::fs::write(&perm_file, b"permanent bytes").unwrap();
+    {
+        let c = db.connect().await.unwrap();
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path) VALUES(10,1,?)",
+            [s(&perm_file)],
+        )
+        .await
+        .unwrap();
+        c.execute("UPDATE episodes SET episode_file_id=10 WHERE id=1", ())
+            .await
+            .unwrap();
+    }
+    let (st, perm_cmd) = app
+        .call(
+            reqwest::Method::POST,
+            "/api/v1/tv/series-file-delete-commands",
+            Some(json!({"series_id": 1})),
+        )
+        .await;
+    assert_eq!(st, 202, "{perm_cmd}");
+    let perm_done = wait_cmd(&app, perm_cmd["id"].as_str().unwrap()).await;
+    assert_eq!(perm_done["status"], "succeeded", "{perm_done}");
+    assert_eq!(perm_done["files_deleted"], 1);
+    assert!(!perm_file.exists());
+    assert!(!bin.join("Show/Season 1/Show.S01E01.perm.mkv").exists());
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM file_deletions WHERE media_type='tv' AND file_id=10 AND mode='permanent' AND phase='complete'")
+            .await,
+        1
+    );
+
+    // 4) Safety refusal: an episode file outside its series root is refused without unlinking.
+    let outside = scratch.0.join("outside.mkv");
+    std::fs::write(&outside, b"must not delete").unwrap();
+    {
+        let c = db.connect().await.unwrap();
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path) VALUES(11,1,?)",
+            [s(&outside)],
+        )
+        .await
+        .unwrap();
+        c.execute("UPDATE episodes SET episode_file_id=11 WHERE id=1", ())
+            .await
+            .unwrap();
+    }
+    let (st, unsafe_cmd) = app
+        .call(
+            reqwest::Method::POST,
+            "/api/v1/tv/series-file-delete-commands",
+            Some(json!({"series_id": 1})),
+        )
+        .await;
+    assert_eq!(st, 202, "{unsafe_cmd}");
+    let unsafe_done = wait_cmd(&app, unsafe_cmd["id"].as_str().unwrap()).await;
+    assert_eq!(unsafe_done["status"], "failed", "{unsafe_done}");
+    assert_eq!(unsafe_done["files_deleted"], 0);
+    assert_eq!(std::fs::read(&outside).unwrap(), b"must not delete");
+    // Clean up the off-root test record before restart-recovery test.
+    {
+        let c = db.connect().await.unwrap();
+        c.execute("UPDATE episodes SET episode_file_id=NULL WHERE id=1", ())
+            .await
+            .unwrap();
+        c.execute("DELETE FROM episode_files WHERE id=11", ())
+            .await
+            .unwrap();
+    }
+
+    // 5) Restart recovery mid-command: preserves previously checkpointed `files_deleted` and
+    // deletes remaining active files after worker restart, plus active deduplication.
+    app.stop().await;
+    let rem1 = lib.tv.join("Show/Season 1/Show.S01E02.rem.mkv");
+    let rem2 = lib.tv.join("Show/Season 1/Show.S01E03.rem.mkv");
+    std::fs::write(&rem1, b"rem1").unwrap();
+    std::fs::write(&rem2, b"rem2").unwrap();
+    let recover_id = uuid::Uuid::new_v4().to_string();
+    {
+        let c = db.connect().await.unwrap();
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path) VALUES(20,1,?1),(21,1,?2)",
+            libsql::params![s(&rem1), s(&rem2)],
+        )
+        .await
+        .unwrap();
+        c.execute("UPDATE episodes SET episode_file_id=20 WHERE id=2", ())
+            .await
+            .unwrap();
+        c.execute("UPDATE episodes SET episode_file_id=21 WHERE id=3", ())
+            .await
+            .unwrap();
+        c.execute(
+            "INSERT INTO series_file_delete_commands(id,series_id,priority,status,attempts,next_attempt_at,created_at,files_deleted) VALUES(?,1,0,'queued',0,0,100,0)",
+            [recover_id.clone()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "UPDATE series_file_delete_commands SET status='running',attempts=1,started_at=100,files_deleted=1 WHERE id=?",
+            [recover_id.clone()],
+        )
+        .await
+        .unwrap();
+    }
+    let app = App::start(db.clone()).await;
+    let recovered = wait_cmd(&app, &recover_id).await;
+    assert_eq!(recovered["status"], "succeeded", "{recovered}");
+    assert_eq!(recovered["files_deleted"], 3);
+    assert_eq!(recovered["attempts"], 2);
+    assert!(!rem1.exists() && !rem2.exists());
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM series WHERE id=1").await,
+        1
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM episodes WHERE series_id=1")
+            .await,
+        3
+    );
+    app.stop().await;
+}

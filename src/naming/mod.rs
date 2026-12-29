@@ -344,13 +344,14 @@ fn example_episode_facts() -> render::EpisodeNamingFacts {
         item: render::ItemNamingFacts {
             year: Some(2022),
             tvdb_id: Some(12345),
-            tmdb_id: None,
+            tmdb_id: Some(12345),
             imdb_id: Some("tt0012345".into()),
         },
         release: render::ReleaseNamingFacts {
             group: Some("HRBR".into()),
             title: Some("Halcyon.Vale.S03E07.The.Long.Dark.1080p.WEB-DL.H.264-HRBR".into()),
             media: media::MediaNamingFacts::example(),
+            tvmaze_id: Some(67890),
         },
     }
 }
@@ -360,6 +361,8 @@ fn example_movie_facts() -> render::MovieNamingFacts {
         movie_title: "The Wandering Harbor".into(),
         release_year: Some(2023),
         edition: Some("Director's Cut".into()),
+        certification: Some("PG-13".into()),
+        collection: Some("The Harbor Collection".into()),
         quality_title: "Bluray-1080p".into(),
         revision: None,
         custom_formats: vec!["Surround Sound".into(), "x265".into()],
@@ -373,6 +376,7 @@ fn example_movie_facts() -> render::MovieNamingFacts {
             group: Some("HRBR".into()),
             title: Some("The.Wandering.Harbor.2023.3D.1080p.BluRay.x264-HRBR".into()),
             media: media::MediaNamingFacts::example(),
+            tvmaze_id: None,
         },
     }
 }
@@ -1059,6 +1063,7 @@ struct TitleFolderQuery {
     year: Option<i64>,
     tvdb_id: Option<i64>,
     tmdb_id: Option<i64>,
+    tvmaze_id: Option<i64>,
     imdb_id: Option<String>,
 }
 /// The folder that the saved format, or its default, gives a title that is about to be added. `None`
@@ -1103,7 +1108,7 @@ async fn title_folder(
     };
     let folder = plan::TitleFolders::read(&c, domain)
         .await
-        .and_then(|folders| folders.name(&query.title, item));
+        .and_then(|folders| folders.name_with_tvmaze(&query.title, item, query.tvmaze_id));
     let folder = match folder {
         Ok(name) => Some(name),
         Err(e) if e.1 == "title_folder_unavailable" => None,

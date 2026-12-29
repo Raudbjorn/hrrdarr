@@ -166,7 +166,7 @@ pub(super) async fn before(
         return super::scan_owned::before(c, operation, t).await;
     }
     let Some(f) = facts(c, operation).await? else {
-        return owner(c, t).await;
+        return super::manual::before(c, operation, t).await;
     };
     // Legacy journals lack comparison facts, not authorization to bypass current policy.
     // Their immutable provenance still supplies size; missing provider facts stay unknown.
@@ -675,12 +675,10 @@ pub(super) async fn verify_originals(
     let scan = super::scan_owned::is_scan(c, operation).await?;
     let originals = if scan {
         super::scan_owned::replacement_files(c, operation).await?
+    } else if let Some(f) = facts(c, operation).await? {
+        f.old.into_iter().collect()
     } else {
-        facts(c, operation)
-            .await?
-            .and_then(|f| f.old)
-            .into_iter()
-            .collect()
+        plan.manual_old_files.clone()
     };
     if originals.is_empty() {
         return Ok(false);
@@ -751,6 +749,9 @@ pub(super) async fn available(
 ) -> Result<()> {
     if super::scan_owned::is_scan(c, operation).await? {
         return super::scan_owned::available(c, operation, target, plan).await;
+    }
+    if facts(c, operation).await?.is_none() && super::manual::is_manual_extended(plan) {
+        return super::manual::available(c, target, plan).await;
     }
     let old = placement_old(c, operation, plan).await?;
     destination_available(

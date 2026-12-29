@@ -262,16 +262,84 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
             before
         );
     }
+    // Reasoning: migration 0255 added `file_metadata.scene_name` (api.032 / api.039 / ui.045),
+    // replacing the prior unsupported-field placeholder. Verify editable set, preserve-on-omit,
+    // clear-with-null, bulk/editor support, domain isolation, and strict validation rollback.
     for domain in ["tv", "movies"] {
-        let (code, error) = request(
+        let other = if domain == "tv" { "movies" } else { "tv" };
+        assert_eq!(
+            request(address, "GET", &path(domain, "/7"), "").await.1["scene_name"],
+            Value::Null
+        );
+        let (code, updated) = request(
             address,
             "PUT",
             &path(domain, "/7"),
             r#"{"scene_name":"Film.2026.1080p-GROUP"}"#,
         )
         .await;
-        assert_eq!(code, 400);
-        assert_eq!(error["error"]["code"], "unsupported_field");
+        assert_eq!(code, 200, "{domain}: {updated}");
+        assert_eq!(updated["scene_name"], "Film.2026.1080p-GROUP");
+        // Colliding file id 7 in the other domain must remain untouched.
+        assert_eq!(
+            request(address, "GET", &path(other, "/7"), "").await.1["scene_name"],
+            Value::Null
+        );
+        // Omitting scene_name on a subsequent edit preserves it.
+        let (code, preserved) = request(
+            address,
+            "PUT",
+            &path(domain, "/7"),
+            r#"{"release_group":"Shared"}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "{domain}: {preserved}");
+        assert_eq!(preserved["scene_name"], "Film.2026.1080p-GROUP");
+        // Invalid scene_name values fail with 400 and leave the stored value intact.
+        for bad_scene in [
+            json!({"scene_name": ""}),
+            json!({"scene_name": "   "}),
+            json!({"scene_name": "x".repeat(4097)}),
+            json!({"scene_name": "bad\0name"}),
+            json!({"scene_name": 123}),
+        ] {
+            let (code, err) =
+                request(address, "PUT", &path(domain, "/7"), &bad_scene.to_string()).await;
+            assert_eq!(code, 400, "{domain} {bad_scene}: {err}");
+            assert_eq!(
+                request(address, "GET", &path(domain, "/7"), "").await.1["scene_name"],
+                "Film.2026.1080p-GROUP"
+            );
+        }
+        // Bulk & editor routes set and clear scene_name cleanly.
+        let (code, bulk_res) = request(
+            address,
+            "PUT",
+            &path(domain, "/bulk"),
+            r#"{"files":[{"id":8,"scene_name":"Bulk.Scene.Name-GRP"}]}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "{domain}: {bulk_res}");
+        assert_eq!(
+            request(address, "GET", &path(domain, "/8"), "").await.1["scene_name"],
+            "Bulk.Scene.Name-GRP"
+        );
+        let (code, editor_res) = request(
+            address,
+            "PUT",
+            &path(domain, "/editor"),
+            r#"{"file_ids":[7,8],"scene_name":null}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "{domain}: {editor_res}");
+        for fid in [7, 8] {
+            assert_eq!(
+                request(address, "GET", &path(domain, &format!("/{fid}")), "")
+                    .await
+                    .1["scene_name"],
+                Value::Null
+            );
+        }
         let stable = request(address, "GET", &path(domain, "?file_ids=7,8"), "")
             .await
             .1;
@@ -596,16 +664,32 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
         .get::<i64>(0)?,
         0
     );
+    // Verify persisted scene_name survives DB reopen cleanly alongside existing metadata fields.
+    assert_eq!(
+        request(
+            address,
+            "PUT",
+            &path("movies", "/7"),
+            r#"{"scene_name":"Persisted.Scene.2026-GRP"}"#,
+        )
+        .await
+        .0,
+        200
+    );
     server.abort();
     let _ = server.await;
     drop(conn);
     drop(db);
     let reopened = Database::open_local(&db_path).await?;
     let c = reopened.connect().await?;
-    let row=c.query("SELECT quality_id,languages_json,release_group FROM file_metadata WHERE media_type='movies' AND movie_file_id=7",()).await?.next().await?.unwrap();
+    let row=c.query("SELECT quality_id,languages_json,release_group,scene_name FROM file_metadata WHERE media_type='movies' AND movie_file_id=7",()).await?.next().await?.unwrap();
     assert_eq!(row.get::<i64>(0)?, 20);
     assert_eq!(row.get::<String>(1)?, "[]");
     assert_eq!(row.get::<String>(2)?, "Shared");
+    assert_eq!(
+        row.get::<Option<String>>(3)?,
+        Some("Persisted.Scene.2026-GRP".into())
+    );
     Ok(())
 }
 #[tokio::test]
@@ -811,6 +895,86 @@ async fn companion_lists_scope_equal_ids_and_report_current_files_only() -> Resu
     assert_eq!(read(movie).await.0, 409);
     std::fs::remove_file(movies.join("Film.mkv"))?;
     assert_eq!(read(movie).await.0, 404);
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
+/// api.038: Movie extra files endpoint surfaces durable `metadata_files` records (both file-bound
+/// and movie-level `media_path IS NULL`), standard movie-level unassociated artwork/NFO files, and
+/// subtitle files inside `Subs/`/`Subtitles/`, while still excluding retired metadata and arbitrary
+/// unrelated files.
+#[tokio::test]
+async fn movie_extras_surface_unassociated_artwork_subtitles_and_durable_metadata_files()
+-> Result<(), Error> {
+    let dir = Sandbox::new();
+    std::fs::create_dir_all(dir.0.join("movies/Subs"))?;
+    let db = Arc::new(Database::open_local(dir.0.join("db")).await?);
+    let movies = dir.0.join("movies");
+    let movie_path = movies.join("Film.mkv");
+    std::fs::write(&movie_path, b"video")?;
+    std::fs::write(movies.join("movie.nfo"), b"<movie/>")?;
+    std::fs::write(movies.join("poster.jpg"), b"jpg")?;
+    std::fs::write(movies.join("fanart.png"), b"png")?;
+    std::fs::write(movies.join("Subs/English.en.srt"), b"sub")?;
+    std::fs::write(movies.join("custom-kodi.xml"), b"<kodi/>")?;
+    std::fs::write(movies.join("retired-kodi.xml"), b"<old/>")?;
+    std::fs::write(movies.join("unrelated.srt"), b"ignore")?;
+    let c = db.connect().await?;
+    c.execute("INSERT INTO movie_metadata(id,title) VALUES(1,'Film')", ())
+        .await?;
+    c.execute(
+        "INSERT INTO movies(id,metadata_id,path) VALUES(5,1,?)",
+        [movies.to_str().unwrap()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO movie_files(id,movie_id,path) VALUES(9,5,?)",
+        [movie_path.to_str().unwrap()],
+    )
+    .await?;
+    let sha = "a".repeat(64);
+    c.execute(
+        "INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,media_path,retired,written_at) VALUES(?1,'movies','kodi',5,?2,NULL,0,100),(?3,'movies','kodi',5,?2,?4,1,100)",
+        libsql::params![
+            movies.join("custom-kodi.xml").to_str().unwrap(),
+            sha,
+            movies.join("retired-kodi.xml").to_str().unwrap(),
+            movie_path.to_str().unwrap(),
+        ],
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(listener, media_files::router(db))
+            .await
+            .unwrap()
+    });
+    let (status, payload) = request(address, "GET", "/api/v1/movies/files/9/extras", "").await;
+    assert_eq!(status, 200, "{payload}");
+    let items = payload["items"].as_array().unwrap();
+    let rels: std::collections::BTreeSet<&str> = items
+        .iter()
+        .map(|i| i["relative_path"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "movie.nfo",
+        "poster.jpg",
+        "fanart.png",
+        "Subs/English.en.srt",
+        "custom-kodi.xml",
+    ] {
+        assert!(rels.contains(expected), "missing {expected} in {rels:?}");
+    }
+    assert!(!rels.contains("retired-kodi.xml"));
+    assert!(!rels.contains("unrelated.srt"));
+    let sub = items
+        .iter()
+        .find(|i| i["relative_path"] == "Subs/English.en.srt")
+        .unwrap();
+    assert_eq!(sub["kind"], "subtitle");
+    assert_eq!(sub["language_tags"], json!(["en"]));
     server.abort();
     let _ = server.await;
     Ok(())

@@ -31,6 +31,7 @@ struct Stored {
     audio_profile: Option<String>,
     audio_channels: Option<f64>,
     audio_languages: Option<String>,
+    known_audio_languages: Option<Vec<String>>,
     audio_streams: Option<Vec<StoredStream>>,
     subtitles: Option<String>,
     subtitle_streams: Option<Vec<StoredStream>>,
@@ -176,14 +177,21 @@ impl MediaNamingFacts {
     pub(crate) fn read(raw: &str) -> Option<Self> {
         let stored: Stored = serde_json::from_str(raw).ok()?;
         // A stream without a language makes the joined list unknown, but the others still count.
-        let languages = |joined: Option<String>, streams: Option<Vec<StoredStream>>| {
+        // Movies omit `audio_streams` in stored media info and preserve partial known tracks in
+        // `known_audio_languages`; check that fallback whenever `audio_languages` is absent.
+        let languages = |joined: Option<String>,
+                         partial: Option<Vec<String>>,
+                         streams: Option<Vec<StoredStream>>| {
             let codes: Vec<String> = match joined {
                 Some(text) => text.split('/').map(str::to_owned).collect(),
-                None => streams
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|stream| stream.language)
-                    .collect(),
+                None => match partial {
+                    Some(known) if !known.is_empty() => known,
+                    _ => streams
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|stream| stream.language)
+                        .collect(),
+                },
             };
             let mut known: Vec<String> = Vec::new();
             for code in codes {
@@ -213,8 +221,12 @@ impl MediaNamingFacts {
                 .filter(|count| *count > 0.0)
                 .map(|count| format!("{count:.1}"))
                 .unwrap_or_default(),
-            audio_languages: languages(stored.audio_languages, stored.audio_streams),
-            subtitle_languages: languages(stored.subtitles, stored.subtitle_streams),
+            audio_languages: languages(
+                stored.audio_languages,
+                stored.known_audio_languages,
+                stored.audio_streams,
+            ),
+            subtitle_languages: languages(stored.subtitles, None, stored.subtitle_streams),
         })
     }
     /// The file that the settings page names in its examples.
@@ -489,11 +501,21 @@ mod tests {
 
     #[test]
     fn a_stream_without_a_language_does_not_hide_the_others() {
-        let facts = facts(serde_json::json!({
+        let tv = facts(serde_json::json!({
             "audio_languages": null,
             "audio_streams": [{"language": null}, {"language": "jpn"}],
         }));
-        assert_eq!(facts.audio_languages, ["JA"]);
+        assert_eq!(tv.audio_languages, ["JA"]);
+        // Movies omit audio_streams and retain partial track languages in known_audio_languages.
+        let movie = facts(serde_json::json!({
+            "audio_languages": null,
+            "known_audio_languages": ["eng"],
+        }));
+        assert_eq!(movie.audio_languages, ["EN"]);
+        assert_eq!(
+            MediaToken::AudioLanguagesAll(LanguageFilter::ANY).value(&movie, None),
+            "[EN]"
+        );
         assert!(MediaNamingFacts::read("7").is_none());
         assert_eq!(
             MediaNamingFacts::read("{}"),

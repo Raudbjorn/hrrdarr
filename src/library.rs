@@ -422,6 +422,9 @@ pub struct LibraryItem {
     pub year: Option<i64>,
     pub tvdb_id: Option<i64>,
     pub tmdb_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tvmaze_id: Option<i64>,
     pub imdb_id: Option<String>,
     pub path: String,
     pub poster: Option<String>,
@@ -1387,14 +1390,14 @@ pub(crate) async fn fetch(
 ) -> Result<Vec<LibraryItem>> {
     // The artwork route serves a poster only when metadata recorded a source for it.
     let core = if d == Domain::Tv {
-        "r.id,NULL,r.title,r.year,r.tvdb_id,NULL,NULL,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='series' AND a.owner_id=r.tvdb_id AND a.cover_type='poster'),r.monitored"
+        "r.id,NULL,r.title,r.year,r.tvdb_id,r.tmdb_id,NULL,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='series' AND a.owner_id=r.tvdb_id AND a.cover_type='poster'),r.monitored"
     } else {
         "r.id,r.metadata_id,m.title,m.year,NULL,m.tmdb_id,m.imdb_id,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='movie' AND a.owner_id=m.tmdb_id AND a.cover_type='poster'),r.monitored"
     };
     let runtime = if d == Domain::Tv {
-        "r.runtime,NULL"
+        "r.runtime,NULL,r.tvmaze_id"
     } else {
-        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id)"
+        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL"
     };
     let sql = format!(
         "SELECT {core},s.quality_profile_id,p.name,s.series_type,s.season_folder,s.use_scene_numbering,s.monitor_new_items,s.minimum_availability,s.added,{runtime} FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -1434,6 +1437,7 @@ pub(crate) async fn fetch(
             year: r.get(3)?,
             tvdb_id: r.get(4)?,
             tmdb_id: r.get(5)?,
+            tvmaze_id: r.get(20)?,
             imdb_id: r.get(6)?,
             path: r.get(7)?,
             poster,
@@ -1922,13 +1926,47 @@ fn title(raw: Option<&str>) -> Result<&str> {
     raw.filter(|s| !s.trim().is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control))
         .ok_or_else(|| bad("Title must contain 1 to 1024 bytes without control characters"))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpCreate {
+    title: Option<String>,
+    year: Option<i64>,
+    tvdb_id: Option<i64>,
+    tmdb_id: Option<i64>,
+    tvmaze_id: Option<i64>,
+    imdb_id: Option<String>,
+    metadata_id: Option<i64>,
+    path: String,
+    #[serde(default)]
+    settings: Patch,
+}
 async fn create(
     query: RawQuery,
     State(ctx): State<Context>,
-    b: std::result::Result<Json<Create>, JsonRejection>,
+    b: std::result::Result<Json<HttpCreate>, JsonRejection>,
 ) -> Result<(StatusCode, Json<LibraryItem>)> {
     no_query(query)?;
-    let item = add_membership(&ctx.db, ctx.domain, body(b)?, i64::MAX).await?;
+    let input = body(b)?;
+    let tvmaze_id = match (ctx.domain, input.tvmaze_id) {
+        (Domain::Movies, Some(_)) => return Err(bad("Catalog identity belongs to another domain")),
+        (Domain::Tv, Some(id)) => Some(positive(id)?),
+        (_, None) => None,
+    };
+    let req = Create {
+        title: input.title,
+        year: input.year,
+        tvdb_id: input.tvdb_id,
+        tmdb_id: input.tmdb_id,
+        imdb_id: input.imdb_id,
+        metadata_id: input.metadata_id,
+        path: input.path,
+        settings: input.settings,
+    };
+    let item =
+        store_memberships_with_tvmaze(&ctx.db, ctx.domain, vec![(req, tvmaze_id)], i64::MAX, false)
+            .await?
+            .pop()
+            .ok_or_else(missing)?;
     Ok((StatusCode::CREATED, Json(item)))
 }
 
@@ -1998,12 +2036,29 @@ async fn store_memberships(
     max_id: i64,
     import: bool,
 ) -> Result<Vec<LibraryItem>> {
+    store_memberships_with_tvmaze(
+        db,
+        d,
+        requests.into_iter().map(|req| (req, None)).collect(),
+        max_id,
+        import,
+    )
+    .await
+}
+
+async fn store_memberships_with_tvmaze(
+    db: &Database,
+    d: Domain,
+    requests: Vec<(Create, Option<i64>)>,
+    max_id: i64,
+    import: bool,
+) -> Result<Vec<LibraryItem>> {
     if requests.is_empty() || requests.len() > MAX_IDS {
         return Err(bad("Invalid membership batch size"));
     }
     let paths = requests
         .iter()
-        .map(|req| validate_create(d, req))
+        .map(|(req, _)| validate_create(d, req))
         .collect::<Result<Vec<_>>>()?;
     let c = db.connect().await?;
     let tx = c
@@ -2011,11 +2066,11 @@ async fn store_memberships(
         .await?;
     let outcome: Result<Vec<LibraryItem>> = async {
         let mut items = Vec::with_capacity(requests.len());
-        for (mut req, path) in requests.into_iter().zip(paths) {
+        for ((mut req, tvmaze_id), path) in requests.into_iter().zip(paths) {
             if import {
                 reuse_catalog(&tx, &mut req).await?;
             }
-            let item = create_record(&tx, d, &mut req, &path).await?;
+            let item = create_record_with_tvmaze(&tx, d, &mut req, &path, tvmaze_id).await?;
             if item.id > max_id {
                 return Err(conflict());
             }
@@ -2096,6 +2151,16 @@ async fn create_record(
     req: &mut Create,
     path: &str,
 ) -> Result<LibraryItem> {
+    create_record_with_tvmaze(c, d, req, path, None).await
+}
+
+async fn create_record_with_tvmaze(
+    c: &Connection,
+    d: Domain,
+    req: &mut Create,
+    path: &str,
+    tvmaze_id: Option<i64>,
+) -> Result<LibraryItem> {
     check_path(c, path).await?;
     let id = if d == Domain::Tv {
         let tvdb_id = positive(req.tvdb_id.ok_or_else(|| bad("TVDB id is required"))?)?;
@@ -2109,8 +2174,12 @@ async fn create_record(
             return Err(conflict());
         }
         c.execute(
-            &crate::db::resource_ids::insert_sql("series", "tvdb_id,title,year,path", "?,?,?,?"),
-            params![tvdb_id, title, req.year, path],
+            &crate::db::resource_ids::insert_sql(
+                "series",
+                "tvdb_id,tvmaze_id,title,year,path",
+                "?,?,?,?,?",
+            ),
+            params![tvdb_id, tvmaze_id, title, req.year, path],
         )
         .await?;
         c.last_insert_rowid()

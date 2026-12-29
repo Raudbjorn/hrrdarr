@@ -25,9 +25,9 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) fn active_file_sql(media: &str) -> &'static str {
     if media == "tv" {
         // A retired original is no longer the active file for its episode: an RSS replacement
-        // keeps its row for recovery, and a scan replacement keeps its row at the recovery path.
-        // A shared original stays visible while it is still shared.
-        "NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.old_episode_file_id=f.id AND (ri.retirement_state='quarantined' OR EXISTS(SELECT 1 FROM same_path_replacements sp JOIN import_journal sj ON sj.operation_id=sp.operation_id WHERE sp.operation_id=ri.operation_id AND sp.state='installed' AND sj.phase IN ('committed','complete')))) AND NOT EXISTS(SELECT 1 FROM scan_import_replacements sr WHERE sr.media_type='tv' AND sr.old_episode_file_id=f.id AND sr.retirement_state='quarantined')"
+        // keeps its row for recovery, and a scan or manual replacement keeps its row at the
+        // private recovery path. A shared original stays visible while it is still shared.
+        "NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.old_episode_file_id=f.id AND (ri.retirement_state='quarantined' OR EXISTS(SELECT 1 FROM same_path_replacements sp JOIN import_journal sj ON sj.operation_id=sp.operation_id WHERE sp.operation_id=ri.operation_id AND sp.state='installed' AND sj.phase IN ('committed','complete')))) AND NOT EXISTS(SELECT 1 FROM scan_import_replacements sr WHERE sr.media_type='tv' AND sr.old_episode_file_id=f.id AND sr.retirement_state='quarantined') AND instr(f.path,'/.hrrdarr-replaced-')=0"
     } else {
         "1"
     }
@@ -321,7 +321,7 @@ pub(crate) async fn fetch(
         "NULL"
     };
     let sql = format!(
-        "SELECT f.id,f.{owner},f.path,p.path,{edition},m.quality_id,m.revision_json,m.languages_json,m.size,m.date_added,m.season_number,m.original_file_path,m.release_group,m.indexer_flags,m.release_type,m.media_info_json,s.quality_profile_id FROM {table} f JOIN {root} p ON p.id=f.{owner} LEFT JOIN library_settings s ON s.{owner}=f.{owner} LEFT JOIN file_metadata m ON m.{target}=f.id AND m.media_type=? WHERE {filter} AND {active} ORDER BY f.id LIMIT ? OFFSET ?",
+        "SELECT f.id,f.{owner},f.path,p.path,{edition},m.quality_id,m.revision_json,m.languages_json,m.size,m.date_added,m.season_number,m.original_file_path,m.release_group,m.indexer_flags,m.release_type,m.media_info_json,s.quality_profile_id,m.scene_name FROM {table} f JOIN {root} p ON p.id=f.{owner} LEFT JOIN library_settings s ON s.{owner}=f.{owner} LEFT JOIN file_metadata m ON m.{target}=f.id AND m.media_type=? WHERE {filter} AND {active} ORDER BY f.id LIMIT ? OFFSET ?",
         owner = d.owner,
         table = d.table,
         root = d.root,
@@ -378,7 +378,7 @@ pub(crate) async fn fetch(
             date_added: row.get(9)?,
             release_group: row.get(12)?,
             indexer_flags: row.get(13)?,
-            scene_name: (),
+            scene_name: row.get(17)?,
             media_info: media_info::public(row.get::<Option<String>>(15)?).map_err(|_| {
                 Error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -637,13 +637,7 @@ fn validate_patch(d: Domain, patch: &JsonValue) -> Result<Vec<(&'static str, Val
             "release_type" if d.name == "tv" => {
                 out.push(("release_type", number(value, 3).map_err(bad)?))
             }
-            "scene_name" => {
-                return Err(Error(
-                    StatusCode::BAD_REQUEST,
-                    "unsupported_field",
-                    "Scene-name edits require the release parser and are not available",
-                ));
-            }
+            "scene_name" => out.push(("scene_name", scene_name(value).map_err(bad)?)),
             _ => return Err(bad("Unknown, immutable or wrong-domain file field")),
         }
     }
@@ -658,6 +652,16 @@ pub(crate) fn string(value: &JsonValue, max: usize) -> std::result::Result<Value
         .filter(|s| s.len() <= max && !s.contains('\0'))
         .map(|s| Value::Text(s.to_owned()))
         .ok_or("Invalid file metadata text")
+}
+pub(crate) fn scene_name(value: &JsonValue) -> std::result::Result<Value, &'static str> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'))
+        .map(|s| Value::Text(s.to_owned()))
+        .ok_or("Scene name must be 1 to 4096 non-blank bytes without NUL, or null")
 }
 pub(crate) fn number(value: &JsonValue, max: i64) -> std::result::Result<Value, &'static str> {
     if value.is_null() {
@@ -759,7 +763,7 @@ pub struct FileCore {
     pub date_added: Option<String>,
     pub release_group: Option<String>,
     pub indexer_flags: Option<i64>,
-    pub scene_name: (),
+    pub scene_name: Option<String>,
     pub media_info: Option<media_info::MediaInfo>,
     pub custom_formats: Option<Vec<i64>>,
     pub custom_format_score: Option<i64>,
@@ -833,14 +837,13 @@ pub struct FilePatch {
     )]
     #[ts(as="Option<i64>",optional=nullable)]
     pub release_type: crate::api::Change<i64>,
-    // This name is recognized solely to return the existing unsupported_field error.
     #[serde(
         default,
         deserialize_with = "crate::api::change",
         skip_serializing_if = "crate::api::Change::is_missing"
     )]
-    #[ts(skip)]
-    pub scene_name: crate::api::Change<JsonValue>,
+    #[ts(as="Option<String>",optional=nullable)]
+    pub scene_name: crate::api::Change<String>,
 }
 #[derive(serde::Deserialize, serde::Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]

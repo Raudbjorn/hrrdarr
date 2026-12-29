@@ -309,6 +309,74 @@ fn validate_tree(value: &Value, depth: usize, nodes: &mut usize) -> Result<()> {
     Ok(())
 }
 
+/// Probes HDR dynamic range format from ffprobe's color transfer, color primaries, and
+/// video stream side data (`DOVI configuration record`, HDR10+ SMPTE 2094-40, mastering display /
+/// content light level metadata). Returns a `media_info::normalize` `videoHdrFormat` enum name,
+/// or `None` for SDR / unknown streams.
+fn hdr_format(stream: &Map<String, Value>) -> Result<Option<&'static str>> {
+    let transfer = measured_text(stream, "color_transfer")?;
+    let primaries = measured_text(stream, "color_primaries")?;
+    let mut has_dovi = false;
+    let mut dovi_bl_compat: Option<i64> = None;
+    let mut has_hdr10_plus = false;
+    let mut has_mastering_or_cll = false;
+    if let Some(side_data) = present(stream, "side_data_list") {
+        let list = side_data.as_array().ok_or("probe_side_data_invalid")?;
+        for entry in list {
+            let entry = object(entry)?;
+            let kind = measured_text(entry, "side_data_type")?.unwrap_or_default();
+            let lower = kind.to_ascii_lowercase();
+            if lower.contains("dovi") || lower.contains("dolby vision") {
+                has_dovi = true;
+                if let Some(compat) = integer(entry, "dv_bl_signal_compatibility_id", 15)? {
+                    dovi_bl_compat = Some(compat);
+                }
+            } else if lower.contains("hdr10+")
+                || lower.contains("hdr10plus")
+                || lower.contains("2094-40")
+            {
+                has_hdr10_plus = true;
+            } else if lower.contains("mastering display") || lower.contains("content light level") {
+                has_mastering_or_cll = true;
+            }
+        }
+    }
+    let is_pq = transfer == Some("smpte2084");
+    let is_hlg = transfer == Some("arib-std-b67");
+    let is_bt2020 = primaries == Some("bt2020");
+    let format = if has_dovi {
+        match dovi_bl_compat {
+            Some(0) => "dolbyVision",
+            Some(1 | 6) => {
+                if has_hdr10_plus {
+                    "dolbyVisionHdr10Plus"
+                } else {
+                    "dolbyVisionHdr10"
+                }
+            }
+            Some(2) => "dolbyVisionSdr",
+            Some(4) => "dolbyVisionHlg",
+            _ if is_hlg => "dolbyVisionHlg",
+            _ if is_pq && has_hdr10_plus => "dolbyVisionHdr10Plus",
+            _ if is_pq && (is_bt2020 || has_mastering_or_cll) => "dolbyVisionHdr10",
+            _ => "dolbyVision",
+        }
+    } else if is_pq {
+        if has_hdr10_plus {
+            "hdr10Plus"
+        } else if is_bt2020 || has_mastering_or_cll {
+            "hdr10"
+        } else {
+            "pq10"
+        }
+    } else if is_hlg {
+        "hlg10"
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(format))
+}
+
 pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
     if raw.len() > MAX_RAW_BYTES {
         return Err("probe_output_limit");
@@ -405,9 +473,7 @@ pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
                     _ => None,
                 };
                 put_text(&mut common, "scanType", scan_type);
-                // Color transfer/primaries and side-data are not interchangeable
-                // with an HDR profile. Until a complete supported profile is proven,
-                // leave HDR unknown rather than infer HDR10/DV from a single tag.
+                put_text(&mut common, "videoHdrFormat", hdr_format(stream)?);
             }
             "audio" => {
                 let mut item = Map::new();
@@ -569,8 +635,10 @@ mod tests {
             assert_eq!(v["audio_bitrate"], 640000);
             assert_eq!(v["resolution"], "3840x2160");
             assert_eq!(v["run_time"], "25:02:03");
-            assert!(v["video_dynamic_range"].is_null());
-            assert!(v["video_dynamic_range_type"].is_null());
+            // Reasoning: fnd.019 now probes HDR dynamic range from ffprobe color_transfer
+            // (`smpte2084`) + color_primaries (`bt2020`) into HDR10.
+            assert_eq!(v["video_dynamic_range"], "HDR");
+            assert_eq!(v["video_dynamic_range_type"], "HDR10");
             assert_eq!(v["subtitles"], "eng");
         }
         let tv = info(&p, "tv");
@@ -707,5 +775,114 @@ mod tests {
             json!({"codec_type":"audio","codec_name":"x".repeat(1024),"profile":"p".repeat(1024)});
         let p = probe(json!({"streams":vec![stream;64]}));
         assert!(p.normalized_info("tv").is_err());
+    }
+    #[test]
+    fn hdr_probing_maps_pq_hdr10_hdr10plus_hlg_and_dolby_vision_profiles() {
+        let cases: &[(&str, Value, Option<(&str, &str)>)] = &[
+            (
+                "sdr_bt709",
+                json!({"codec_type":"video","color_transfer":"bt709","color_primaries":"bt709"}),
+                None,
+            ),
+            (
+                "pq_only",
+                json!({"codec_type":"video","color_transfer":"smpte2084"}),
+                Some(("HDR", "PQ")),
+            ),
+            (
+                "hdr10_bt2020",
+                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020"}),
+                Some(("HDR", "HDR10")),
+            ),
+            (
+                "hdr10_mastering",
+                json!({"codec_type":"video","color_transfer":"smpte2084","side_data_list":[{"side_data_type":"Mastering display metadata"}]}),
+                Some(("HDR", "HDR10")),
+            ),
+            (
+                "hdr10_plus",
+                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}),
+                Some(("HDR", "HDR10Plus")),
+            ),
+            (
+                "hlg",
+                json!({"codec_type":"video","color_transfer":"arib-std-b67","color_primaries":"bt2020"}),
+                Some(("HDR", "HLG")),
+            ),
+            (
+                "dovi_profile5",
+                json!({"codec_type":"video","color_transfer":"smpte2084","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":5,"dv_bl_signal_compatibility_id":0}]}),
+                Some(("HDR", "DV")),
+            ),
+            (
+                "dovi_hdr10",
+                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":1}]}),
+                Some(("HDR", "DV HDR10")),
+            ),
+            (
+                "dovi_hdr10plus",
+                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":1},{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}),
+                Some(("HDR", "DV HDR10Plus")),
+            ),
+            (
+                "dovi_sdr",
+                json!({"codec_type":"video","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":2}]}),
+                Some(("HDR", "DV SDR")),
+            ),
+            (
+                "dovi_hlg",
+                json!({"codec_type":"video","color_transfer":"arib-std-b67","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":4}]}),
+                Some(("HDR", "DV HLG")),
+            ),
+        ];
+        for (name, stream, expected) in cases {
+            let p = probe(json!({"streams":[stream]}));
+            for media in ["tv", "movies"] {
+                let raw = p.normalized_info(media).unwrap();
+                let v: Value = serde_json::from_str(&raw).unwrap();
+                match expected {
+                    Some((range, kind)) => {
+                        assert_eq!(v["video_dynamic_range"], *range, "{name} {media}");
+                        assert_eq!(v["video_dynamic_range_type"], *kind, "{name} {media}");
+                        let facts = crate::naming::media::MediaNamingFacts::read(&raw).unwrap();
+                        let rendered = crate::naming::render::render(
+                            &crate::naming::render::parse(
+                                crate::naming::render::TemplateField::StandardMovie,
+                                "{Movie Title} [{MediaInfo VideoDynamicRange}] [{MediaInfo VideoDynamicRangeType}]",
+                            )
+                            .unwrap(),
+                            crate::naming::render::RenderFacts::Movie(
+                                &crate::naming::render::MovieNamingFacts {
+                                    movie_title: "Film".into(),
+                                    release_year: Some(2024),
+                                    edition: None,
+                                    certification: None,
+                                    collection: None,
+                                    quality_title: "Bluray-2160p".into(),
+                                    revision: None,
+                                    custom_formats: vec![],
+                                    item: Default::default(),
+                                    release: crate::naming::render::ReleaseNamingFacts::new(
+                                        None,
+                                        None,
+                                        Some(facts),
+                                    ),
+                                },
+                            ),
+                            &crate::naming::render::RenderConfig {
+                                replace_illegal_characters: true,
+                                colon: crate::naming::render::ColonPolicy::Dash,
+                            },
+                        )
+                        .unwrap();
+                        assert_eq!(rendered, format!("Film [{range}] [{kind}]"), "{name}");
+                    }
+                    None => {
+                        assert!(v["video_dynamic_range"].is_null(), "{name} {media}");
+                        assert!(v["video_dynamic_range_type"].is_null(), "{name} {media}");
+                    }
+                }
+            }
+        }
     }
 }

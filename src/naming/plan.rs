@@ -300,6 +300,7 @@ struct Series {
     id: i64,
     title: String,
     item: ItemNamingFacts,
+    tvmaze_id: Option<i64>,
     path: String,
     kind: Option<String>,
     season_folder: Option<bool>,
@@ -336,16 +337,17 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
     let mut total_files = 0usize;
     let mut out = vec![];
     for &id in ids {
-        let row=c.query("SELECT s.id,s.title,s.path,l.series_type,l.season_folder,s.original_language,s.year,s.tvdb_id,s.imdb_id FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE s.id=?",[id]).await?.next().await?.ok_or_else(not_found)?;
+        let row=c.query("SELECT s.id,s.title,s.path,l.series_type,l.season_folder,s.original_language,s.year,s.tvdb_id,s.imdb_id,s.tmdb_id,s.tvmaze_id FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE s.id=?",[id]).await?.next().await?.ok_or_else(not_found)?;
         let mut series = Series {
             id,
             title: row.get(1)?,
             item: ItemNamingFacts {
                 year: row.get(6)?,
                 tvdb_id: row.get(7)?,
-                tmdb_id: None,
+                tmdb_id: row.get(9)?,
                 imdb_id: row.get(8)?,
             },
+            tvmaze_id: row.get(10)?,
             path: row.get(2)?,
             kind: row.get(3)?,
             season_folder: row.get::<Option<i64>>(4)?.map(|v| v != 0),
@@ -385,7 +387,8 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             let info = r.get::<Option<String>>(7)?;
             let media = info.as_deref().and_then(MediaNamingFacts::read);
             invalid |= info.is_some() && media.is_none();
-            let release = ReleaseNamingFacts::new(original.clone(), r.get(6)?, media);
+            let release = ReleaseNamingFacts::new(original.clone(), r.get(6)?, media)
+                .with_tvmaze_id(series.tvmaze_id);
             budget += path.len()
                 + info.as_ref().map_or(0, String::len)
                 + quality_title.len()
@@ -509,7 +512,7 @@ fn season_dir(
                 custom_formats: vec![],
                 air_date: None,
                 item: series.item.clone(),
-                release: Default::default(),
+                release: ReleaseNamingFacts::default().with_tvmaze_id(series.tvmaze_id),
             };
             let name = render::render(template, RenderFacts::Episode(&facts), &settings.config())
                 .map_err(|_| unavailable(RenameReason::FolderFormatUnavailable))?;
@@ -818,6 +821,7 @@ fn series_folder_name(
     template: &Template,
     title: String,
     item: ItemNamingFacts,
+    tvmaze_id: Option<i64>,
     config: &RenderConfig<'_>,
 ) -> std::result::Result<String, render::RenderError> {
     // SeriesFolder accepts only series tokens, including when no episodes exist yet.
@@ -832,7 +836,7 @@ fn series_folder_name(
         custom_formats: vec![],
         air_date: None,
         item,
-        release: Default::default(),
+        release: ReleaseNamingFacts::default().with_tvmaze_id(tvmaze_id),
     };
     render::render(template, RenderFacts::Episode(&facts), config)
 }
@@ -880,6 +884,14 @@ impl TitleFolders {
     }
     /// `item.year` is also a movie's release year.
     pub(crate) fn name(&self, title: &str, item: ItemNamingFacts) -> Result<String> {
+        self.name_with_tvmaze(title, item, None)
+    }
+    pub(crate) fn name_with_tvmaze(
+        &self,
+        title: &str,
+        item: ItemNamingFacts,
+        tvmaze_id: Option<i64>,
+    ) -> Result<String> {
         let config = RenderConfig {
             // Without replacement, a title such as "Who Framed Roger Rabbit?" could not be added.
             replace_illegal_characters: true,
@@ -889,13 +901,15 @@ impl TitleFolders {
         let name = match self.domain {
             MediaDomain::Tv => {
                 let template = self.template.clone().for_new_folder(true);
-                series_folder_name(&template, title.to_owned(), item, &config)
+                series_folder_name(&template, title.to_owned(), item, tvmaze_id, &config)
             }
             MediaDomain::Movies => {
                 let facts = MovieNamingFacts {
                     movie_title: title.to_owned(),
                     release_year: item.year,
                     edition: None,
+                    certification: None,
+                    collection: None,
                     quality_title: String::new(),
                     revision: None,
                     custom_formats: vec![],
@@ -961,7 +975,7 @@ pub(crate) async fn translated_series_folder(
     let settings = tv_settings(c).await?;
     let row = c
         .query(
-            "SELECT year,tvdb_id,imdb_id FROM series WHERE id=?",
+            "SELECT year,tvdb_id,imdb_id,tmdb_id,tvmaze_id FROM series WHERE id=?",
             [series_id],
         )
         .await?
@@ -971,13 +985,22 @@ pub(crate) async fn translated_series_folder(
     let item = ItemNamingFacts {
         year: row.get(0)?,
         tvdb_id: row.get(1)?,
-        tmdb_id: None,
+        tmdb_id: row.get(3)?,
         imdb_id: row.get(2)?,
     };
+    let tvmaze_id: Option<i64> = row.get(4)?;
     settings
         .series_folder
         .as_ref()
-        .map(|template| series_folder_name(template, title.to_owned(), item, &settings.config()))
+        .map(|template| {
+            series_folder_name(
+                template,
+                title.to_owned(),
+                item,
+                tvmaze_id,
+                &settings.config(),
+            )
+        })
         .transpose()
         .map_err(|_| {
             err(
@@ -1068,7 +1091,7 @@ pub(crate) async fn render_folder(
         let (old, rendered) = if domain == MediaDomain::Tv {
             let row = c
                 .query(
-                    "SELECT title,path,year,tvdb_id,imdb_id FROM series WHERE id=?",
+                    "SELECT title,path,year,tvdb_id,imdb_id,tmdb_id,tvmaze_id FROM series WHERE id=?",
                     [id],
                 )
                 .await?
@@ -1079,20 +1102,23 @@ pub(crate) async fn render_folder(
             let item = ItemNamingFacts {
                 year: row.get(2)?,
                 tvdb_id: row.get(3)?,
-                tmdb_id: None,
+                tmdb_id: row.get(5)?,
                 imdb_id: row.get(4)?,
             };
+            let tvmaze_id: Option<i64> = row.get(6)?;
             let r = template
                 .as_ref()
-                .map(|t| series_folder_name(t, title, item, &config));
+                .map(|t| series_folder_name(t, title, item, tvmaze_id, &config));
             (path, r)
         } else {
-            let row=c.query("SELECT d.title,d.year,m.path,(SELECT f.edition FROM movie_files f WHERE f.movie_id=m.id),d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await?.ok_or(err(StatusCode::NOT_FOUND,"movie_not_found","One or more selected movies were not found"))?;
+            let row=c.query("SELECT d.title,d.year,m.path,(SELECT f.edition FROM movie_files f WHERE f.movie_id=m.id),d.tmdb_id,d.imdb_id,d.certification,(SELECT c.title FROM movie_collection_members cm JOIN movie_collections c ON c.id=cm.collection_id WHERE cm.metadata_id=d.id ORDER BY c.id LIMIT 1) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await?.ok_or(err(StatusCode::NOT_FOUND,"movie_not_found","One or more selected movies were not found"))?;
             let r = template.as_ref().map(|t| {
                 let facts = MovieNamingFacts {
                     movie_title: row.get::<String>(0).unwrap_or_default(),
                     release_year: row.get::<Option<i64>>(1).unwrap_or(None),
                     edition: row.get::<Option<String>>(3).unwrap_or(None),
+                    certification: row.get::<Option<String>>(6).unwrap_or(None),
+                    collection: row.get::<Option<String>>(7).unwrap_or(None),
                     quality_title: String::new(),
                     revision: None,
                     custom_formats: vec![],
@@ -1442,6 +1468,7 @@ mod plan_file_tests {
                 id: 1,
                 title: "Halcyon Vale".into(),
                 item: ItemNamingFacts::default(),
+                tvmaze_id: None,
                 path: "/tv/Halcyon Vale".into(),
                 kind: None,
                 season_folder: Some(false),

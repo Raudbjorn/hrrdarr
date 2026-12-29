@@ -105,9 +105,25 @@ async fn import_policy_defaults_domain_isolation_and_cas() {
     let (base, _server) = server(db).await;
     for media in ["tv", "movies"] {
         let value = get(&base, media).await;
+        // Reasoning: migration 0255 added POSIX permissions and file-date policy columns
+        // (`set_permissions_linux`, `chmod_folder`, `chown_group`, `file_date`) to
+        // `import_policies` (`api.006`/`ui.014`); defaults match upstream Sonarr/Radarr.
         assert_eq!(
             value,
-            json!({"media_type":media,"revision":1,"skip_free_space_check_when_importing":false,"minimum_free_space_mib":100,"download_client_working_folders":"_UNPACK_|_FAILED_","use_hardlinks":true,"import_extra_files":false,"extra_file_extensions":"srt"})
+            json!({
+                "media_type": media,
+                "revision": 1,
+                "skip_free_space_check_when_importing": false,
+                "minimum_free_space_mib": 100,
+                "download_client_working_folders": "_UNPACK_|_FAILED_",
+                "use_hardlinks": true,
+                "import_extra_files": false,
+                "extra_file_extensions": "srt",
+                "set_permissions_linux": false,
+                "chmod_folder": "755",
+                "chown_group": null,
+                "file_date": "none"
+            })
         );
         assert_eq!(local(&c, media).await, 0);
     }
@@ -255,4 +271,205 @@ async fn import_policy_storage_failure_rolls_back_and_read_corruption_is_explici
     assert_eq!(error["error"]["code"], "import_policy_invalid");
     assert_eq!(get(&base, "tv").await["revision"], 1);
     _server.stop().await;
+}
+
+/// api.006 / ui.014: POSIX permissions (`set_permissions_linux`, `chmod_folder`, `chown_group`)
+/// and `file_date` round-trip, strict validation, domain-scoped enums, legacy omission semantics,
+/// and domain isolation.
+#[tokio::test]
+async fn import_policy_permissions_and_file_date_validation_and_domain_isolation() {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, _server) = server(db).await;
+
+    // Valid TV update with POSIX permissions + TV file_date values.
+    let mut tv = input(1);
+    tv["set_permissions_linux"] = json!(true);
+    tv["chmod_folder"] = json!("0750");
+    tv["chown_group"] = json!("media");
+    tv["file_date"] = json!("local_air_date");
+    let (status, saved) = request(&base, "PUT", "/api/v1/tv/import-policy", tv).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["set_permissions_linux"], true);
+    assert_eq!(saved["chmod_folder"], "0750");
+    assert_eq!(saved["chown_group"], "media");
+    assert_eq!(saved["file_date"], "local_air_date");
+
+    // Movies remains isolated at defaults.
+    let movies_default = get(&base, "movies").await;
+    assert_eq!(movies_default["set_permissions_linux"], false);
+    assert_eq!(movies_default["chmod_folder"], "755");
+    assert_eq!(movies_default["chown_group"], Value::Null);
+    assert_eq!(movies_default["file_date"], "none");
+
+    // Omitting the 4 new fields on a legacy 7-field PUT preserves their persisted values.
+    let (status, preserved) = request(&base, "PUT", "/api/v1/tv/import-policy", input(2)).await;
+    assert_eq!(status, 200, "{preserved}");
+    assert_eq!(preserved["revision"], 3);
+    assert_eq!(preserved["set_permissions_linux"], true);
+    assert_eq!(preserved["chmod_folder"], "0750");
+    assert_eq!(preserved["chown_group"], "media");
+    assert_eq!(preserved["file_date"], "local_air_date");
+
+    // Clearing chown_group with empty string, switching to utc_air_date and 4-digit octal.
+    let mut tv2 = input(3);
+    tv2["chmod_folder"] = json!("2775");
+    tv2["chown_group"] = json!("");
+    tv2["file_date"] = json!("utc_air_date");
+    let (status, saved2) = request(&base, "PUT", "/api/v1/tv/import-policy", tv2).await;
+    assert_eq!(status, 200, "{saved2}");
+    assert_eq!(saved2["chmod_folder"], "2775");
+    assert_eq!(saved2["chown_group"], Value::Null);
+    assert_eq!(saved2["file_date"], "utc_air_date");
+
+    // Valid Movie file_date values (`cinemas`, `release`, `none`) and numeric GID.
+    let mut mov = input(1);
+    mov["set_permissions_linux"] = json!(true);
+    mov["chmod_folder"] = json!("775");
+    mov["chown_group"] = json!("1000");
+    mov["file_date"] = json!("cinemas");
+    let (status, mov_saved) = request(&base, "PUT", "/api/v1/movies/import-policy", mov).await;
+    assert_eq!(status, 200, "{mov_saved}");
+    assert_eq!(mov_saved["file_date"], "cinemas");
+    assert_eq!(mov_saved["chown_group"], "1000");
+    let mut mov2 = input(2);
+    mov2["file_date"] = json!("release");
+    mov2["chown_group"] = json!(null);
+    let (status, mov_saved2) = request(&base, "PUT", "/api/v1/movies/import-policy", mov2).await;
+    assert_eq!(status, 200, "{mov_saved2}");
+    assert_eq!(mov_saved2["file_date"], "release");
+    assert_eq!(mov_saved2["chown_group"], Value::Null);
+
+    // Reject invalid chmod_folder, chown_group, cross-domain file_date, and null non-nullable fields.
+    let tv_rev = get(&base, "tv").await["revision"].as_i64().unwrap();
+    for (field, value) in [
+        ("set_permissions_linux", json!(null)),
+        ("set_permissions_linux", json!("true")),
+        ("chmod_folder", json!(null)),
+        ("chmod_folder", json!("")),
+        ("chmod_folder", json!("75")),
+        ("chmod_folder", json!("0800")),
+        ("chmod_folder", json!("999")),
+        ("chmod_folder", json!("rwxr-xr-x")),
+        ("chmod_folder", json!("077777")),
+        ("chown_group", json!("bad:group")),
+        ("chown_group", json!("   ")),
+        ("chown_group", json!("has space")),
+        ("chown_group", json!("-leading-dash")),
+        ("chown_group", json!("a".repeat(257))),
+        ("file_date", json!(null)),
+        ("file_date", json!("invalid")),
+        ("file_date", json!("cinemas")),
+        ("file_date", json!("release")),
+    ] {
+        let mut bad = input(tv_rev);
+        bad[field] = value.clone();
+        let (st, err) = request(&base, "PUT", "/api/v1/tv/import-policy", bad).await;
+        assert_eq!(st, 400, "tv {field}={value}: {err}");
+    }
+    let mov_rev = get(&base, "movies").await["revision"].as_i64().unwrap();
+    for cross in ["local_air_date", "utc_air_date", "unknown"] {
+        let mut bad = input(mov_rev);
+        bad["file_date"] = json!(cross);
+        let (st, err) = request(&base, "PUT", "/api/v1/movies/import-policy", bad).await;
+        assert_eq!(st, 400, "movies file_date={cross}: {err}");
+    }
+    _server.stop().await;
+}
+
+/// per.006: static codebase audit asserting zero production SQL `LIKE` queries against JSON columns
+/// across `src/` (JSON columns must be queried structurally via `json_extract`/`json_each`, never
+/// textually with `LIKE`).
+#[test]
+fn per_006_no_sql_like_queries_against_json_columns_in_production_src() {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut json_cols = BTreeSet::new();
+    for schema_rel in [
+        "docs/architecture/schema.snapshot.sql",
+        "migrations/0255_readiness_schema.sql",
+    ] {
+        let sql = std::fs::read_to_string(manifest.join(schema_rel)).unwrap();
+        // Extract every `*_json` identifier and every column validated by `json_valid(<col>)`.
+        let mut rest = sql.as_str();
+        while let Some(pos) = rest.find("json_valid(") {
+            let after = &rest[pos + "json_valid(".len()..];
+            if let Some(end) = after.find(')') {
+                let col = after[..end].trim();
+                if !col.is_empty() && col.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    json_cols.insert(col.to_ascii_lowercase());
+                }
+            }
+            rest = after;
+        }
+        for token in sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if token.ends_with("_json") && token.len() > 5 {
+                json_cols.insert(token.to_ascii_lowercase());
+            }
+        }
+    }
+    assert!(
+        json_cols.contains("languages_json") && json_cols.contains("media_info_json"),
+        "expected schema JSON columns to be discovered, got {json_cols:?}"
+    );
+
+    fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.is_dir() {
+                if name != "tests" {
+                    collect_rs(&path, out);
+                }
+            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    collect_rs(&manifest.join("src"), &mut files);
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for file in files {
+        let content = std::fs::read_to_string(&file).unwrap();
+        // Exclude inline `#[cfg(test)]` modules at the bottom of production files.
+        let prod = content
+            .split("\n#[cfg(test)]")
+            .next()
+            .unwrap_or(content.as_str());
+        for (idx, line) in prod.lines().enumerate() {
+            let upper = line.to_ascii_uppercase();
+            if !upper.contains(" LIKE ") {
+                continue;
+            }
+            let lower = line.to_ascii_lowercase();
+            for col in &json_cols {
+                for pattern in [
+                    format!("{col} like "),
+                    format!("{col} not like "),
+                    format!(".{col} like "),
+                    format!(".{col} not like "),
+                ] {
+                    if lower.contains(&pattern) {
+                        violations.push(format!(
+                            "{}:{}: {}",
+                            file.strip_prefix(&manifest).unwrap().display(),
+                            idx + 1,
+                            line.trim()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Found SQL LIKE queries against JSON columns in production code:\n{}",
+        violations.join("\n")
+    );
 }

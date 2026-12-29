@@ -3247,3 +3247,117 @@ async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
     }
     Ok(())
 }
+
+/// cmd.011: Movie selected-file rename (`name: "rename_files"`, `media_type: "movies"`, explicit
+/// `file_ids`) moves only the selected movie file and its sidecar, leaves unselected movies and
+/// colliding TV episode_file IDs untouched, records rename events, rejects mismatched file_ids,
+/// and is idempotent on re-run.
+#[tokio::test]
+async fn movie_selected_file_rename_command_moves_only_selected_movie_and_sidecar() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    s.write("lib/Movie One/raw-one.mkv");
+    s.write("lib/Movie One/raw-one.en.srt");
+    s.write("lib/Movie Two/raw-two.mkv");
+    s.write("lib/Show/raw-tv.mkv");
+    seed_movie(
+        &c,
+        1,
+        "Movie One",
+        &s.s("lib/Movie One"),
+        Some((10, &s.s("lib/Movie One/raw-one.mkv"))),
+    )
+    .await;
+    seed_movie(
+        &c,
+        2,
+        "Movie Two",
+        &s.s("lib/Movie Two"),
+        Some((20, &s.s("lib/Movie Two/raw-two.mkv"))),
+    )
+    .await;
+    // Colliding TV episode_file id=10 must stay completely untouched by the movie rename.
+    seed_series(&c, 1, "Show", &s.s("lib/Show"), None).await;
+    seed_file(&c, 10, 1, &s.s("lib/Show/raw-tv.mkv")).await;
+    seed_episode(&c, 1, 1, 1, 1, "Pilot", Some(10)).await;
+    naming_movies(&c, true, "{Movie Title} ({Release Year})", None).await;
+    let rev = revision(&c, "movies").await;
+
+    // Mismatched file_id belonging to movie 2 while targeting movie 1 is rejected.
+    let (st, err) = api
+        .call(
+            "POST",
+            "/api/v1/rename/commands",
+            Some(json!({
+                "name": "rename_files",
+                "target": {"media_type": "movies", "movie_ids": [1], "file_ids": [20]},
+                "expected_naming_revision": rev,
+                "priority": "normal"
+            })),
+        )
+        .await;
+    assert_eq!(st, 404, "mismatched file_id must be rejected: {err}");
+    assert_eq!(err["error"]["code"], "rename_target_not_found");
+
+    let runtime = worker(&db, &api).await;
+    let done = command(
+        &api,
+        json!({
+            "name": "rename_files",
+            "target": {"media_type": "movies", "movie_ids": [1], "file_ids": [10]},
+            "expected_naming_revision": rev,
+            "priority": "normal"
+        }),
+    )
+    .await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["items_renamed"], 1);
+    assert_eq!(done["items"][0]["state"], "committed");
+    assert_eq!(done["items"][0]["sidecar_count"], 1);
+    assert!(s.exists("lib/Movie One/Movie One (2020).mkv"));
+    assert!(s.exists("lib/Movie One/Movie One (2020).en.srt"));
+    assert!(!s.exists("lib/Movie One/raw-one.mkv"));
+    assert_eq!(
+        path_of(&c, "movie_files", 10).await,
+        s.s("lib/Movie One/Movie One (2020).mkv")
+    );
+    // Unselected movie 2 and colliding TV episode_file 10 are untouched.
+    assert!(s.exists("lib/Movie Two/raw-two.mkv"));
+    assert_eq!(
+        path_of(&c, "movie_files", 20).await,
+        s.s("lib/Movie Two/raw-two.mkv")
+    );
+    assert!(s.exists("lib/Show/raw-tv.mkv"));
+    assert_eq!(
+        path_of(&c, "episode_files", 10).await,
+        s.s("lib/Show/raw-tv.mkv")
+    );
+    let recorded: i64 = c
+        .query(
+            "SELECT count(*) FROM rename_events WHERE media_type='movies' AND movie_id=1 AND file_id=10",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(recorded, 1);
+
+    // Second run on the same already-renamed selected file is idempotent.
+    let rerun = command(
+        &api,
+        json!({
+            "name": "rename_files",
+            "target": {"media_type": "movies", "movie_ids": [1], "file_ids": [10]},
+            "expected_naming_revision": rev,
+            "priority": "normal"
+        }),
+    )
+    .await;
+    assert_eq!(rerun["status"], "succeeded", "{rerun}");
+    assert_eq!(rerun["items_renamed"], 0);
+
+    runtime.shutdown().await;
+    api.stop().await?;
+    Ok(())
+}

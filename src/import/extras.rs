@@ -27,6 +27,22 @@ const MAX_SAME_NAME: usize = 32;
 const COMPARE_BYTES: usize = 64 * 1024;
 const SUBTITLE_FOLDERS: [&str; 3] = ["subs", "subtitles", "sub"];
 const FLAGS: [&str; 4] = ["forced", "sdh", "cc", "default"];
+const MOVIE_UNASSOCIATED_STEMS: [&str; 14] = [
+    "movie",
+    "poster",
+    "fanart",
+    "backdrop",
+    "folder",
+    "banner",
+    "thumb",
+    "clearart",
+    "logo",
+    "clearlogo",
+    "landscape",
+    "disc",
+    "discart",
+    "keyart",
+];
 
 pub(super) struct Request {
     pub media: MediaDomain,
@@ -40,6 +56,8 @@ pub(super) struct Request {
     /// The space that a copy must leave free in the library, unless the policy skips the check.
     pub reserve: Option<u64>,
     pub operation: String,
+    /// Optional `(chmod_folder, chown_group)` applied to newly placed extra files when enabled.
+    pub permissions: Option<(String, Option<String>)>,
 }
 #[derive(Debug, PartialEq, Eq)]
 struct Extra {
@@ -49,6 +67,9 @@ struct Extra {
     /// What follows the video's name: empty, or language and flag tags with a leading dot.
     suffix: String,
     extension: String,
+    /// True for movie-level unassociated metadata/artwork (`movie.nfo`, `poster.jpg`) whose
+    /// canonical filename is preserved rather than rewritten to the movie video's stem.
+    preserve_name: bool,
 }
 
 fn text(path: &Path) -> Result<&str> {
@@ -147,7 +168,7 @@ fn find(request: &Request) -> Result<Vec<Extra>> {
         .filter(|other| other.starts_with(&prefix))
         .collect();
     let mut extras = Vec::new();
-    let mut add = |folder: &str, name: &str, suffix: String| {
+    let mut add = |folder: &str, name: &str, suffix: String, preserve_name: bool| {
         let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
         if let Some(extension) = extension.filter(|e| request.extensions.contains(e)) {
             extras.push(Extra {
@@ -155,6 +176,7 @@ fn find(request: &Request) -> Result<Vec<Extra>> {
                 name: name.into(),
                 suffix,
                 extension,
+                preserve_name,
             });
         }
     };
@@ -175,7 +197,13 @@ fn find(request: &Request) -> Result<Vec<Extra>> {
     };
     for name in &files {
         if let Some(suffix) = named(name) {
-            add("", name, suffix);
+            add("", name, suffix, false);
+        } else if request.media == MediaDomain::Movies
+            && sole
+            && let Some((file_stem, _)) = name.rsplit_once('.')
+            && MOVIE_UNASSOCIATED_STEMS.contains(&file_stem.to_ascii_lowercase().as_str())
+        {
+            add("", name, String::new(), true);
         }
     }
     let loose = |name: &str| {
@@ -190,16 +218,21 @@ fn find(request: &Request) -> Result<Vec<Extra>> {
         }
         for name in list(&folder.join(&subtitles), false)? {
             if let Some(suffix) = named(&name) {
-                add(&subtitles, &name, suffix);
+                add(&subtitles, &name, suffix, false);
             } else if sole {
-                add(&subtitles, &name, loose(&name));
+                add(&subtitles, &name, loose(&name), false);
             }
         }
         for inner in list(&folder.join(&subtitles), true)? {
             if inner == stem {
                 let path = format!("{subtitles}/{inner}");
                 for name in list(&folder.join(&path), false)? {
-                    add(&path, &name, named(&name).unwrap_or_else(|| loose(&name)));
+                    add(
+                        &path,
+                        &name,
+                        named(&name).unwrap_or_else(|| loose(&name)),
+                        false,
+                    );
                 }
             }
         }
@@ -320,7 +353,15 @@ fn place(request: &Request, extra: &Extra, library: &File, stem: &str) -> Result
         } else {
             format!(".{number}")
         };
-        let leaf = format!("{stem}{count}{}.{}", extra.suffix, extra.extension);
+        let leaf = if extra.preserve_name {
+            let base = extra
+                .name
+                .rsplit_once('.')
+                .map_or(extra.name.as_str(), |(s, _)| s);
+            format!("{base}{count}.{}", extra.extension)
+        } else {
+            format!("{stem}{count}{}.{}", extra.suffix, extra.extension)
+        };
         match open(library, &leaf) {
             Ok(mut existing) => {
                 if same_file(&source, &existing)? {
@@ -360,6 +401,15 @@ fn place(request: &Request, extra: &Extra, library: &File, stem: &str) -> Result
         };
         match direct {
             Ok(()) => {
+                if let Some((chmod, chown)) = &request.permissions {
+                    super::fs::post::apply_file_permissions(
+                        library,
+                        &leaf,
+                        chmod,
+                        chown.as_deref(),
+                        &request.operation,
+                    );
+                }
                 library.sync_all()?;
                 from.sync_all()?;
                 return Ok(true);
@@ -368,6 +418,15 @@ fn place(request: &Request, extra: &Extra, library: &File, stem: &str) -> Result
             // The transfer is not possible between these folders, so copy as the video does.
             Err(_) => match copy(&source, library, &leaf, &temporary, request.reserve) {
                 Ok(()) => {
+                    if let Some((chmod, chown)) = &request.permissions {
+                        super::fs::post::apply_file_permissions(
+                            library,
+                            &leaf,
+                            chmod,
+                            chown.as_deref(),
+                            &request.operation,
+                        );
+                    }
                     library.sync_all()?;
                     retire()?;
                     return Ok(true);

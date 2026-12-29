@@ -304,7 +304,7 @@ pub(crate) async fn resolve_owned_destination_pin(
         MediaTarget::Episode(id) => {
             let row = c
                 .query(
-                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number,s.year,s.tvdb_id,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
+                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number,s.year,s.tvdb_id,s.imdb_id,s.tmdb_id,s.tvmaze_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
                     [*id],
                 )
                 .await?
@@ -344,10 +344,10 @@ pub(crate) async fn resolve_owned_destination_pin(
                 item: ItemNamingFacts {
                     year: row.get(7)?,
                     tvdb_id: row.get(8)?,
-                    tmdb_id: None,
+                    tmdb_id: row.get(10)?,
                     imdb_id: row.get(9)?,
                 },
-                release: released(evidence, media),
+                release: released(evidence, media).with_tvmaze_id(row.get(11)?),
             };
             let parsed = render::parse(field, &template)
                 .map_err(|_| scan_failure(field, "invalid_template"))?;
@@ -379,7 +379,7 @@ pub(crate) async fn resolve_owned_destination_pin(
             };
             let row = c
                 .query(
-                    "SELECT d.title,d.year,d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+                    "SELECT d.title,d.year,d.tmdb_id,d.imdb_id,d.certification,(SELECT c.title FROM movie_collection_members cm JOIN movie_collections c ON c.id=cm.collection_id WHERE cm.metadata_id=d.id ORDER BY c.id LIMIT 1) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
                     [*id],
                 )
                 .await?
@@ -400,6 +400,8 @@ pub(crate) async fn resolve_owned_destination_pin(
                 movie_title: row.get(0)?,
                 release_year: row.get(1)?,
                 edition: edition.map(str::to_owned),
+                certification: row.get(4)?,
+                collection: row.get(5)?,
                 quality_title: quality_title(c, "movies", quality_id).await?,
                 revision: Some(revision.clone()),
                 item: ItemNamingFacts {
@@ -638,7 +640,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
     let encoded = serde_json::to_string(&ids).map_err(|_| internal("episode_ids_encoding"))?;
-    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type,s.year,s.tvdb_id,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
+    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type,s.year,s.tvdb_id,s.imdb_id,s.tmdb_id,s.tvmaze_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
     const MAX_SET_FACT_BYTES: usize = 64 * 1024 * 1024;
     let mut fact_bytes = 0usize;
     let mut members = Vec::with_capacity(ids.len());
@@ -646,6 +648,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
     let mut series_title = None;
     let mut series_type = None;
     let mut item = ItemNamingFacts::default();
+    let mut tvmaze_id = None;
     while let Some(row) = rows.next().await? {
         let current: i64 = row.get(1)?;
         if owner.is_some_and(|id| id != current) {
@@ -657,9 +660,10 @@ pub(crate) async fn preview_episode_set_destination_pin(
         item = ItemNamingFacts {
             year: row.get(9)?,
             tvdb_id: row.get(10)?,
-            tmdb_id: None,
+            tmdb_id: row.get(12)?,
             imdb_id: row.get(11)?,
         };
+        tvmaze_id = row.get(13)?;
         let member = EpisodeMemberNamingFacts {
             episode_id: row.get(0)?,
             season: row.get(2)?,
@@ -747,7 +751,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
         revision: Some(revision.clone()),
         custom_formats,
         item,
-        release: released(evidence, media),
+        release: released(evidence, media).with_tvmaze_id(tvmaze_id),
     };
     let parsed =
         render::parse(field, &template).map_err(|_| scan_failure(field, "invalid_template"))?;

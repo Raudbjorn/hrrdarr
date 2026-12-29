@@ -1,6 +1,7 @@
-//! Initial manual imports and receipt-bound singleton replacements with durable recovery.
+//! Initial manual imports, manual replacements, multi-episode manual imports, and receipt-bound replacements with durable recovery.
 mod extras;
 mod fs;
+mod manual;
 mod owned;
 pub(crate) mod probe;
 mod recycle;
@@ -383,30 +384,31 @@ pub struct ManualImportRequest {
     pub destination: String,
 }
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ExtendedManualImportRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quality_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub languages: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub episode_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub replace: bool,
+    pub target: MediaTarget,
+    pub source: String,
+    pub mode: Mode,
+    pub destination: String,
+}
+#[derive(Debug, Deserialize, Serialize, TS)]
 #[serde(untagged)]
 pub enum ImportInput {
     Typed(ManualImportRequest),
+    Extended(ExtendedManualImportRequest),
     Legacy(ImportRequest),
-}
-impl ImportInput {
-    fn request(self) -> Result<ManualImportRequest> {
-        match self {
-            Self::Typed(r) => Ok(r),
-            Self::Legacy(r) => Ok(ManualImportRequest {
-                quality_id: None,
-                languages: None,
-                target: MediaTarget::Episode(r.episode_id),
-                source: r.source,
-                destination: r.destination,
-                mode: match r.mode.as_str() {
-                    "copy" => Mode::Copy,
-                    "move" => Mode::Move,
-                    "hardlink" => Mode::Hardlink,
-                    _ => return Err(Error::bad("Mode must be copy, move or hardlink")),
-                },
-            }),
-        }
-    }
 }
 struct Record {
     id: String,
@@ -524,7 +526,16 @@ async fn destination_free(c: &Connection, path: &str) -> Result<()> {
 }
 /// Names what is wrong with a destination the user typed. The plan repeats the path checks with
 /// pinned directories; its errors describe a change after the preview, not a wrong choice.
-async fn destination_usable(c: &Connection, root: &str, req: &ManualImportRequest) -> Result<()> {
+/// When a title lives under a registered root folder and its title/destination folder is absent,
+/// safely creates the missing folder below that root (never creating or escaping the root).
+async fn destination_usable(
+    c: &Connection,
+    root: &str,
+    req: &manual::ParsedRequest,
+    same_path: bool,
+    library: Option<owned::LibraryRoot>,
+    policy: &crate::import_policy::Policy,
+) -> Result<()> {
     use std::path::Path;
     fs::validate_path(&req.destination)?;
     let destination = Path::new(&req.destination);
@@ -575,14 +586,54 @@ async fn destination_usable(c: &Connection, root: &str, req: &ManualImportReques
             "The destination must keep the source's file extension",
         ));
     }
-    let (root, path) = (root.to_owned(), req.destination.clone());
+    let (root, source, path) = (root.to_owned(), req.source.clone(), req.destination.clone());
+    let apply_perms = policy.set_permissions_linux;
+    let chmod_folder = policy.chmod_folder.clone();
+    let chown_group = policy.chown_group.clone();
     blocking(move || {
         let missing = |path: &Path| {
             std::fs::symlink_metadata(path)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         };
         let path = Path::new(&path);
-        if missing(Path::new(&root)) {
+        if let Some(lib) = library {
+            if let Some(parent) = path.parent()
+                && missing(parent)
+            {
+                // Do not create destination folders when the source itself is absent or invalid.
+                let source_ok = std::fs::symlink_metadata(&source)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+                if !source_ok {
+                    return Err(Error::conflict(
+                        "filesystem_error",
+                        "Source file is missing or invalid; title folder was not created",
+                    )
+                    .at(PathRole::Source));
+                }
+                let parent_str = parent.to_str().ok_or_else(|| {
+                    Error::conflict(
+                        "destination_folder_missing",
+                        "The destination's folder path is invalid",
+                    )
+                })?;
+                fs::create_title_folder(&lib, parent_str)?;
+                if apply_perms {
+                    fs::post::apply_created_folder_permissions(
+                        &lib.path,
+                        parent_str,
+                        &chmod_folder,
+                        chown_group.as_deref(),
+                    );
+                }
+            }
+            if !same_path && !missing(path) {
+                return Err(Error::conflict(
+                    "destination_exists",
+                    "A file or folder already exists at the destination",
+                ));
+            }
+            Ok(())
+        } else if missing(Path::new(&root)) {
             Err(Error::conflict(
                 "title_folder_missing",
                 "The title's folder does not exist; create it or correct the title's path",
@@ -592,7 +643,7 @@ async fn destination_usable(c: &Connection, root: &str, req: &ManualImportReques
                 "destination_folder_missing",
                 "The destination's folder does not exist; create it first",
             ))
-        } else if !missing(path) {
+        } else if !same_path && !missing(path) {
             Err(Error::conflict(
                 "destination_exists",
                 "A file or folder already exists at the destination",
@@ -664,6 +715,7 @@ async fn committed_owner(c: &Connection, opid: &str, t: &MediaTarget, p: &Plan) 
         ));
     }
     scan_owned::committed_members(c, opid).await?;
+    manual::committed_members(c, opid).await?;
     source_unmanaged(c, &p.source).await
 }
 fn json<T: Serialize>(v: &T) -> Result<String> {
@@ -674,7 +726,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation> {
     local(&db)?;
-    let req = input.request()?;
+    let req = manual::ParsedRequest::from_input(input)?;
     let c = db.connect().await?;
     let scope = crate::import_policy::domain(media(&req.target));
     if let Some(id) = req.quality_id
@@ -692,20 +744,67 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     if let Some(ids) = &req.languages {
         crate::media_files::languages(&serde_json::json!(ids), scope).map_err(Error::bad)?;
     }
-    let (owner_id, root, _) = owner(&c, &req.target).await?;
-    destination_free(&c, &req.destination).await?;
+    let state = manual::inspect_target(&c, &req).await?;
+    let old_pairs: Vec<(i64, String)> = state
+        .old_records
+        .iter()
+        .map(|(fid, p, _)| (*fid, p.clone()))
+        .collect();
+    let same_path_fid = manual::check_destination_availability(
+        &c,
+        &req.target,
+        &req.destination,
+        &state.members,
+        &old_pairs,
+    )
+    .await?;
     source_unmanaged(&c, &req.source).await?;
-    destination_usable(&c, &root, &req).await?;
+    let library = owned::library_root(&c, &req.target, &state.root).await?;
+    let policy = crate::import_policy::read(&c, media(&req.target))
+        .await
+        .map_err(|_| Error::unavailable("import_policy_unavailable"))?;
+    destination_usable(
+        &c,
+        &state.root,
+        &req,
+        same_path_fid.is_some(),
+        library,
+        &policy,
+    )
+    .await?;
     let opid = Uuid::new_v4();
     let text = opid.to_string();
     let sid = text.clone();
+    let owner_id = state.owner_id;
+    let root = state.root.clone();
+    let source = req.source.clone();
+    let destination = req.destination.clone();
+    let mode = req.mode;
+    let old_records = state.old_records.clone();
+    let members = state.members.clone();
+    let old_movie = state.old_movie;
+    let is_multi = req.episode_ids.len() > 1;
     let mut plan = blocking(move || {
-        Plan::preview(owner_id, root, req.source, req.destination, req.mode, &sid)
+        let mut captured = Vec::with_capacity(old_records.len());
+        for (fid, path, metadata) in old_records {
+            let old = fs::OldFile::capture_scan(fid, path, metadata, &root, &sid)?;
+            old.recovery_path()?;
+            captured.push(old);
+        }
+        let same_old = same_path_fid.and_then(|fid| captured.iter().find(|o| o.file_id == fid));
+        let mut plan =
+            Plan::preview_replacement(owner_id, root, source, destination, mode, &sid, same_old)?;
+        if is_multi || !captured.is_empty() {
+            plan.manual_members = members;
+        }
+        plan.manual_old_files = captured;
+        plan.manual_old_movie = old_movie;
+        Ok(plan)
     })
     .await?;
     policy_allows(&c, &req.target, &plan).await?;
     plan.quality_id = req.quality_id;
-    plan.languages = req.languages;
+    plan.languages = req.languages.clone();
     let plan_json = json(&plan)?;
     if plan_json.len() > 16384 {
         return Err(Error::bad("Import plan exceeds the journal limit"));
@@ -713,14 +812,53 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let current = owner(&tx, &req.target).await?;
-    if current.0 != plan.owner_id || current.1 != plan.root {
+    let current = manual::inspect_target(&tx, &req).await?;
+    if current.owner_id != plan.owner_id
+        || current.root != plan.root
+        || current.old_movie != plan.manual_old_movie
+        || (!plan.manual_members.is_empty() && current.members != plan.manual_members)
+    {
         tx.rollback().await?;
         return Err(Error::conflict(
             "target_changed",
             "Library path or ownership changed during preview",
         ));
     }
+    if current.old_records.len() != plan.manual_old_files.len()
+        || plan.manual_old_files.iter().any(|old| {
+            !current.old_records.iter().any(|(fid, path, meta)| {
+                *fid == old.file_id && *path == old.path && *meta == old.metadata
+            })
+        })
+    {
+        tx.rollback().await?;
+        return Err(Error::conflict(
+            "target_changed",
+            "Original file metadata changed during preview",
+        ));
+    }
+    let current_pairs: Vec<(i64, String)> = current
+        .old_records
+        .iter()
+        .map(|(fid, p, _)| (*fid, p.clone()))
+        .collect();
+    if manual::check_destination_availability(
+        &tx,
+        &req.target,
+        &plan.destination,
+        &current.members,
+        &current_pairs,
+    )
+    .await?
+        != same_path_fid
+    {
+        tx.rollback().await?;
+        return Err(Error::conflict(
+            "target_changed",
+            "Destination availability changed during preview",
+        ));
+    }
+    source_unmanaged(&tx, &plan.source).await?;
     let (domain, episode, movie) = target(&req.target);
     tx.execute("INSERT INTO operations(id,media_type,episode_id,movie_id,source,mode,destination,status,message) VALUES(?,?,?,?,?,?,?,'preview','Manual import preview')",params![text.clone(),domain,episode,movie,plan.source.clone(),plan.mode.name(),plan.destination.clone()]).await?;
     tx.execute(
@@ -728,6 +866,15 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
         params![text.clone(), plan_json],
     )
     .await?;
+    if req.episode_ids.len() > 1 {
+        for ep_id in &req.episode_ids {
+            tx.execute(
+                "INSERT INTO operation_episodes(operation_id,episode_id)VALUES(?,?)",
+                params![text.clone(), *ep_id],
+            )
+            .await?;
+        }
+    }
     tx.commit().await?;
     status(db, &text).await
 }
@@ -851,6 +998,9 @@ async fn import_extras(
             .map_err(|_| Error::internal())?
             .and_then(|bytes| bytes.try_into().ok()),
         operation: opid.to_owned(),
+        permissions: policy
+            .set_permissions_linux
+            .then(|| (policy.chmod_folder.clone(), policy.chown_group.clone())),
     };
     let (p, s) = (plan.clone(), stage.clone());
     leased(lease, move || {
@@ -1317,13 +1467,19 @@ async fn run(db: Arc<Database>, opid: &str, lease: &Arc<Permit>) -> Result<Opera
             error.started_attempt = true;
             error.boundary(PathBoundary::Precommit)
         });
-    if outcome.is_err()
-        && let Err(error) = owned::restore_uncommitted(&db, opid, lease).await
-    {
-        eprintln!(
-            "event=import_restore_failed operation_id={} code={} diagnostic={:?}",
-            opid, error.code, error.diagnostic
-        );
+    if outcome.is_err() {
+        if let Err(error) = owned::restore_uncommitted(&db, opid, lease).await {
+            eprintln!(
+                "event=import_restore_failed operation_id={} code={} diagnostic={:?}",
+                opid, error.code, error.diagnostic
+            );
+        }
+        if let Err(error) = manual::restore_uncommitted(&db, opid, lease).await {
+            eprintln!(
+                "event=manual_import_restore_failed operation_id={} code={} diagnostic={:?}",
+                opid, error.code, error.diagnostic
+            );
+        }
     }
     outcome
 }
@@ -1427,8 +1583,12 @@ async fn run_inner(
     let same_path = matches!(rec.phase.as_str(), "staged" | "published")
         && owned::verify_originals(&c, opid, &plan, lease).await?;
     if same_path {
-        owned::before(&c, opid, &rec.target).await?;
-        owned::install(&c, opid, &rec.target, &plan, &stage, lease).await?;
+        if scan_owned::is_scan(&c, opid).await? || owned::facts(&c, opid).await?.is_some() {
+            owned::before(&c, opid, &rec.target).await?;
+            owned::install(&c, opid, &rec.target, &plan, &stage, lease).await?;
+        } else {
+            manual::install(&c, opid, &rec.target, &plan, &mut stage, lease).await?;
+        }
     }
     if rec.phase == "staged" {
         let own = owned::before(&c, opid, &rec.target).await?;
@@ -1486,14 +1646,138 @@ async fn run_inner(
         recycle::settle(&c, opid, &rec.target, &plan, &stage, lease)
             .await
             .map_err(|e| e.boundary(PathBoundary::Cleanup))?;
+        committed_owner(&c, opid, &rec.target, &plan).await?;
+        manual::retire(&c, opid, &rec.target, &plan, &mut stage, lease)
+            .await
+            .map_err(|e| e.boundary(PathBoundary::Cleanup))?;
         let p = plan.clone();
         let s = stage.clone();
         leased(lease, move || p.cleanup(&s))
             .await
             .map_err(|e| e.boundary(PathBoundary::Cleanup))?;
         checkpoint(&c, opid, "complete", Some(&stage)).await?;
+        apply_post_import_policy(&c, opid, &rec.target, &plan, lease).await?;
     }
     status(db, opid).await
+}
+
+async fn resolve_file_date(
+    c: &Connection,
+    target: &MediaTarget,
+    policy: crate::import_policy::FileDate,
+) -> Result<Option<i64>> {
+    use crate::import_policy::FileDate;
+    match (target, policy) {
+        (_, FileDate::None) => Ok(None),
+        (MediaTarget::Episode(ep_id), FileDate::LocalAirDate | FileDate::UtcAirDate) => {
+            let Some(row) = c
+                .query(
+                    "SELECT air_date,air_date_utc FROM episodes WHERE id=?",
+                    [*ep_id],
+                )
+                .await?
+                .next()
+                .await?
+            else {
+                return Ok(None);
+            };
+            let air_date: Option<String> = row.get(0)?;
+            let air_date_utc: Option<String> = row.get(1)?;
+            Ok(match policy {
+                FileDate::LocalAirDate => air_date
+                    .as_deref()
+                    .and_then(|s| fs::post::parse_file_date_timestamp(s, true))
+                    .or_else(|| {
+                        air_date_utc
+                            .as_deref()
+                            .and_then(|s| fs::post::parse_file_date_timestamp(s, false))
+                    }),
+                FileDate::UtcAirDate => air_date_utc
+                    .as_deref()
+                    .and_then(|s| fs::post::parse_file_date_timestamp(s, false))
+                    .or_else(|| {
+                        air_date
+                            .as_deref()
+                            .and_then(|s| fs::post::parse_file_date_timestamp(s, false))
+                    }),
+                _ => None,
+            })
+        }
+        (MediaTarget::Movie(movie_id), FileDate::Cinemas | FileDate::Release) => {
+            let Some(row) = c
+                .query(
+                    "SELECT mm.in_cinemas,mm.digital_release,mm.physical_release FROM movies m JOIN movie_metadata mm ON mm.id=m.metadata_id WHERE m.id=?",
+                    [*movie_id],
+                )
+                .await?
+                .next()
+                .await?
+            else {
+                return Ok(None);
+            };
+            let in_cinemas: Option<String> = row.get(0)?;
+            let digital: Option<String> = row.get(1)?;
+            let physical: Option<String> = row.get(2)?;
+            Ok(match policy {
+                FileDate::Cinemas => in_cinemas
+                    .as_deref()
+                    .and_then(|s| fs::post::parse_file_date_timestamp(s, false)),
+                FileDate::Release => {
+                    let d = digital
+                        .as_deref()
+                        .and_then(|s| fs::post::parse_file_date_timestamp(s, false));
+                    let p = physical
+                        .as_deref()
+                        .and_then(|s| fs::post::parse_file_date_timestamp(s, false));
+                    match (d, p) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    }
+                }
+                _ => None,
+            })
+        }
+        _ => Ok(None),
+    }
+}
+
+async fn apply_post_import_policy(
+    c: &Connection,
+    opid: &str,
+    target: &MediaTarget,
+    plan: &Plan,
+    lease: &Arc<Permit>,
+) -> Result<()> {
+    let Ok(policy) = crate::import_policy::read(c, media(target)).await else {
+        return Ok(());
+    };
+    let apply_perms = policy.set_permissions_linux;
+    let file_date = resolve_file_date(c, target, policy.file_date).await?;
+    if !apply_perms && file_date.is_none() {
+        return Ok(());
+    }
+    let root = plan.root.clone();
+    let destination = plan.destination.clone();
+    let chmod_folder = policy.chmod_folder;
+    let chown_group = policy.chown_group;
+    let op = opid.to_owned();
+    leased(lease, move || {
+        if apply_perms {
+            fs::post::apply_permissions(
+                &root,
+                &destination,
+                &chmod_folder,
+                chown_group.as_deref(),
+                &op,
+            );
+        }
+        if let Some(ts) = file_date {
+            fs::post::apply_file_date(&destination, ts, &op);
+        }
+        Ok(())
+    })
+    .await
 }
 fn audio_languages(info: Option<&str>, tv: bool) -> Option<Vec<i32>> {
     let fields: serde_json::Value = serde_json::from_str(info?).ok()?;
@@ -1533,23 +1817,40 @@ async fn commit(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let outcome=async {
-        let (owner_id,root,season)=owned::before(&tx,opid,t).await?;let facts=owned::facts(&tx,opid).await?;let old_id=facts.as_ref().and_then(|f|f.old.as_ref()).map(|o|o.file_id);if owner_id!=plan.owner_id || root!=plan.root{return Err(Error::conflict("target_changed","Library ownership changed before commit"));}
+        let (owner_id,root,season)=owned::before(&tx,opid,t).await?;let facts=owned::facts(&tx,opid).await?;let old_id=facts.as_ref().and_then(|f|f.old.as_ref()).map(|o|o.file_id).or(plan.manual_old_movie);if owner_id!=plan.owner_id || root!=plan.root{return Err(Error::conflict("target_changed","Library ownership changed before commit"));}
         owned::available(&tx,opid,t,plan).await?;
-        let same_path=facts.as_ref().and_then(|f|f.old.as_ref()).is_some_and(|o|o.path==plan.destination);
-        let mut expected_old=old_id;
-        if same_path && matches!(t,MediaTarget::Episode(_)) {
-            let old=facts.as_ref().and_then(|f|f.old.as_ref()).ok_or_else(Error::internal)?;
-            if tx.execute("UPDATE episodes SET episode_file_id=NULL WHERE id=? AND episode_file_id=?",params![id(t),old.file_id]).await?!=1{return Err(Error::conflict("target_changed","Episode association changed"));}
+        let same_path_old=facts.as_ref().and_then(|f|f.old.as_ref()).filter(|o|o.path==plan.destination).or_else(||manual::same_path_old(plan));
+        let mut tv_members: Vec<(i64, Option<i64>)> = match t {
+            MediaTarget::Episode(ep) => {
+                if facts.is_none() && !plan.manual_members.is_empty() {
+                    plan.manual_members.clone()
+                } else {
+                    vec![(*ep, old_id)]
+                }
+            }
+            MediaTarget::Movie(_) => Vec::new(),
+        };
+        if let Some(old) = same_path_old
+            && matches!(t, MediaTarget::Episode(_))
+        {
+            for (ep_id, expected) in &mut tv_members {
+                if *expected == Some(old.file_id) {
+                    if tx.execute("UPDATE episodes SET episode_file_id=NULL WHERE id=? AND episode_file_id=?",params![*ep_id,old.file_id]).await?!=1{return Err(Error::conflict("target_changed","Episode association changed"));}
+                    *expected = None;
+                }
+            }
             if tx.execute("UPDATE episode_files SET path=? WHERE id=? AND path=?",params![old.recovery_path()?,old.file_id,old.path.clone()]).await?!=1{return Err(Error::conflict("target_changed","Old file path changed"));}
-            expected_old=None;
         }
         let size=i64::try_from(stage.size()).map_err(|_|Error::internal())?;
         let (domain,episode,movie)=target(t);
         let (file_episode,file_movie)=match t {
-            MediaTarget::Episode(episode)=>{
+            MediaTarget::Episode(_)=>{
                 tx.execute(&crate::db::resource_ids::insert_sql("episode_files", "series_id,path", "?,?"),params![owner_id,plan.destination.clone()]).await?;let fid=tx.last_insert_rowid();
                 tx.execute("INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,season_number)VALUES('tv',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?)",params![fid,size,season]).await?;
-                if tx.execute("UPDATE episodes SET episode_file_id=? WHERE id=? AND episode_file_id IS ?",params![fid,*episode,expected_old]).await?!=1{return Err(Error::conflict("target_changed","Episode association changed"));}(Some(fid),None)
+                for (ep_id, expected) in &tv_members {
+                    if tx.execute("UPDATE episodes SET episode_file_id=? WHERE id=? AND episode_file_id IS ?",params![fid,*ep_id,*expected]).await?!=1{return Err(Error::conflict("target_changed","Episode association changed"));}
+                }
+                (Some(fid),None)
             },MediaTarget::Movie(movie)=>{
                 let fid=if let Some(old)=old_id {tx.execute(crate::metadata_consumers::sidecars::RETIRE_REPLACED_MOVIE_FILE,params![old,plan.destination.clone()]).await?;tx.execute("UPDATE movie_files SET path=?,edition=NULL WHERE id=? AND movie_id=?",params![plan.destination.clone(),old,*movie]).await?;tx.execute("DELETE FROM file_metadata WHERE movie_file_id=?",[old]).await?;old}else{tx.execute(&crate::db::resource_ids::insert_sql("movie_files", "movie_id,path", "?,?"),params![*movie,plan.destination.clone()]).await?;tx.last_insert_rowid()};
                 tx.execute("INSERT INTO file_metadata(media_type,movie_file_id,size,date_added,original_file_path)VALUES('movies',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?)",params![fid,size,plan.source.clone()]).await?;(None,Some(fid))
@@ -1581,6 +1882,25 @@ async fn commit(
             tx.execute(&format!("UPDATE file_metadata SET quality_id=coalesce(?,quality_id),revision_json=coalesce(revision_json,?),languages_json=coalesce(?,languages_json),media_info_json=? WHERE media_type=? AND {column}=?"),params![plan.quality_id,revision,languages,info,scope,fid]).await?;
         }
         tx.execute("INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)VALUES(?,?,?,?,?,?,?,?,?,?)",params![opid,domain,episode,movie,file_episode,file_movie,plan.source.clone(),plan.destination.clone(),size,stage.sha256.clone().ok_or_else(Error::internal)?]).await?;
+        if let Some(fid) = file_episode
+            && tx
+                .query(
+                    "SELECT 1 FROM operation_episodes WHERE operation_id=? LIMIT 1",
+                    [opid],
+                )
+                .await?
+                .next()
+                .await?
+                .is_some()
+        {
+            for (ep_id, _) in &tv_members {
+                tx.execute(
+                    "INSERT INTO import_history_episodes(operation_id,episode_id,episode_file_id)VALUES(?,?,?)",
+                    params![opid, *ep_id, fid],
+                )
+                .await?;
+            }
+        }
         crate::notifications::events::import::capture(&tx,opid).await?;
         tx.execute("UPDATE import_journal SET phase='committed',error_code=NULL,updated_at=CURRENT_TIMESTAMP WHERE operation_id=?",[opid]).await?;
         tx.execute("UPDATE operations SET status='committed' WHERE id=?",[opid]).await?;diagnostic_changed(&tx,opid,crate::health::PathDiagnosticChange::Progress).await?;Ok(())

@@ -1,5 +1,11 @@
-//! Durable series-wide file deletion command scaffold (cmd.009 DeleteSeriesFilesCommand).
+//! Durable series-wide file deletion command (cmd.009 DeleteSeriesFilesCommand).
+//! Deletes every active episode file belonging to the series through the journaled file
+//! deletion engine while retaining the series, seasons, and episode records.
 use super::*;
+use crate::recycle_bin::{
+    self,
+    deletion::{self, Mode},
+};
 use libsql::{Row, params::IntoParams};
 type Db = State<Arc<Database>>;
 type Q = std::result::Result<Query<Empty>, QueryRejection>;
@@ -99,7 +105,8 @@ async fn detail(State(db): Db, Path(id): Path<String>, q: Q) -> Result<Json<Comm
 }
 pub(super) async fn recover(c: &Connection, at: i64, code: &str) -> Result<()> {
     let sql = "UPDATE series_file_delete_commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'";
-    c.execute(sql, params![at, at, code]).await?;
+    c.execute(sql, params![at, at, normalize_code(code)])
+        .await?;
     Ok(())
 }
 pub(super) async fn claim(c: &Connection, id: Uuid, at: i64) -> Result<CommandResponse> {
@@ -107,12 +114,161 @@ pub(super) async fn claim(c: &Connection, id: Uuid, at: i64) -> Result<CommandRe
     c.execute(sql, params![at, id.to_string()]).await?;
     read(c, id).await
 }
+fn normalize_code(code: &str) -> &str {
+    if !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        code
+    } else {
+        "file_delete_failed"
+    }
+}
+fn is_retryable(code: &str) -> bool {
+    matches!(
+        code,
+        "import_busy"
+            | "library_busy"
+            | "file_reserved_by_import"
+            | "file_deletion_pending"
+            | "file_changed"
+            | "recycle_bin_changed"
+            | "recycle_bin_configured"
+            | "recycle_bin_not_configured"
+            | "recycle_bin_storage_error"
+            | "file_delete_internal"
+            | "filesystem_error"
+            | "recycle_source_cleanup_pending"
+            | "file_delete_recovery_pending"
+    )
+}
+async fn settle_succeeded(c: &Connection, id: Uuid, deleted: i64) -> Result<()> {
+    c.execute(
+        "UPDATE series_file_delete_commands SET status='succeeded',completed_at=?,error_code=NULL,files_deleted=? WHERE id=? AND status='running'",
+        params![now()?, deleted, id.to_string()],
+    )
+    .await?;
+    Ok(())
+}
+async fn settle_failed(c: &Connection, id: Uuid, deleted: i64, code: &str) -> Result<()> {
+    c.execute(
+        "UPDATE series_file_delete_commands SET status='failed',completed_at=?,error_code=?,files_deleted=? WHERE id=? AND status='running'",
+        params![now()?, normalize_code(code), deleted, id.to_string()],
+    )
+    .await?;
+    Ok(())
+}
+async fn settle_retry_or_fail(
+    c: &Connection,
+    cmd: &CommandResponse,
+    deleted: i64,
+    code: &str,
+) -> Result<()> {
+    let code = normalize_code(code);
+    let ts = now()?;
+    if cmd.attempts < 3 {
+        let jitter = i64::from(Uuid::new_v4().as_bytes()[0] % 3);
+        let delay = (1i64 << cmd.attempts) + jitter;
+        c.execute(
+            "UPDATE series_file_delete_commands SET status='retry_wait',next_attempt_at=?,error_code=?,files_deleted=? WHERE id=? AND status='running'",
+            params![ts + delay, code, deleted, cmd.id.to_string()],
+        )
+        .await?;
+    } else {
+        settle_failed(c, cmd.id, deleted, code).await?;
+    }
+    Ok(())
+}
+async fn active_file_ids(c: &Connection, series_id: i64) -> Result<Vec<i64>> {
+    let sql = format!(
+        "SELECT f.id FROM episode_files f WHERE f.series_id=?1 AND {} ORDER BY f.id",
+        crate::media_files::active_file_sql("tv")
+    );
+    let mut rows = c.query(&sql, [series_id]).await?;
+    let mut ids = Vec::new();
+    while let Some(r) = rows.next().await? {
+        ids.push(r.get::<i64>(0)?);
+    }
+    Ok(ids)
+}
+async fn current_mode(c: &Connection) -> std::result::Result<Mode, &'static str> {
+    let settings = recycle_bin::read(c, MediaDomain::Tv)
+        .await
+        .map_err(|e| e.code())?;
+    Ok(if settings.path.is_some() {
+        Mode::Recycle
+    } else {
+        Mode::Permanent
+    })
+}
 pub(super) async fn run_one(db: &Arc<Database>, cmd: CommandResponse) -> Result<()> {
     let c = connection(db).await?;
-    let has = one(&c, "SELECT 1 FROM series WHERE id=?", [cmd.series_id]).await?;
-    let (st, ec) = has.map_or(("failed", Some("target_changed")), |_| ("succeeded", None));
-    let sql = "UPDATE series_file_delete_commands SET status=?,completed_at=?,error_code=?,files_deleted=0 WHERE id=? AND status='running'";
-    c.execute(sql, params![st, now()?, ec, cmd.id.to_string()])
-        .await?;
-    Ok(())
+    let mut deleted = cmd.files_deleted;
+    if !db.permits_local_imports() {
+        return settle_failed(&c, cmd.id, deleted, "file_delete_local_ownership_required").await;
+    }
+    if one(&c, "SELECT 1 FROM series WHERE id=?", [cmd.series_id])
+        .await?
+        .is_none()
+    {
+        return settle_failed(&c, cmd.id, deleted, "target_changed").await;
+    }
+    let file_ids = active_file_ids(&c, cmd.series_id).await?;
+    for file_id in file_ids {
+        // Re-check policy per file so recycle-bin changes between files or retries are honored.
+        let mut attempts_for_mode = 0;
+        loop {
+            let mode = match current_mode(&c).await {
+                Ok(mode) => mode,
+                Err(code) => {
+                    return if is_retryable(code) {
+                        settle_retry_or_fail(&c, &cmd, deleted, code).await
+                    } else {
+                        settle_failed(&c, cmd.id, deleted, code).await
+                    };
+                }
+            };
+            match deletion::delete_files(db.clone(), MediaDomain::Tv, vec![file_id], mode).await {
+                Ok(batch) => {
+                    deleted = deleted.saturating_add(batch.deletions.len() as i64);
+                    // Checkpoint progress after each completed file so restart recovery retains it.
+                    c.execute(
+                        "UPDATE series_file_delete_commands SET files_deleted=? WHERE id=? AND status='running'",
+                        params![deleted, cmd.id.to_string()],
+                    )
+                    .await?;
+                    break;
+                }
+                Err(err) => {
+                    let code = err.code();
+                    if code == "file_not_found" {
+                        if one(&c, "SELECT 1 FROM series WHERE id=?", [cmd.series_id])
+                            .await?
+                            .is_none()
+                        {
+                            return settle_failed(&c, cmd.id, deleted, "target_changed").await;
+                        }
+                        break;
+                    }
+                    if matches!(
+                        code,
+                        "recycle_bin_configured"
+                            | "recycle_bin_not_configured"
+                            | "recycle_bin_changed"
+                    ) && attempts_for_mode == 0
+                    {
+                        attempts_for_mode += 1;
+                        continue;
+                    }
+                    if is_retryable(code) {
+                        return settle_retry_or_fail(&c, &cmd, deleted, code).await;
+                    }
+                    return settle_failed(&c, cmd.id, deleted, code).await;
+                }
+            }
+        }
+    }
+    settle_succeeded(&c, cmd.id, deleted).await
 }
