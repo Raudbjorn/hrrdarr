@@ -2180,7 +2180,7 @@ CREATE TABLE rss_candidates (
  active_attempt INTEGER CHECK(active_attempt IS NULL OR (typeof(active_attempt)='integer' AND active_attempt BETWEEN 1 AND 128)),
  selection_strict INTEGER NOT NULL DEFAULT 0 CHECK(typeof(selection_strict)='integer' AND selection_strict IN (0,1)),
  payload_expires_at INTEGER CHECK(payload_expires_at IS NULL OR (typeof(payload_expires_at)='integer' AND payload_expires_at BETWEEN 1800 AND 9007199254740991)), queue_grab_requested INTEGER NOT NULL DEFAULT 0
-    CHECK(queue_grab_requested IN (0,1)),
+    CHECK(queue_grab_requested IN (0,1)), adopt_requested INTEGER NOT NULL DEFAULT 0 CHECK(adopt_requested IN (0,1)),
  UNIQUE(id,series_id),
  CHECK((media_type='tv' AND movie_id IS NULL) OR (media_type='movies' AND series_id IS NULL)),
  CHECK(status NOT IN ('pending','prepared') OR private_payload IS NOT NULL),
@@ -3429,7 +3429,7 @@ CREATE TRIGGER downloaded_scan_child_admit BEFORE INSERT ON downloaded_scan_chil
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') OR (SELECT count(*) FROM json_each(NEW.reasons_json))!=(SELECT count(DISTINCT value) FROM json_each(NEW.reasons_json)) THEN RAISE(ABORT,'invalid scan reason') END;
  SELECT CASE WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE c.command_id!=NEW.command_id AND (c.destination=NEW.destination OR c.source_path=NEW.source_path OR (c.source_dev=NEW.source_dev AND c.source_ino=NEW.source_ino) OR (NEW.movie_id IS NOT NULL AND c.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'scan path or movie already reserved') END;
  SELECT CASE WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM rescan_commands r WHERE r.status IN ('queued','running','retry_wait') AND ((NEW.series_id IS NOT NULL AND r.series_id=NEW.series_id) OR (NEW.movie_id IS NOT NULL AND r.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'scan owner has active rescan') END;
- SELECT CASE WHEN NEW.selected=1 AND NEW.movie_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE r.movie_id=NEW.movie_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan movie has unrelated receipt owner') END;
+ SELECT CASE WHEN NEW.selected=1 AND NEW.movie_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE r.movie_id=NEW.movie_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan movie has unrelated receipt owner') END;
 END;
 CREATE TRIGGER downloaded_scan_child_episodes_live_target BEFORE INSERT ON downloaded_scan_child_episodes
  WHEN (NEW.series_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series t WHERE t.id=NEW.series_id))
@@ -3478,7 +3478,7 @@ CREATE TRIGGER downloaded_scan_member_admit BEFORE INSERT ON downloaded_scan_chi
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id JOIN episodes e ON e.id=NEW.episode_id WHERE c.id=NEW.child_id AND c.command_id=NEW.command_id AND c.selected=1 AND c.series_id=NEW.series_id AND e.series_id=NEW.series_id AND e.episode_file_id IS NEW.expected_old_episode_file_id AND p.status='running' AND p.inventory_revision=0 AND p.cancel_requested=0) THEN RAISE(ABORT,'invalid scan episode membership') END;
  SELECT CASE WHEN (SELECT count(*) FROM downloaded_scan_child_episodes WHERE command_id=NEW.command_id)>=20000 THEN RAISE(ABORT,'scan membership capacity reached') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN downloaded_scan_reserved_children c ON c.id=m.child_id WHERE m.episode_id=NEW.episode_id AND m.command_id!=NEW.command_id) THEN RAISE(ABORT,'scan episode already reserved') END;
- SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN rss_candidates r ON r.id=e.candidate_id JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE e.episode_id=NEW.episode_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan episode has unrelated receipt owner') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN rss_candidates r ON r.id=e.candidate_id JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE e.episode_id=NEW.episode_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan episode has unrelated receipt owner') END;
 END;
 CREATE TRIGGER downloaded_scan_member_immutable BEFORE UPDATE ON downloaded_scan_child_episodes
 WHEN 1
@@ -5453,11 +5453,15 @@ CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
    AND NEW.active_attempt IS OLD.active_attempt AND NEW.observed_hash IS NOT NULL
    AND NEW.error_code IS NULL AND NEW.not_before IS NULL
    AND (EXISTS(SELECT 1 FROM rss_add_dispatches d WHERE d.candidate_id=OLD.id AND d.client_id=OLD.client_id AND d.client_revision=OLD.client_revision)
-    OR EXISTS(SELECT 1 FROM providers p WHERE p.id=OLD.client_id AND p.implementation IN ('torrentblackhole','usenetblackhole','pneumatic'))))
+    OR EXISTS(SELECT 1 FROM providers p WHERE p.id=OLD.client_id AND p.implementation IN ('torrentblackhole','usenetblackhole','pneumatic'))
+    OR OLD.adopt_requested=1))
+ OR (OLD.status='needs_attention' AND NEW.command_id IS OLD.command_id AND NEW.client_id IS OLD.client_id
+   AND NEW.client_revision IS OLD.client_revision AND NEW.active_attempt IS OLD.active_attempt AND NEW.observed_hash IS OLD.observed_hash
+   AND ((NEW.status='reconciling' AND NEW.adopt_requested=1) OR (NEW.status='cancelled' AND json_extract(NEW.decision_reasons_json,'$[0]') IS 'released_by_user')))
  ) THEN RAISE(ABORT,'invalid RSS candidate transition') END;
  SELECT CASE WHEN OLD.status!='pending' AND (NEW.series_id IS NOT OLD.series_id OR NEW.movie_id IS NOT OLD.movie_id OR (NEW.submission_identity_json IS NOT OLD.submission_identity_json AND NOT (NEW.status='pending' AND NEW.submission_identity_json IS NULL AND EXISTS(SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=OLD.id AND a.ordinal=OLD.active_attempt AND a.state='definitely_not_submitted')))) THEN RAISE(ABORT,'prepared RSS target is immutable') END;
  SELECT CASE WHEN NEW.private_payload IS NOT OLD.private_payload AND NOT (NEW.private_payload IS NULL AND ((OLD.status='prepared' AND NEW.status='submitting') OR NEW.status IN ('rejected','cancelled') OR (OLD.selection_kind!='legacy_fixed' AND NEW.status IN ('observed','reconciling','needs_attention')))) THEN RAISE(ABORT,'RSS payload is immutable until dispatch') END;
- SELECT CASE WHEN NEW.attempts!=OLD.attempts+CASE WHEN NEW.status='reconciling' AND OLD.status IN ('submitting','reconciling') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid reconciliation attempt counter') END;
+ SELECT CASE WHEN NEW.attempts!=OLD.attempts+CASE WHEN NEW.status='reconciling' AND OLD.status IN ('submitting','reconciling') THEN 1 WHEN NEW.status='reconciling' AND OLD.status='needs_attention' AND OLD.attempts=0 THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid reconciliation attempt counter') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.decision_reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') THEN RAISE(ABORT,'invalid decision reason') END;
  SELECT CASE WHEN NEW.status='prepared' AND ((NEW.media_type='tv' AND NOT EXISTS(SELECT 1 FROM rss_candidate_episodes WHERE candidate_id=NEW.id)) OR (NEW.media_type='movies' AND EXISTS(SELECT 1 FROM rss_candidate_episodes WHERE candidate_id=NEW.id))) THEN RAISE(ABORT,'unsupported dispatch target membership') END;
  SELECT CASE WHEN NEW.status='prepared' AND NEW.media_type='tv' AND NEW.search_result_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id JOIN rss_candidate_episodes e ON e.candidate_id=NEW.id AND e.episode_id=c.requested_episode_id WHERE o.id=NEW.search_result_id) THEN RAISE(ABORT,'episode differs from requested search target') END;
@@ -5544,6 +5548,8 @@ WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c JOIN rss_client_attempts a ON a.c
    AND c.selection_kind='legacy_fixed' AND c.status='rejected'
    AND c.error_code IN ('provider_changed','storage_error')
    AND json_extract(c.decision_reasons_json,'$[0]')='not_submitted')
+ AND NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=OLD.candidate_id AND c.client_id=OLD.client_id
+   AND c.status='cancelled' AND json_extract(c.decision_reasons_json,'$[0]') IS 'released_by_user')
  -- A given-up download hands its job over when the same release is grabbed again.
  AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=OLD.candidate_id
    AND f.allowed_at IS NOT NULL)

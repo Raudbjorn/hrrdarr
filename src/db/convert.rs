@@ -351,7 +351,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             // Early PR #32 deliveries predate 0129 and cannot prove an outage.
             "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
-            "rss_candidates" => &["queue_grab_requested"],
+            // 0252 adopts a download its client never confirmed only when asked.
+            "rss_candidates" => &["queue_grab_requested", "adopt_requested"],
             // 0249 records only consent given after it.
             "download_processing" => &["import_anyway"],
             "search_commands" => &["dispatch_completed_at"],

@@ -2657,8 +2657,19 @@ pub struct SubmissionIdentity {
     // the client's own task configuration is the only place it can be applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) freebox_stop_ratio: Option<u32>,
+    /// The user said that the download is theirs, so later edits of the client no longer matter.
+    #[serde(skip)]
+    adopted: bool,
 }
 impl SubmissionIdentity {
+    /// Look the download up with the current settings of the client.
+    pub(crate) fn adopt(&mut self) {
+        self.adopted = true;
+    }
+    /// Whether the client is still set up as it was for the submission, as far as that matters.
+    pub(crate) fn fits(&self, current_fingerprint: &str) -> bool {
+        self.adopted || self.settings_fingerprint == current_fingerprint
+    }
     pub fn target(&self) -> &MediaTarget {
         &self.target
     }
@@ -2689,6 +2700,7 @@ impl SubmissionIdentity {
             payload_sha256,
             freebox_first: None,
             freebox_stop_ratio: None,
+            adopted: false,
         }
     }
     fn validate(&self, settings: &ProviderSettings) -> Result<MediaDomain> {
@@ -2705,7 +2717,7 @@ impl SubmissionIdentity {
         {
             return Err(QbitError::InvalidRequest);
         }
-        if self.settings_fingerprint != settings_fingerprint(settings)? {
+        if !self.fits(&settings_fingerprint(settings)?) {
             return Err(QbitError::ScopeConflict);
         }
         Ok(domain)
@@ -2846,6 +2858,7 @@ pub async fn prepare(
         payload_sha256: digest_hex(&ring::digest::SHA256, payload),
         freebox_first: None,
         freebox_stop_ratio: None,
+        adopted: false,
     };
     Ok(PreparedDownload {
         identity,

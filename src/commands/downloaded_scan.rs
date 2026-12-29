@@ -1601,9 +1601,11 @@ impl From<libsql::Error> for Failure {
         } else if message.contains("reserved")
             || message.contains("active rescan")
             || message.contains("existing transfer")
-            || message.contains("unrelated receipt owner")
         {
             Failure::Retry("scan_target_busy")
+        } else if message.contains("unrelated receipt owner") {
+            // Only the user or the download itself can end this, so waiting a moment is no use.
+            Failure::Fail("scan_target_held_by_download")
         } else {
             Failure::Retry("scan_storage_error")
         }

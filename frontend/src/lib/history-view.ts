@@ -207,7 +207,9 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
     facts: [...extra, ...describeReceipt(event as NativeReceiptEvent)], warnings: [],
   });
   if (event.origin === 'native_grab') return receipt(event.observed_at, 'Seen in the download client');
-  if (event.origin === 'native_failure') return receipt(event.failed_at ?? event.observed_at, 'Failed');
+  if (event.origin === 'native_failure') return event.vanished || event.released
+    ? { ...receipt(event.failed_at ?? event.observed_at, 'Given up'), eventLabel: event.released ? 'Unconfirmed download given up' : 'No longer in the client' }
+    : receipt(event.failed_at ?? event.observed_at, 'Failed');
   if (event.origin === 'native_blocked') {
     const codes = event.reasons.filter(reason => !reason.startsWith('hc021_'));
     return receipt(event.blocked_at, 'Blocked', [fact('Reason', (codes.length ? codes : [event.error_code]).map(releaseReason).join('. '))]);

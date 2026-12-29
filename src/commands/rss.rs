@@ -308,6 +308,10 @@ pub(super) fn router(db: Arc<Database>) -> Router {
             "/api/v1/rss/candidates/{id}",
             get(candidate_detail).delete(delete_candidate),
         )
+        .route(
+            "/api/v1/rss/candidates/{id}/resolve",
+            post(resolve_candidate),
+        )
         .route("/api/v1/rss/schedules", get(schedules).post(save_schedule))
         .route(
             "/api/v1/rss/schedules/{id}",
@@ -496,7 +500,7 @@ struct CapturedRelease {
 const CANDIDATE_IDENTITY: &str = "SELECT id,status,
         search_result_id IS NOT NULL OR EXISTS (
             SELECT 1 FROM release_push_receipts WHERE candidate_id=rss_candidates.id
-        ) AS retained
+        ) OR (status='cancelled' AND json_extract(decision_reasons_json,'$[0]') IS 'released_by_user') AS retained
     FROM rss_candidates
     WHERE indexer_id=?1 AND indexer_revision=?2 AND selection_kind=?3
       AND coalesce(CASE WHEN selection_kind!='default' THEN client_id END,'') =
@@ -577,7 +581,8 @@ async fn insert_captured(
         if expected.is_some() {
             return Err(Error(StatusCode::CONFLICT, "release_already_captured"));
         }
-        // Feed replacement would cascade-delete a push receipt and break UUID replay.
+        // Feed replacement would cascade-delete a push receipt and break UUID replay. A grab that the
+        // user gave up is history, and the client may still have its job.
         if row.get::<bool>(2)?
             || !matches!(row.get::<String>(1)?.as_str(), "rejected" | "cancelled")
         {
@@ -1007,7 +1012,8 @@ async fn candidate_state_in_transaction(
     Ok(())
 }
 
-/// Adopt a download found by this receipt's own identity, if its add was really sent. The
+/// Adopt a download found by this receipt's own identity, if its add was really sent, or if the
+/// user says that it is theirs. The
 /// adapter saw the identity absent just before that send. Client backoff stays untouched: only
 /// `accept_observed` has fresh evidence that the client accepts work.
 async fn confirm_reconciled(c: &Connection, p: &RssCandidate, hash: String) -> Result<bool> {
@@ -1018,7 +1024,7 @@ async fn confirm_reconciled(c: &Connection, p: &RssCandidate, hash: String) -> R
     let outcome = async {
         // A blackhole sends no request; its claim file binds the exact published inode instead.
         let sent = tx.query("SELECT 1 FROM rss_candidates c WHERE c.id=?1 AND c.status='reconciling' AND c.client_id=?2 AND c.client_revision=?3
-            AND (EXISTS(SELECT 1 FROM rss_add_dispatches d WHERE d.candidate_id=c.id AND d.client_id=c.client_id AND d.client_revision=c.client_revision)
+            AND (c.adopt_requested=1 OR EXISTS(SELECT 1 FROM rss_add_dispatches d WHERE d.candidate_id=c.id AND d.client_id=c.client_id AND d.client_revision=c.client_revision)
              OR EXISTS(SELECT 1 FROM providers v WHERE v.id=c.client_id AND v.implementation IN ('torrentblackhole','usenetblackhole','pneumatic')))",
             params![p.id.to_string(), client_id.to_string(), client_revision]).await?.next().await?.is_some();
         if !sent {
@@ -1038,8 +1044,21 @@ async fn confirm_reconciled(c: &Connection, p: &RssCandidate, hash: String) -> R
 async fn reconcile(db: &Database, client: &RefreshClient, work: CandidateWork) -> Result<()> {
     let p = work.public;
     let c = connection(db).await?;
-    let identity = work.identity.ok_or_else(bad)?;
-    let (client_id, client_revision) = p.source.resolved()?;
+    let mut identity = work.identity.ok_or_else(bad)?;
+    let (client_id, mut client_revision) = p.source.resolved()?;
+    // The user asked for this lookup, so the client is used as it is now.
+    if let Some(row) = c
+        .query(
+            "SELECT v.revision FROM rss_candidates r JOIN providers v ON v.id=r.client_id WHERE r.id=? AND r.adopt_requested=1",
+            [p.id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        client_revision = row.get(0)?;
+        identity.adopt();
+    }
     let result = client
         .reconcile_download(&client_id.to_string(), client_revision, &identity)
         .await;
@@ -2109,6 +2128,56 @@ async fn candidate_detail(
         .await?;
     let outcome = public_candidate(&tx, id).await.and_then(bounded);
     finish(tx, outcome).await
+}
+#[derive(Clone, Copy, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UncertainAction {
+    /// The download in the client is this one. Look it up again and import it when it is done.
+    Adopt,
+    /// Give up on it, so that the title can be downloaded again.
+    Release,
+}
+#[derive(Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct UncertainResolution {
+    pub action: UncertainAction,
+}
+/// Settle a submission whose result hrrdarr could not confirm.
+async fn resolve_candidate(
+    State(db): State<Arc<Database>>,
+    Path(id): Path<String>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+    input: std::result::Result<Json<UncertainResolution>, JsonRejection>,
+) -> Result<Json<RssCandidate>> {
+    q.map_err(|_| bad())?;
+    let id = Uuid::parse_str(&id).map_err(|_| bad())?;
+    let action = input.map_err(|_| bad())?.0.action;
+    let c = connection(&db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        if candidate(&tx, id).await?.public.status != "needs_attention" {
+            return Err(conflict());
+        }
+        match action {
+            UncertainAction::Adopt => {
+                let timestamp = now()?;
+                tx.execute("UPDATE rss_candidates SET status='reconciling',adopt_requested=1,attempts=max(attempts,1),error_code='submission_unknown',not_before=?,updated_at=max(updated_at,?) WHERE id=? AND status='needs_attention'",params![timestamp,timestamp,id.to_string()]).await?;
+            }
+            UncertainAction::Release => release_uncertain(&tx, &id.to_string()).await?,
+        }
+        public_candidate(&tx, id).await.and_then(bounded)
+    }
+    .await;
+    finish(tx, outcome).await
+}
+/// End a receipt that needs attention, and forget which job it was. The job itself is not touched.
+pub(super) async fn release_uncertain(c: &Connection, id: &str) -> Result<()> {
+    if c.execute("UPDATE rss_candidates SET status='cancelled',private_payload=NULL,error_code=NULL,decision_reasons_json='[\"released_by_user\"]',not_before=NULL,updated_at=max(updated_at,?) WHERE id=? AND status='needs_attention'",params![now()?,id]).await?==1 {
+        c.execute("DELETE FROM rss_hash_claims WHERE candidate_id=?",[id]).await?;
+    }
+    Ok(())
 }
 async fn delete_candidate(
     State(db): State<Arc<Database>>,

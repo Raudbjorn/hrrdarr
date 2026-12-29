@@ -208,7 +208,11 @@
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.processing === 'blocked' && !item.failed}
-                    <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                    {#if item.import_reasons.includes('downloaded_scan_incomplete')}
+                      <a href={receiptHash(item.receipt_id)}>See its files and continue the import</a>
+                    {:else}
+                      <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                    {/if}
                     {#if refusedByProfile(item.import_reasons)}
                       <button type="button" disabled={disabled || busy || marking} aria-label={`Import ${item.download.name} anyway`} onclick={() => retryImport(snapshot,item,true)}>Import anyway</button>
                     {/if}

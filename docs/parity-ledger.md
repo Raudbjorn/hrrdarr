@@ -725,6 +725,7 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 - Queue rows describe the client state in words, with size and time left, and show the failure reason that SABnzbd, NZBGet and Transmission give ([#322][i322]). See the [client](../tests/providers_suite/sabnzbd_protocol.rs) and [display](../frontend/tests/download-status.test.mjs) tests.
 - A finished download that the profile refuses can be imported anyway, removed, or blocked and replaced, and a manual import of its file releases its title ([#463][i463]). Size limits no longer refuse a release that hrrdarr chose. See the [tests](../tests/download_processing/client_controls.rs) with one mock client.
 - Downloads stay tracked when their client is edited, and are released when it is deleted or a Usenet client gets another address ([#384][i384]). See the [test](../tests/download_processing/client_controls.rs) with one mock client.
+- A receipt that needs attention can be adopted or released on its page, and a released title no longer refuses a folder scan ([#380][i380]). See the [test](../tests/commands_suite/rss_commands.rs).
 [Interactive search](../src/compat_v3/releases.rs) returns 202 with Retry-After while native searches run. Polling can reuse results for 120 seconds. The key includes target identity, indexer revision, owner tags, release and delay revisions, assigned quality profile, size definitions and custom formats. The limits are 32 target/indexer pairs and 500 results. A grab rechecks policy and uses the stored locator. [Migration 0149](../migrations/0149_interactive_client.sql) permits choosing a compatible scoped client on the first interactive selection. Replays return the same receipt and current submission status, including uncertain outcomes. [Push](../src/compat_v3/releases/push.rs) resolves provider IDs or unambiguous names and runs background decisions. [Loopback tests](../tests/v3_contract/releases.rs) under `cargo test --locked --test commands_suite v3_releases` use independent HTTP clients, native readback, cross-mount denials, conflicting replays, policy changes, expiry and an interrupted submission across database reopen.
 
 Controller differences remain explicit. Listing requires a target and uses polling in place of a synchronous, untargeted RSS read. Push requires one configured category and an explicit movie or episode. The adapter omits private locators and some display fields, refuses policy overrides and adds receipt status to distinguish admission from client observation. External application acceptance remains unverified.
@@ -1484,6 +1485,7 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
 [i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
+[i380]: https://github.com/Raudbjorn/hrrdarr/issues/380
 [i381]: https://github.com/Raudbjorn/hrrdarr/issues/381
 [i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398

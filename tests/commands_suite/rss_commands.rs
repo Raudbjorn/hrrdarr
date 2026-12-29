@@ -1302,6 +1302,32 @@ async fn existing_hash_never_becomes_a_trusted_association() {
             alternative.adds.lock().unwrap().is_empty(),
             "preexisting download never authorizes an alternate POST"
         );
+        // The user says that the download is theirs. No lookup has counted an attempt yet.
+        let (_, waiting) = request(
+            &base,
+            "GET",
+            "/api/v1/rss/candidates?status=needs_attention",
+            Value::Null,
+        )
+        .await;
+        for receipt in waiting["items"].as_array().unwrap() {
+            let path = format!("/api/v1/rss/candidates/{}", receipt["id"].as_str().unwrap());
+            let (code, adopted) = request(
+                &base,
+                "POST",
+                &format!("{path}/resolve"),
+                json!({"action":"adopt"}),
+            )
+            .await;
+            assert_eq!(code, 200, "{adopted}");
+            tokio::time::timeout(hang(12), async {
+                while request(&base, "GET", &path, Value::Null).await.1["status"] != "observed" {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the adopted download is tracked");
+        }
         runtime.shutdown().await;
     }
 }

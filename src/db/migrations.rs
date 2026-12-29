@@ -793,4 +793,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "download_client_edits",
         include_str!("../../migrations/0251_download_client_edits.sql"),
     ),
+    (
+        "uncertain_receipts",
+        include_str!("../../migrations/0252_uncertain_receipts.sql"),
+    ),
 ];

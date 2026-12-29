@@ -1014,7 +1014,7 @@ fn validate_identity(
     if identity.version() != 1 || !hex(hash, 40) || !hex(identity.payload_sha256(), 64) {
         return Err(QbitError::InvalidRequest);
     }
-    if identity.settings_fingerprint() != settings_fingerprint(settings)? {
+    if !identity.fits(&settings_fingerprint(settings)?) {
         return Err(QbitError::ScopeConflict);
     }
     Ok((domain, hash.clone()))

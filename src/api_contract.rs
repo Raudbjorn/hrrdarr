@@ -252,6 +252,8 @@ pub fn render() -> String {
         crate::providers::ProviderSearchResult,
         crate::providers::ProviderTestResult,
         crate::providers::WaitingDownloads,
+        crate::commands::rss::UncertainAction,
+        crate::commands::rss::UncertainResolution,
         crate::providers::ProviderDownloadResult,
         crate::providers::ProviderFilesResult,
         crate::providers::qbittorrent::DownloadQuery,

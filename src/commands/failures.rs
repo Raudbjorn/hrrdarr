@@ -29,6 +29,22 @@ macro_rules! reportable_sql {
 }
 pub(super) use reportable_sql;
 
+/// Whether a folder scan keeps a download: it still runs, or an import that it started has not
+/// finished. A scan that is over does not. What it imported is in the library, and the episodes that
+/// it could not import can be downloaded again.
+macro_rules! scan_busy_sql {
+    ($receipt:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=",
+            $receipt,
+            " AND (s.status NOT IN ('succeeded','failed','cancelled')
+             OR EXISTS(SELECT 1 FROM downloaded_scan_children k JOIN import_journal j ON j.operation_id=k.operation_id
+               WHERE k.command_id=s.id AND j.phase NOT IN ('preview','complete'))))"
+        )
+    };
+}
+pub(super) use scan_busy_sql;
+
 /// Both choices are on until one is saved, as upstream. A saved choice survives provider edits.
 async fn read(c: &Connection, id: &str, m: &str) -> Result<DownloadFailurePolicy> {
     let row=c.query(concat!("SELECT p.revision,f.revision,coalesce(f.blocklist,1),coalesce(f.retry,1)
@@ -457,7 +473,11 @@ async fn failed_targets(
     }
     let mut rows = c
         .query(
-            "SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=? ORDER BY episode_id LIMIT ?",
+            // What the pack's own scan imported before it was given up needs no replacement.
+            "SELECT e.episode_id FROM rss_candidate_episodes e WHERE e.candidate_id=?1 AND NOT EXISTS(
+               SELECT 1 FROM downloaded_scan_coverage v JOIN downloaded_scan_commands s ON s.id=v.command_id
+               WHERE s.candidate_id=?1 AND v.episode_id=e.episode_id AND v.credited_operation_id IS NOT NULL)
+             ORDER BY e.episode_id LIMIT ?2",
             params![receipt, MAX_REPLACEMENT_SEARCHES],
         )
         .await?;
@@ -578,16 +598,15 @@ async fn settle(
     Ok(())
 }
 
-/// Downloads that hold a title and whose import has not started. A finished scan that took no file
-/// changes nothing about that.
+/// Downloads that hold a title and are not being imported.
 macro_rules! waiting_sql {
     () => {
-        "r.status='observed'
+        concat!("r.status='observed'
            AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
            AND NOT EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status NOT IN ('blocked','cancelled'))
            AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
-           AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
-             OR EXISTS(SELECT 1 FROM downloaded_scan_children k WHERE k.command_id=s.id AND k.operation_id IS NOT NULL)))"
+           AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)
+           AND NOT ", scan_busy_sql!("r.id"))
     };
 }
 
@@ -595,8 +614,9 @@ macro_rules! waiting_sql {
 pub(crate) async fn waiting(c: &Connection, client: &str) -> libsql::Result<i64> {
     c.query(
         concat!(
-            "SELECT count(*) FROM rss_candidates r WHERE r.client_id=? AND ",
-            waiting_sql!()
+            "SELECT count(*) FROM rss_candidates r WHERE r.client_id=? AND (r.status='needs_attention' OR ",
+            waiting_sql!(),
+            ")"
         ),
         [client],
     )
@@ -630,18 +650,72 @@ pub(crate) async fn release_client(
             receipts.push(row.get::<String>(0)?);
         }
         drop(rows);
-        for receipt in &receipts {
-            give_up(c, receipt, GivenUp::Vanished).await?;
+        let mut released = 0;
+        for receipt in receipts {
+            released += usize::from(give_up(c, &receipt, GivenUp::Vanished).await?);
         }
-        if !receipts.is_empty() {
+        let mut rows = c
+            .query(
+                "SELECT id FROM rss_candidates WHERE client_id=?1 AND (?2 IS NULL OR media_type=?2) AND status='needs_attention'",
+                params![client, media],
+            )
+            .await?;
+        let mut uncertain = vec![];
+        while let Some(row) = rows.next().await? {
+            uncertain.push(row.get::<String>(0)?);
+        }
+        drop(rows);
+        for receipt in uncertain {
+            rss::release_uncertain(c, &receipt).await?;
+            released += 1;
+        }
+        if released > 0 {
             eprintln!(
                 "{}",
-                serde_json::json!({"level":"INFO","event":"client_downloads_released","provider_id":client,"count":receipts.len()})
+                serde_json::json!({"level":"INFO","event":"client_downloads_released","provider_id":client,"count":released})
             );
         }
         Ok::<_, Error>(())
     };
     work.await.map_err(|error| error.0)
+}
+
+/// Release what an import or a grab still owned when its client was removed. Nothing refreshes that
+/// client any more, so nobody else would.
+pub(super) async fn release_orphans(db: &Database) -> Result<()> {
+    let c = connection(db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        let mut rows = tx
+            .query(
+                &concat!(
+                    "SELECT DISTINCT r.client_id,r.media_type FROM rss_candidates r
+                     WHERE r.client_id IS NOT NULL AND r.status IN ('observed','needs_attention')
+                       AND NOT EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=r.client_id AND s.media_type=r.media_type)
+                       AND (r.status='needs_attention' OR (",
+                    waiting_sql!(),
+                    "))"
+                )
+                .replace("('blocked','cancelled')", "('queued','blocked','cancelled')"),
+                (),
+            )
+            .await?;
+        let mut clients = vec![];
+        while let Some(row) = rows.next().await? {
+            clients.push((row.get::<String>(0)?, row.get::<String>(1)?));
+        }
+        drop(rows);
+        for (client, media) in clients {
+            release_client(&tx, &client, Some(&media))
+                .await
+                .map_err(|status| Error(status, "downloads_not_released"))?;
+        }
+        Ok(())
+    }
+    .await;
+    finish(tx, outcome).await
 }
 
 /// Listings in a row, and seconds, that a download must be missing before it is given up. A client
@@ -704,11 +778,12 @@ pub(super) async fn release_vanished(
             [receipt.as_str()],
         )
         .await?;
-        give_up(c, &receipt, GivenUp::Vanished).await?;
-        eprintln!(
-            "{}",
-            serde_json::json!({"level":"INFO","event":"vanished_download_released","receipt_id":receipt,"provider_id":scope.provider_id})
-        );
+        if give_up(c, &receipt, GivenUp::Vanished).await? {
+            eprintln!(
+                "{}",
+                serde_json::json!({"level":"INFO","event":"vanished_download_released","receipt_id":receipt,"provider_id":scope.provider_id})
+            );
+        }
     }
     Ok(())
 }
@@ -744,7 +819,7 @@ pub(super) async fn release_imported(
 ) -> Result<()> {
     let mut rows = c
         .query(
-            "SELECT r.id,r.title,r.observed_hash,coalesce(e.episode_id,0),h.source,h.operation_id
+            concat!("SELECT r.id,r.title,r.observed_hash,coalesce(e.episode_id,0),h.source,h.operation_id
              FROM rss_candidates r LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
              LEFT JOIN import_history h ON h.imported_at>=datetime(r.created_at,'unixepoch')
                AND (h.movie_id=r.movie_id OR h.episode_id=e.episode_id OR h.operation_id IN (
@@ -754,8 +829,8 @@ pub(super) async fn release_imported(
                AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
                AND NOT EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status NOT IN ('blocked','cancelled'))
                AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
-               AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)
-             ORDER BY r.id",
+               AND NOT ", scan_busy_sql!("r.id"), "
+             ORDER BY r.id"),
             params![scope.provider_id.to_string(), domain(scope.media_type)],
         )
         .await?;
@@ -807,8 +882,9 @@ pub(super) async fn reconsider(c: &Connection, receipt: &str) -> Result<()> {
     Ok(())
 }
 
-/// Record a download that will not be imported, and free its target.
-pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) -> Result<()> {
+/// Record a download that will not be imported any further, and free its target. Returns false, and
+/// changes nothing, while an import owns it.
+pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) -> Result<bool> {
     let (vanished, blocklist, search) = match reason {
         GivenUp::Removed { blocklist, search } => (false, blocklist, search),
         GivenUp::Vanished => (true, false, false),
@@ -820,18 +896,17 @@ pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) 
     };
     let id = Uuid::parse_str(receipt).map_err(|_| bad())?;
     if !processing::abandon(c, id).await? {
-        return Ok(());
+        return Ok(false);
     }
     c.execute(
-        "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement,allowed_at,vanished,imported_operation)
+        concat!("INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement,allowed_at,vanished,imported_operation)
          SELECT r.id,?1,?5 IS NULL AND ?4=0,?2,'disabled',CASE ?2 WHEN 0 THEN ?1 END,?4,?5 FROM rss_candidates r
          WHERE r.id=?3 AND r.status='observed'
            AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id)
-           AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
-             OR EXISTS(SELECT 1 FROM downloaded_scan_children k WHERE k.command_id=s.id AND k.operation_id IS NOT NULL)))
+           AND NOT ", scan_busy_sql!("r.id"), "
          ON CONFLICT(candidate_id) DO UPDATE SET blocklisted=max(blocklisted,excluded.blocklisted),
            allowed_at=CASE excluded.blocklisted WHEN 1 THEN NULL ELSE allowed_at END
-         WHERE download_failures.imported_operation IS NULL",
+         WHERE download_failures.imported_operation IS NULL"),
         params![
             now()?,
             i64::from(blocklist),
@@ -855,7 +930,7 @@ pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) 
         .next()
         .await?
     else {
-        return Ok(());
+        return Ok(true);
     };
     let (media_type, target) = match (row.get::<Option<i64>>(3)?, row.get::<Option<i64>>(4)?) {
         (Some(id), None) => (MediaDomain::Movies, MediaTarget::Movie(id)),
@@ -881,7 +956,7 @@ pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) 
                     serde_json::json!({"level":"WARN","event":"replacement_search_skipped","receipt_id":receipt,"reason":code})
                 );
             }
-            result => return result,
+            result => return result.map(|()| true),
         }
     }
     c.execute(
@@ -889,7 +964,7 @@ pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) 
         params![now()?, input.policy_revision, receipt],
     )
     .await?;
-    Ok(())
+    Ok(true)
 }
 
 #[derive(Serialize, ts_rs::TS)]
