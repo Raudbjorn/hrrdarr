@@ -169,7 +169,8 @@ async fn custom_format_upgrade_rollback_domains_bounds_and_reopen() -> Result<()
     }
     for bad in [
         json!([]).to_string(),
-        serde_json::to_string(&vec![json!({}); 65])?,
+        // 0255 raised the limit from 64, so the first refused count moved with it.
+        serde_json::to_string(&vec![json!({}); MAX_SPECIFICATIONS + 1])?,
         format!("[\"{}\"]", "x".repeat(65_536)),
     ] {
         assert!(
@@ -261,6 +262,69 @@ async fn custom_format_upgrade_rollback_domains_bounds_and_reopen() -> Result<()
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM custom_formats WHERE id=2").await?,
         1
+    );
+    integrity(&c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn raising_the_condition_limit_keeps_formats_scores_and_retired_ids() -> Result<(), Error> {
+    let files =
+        Sandbox(std::env::temp_dir().join(format!("hrrdarr-formats-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&files.0)?;
+    let raw = libsql::Builder::new_local(files.0.join("db"))
+        .build()
+        .await?;
+    let c = raw.connect()?;
+    c.execute("PRAGMA foreign_keys=ON", ()).await?;
+    let last = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "custom_format_conditions")
+        .unwrap();
+    for (_, sql) in MIGRATIONS.iter().take(last) {
+        c.execute_batch(sql).await?;
+    }
+    let specs = |count: usize| {
+        let one = json!({"name":"Group","required":false,"negate":false,"condition":{"kind":"release_group","pattern":"GROUP"}});
+        serde_json::to_string(&vec![one; count]).unwrap()
+    };
+    let insert = "INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES(?,'movies',?,1,?)";
+    c.execute_batch(
+        "INSERT INTO quality_profiles(id,media_type,name) VALUES(901,'movies','Scored')",
+    )
+    .await?;
+    c.execute(insert, params![7, "Kept", specs(64)]).await?;
+    c.execute(insert, params![9, "Removed", specs(1)]).await?;
+    c.execute("DELETE FROM custom_formats WHERE id=9", ())
+        .await?;
+    c.execute(
+        "INSERT INTO quality_profile_format_scores VALUES(901,7,'movies',-10000)",
+        (),
+    )
+    .await?;
+    assert!(
+        c.execute(insert, params![8, "LQ", specs(101)])
+            .await
+            .is_err()
+    );
+    let tx = c.transaction().await?;
+    tx.execute_batch(MIGRATIONS[last].1).await?;
+    tx.commit().await?;
+    c.execute(insert, params![8, "LQ", specs(101)]).await?;
+    let kept = "SELECT count(*) FROM custom_formats f JOIN quality_profile_format_scores s ON s.format_id=f.id
+        WHERE f.id=7 AND f.name='Kept' AND f.include_when_renaming=1 AND s.profile_id=901 AND s.score=-10000";
+    assert_eq!(scalar(&c, kept).await?, 1);
+    let retired = "SELECT high_water FROM retired_resource_ids WHERE resource='custom_formats'";
+    assert_eq!(scalar(&c, retired).await?, 9);
+    // The rebuilt tables still cascade and still retire the IDs of removed formats.
+    c.execute(insert, params![12, "Later", specs(1)]).await?;
+    c.execute("DELETE FROM custom_formats WHERE id IN (7,12)", ())
+        .await?;
+    assert_eq!(scalar(&c, kept).await?, 0);
+    assert_eq!(scalar(&c, retired).await?, 12);
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM quality_profile_format_scores").await?,
+        0
     );
     integrity(&c).await?;
     Ok(())

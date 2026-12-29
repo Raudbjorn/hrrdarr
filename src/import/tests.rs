@@ -830,6 +830,26 @@ async fn manual_hidden_extension_filename_preserves_explicit_mapping() {
     }
 }
 
+// A tool that links the same file, or a client that sets permissions, moves only the change time.
+// Refusing that left an import nobody could finish, retry or remove.
+#[tokio::test]
+async fn a_new_link_or_mode_before_the_start_does_not_strand_an_import() {
+    for mode in [Mode::Copy, Mode::Hardlink] {
+        let dir = Scratch::new();
+        let db = dir.database().await;
+        dir.setup(&db).await;
+        let op = dir.preview(db.clone(), true, mode).await;
+        let source = dir.path("downloads/media.mkv");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::hard_link(&source, dir.path("downloads/seeded-elsewhere")).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let c = db.connect().await.unwrap();
+        let plan = load(&c, &op).await.unwrap().plan.unwrap();
+        let stage = plan.create_stage().unwrap();
+        plan.transfer(stage).unwrap();
+    }
+}
+
 async fn durable_path_diagnostics() {
     for movie in [false, true] {
         for (failure, expected) in [

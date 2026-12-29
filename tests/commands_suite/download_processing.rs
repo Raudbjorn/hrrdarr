@@ -139,6 +139,15 @@ async fn remote(
             duplicate["name"] = json!(format!("duplicate/{name}"));
             files.push(duplicate);
         }
+        if s.mode.load(Ordering::SeqCst) == 14 {
+            for (index, extension, size) in [(3, "mp4", 1048575), (4, "avi", 1024)] {
+                let mut container = files[0].clone();
+                container["index"] = json!(index);
+                container["name"] = json!(name.replace(".mkv", &format!(".{extension}")));
+                container["size"] = json!(size);
+                files.insert(0, container);
+            }
+        }
         files.push(json!({"index":2,"name":if tv{"Harbor.S01E01.sample.1080p.WEB-DL.mkv"}else{"Harbor.2020.sample.1080p.WEB-DL.mkv"},"size":1,"progress":1.0,"priority":1}));
         return axum::Json(json!(files)).into_response();
     }
@@ -1925,6 +1934,78 @@ async fn completed_download_creates_the_missing_title_folder_below_its_root_fold
         assert_eq!(done["import_phase"], "complete", "{done}");
         assert_import_count(&c, movie, 1).await;
         assert!(ctx.root.is_dir());
+        ctx.shutdown().await;
+    }
+}
+
+// One title in several containers of the same quality imports its largest file, once.
+#[tokio::test]
+async fn completed_download_imports_the_largest_of_several_containers() {
+    for movie in [false, true] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        ctx.state.mode.store(14, Ordering::SeqCst);
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{done}");
+        assert_import_count(&c, movie, 1).await;
+        let names = std::fs::read_dir(&ctx.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with('.'))
+            .collect::<Vec<_>>();
+        assert!(names.len() == 1 && names[0].ends_with(".mkv"), "{names:?}");
+        ctx.shutdown().await;
+    }
+}
+
+// Usenet posts are often obfuscated, and home-made torrents name their files freely. The release that
+// was grabbed says what the file is. Two such episodes in one download stay undecided.
+#[tokio::test]
+async fn completed_download_takes_its_identity_and_quality_from_the_grabbed_release() {
+    for (movie, stem) in [
+        (false, "a8f3c1d0e7"),
+        (true, "bbb_sunflower_normal"),
+        (false, "Harbor.S01E01"),
+        (true, "Harbor.2020"),
+    ] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        let receipt = naming_grab_and_complete(&ctx).await;
+        *ctx.state.release_override.lock().unwrap() = Some(stem.into());
+        std::fs::write(ctx.source.join(format!("{stem}.mkv")), vec![1u8; 1048576]).unwrap();
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        if stem == "a8f3c1d0e7" {
+            ctx.state.mode.store(10, Ordering::SeqCst);
+            let (code, admitted) = naming_process(&ctx, &receipt).await;
+            assert_eq!(code, 202, "{admitted}");
+            let blocked = wait_status(&ctx.base, &path, "blocked").await;
+            assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
+            assert_import_count(&c, movie, 0).await;
+            ctx.state.mode.store(0, Ordering::SeqCst);
+        }
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{stem}: {done}");
+        assert_import_count(&c, movie, 1).await;
+        let table = if movie {
+            "movie_files"
+        } else {
+            "episode_files"
+        };
+        let row = c
+            .query(&format!("SELECT quality_id FROM {table}"), ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 3, "{stem} keeps WEBDL-1080p");
         ctx.shutdown().await;
     }
 }

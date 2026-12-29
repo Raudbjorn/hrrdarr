@@ -1716,8 +1716,9 @@ fn parse_item(
         .get("category")
         .into_iter()
         .flatten()
-        .map(|s| category_id(Some(s)))
-        .collect::<Result<Vec<_>>>()?;
+        // An ID that cannot be selected says nothing about the release, so it is no reason to lose it.
+        .filter_map(|s| category_id(Some(s)).ok())
+        .collect::<Vec<_>>();
     let magnet = scalar(&attributes, "magneturl")?
         .map(|s| locator(s, true))
         .transpose()?;

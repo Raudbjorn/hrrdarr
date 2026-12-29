@@ -805,4 +805,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "wanted_held",
         include_str!("../../migrations/0254_wanted_held.sql"),
     ),
+    (
+        "custom_format_conditions",
+        include_str!("../../migrations/0255_custom_format_conditions.sql"),
+    ),
 ];

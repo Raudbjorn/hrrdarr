@@ -712,9 +712,7 @@ fn journal_identity(path: &Path) -> Value {
     let m = std::fs::metadata(path).unwrap();
     let p = std::fs::metadata(path.parent().unwrap()).unwrap();
     let generation = |path: &Path| {
-        hrrdarr::rename::DirGeneration::read(&std::fs::File::open(path).unwrap())
-            .unwrap()
-            .unwrap()
+        hrrdarr::rename::DirGeneration::read(&std::fs::File::open(path).unwrap()).unwrap()
     };
     let directory = json!({"dev":p.dev() as i64,"ino":p.ino() as i64,"generation":generation(path.parent().unwrap())});
     let content = if m.is_file() {
@@ -2969,7 +2967,7 @@ async fn cross_device_fixture(interrupted: bool) -> R {
         // creating the directory. An existing prefix still belongs to nobody.
         let directory = std::fs::File::open(&stage)?;
         let m = directory.metadata()?;
-        let generation = hrrdarr::rename::DirGeneration::read(&directory)?.unwrap();
+        let generation = hrrdarr::rename::DirGeneration::read(&directory)?;
         let witness = json!([m.dev(), m.ino(), generation]).to_string();
         c.execute(
             "UPDATE library_moves SET stage_json=? WHERE batch_id=?",

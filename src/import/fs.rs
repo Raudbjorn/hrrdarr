@@ -37,9 +37,22 @@ pub struct Identity {
     ctime: i64,
     ctime_ns: i64,
 }
+/// The current metadata of an open file. FUSE pools such as mergerfs, and network mounts, answer from
+/// attributes that can be a second old. Linking a file changes its change time, so an identity read
+/// right after a link would otherwise record the old time and look like another file later.
+fn current_metadata(f: &File) -> std::io::Result<std::fs::Metadata> {
+    // This only refreshes the kernel's copy. Systems without statx keep the ordinary answer.
+    let _ = fs::statx(
+        f,
+        "",
+        AtFlags::EMPTY_PATH | AtFlags::STATX_FORCE_SYNC,
+        fs::StatxFlags::BASIC_STATS,
+    );
+    f.metadata()
+}
 impl Identity {
     fn read(f: &File) -> Result<Self> {
-        let m = f.metadata().map_err(io)?;
+        let m = current_metadata(f).map_err(io)?;
         Ok(Self {
             dev: m.dev(),
             ino: m.ino(),
@@ -76,17 +89,16 @@ impl Parent {
     fn read(dir: &File) -> Result<Self> {
         Ok(Self {
             identity: Identity::read(dir)?,
-            generation: Some(
-                scan::DirGeneration::read(dir)
-                    .map_err(io)?
-                    .ok_or_else(changed)?,
-            ),
+            generation: Some(scan::DirGeneration::read(dir).map_err(io)?),
         })
     }
     fn verify(&self, dir: &File) -> Result<()> {
         let actual = scan::DirIdentity::read(dir).map_err(io)?;
         check(self.identity.dev == actual.dev && self.identity.ino == actual.ino)?;
-        let generation = actual.generation.ok_or_else(changed)?;
+        // Without evidence, device and inode decide alone.
+        let Some(generation) = actual.generation else {
+            return Ok(());
+        };
         if let Some(expected) = self.generation {
             return check(expected == generation);
         }
@@ -501,9 +513,11 @@ impl Plan {
             let (s, d) = self.parents()?;
             let source = child(&s, parts(&self.source)?.1, OFlags::RDONLY)
                 .map_err(|e| e.at(PathRole::Source))?;
+            // Not the change time: another link, or a client that sets permissions, moves it without
+            // touching the contents. The transfer compares the same facts.
             check(
                 self.source_identity
-                    .unchanged(&Identity::read(&source).map_err(|e| e.at(PathRole::Source))?),
+                    .content(&Identity::read(&source).map_err(|e| e.at(PathRole::Source))?),
             )
             .map_err(|e| e.at(PathRole::Source))?;
             fs::mkdirat(
@@ -671,7 +685,7 @@ impl Plan {
             .map_err(io)?
             .into();
             stage.quarantine = Some(Identity::read(&dir)?);
-            stage.quarantine_generation = scan::DirGeneration::read(&dir).map_err(io)?;
+            stage.quarantine_generation = Some(scan::DirGeneration::read(&dir).map_err(io)?);
             Ok(stage)
         })()
         .map_err(|e: Error| e.at(PathRole::Source))
@@ -688,11 +702,12 @@ impl Plan {
             .into();
             let expected = stage.quarantine.as_ref().ok_or_else(Error::internal)?;
             let observed = Identity::read(&dir)?;
+            let generation = scan::DirGeneration::read(&dir).map_err(io)?;
             check(
                 expected.same(&observed)
-                    && stage.quarantine_generation.is_some()
-                    && stage.quarantine_generation
-                        == scan::DirGeneration::read(&dir).map_err(io)?,
+                    && stage
+                        .quarantine_generation
+                        .is_some_and(|recorded| generation.admits(recorded)),
             )?;
             Ok(dir)
         })()
@@ -1154,7 +1169,7 @@ impl OldFile {
             .into();
             Ok(Retirement {
                 directory: Identity::read(&dir)?,
-                generation: scan::DirGeneration::read(&dir).map_err(io)?,
+                generation: Some(scan::DirGeneration::read(&dir).map_err(io)?),
             })
         })()
         .map_err(|e: Error| e.at(PathRole::Retirement))
@@ -1189,10 +1204,12 @@ impl OldFile {
         )
         .map_err(io)?
         .into();
+        let generation = scan::DirGeneration::read(&dir).map_err(io)?;
         check(
             checkpoint.directory.same(&Identity::read(&dir)?)
-                && checkpoint.generation.is_some()
-                && checkpoint.generation == scan::DirGeneration::read(&dir).map_err(io)?,
+                && checkpoint
+                    .generation
+                    .is_some_and(|recorded| generation.admits(recorded)),
         )?;
         Ok(dir)
     }

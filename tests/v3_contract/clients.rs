@@ -198,6 +198,8 @@ async fn guide(tv: bool) -> Result<(), Error> {
     first.remove("maxSize");
     first.remove("preferredSize");
     first.insert("minSize".into(), json!(1.0));
+    // Recyclarr returns this field with every quality.
+    first["quality"]["modifier"] = json!("");
     let id = first["id"].clone();
     let (status, body) = client
         .send("PUT", "/api/v3/qualitydefinition/update", Some(sizes))

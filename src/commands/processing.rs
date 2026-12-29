@@ -1522,11 +1522,20 @@ async fn preflight(
     if several {
         return hand_to_scan(&c, item, &observed.host, observed.local_watch, &details).await;
     }
-    let mut accepted = None;
+    let mut accepted: Option<crate::import::OwnedImport> = None;
     let mut vetoes = Vec::new();
     let mut reasons = Vec::new();
     let mut choice = false;
-    for file in &details.files {
+    let described = crate::search::downloaded::described_by_release(
+        details
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.priority != 0)
+            .map(|(index, file)| (index, file.name.as_str(), file.size_bytes)),
+        matches!(target, crate::db::MediaTarget::Episode(_)),
+    );
+    for (index, file) in details.files.iter().enumerate() {
         if file.priority == 0 {
             continue;
         }
@@ -1547,6 +1556,7 @@ async fn preflight(
             &file.name,
             file.size_bytes,
             &item.receipt_id.to_string(),
+            described == Some(index),
         )
         .await
         {
@@ -1564,8 +1574,15 @@ async fn preflight(
             Err(e) => return Err(preflight_evaluation_error(e.0)),
         };
         if let Some(facts) = result.accepted {
-            if accepted.is_some() {
-                return Err(Error(StatusCode::CONFLICT, "ambiguous_files"));
+            // Releases often carry one title in several containers. The largest is the original.
+            // Equal files, or files of different quality, leave the choice to the operator.
+            if let Some(other) = &accepted {
+                if other.quality_id != facts.quality_id || other.expected_size == file.size_bytes {
+                    return Err(Error(StatusCode::CONFLICT, "ambiguous_files"));
+                }
+                if other.expected_size > file.size_bytes {
+                    continue;
+                }
             }
             let separator = if details.save_path.contains('\\') {
                 '\\'
