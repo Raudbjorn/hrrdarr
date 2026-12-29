@@ -10,9 +10,9 @@
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {backoffSummary,clientBinding,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,reportsFailures,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import {backoffSummary,clientBinding,moveWarning,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,reportsFailures,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
-  import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, testProvider, testProviderDraft} from './api';
+  import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, waitingDownloads, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
   let {relatedWrite='idle',tagVersions={tv:0,movies:0},onwrite=()=>{},onchange=()=>{}}:{relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;onwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
   let mappingWrite=$state<SettingsWriteState>('idle'),optionsWrite=$state<SettingsWriteState>('idle'),batchWrite=$state<SettingsWriteState>('idle');
@@ -430,6 +430,13 @@
       }else{testResult=result.data;notice='Draft test passed. No settings were saved or enabled.';}
       return;
     }
+    if(selected&&isClient){
+      const waiting=await waitingDownloads(selected.id);
+      if(!alive||version!==selectionVersion)return;
+      if(!waiting.ok){busy=false;error=waiting.error;return;}
+      const question=moveWarning(waiting.data.count,selected,body);
+      if(question&&!window.confirm(question)){busy=false;return;}
+    }
     if(!selected){const {credentials:_,...publicConfig}=body;pendingCreation=publicConfig;}
     const result = selected ? await updateProvider(selected.id, {...body, revision:selected.revision}) : await createProvider(body);
     if (!alive || version !== selectionVersion) return;
@@ -468,6 +475,20 @@
     else error = result.ok ? 'Test result did not match the selected provider revision.' : `${/[.!?]$/.test(result.error.trim()) ? result.error.trim() : `${result.error.trim()}.`} The saved observation below may describe an earlier test; no successful result is assumed.`;
     if(!result.ok&&result.code==='unsupported'&&(implementation==='torznab'||implementation==='newznab'))error+=' Check that the indexer advertises the selected categories and supports these scopes.';
     void load(page?.offset ?? 0);
+  }
+  let waitingToDelete=$state(0);
+  async function askDelete() {
+    if(confirmingDelete){confirmingDelete=false;return;}
+    waitingToDelete=0;
+    if(selected&&isClient){
+      const version=selectionVersion;busy=true;
+      const waiting=await waitingDownloads(selected.id);
+      if(!alive||version!==selectionVersion)return;
+      busy=false;
+      if(!waiting.ok){error=waiting.error;return;}
+      waitingToDelete=waiting.data.count;
+    }
+    confirmingDelete=true;
   }
   async function remove() {
     if (!selected || locked || loading || !confirmingDelete || conflict) return;
@@ -784,7 +805,7 @@
         {#if selected}
           <div class="actions">
             <button disabled={locked || loading || dirty || conflict || !selected.test_supported} onclick={test}>Test saved provider</button>
-            <button disabled={locked || loading || conflict} onclick={() => confirmingDelete = !confirmingDelete}>Delete provider</button>
+            <button disabled={locked || loading || conflict} onclick={askDelete}>Delete provider</button>
           </div>
           {#if dirty}<p>Save or reload changes to test the saved revision.</p>{/if}
           {#if reportsFailures(selected)}
@@ -799,7 +820,7 @@
             {/key}
           {/if}
         {/if}
-        {#if confirmingDelete}<div class="delete-confirm"><p>Delete configuration for {selected?.name}? This removes both saved scopes and credentials. It does not delete media or remote downloads.</p><button disabled={locked||loading||conflict} onclick={remove}>Confirm delete configuration</button><button disabled={busy} onclick={() => confirmingDelete = false}>Cancel delete</button></div>{/if}
+        {#if confirmingDelete}<div class="delete-confirm"><p>Delete configuration for {selected?.name}? This removes both saved scopes and credentials. It does not delete media or remote downloads.</p>{#if waitingToDelete}<p>{waitingToDelete===1?'1 download is':`${waitingToDelete} downloads are`} waiting in this client. hrrdarr will not import {waitingToDelete===1?'it':'them'}, and can download {waitingToDelete===1?'its title':'the titles'} again.</p>{/if}<button disabled={locked||loading||conflict} onclick={remove}>Confirm delete configuration</button><button disabled={busy} onclick={() => confirmingDelete = false}>Cancel delete</button></div>{/if}
         {#if testResult}
           {@const result=testResult.result}
           <div role="status"><h3>Connection test result</h3>

@@ -2195,6 +2195,12 @@ export type VersionObservation = { version: string, observed_at: number, };
 
 export type VortexTest = { nzbvortex_version: string, api_level: string, domains: Array<MediaDomain>, };
 
+export type WaitingDownloads = {
+/**
+ * Downloads of this client that hold a title and are not being imported yet.
+ */
+count: number, };
+
 export type WantedAvailability = "all" | "available" | "unavailable";
 
 export type WantedCutoff = { profile_id: number, quality_rank: number, threshold_rank: number, basis: WantedCutoffBasis, };

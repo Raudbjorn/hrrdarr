@@ -287,7 +287,8 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     // The processing trigger must also authorize the original observations at the new revision.
     assert_eq!(c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
         SELECT r.id,p.revision,'queued',100,100,100 FROM rss_candidates r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed'",()).await.unwrap(),2);
-    // A non-tag revision breaks continuity. A later tag edit must never bridge it.
+    // Reasoning: an edit of anything but tags used to orphan the downloads for good. Now every edit
+    // keeps them, so both follow the client to its latest revision (#384).
     c.execute(
         "UPDATE providers SET endpoint='http://127.0.0.1:1',revision=revision+1 WHERE id=?",
         [download["id"].as_str().unwrap()],
@@ -297,18 +298,18 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     let patch = json!({"media_type":"tv","kind":"download_client","items":[{"id":download["id"],"revision":4}],"changes":{"tags":{"mode":"add","ids":[11]}}});
     let (status, result) = request(&base, "PUT", "/api/v1/providers/bulk", patch).await;
     assert_eq!(status, 200, "{result}");
-    assert!(
-        c.query(
-            "SELECT 1 FROM tracked_downloads WHERE tracking_revision=5",
-            ()
+    let kept = c
+        .query(
+            "SELECT count(*) FROM tracked_downloads WHERE tracking_revision=5 AND status='observed'",
+            (),
         )
         .await
         .unwrap()
         .next()
         .await
         .unwrap()
-        .is_none()
-    );
+        .unwrap();
+    assert_eq!(kept.get::<i64>(0).unwrap(), 2);
     wire_server.stop().await;
     server.stop().await;
     remote_server.stop().await;

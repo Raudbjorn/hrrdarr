@@ -502,7 +502,7 @@ Admission validates and reserves the lineage inside the same `IMMEDIATE` transac
 | Predecessor is terminal with no unresolved effect: no reserved child (unfinished journal), no pending cleanup, linked singleton predecessor operation (if any) complete | `downloaded_scan_successor_not_settled` |
 | Predecessor captured a receipt and settled `coverage_state: incomplete` | `downloaded_scan_successor_not_incomplete` |
 | No other successor holds the lineage (an active successor, or one that captured the receipt); no active scan holds the receipt; the processing row carries no foreign scan handback and is not `checking` | `downloaded_scan_successor_conflict` |
-| The receipt is still `observed` for that client and hash, the client is enabled, scoped to the domain and at the receipt's revision | `downloaded_scan_successor_receipt_unavailable` |
+| The receipt is still `observed` for that client and hash, the client is enabled, and scoped to the domain | `downloaded_scan_successor_receipt_unavailable` |
 
 Storage repeats the own-state checks: 0054 `downloaded_scan_admit` (settled, incomplete, same
 media/path, no reserved child) and 0058 `scan_successor_unique` (one lineage holder). A

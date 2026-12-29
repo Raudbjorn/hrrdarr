@@ -251,6 +251,7 @@ pub fn render() -> String {
         crate::providers::indexer_options::IndexerOptions,
         crate::providers::ProviderSearchResult,
         crate::providers::ProviderTestResult,
+        crate::providers::WaitingDownloads,
         crate::providers::ProviderDownloadResult,
         crate::providers::ProviderFilesResult,
         crate::providers::qbittorrent::DownloadQuery,

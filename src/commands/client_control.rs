@@ -560,7 +560,6 @@ async fn given_up(c: &Connection, control: i64) -> Result<()> {
 pub(super) async fn settle_removals(
     c: &Connection,
     scope: RefreshTarget,
-    revision: i64,
     listing: &crate::providers::Listing,
 ) -> Result<()> {
     if !listing.complete {
@@ -568,12 +567,12 @@ pub(super) async fn settle_removals(
     }
     let mut rows = c
         .query(
-            "SELECT k.id,r.observed_hash FROM client_controls k JOIN rss_candidates r ON r.id=k.candidate_id
+            "SELECT k.id,r.observed_hash FROM client_controls k JOIN tracked_downloads r ON r.id=k.candidate_id
+             JOIN providers p ON p.id=r.client_id AND p.revision=r.tracking_revision
              WHERE k.status='unknown' AND k.action IN ('remove_keep','remove_delete')
-             AND r.client_id=? AND r.client_revision=? AND r.media_type=?",
+             AND r.client_id=? AND r.media_type=?",
             params![
                 scope.provider_id.to_string(),
-                revision,
                 domain(scope.media_type)
             ],
         )

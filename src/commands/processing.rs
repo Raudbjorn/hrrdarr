@@ -840,6 +840,37 @@ async fn stop(c: &Connection, id: Uuid) -> Result<()> {
     .await?;
     changed(c, &item, crate::health::PathDiagnosticChange::Progress).await
 }
+/// Continue imports that were parked because their import policy was off, or changed under them.
+/// Every edit of the client does that for a moment.
+async fn resume_parked(c: &Connection, scope: RefreshTarget, timestamp: i64) -> Result<()> {
+    let mut rows = c
+        .query(
+            "SELECT d.candidate_id,p.revision FROM download_processing d
+             JOIN tracked_downloads r ON r.id=d.candidate_id JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision
+             JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
+             WHERE d.status='blocked' AND d.error_code IN ('processing_disabled','provider_changed')
+               AND r.client_id=? AND r.media_type=? AND r.status='observed'
+               AND v.enabled=1 AND p.enabled=1 AND p.provider_revision=v.revision AND p.revision!=d.policy_revision
+               AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
+               AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id)
+             ORDER BY d.created_at,d.candidate_id LIMIT 100",
+            params![scope.provider_id.to_string(), domain(scope.media_type)],
+        )
+        .await?;
+    let mut parked = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?;
+        parked.push((id, row.get::<i64>(1)?));
+    }
+    drop(rows);
+    for (id, revision) in parked {
+        if !scan_reserved(c, id).await? {
+            requeue(c, &read(c, id).await?, revision, timestamp).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Drop a refused or waiting import, so that its download can be given up. Returns false when an
 /// import or a folder scan already owns the download.
 pub(super) async fn abandon(c: &Connection, id: Uuid) -> Result<bool> {
@@ -859,9 +890,10 @@ pub(super) async fn observe(
 ) -> Result<()> {
     let items = listing.items.as_slice();
     failures::observe(c, scope, revision, items, timestamp).await?;
-    client_control::settle_removals(c, scope, revision, listing).await?;
+    client_control::settle_removals(c, scope, listing).await?;
     failures::release_imported(c, scope, items).await?;
-    failures::release_vanished(c, scope, revision, listing, timestamp).await?;
+    failures::release_vanished(c, scope, listing, timestamp).await?;
+    resume_parked(c, scope, timestamp).await?;
     let has_completions = items.iter().any(|item| item.completed);
     if !has_completions || handoff_only(c, scope.provider_id).await? {
         return Ok(());
@@ -971,11 +1003,12 @@ pub(super) async fn claim(c: &Connection, id: Uuid, timestamp: i64) -> Result<Do
     changed(c, &item, crate::health::PathDiagnosticChange::Admission).await?;
     read(c, id).await
 }
+/// An edit of the client changes the revision of the receipt, but not the attempt. The attempt still
+/// has to end: `authorization` then parks it, and the next refresh takes it up again.
 fn same_attempt(current: &DownloadProcessing, captured: &DownloadProcessing) -> bool {
     current.receipt_id == captured.receipt_id
         && current.target == captured.target
         && current.provider_id == captured.provider_id
-        && current.provider_revision == captured.provider_revision
         && current.policy_revision == captured.policy_revision
         && current.remote_id == captured.remote_id
         && current.total_preflight_attempts == captured.total_preflight_attempts
@@ -2212,6 +2245,52 @@ mod path_diagnostics_tests {
         let ordinary: Vec<_> = (0..64).map(|i| format!("reason_{i}")).collect();
         assert!(path_reasons(&[], &ordinary, PathReasonChange::Admission).is_err());
         assert!(path_reasons(&[], &["x".repeat(129)], PathReasonChange::Preserve).is_err());
+    }
+    /// The client is saved while its download is inspected. The attempt ends as parked, which the
+    /// next refresh resumes, and not in a state that only a restart ends.
+    #[tokio::test]
+    async fn an_edit_of_the_client_parks_the_attempt_it_interrupts()
+    -> std::result::Result<(), crate::db::Error> {
+        let (_scratch, db, c) = fixture().await?;
+        let initial = receipt(&c, MediaDomain::Tv).await?;
+        retry(&db, &initial).await?;
+        let item = admitted(&c, initial.receipt_id).await?;
+        let client = item.provider_id.to_string();
+        c.execute(
+            "UPDATE providers SET revision=revision+1 WHERE id=?",
+            [client.clone()],
+        )
+        .await?;
+        c.execute(
+            "UPDATE download_processing_policies SET provider_revision=provider_revision+1,revision=revision+1,enabled=1 WHERE provider_id=?",
+            [client],
+        )
+        .await?;
+        persist_failure(
+            &c,
+            &item,
+            "provider_changed",
+            vec!["provider_changed".into()],
+            None,
+            false,
+            None,
+        )
+        .await?;
+        let parked = read(&c, item.receipt_id).await?;
+        assert!(matches!(parked.status, ProcessingStatus::Blocked));
+        assert_eq!(parked.error_code.as_deref(), Some("processing_disabled"));
+        let scope = RefreshTarget {
+            provider_id: item.provider_id,
+            media_type: MediaDomain::Tv,
+        };
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let resumed = resume_parked(&tx, scope, now()?).await;
+        finish(tx, resumed).await?;
+        let resumed = read(&c, item.receipt_id).await?;
+        assert!(matches!(resumed.status, ProcessingStatus::Queued));
+        Ok(())
     }
     #[tokio::test]
     async fn both_domains_retain_markers_and_reject_old_lifetime_failures()

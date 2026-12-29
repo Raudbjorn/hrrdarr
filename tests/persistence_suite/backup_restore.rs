@@ -1991,12 +1991,29 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_transfer;
         let previous_owners;
         let previous_failed_receipt;
+        let previous_client_edits;
         let previous_event_subjects;
         let undo = match name.as_str() {
             "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0251 redefines the view from 0182 and the guard from 0246, and replaces one table.
+            "download_client_edits" => {
+                let source = include_str!("../../migrations/0182_client_tracking.sql");
+                let end = source.find("-- Repair stale inherited").unwrap();
+                let guards = include_str!("../../migrations/0246_failure_exclusions.sql");
+                let start = guards
+                    .find("CREATE TRIGGER rss_observed_remote_owner ")
+                    .unwrap();
+                let guard = &guards[start..start + guards[start..].find("END;").unwrap() + 4];
+                previous_client_edits = format!(
+                    "DROP TRIGGER rss_observed_remote_owner; {guard}
+                     DROP VIEW tracked_downloads; DROP TABLE moved_clients; {}",
+                    &source[..end]
+                );
+                &previous_client_edits
+            }
             // 0250 adds one trigger and the table it writes.
             "blocked_import_notice" => {
                 "DROP TRIGGER notification_event_blocked; DROP TABLE download_block_notices;"

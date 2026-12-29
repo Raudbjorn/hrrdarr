@@ -1735,7 +1735,6 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
         || r.get::<i64>(4)? != *provider_revision
         || r.get::<String>(5)? != *remote_id
         || r.get::<String>(6)? != "observed"
-        || r.get::<i64>(13)? != *provider_revision
         || r.get::<i64>(14)? != 1
     {
         return Err(SearchError("release_authority_changed"));

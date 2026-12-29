@@ -56,8 +56,7 @@
 
   function matches(candidate: RssCandidate, row: DownloadProcessing) {
     const a = candidate.target, b = row.target;
-    if (row.receipt_id !== candidate.id || row.provider_id !== candidate.source.client_id ||
-        row.provider_revision !== candidate.source.client_revision) return false;
+    if (row.receipt_id !== candidate.id || row.provider_id !== candidate.source.client_id) return false;
     if (a?.media_type === 'movies') return b.media_type === 'movies' && a.movie_id === b.movie_id;
     return a?.media_type === 'tv' && b.media_type === 'tv' && a.series_id === b.series_id &&
       a.episode_ids.length === b.episode_ids.length && a.episode_ids.every((episode, i) => episode === b.episode_ids[i]);

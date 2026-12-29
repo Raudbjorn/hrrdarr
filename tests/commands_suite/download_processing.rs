@@ -3694,7 +3694,7 @@ async fn cdh_refresh(ctx: &Ctx, revision: &Value, media: &str) {
     .await;
 }
 // Reuse the serial import lease and actual RSS producer: a settings transition may
-// admit an existing current receipt, but must never rewrite an old provider fence.
+// admit an existing receipt, also one from before an edit of the client, without rewriting it.
 async fn cdh_master_and_receipt_revision_http() {
     for movie in [false, true] {
         for (stale, tag_only) in [(false, false), (true, false), (false, true)] {
@@ -3750,36 +3750,32 @@ async fn cdh_master_and_receipt_revision_http() {
                 let path = format!("/api/v1/providers/{}", ctx.download["id"].as_str().unwrap());
                 let mut input = ctx.download.clone();
                 // Provider responses carry additional read-only fields; send only the write DTO.
-                input = json!({"name":"changed receipt fence","enabled":true,"priority":1,"revision":input["revision"],"settings":input["settings"]});
+                input = json!({"name":"renamed client","enabled":true,"priority":1,"revision":input["revision"],"settings":input["settings"]});
                 let (code, value) = request(&ctx.base, "PUT", &path, input).await;
                 assert_eq!(code, 200, "{value}");
                 revision = value["revision"].clone();
             }
             cdh_master(&ctx.base, media, true).await;
             cdh_refresh(&ctx, &revision, media).await;
-            if stale {
-                unlinked().await;
-                let (code,value)=request(&ctx.base,"POST","/api/v1/download-processing",json!({"provider_id":ctx.download["id"],"provider_revision":revision,"media_type":media,"receipt_ids":[receipt]})).await;
-                assert_eq!(code, 409, "{value}");
-                let old = c
-                    .query(
-                        "SELECT client_revision FROM rss_candidates WHERE id=?",
-                        [receipt.as_str().unwrap()],
-                    )
-                    .await
-                    .unwrap()
-                    .next()
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .get::<i64>(0)
-                    .unwrap();
-                assert_eq!(old, ctx.download["revision"].as_i64().unwrap());
-            } else {
-                let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
-                let imported = wait_status(&ctx.base, &path, "imported").await;
-                assert!(!imported["operation_id"].is_null(), "{imported}");
-            }
+            // An edit of the client starts a revision, but the download is still the same (#384).
+            // The receipt keeps the revision that submitted it.
+            let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+            let imported = wait_status(&ctx.base, &path, "imported").await;
+            assert!(!imported["operation_id"].is_null(), "{imported}");
+            let submitted = c
+                .query(
+                    "SELECT client_revision FROM rss_candidates WHERE id=?",
+                    [receipt.as_str().unwrap()],
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<i64>(0)
+                .unwrap();
+            assert_eq!(submitted, ctx.download["revision"].as_i64().unwrap());
             assert_eq!(
                 std::fs::read_dir(&ctx.source).unwrap().count(),
                 1,

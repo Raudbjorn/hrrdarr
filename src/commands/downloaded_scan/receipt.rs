@@ -135,10 +135,11 @@ pub(super) async fn resolve(
             .map(Some)
             .ok_or(Failure::Fail("scan_successor_receipt_changed"))?,
     };
-    // (client, observed hash) is unique across domains, so this is the only possible receipt.
+    // One receipt at a time holds a job. Earlier ones that were given up can name the same job.
     let Some(row) = c
         .query(
-            "SELECT r.id,r.media_type,r.status,r.tracking_revision,v.enabled,v.revision,EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) FROM tracked_downloads r JOIN providers v ON v.id=r.client_id WHERE r.client_id=? AND r.observed_hash=?",
+            "SELECT r.id,r.media_type,r.status,r.tracking_revision,v.enabled,v.revision,EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) FROM tracked_downloads r JOIN providers v ON v.id=r.client_id WHERE r.client_id=? AND r.observed_hash=? AND r.tracking_revision=v.revision
+             ORDER BY EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id) DESC,r.updated_at DESC LIMIT 1",
             params![provider.clone(), remote.clone()],
         )
         .await?
@@ -163,11 +164,7 @@ pub(super) async fn resolve(
         return Err(Failure::Fail("scan_tracked_receipt_domain"));
     }
     let provider_revision: i64 = row.get(3)?;
-    if row.get::<String>(2)? != "observed"
-        || row.get::<i64>(4)? != 1
-        || row.get::<i64>(5)? != provider_revision
-        || row.get::<bool>(6)?
-    {
+    if row.get::<String>(2)? != "observed" || row.get::<i64>(4)? != 1 || row.get::<bool>(6)? {
         return Err(Failure::Fail("scan_tracked_receipt_unavailable"));
     }
     drop(row);
