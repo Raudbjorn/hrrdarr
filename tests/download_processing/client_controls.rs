@@ -1280,8 +1280,9 @@ async fn blocked_imports_send_one_manual_interaction_event() {
     for (i, media) in MEDIA.into_iter().enumerate() {
         let event = first.iter().find(|e| e["mediaType"] == media).unwrap();
         assert_eq!(event["eventType"], "ManualInteractionRequired");
-        assert_eq!(event["release"]["downloadId"], HASHES[i]);
-        assert!(event["release"]["downloadClient"].is_string(), "{event}");
+        assert_eq!(event["downloadId"], HASHES[i]);
+        assert!(event["downloadClient"].is_string(), "{event}");
+        assert!(event["release"].get("downloadId").is_none(), "{event}");
         assert_eq!(event["downloadStatus"], "Warning");
         assert_eq!(
             event["downloadStatusMessages"][0]["messages"],

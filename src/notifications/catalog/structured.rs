@@ -309,7 +309,10 @@ mod header_tests {
         settings.insert("username".into(), SettingValue::Text("user".into()));
         let mut secrets = BTreeMap::new();
         secrets.insert("password".into(), "secret".into());
-        secrets.insert("headers".into(), "X-Trace: abc\nAuthorization: Bearer no\n".into());
+        secrets.insert(
+            "headers".into(),
+            "X-Trace: abc\nAuthorization: Bearer no\n".into(),
+        );
         let config = Config {
             settings: &settings,
             secrets: &secrets,

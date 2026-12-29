@@ -202,8 +202,11 @@ pub fn validate(input: &NotificationInput, stored_secrets: &BTreeSet<String>) ->
             Some(f) if f.secret => {
                 if let Some(value) = value {
                     let headers = key == "headers";
-                    let control = value.chars().any(|c| c.is_control() && !(headers && c == '\n'));
-                    if value.len() > f.max_length.unwrap_or(if headers { 4096 } else { 1024 }) as usize
+                    let control = value
+                        .chars()
+                        .any(|c| c.is_control() && !(headers && c == '\n'));
+                    if value.len()
+                        > f.max_length.unwrap_or(if headers { 4096 } else { 1024 }) as usize
                         || control
                         || value != value.trim()
                     {
