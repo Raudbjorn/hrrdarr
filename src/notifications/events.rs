@@ -484,6 +484,24 @@ pub fn test_message(domain: MediaDomain) -> Message {
     }
 }
 
+/// Why an import was blocked, in words: the findings, or the overall code when there are none.
+fn block_reasons(payload: &Value) -> Vec<String> {
+    let found: Vec<String> = payload["block_reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(crate::v3::sentence)
+        .collect();
+    if found.is_empty() {
+        return s(payload, "block_code")
+            .map(|code| crate::v3::sentence(&code))
+            .into_iter()
+            .collect();
+    }
+    found
+}
+
 /// Builds the message for one delivery. `domain` is the notification scope the delivery matched;
 /// system-wide events (health, updates) are rendered for that scope's application contract.
 pub async fn build(
@@ -494,7 +512,7 @@ pub async fn build(
     let payload = &event.payload;
     let p = prefix(domain);
     let mut env;
-    let (title, text, mut json, paths, severity);
+    let (title, mut text, mut json, paths, severity);
     match (event.kind, domain) {
         (EventKind::Grab | EventKind::ManualInteraction, _) => {
             let manual = event.kind == EventKind::ManualInteraction;
@@ -521,6 +539,8 @@ pub async fn build(
             };
             env = base_env(domain, event_type);
             let release_json = json!({"title":release,"indexer":indexer,"downloadClient":client,"downloadId":hash});
+            // Only a blocked import has these. A grab with an unknown outcome has no reason.
+            let reasons = block_reasons(payload);
             if let (MediaDomain::Tv, Some(id)) = (domain, event.subject_id) {
                 let v = series(c, id, payload).await?;
                 let eps = episodes(
@@ -607,6 +627,14 @@ pub async fn build(
                     "movie":movie_json(&v,false),"release":release_json});
             } else {
                 return Err(BuildError::Storage);
+            }
+            if !reasons.is_empty() {
+                let messages = reasons.join("; ");
+                env.push((format!("{p}_download_status"), "Warning".into()));
+                env.push((format!("{p}_download_statusmessages"), messages.clone()));
+                text.push_str(&format!("\nNot imported: {messages}"));
+                json["downloadStatus"] = json!("Warning");
+                json["downloadStatusMessages"] = json!([{"title":release,"messages":reasons}]);
             }
             paths = Vec::new();
             severity = None;
