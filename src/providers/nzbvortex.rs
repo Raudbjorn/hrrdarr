@@ -393,9 +393,25 @@ pub async fn refresh_pages(
     credentials: Option<&Credentials>,
     domain: MediaDomain,
 ) -> Result<Vec<DownloadItem>> {
+    let listing = refresh_listing(op, settings, credentials, domain).await?;
+    Ok(listing.items)
+}
+
+/// The jobs, and whether the client had room for more finished jobs, so that none was cut off.
+pub async fn refresh_listing(
+    op: &HttpOperation<'_>,
+    settings: &ProviderSettings,
+    credentials: Option<&Credentials>,
+    domain: MediaDomain,
+) -> Result<super::Listing> {
     let group = &sabnzbd::scope(settings, domain)?.category;
     let api = Api::connect(op, settings, credentials).await?;
     let rows = api.queue().await?;
+    // The limit covers the jobs of every group. Any state that is not known to be active counts.
+    let finished = rows
+        .iter()
+        .filter(|row| !row["state"].as_u64().is_some_and(|state| state < 20))
+        .count();
     let mut items = api
         .owned(&rows, group, None)?
         .into_iter()
@@ -405,7 +421,10 @@ pub async fn refresh_pages(
     if items.windows(2).any(|w| w[0].hash == w[1].hash) {
         return Err(QbitError::ScopeConflict);
     }
-    Ok(items)
+    Ok(super::Listing {
+        items,
+        complete: finished < HISTORY_LIMIT,
+    })
 }
 
 pub async fn query(

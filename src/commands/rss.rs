@@ -1198,6 +1198,23 @@ fn automatic_selection(p: &RssCandidate) -> bool {
                 }
         )
 }
+/// Take the job of an earlier receipt that was given up and whose release is allowed again, or whose
+/// title left the library. It stays with that receipt while the client still lists it, unless the
+/// client confirmed its removal after that listing.
+async fn hand_over(c: &Connection, receipt: &str) -> Result<bool> {
+    Ok(c.execute(
+        "DELETE FROM rss_hash_claims WHERE candidate_id=?1
+         AND (EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=?1 AND f.allowed_at IS NOT NULL)
+           OR EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=?1 AND r.status='observed' AND NOT EXISTS(SELECT 1 FROM movies m WHERE m.id=r.movie_id) AND NOT EXISTS(SELECT 1 FROM series s WHERE s.id=r.series_id)))
+         AND (EXISTS(SELECT 1 FROM client_controls k WHERE k.candidate_id=?1 AND k.status='confirmed'
+             AND k.action IN ('remove_keep','remove_delete'))
+           OR NOT EXISTS(SELECT 1 FROM rss_candidates r JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.media_type=r.media_type
+             JOIN json_each(s.items_json) j ON json_extract(j.value,'$.hash')=r.observed_hash WHERE r.id=?1))",
+        [receipt],
+    )
+    .await?
+        > 0)
+}
 // Match both target-ownership triggers in 0054. Coverage must belong to this exact
 // prior receipt. Neither a terminal scan status nor a matching path releases a target.
 async fn target_owned(c: &Connection, id: Uuid, target: &ReleaseTarget) -> Result<bool> {
@@ -1882,7 +1899,8 @@ async fn process_candidate(
             candidate_state(&tx,p.id,"rejected",Some("target_changed"),None).await?;return Ok(false)
         }
         for hash in prepared.identity().hashes(){
-            if tx.query("SELECT 1 FROM rss_hash_claims WHERE client_id=? AND hash=?",params![client_id.to_string(),hash.clone()]).await?.next().await?.is_some(){candidate_state(&tx,p.id,"rejected",Some("hash_conflict"),None).await?;return Ok(false)}
+            let holder=tx.query("SELECT candidate_id FROM rss_hash_claims WHERE client_id=? AND hash=?",params![client_id.to_string(),hash.clone()]).await?.next().await?.map(|r|r.get::<String>(0)).transpose()?;
+            if let Some(holder)=holder && !hand_over(&tx,&holder).await?{candidate_state(&tx,p.id,"rejected",Some("hash_conflict"),None).await?;return Ok(false)}
         }
         for hash in prepared.identity().hashes(){tx.execute("INSERT INTO rss_hash_claims(client_id,hash,candidate_id)VALUES(?,?,?)",params![client_id.to_string(),hash.clone(),p.id.to_string()]).await?;}
         let parsed=latest.parsed.as_ref().ok_or_else(bad)?;

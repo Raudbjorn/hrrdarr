@@ -788,26 +788,50 @@ async fn cancel(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
-        let item = read(&tx,id).await?;
-        if item.operation_id.is_some() { return Err(conflict()); }
-        if scan_reserved(&tx,id).await? || scan_pending(&tx,id).await? { return Err(reserved_by_scan()); }
-        let reasons = path_reasons(&item.reasons,&[],PathReasonChange::Preserve)?;
-        tx.execute("UPDATE download_processing SET status='cancelled',error_code=NULL,reasons_json=?,updated_at=? WHERE candidate_id=?",params![encoded_reasons(&reasons)?,now()?,id.to_string()]).await?;
-        changed(&tx,&item,crate::health::PathDiagnosticChange::Progress).await?;
-        bounded(read(&tx,id).await?)
-    }.await;
+        stop(&tx, id).await?;
+        bounded(read(&tx, id).await?)
+    }
+    .await;
     finish(tx, outcome).await
+}
+/// Cancel import work that has not started a transfer.
+async fn stop(c: &Connection, id: Uuid) -> Result<()> {
+    let item = read(c, id).await?;
+    if item.operation_id.is_some() {
+        return Err(conflict());
+    }
+    if scan_reserved(c, id).await? || scan_pending(c, id).await? {
+        return Err(reserved_by_scan());
+    }
+    let reasons = path_reasons(&item.reasons, &[], PathReasonChange::Preserve)?;
+    c.execute(
+        "UPDATE download_processing SET status='cancelled',error_code=NULL,reasons_json=?,updated_at=? WHERE candidate_id=?",
+        params![encoded_reasons(&reasons)?, now()?, id.to_string()],
+    )
+    .await?;
+    changed(c, &item, crate::health::PathDiagnosticChange::Progress).await
+}
+/// Drop a refused or waiting import, so that its download can be given up. Returns false when an
+/// import or a folder scan already owns the download.
+pub(super) async fn abandon(c: &Connection, id: Uuid) -> Result<bool> {
+    match stop(c, id).await {
+        Ok(()) | Err(Error(StatusCode::NOT_FOUND, _)) => Ok(true),
+        Err(Error(StatusCode::CONFLICT, _)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) async fn observe(
     c: &Connection,
     scope: RefreshTarget,
     revision: i64,
-    items: &[crate::providers::qbittorrent::DownloadItem],
+    listing: &crate::providers::Listing,
     timestamp: i64,
 ) -> Result<()> {
+    let items = listing.items.as_slice();
     failures::observe(c, scope, revision, items, timestamp).await?;
-    client_control::settle_removals(c, scope, revision, items).await?;
+    client_control::settle_removals(c, scope, revision, listing).await?;
+    failures::release_vanished(c, scope, revision, listing, timestamp).await?;
     let has_completions = items.iter().any(|item| item.completed);
     if !has_completions || handoff_only(c, scope.provider_id).await? {
         return Ok(());

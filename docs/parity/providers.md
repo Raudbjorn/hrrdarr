@@ -219,6 +219,7 @@ No list provider has been validated against a live service.
 [i348]: https://github.com/Raudbjorn/hrrdarr/issues/348
 [i340]: https://github.com/Raudbjorn/hrrdarr/issues/340
 [i341]: https://github.com/Raudbjorn/hrrdarr/issues/341
+[i355]: https://github.com/Raudbjorn/hrrdarr/issues/355
 [i382]: https://github.com/Raudbjorn/hrrdarr/issues/382
 [i369]: https://github.com/Raudbjorn/hrrdarr/issues/369
 [i370]: https://github.com/Raudbjorn/hrrdarr/issues/370

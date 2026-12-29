@@ -695,7 +695,7 @@ async fn observe(
     configured: &UsenetScope,
     domain: MediaDomain,
     exact_id: Option<&str>,
-) -> Result<(Vec<(String, String, DownloadItem)>, Vec<HistorySlot>)> {
+) -> Result<(Vec<(String, String, DownloadItem)>, Vec<HistorySlot>, bool)> {
     // An exact control read must see category moves rather than confusing them with removal.
     let parameters = [
         match exact_id {
@@ -743,7 +743,8 @@ async fn observe(
             finished.push(entry);
         }
     }
-    Ok((active, finished))
+    // Counted before deleted entries are left out: a full page can hide older jobs.
+    Ok((active, finished, history_slots.len() < PAGE_SLOTS))
 }
 
 pub async fn refresh_pages(
@@ -752,9 +753,19 @@ pub async fn refresh_pages(
     credentials: Option<&Credentials>,
     domain: MediaDomain,
 ) -> Result<Vec<DownloadItem>> {
+    let listing = refresh_listing(operation, settings, credentials, domain).await?;
+    Ok(listing.items)
+}
+/// The jobs, and whether the history page had room for more, so that no older job was cut off.
+pub async fn refresh_listing(
+    operation: &HttpOperation<'_>,
+    settings: &ProviderSettings,
+    credentials: Option<&Credentials>,
+    domain: MediaDomain,
+) -> Result<super::Listing> {
     let configured = scope(settings, domain)?;
     let api = Api::new(operation, settings, credentials)?;
-    let (active, finished) = observe(&api, configured, domain, None).await?;
+    let (active, finished, complete) = observe(&api, configured, domain, None).await?;
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     for (nzo, _, item) in active {
@@ -781,7 +792,7 @@ pub async fn refresh_pages(
         return Err(HttpError::ResponseTooLarge.into());
     }
     operation.ensure_active()?;
-    Ok(items)
+    Ok(super::Listing { items, complete })
 }
 /// Public scoped page view over the same bounded observation. There is no imported category.
 pub async fn query(
@@ -1266,7 +1277,7 @@ pub async fn control(
         return Err(QbitError::UnsupportedFeature);
     }
     let api = Api::new(operation, settings, credentials)?;
-    let (active, finished) = observe(&api, configured, domain, None).await?;
+    let (active, finished, _) = observe(&api, configured, domain, None).await?;
     let mut ids = active
         .iter()
         .map(|(id, _, item)| (id, item))
@@ -1284,7 +1295,7 @@ pub async fn control(
     {
         return Err(QbitError::InvalidResponse);
     }
-    let (queued, history) = observe(&api, configured, domain, Some(id)).await?;
+    let (queued, history, _) = observe(&api, configured, domain, Some(id)).await?;
     let (mode, name) = match (&action, queued.as_slice(), history.as_slice()) {
         (Control::Pause, [(_, _, item)], []) if item.diagnostic.is_none() => ("queue", "pause"),
         (Control::Resume, [(_, _, item)], []) if item.diagnostic.is_none() => ("queue", "resume"),
@@ -1324,7 +1335,7 @@ pub async fn control(
     {
         return Err(QbitError::MutationUnknown);
     }
-    let (after, history) = observe(&api, configured, domain, Some(id))
+    let (after, history, _) = observe(&api, configured, domain, Some(id))
         .await
         .map_err(|_| QbitError::MutationUnknown)?;
     let confirmed = history.is_empty()
@@ -1356,7 +1367,7 @@ pub async fn job(
         return Err(QbitError::InvalidRequest);
     }
     let api = Api::new(operation, settings, credentials)?;
-    let (active, finished) = observe(&api, configured, domain, None).await?;
+    let (active, finished, _) = observe(&api, configured, domain, None).await?;
     let mut matches = Vec::new();
     for (_, _, item) in active {
         if item.hash == remote {

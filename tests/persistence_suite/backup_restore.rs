@@ -1990,12 +1990,25 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_push;
         let previous_transfer;
         let previous_owners;
+        let previous_failed_receipt;
         let previous_event_subjects;
         let undo = match name.as_str() {
             "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0248 adds a table, a column and a guard, and widens the guard from 0102.
+            "vanished_downloads" => {
+                let source = include_str!("../../migrations/0102_download_failures.sql");
+                let start = source.find("CREATE TRIGGER failed_receipt_only ").unwrap();
+                let end = source[start..].find("END;").unwrap() + start + 4;
+                previous_failed_receipt = format!(
+                    "DROP TRIGGER failed_receipt_no_resume; DROP TRIGGER failed_receipt_only; {}
+                     DROP TABLE download_absences; ALTER TABLE download_failures DROP COLUMN vanished;",
+                    &source[start..end]
+                );
+                previous_failed_receipt.as_str()
+            }
             // 0247 owns only these columns.
             "removed_downloads" => "ALTER TABLE client_controls DROP COLUMN blocklist; ALTER TABLE client_controls DROP COLUMN search;",
             // 0246 adds a column and an ownership trigger, widens a guard and relaxes a unique index.

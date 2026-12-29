@@ -60,7 +60,7 @@ NZBGet requires consistent bad-release evidence from PAR, unpack, bad-mark or he
 
 A successful refresh records terminal failed history only for a uniquely observed, unprocessed job on the same client revision and media scope. Paused jobs, disk-full warnings, unknown statuses, missing observations, timeouts and uncertain submissions cannot start replacement. The receipt itself remains observed. The separate failure row records the failure, title block and search intent atomically. A confirmed failure releases its episodes or movie at once, whatever the settings, so RSS and searches can take a different release. Admission creates one background search against the original indexer and client. The search still applies monitoring, availability, delay and quality rules. Admission does not establish that a candidate was found or downloaded. Even after a command is pruned its receipt cannot enqueue another replacement.
 
-A one-way digest of the indexer GUID or locator excludes the same release across search request IDs. Earlier search receipts lacking this identity skip replacement. Blocking under a saved failure policy also rejects an exact title from other indexers for that library owner. A client without a saved policy blocks the title only at the indexer that supplied it, so that one indexer cannot suppress the releases of another. These native failure records are independent of imported snapshot blocklists. Clearing the blocklist, or removing a failed release from it, allows that release again. Until its old job is released, the same client refuses that grab with `hash_conflict`. No external removal, file deletion or other client implementation is authorized by these controls.
+A one-way digest of the indexer GUID or locator excludes the same release across search request IDs. Earlier search receipts lacking this identity skip replacement. Blocking under a saved failure policy also rejects an exact title from other indexers for that library owner. A client without a saved policy blocks the title only at the indexer that supplied it, so that one indexer cannot suppress the releases of another. These native failure records are independent of imported snapshot blocklists. Clearing the blocklist, or removing a failed release from it, allows that release again. When the same release is grabbed again, its job passes to the new receipt; while the client still lists the old job, the grab is refused with `hash_conflict`. No external removal, file deletion or other client implementation is authorized by these controls.
 
 ### Manually reporting a bad download
 
@@ -90,6 +90,12 @@ Removing a job before its import gives up that download:
 - History shows it with the failed downloads.
 
 These effects apply once the client confirms the removal. If its answer is lost, they apply when the next refresh no longer lists the job. The API is `POST /api/v1/queue/{receipt}/control` with `action` and the optional `blocklist` and `search`.
+
+### Jobs deleted in the client
+
+A tracked job that was deleted in the client, or lost with its history, stops holding its episode or movie when three refreshes in a row no longer list it and ten minutes have passed. Failed refreshes do not count. The failure history shows it as **No longer in the client**. The release is not blocked, and no search starts.
+
+This also applies when the import was refused before it started. A job whose import has started keeps its title. SABnzbd reports only its 500 newest history entries for a category, and NZBVortex is asked for its 30 newest finished jobs, so nothing is released while that page is full.
 
 ### From Sonarr and Radarr clients
 
