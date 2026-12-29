@@ -168,6 +168,87 @@ pub(super) async fn stored(
     Ok(out)
 }
 
+/// Artwork, other names and, for series, the descriptive facts of each title. Clients index
+/// `images` and `alternateTitles` without checking for them, so both are always present.
+pub(super) async fn described(
+    tx: &Connection,
+    app: &Application,
+    ids: Vec<i64>,
+) -> Result<BTreeMap<i64, Value>> {
+    let mut out = ids
+        .iter()
+        .map(|id| (*id, json!({"images":[],"alternateTitles":[]})))
+        .collect::<BTreeMap<_, _>>();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let prefix = app.prefix();
+    let (from, owner, column) = if app.is_tv() {
+        (
+            "series r",
+            "a.domain='series' AND a.owner_id=r.tvdb_id",
+            "r.id",
+        )
+    } else {
+        (
+            "movies m JOIN movie_metadata d ON d.id=m.metadata_id",
+            "a.domain='movie' AND a.owner_id=d.tmdb_id",
+            "m.id",
+        )
+    };
+    let (filter, values) = select(column, ids.clone());
+    // Clients that take covers by position expect the poster first and the backdrop second.
+    let mut rows = tx
+        .query(
+            &format!(
+                "SELECT {column},a.cover_type,a.remote_url FROM {from} JOIN artwork_sources a ON {owner}
+                 WHERE {filter} ORDER BY {column},
+                   CASE a.cover_type WHEN 'poster' THEN 0 WHEN 'fanart' THEN 1 ELSE 2 END,a.cover_type"
+            ),
+            values,
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let (id, cover, remote): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        if let Some(images) = out.get_mut(&id).and_then(|v| v["images"].as_array_mut()) {
+            images.push(json!({"coverType":cover,"url":format!("{prefix}/MediaCover/{id}/{cover}.jpg"),"remoteUrl":remote}));
+        }
+    }
+    drop(rows);
+    let (filter, values) = select(column, ids);
+    if app.is_tv() {
+        let mut rows = tx
+            .query(
+                &format!("SELECT r.id,r.overview,r.certification,r.rating,r.tmdb_id FROM series r WHERE {filter}"),
+                values,
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let tmdb = row.get::<Option<i64>>(4)?.map(wire_id).transpose()?;
+            let facts = json!({"overview":row.get::<Option<String>>(1)?,"certification":row.get::<Option<String>>(2)?,"ratings":{"votes":0,"value":row.get::<Option<f64>>(3)?.unwrap_or(0.0)},"tmdbId":tmdb.unwrap_or(0)});
+            if let Some(known) = out.get_mut(&row.get(0)?) {
+                merge(known, facts)?;
+            }
+        }
+    } else {
+        let mut rows = tx
+            .query(
+                &format!("SELECT m.id,t.title FROM movies m JOIN movie_alternative_titles t ON t.metadata_id=m.metadata_id WHERE {filter} ORDER BY m.id,t.title"),
+                values,
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            if let Some(names) = out
+                .get_mut(&row.get(0)?)
+                .and_then(|v| v["alternateTitles"].as_array_mut())
+            {
+                names.push(json!({"title":row.get::<String>(1)?,"sourceType":"tmdb"}));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// First and last aired instants of the numbered seasons, and the monitored episodes around now.
 pub(super) async fn airings(tx: &Connection, ids: Vec<i64>) -> Result<BTreeMap<i64, Value>> {
     let (filter, values) = select("series_id", ids);

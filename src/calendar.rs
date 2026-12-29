@@ -22,7 +22,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
+use chrono::{
+    DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Timelike, Utc,
+};
 use libsql::{Connection, TransactionBehavior};
 use serde::Serialize;
 use std::{
@@ -329,10 +331,15 @@ fn bound(raw: &str) -> Option<Bound> {
             midnight: true,
         });
     }
-    let parsed = DateTime::parse_from_rfc3339(raw).ok()?;
-    if parsed.timestamp_subsec_nanos() != 0 {
-        return None;
-    }
+    // Browser clients send milliseconds, and some leave the zone out, which means UTC upstream.
+    let parsed = DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f")
+                .ok()
+                .map(|local| local.and_utc().fixed_offset())
+        })?
+        .with_nanosecond(0)?;
     let local = parsed.naive_local();
     let instant = parsed.to_utc();
     (year_ok(local.year()) && year_ok(instant.year())).then_some(Bound {

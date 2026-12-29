@@ -1052,6 +1052,8 @@ async fn provider_protocols_against_fake_server() {
             Box::new(|c| {
                 assert_eq!(c.target, "/Notifications/Admin");
                 assert_eq!(c.headers["x-emby-token"], "mb");
+                // The only form Jellyfin 12 accepts; it answers 401 to the header above.
+                assert_eq!(c.headers["authorization"], "MediaBrowser Token=\"mb\"");
             }),
         ),
     ];
@@ -2952,6 +2954,10 @@ async fn media_server_delivery_scopes_series_add_and_movie_import() {
         .find(|r| r.target == "/Library/Media/Updated")
         .unwrap();
     assert_eq!(change.headers["x-emby-token"], "media-token");
+    assert_eq!(
+        change.headers["authorization"],
+        "MediaBrowser Token=\"media-token\""
+    );
     assert_eq!(
         change.json()["Updates"],
         json!([{"Path":"/tv/series","UpdateType":"Created"}])

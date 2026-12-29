@@ -1268,6 +1268,29 @@ async fn category_discovery_is_caps_only_bounded_and_preserves_advertised_choice
             }
         }
     }
+    // Real servers list entries nobody can select: Prowlarr an "Other" root with ID 0, Jackett the
+    // same tracker category twice. They used to make the whole indexer unusable.
+    state.lock().unwrap().0 = r#"<caps><searching><tv-search available="yes" supportedParams="q,season,ep"/></searching><categories>
+      <category id="0" name="Other"><subcat id="10" name="Other/Misc"/></category>
+      <category id="2147483648" name="Overflow"/>
+      <category id="5000" name="TV"><subcat id="5000" name="Repeated"/><subcat id="5040" name="HD"/></category>
+      <category id="112696" name="movies"/><category id="112696" name="movies"/>
+    </categories></caps>"#
+        .into();
+    let operation = client.operation(uuid::Uuid::new_v4()).unwrap();
+    let options = indexer::discover_categories(&operation, &endpoint, &access, MediaDomain::Tv)
+        .await
+        .unwrap();
+    assert_eq!(
+        options
+            .iter()
+            .map(|o| (o.id, o.parent_id))
+            .collect::<Vec<_>>(),
+        [(10, None), (5000, None), (5040, Some(5000)), (112696, None)]
+    );
+    let capabilities = indexer::parse_capabilities(&state.lock().unwrap().0).unwrap();
+    assert!(capabilities.tv.available);
+    assert_eq!(capabilities.categories.len(), 4);
     let oversized = format!(
         "<caps><categories><category id='5000' name='{}'/></categories></caps>",
         "a".repeat(513)
@@ -1282,9 +1305,6 @@ async fn category_discovery_is_caps_only_bounded_and_preserves_advertised_choice
         "<caps>",
         "<rss/>",
         "<!DOCTYPE caps [<!ENTITY x 'x'>]><caps/>",
-        "<caps><categories><category id='0' name='Zero'/></categories></caps>",
-        "<caps><categories><category id='2147483648' name='Overflow'/></categories></caps>",
-        "<caps><categories><category id='5000' name='TV'><subcat id='5000' name='Duplicate'/></category></categories></caps>",
         "<caps><categories><category id='5000'/></categories></caps>",
         "<caps><categories><category id='5000' name='&#10;'/></categories></caps>",
         &oversized,

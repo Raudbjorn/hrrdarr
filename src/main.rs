@@ -318,6 +318,7 @@ async fn run() -> Result<(), ProcessFailure> {
         .ready(&state.db, &app, bound, &trial_host)
         .await
         .map_err(|e| ProcessFailure::at("trial_readiness", e))?;
+    let app = hrrdarr::v3::any_case(app, trial_host.url_base());
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;

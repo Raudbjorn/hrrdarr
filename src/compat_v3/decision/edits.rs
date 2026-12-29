@@ -338,18 +338,10 @@ pub(in crate::v3) struct DefinitionEdit {
     title: String,
     quality: Option<Value>,
     weight: Option<i64>,
-    #[serde(deserialize_with = "nullable_size")]
+    // Clients such as Recyclarr leave out a size they want unlimited, as the contract allows.
     min_size: Option<f64>,
-    #[serde(deserialize_with = "nullable_size")]
     max_size: Option<f64>,
-    #[serde(deserialize_with = "nullable_size")]
     preferred_size: Option<f64>,
-}
-// Require explicit null for clearing a size. Missing fields must not wipe limits.
-fn nullable_size<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<f64>, D::Error> {
-    Option::<f64>::deserialize(d)
 }
 impl DefinitionEdit {
     fn convert(self, current: &[qualities::Definition]) -> Result<qualities::Update> {

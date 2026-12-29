@@ -445,6 +445,8 @@ async fn membership_page(
     } else {
         BTreeMap::new()
     };
+    let mut described =
+        titles::described(tx, app, items.iter().map(|item| item.id).collect()).await?;
     let mut movies = BTreeMap::new();
     let mut dates = BTreeMap::new();
     if !app.is_tv() && !items.is_empty() {
@@ -515,6 +517,10 @@ async fn membership_page(
         titles::merge(&mut row, fields)?;
         let known = facts.remove(&item.id).ok_or_else(unavailable)?;
         titles::merge(&mut row, titles::facts(app.domain, &known)?)?;
+        titles::merge(
+            &mut row,
+            described.remove(&item.id).ok_or_else(unavailable)?,
+        )?;
         let external = item.tvdb_id.or(item.tmdb_id);
         titles::merge(&mut row, titles::forms(app.domain, &item.title, external))?;
         if app.is_tv() {

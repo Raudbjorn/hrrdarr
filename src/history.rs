@@ -298,7 +298,7 @@ fn filter(q: &HistoryQuery, download: Option<String>) -> Result<(String, Vec<Val
         ));
     }
     if let Some(id) = download {
-        conditions.push("h.download_id=?".into());
+        conditions.push("h.download_id=? COLLATE NOCASE".into());
         values.push(Value::Text(id));
     }
     for (column, value) in [("h.episode_id", q.episode_id), ("h.movie_id", q.movie_id)] {

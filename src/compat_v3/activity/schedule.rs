@@ -110,7 +110,7 @@ pub(super) async fn wanted(
     query: Filters,
 ) -> Result {
     let mut args = Args::new(query)?;
-    let cutoff = path.as_str().ends_with("/cutoff");
+    let cutoff = super::route(&path).ends_with("/cutoff");
     let kind = if cutoff {
         WantedKind::Cutoff
     } else {
