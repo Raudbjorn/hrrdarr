@@ -471,7 +471,7 @@ async fn publish_deferred(
                         (Some(v),None) => transition(&tx,cmd,v,"restored",in_grace,timestamp).await?,
                         _ => {}
                     }
-                    tx.execute("UPDATE health_checks SET observed_generation=generation,observed_epoch=?,checked_at=?,last_error=NULL,severity=?,reason=?,message=?,wiki_url=? WHERE scope=? AND check_key=?",params![cmd.epoch.to_string(),timestamp,new.as_ref().map_or(0,|v|v.severity.number()),new.as_ref().map(|v|v.reason.clone()),new.as_ref().map(|v|v.message.clone()),new.as_ref().map(|v|v.wiki_url.clone()),member.identity.scope.text(),member.identity.check_key.clone()]).await?;
+                    tx.execute("UPDATE health_checks SET observed_generation=generation,observed_epoch=?,checked_at=?,last_error=NULL,severity=?,reason=?,message=?,wiki_url=?,compatibility_type=coalesce(?,compatibility_type) WHERE scope=? AND check_key=?",params![cmd.epoch.to_string(),timestamp,new.as_ref().map_or(0,|v|v.severity.number()),new.as_ref().map(|v|v.reason.clone()),new.as_ref().map(|v|v.message.clone()),new.as_ref().map(|v|v.wiki_url.clone()),new.as_ref().map(|v|v.compatibility_type.clone()),member.identity.scope.text(),member.identity.check_key.clone()]).await?;
                 }
                 Err(NOT_REACHED) => {}
                 Err(code) => {

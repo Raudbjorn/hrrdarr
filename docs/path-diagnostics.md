@@ -14,7 +14,9 @@ The backend supplies `path_failure_code` and `recovery_required` on operation an
 
 An untouched preview can still be explicitly executed, including when a lost authorization request left that same preview unstarted. Saved browser receipts from earlier versions are refreshed before enabling another authorization. A failed status refresh does not grant permission to resume.
 
-Repairing a directory or restoring source accessibility does not clear the retained diagnostic. Explicitly retry or resume the same operation after reviewing the reported cause. The marker clears only when the operation, including required cleanup, completes. Completing one operation does not clear another operation's evidence. Cancelling a receipt or disabling its scope changes applicability; it does not prove the filesystem issue was repaired.
+Repairing a directory or restoring source accessibility does not clear the retained diagnostic of a recorded operation. Explicitly retry or resume the same operation after reviewing the reported cause. The marker clears only when the operation, including required cleanup, completes. Completing one operation does not clear another operation's evidence. Cancelling a receipt or disabling its scope changes applicability; it does not prove the filesystem issue was repaired.
+
+A downloaded scan that could not use a title folder has no operation to resume. That error names up to three titles and is reported as a root folder problem. It clears at the next check when the folder, or the folder above a missing title folder, can be written to, or when the title was imported in any other way. Scanning a source that no longer has files does not clear it.
 
 ## Verification boundaries
 

@@ -18,9 +18,11 @@ const RECEIPT_QUERY: &str = "SELECT substr(CAST(d.reasons_json AS BLOB),1,8193),
 /// the 1024-command pool bounds this read (status-prefixed `downloaded_scan_ready` index).
 const SCAN_CLEANUP_QUERY: &str = "SELECT substr(CAST(p.id AS BLOB),1,37),substr(CAST(json_extract(p.cleanup_json,'$.phase') AS BLOB),1,17),substr(CAST(json_type(p.cleanup_json,'$.error') AS BLOB),1,17),substr(CAST(json_extract(p.cleanup_json,'$.error') AS BLOB),1,65) FROM downloaded_scan_commands p INDEXED BY downloaded_scan_ready WHERE p.status='running' AND p.media_type=? AND p.cleanup_state='pending' ORDER BY p.id LIMIT 1025";
 /// Measured selected-child prepare refusals (no operation ever existed). Evidence stays current
-/// until a later request for the same domain and source publishes a new inventory (0058
-/// partial `downloaded_scan_prepare_refused` and `downloaded_scan_source_request` indexes).
-const SCAN_PREPARE_QUERY: &str = "SELECT substr(CAST(c.error_code AS BLOB),1,65) FROM downloaded_scan_children c INDEXED BY downloaded_scan_prepare_refused JOIN downloaded_scan_commands p ON p.id=c.command_id WHERE c.disposition='failed' AND c.operation_id IS NULL AND substr(c.error_code,1,6)='hc021_' AND p.media_type=? AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands q WHERE q.media_type=p.media_type AND q.source_path=p.source_path AND q.inventory_revision=1 AND (q.created_at>p.created_at OR (q.created_at=p.created_at AND q.id>p.id))) ORDER BY c.command_id,c.id LIMIT 1025";
+/// until the target is imported in any way, or a later request for the same domain and source
+/// publishes an inventory. A folder problem is not settled by a scan that found no files, for
+/// example of a source that is gone (0058 partial `downloaded_scan_prepare_refused` and
+/// `downloaded_scan_source_request` indexes).
+const SCAN_PREPARE_QUERY: &str = "SELECT substr(CAST(c.error_code AS BLOB),1,65),substr(CAST(coalesce(s.path,v.path) AS BLOB),1,4097),substr(CAST(coalesce(s.title,vm.title) AS BLOB),1,1025),(SELECT substr(CAST(r.path AS BLOB),1,4097) FROM root_folders r WHERE r.media_type=p.media_type AND substr(coalesce(s.path,v.path),1,length(r.path)+1)=r.path||'/' ORDER BY length(r.path) DESC LIMIT 1),(SELECT CASE p.media_type WHEN 'tv' THEN EXISTS(SELECT 1 FROM episode_files f WHERE substr(f.path,1,length(r.path)+1)=r.path||'/') ELSE EXISTS(SELECT 1 FROM movie_files f WHERE substr(f.path,1,length(r.path)+1)=r.path||'/') END FROM root_folders r WHERE r.media_type=p.media_type AND substr(coalesce(s.path,v.path),1,length(r.path)+1)=r.path||'/' ORDER BY length(r.path) DESC LIMIT 1) FROM downloaded_scan_children c INDEXED BY downloaded_scan_prepare_refused JOIN downloaded_scan_commands p ON p.id=c.command_id LEFT JOIN series s ON s.id=c.series_id LEFT JOIN movies v ON v.id=c.movie_id LEFT JOIN movie_metadata vm ON vm.id=v.metadata_id WHERE c.disposition='failed' AND c.operation_id IS NULL AND substr(c.error_code,1,6)='hc021_' AND p.media_type=? AND (c.series_id IS NULL OR s.id IS NOT NULL) AND (c.movie_id IS NULL OR v.id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands q WHERE q.media_type=p.media_type AND q.source_path=p.source_path AND q.inventory_revision=1 AND (q.inventory_count>0 OR substr(c.error_code,7,7)='source_') AND (q.created_at>p.created_at OR (q.created_at=p.created_at AND q.id>p.id))) AND NOT EXISTS(SELECT 1 FROM import_history h WHERE h.movie_id=c.movie_id AND h.imported_at>=datetime(p.completed_at,'unixepoch')) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN import_history h ON h.episode_id=m.episode_id WHERE m.child_id=c.id AND h.imported_at>=datetime(p.completed_at,'unixepoch')) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN import_history_episodes e ON e.episode_id=m.episode_id JOIN import_history h ON h.operation_id=e.operation_id WHERE m.child_id=c.id AND h.imported_at>=datetime(p.completed_at,'unixepoch')) ORDER BY c.command_id,c.id LIMIT 1025";
 
 const MAX_RECORDS: usize = 1024;
 const MAX_CLIENTS: usize = 256;
@@ -105,7 +107,7 @@ fn path_code(code: &str, prepare: bool) -> Result<Finding> {
                     "An import recorded denied access to its source. Check access for the hrrdarr service identity, then explicitly retry the operation."
                 }
                 "root" => {
-                    "An import recorded denied access to its title folder or the root folder above it. Check mount and service access, then explicitly retry the operation."
+                    "An import recorded denied access to its title folder or the root folder above it. Check mount and service access."
                 }
                 "destination" => {
                     "An import recorded denied access to its destination. Check service access, then explicitly retry the operation."
@@ -148,7 +150,7 @@ fn path_code(code: &str, prepare: bool) -> Result<Finding> {
                 "An import could not prepare or access its reported source. Check download output and mappings before explicitly retrying; this does not establish that an approved file was removed."
             }
             "root" => {
-                "An import could not use its title folder or the root folder above it. Check that the root folder is mounted and that the service can write to it before explicitly retrying."
+                "An import could not use its title folder or the root folder above it. Check that the root folder is mounted and that the service can write to it."
             }
             "destination" => {
                 "An import could not use its destination. Check the directory and retained files before explicitly retrying."
@@ -202,6 +204,38 @@ fn receipt_error(code: &str) -> Result<Option<Finding>> {
         | "interrupted"
         | "storage_error" => Ok(None),
         _ => Err("check_failed"),
+    }
+}
+/// Whether a receipt names a reason besides its path marker.
+fn held(raw: &str) -> Result<bool> {
+    let reasons: Vec<&str> = serde_json::from_str(raw).map_err(|_| "check_failed")?;
+    Ok(reasons.iter().any(|reason| !reason.starts_with("hc021_")))
+}
+/// What a receipt without an armed journal says about paths.
+fn receipt_finding(
+    attempt: i64,
+    status: &str,
+    raw: &str,
+    error: Option<&str>,
+) -> Result<Option<Finding>> {
+    let (marked, diagnosed) = receipt_reasons(raw)?;
+    if !matches!(status, "queued" | "checking" | "importing" | "blocked") {
+        return Err("check_failed");
+    }
+    if diagnosed.is_some() {
+        return Ok(diagnosed);
+    }
+    match error {
+        Some(error) => receipt_error(error),
+        // A never-admitted queue entry has no path observation. A prepared import whose start waits
+        // for a policy, for example for free space, names it and passed its path checks. Without
+        // such a reason the attempt is still in progress, and its result is unknown.
+        None if (status == "importing" && held(raw)?)
+            || (status == "queued" && attempt == 0 && !marked) =>
+        {
+            Ok(None)
+        }
+        None => Err("check_failed"),
     }
 }
 fn receipt_reasons(raw: &str) -> Result<(bool, Option<Finding>)> {
@@ -262,12 +296,68 @@ fn valid_plan(raw: &str) -> Result<()> {
     Ok(())
 }
 
+/// A scan could not import into a title's folder. It is checked again before it is reported.
+struct Refusal {
+    finding: Finding,
+    folder: Option<String>,
+    title: Option<String>,
+    /// The configured root folder of the title, and whether the library has files in it.
+    root: Option<(String, bool)>,
+}
+/// Titles that one message names.
+const NAMED_TITLES: usize = 3;
+const TITLE_CHARS: usize = 80;
+
 struct Evidence {
     finding: Option<Finding>,
+    refusals: Vec<Refusal>,
     unknown: Option<&'static str>,
     providers: Vec<(String, i64, String)>,
 }
 impl Evidence {
+    /// Drop refusals whose folder can be used again and return the titles of the reported one,
+    /// with whether their folder is the problem.
+    async fn settle_refusals(&mut self) -> (Vec<String>, bool) {
+        let mut titles = Vec::new();
+        let (mut folders, mut reported) = (false, false);
+        let mut usable = std::collections::HashMap::new();
+        for refusal in std::mem::take(&mut self.refusals) {
+            let in_folder = refusal.folder.is_some();
+            if let Some(folder) = refusal.folder {
+                let known = match usable.get(&folder) {
+                    Some(known) => *known,
+                    None => {
+                        let known = importable(folder.clone(), refusal.root).await;
+                        usable.insert(folder, known);
+                        known
+                    }
+                };
+                match known {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(code) => {
+                        self.record(Err(code));
+                        continue;
+                    }
+                }
+            }
+            if self.finding.is_none() {
+                self.finding = Some(refusal.finding);
+                folders = in_folder;
+                reported = true;
+            }
+            if reported
+                && let Some(title) = refusal.title
+                && self
+                    .finding
+                    .is_some_and(|f| f.message == refusal.finding.message)
+                && !titles.contains(&title)
+            {
+                titles.push(title);
+            }
+        }
+        (titles, folders)
+    }
     fn record(&mut self, value: Result<Option<Finding>>) {
         match value {
             Ok(Some(finding)) => {
@@ -304,6 +394,7 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
     let mut evidence = Evidence {
         finding: None,
         unknown: None,
+        refusals: Vec::new(),
         providers: Vec::new(),
     };
     let query = format!(
@@ -427,22 +518,8 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
             }
             let raw = text(&row, 0, REASON_BYTES)?.ok_or("check_failed")?;
             let error = text(&row, 1, 64)?;
-            let (marked, diagnosed) = receipt_reasons(&raw)?;
             let status = text(&row, 3, 16)?.ok_or("check_failed")?;
-            if !matches!(
-                status.as_str(),
-                "queued" | "checking" | "importing" | "blocked"
-            ) {
-                return Err("check_failed");
-            }
-            // A never-admitted queue entry has no path observation; malformed evidence still fails above.
-            if attempt == 0 && status == "queued" && !marked && error.is_none() {
-                return Ok(None);
-            }
-            match diagnosed {
-                Some(finding) => Ok(Some(finding)),
-                None => receipt_error(error.as_deref().ok_or("check_failed")?),
-            }
+            receipt_finding(attempt, &status, &raw, error.as_deref())
         })();
         evidence.record(result);
     }
@@ -515,9 +592,27 @@ async fn scan_evidence(c: &Connection, media: &str, evidence: &mut Evidence) -> 
             let code = text(&row, 0, 64)?.ok_or("check_failed")?;
             // Only closed measured prepare causes; anything else is malformed evidence.
             let cause = code.strip_prefix("hc021_").ok_or("check_failed")?;
-            path_code(cause, true).map(Some)
+            let finding = path_code(cause, true)?;
+            // Only the title folder can be checked again. A source belongs to its scan, and a
+            // destination can be a folder further down.
+            let folder = match cause.starts_with("source_") || cause.starts_with("destination_") {
+                true => None,
+                false => text(&row, 1, 4096)?,
+            };
+            Ok(Refusal {
+                finding,
+                folder,
+                title: text(&row, 2, 1024)?,
+                root: match text(&row, 3, 4096)? {
+                    Some(root) => Some((root, row.get::<bool>(4).map_err(|_| "storage_error")?)),
+                    None => None,
+                },
+            })
         })();
-        evidence.record(result);
+        match result {
+            Ok(refusal) => evidence.refusals.push(refusal),
+            Err(code) => evidence.record(Err(code)),
+        }
     }
     drop(rows);
     Ok(())
@@ -529,9 +624,10 @@ pub(crate) async fn retained_path_diagnostic(
     domain: MediaDomain,
 ) -> Result<Option<&'static str>> {
     let c = db.connect().await.map_err(|_| "storage_error")?;
-    let Some(evidence) = snapshot(&c, domain).await? else {
+    let Some(mut evidence) = snapshot(&c, domain).await? else {
         return Ok(None);
     };
+    evidence.settle_refusals().await;
     if let Some(finding) = evidence.finding {
         return Ok(Some(finding.reason));
     }
@@ -539,6 +635,73 @@ pub(crate) async fn retained_path_diagnostic(
         Some(code) => Err(code),
         None => Ok(None),
     }
+}
+
+fn affected(titles: &[String], folders: bool) -> String {
+    if titles.is_empty() {
+        return String::new();
+    }
+    let named: Vec<String> = titles
+        .iter()
+        .take(NAMED_TITLES)
+        .map(|title| title.chars().take(TITLE_CHARS).collect())
+        .collect();
+    let more = titles.len().saturating_sub(NAMED_TITLES);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    let clears = if folders {
+        "when the folder can be used again or the title is imported"
+    } else {
+        "when the title is imported or its source is scanned again"
+    };
+    format!(
+        " Affected: {}{more}. This clears {clears}.",
+        named.join(", ")
+    )
+}
+
+/// Whether an import could write to a title folder now. Below a configured root folder, imports
+/// create what is missing, so then the lowest folder that exists counts. As for imports, an empty
+/// root whose library has files is probably unmounted.
+async fn importable(folder: String, root: Option<(String, bool)>) -> Result<bool> {
+    let permit = crate::root_folders::OBSERVERS
+        .try_acquire()
+        .map_err(|_| "check_failed")?;
+    let job = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut path = Path::new(&folder);
+        if directory(&folder) == Access::Missing {
+            let Some((root, has_files)) = root else {
+                return false;
+            };
+            if directory(&root) != Access::Accessible
+                || has_files && std::fs::read_dir(&root).is_ok_and(|mut dir| dir.next().is_none())
+            {
+                return false;
+            }
+            while path.to_str().map(directory) == Some(Access::Missing)
+                && let Some(parent) = path.parent()
+                && parent.starts_with(&root)
+            {
+                path = parent;
+            }
+        }
+        path.to_str().map(directory) == Some(Access::Accessible)
+            && rustix::fs::accessat(
+                rustix::fs::CWD,
+                path,
+                rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+                rustix::fs::AtFlags::EACCESS,
+            )
+            .is_ok()
+    });
+    tokio::time::timeout(OBSERVATION_BUDGET, job)
+        .await
+        .map_err(|_| "check_timeout")?
+        .map_err(|_| "check_failed")
 }
 
 fn io_access(error: std::io::Error) -> Access {
@@ -669,6 +832,7 @@ pub(super) async fn evaluate(
         return Ok(None);
     };
     drop(c);
+    let (titles, folders) = evidence.settle_refusals().await;
     for (id, revision, implementation) in std::mem::take(&mut evidence.providers) {
         // An unrelated stalled client must not erase an already-established import failure.
         if evidence.finding.is_some() {
@@ -735,12 +899,21 @@ pub(super) async fn evaluate(
             identity: identity.clone(),
             severity: HealthSeverity::Error,
             reason: finding.reason.into(),
-            message: finding.message.into(),
+            message: finding.message.to_owned() + &affected(&titles, folders),
             wiki_url: format!(
                 "https://wiki.servarr.com/{product}/system#{}",
-                finding.anchor
+                if folders {
+                    "missing-root-folder"
+                } else {
+                    finding.anchor
+                }
             ),
-            compatibility_type: "RemotePathMappingCheck".into(),
+            compatibility_type: if folders {
+                "RootFolderCheck"
+            } else {
+                "RemotePathMappingCheck"
+            }
+            .into(),
         }));
     }
     match evidence.unknown {
@@ -752,6 +925,28 @@ pub(super) async fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The same rules as `create_title_folder`: only a configured root makes a missing folder
+    /// usable, and then at any depth.
+    #[tokio::test]
+    async fn a_missing_title_folder_needs_a_usable_root() {
+        let base =
+            std::env::temp_dir().join(format!("hrrdarr-importable-{}", uuid::Uuid::new_v4()));
+        let library = base.join("library");
+        let title = library.join("A/Harbor (2020)").to_str().unwrap().to_owned();
+        let root = |has_files| Some((library.to_str().unwrap().to_owned(), has_files));
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(importable(title.clone(), root(false)).await, Ok(false));
+        std::fs::create_dir(&library).unwrap();
+        assert_eq!(importable(title.clone(), root(false)).await, Ok(true));
+        assert_eq!(importable(title.clone(), root(true)).await, Ok(false));
+        assert_eq!(importable(title.clone(), None).await, Ok(false));
+        std::fs::create_dir(library.join("A")).unwrap();
+        assert_eq!(importable(title.clone(), root(true)).await, Ok(true));
+        assert_eq!(importable(title.clone(), None).await, Ok(false));
+        std::fs::create_dir(&title).unwrap();
+        assert_eq!(importable(title, None).await, Ok(true));
+        std::fs::remove_dir_all(base).unwrap();
+    }
     #[test]
     fn causes_do_not_invent_permissions_or_precommit_loss() {
         assert_eq!(
@@ -935,6 +1130,32 @@ mod tests {
             std::fs::remove_dir(&path).unwrap();
             assert_eq!(observed, Access::Denied);
         }
+    }
+    // The start of a prepared import can wait for a long time, and nothing is wrong with its paths.
+    #[test]
+    fn a_prepared_import_that_waits_is_not_a_failed_check() {
+        let waiting = r#"["hc021_unresolved_attempt","minimum_free_space"]"#;
+        assert!(matches!(
+            receipt_finding(1, "importing", waiting, None),
+            Ok(None)
+        ));
+        for status in ["queued", "checking", "blocked"] {
+            assert_eq!(
+                receipt_finding(1, status, waiting, None).err(),
+                Some("check_failed"),
+                "{status}"
+            );
+        }
+        let started = r#"["hc021_unresolved_attempt"]"#;
+        assert_eq!(
+            receipt_finding(1, "importing", started, None).err(),
+            Some("check_failed")
+        );
+        let refused = r#"["hc021_mapping_missing"]"#;
+        assert!(matches!(
+            receipt_finding(1, "importing", refused, None),
+            Ok(Some(_))
+        ));
     }
     #[tokio::test]
     async fn successful_only_uses_health_observation_and_preserves_pending_work() {

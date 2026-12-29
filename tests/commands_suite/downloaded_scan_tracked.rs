@@ -62,6 +62,7 @@ impl Harness {
         let app = commands::router(db.clone())
             .merge(hrrdarr::import::router(db.clone()))
             .merge(hrrdarr::calendar::router(db.clone()))
+            .merge(hrrdarr::library::router(db.clone()))
             .merge(health::router(db.clone()))
             .merge(completed_download_handling::router(db.clone()));
         let server = Server(tokio::spawn(async move {
@@ -2147,7 +2148,7 @@ async fn an_incomplete_tracked_receipt_completes_only_through_one_explicit_succe
 }
 
 #[tokio::test]
-async fn a_measured_prepare_refusal_is_health_evidence_until_the_source_is_rescanned() {
+async fn a_measured_prepare_refusal_is_health_evidence_until_its_folder_works() {
     let mut h = Harness::new().await;
     enable_cdh(&h, "tv").await;
     // The series root (/fictional/tv) does not exist: the selected child is refused at prepare
@@ -2176,18 +2177,63 @@ async fn a_measured_prepare_refusal_is_health_evidence_until_the_source_is_resca
         "{issue}"
     );
     assert!(!issue.to_string().contains(folder.to_str().unwrap()));
-    // Repairing the root alone does not clear recorded evidence.
-    h.library().await;
+    // It names the title and points at the folder, not at remote path mappings (#411).
+    let message = issue["issue"]["message"].as_str().unwrap();
+    assert!(message.contains("Affected: Harbor"), "{message}");
+    assert_eq!(issue["issue"]["compatibility_type"], "RootFolderCheck");
+    // Scanning a source that is gone finds nothing and repairs nothing.
+    let moved = folder.with_extension("away");
+    std::fs::rename(&folder, &moved).unwrap();
+    let empty = Uuid::new_v4();
+    assert_eq!(h.admit("tv", empty, &folder, "copy").await.0, 202);
+    h.settled("tv", empty).await;
+    std::fs::rename(&moved, &folder).unwrap();
     assert_eq!(
         recheck(&h, "tv").await["issue"]["reason"],
         "path_import_unavailable"
     );
-    // A new scan of the same source re-observes it (and imports): the evidence is superseded.
+    // This used to expect that a repaired root leaves the error up. Nothing is left to do about
+    // the root then, and the user could not clear the error by fixing its cause.
+    h.library().await;
+    assert!(recheck(&h, "tv").await["issue"].is_null());
+    // The import itself is still up to the user.
     let second = Uuid::new_v4();
     assert_eq!(h.admit("tv", second, &folder, "copy").await.0, 202);
     let done = h.settled("tv", second).await;
     assert_eq!(done["outcome"], "success", "{done}");
     assert!(recheck(&h, "tv").await["issue"].is_null());
+    h.stop_worker().await;
+}
+
+/// #411: nobody can repair the folder of a title that left the library.
+#[tokio::test]
+async fn a_folder_error_ends_with_its_title() {
+    let mut h = Harness::new().await;
+    enable_cdh(&h, "tv").await;
+    let folder = h.dir("dl-removed").join("Harbor.S01E01.1080p.WEB-DL");
+    write(&folder.join("Harbor.S01E01.1080p.WEB-DL.flv"), &payload(31));
+    h.start_worker().await;
+    let scan = Uuid::new_v4();
+    assert_eq!(h.admit("tv", scan, &folder, "copy").await.0, 202);
+    h.settled("tv", scan).await;
+    assert_eq!(
+        recheck(&h, "tv").await["issue"]["reason"],
+        "path_import_unavailable"
+    );
+    let removed = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .delete(format!("{}/api/v1/tv/series/1", h.base))
+        .header("content-type", "application/json")
+        .body(json!({"delete_files":false}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let code = removed.status().as_u16();
+    assert_eq!(code, 204, "{}", removed.text().await.unwrap());
+    let health = recheck(&h, "tv").await;
+    assert!(health["issue"].is_null(), "{health}");
     h.stop_worker().await;
 }
 
