@@ -106,7 +106,7 @@ fn seasons(episodes: &Value) -> Result<(Vec<Value>, u64), &'static str> {
 fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
     const COLLECT: &str = "https://api.trakt.tv/sync/collection";
     const REMOVE: &str = "https://api.trakt.tv/sync/collection/remove";
-    let upgrade = m.json["deleteReason"] == "Upgrade";
+    let upgrade = matches!(m.json["deleteReason"].as_str(), Some("Upgrade" | "upgrade"));
     let request = match (m.domain, m.kind) {
         (_, EventKind::Test) => (
             Outgoing::get("https://api.trakt.tv/users/settings"),
