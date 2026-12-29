@@ -120,9 +120,12 @@ async fn boundary(request: Request, next: Next) -> Response {
             .collect::<Vec<_>>();
         return Failure::unknown("query parameter", names.iter()).into_response();
     }
-    // Interactive search waits for the indexers, so it needs longer than a stored read.
+    // Interactive search waits for the indexers, so it needs longer than a stored read. So does a
+    // removal, which can move files to another disk.
     let limit = if request.uri().path() == "/api/v3/release" {
         releases::WAIT + Duration::from_secs(8)
+    } else if request.method() == axum::http::Method::DELETE && library::removes_titles(path) {
+        library::REMOVAL_WAIT
     } else {
         Duration::from_secs(8)
     };

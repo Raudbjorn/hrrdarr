@@ -664,14 +664,13 @@ async fn check(tv: bool) -> Result<(), Error> {
     let first_path = url(&format!("{resource}/{first_id}"));
     let second_path = url(&format!("{resource}/{second_id}"));
     let editor = url(&format!("{resource}/editor"));
-    // Keep-file deletion requires explicit intent on both forms and both mounts.
+    // A flag that is neither true nor false is refused before anything is removed (#379).
     write(
         client.delete(&editor),
-        json!({(key):[first_id,second_id],"deleteFiles":true}),
+        json!({(key):[first_id,second_id],"deleteFiles":"yes"}),
         400,
     )
     .await;
-    assert_eq!(client.delete(&first_path).send().await?.status(), 400);
     assert_eq!(response(&client, &first_path, 200).await[external], 991);
     assert_eq!(response(&client, &second_path, 200).await[external], 992);
     write(
@@ -682,14 +681,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     .await;
     response(&client, &first_path, 404).await;
     assert_eq!(response(&client, &second_path, 200).await[external], 992);
-    assert_eq!(
-        client
-            .delete(format!("{second_path}?deleteFiles=false"))
-            .send()
-            .await?
-            .status(),
-        200
-    );
+    assert_eq!(client.delete(&second_path).send().await?.status(), 200);
     response(&client, &second_path, 404).await;
     if tv {
         // Sonarr has no pinned ExtraFile controller. TV consumers use the native file route.

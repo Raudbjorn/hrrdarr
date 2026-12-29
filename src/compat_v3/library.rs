@@ -31,6 +31,14 @@ mod titles;
 
 // Each of these handlers rejects unknown selectors itself. Root and mapping
 // handlers have no query parameters and remain behind the common check.
+/// How long the removal of titles may take: its files can move to a recycle bin on another disk.
+pub(super) const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Whether a DELETE of this path removes titles.
+pub(super) fn removes_titles(path: &str) -> bool {
+    path.starts_with("/api/v3/series/") || path.starts_with("/api/v3/movie/")
+}
+
 pub(super) fn accepts_query(path: &str) -> bool {
     matches!(
         path.strip_prefix("/api/v3/")

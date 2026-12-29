@@ -24,7 +24,7 @@ use axum::{
 };
 use libsql::{Connection, Value, params};
 pub use removal::{MembershipRemoval, RemovalOwner};
-pub(crate) use removal::{remove_memberships, retire_list_movie};
+pub(crate) use removal::{remove_titles, retire_list_movie};
 use serde::{Deserialize, Serialize};
 pub(crate) use sort_title::sort_title_sql;
 use std::{
