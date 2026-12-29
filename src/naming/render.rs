@@ -78,6 +78,8 @@ impl TemplateField {
                 | Token::SeriesInitial
                 | Token::SeriesYear
                 | Token::TvdbId
+                | Token::TmdbId
+                | Token::TvMazeId
                 | Token::ImdbId
         );
         let movie = matches!(
@@ -86,6 +88,8 @@ impl TemplateField {
                 | Token::MovieInitial
                 | Token::ReleaseYear
                 | Token::EditionTags
+                | Token::MovieCertification
+                | Token::MovieCollection { .. }
                 | Token::TmdbId
                 | Token::ImdbId
         );
@@ -270,6 +274,7 @@ enum Token {
     SeriesInitial,
     SeriesYear,
     TvdbId,
+    TvMazeId,
     ImdbId,
     TmdbId,
     Season(u8),
@@ -290,6 +295,11 @@ enum Token {
     MovieInitial,
     ReleaseYear,
     EditionTags,
+    MovieCertification,
+    MovieCollection {
+        clean: bool,
+        article_last: bool,
+    },
     Media(MediaToken),
     CustomFormats {
         singular: bool,
@@ -305,7 +315,37 @@ const NAMES: &[(&str, Token)] = &[
     ("Movie TitleFirstCharacter", Token::MovieInitial),
     ("Release Year", Token::ReleaseYear),
     ("Edition Tags", Token::EditionTags),
+    ("Movie Certification", Token::MovieCertification),
+    (
+        "Movie Collection",
+        Token::MovieCollection {
+            clean: false,
+            article_last: false,
+        },
+    ),
+    (
+        "Movie CollectionThe",
+        Token::MovieCollection {
+            clean: false,
+            article_last: true,
+        },
+    ),
+    (
+        "Movie CleanCollection",
+        Token::MovieCollection {
+            clean: true,
+            article_last: false,
+        },
+    ),
+    (
+        "Movie CleanCollectionThe",
+        Token::MovieCollection {
+            clean: true,
+            article_last: true,
+        },
+    ),
     ("TvdbId", Token::TvdbId),
+    ("TvMazeId", Token::TvMazeId),
     ("TmdbId", Token::TmdbId),
     ("ImdbId", Token::ImdbId),
     ("season:00", Token::Season(2)),
@@ -374,6 +414,7 @@ impl Token {
             | Token::SeriesInitial
             | Token::SeriesYear
             | Token::TvdbId
+            | Token::TvMazeId
             | Token::Season(_)
             | Token::Episode(_)
             | Token::Absolute(_)
@@ -381,10 +422,11 @@ impl Token {
             | Token::AirDate => Some(MediaDomain::Tv),
             Token::MovieTitle(_)
             | Token::MovieInitial
-            | Token::TmdbId
             | Token::ReleaseYear
             | Token::Media(MediaToken::ThreeD)
-            | Token::EditionTags => Some(MediaDomain::Movies),
+            | Token::EditionTags
+            | Token::MovieCertification
+            | Token::MovieCollection { .. } => Some(MediaDomain::Movies),
             _ => None,
         }
     }
@@ -396,6 +438,7 @@ impl Token {
                 | Token::MovieTitle(_)
                 | Token::EpisodeTitle { .. }
                 | Token::EditionTags
+                | Token::MovieCollection { .. }
                 | Token::ReleaseGroup
                 | Token::OriginalTitle
         )
@@ -417,8 +460,11 @@ impl Token {
                 | Token::OriginalTitle
                 | Token::SeriesYear
                 | Token::TvdbId
+                | Token::TvMazeId
                 | Token::TmdbId
                 | Token::ImdbId
+                | Token::MovieCertification
+                | Token::MovieCollection { .. }
         )
     }
 }
@@ -1042,6 +1088,9 @@ pub struct ReleaseNamingFacts {
     pub title: Option<String>,
     /// What the file contains, as far as it was measured.
     pub media: MediaNamingFacts,
+    /// Optional TVMaze series ID (stored here so external `ItemNamingFacts`/`EpisodeNamingFacts`
+    /// struct literals remain source-compatible).
+    pub(crate) tvmaze_id: Option<i64>,
 }
 impl ReleaseNamingFacts {
     /// `title` may still be a file name.
@@ -1063,7 +1112,12 @@ impl ReleaseNamingFacts {
             group,
             title: title.map(stem),
             media: media.unwrap_or_default(),
+            tvmaze_id: None,
         }
+    }
+    pub(crate) fn with_tvmaze_id(mut self, tvmaze_id: Option<i64>) -> Self {
+        self.tvmaze_id = tvmaze_id;
+        self
     }
 }
 /// Trusted single-episode naming facts. The renderer performs no lookups; the
@@ -1089,6 +1143,8 @@ pub struct MovieNamingFacts {
     pub movie_title: String,
     pub release_year: Option<i64>,
     pub edition: Option<String>,
+    pub certification: Option<String>,
+    pub collection: Option<String>,
     pub quality_title: String,
     pub revision: Option<crate::media_files::FileRevision>,
     /// Already matched, rename-enabled names; selection is independent of profile scores.
@@ -1324,7 +1380,32 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
             f.release_year.map(|y| y.to_string()).unwrap_or_default()
         }
         (Token::EditionTags, RenderFacts::Movie(f)) => f.edition.clone().unwrap_or_default(),
+        (Token::MovieCertification, RenderFacts::Movie(f)) => {
+            f.certification.clone().unwrap_or_default()
+        }
+        (
+            Token::MovieCollection {
+                clean,
+                article_last: move_article,
+            },
+            RenderFacts::Movie(f),
+        ) => f
+            .collection
+            .as_deref()
+            .map(|title| {
+                let mut out = if *move_article {
+                    article_last(title)
+                } else {
+                    title.to_owned()
+                };
+                if *clean {
+                    out = clean_title(&out);
+                }
+                out
+            })
+            .unwrap_or_default(),
         (Token::TvdbId, _) => id(facts.item().tvdb_id),
+        (Token::TvMazeId, _) => id(facts.release().tvmaze_id),
         (Token::TmdbId, _) => id(facts.item().tmdb_id),
         (Token::ImdbId, _) => facts.item().imdb_id.clone().unwrap_or_default(),
         (Token::QualityProper, _) => {
@@ -1510,7 +1591,15 @@ pub fn render(
         if collapse {
             buf = buf.trim_matches([' ', '.', '-', '_']).to_owned();
         }
+        // In a multi-level folder format such as `{Movie Collection}/{Movie Title} ({Release Year})`,
+        // an optional-only level whose facts are absent is dropped rather than failing the render.
+        if template.components.len() > 1 && collapse && trim_edges(&buf).is_empty() {
+            continue;
+        }
         parts.push(finish_component(&buf)?);
+    }
+    if parts.is_empty() {
+        return Err(RenderError::EmptyComponent);
     }
     Ok(parts.join("/"))
 }
@@ -1946,6 +2035,8 @@ mod tests {
             movie_title: "The Wandering Harbor".into(),
             release_year: Some(2023),
             edition: Some("Director's Cut".into()),
+            certification: Some("PG-13".into()),
+            collection: Some("The Harbor Collection".into()),
             quality_title: "Bluray-1080p".into(),
             revision: None,
             custom_formats: vec![],
@@ -2401,14 +2492,115 @@ mod tests {
                 "{-Release Group}",
                 TemplateError::NotAllowedInField("{-Release Group}".into()),
             ),
+            // Reasoning: fnd.019 now supports {TmdbId} on TV series; verify movie-only and
+            // TV-only tokens still return WrongDomain in the opposite domain.
             (
                 SeriesFolder,
-                "{tmdb-{TmdbId}}",
-                TemplateError::WrongDomain("{TmdbId}".into()),
+                "{Movie Collection}",
+                TemplateError::WrongDomain("{Movie Collection}".into()),
+            ),
+            (
+                SeriesFolder,
+                "{Movie Certification}",
+                TemplateError::WrongDomain("{Movie Certification}".into()),
+            ),
+            (
+                MovieFolder,
+                "{tvmaze-{TvMazeId}}",
+                TemplateError::WrongDomain("{TvMazeId}".into()),
             ),
         ] {
             assert_eq!(parse(field, input).unwrap_err(), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn tv_tmdb_tvmaze_and_movie_certification_collection_tokens_render() {
+        let mut episode = episode_facts();
+        episode.item.tmdb_id = Some(4242);
+        episode.release = episode.release.with_tvmaze_id(Some(9876));
+        let config = cfg(true, ColonPolicy::Dash);
+        for (field, raw, expected) in [
+            (
+                TemplateField::SeriesFolder,
+                "{Series Title} {tmdb-{TmdbId}} {tvmaze-{TvMazeId}}",
+                "Halcyon Vale {tmdb-4242} {tvmaze-9876}",
+            ),
+            (
+                TemplateField::StandardEpisode,
+                "{Series Title} - S{season:00}E{episode:00} [tmdb-{TmdbId}][tvmaze-{TvMazeId}]",
+                "Halcyon Vale - S03E07 [tmdb-4242][tvmaze-9876]",
+            ),
+        ] {
+            let parsed = parse(field, raw).unwrap();
+            assert_eq!(
+                render(&parsed, RenderFacts::Episode(&episode), &config).unwrap(),
+                expected
+            );
+        }
+        // Missing IDs collapse cleanly without leaving dangling wrappers.
+        episode.item.tmdb_id = None;
+        episode.release = episode.release.with_tvmaze_id(None);
+        let parsed = parse(
+            TemplateField::SeriesFolder,
+            "{Series Title} {tmdb-{TmdbId}} {tvmaze-{TvMazeId}}",
+        )
+        .unwrap();
+        assert_eq!(
+            render(&parsed, RenderFacts::Episode(&episode), &config).unwrap(),
+            "Halcyon Vale"
+        );
+
+        let mut movie = movie_facts();
+        for (field, raw, expected) in [
+            (
+                TemplateField::StandardMovie,
+                "{Movie Title} ({Release Year}) [{Movie Certification}]",
+                "The Wandering Harbor (2023) [PG-13]",
+            ),
+            (
+                TemplateField::MovieFolder,
+                "{Movie Collection}/{Movie Title} ({Release Year})",
+                "The Harbor Collection/The Wandering Harbor (2023)",
+            ),
+            (
+                TemplateField::MovieFolder,
+                "{Movie CollectionThe}/{Movie Title} ({Release Year})",
+                "Harbor Collection, The/The Wandering Harbor (2023)",
+            ),
+            (
+                TemplateField::MovieFolder,
+                "{Movie CleanCollectionThe}/{Movie Title}",
+                "Harbor Collection The/The Wandering Harbor",
+            ),
+        ] {
+            let parsed = parse(field, raw).unwrap();
+            assert_eq!(
+                render(&parsed, RenderFacts::Movie(&movie), &config).unwrap(),
+                expected
+            );
+        }
+        // Standalone movie omits empty collection folder level and optional certification.
+        movie.collection = None;
+        movie.certification = None;
+        let folder = parse(
+            TemplateField::MovieFolder,
+            "{Movie Collection}/{Movie Title} ({Release Year})",
+        )
+        .unwrap();
+        assert_eq!(
+            render(&folder, RenderFacts::Movie(&movie), &config).unwrap(),
+            "The Wandering Harbor (2023)"
+        );
+        let file = parse(
+            TemplateField::StandardMovie,
+            "{Movie Title} ({Release Year}) {[Movie Certification]}",
+        )
+        .unwrap();
+        assert_eq!(
+            render(&file, RenderFacts::Movie(&movie), &config).unwrap(),
+            "The Wandering Harbor (2023)"
+        );
     }
 
     #[test]

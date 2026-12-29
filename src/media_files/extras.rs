@@ -94,15 +94,78 @@ fn kind(ext: &str) -> Option<ExtraFileKind> {
     }
 }
 
+const MOVIE_UNASSOCIATED_EXTRAS: [&str; 26] = [
+    "movie.nfo",
+    "movie.xml",
+    "poster.jpg",
+    "poster.jpeg",
+    "poster.png",
+    "poster.tbn",
+    "fanart.jpg",
+    "fanart.jpeg",
+    "fanart.png",
+    "fanart.tbn",
+    "backdrop.jpg",
+    "backdrop.jpeg",
+    "backdrop.png",
+    "backdrop.tbn",
+    "folder.jpg",
+    "folder.jpeg",
+    "folder.png",
+    "banner.jpg",
+    "banner.jpeg",
+    "banner.png",
+    "thumb.jpg",
+    "thumb.jpeg",
+    "thumb.png",
+    "clearart.png",
+    "logo.png",
+    "clearlogo.png",
+];
+const MOVIE_SUBTITLE_SUBDIRS: [&str; 3] = ["subs", "subtitles", "sub"];
+
+fn subtitle_languages_from_stem(domain: MediaDomain, stem: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for part in stem.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+        if part.is_empty() {
+            continue;
+        }
+        if crate::languages::iso_language_id(domain, part).is_some() {
+            let tag = part.to_ascii_lowercase();
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+    }
+    tags
+}
+
 pub(crate) async fn scan(
     db: &Database,
     domain: MediaDomain,
     root: &str,
     media: &str,
 ) -> Result<Vec<ExtraFile>> {
-    let policy = crate::import_policy::read(&*db.connect().await?, domain)
+    let conn = db.connect().await?;
+    let policy = crate::import_policy::read(&conn, domain)
         .await
         .map_err(|_| unavailable())?;
+    let durable_metadata: Vec<String> = if domain == MediaDomain::Movies {
+        let mut rows = conn
+            .query(
+                "SELECT path FROM metadata_files WHERE media_type='movies' AND retired=0 AND (media_path=?1 OR (media_path IS NULL AND owner_id=(SELECT movie_id FROM movie_files WHERE path=?1 LIMIT 1))) ORDER BY path ASC LIMIT 128",
+                [media],
+            )
+            .await?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().await? {
+            out.push(r.get(0)?);
+        }
+        out
+    } else {
+        Vec::new()
+    };
+    drop(conn);
     let path = DiskPath::new(media);
     if !db.permits_local_imports()
         || !DiskPath::new(root).is_absolute()
@@ -155,19 +218,31 @@ pub(crate) async fn scan(
         ));
     }
     let mut items = Vec::new();
+    let mut seen_rel = BTreeSet::new();
     for entry in &tree.files {
-        let Some(rest) = entry.name.strip_prefix(&prefix) else {
+        if entry.path == media {
             continue;
-        };
-        if entry.path == media
-            || entry
+        }
+        let stem_rest = entry.name.strip_prefix(&prefix);
+        let movie_unassociated = domain == MediaDomain::Movies
+            && stem_rest.is_none()
+            && MOVIE_UNASSOCIATED_EXTRAS.contains(&entry.name.to_ascii_lowercase().as_str());
+        if stem_rest.is_none() && !movie_unassociated {
+            continue;
+        }
+        if stem_rest.is_some()
+            && entry
                 .name
                 .match_indices('.')
                 .any(|(i, _)| stems.contains(&entry.name[..i]))
         {
             continue;
         }
-        let (suffix, extension) = rest.rsplit_once('.').unwrap_or(("", rest));
+        let (suffix, extension) = if let Some(rest) = stem_rest {
+            rest.rsplit_once('.').unwrap_or(("", rest))
+        } else {
+            entry.name.rsplit_once('.').unwrap_or(("", &entry.name))
+        };
         let lower = extension.to_ascii_lowercase();
         // Whatever the import policy brings in is listed too.
         let kind = match kind(&lower) {
@@ -181,6 +256,9 @@ pub(crate) async fn scan(
             .and_then(DiskPath::to_str)
             .ok_or_else(unavailable)?
             .to_owned();
+        if !seen_rel.insert(relative_path.clone()) {
+            continue;
+        }
         let mut language_tags = Vec::new();
         if kind == ExtraFileKind::Subtitle {
             for part in suffix.split('.') {
@@ -199,6 +277,119 @@ pub(crate) async fn scan(
             language_tags,
             size: entry.size,
         });
+    }
+    // For movies, include unassociated subtitle subdirectories (e.g. Subs/, Subtitles/)
+    // and durable unretired metadata_files records beneath the movie's root folder.
+    if domain == MediaDomain::Movies {
+        for folder in &tree.directories {
+            if !MOVIE_SUBTITLE_SUBDIRS.contains(&folder.name.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            if let Ok(Json(sub_tree)) = fs::contents(Ok(Query(fs::FilesystemLookup {
+                path: Some(format!("{}/", folder.path.trim_end_matches('/'))),
+                include_files: true,
+                allow_folders_without_trailing_slashes: false,
+            })))
+            .await
+            {
+                for entry in &sub_tree.files {
+                    let Some((stem, extension)) = entry.name.rsplit_once('.') else {
+                        continue;
+                    };
+                    let lower = extension.to_ascii_lowercase();
+                    if kind(&lower) != Some(ExtraFileKind::Subtitle) {
+                        continue;
+                    }
+                    let Ok(relative_path) = DiskPath::new(&entry.path)
+                        .strip_prefix(root)
+                        .map(|p| p.to_str())
+                    else {
+                        continue;
+                    };
+                    let Some(relative_path) = relative_path.map(str::to_owned) else {
+                        continue;
+                    };
+                    if !seen_rel.insert(relative_path.clone()) {
+                        continue;
+                    }
+                    items.push(ExtraFile {
+                        kind: ExtraFileKind::Subtitle,
+                        relative_path,
+                        extension: format!(".{extension}"),
+                        language_tags: subtitle_languages_from_stem(domain, stem),
+                        size: entry.size,
+                    });
+                }
+            }
+        }
+        let mut candidates = Vec::new();
+        for meta_path in durable_metadata {
+            let disk = DiskPath::new(&meta_path);
+            let Ok(rel) = disk.strip_prefix(root) else {
+                continue;
+            };
+            let Some(relative_path) = rel.to_str().map(str::to_owned) else {
+                continue;
+            };
+            if seen_rel.contains(&relative_path) {
+                continue;
+            }
+            let Some(parent_dir) = disk.parent().map(DiskPath::to_path_buf) else {
+                continue;
+            };
+            let Some(file_name) = disk.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+            else {
+                continue;
+            };
+            let Some((_, extension)) = file_name.rsplit_once('.') else {
+                continue;
+            };
+            candidates.push((relative_path, extension.to_owned(), parent_dir, file_name));
+        }
+        if !candidates.is_empty() {
+            // Keep all descriptor-relative filesystem checks off the Tokio async executor.
+            let verified = tokio::task::spawn_blocking(move || {
+                let mut found = Vec::with_capacity(candidates.len());
+                for (relative_path, extension, parent_dir, file_name) in candidates {
+                    let size = (|| -> Option<u64> {
+                        let dir = crate::import::filesystem_directory(&parent_dir).ok()?;
+                        let fd: std::fs::File = rustix::fs::openat(
+                            &dir,
+                            file_name.as_str(),
+                            rustix::fs::OFlags::RDONLY
+                                | rustix::fs::OFlags::NOFOLLOW
+                                | rustix::fs::OFlags::NONBLOCK
+                                | rustix::fs::OFlags::CLOEXEC,
+                            rustix::fs::Mode::empty(),
+                        )
+                        .ok()?
+                        .into();
+                        let meta = fd.metadata().ok()?;
+                        meta.is_file().then_some(meta.len())
+                    })();
+                    if let Some(size) = size {
+                        found.push((relative_path, extension, size));
+                    }
+                }
+                found
+            })
+            .await
+            .map_err(|_| unavailable())?;
+            for (relative_path, extension, size) in verified {
+                if !seen_rel.insert(relative_path.clone()) {
+                    continue;
+                }
+                let lower = extension.to_ascii_lowercase();
+                let extra_kind = kind(&lower).unwrap_or(ExtraFileKind::Metadata);
+                items.push(ExtraFile {
+                    kind: extra_kind,
+                    relative_path,
+                    extension: format!(".{extension}"),
+                    language_tags: Vec::new(),
+                    size: Some(size),
+                });
+            }
+        }
     }
     Ok(items)
 }

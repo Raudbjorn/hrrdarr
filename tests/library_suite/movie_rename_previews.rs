@@ -694,3 +694,60 @@ async fn captured_resource_limit_is_explicit_and_does_not_write_or_touch_media()
     api.stop().await;
     Ok(())
 }
+
+/// fnd.019: Movie rename previews hydrate `movie_metadata.certification` and
+/// `movie_collections.title` from the database for `{Movie Certification}`, `{Movie Collection}`,
+/// and `{Movie CollectionThe}`, dropping absent optional collection segments cleanly.
+#[tokio::test]
+async fn movie_certification_and_collection_tokens_preview_real_database_facts() -> Result {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let c = db.connect().await?;
+    seed(&c, 1, "Film", "/owned/film", Some("/owned/film/raw.mkv")).await?;
+    seed(&c, 2, "Solo", "/owned/solo", Some("/owned/solo/raw.mkv")).await?;
+    c.execute(
+        "UPDATE movie_metadata SET certification='PG-13' WHERE id=1001",
+        (),
+    )
+    .await?;
+    c.execute(
+        "UPDATE movie_metadata SET certification='R' WHERE id=1002",
+        (),
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO movie_collections(id,tmdb_id,title,monitored,search_on_add) VALUES(10,5000,'The Harbor Trilogy',1,0)",
+        (),
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO movie_collection_members(collection_id,metadata_id) VALUES(10,1001)",
+        (),
+    )
+    .await?;
+    let api = Api::start(db.clone()).await;
+    api.config(
+        true,
+        Some("{Movie Collection} - {Movie Title} [{Movie Certification}]"),
+    )
+    .await;
+    let preview = api.preview("1,2").await;
+    counts(&preview);
+    assert_eq!(
+        row(&preview, 1)["new_path"],
+        "The Harbor Trilogy - Film [PG-13].mkv"
+    );
+    assert_eq!(row(&preview, 2)["new_path"], "Solo [R].mkv");
+
+    api.config(true, Some("{Movie CollectionThe} - {Movie Title}"))
+        .await;
+    let preview2 = api.preview("1,2").await;
+    counts(&preview2);
+    assert_eq!(
+        row(&preview2, 1)["new_path"],
+        "Harbor Trilogy, The - Film.mkv"
+    );
+    assert_eq!(row(&preview2, 2)["new_path"], "Solo.mkv");
+    api.stop().await;
+    Ok(())
+}

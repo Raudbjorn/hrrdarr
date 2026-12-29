@@ -18,8 +18,11 @@ use std::{
 
 pub(crate) const DEFAULT_WORKING_FOLDERS: &str = "_UNPACK_|_FAILED_";
 pub(crate) const DEFAULT_EXTRA_EXTENSIONS: &str = "srt";
+#[cfg(test)]
+const DEFAULT_CHMOD_FOLDER: &str = "755";
 const MAX_EXTRA_EXTENSIONS: usize = 32;
 const MAX_EXTENSION_BYTES: usize = 16;
+const MAX_CHOWN_GROUP_BYTES: usize = 256;
 pub(crate) const MINIMUM_FREE_SPACE_MIB: i64 = 100;
 pub(crate) const MAXIMUM_FREE_SPACE_MIB: i64 = i32::MAX as i64;
 const MAX_REVISION: i64 = 9_007_199_254_740_991;
@@ -30,6 +33,45 @@ const BYTES_PER_MIB: i64 = 1024 * 1024;
 /// missing. A torrent keeps seeding, and another program owns a watch folder, so only the downloads
 /// of a Usenet client are moved by default.
 pub(crate) const TRANSFER_MODE: &str = "coalesce(p.mode_override,CASE WHEN (SELECT protocol FROM provider_implementations WHERE implementation=v.implementation)='usenet' AND v.implementation NOT IN ('usenetblackhole','pneumatic') THEN 'move' WHEN (SELECT use_hardlinks FROM import_policies WHERE media_type=s.media_type)=1 THEN 'hardlink' ELSE 'copy' END)";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ImportFileDate")]
+pub enum FileDate {
+    #[default]
+    None,
+    LocalAirDate,
+    UtcAirDate,
+    Cinemas,
+    Release,
+}
+impl FileDate {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::LocalAirDate => "local_air_date",
+            Self::UtcAirDate => "utc_air_date",
+            Self::Cinemas => "cinemas",
+            Self::Release => "release",
+        }
+    }
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "none" => Ok(Self::None),
+            "local_air_date" => Ok(Self::LocalAirDate),
+            "utc_air_date" => Ok(Self::UtcAirDate),
+            "cinemas" => Ok(Self::Cinemas),
+            "release" => Ok(Self::Release),
+            _ => Err(invalid()),
+        }
+    }
+    pub(crate) fn allowed_for(self, media: MediaDomain) -> bool {
+        match media {
+            MediaDomain::Tv => matches!(self, Self::None | Self::LocalAirDate | Self::UtcAirDate),
+            MediaDomain::Movies => matches!(self, Self::None | Self::Cinemas | Self::Release),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(rename = "ImportPolicy")]
@@ -45,6 +87,14 @@ pub struct Policy {
     pub import_extra_files: bool,
     /// Lower-case extensions without dots, separated by commas.
     pub extra_file_extensions: String,
+    /// Apply POSIX chmod/chown permissions on Linux imports.
+    pub set_permissions_linux: bool,
+    /// Octal directory permission mode (e.g. `"755"`, `"0775"`). File mode drops execute/special bits.
+    pub chmod_folder: String,
+    /// Optional POSIX group name or numeric GID for `chown`.
+    pub chown_group: Option<String>,
+    /// Optional file mtime rewriting target (`none`, air date for TV, cinemas/release for movies).
+    pub file_date: FileDate,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +107,46 @@ pub struct Update {
     pub use_hardlinks: bool,
     pub import_extra_files: bool,
     pub extra_file_extensions: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+#[ts(rename = "ImportPolicyFullUpdate")]
+pub struct PolicyUpdate {
+    pub revision: i64,
+    pub skip_free_space_check_when_importing: bool,
+    pub minimum_free_space_mib: i64,
+    pub download_client_working_folders: String,
+    pub use_hardlinks: bool,
+    pub import_extra_files: bool,
+    pub extra_file_extensions: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
+    )]
+    #[ts(as = "Option<bool>", optional)]
+    pub set_permissions_linux: crate::api::Change<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
+    )]
+    #[ts(as = "Option<String>", optional)]
+    pub chmod_folder: crate::api::Change<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
+    )]
+    #[ts(as = "Option<String>", optional = nullable)]
+    pub chown_group: crate::api::Change<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
+    )]
+    #[ts(as = "Option<FileDate>", optional)]
+    pub file_date: crate::api::Change<FileDate>,
 }
 #[derive(Debug)]
 pub struct Error(StatusCode, &'static str);
@@ -133,6 +223,55 @@ pub(crate) fn canonical_extra_extensions(raw: &str) -> Result<String> {
         extensions.join(",")
     })
 }
+/// Validates an octal POSIX permission mode (3 or 4 octal digits, `000`..=`7777`).
+pub(crate) fn canonical_chmod_folder(raw: &str) -> Result<String> {
+    if !matches!(raw.len(), 3 | 4) || !raw.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+        return Err(invalid());
+    }
+    let mode = u32::from_str_radix(raw, 8).map_err(|_| invalid())?;
+    if mode > 0o7777 {
+        return Err(invalid());
+    }
+    Ok(raw.to_owned())
+}
+/// Parses a validated octal mode into `(folder_mode, file_mode)`, stripping execute and special
+/// bits when deriving the regular-file mode.
+pub(crate) fn parse_chmod_modes(raw: &str) -> Option<(u32, u32)> {
+    if !matches!(raw.len(), 3 | 4) || !raw.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+        return None;
+    }
+    let folder = u32::from_str_radix(raw, 8).ok().filter(|m| *m <= 0o7777)?;
+    let file = folder & 0o0666;
+    Some((folder, file))
+}
+/// Validates an optional POSIX group name or numeric GID. Empty string clears to `None`.
+pub(crate) fn canonical_chown_group(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.len() > MAX_CHOWN_GROUP_BYTES
+        || raw.contains('\0')
+        || raw.chars().any(char::is_control)
+        || raw.trim() != raw
+    {
+        return Err(invalid());
+    }
+    if raw.bytes().all(|b| b.is_ascii_digit()) {
+        raw.parse::<u32>().map_err(|_| invalid())?;
+        return Ok(Some(raw.to_owned()));
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        || raw.starts_with('-')
+    {
+        return Err(invalid());
+    }
+    Ok(Some(raw.to_owned()))
+}
 pub(crate) fn validate(input: &Update) -> Result<()> {
     if !(1..=MAX_REVISION).contains(&input.revision)
         || !(MINIMUM_FREE_SPACE_MIB..=MAXIMUM_FREE_SPACE_MIB)
@@ -142,6 +281,39 @@ pub(crate) fn validate(input: &Update) -> Result<()> {
     }
     canonical_working_folders(&input.download_client_working_folders)?;
     canonical_extra_extensions(&input.extra_file_extensions)?;
+    Ok(())
+}
+fn validate_full(media: MediaDomain, input: &PolicyUpdate) -> Result<()> {
+    if !(1..=MAX_REVISION).contains(&input.revision)
+        || !(MINIMUM_FREE_SPACE_MIB..=MAXIMUM_FREE_SPACE_MIB)
+            .contains(&input.minimum_free_space_mib)
+    {
+        return Err(invalid());
+    }
+    canonical_working_folders(&input.download_client_working_folders)?;
+    canonical_extra_extensions(&input.extra_file_extensions)?;
+    match &input.set_permissions_linux {
+        crate::api::Change::Null => return Err(invalid()),
+        crate::api::Change::Missing | crate::api::Change::Value(_) => {}
+    }
+    match &input.chmod_folder {
+        crate::api::Change::Null => return Err(invalid()),
+        crate::api::Change::Value(raw) => {
+            canonical_chmod_folder(raw)?;
+        }
+        crate::api::Change::Missing => {}
+    }
+    match &input.chown_group {
+        crate::api::Change::Value(raw) => {
+            canonical_chown_group(Some(raw))?;
+        }
+        crate::api::Change::Missing | crate::api::Change::Null => {}
+    }
+    match &input.file_date {
+        crate::api::Change::Null => return Err(invalid()),
+        crate::api::Change::Value(fd) if !fd.allowed_for(media) => return Err(invalid()),
+        crate::api::Change::Missing | crate::api::Change::Value(_) => {}
+    }
     Ok(())
 }
 impl Policy {
@@ -186,7 +358,7 @@ impl Policy {
     }
 }
 pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
-    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks,import_extra_files,extra_file_extensions FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
+    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks,import_extra_files,extra_file_extensions,set_permissions_linux,chmod_folder,chown_group,file_date FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
     let revision: i64 = row.get(0)?;
     let skip: i64 = row.get(1)?;
     let minimum: i64 = row.get(2)?;
@@ -194,6 +366,10 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
     let locally_edited: i64 = row.get(4)?;
     let use_hardlinks: i64 = row.get(5)?;
     let import_extra_files: i64 = row.get(6)?;
+    let set_permissions_linux: i64 = row.get(8)?;
+    let chmod_folder: String = row.get(9)?;
+    let chown_group: Option<String> = row.get(10)?;
+    let file_date_raw: String = row.get(11)?;
     let working = String::from_utf8(bytes)
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid"))?;
     let input = Update {
@@ -205,15 +381,23 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         import_extra_files: import_extra_files == 1,
         extra_file_extensions: row.get(7)?,
     };
-    if [skip, locally_edited, use_hardlinks, import_extra_files]
-        .iter()
-        .any(|v| !matches!(v, 0 | 1))
+    let storage_invalid = || Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid");
+    let chmod_folder = canonical_chmod_folder(&chmod_folder).map_err(|_| storage_invalid())?;
+    let chown_group =
+        canonical_chown_group(chown_group.as_deref()).map_err(|_| storage_invalid())?;
+    let file_date = FileDate::parse(&file_date_raw).map_err(|_| storage_invalid())?;
+    if [
+        skip,
+        locally_edited,
+        use_hardlinks,
+        import_extra_files,
+        set_permissions_linux,
+    ]
+    .iter()
+    .any(|v| !matches!(v, 0 | 1))
         || validate(&input).is_err()
     {
-        return Err(Error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "import_policy_invalid",
-        ));
+        return Err(storage_invalid());
     }
     Ok(Policy {
         media_type: media,
@@ -223,11 +407,15 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         download_client_working_folders: canonical_working_folders(
             &input.download_client_working_folders,
         )
-        .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid"))?
+        .map_err(|_| storage_invalid())?
         .into(),
         use_hardlinks: input.use_hardlinks,
         import_extra_files: input.import_extra_files,
         extra_file_extensions: input.extra_file_extensions,
+        set_permissions_linux: set_permissions_linux == 1,
+        chmod_folder,
+        chown_group,
+        file_date,
     })
 }
 /// Caller owns an IMMEDIATE transaction. The transaction presence guard and exact
@@ -238,7 +426,28 @@ pub(crate) async fn set(
     input: &Update,
     local: bool,
 ) -> Result<Policy> {
-    validate(input)?;
+    let full = PolicyUpdate {
+        revision: input.revision,
+        skip_free_space_check_when_importing: input.skip_free_space_check_when_importing,
+        minimum_free_space_mib: input.minimum_free_space_mib,
+        download_client_working_folders: input.download_client_working_folders.clone(),
+        use_hardlinks: input.use_hardlinks,
+        import_extra_files: input.import_extra_files,
+        extra_file_extensions: input.extra_file_extensions.clone(),
+        set_permissions_linux: crate::api::Change::Missing,
+        chmod_folder: crate::api::Change::Missing,
+        chown_group: crate::api::Change::Missing,
+        file_date: crate::api::Change::Missing,
+    };
+    set_full(c, media, &full, local).await
+}
+pub(crate) async fn set_full(
+    c: &Connection,
+    media: MediaDomain,
+    input: &PolicyUpdate,
+    local: bool,
+) -> Result<Policy> {
+    validate_full(media, input)?;
     if c.is_autocommit() {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -249,7 +458,27 @@ pub(crate) async fn set(
     if input.revision != old.revision || input.revision == MAX_REVISION {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }
-    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,import_extra_files=?,extra_file_extensions=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,input.import_extra_files,canonical_extra_extensions(&input.extra_file_extensions)?,local,domain(media),input.revision]).await?;
+    let set_permissions_linux = match input.set_permissions_linux {
+        crate::api::Change::Value(v) => v,
+        crate::api::Change::Missing => old.set_permissions_linux,
+        crate::api::Change::Null => return Err(invalid()),
+    };
+    let chmod_folder = match &input.chmod_folder {
+        crate::api::Change::Value(v) => canonical_chmod_folder(v)?,
+        crate::api::Change::Missing => old.chmod_folder,
+        crate::api::Change::Null => return Err(invalid()),
+    };
+    let chown_group = match &input.chown_group {
+        crate::api::Change::Value(v) => canonical_chown_group(Some(v))?,
+        crate::api::Change::Null => None,
+        crate::api::Change::Missing => old.chown_group,
+    };
+    let file_date = match input.file_date {
+        crate::api::Change::Value(v) => v,
+        crate::api::Change::Missing => old.file_date,
+        crate::api::Change::Null => return Err(invalid()),
+    };
+    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,import_extra_files=?,extra_file_extensions=?,set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,input.import_extra_files,canonical_extra_extensions(&input.extra_file_extensions)?,i64::from(set_permissions_linux),chmod_folder,chown_group,file_date.as_str(),local,domain(media),input.revision]).await?;
     if changed != 1 {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }
@@ -296,17 +525,17 @@ async fn update(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<MediaDomain>,
     Query(q): Query<BTreeMap<String, String>>,
-    body: std::result::Result<Json<Update>, JsonRejection>,
+    body: std::result::Result<Json<PolicyUpdate>, JsonRejection>,
 ) -> Result<Json<Policy>> {
     query(&q)?;
     let Json(input) = body.map_err(|_| invalid())?;
-    validate(&input)?;
+    validate_full(media, &input)?;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let c = db.connect().await?;
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
-        match set(&tx, media, &input, true).await {
+        match set_full(&tx, media, &input, true).await {
             Ok(policy) => {
                 tx.commit().await?;
                 Ok(Json(policy))
@@ -334,6 +563,10 @@ mod tests {
             use_hardlinks: true,
             import_extra_files: false,
             extra_file_extensions: "srt".into(),
+            set_permissions_linux: false,
+            chmod_folder: DEFAULT_CHMOD_FOLDER.into(),
+            chown_group: None,
+            file_date: FileDate::None,
         }
     }
     #[test]
@@ -430,5 +663,60 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(canonical_extra_extensions(&many.join(",")).is_err());
         assert!(canonical_extra_extensions(&many[1..].join(",")).is_ok());
+    }
+
+    #[test]
+    fn linux_permissions_and_file_date_validation_are_strict() {
+        for (raw, expected) in [
+            ("755", Some((0o755, 0o644))),
+            ("0755", Some((0o755, 0o644))),
+            ("775", Some((0o775, 0o664))),
+            ("2775", Some((0o2775, 0o664))),
+            ("700", Some((0o700, 0o600))),
+            ("000", Some((0o000, 0o000))),
+            ("7777", Some((0o7777, 0o666))),
+            ("", None),
+            ("75", None),
+            ("77777", None),
+            ("888", None),
+            ("rwx", None),
+            ("0o755", None),
+            (" 755", None),
+        ] {
+            assert_eq!(
+                canonical_chmod_folder(raw).is_ok(),
+                expected.is_some(),
+                "{raw:?}"
+            );
+            assert_eq!(parse_chmod_modes(raw), expected, "{raw:?}");
+        }
+        for (raw, expected) in [
+            (None, Ok(None)),
+            (Some(""), Ok(None)),
+            (Some("media"), Ok(Some("media".into()))),
+            (Some("media_group-1.a"), Ok(Some("media_group-1.a".into()))),
+            (Some("1000"), Ok(Some("1000".into()))),
+            (Some("bad:group"), Err(())),
+            (Some("bad/group"), Err(())),
+            (Some("-dash"), Err(())),
+            (Some(" space"), Err(())),
+            (Some("a\0b"), Err(())),
+        ] {
+            assert_eq!(
+                canonical_chown_group(raw).map_err(|_| ()),
+                expected,
+                "{raw:?}"
+            );
+        }
+        assert!(FileDate::None.allowed_for(MediaDomain::Tv));
+        assert!(FileDate::LocalAirDate.allowed_for(MediaDomain::Tv));
+        assert!(FileDate::UtcAirDate.allowed_for(MediaDomain::Tv));
+        assert!(!FileDate::Cinemas.allowed_for(MediaDomain::Tv));
+        assert!(!FileDate::Release.allowed_for(MediaDomain::Tv));
+        assert!(FileDate::None.allowed_for(MediaDomain::Movies));
+        assert!(FileDate::Cinemas.allowed_for(MediaDomain::Movies));
+        assert!(FileDate::Release.allowed_for(MediaDomain::Movies));
+        assert!(!FileDate::LocalAirDate.allowed_for(MediaDomain::Movies));
+        assert!(!FileDate::UtcAirDate.allowed_for(MediaDomain::Movies));
     }
 }

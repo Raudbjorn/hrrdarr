@@ -1149,6 +1149,321 @@ async fn coexistence_race_produces_exactly_one_transfer() {
     ctx.finish().await;
 }
 
+// Scenario 8 (cmd.014 + api.018): worker-driven execution of a multi-episode manual TV import and
+// a movie manual replacement in a single batch, verifying operation_episodes /
+// import_history_episodes persistence and movie replacement atomicity.
+async fn worker_executes_manual_replacement_and_multi_episode_batch() {
+    let ctx = ctx_metadata_only("replace-multi").await;
+    let (tv_root, ep1) = add_series(&ctx.base, &ctx.scratch.0, 171).await;
+    let (movie_root, movie_id) = add_movie(&ctx.base, &ctx.scratch.0, 271).await;
+    // Add a second episode to the same series so we can test multi-episode manual import.
+    let ep2 = {
+        let c = ctx.db.connect().await.unwrap();
+        let sid: i64 = c
+            .query("SELECT series_id FROM episodes WHERE id=?", [ep1])
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        c.execute(
+            "INSERT INTO episodes(series_id,season,number,title) VALUES(?,1,2,'Second')",
+            [sid],
+        )
+        .await
+        .unwrap();
+        c.last_insert_rowid()
+    };
+    // Seed an existing movie file first so the batch executes a real movie replacement.
+    let initial_movie = movie_root.join("Movie-v1.mkv");
+    let init_op = preview_op(
+        &ctx.base,
+        media_json("movie", movie_id),
+        &ctx.scratch.0.join("m-v1.mkv"),
+        &initial_movie,
+        b"initial-movie-bytes",
+    )
+    .await;
+    let (st, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/imports/{init_op}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Preview TV multi-episode import (ep1 + ep2) and Movie replacement (replace: true).
+    let tv_src = ctx.scratch.0.join("tv-multi.mkv");
+    std::fs::write(&tv_src, b"multi-ep-worker").unwrap();
+    let tv_dst = tv_root.join("Show.S01E01E02.mkv");
+    let (st, tv_prev) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({
+            "target": media_json("episode", ep1),
+            "episode_ids": [ep1, ep2],
+            "source": tv_src,
+            "destination": tv_dst,
+            "mode": "copy"
+        }),
+    )
+    .await;
+    assert_eq!(st, 202, "{tv_prev}");
+    let op_tv = tv_prev["id"].as_str().unwrap().to_owned();
+
+    let mov_src = ctx.scratch.0.join("m-v2.mkv");
+    std::fs::write(&mov_src, b"replaced-movie-bytes").unwrap();
+    let mov_dst = movie_root.join("Movie-v2.mkv");
+    let (st, mov_prev) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({
+            "target": media_json("movie", movie_id),
+            "source": mov_src,
+            "destination": mov_dst,
+            "mode": "copy",
+            "replace": true
+        }),
+    )
+    .await;
+    assert_eq!(st, 202, "{mov_prev}");
+    let op_mov = mov_prev["id"].as_str().unwrap().to_owned();
+
+    let (_, client) = providers::router_with_refresh(ctx.db.clone(), Some(credential_key()));
+    let runtime = commands::start_with_metadata(ctx.db.clone(), client, ctx.metadata.clone())
+        .await
+        .unwrap();
+    let (st, created) = submit_batch(&ctx.base, vec![op_tv.clone(), op_mov.clone()], "high").await;
+    assert_eq!(st, 202, "{created}");
+    for item in created.as_array().unwrap() {
+        wait_command(
+            &ctx.base,
+            item["id"].as_str().unwrap(),
+            "succeeded",
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    assert_eq!(std::fs::read(&tv_dst).unwrap(), b"multi-ep-worker");
+    assert_eq!(std::fs::read(&mov_dst).unwrap(), b"replaced-movie-bytes");
+    assert!(!initial_movie.exists());
+    let c = ctx.db.connect().await.unwrap();
+    let count: i64 = c
+        .query(
+            "SELECT count(*) FROM import_history_episodes WHERE operation_id=?",
+            [op_tv],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(count, 2);
+    drop(c);
+
+    runtime.shutdown().await;
+    ctx.finish().await;
+}
+
+// Scenario 9 (cmd.015): Async `ResetQualityDefinitionsCommand` HTTP + real worker test verifying
+// both title modes (`reset_titles: false` preserves custom titles while resetting size bounds;
+// `reset_titles: true` resets titles and sizes) and strict TV/Movies domain isolation.
+async fn reset_quality_definitions_command_title_modes_and_domain_isolation() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-quality-reset-cmd-{}", Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let app = hrrdarr::qualities::router(db.clone()).merge(commands::router(db.clone()));
+    let (base, api) = serve(app).await;
+    let (_, client) = providers::router_with_refresh(db.clone(), Some(credential_key()));
+    let runtime = commands::start(db.clone(), client).await.unwrap();
+
+    // Capture seeded defaults and customize quality definition id=1 in BOTH TV and Movies.
+    let mut defaults = std::collections::BTreeMap::new();
+    for domain in ["tv", "movies"] {
+        let (st, orig) = request(
+            &base,
+            "GET",
+            &format!("/api/v1/{domain}/quality-definitions/1"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(st, 200, "{domain}: {orig}");
+        let orig_title = orig["title"].as_str().unwrap().to_owned();
+        let orig_min = orig["min_size"].as_f64();
+        let orig_max = orig["max_size"].as_f64();
+        defaults.insert(domain, (orig_title, orig_min, orig_max));
+        let (st, edited) = request(
+            &base,
+            "PUT",
+            &format!("/api/v1/{domain}/quality-definitions/1"),
+            json!({
+                "revision": orig["revision"],
+                "id": 1,
+                "title": format!("Custom-{domain}"),
+                "min_size": 12.5,
+                "max_size": 95.0,
+                "preferred_size": 80.0
+            }),
+        )
+        .await;
+        assert_eq!(st, 200, "{domain}: {edited}");
+        assert_eq!(edited["title"], format!("Custom-{domain}"));
+        assert_eq!(edited["min_size"], 12.5);
+    }
+
+    let wait_reset = async |id: &str| -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (st, v) = request(
+                    &base,
+                    "GET",
+                    &format!("/api/v1/quality-definitions/reset-commands/{id}"),
+                    Value::Null,
+                )
+                .await;
+                assert_eq!(st, 200, "{v}");
+                if matches!(v["status"].as_str(), Some("succeeded" | "failed")) {
+                    return v;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("quality reset command timed out")
+    };
+
+    // 1) Movies reset with reset_titles=false: resets Movie sizes to defaults, preserves Movie
+    // custom title, and leaves TV definitions completely untouched.
+    let (st, cmd1) = request(
+        &base,
+        "POST",
+        "/api/v1/quality-definitions/reset-commands",
+        json!({"media_type": "movies", "reset_titles": false, "priority": "normal"}),
+    )
+    .await;
+    assert_eq!(st, 202, "{cmd1}");
+    let done1 = wait_reset(cmd1["id"].as_str().unwrap()).await;
+    assert_eq!(done1["status"], "succeeded", "{done1}");
+    assert!(done1["definitions_reset"].as_i64().unwrap() >= 1);
+    let (_, tv_after_1) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/quality-definitions/1",
+        Value::Null,
+    )
+    .await;
+    let (_, mov_after_1) = request(
+        &base,
+        "GET",
+        "/api/v1/movies/quality-definitions/1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(mov_after_1["title"], "Custom-movies");
+    assert_eq!(mov_after_1["min_size"].as_f64(), defaults["movies"].1);
+    assert_eq!(mov_after_1["max_size"].as_f64(), defaults["movies"].2);
+    assert_eq!(tv_after_1["title"], "Custom-tv");
+    assert_eq!(tv_after_1["min_size"], 12.5);
+    assert_eq!(tv_after_1["max_size"], 95.0);
+
+    // 2) Movies reset with reset_titles=true: resets Movie title to default too; TV still untouched.
+    let (st, cmd2) = request(
+        &base,
+        "POST",
+        "/api/v1/quality-definitions/reset-commands",
+        json!({"media_type": "movies", "reset_titles": true, "priority": "high"}),
+    )
+    .await;
+    assert_eq!(st, 202, "{cmd2}");
+    let done2 = wait_reset(cmd2["id"].as_str().unwrap()).await;
+    assert_eq!(done2["status"], "succeeded", "{done2}");
+    assert!(done2["definitions_reset"].as_i64().unwrap() >= 1);
+    let (_, tv_after_2) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/quality-definitions/1",
+        Value::Null,
+    )
+    .await;
+    let (_, mov_after_2) = request(
+        &base,
+        "GET",
+        "/api/v1/movies/quality-definitions/1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(mov_after_2["title"], defaults["movies"].0);
+    assert_eq!(tv_after_2["title"], "Custom-tv");
+    assert_eq!(tv_after_2["min_size"], 12.5);
+
+    // 3) TV reset with reset_titles=false: pinned TV reset preserves both TV custom sizes and titles.
+    let (st, cmd3) = request(
+        &base,
+        "POST",
+        "/api/v1/quality-definitions/reset-commands",
+        json!({"media_type": "tv", "reset_titles": false, "priority": "normal"}),
+    )
+    .await;
+    assert_eq!(st, 202, "{cmd3}");
+    let done3 = wait_reset(cmd3["id"].as_str().unwrap()).await;
+    assert_eq!(done3["status"], "succeeded", "{done3}");
+    assert_eq!(done3["definitions_reset"], 0);
+    let (_, tv_after_3) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/quality-definitions/1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(tv_after_3["title"], "Custom-tv");
+    assert_eq!(tv_after_3["min_size"], 12.5);
+
+    // 4) TV reset with reset_titles=true: resets TV custom title to default while preserving TV sizes.
+    let (st, cmd4) = request(
+        &base,
+        "POST",
+        "/api/v1/quality-definitions/reset-commands",
+        json!({"media_type": "tv", "reset_titles": true, "priority": "normal"}),
+    )
+    .await;
+    assert_eq!(st, 202, "{cmd4}");
+    let done4 = wait_reset(cmd4["id"].as_str().unwrap()).await;
+    assert_eq!(done4["status"], "succeeded", "{done4}");
+    assert!(done4["definitions_reset"].as_i64().unwrap() >= 1);
+    let (_, tv_after_4) = request(
+        &base,
+        "GET",
+        "/api/v1/tv/quality-definitions/1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(tv_after_4["title"], defaults["tv"].0);
+    assert_eq!(tv_after_4["min_size"], 12.5);
+
+    // Invalid media_type rejected with 400.
+    let (st, _) = request(
+        &base,
+        "POST",
+        "/api/v1/quality-definitions/reset-commands",
+        json!({"media_type": "music", "reset_titles": false, "priority": "normal"}),
+    )
+    .await;
+    assert_eq!(st, 400);
+
+    runtime.shutdown().await;
+    api.stop().await;
+}
+
 #[tokio::test]
 async fn manual_import_commands_http() {
     end_to_end_success_and_equal_ids().await;
@@ -1157,4 +1472,6 @@ async fn manual_import_commands_http() {
     mixed_batch_success_and_failure_are_independent().await;
     operation_owned_by_download_rejected_at_submission().await;
     coexistence_race_produces_exactly_one_transfer().await;
+    worker_executes_manual_replacement_and_multi_episode_batch().await;
+    reset_quality_definitions_command_title_modes_and_domain_isolation().await;
 }

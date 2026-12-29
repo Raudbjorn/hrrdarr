@@ -1,4 +1,5 @@
 //! Linux descriptor-relative transfers. No path component may be a symlink.
+pub(super) mod post;
 pub(crate) mod scan;
 use super::{Error, Mode, PathKind, PathRole, Result, owned::LibraryRoot};
 use ring::digest::{Context, SHA256};
@@ -126,6 +127,12 @@ pub struct Plan {
     pub(super) quality_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) languages: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) manual_old_files: Vec<OldFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) manual_members: Vec<(i64, Option<i64>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) manual_old_movie: Option<i64>,
     root_identity: Parent,
     source_parent: Parent,
     destination_parent: Parent,
@@ -142,6 +149,12 @@ pub struct Stage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quarantine_generation: Option<scan::DirGeneration>,
     source_retired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) manual_same_path: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) manual_retirements: std::collections::BTreeMap<i64, Retirement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) manual_retired_ids: Vec<i64>,
 }
 impl Stage {
     pub fn size(&self) -> u64 {
@@ -399,16 +412,6 @@ fn can_remove_from(folder: &str) -> bool {
     )
 }
 impl Plan {
-    pub fn preview(
-        owner_id: i64,
-        root: String,
-        source: String,
-        destination: String,
-        mode: Mode,
-        id: &str,
-    ) -> Result<Self> {
-        Self::preview_replacement(owner_id, root, source, destination, mode, id, None)
-    }
     pub(super) fn preview_replacement(
         owner_id: i64,
         root: String,
@@ -461,6 +464,9 @@ impl Plan {
                 mode,
                 quality_id: None,
                 languages: None,
+                manual_old_files: Vec::new(),
+                manual_members: Vec::new(),
+                manual_old_movie: None,
                 root_identity: Parent::read(&root_fd).map_err(|e| e.at(PathRole::Root))?,
                 source_parent: Parent::read(&source_parent).map_err(|e| e.at(PathRole::Source))?,
                 destination_parent: Parent::read(&destination_parent)?,
@@ -566,6 +572,9 @@ impl Plan {
                 quarantine: None,
                 quarantine_generation: None,
                 source_retired: false,
+                manual_same_path: None,
+                manual_retirements: std::collections::BTreeMap::new(),
+                manual_retired_ids: Vec::new(),
             })
         })()
         .map_err(|e: Error| e.at(PathRole::Stage))
