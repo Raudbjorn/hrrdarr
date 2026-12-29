@@ -1382,7 +1382,11 @@ export type MovieRenamePreviewReason = "invalid_path" | "missing_extension" | "i
 
 export type MovieRenamePreviewStatus = "change" | "unavailable";
 
-export type MovieWantedItem = { target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, monitored: boolean, status: string | null, minimum_availability: MinimumAvailability | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, availability: WantedMovieAvailability, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null, };
+export type MovieWantedItem = { target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, monitored: boolean, status: string | null, minimum_availability: MinimumAvailability | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, availability: WantedMovieAvailability, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null,
+/**
+ * The download that holds this title. Searches leave it out until that is imported or fails.
+ */
+held_by: TargetHolder | null, };
 
 export type MultiEpisodeExampleStatus = "rendered" | "preserved" | "needs_policy" | "invalid";
 
@@ -2197,7 +2201,11 @@ export type TvSearchGroupSkippedSource = { indexer_id: string, reason: string, }
 
 export type TvSearchMode = "default" | "ids" | "titles" | "both";
 
-export type TvWantedItem = { target: MediaTarget, series_id: number, series_title: string, series_monitored: boolean, series_type: SeriesType | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, scene_season_number: number | null, scene_episode_number: number | null, scene_absolute_episode_number: number | null, title: string, monitored: boolean, effective_monitored: boolean, air_date: string | null, air_date_utc: string | null, aired_end_at: number | null, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null, };
+export type TvWantedItem = { target: MediaTarget, series_id: number, series_title: string, series_monitored: boolean, series_type: SeriesType | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, scene_season_number: number | null, scene_episode_number: number | null, scene_absolute_episode_number: number | null, title: string, monitored: boolean, effective_monitored: boolean, air_date: string | null, air_date_utc: string | null, aired_end_at: number | null, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null,
+/**
+ * The download that holds this title. Searches leave it out until that is imported or fails.
+ */
+held_by: TargetHolder | null, };
 
 export type UiSettings = { certification_country?: string, color_impaired_domains?: Array<MediaDomain>, revision: number, library: LibraryPreferences, };
 
@@ -2263,7 +2271,11 @@ export type WantedSearchCommand = { target: MediaTarget, command_id: string, };
 
 export type WantedSearchInput = { request_id: string, kind: WantedKind, selection: WantedSelection, indexer_id: string, indexer_revision: number, client_selection: ClientSelection, priority: CommandPriority, };
 
-export type WantedSearchReceipt = { request_id: string, media_type: MediaDomain, kind: WantedKind, replayed: boolean, matched: number | null, skipped_active: number | null, deferred: number, admitted: number, commands: Array<WantedSearchCommand>, };
+export type WantedSearchReceipt = { request_id: string, media_type: MediaDomain, kind: WantedKind, replayed: boolean, matched: number | null, skipped_active: number | null,
+/**
+ * Titles left out because a download already holds them, not counted in `matched`.
+ */
+skipped_held: number | null, deferred: number, admitted: number, commands: Array<WantedSearchCommand>, };
 
 export type WantedSelection = { "kind": "ids", ids: Array<number>, } | { "kind": "series", series_id: number, } | { "kind": "season", series_id: number, season: number, } | { "kind": "all", monitored: WantedMonitored, availability?: WantedAvailability, };
 

@@ -335,8 +335,9 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "metadata_refresh_commands" => &["response_too_large"],
             // 0240 cannot tell what a finished rescan left out.
             "rescan_commands" => &["files_unmatched", "unmatched_files"],
-            // 0179 historical Wanted batches were admitted without deferrals.
-            "wanted_search_receipts" => &["deferred"],
+            // 0179 historical Wanted batches were admitted without deferrals. 0254 counts held titles
+            // only from then on.
+            "wanted_search_receipts" => &["deferred", "skipped_held"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
             // with the next metadata refresh, as do the 0189 regional certifications and plots.
             "movie_metadata" => &[

@@ -9,6 +9,7 @@
   import { eligibleDownloadClient, indexerScope, isIndexer, mergeProviderPages } from './provider-draft';
   import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, savedWantedOptions, wantedQuery, type WantedOptions } from './wanted-view';
   import SavedViews from './SavedViews.svelte';
+  import { receiptHash } from './routes';
   import {completeSelection} from './saved-views';
   type Item = TvWantedItem | MovieWantedItem;
   // The native monitor request accepts at most 100 distinct IDs in one operation.
@@ -231,6 +232,8 @@
   onMount(() => { alive = true; void loadProviders(); return () => { alive = false; ++readVersion; }; });
 </script>
 
+{#snippet heldBy(item: Item)}{#if item.held_by}<small class="held">Held by <a href={receiptHash(item.held_by.receipt_id)}>{item.held_by.title}</a></small>{/if}{/snippet}
+
 <section class="wanted" aria-labelledby="wanted-heading">
   <h1 id="wanted-heading">Wanted</h1>
   <div class="bar">
@@ -273,9 +276,9 @@
           <tr>
             <td><label><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy||!currentResults} onchange={() => toggle(item.target.id)} /><span class="narrow">Select</span></label></td>
             {#if tv(item)}
-              <td data-label="Series">{item.series_title}</td><td data-label="Episode">{episodeLabel(item)}</td><td data-label="Title">{item.title}</td><td data-label="Air date">{formatDate(item.air_date_utc)}</td>
+              <td data-label="Series">{item.series_title}</td><td data-label="Episode">{episodeLabel(item)}</td><td data-label="Title">{item.title}{@render heldBy(item)}</td><td data-label="Air date">{formatDate(item.air_date_utc)}</td>
             {:else if movie(item)}
-              <td data-label="Title">{item.title}</td><td data-label="Year">{item.year ?? 'Unknown'}</td><td data-label="Releases"><small>Cinemas {formatDate(item.in_cinemas)} · Digital {formatDate(item.digital_release)} · Physical {formatDate(item.physical_release)}</small></td>{#if kind === 'missing'}<td data-label="Availability">{availabilityLabel(item)}</td>{/if}
+              <td data-label="Title">{item.title}{@render heldBy(item)}</td><td data-label="Year">{item.year ?? 'Unknown'}</td><td data-label="Releases"><small>Cinemas {formatDate(item.in_cinemas)} · Digital {formatDate(item.digital_release)} · Physical {formatDate(item.physical_release)}</small></td>{#if kind === 'missing'}<td data-label="Availability">{availabilityLabel(item)}</td>{/if}
             {/if}
             <td data-label="Last searched">{#if item.last_search_time}<time datetime={item.last_search_time}>{lastSearchLabel(item)}</time>{:else}{lastSearchLabel(item)}{/if}</td>
             <td data-label="Monitoring">{monitoredLabel(item)}</td>{#if kind === 'cutoff'}<td data-label="Current quality">{cutoffLabel(item)}{#if item.file}<small class="path">File {item.file.id}</small>{/if}</td>{/if}
@@ -335,7 +338,7 @@
     {#if confirmAll && page}
       <div role="alertdialog" aria-labelledby="wanted-confirm-title" aria-describedby="wanted-confirm-body" class="confirm" tabindex="-1" {@attach confirmation(() => { confirmAll = false; })}>
         <h3 id="wanted-confirm-title">Search all {listName.toLowerCase()}?</h3>
-        <p id="wanted-confirm-body">Search across this list ({page.total} now), up to {MAX_WANTED_SEARCH_TARGETS} per batch as queue space allows. Never-searched targets come first, then the oldest searches. Active searches are skipped. Run Search all again after this batch finishes to reach deferred targets.</p>
+        <p id="wanted-confirm-body">Search across this list ({page.total} now), up to {MAX_WANTED_SEARCH_TARGETS} per batch as queue space allows. Never-searched targets come first, then the oldest searches. Active searches and titles that a download already covers are skipped. Run Search all again after this batch finishes to reach deferred targets.</p>
         <button class="primary" disabled={!searchReady} onclick={searchAll}>Confirm search all</button><button onclick={() => { confirmAll = false; }}>Cancel search all</button>
       </div>
     {/if}
@@ -409,6 +412,6 @@
     td:first-child:not([colspan]){background:#edf4fc}
     td[data-label]{display:grid;grid-template-columns:minmax(0,35%) minmax(0,1fr);gap:.25rem;padding:.35rem .5rem;overflow-wrap:anywhere}
     td[data-label]::before{content:attr(data-label);font-weight:600}
-    td small.path{grid-column:2}
+    td small.path,td small.held{grid-column:2}
   }
 </style>

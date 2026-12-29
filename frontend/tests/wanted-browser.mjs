@@ -214,6 +214,26 @@ try{
  assert.ok(await table('Missing episodes').evaluate(node=>node.parentElement.scrollWidth<=node.parentElement.clientWidth));
  await wanted.getByLabel('Select all on this page',{exact:true}).waitFor();
  if(artifacts)await page.screenshot({path:join(artifacts,'wanted-tv-missing-mobile.png'),fullPage:true});
+ // A held title names its download. The holder is added to the real response here; the API
+ // side, with a real download, is covered by tests/library_suite/wanted_api.rs.
+ const receiptId='0b6f4d0e-3c55-4c0a-9f0e-6f2f0f5c1a11',missing='**/api/v1/tv/wanted/missing?*';
+ const holdPilot=async route=>{
+  const response=await route.fetch(),body=await response.json();
+  for(const item of body.items)if(item.target.id===episodes.pilot)item.held_by={receipt_id:receiptId,title:'Wanted.Harbor.S01E01.720p.HDTV.x264-HELD'};
+  await route.fulfill({response,json:body});
+ };
+ await page.route(missing,holdPilot);
+ await page.reload();
+ rows=await rowsOf('Missing episodes');
+ assert.ok(rows[1].includes('Held by Wanted.Harbor.S01E01.720p.HDTV.x264-HELD'),rows[1]);
+ assert.ok(!rows[2].includes('Held by'),rows[2]);
+ assert.ok(await table('Missing episodes').evaluate(node=>node.parentElement.scrollWidth<=node.parentElement.clientWidth),'A long release name must not widen the narrow table');
+ if(artifacts)await page.screenshot({path:join(artifacts,'wanted-tv-held-mobile.png'),fullPage:true});
+ await page.setViewportSize({width:1280,height:900});
+ if(artifacts)await page.screenshot({path:join(artifacts,'wanted-tv-held-desktop.png'),fullPage:true});
+ await table('Missing episodes').getByRole('link',{name:'Wanted.Harbor.S01E01.720p.HDTV.x264-HELD',exact:true}).click();
+ await until(()=>page.evaluate(()=>location.hash),hash=>hash===`#/activity/queue/receipts/${receiptId}`,'Holder link');
+ await page.unroute(missing,holdPilot);
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({wanted_browser:'passed',episode_commands:[selected.commands[0].command_id,all.commands[0].command_id],movie_command:movieAll.commands[0].command_id}));
 }finally{await browser.close();}

@@ -921,6 +921,8 @@ pub(crate) struct WantedAdmission {
     pub replayed: bool,
     pub matched: Option<u32>,
     pub skipped_active: Option<u32>,
+    /// Titles left out because a download holds them. They are not part of `matched`.
+    pub skipped_held: Option<u32>,
     pub deferred: u32,
     pub children: Vec<WantedChild>,
 }
@@ -1021,7 +1023,7 @@ async fn wanted_receipt(
 ) -> Result<Option<WantedAdmission>> {
     let Some(row) = c
         .query(
-            "SELECT media_type,digest,matched,skipped_active,deferred FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
+            "SELECT media_type,digest,matched,skipped_active,deferred,skipped_held FROM wanted_search_receipts WHERE request_id=? AND expires_at>?",
             params![request_id.to_string(), now],
         )
         .await?
@@ -1078,6 +1080,7 @@ async fn wanted_receipt(
         replayed: true,
         matched: Some(matched as u32),
         skipped_active: Some(skipped as u32),
+        skipped_held: Some(u32::try_from(row.get::<i64>(5)?).map_err(|_| bad())?),
         deferred: u32::try_from(row.get::<i64>(4)?).map_err(|_| bad())?,
         children,
     }))
@@ -1112,7 +1115,13 @@ where
         priority,
         skip_active,
         None,
-        async move |c: &Connection, now| Ok((select(c, now).await?, None)),
+        async move |c: &Connection, now| {
+            Ok(crate::wanted::Captured {
+                ids: select(c, now).await?,
+                held: 0,
+                total: None,
+            })
+        },
     )
     .await
 }
@@ -1130,7 +1139,7 @@ pub(crate) async fn admit_wanted_scoped<F>(
     select: F,
 ) -> Result<WantedAdmission>
 where
-    F: AsyncFnOnce(&Connection, i64) -> Result<(Vec<i64>, Option<u32>)>,
+    F: AsyncFnOnce(&Connection, i64) -> Result<crate::wanted::Captured>,
 {
     let media = source.media_type;
     let source = source.normalize()?;
@@ -1198,6 +1207,7 @@ where
                 replayed: true,
                 matched: None,
                 skipped_active: None,
+                skipped_held: None,
                 deferred: 0,
                 children,
             });
@@ -1209,7 +1219,11 @@ where
         )
         .await?;
         preflight(&tx, client, source, mode).await?;
-        let (mut ids, list_total) = select(&*tx, timestamp).await?;
+        let crate::wanted::Captured {
+            mut ids,
+            held,
+            total: list_total,
+        } = select(&*tx, timestamp).await?;
         let mut seen = std::collections::BTreeSet::new();
         ids.retain(|id| seen.insert(*id));
         if ids.len() > MAX_WANTED_TARGETS {
@@ -1280,7 +1294,7 @@ where
         // Same transaction as the children: either the whole admission and its receipt exist, or
         // neither does. An empty result is recorded like any other.
         tx.execute(
-            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at,deferred)VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at,deferred,skipped_held)VALUES(?,?,?,?,?,?,?,?,?,?)",
             params![
                 request_id.to_string(),
                 domain(media),
@@ -1290,7 +1304,8 @@ where
                 ids.len() as i64,
                 timestamp,
                 timestamp + WANTED_RECEIPT_SECONDS,
-                i64::from(deferred)
+                i64::from(deferred),
+                i64::from(held)
             ],
         )
         .await?;
@@ -1305,6 +1320,7 @@ where
             replayed: false,
             matched: Some(matched as u32),
             skipped_active: Some(skipped as u32),
+            skipped_held: Some(held),
             deferred,
             children,
         })

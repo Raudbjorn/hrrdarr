@@ -2521,3 +2521,229 @@ async fn v3_commands_start_the_native_operation_they_name() {
     let (_, row) = send(tv, json!({"name":"Unknown"})).await;
     assert_eq!(row[0]["errorMessage"], "Unsupported command 'Unknown'");
 }
+
+/// A receipt that holds `target` in the state a finished submission leaves, like a real grab.
+async fn hold(
+    c: &libsql::Connection,
+    media: &str,
+    target: i64,
+    indexer: &Value,
+    client: &Value,
+) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let command = format!(
+        "00000000-0000-4000-8000-00000000000{}",
+        u8::from(media == "tv")
+    );
+    c.execute(
+        "INSERT OR IGNORE INTO rss_commands(id,name,media_type,next_attempt_at,created_at,indexer_id,indexer_revision,client_id,client_revision)
+         VALUES(?,'rss_sync',?,0,1,?,?,?,?)",
+        libsql::params![
+            command.clone(),
+            media,
+            indexer["id"].as_str().unwrap(),
+            indexer["revision"].as_i64().unwrap(),
+            client["id"].as_str().unwrap(),
+            client["revision"].as_i64().unwrap()
+        ],
+    )
+    .await
+    .unwrap();
+    let hash = format!("{:0>40}", id.replace('-', ""));
+    let (series, movie, kind) = match media {
+        "tv" => (
+            "(SELECT series_id FROM episodes WHERE id=?3)",
+            "NULL",
+            "episode",
+        ),
+        _ => ("NULL", "?3", "movie"),
+    };
+    c.execute(
+        &format!(
+            "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,
+               fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at)
+             SELECT ?1,id,media_type,indexer_id,indexer_revision,client_id,client_revision,
+               lower(hex(randomblob(32))),?2||' release '||?3,zeroblob(29),{series},{movie},'pending','[]',1,1
+             FROM rss_commands WHERE id=?4"
+        ),
+        libsql::params![id.clone(), media, target, command],
+    )
+    .await
+    .unwrap();
+    if media == "tv" {
+        c.execute(
+            "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id) SELECT ?,series_id,id FROM episodes WHERE id=?",
+            libsql::params![id.clone(), target],
+        )
+        .await
+        .unwrap();
+    }
+    c.execute_batch(&format!(
+        "UPDATE rss_candidates SET status='prepared',submission_identity_json=json_object('version',1,
+           'target',json_object('media_type','{kind}','id',{target}),'hashes',json_array('{hash}'),
+           'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint) WHERE id='{id}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id) SELECT client_id,'{hash}',id FROM rss_candidates WHERE id='{id}';
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{id}';
+         UPDATE rss_candidates SET status='needs_attention',error_code='presence_unconfirmed' WHERE id='{id}';"
+    ))
+    .await
+    .unwrap();
+    id
+}
+
+// #380: a title that a download holds cannot take another release. The lists name that download,
+// and no search asks an indexer for it, whether the title was selected or not.
+#[tokio::test]
+async fn held_titles_name_their_download_and_are_never_searched() {
+    let app = app().await;
+    seed(&app).await;
+    let (indexer, client) = providers(&app).await;
+    let c = app.db.connect().await.unwrap();
+    // Episode 1 and movie 1 are held by different downloads although their IDs are equal. Movie 2
+    // is held too, but it is not available yet.
+    let episode = hold(&c, "tv", 1, &indexer, &client).await;
+    let movie = hold(&c, "movies", 1, &indexer, &client).await;
+    hold(&c, "movies", 2, &indexer, &client).await;
+    for (media, receipt, free) in [("tv", &episode, 18), ("movies", &movie, 4)] {
+        for filter in ["monitored=all", "monitored=all&availability=available"] {
+            if media == "tv" && filter.contains("availability") {
+                continue;
+            }
+            let page = get(
+                &app.base,
+                &format!("/api/v1/{media}/wanted/missing?{filter}"),
+            )
+            .await;
+            assert_eq!(
+                item_by_id(&page, 1)["held_by"],
+                json!({"receipt_id":receipt,"title":format!("{media} release 1")}),
+                "{page}"
+            );
+            assert!(item_by_id(&page, free)["held_by"].is_null(), "{page}");
+        }
+    }
+    let search = async |media: &str, kind: &str, selection: Value| {
+        let body = search_body(
+            &uuid::Uuid::new_v4().to_string(),
+            kind,
+            selection,
+            &indexer,
+            &client,
+        );
+        let path = format!("/api/v1/{media}/wanted/search");
+        let (status, receipt) = request(&app.base, "POST", &path, Some(body.clone())).await;
+        assert_eq!(status, 202, "{receipt}");
+        // A replay reports the same reason.
+        let (status, replay) = request(&app.base, "POST", &path, Some(body)).await;
+        assert_eq!(status, 202, "{replay}");
+        assert_eq!(replay["skipped_held"], receipt["skipped_held"]);
+        let (matched, skipped, admitted) = counts(&receipt);
+        assert_eq!(skipped, Some(0), "{receipt}");
+        assert_eq!(matched, admitted, "{receipt}");
+        let mut ids: Vec<i64> = command_targets(&receipt).iter().map(|t| t.1).collect();
+        ids.sort_unstable();
+        c.execute(
+            "UPDATE search_commands SET status='cancelled',completed_at=unixepoch() WHERE status='queued'",
+            (),
+        )
+        .await
+        .unwrap();
+        (
+            ids,
+            receipt["skipped_held"].as_i64().unwrap(),
+            receipt["deferred"].as_i64().unwrap(),
+        )
+    };
+    // Selected titles, on their own and next to one that is free.
+    assert_eq!(
+        search("tv", "missing", json!({"kind":"ids","ids":[1]})).await,
+        (vec![], 1, 0)
+    );
+    assert_eq!(
+        search("tv", "missing", json!({"kind":"ids","ids":[1,18]})).await,
+        (vec![18], 1, 0)
+    );
+    assert_eq!(
+        search("movies", "missing", json!({"kind":"ids","ids":[1,4]})).await,
+        (vec![4], 1, 0)
+    );
+    // Whole lists. Held titles are not work that a later batch could reach.
+    assert_eq!(
+        search(
+            "tv",
+            "missing",
+            json!({"kind":"all","monitored":"monitored"})
+        )
+        .await,
+        (vec![5, 18], 1, 0)
+    );
+    assert_eq!(
+        search("movies", "missing", json!({"kind":"all","monitored":"all"})).await,
+        (vec![4], 2, 0)
+    );
+    assert_eq!(
+        search(
+            "movies",
+            "missing",
+            json!({"kind":"all","monitored":"all","availability":"available"})
+        )
+        .await,
+        (vec![4], 1, 0)
+    );
+    // Series and season groups.
+    assert_eq!(
+        search("tv", "missing", json!({"kind":"series","series_id":1})).await,
+        (vec![5, 18], 1, 0)
+    );
+    assert_eq!(
+        search(
+            "tv",
+            "missing",
+            json!({"kind":"season","series_id":1,"season":0})
+        )
+        .await,
+        (vec![5], 0, 0)
+    );
+    // A download that failed holds nothing any more.
+    c.execute(
+        "UPDATE rss_candidates SET status='cancelled',decision_reasons_json='[\"released_by_user\"]',error_code=NULL WHERE id=?",
+        [episode],
+    )
+    .await
+    .unwrap();
+    assert!(item_by_id(&get(&app.base, "/api/v1/tv/wanted/missing").await, 1)["held_by"].is_null());
+    assert_eq!(
+        search("tv", "missing", json!({"kind":"ids","ids":[1]})).await,
+        (vec![1], 0, 0)
+    );
+
+    // V3 searches say why nothing starts, for one series as well as for the whole library.
+    use hrrdarr::{api::MediaDomain, v3};
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies))
+            .layer(axum::Extension(app.client.clone())),
+    )
+    .await;
+    for id in [1, 5, 18] {
+        hold(&c, "tv", id, &indexer, &client).await;
+    }
+    for (mount, body) in [
+        (
+            "sonarr",
+            json!({"name":"MissingEpisodeSearch","seriesId":1}),
+        ),
+        ("sonarr", json!({"name":"MissingEpisodeSearch"})),
+        ("radarr", json!({"name":"MissingMoviesSearch"})),
+    ] {
+        let path = format!("/{mount}/api/v3/command");
+        let (status, row) = request(&wire, "POST", &path, Some(body.clone())).await;
+        assert_eq!(status, 201, "{body}: {row}");
+        assert_eq!(row["status"], "completed", "{body}: {row}");
+        assert_eq!(
+            row["message"], "Every monitored title that needs a search already has a download",
+            "{body}: {row}"
+        );
+    }
+}
