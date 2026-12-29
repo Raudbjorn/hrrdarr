@@ -26,6 +26,12 @@ RUST_CASE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b")
 TARGET = "hrrdarr"
 # December ledger at efae14d. Additions remain visible, losses require review.
 NATIVE_FLOOR = {"TV": 272, "Movie": 276}
+# Unpaired source-only upstream declarations that cannot become callable parity
+# requirements (kept Blocked in the ledger to preserve NATIVE_FLOOR traceability).
+NON_CALLABLE_EXEMPTIONS = {("Movie", "cmd.027")}
+# Platform-conditional checks: on hosts whose platform.system() differs from the
+# required OS, exempt from native_gap only when every cited Rust test passes.
+PLATFORM_EXEMPTIONS = {("TV", "hc.005"): "Darwin", ("Movie", "hc.005"): "Darwin"}
 # Selected assertions in the full suite. Missing, renamed and ignored cases
 # must stay distinguishable from a passing test in another target.
 SCENARIOS = {
@@ -304,7 +310,54 @@ def native_register(ledger: str) -> dict[str, dict[str, str]]:
             f"scn.{n:03}" not in inventory for n in range(1, 9)
         ):
             raise ValueError(f"Incomplete native ledger for {domain}")
+    for domain, key in sorted(NON_CALLABLE_EXEMPTIONS):
+        if rows[domain].get(key) != "Blocked":
+            raise ValueError(
+                f"Non-callable exemption {domain} {key} must remain present and Blocked"
+            )
     return rows
+
+
+def evaluate_native_gaps(
+    native_ledger: dict[str, dict[str, str]],
+    evidence: dict | None = None,
+    host_os: str | None = None,
+) -> tuple[bool, list[dict], list[dict]]:
+    """Compute native_gap after explicit non-callable and platform exemptions."""
+    current_os = platform.system() if host_os is None else host_os
+    native_exemptions: list[dict] = []
+    platform_exemptions: list[dict] = []
+    gap = False
+    for domain, rows in native_ledger.items():
+        for key, status in rows.items():
+            if status == "Verified":
+                continue
+            if (domain, key) in NON_CALLABLE_EXEMPTIONS and status == "Blocked":
+                native_exemptions.append(
+                    {"domain": domain, "id": key, "status": status}
+                )
+                continue
+            required_os = PLATFORM_EXEMPTIONS.get((domain, key))
+            if (
+                required_os is not None
+                and current_os != required_os
+                and evidence is not None
+            ):
+                cited = evidence.get(domain, {}).get(key, {}).get("cited_tests", {})
+                if cited and all(result == "ok" for result in cited.values()):
+                    platform_exemptions.append(
+                        {
+                            "domain": domain,
+                            "id": key,
+                            "status": status,
+                            "required_os": required_os,
+                            "host_os": current_os,
+                            "cited_tests": cited,
+                        }
+                    )
+                    continue
+            gap = True
+    return gap, native_exemptions, platform_exemptions
 
 
 def native_evidence(ledger: str, log: Path) -> dict:
@@ -385,11 +438,11 @@ def verify(mode: str, destination: Path) -> int:
         shm.is_dir() and scratch.stat().st_dev != shm.stat().st_dev
     )
     report["tools"]["ffprobe"] = capture("ffprobe", "-version").splitlines()[0]
-    report["native_gap"] = any(
-        status != "Verified"
-        for rows in report["native_ledger"].values()
-        for status in rows.values()
-    )
+    (
+        report["native_gap"],
+        report["native_exemptions"],
+        report["platform_exemptions"],
+    ) = evaluate_native_gaps(report["native_ledger"])
     (destination / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     env = {
         k: os.environ[k]
@@ -477,6 +530,13 @@ def verify(mode: str, destination: Path) -> int:
                 }
             if name == "rust":
                 report["native_evidence"] = native_evidence(ledger, log)
+                (
+                    report["native_gap"],
+                    report["native_exemptions"],
+                    report["platform_exemptions"],
+                ) = evaluate_native_gaps(
+                    report["native_ledger"], report["native_evidence"]
+                )
                 failed |= any(
                     status != "ok"
                     for cases in row["scenarios"].values()

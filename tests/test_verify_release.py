@@ -182,3 +182,79 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["ignored_tests"], ["casefold"])
         self.assertEqual(report["clients"], clients)
         self.assertFalse(runner.complete_inventory(report["clients"]))
+
+    def test_non_callable_and_platform_exemptions_govern_native_gap(self) -> None:
+        ledger = (runner.ROOT / "docs/parity-ledger.md").read_text()
+        # Removing or unblocking cmd.027 violates the non-callable exemption invariant.
+        with self.assertRaisesRegex(ValueError, "Non-callable exemption"):
+            runner.native_register(
+                ledger.replace(
+                    "| cmd.027 | Folder rename declaration only | Movie | R `MediaFiles/Commands/RenameMovieFolderCommand.cs` → no handler | 5 | Blocked |",
+                    "| cmd.027 | Folder rename declaration only | Movie | R `MediaFiles/Commands/RenameMovieFolderCommand.cs` → no handler | 5 | Partial |",
+                )
+            )
+
+        native = {
+            "TV": {"fnd.001": "Verified", "hc.005": "Partial"},
+            "Movie": {"fnd.008": "Verified", "cmd.027": "Blocked", "hc.005": "Partial"},
+        }
+        passing_evidence = {
+            "TV": {
+                "hc.005": {
+                    "ledger_lines": [1],
+                    "cited_tests": {
+                        "src/health/deployment.rs::update_age_is_strict_and_permission_errors_are_ordered": "ok"
+                    },
+                }
+            },
+            "Movie": {
+                "hc.005": {
+                    "ledger_lines": [2],
+                    "cited_tests": {
+                        "src/health/deployment.rs::update_age_is_strict_and_permission_errors_are_ordered": "ok"
+                    },
+                }
+            },
+        }
+        # Before Rust evidence is collected, hc.005 is not yet exempted.
+        gap, native_ex, plat_ex = runner.evaluate_native_gaps(
+            native, evidence=None, host_os="Linux"
+        )
+        self.assertTrue(gap)
+        self.assertEqual(
+            native_ex, [{"domain": "Movie", "id": "cmd.027", "status": "Blocked"}]
+        )
+        self.assertEqual(plat_ex, [])
+
+        # On Linux with passing cited Rust evidence for hc.005, both exemptions clear native_gap.
+        gap, native_ex, plat_ex = runner.evaluate_native_gaps(
+            native, evidence=passing_evidence, host_os="Linux"
+        )
+        self.assertFalse(gap)
+        self.assertEqual(len(native_ex), 1)
+        self.assertEqual({(e["domain"], e["id"]) for e in plat_ex}, {("TV", "hc.005"), ("Movie", "hc.005")})
+
+        # On macOS (Darwin), hc.005 is not exempted and keeps native_gap True.
+        gap, _, plat_ex = runner.evaluate_native_gaps(
+            native, evidence=passing_evidence, host_os="Darwin"
+        )
+        self.assertTrue(gap)
+        self.assertEqual(plat_ex, [])
+
+        # An unmatched or failing cited test prevents platform exemption on Linux.
+        failing_evidence = {
+            "TV": {
+                "hc.005": {
+                    "ledger_lines": [1],
+                    "cited_tests": {
+                        "src/health/deployment.rs::update_age_is_strict_and_permission_errors_are_ordered": "FAILED"
+                    },
+                }
+            },
+            "Movie": {"hc.005": {"ledger_lines": [2], "cited_tests": {}}},
+        }
+        gap, _, plat_ex = runner.evaluate_native_gaps(
+            native, evidence=failing_evidence, host_os="Linux"
+        )
+        self.assertTrue(gap)
+        self.assertEqual(plat_ex, [])

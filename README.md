@@ -7,47 +7,66 @@ movies modelled as separate domains rather than movies-as-episodes.
 
 Stack: Rust (Axum, tokio), libSQL (embedded or Turso), Svelte 5 + Vite frontend.
 
-> **Status: work in progress, not usable as a Sonarr/Radarr replacement.**
-> The [December ledger](docs/parity-ledger.md#december-scope-override) tracks native TV and movie
-> workflows and the separate Sonarr and Radarr V3 client contracts. See
-> [tracker #101](https://github.com/Raudbjorn/hrrdarr/issues/101) for open work and release checks.
+The [December parity ledger](docs/parity-ledger.md#december-scope-override) tracks all native TV
+and movie workflows and the separate `/sonarr/api/v3` and `/radarr/api/v3` client contracts.
+See [What is and is not claimed](#what-is-and-is-not-claimed) for verification boundaries.
 
 ## What exists
 
-Summary of the current source; each linked contract under `docs/` states its own evidence
-and what it does not claim.
+Summary of the current implementation; each linked contract under `docs/` states its own
+verification evidence and boundaries.
 
 - Separate TV (series, season, episode, episode file) and movie (movie, metadata,
   movie file, collection, credits) schemas with typed media targets, so a movie and an
-  episode with the same numeric ID never collide. Ordered, checksummed migrations are
-  registered in `MIGRATIONS` in [src/db/mod.rs](src/db/mod.rs) (SQL under `migrations/`).
+  episode with the same numeric ID never collide. Ordered, checksummed migrations
+  (208 SQL files under `migrations/`) are registered in `MIGRATIONS` in
+  [src/db/migrations.rs](src/db/migrations.rs).
 - Sonarr and Radarr snapshot importers (separate readers, namespaced source IDs,
-  dry-run reconciliation, idempotent replay); see [docs/snapshot-import.md](docs/snapshot-import.md).
-- Indexers: Newznab, Torznab, a generic torrent RSS feed and nine tracker indexers
-  (BroadcasTheNet, Fanzub, FileList, HDBits, IPTorrents, Nyaa, PassThePopcorn,
-  TorrentLeech, TorrentPotato). Download clients: qBittorrent, Transmission, Deluge,
-  rTorrent, uTorrent, Aria2, Flood, Synology Download Station, SABnzbd and NZBGet.
-  Provider credentials are encrypted with `HRRDARR_PROVIDER_KEY`. Every provider
-  protocol is tested only against in-process fake servers; see
-  [docs/provider-config.md](docs/provider-config.md) and [docs/indexer-breadth.md](docs/indexer-breadth.md).
-- Notifications (22 provider types, [docs/notifications.md](docs/notifications.md)) and
-  import lists with exclusions (12 list types, [docs/import-lists.md](docs/import-lists.md)).
+  dry-run reconciliation, idempotent replay, including provider configs, movie credits
+  and auto-tagging rules); see [docs/snapshot-import.md](docs/snapshot-import.md).
+- Indexers (12 implementations): Newznab, Torznab, generic torrent RSS feed and nine
+  tracker indexers (BroadcasTheNet, Fanzub, FileList, HDBits, IPTorrents, Nyaa,
+  PassThePopcorn, TorrentLeech, TorrentPotato). Download clients (20 implementations):
+  qBittorrent, Transmission, Deluge, rTorrent, uTorrent, Aria2, Flood, Synology Download
+  Station (torrent & Usenet), SABnzbd, NZBGet, Torrent/Usenet Blackhole, Freebox,
+  Hadouken, NzbVortex, Pneumatic, RQBit, Tribler and Vuze. Provider credentials are
+  encrypted with `HRRDARR_PROVIDER_KEY`. Every provider protocol is verified against
+  in-process fake servers; see [docs/provider-config.md](docs/provider-config.md) and
+  [docs/indexer-breadth.md](docs/indexer-breadth.md).
+- Notifications (26 provider types, including SMTP email, Synology Indexer, Trakt,
+  Twitter/X, Plex PIN OAuth, Emby/Jellyfin, Kodi, custom scripts and webhooks;
+  [docs/notifications.md](docs/notifications.md)), import lists with exclusions and
+  opt-in cleanup (22 active list types covering all 15 TV and 20 movie upstream list
+  classes, plus a read-only slot for discontinued IMDb `ls` lists;
+  [docs/import-lists.md](docs/import-lists.md)), and metadata consumers (Plex `.plexmatch`,
+  MediaBrowser `movie.xml`, Kodi/XBMC, WDTV and Roksbox NFO/XML and artwork writers;
+  [docs/metadata-consumers.md](docs/metadata-consumers.md)).
 - Persistent command queue and scheduler: RSS sync, download polling, health checks,
-  backups, recycle-bin cleanup, housekeeping, import-list sync and collection refresh,
-  with restart recovery.
-- Search, decision engine and grab for both domains, including the user-invoked-search
-  availability exception; wanted (missing/cutoff-unmet) lists and a calendar with an iCal
-  feed; quality/release/delay profiles, custom formats, tags and auto-tagging.
-- Import pipeline: manual import, downloaded-folder scans, completed-download handling,
-  copy/move/hardlink, naming and rename, same-path replacement with recovery, recycle bin.
-- Health checks, backup/restore, movie collections and credits, and a Svelte UI whose
-  views are listed in [docs/frontend-routes.md](docs/frontend-routes.md).
-
-Many areas are partial or missing: for example metadata consumers (NFO/artwork files),
-external sign-in compatibility, logs, updates and system status, several download-client and
-notification providers, movie discovery, advanced TV numbering and season packs, and
-deeper failed-download handling. Each gap is a row in the
-[ledger](docs/parity-ledger.md), linked to an issue where one exists.
+  backups, recycle-bin cleanup, housekeeping, command/cache cleanup, import-list sync,
+  library metadata refresh, scene-mapping/alias refresh, collection refresh and update
+  checks, with single-worker ownership and restart recovery.
+- Search, decision engine and grab for both domains: cross-indexer grouped search,
+  TV season/series search with season-pack acquisition, interactive match/quality/language
+  overrides, release push, parse diagnostics with TV scene aliases and custom-format
+  scoring, user-invoked-search availability exception, wanted (missing/cutoff-unmet) lists,
+  calendar with iCal feeds, quality/release/delay profiles, custom formats, tags and
+  geographic/rule auto-tagging.
+- Import and file management pipeline: manual import (including multi-episode selection,
+  general replacement and missing-folder creation), downloaded-folder scans, completed-
+  download handling with failed-download blocklisting and automatic replacement,
+  copy/move/hardlink, extra-file/subtitle companion import, POSIX permissions and file-date
+  rewriting, HDR/media probing, naming and rename, series-wide file deletion, folder moves,
+  same-path replacement with recovery and per-domain recycle bins.
+- Authentication and operations: installed single-origin loopback UI, local administrator
+  enrollment and offline recovery, HTTP Basic and OpenID Connect (OIDC) sign-in, scoped
+  application API keys, health checks and live event stream, redacted application/updater
+  logs, signed local update checks and rollback, backup/restore, movie discovery,
+  collections and credits, library statistics, and the full Svelte 5 UI
+  ([docs/frontend-routes.md](docs/frontend-routes.md)).
+- Mounted Sonarr V3 (`/sonarr/api/v3`, 226 operations) and Radarr V3 (`/radarr/api/v3`,
+  228 operations) compatibility adapters (`src/compat_v3/`) with separate per-application
+  API keys, discovery, ping and calendar feeds, contract-tested against both pinned
+  OpenAPI inventories.
 
 ## Install
 
@@ -89,9 +108,9 @@ Prerequisites, all reproducible from checked-in files:
   accepts `^20.19 || ^22.12 || >=24`; CI and the observation below used Node 26. Frontend
   dependencies install from `frontend/package-lock.json` with `npm ci`.
 - `ffprobe` on `PATH` is not needed to start the backend, which logs the media-probe
-  capability at startup; probe-dependent import and scan behavior is described in
-  [docs/downloaded-scan.md](docs/downloaded-scan.md). Two library tests require a working
-  installed `ffprobe` (issue #39).
+  capability at startup; probe-dependent import, HDR and scan behavior is described in
+  [docs/downloaded-scan.md](docs/downloaded-scan.md). Opt-in `ffprobe` integration tests
+  require an installed `ffprobe`.
 
 The development setup runs two loopback listeners:
 
@@ -127,13 +146,9 @@ curl -s http://127.0.0.1:5173/api/v1/movies      # same shape, movie domain
 ```
 
 Without `HRRDARR_API_ORIGIN`, Vite configures no proxy: the same requests return the HTML app
-shell (`200 text/html`) instead of JSON, and the UI cannot load data.
-
-Observed on 2026-12-13 at commit `91e9e77` (Linux, Rust 1.98.1, Node 26.12): these exact steps
-served the UI (rendered in headless Chromium, showing the empty TV library) and returned JSON for
-both requests through the Vite origin; without the variable both returned `text/html`. The
-quickstart leaves `HRRDARR_ALLOWED_HOSTS` unset; the proxy was not checked with host filtering
-enabled.
+shell (`200 text/html`) instead of JSON, and the UI cannot load data. For end-to-end verification
+of the built binary, bundled UI and both V3 mounts, see [Verify](#verify) and
+[docs/release-verification.md](docs/release-verification.md).
 
 ### Installed loopback UI
 
@@ -242,10 +257,10 @@ git diff --check
 ```
 
 On Linux, run the Rust suite with `TMPDIR` on an executable tmpfs separate from `/dev/shm`
-(used as the second device in recycle tests). CI mounts a private 2 GiB tmpfs for this step.
-The scan-cleanup and rename replacement tests assume that recreating a path immediately
-gives it a different inode. Both failed on the [runner's default filesystem](https://github.com/Raudbjorn/hrrdarr/actions/runs/49112201628/job/151074448258).
-Passing on tmpfs does not establish that replacements are safe when an inode is reused.
+so cross-device recycle and move tests exercise two distinct filesystems (CI mounts a private
+2 GiB tmpfs for this step). Directory creation time, inode generation where available and
+content witnesses guard same-path replacements; path-derived inode pools lacking atomic
+no-replace rename remain unsupported.
 
 Some test suites are timing-sensitive; run them serially (`-- --test-threads=1`) on a
 loaded machine. Browser workflows use the Playwright version locked in
@@ -273,7 +288,7 @@ ignored research files.
 
 | Check (job name) | Commands | Time bound |
 | --- | --- | --- |
-| Rust format, locked build and whitespace | `cargo fmt --check`, `cargo check --locked --all-targets`, `git diff --check` over the changed commits | 30 min |
+| Rust format, locked build and whitespace | `cargo fmt --check`, `tools/check_migrations.py`, `tools/agent-specs/sync.py --check`, `dump-schema` snapshot check, `tools/check_file_sizes.py`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D clippy::correctness`, single `rustls`/`rustls-webpki` lockfile check, `git diff --check` | 30 min |
 | Rust tests | Four parallel groups with `npm ci` and `ffprobe`: `cargo test --locked` for library, binaries and doctests on one runner, integration targets on three others | 120 min per group, 5 min for the final check |
 | Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
 
@@ -285,18 +300,17 @@ CI checks whitespace against the PR merge's first parent, the previous `main` ti
 or the last commit's parent on manual dispatch. If a push's previous tip is unavailable
 (for example, after a force push) or a manual run has no parent, CI checks the entire tree.
 
-All three should be required before merge. Configuring branch protection is a separate
-repository-administration step; the workflow does not do it.
+All three should be required before merge. Configuring branch protection and enabling
+GitHub Actions are separate repository-administration steps (GitHub Actions is currently
+disabled in repository settings; local verification runs the identical commands via
+[tests/verify_release.py](tests/verify_release.py)).
 
 Not run in CI: the `#[ignore]`d Rust tests (two real case-insensitive filesystem rename tests
 need `tests/support/with-casefold-dir.sh`, which requires tmpfs casefold on Linux 6.13 or later
-in an unprivileged user namespace; one manual browser fixture) and the opt-in Playwright scripts
-`frontend/tests/*-browser.mjs`. Each Rust group reports ignored tests from its test output.
-Known failing or timing-sensitive tests (for example #39, #40, #41) are not skipped, so
-their failures stay visible in the checks. Aria2's lost-response timeout remains tracked in
-[#60](https://github.com/Raudbjorn/hrrdarr/issues/60); the serialized fixture and watchdog
-diagnostics explain future failures but do not by themselves establish that historical stalls
-are impossible.
+in an unprivileged user namespace; opt-in `ffprobe` / live-peer tests; and the manual browser
+fixture) and the opt-in Playwright scripts `frontend/tests/*-browser.mjs`. Each Rust group
+reports ignored tests from its test output. Failures are never hidden (`no continue-on-error`,
+no skip lists).
 
 ## Repository layout
 
@@ -312,19 +326,34 @@ are impossible.
 ## Branches
 
 `main` is the accepted line of work. Other branches are short-lived working branches for
-pull requests; do not assume any of them is mergeable. Earlier per-iteration `parity/*`
-branches mentioned in older documents are no longer published.
+pull requests; do not assume any of them is mergeable.
 
 ## What is and is not claimed
 
-Behaviour is verified against synthetic fixtures, mock HTTP servers and temporary
-databases only. Not claimed: compatibility with real Sonarr/Radarr instances, real
-indexers, download clients or metadata services, power-loss durability, multi-node
-operation, or wire compatibility with the Sonarr/Radarr V3 APIs. Upstream projects are
-requirements references only; no upstream code is copied or translated.
+Verified in automated suites against synthetic fixtures, loopback/mock HTTP servers,
+temporary libSQL databases and local Chromium browser journeys: native TV and movie
+workflows, all concrete indexers/download clients/import lists/notifications/metadata
+consumers, and the mounted `/sonarr/api/v3` (226 operations) and `/radarr/api/v3` (228
+operations) compatibility adapters against the pinned December OpenAPI inventories.
 
-Open dependency advisories that cannot yet be fixed, with their reachability assessment,
-mitigation and review conditions, are recorded in
+Not claimed / known scope boundaries:
+
+- **Live third-party services and real external clients:** no live Sonarr/Radarr instance,
+  live tracker/indexer, live download daemon, live OAuth/import-list/notification/OIDC
+  provider, or third-party dashboard/arr client (e.g., Prowlarr, autobrr, Overseerr) has
+  been validated against hrrdarr in automated CI.
+- **Platform boundaries:** POSIX/Linux paths only (no Windows drive/share support); the
+  macOS App Translocation health check (`hc.005`) is verified on Linux via injected paths
+  only (no macOS runtime test); optional case-insensitive rename tests require Linux 6.13+
+  casefold tmpfs.
+- **Operations & durability:** no power-loss filesystem durability guarantee and no
+  multi-node / HA concurrent-writer support; GitHub Actions is currently disabled in
+  repository settings (see [Continuous integration](#continuous-integration)).
+- **Clean-room provenance:** upstream projects are requirements references only; no
+  upstream code, assets or schema documents are copied or translated.
+
+Open dependency advisories without an upstream fix, with their reachability assessments,
+mitigations and review conditions, are recorded in
 [docs/security-advisories.md](docs/security-advisories.md).
 
 ## License

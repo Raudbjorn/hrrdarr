@@ -7,29 +7,38 @@ The UI uses dependency-free hash routing (`#/...`), implemented by the pure tabl
 | `#/` (also empty, `#`) | Library |
 | `#/setup` | Setup wizard: folders, quality, download client, indexer. A new installation opens it once, when the hash is empty, no preferences are saved and the library is empty. Finishing the quality step or skipping saves preferences, so it does not open by itself again |
 | `#/tv/series`, `#/movies` | Library for one media type |
-| `#/tv/series/{id}`, `#/movies/{id}` | One title. Library titles link here |
+| `#/tv/series/{id}`, `#/movies/{id}` | One title by numeric ID |
+| `#/series/{slug}`, `#/movies/{slug}` | One title by disambiguated title slug permalink |
+| `#/add/tv`, `#/add/movies` | Search catalog and add a series or movie |
+| `#/add/import`, `#/add/import/{tv,movies}/{rootId}` | Import existing library (root picker and scoped root review) |
+| `#/add/discover` | Movie discovery (lists, trending, popular, recommendations) |
+| `#/statistics` | Filterable TV and movie library statistics rollups |
 | `#/tv/series/scans/{id}`, `#/movies/scans/{id}` | One downloaded-folder scan, opened in the library's scan panel. Opening it never starts a scan |
 | `#/settings` | Settings index |
 | `#/settings/providers` | Providers (indexers and download clients) |
 | `#/settings/quality` | Quality definitions |
-| `#/settings/profiles` | Profiles |
+| `#/settings/profiles` | Profiles (quality, delay and release profiles) |
 | `#/settings/naming` | Naming |
-| `#/settings/mediamanagement` | Media management |
+| `#/settings/mediamanagement` | Media management (root folders, revision/import policy, permissions, file dates, recycle bin) |
 | `#/settings/customformats` | Custom formats |
 | `#/settings/tags` | Tags |
-| `#/settings/general` | General |
-| `#/settings/metadata` | Metadata |
-| `#/settings/ui` | Library defaults and saved title filters |
+| `#/settings/general` | General (host, auth, application keys) |
+| `#/settings/metadata` | Metadata consumers (NFO/artwork writers) |
+| `#/settings/metadatasource` | TV metadata source language and series overrides |
+| `#/settings/ui` | UI settings, library defaults and saved title filters |
 | `#/settings/autotagging` | Auto tagging |
-| `#/settings/connect` | Connect (notifications); see `docs/notifications.md` |
+| `#/settings/connect` | Connect (notifications and media server updates); see `docs/notifications.md` |
 | `#/settings/lists` | Import lists and exclusions (upstream path `/settings/importlists`); see `docs/import-lists.md` |
-| `#/activity/queue` | Activity |
+| `#/activity/queue` | Activity (queue, commands, CDH, pending releases) |
+| `#/activity/queue/receipts/{id}` | One download receipt detail and settlement controls |
 | `#/activity/blocklist` | Blocklist |
 | `#/activity/history` | History |
 | `#/wanted/missing` | Wanted: missing (TV/Movies switch) |
 | `#/wanted/cutoffunmet` | Wanted: cutoff unmet (TV/Movies switch) |
 | `#/calendar` | Calendar: month, week and agenda (TV/Movies/Both); see `docs/calendar-api.md` |
 | `#/collections` | Movie collections; see `docs/collections.md` |
+| `#/system/status` | System status, storage devices, runtime routes and restart/shutdown |
+| `#/system/tasks` | Scheduled and queued tasks |
 | `#/system/health` | Health |
 | `#/system/events` | System events |
 | `#/system/logs/files` | Application logs |
@@ -37,7 +46,6 @@ The UI uses dependency-free hash routing (`#/...`), implemented by the pure tabl
 | `#/system/updates` | [Signed release checks, installation and recovery](system-diagnostics.md#signed-local-release-checks) |
 | `#/system/backup` | Backup: list, create, download, delete, restore, policy; see `docs/backup.md` |
 | `#/system/rss` | RSS |
-| `#/add/import` | Import existing library |
 
 Parsing rules: one trailing slash and any `?query` are ignored; paths are case-sensitive; each segment is percent-decoded separately (malformed encoding or an encoded `/` is not-found, never an exception); hashes over 256 characters are rejected. Anything else shows the not-found page, which displays the path as bounded text with control characters replaced (Svelte text interpolation only, never HTML).
 

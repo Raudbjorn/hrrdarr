@@ -201,3 +201,51 @@ Upstream: [TehShrike/deepmerge#273](https://github.com/TehShrike/deepmerge/issue
 Revisit when the advisory is reinstated or a new deepmerge advisory appears, when a plugin
 upgrade changes how deepmerge is used, or when the project adds a Svelte config file or plugin
 options derived from input it does not control.
+
+## `rsa` Marvin Attack via `openidconnect` (Dependabot alert #24)
+
+Assessed on 2026-12-29 against `Cargo.lock` (`rsa` 0.9.10 via `openidconnect` 4.1.0).
+
+- **Advisory:** [GHSA-c38w-74pg-36hr](https://github.com/advisories/GHSA-c38w-74pg-36hr)
+  ([CVE-2023-49092](https://nvd.nist.gov/vuln/detail/CVE-2023-49092),
+  [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071)), medium severity:
+  potential Bleichenbacher-style timing side-channel ("Marvin Attack") during RSA PKCS#1 v1.5
+  **decryption** using an RSA private key (`rsa <= 0.9.10`, patched in `rsa 0.10.0`).
+- **Dependency path:** `Cargo.toml` pins `openidconnect = { version = "=4.1.0", default-features = false }`,
+  which is the sole dependent on `rsa 0.9.10` (`cargo tree --locked -i rsa`). `openidconnect` 4.1.0
+  has not migrated to `rsa 0.10.0`.
+- **Reachability (from source inspection of `src/host/auth/oidc.rs` and `openidconnect-4.1.0/src/`):**
+  - `openidconnect 4.1.0` does **not** perform RSA decryption anywhere in its source tree: there
+    are no `Pkcs1v15Encrypt` or `.decrypt()` calls in `openidconnect-4.1.0/src/` (only JWE
+    metadata enum variants in `core/mod.rs` and an RFC comment in `verification/mod.rs`). Its `rsa`
+    usage (`core/jwk/mod.rs`, `core/crypto.rs`) is limited to `RsaPublicKey` JWS signature
+    verification (`Pkcs1v15Sign`, `Pss`) and `CoreRsaPrivateSigningKey` JWS signing.
+  - `hrrdarr` uses `openidconnect` exclusively in [src/host/auth/oidc.rs](../src/host/auth/oidc.rs)
+    as an OIDC Relying Party (Authorization Code + S256 PKCE): it discovers provider metadata over
+    HTTPS from an operator-configured issuer (`HRRDARR_OIDC_ISSUER`) and calls
+    `token.claims(&client.id_token_verifier(), nonce)` to verify signed ID tokens against the
+    issuer's public JWKS. `hrrdarr` never loads an RSA private key (`CoreRsaPrivateSigningKey` is
+    never constructed), never signs JWTs, and never decrypts JWEs.
+  - Therefore, the vulnerable RSA PKCS#1 v1.5 private-key decryption path is **not reachable** in
+    `hrrdarr`.
+
+Recommended Dependabot dismissal, for a maintainer to apply after review:
+
+- Reason: `tolerable_risk` ("Risk is tolerable to this project"; `not_used` is imprecise because
+  `rsa::RsaPublicKey` signature verification is reachable if an OIDC issuer signs ID tokens with
+  RS256/PS256, though the vulnerable PKCS#1 v1.5 decryption oracle is not).
+- Comment (under GitHub's 280-character limit):
+
+  ```text
+  hrrdarr pulls rsa 0.9.10 solely via openidconnect 4.1.0 for HTTPS OIDC ID-token public-key signature verification. Neither openidconnect 4.1.0 nor hrrdarr performs RSA PKCS#1 v1.5 decryption or holds an RSA private key, so CVE-2023-49092 is unreachable. See docs/security-advisories.md.
+  ```
+
+Revisit when `openidconnect` releases a version using `rsa >= 0.10.0`, when a new `rsa` advisory
+affects signature verification, or if `hrrdarr` ever adds JWE decryption or RSA private-key
+operations.
+
+### Re-checking
+
+```sh
+cargo tree --locked -i rsa   # only openidconnect v4.1.0 -> hrrdarr
+```

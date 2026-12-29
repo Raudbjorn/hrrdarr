@@ -22,7 +22,7 @@ that Cargo boundaries already exist.
 
 | Area | Main modules | Responsibility |
 | --- | --- | --- |
-| API and contracts | `api.rs`, `api_contract.rs`, `v3/`, `main.rs` | Axum routing, wire DTOs, V3 domain routes, generated TypeScript types |
+| API and contracts | `api.rs`, `api_contract.rs`, `compat_v3/`, `main.rs` | Axum routing, wire DTOs, V3 domain routes, generated TypeScript types |
 | Persistence | `db/`, `migrations/` | libSQL connection/storage, ordered migrations, constraints, snapshots and schema tests |
 | Library catalog | `library/`, `library.rs`, `episodes.rs`, `collections/`, `collections.rs`, `credits.rs` | TV/movie ownership, browse/edit/refresh, collections and credits |
 | Providers | `providers/`, `import_lists/`, `notifications/`, `metadata/` | Indexers, download clients, import lists, metadata and notification transports |
