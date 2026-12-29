@@ -3,6 +3,7 @@
 mod access;
 mod backups;
 mod commands;
+mod commands_extra;
 mod extras;
 mod library;
 mod logs;

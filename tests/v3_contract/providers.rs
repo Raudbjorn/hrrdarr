@@ -1,5 +1,6 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
+mod b2_providers;
 mod client_fields;
 mod indexer_fields;
 mod transport;

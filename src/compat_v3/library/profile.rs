@@ -38,14 +38,21 @@ pub(in crate::v3) async fn read(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
-) -> Result {
+) -> Result<(axum::http::HeaderMap, Json<Value>)> {
     let id = detail(path)?;
     Selectors::new(raw)?.finish()?;
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let result = project_profiles(&tx, &app, id, false).await?;
+    let (result, revision) = project_profiles_with_revision(&tx, &app, id, false).await?;
     tx.commit().await?;
-    Ok(result)
+    let mut headers = axum::http::HeaderMap::new();
+    if let (Some(key), Some(rev)) = (id, revision) {
+        headers.insert(
+            axum::http::header::ETAG,
+            catalog::entity_etag(&app, "qualityprofile", key, &rev)?,
+        );
+    }
+    Ok((headers, result))
 }
 pub(in crate::v3) async fn project_profiles(
     tx: &Connection,
@@ -53,6 +60,14 @@ pub(in crate::v3) async fn project_profiles(
     id: Option<i32>,
     schema: bool,
 ) -> Result {
+    Ok(project_profiles_with_revision(tx, app, id, schema).await?.0)
+}
+async fn project_profiles_with_revision(
+    tx: &Connection,
+    app: &Application,
+    id: Option<i32>,
+    schema: bool,
+) -> Result<(Json<Value>, Option<String>)> {
     let catalog = qualities::fetch(tx, app.media(), false)
         .await
         .map_err(|_| unavailable())?;
@@ -82,17 +97,20 @@ pub(in crate::v3) async fn project_profiles(
         }
     }
     let mut output = Output::default();
+    let mut revision = None;
     for key in ids {
         let p = if schema {
             profiles::draft(tx, app.media())
                 .await
                 .map_err(|_| unavailable())?
         } else {
-            profiles::as_input(
-                profiles::fetch(tx, app.media(), key)
-                    .await
-                    .map_err(|_| unavailable())?,
-            )
+            let fetched = profiles::fetch(tx, app.media(), key)
+                .await
+                .map_err(|_| unavailable())?;
+            if id.is_some() {
+                revision = Some(fetched.revision.clone());
+            }
+            profiles::as_input(fetched)
         };
         let mut items = vec![];
         for (position, item) in p.items.into_iter().enumerate() {
@@ -140,5 +158,5 @@ pub(in crate::v3) async fn project_profiles(
         }
         output.push_bounded(row, 100)?;
     }
-    output.finish(if schema { Some(0) } else { id })
+    Ok((output.finish(if schema { Some(0) } else { id })?, revision))
 }

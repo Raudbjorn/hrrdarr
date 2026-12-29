@@ -133,6 +133,41 @@ pub(super) async fn update(
     settings(State(app), Extension(section), None, RawQuery(None)).await
 }
 
+fn valid_chmod_folder(mode: &str) -> bool {
+    (3..=4).contains(&mode.len()) && mode.bytes().all(|b| matches!(b, b'0'..=b'7'))
+}
+
+fn valid_chown_group_name(s: &str) -> bool {
+    if s.is_empty() || s.len() > 256 || s.starts_with('-') {
+        return false;
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<u32>().is_ok();
+    }
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn validate_chown_group(value: Value) -> Result<Option<String>> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(s) if s.is_empty() => Ok(None),
+        Value::String(s) if valid_chown_group_name(&s) => Ok(Some(s)),
+        _ => Err(invalid()),
+    }
+}
+
+fn parse_file_date(tv: bool, raw: &str) -> Result<&'static str> {
+    match (tv, raw) {
+        (_, "none") => Ok("none"),
+        (true, "localAirDate") => Ok("local_air_date"),
+        (true, "utcAirDate") => Ok("utc_air_date"),
+        (false, "cinemas") => Ok("cinemas"),
+        (false, "release") => Ok("release"),
+        _ => Err(invalid()),
+    }
+}
+
 async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fields) -> Result<()> {
     let domain = app.domain;
     match section {
@@ -147,6 +182,7 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 import_extra_files: old.import_extra_files,
                 extra_file_extensions: old.extra_file_extensions.clone(),
             };
+            let mut media_extras_update: Option<(bool, String, Option<String>, String)> = None;
             if matches!(section, Section::Downloads) {
                 policy.download_client_working_folders = field(
                     v,
@@ -176,6 +212,31 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     field(v, "importExtraFiles", policy.import_extra_files)?;
                 policy.extra_file_extensions =
                     field(v, "extraFileExtensions", policy.extra_file_extensions)?;
+                let (old_perms, old_chmod, old_chown_str, old_file_date) =
+                    super::read_media_extras(c, app.media()).await?;
+                let old_chown = (!old_chown_str.is_empty()).then_some(old_chown_str);
+                let new_perms = field(v, "setPermissionsLinux", old_perms)?;
+                let new_chmod = field(v, "chmodFolder", old_chmod.clone())?;
+                if !valid_chmod_folder(&new_chmod) {
+                    return Err(invalid());
+                }
+                let new_chown = match v.remove("chownGroup") {
+                    None => old_chown.clone(),
+                    Some(raw) => validate_chown_group(raw)?,
+                };
+                let new_file_date = match v.remove("fileDate") {
+                    None => old_file_date.clone(),
+                    Some(raw) => {
+                        parse_file_date(app.is_tv(), raw.as_str().ok_or_else(invalid)?)?.to_owned()
+                    }
+                };
+                if new_perms != old_perms
+                    || new_chmod != old_chmod
+                    || new_chown != old_chown
+                    || new_file_date != old_file_date
+                {
+                    media_extras_update = Some((new_perms, new_chmod, new_chown, new_file_date));
+                }
                 if let Some(mode) = v.remove("downloadPropersAndRepacks") {
                     use revision_policy::Mode;
                     let mode = match mode.as_str() {
@@ -196,17 +257,30 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 unchanged(v, "recycleBin", bin.path)?;
                 unchanged(v, "recycleBinCleanupDays", bin.cleanup_days)?;
             }
-            if policy.download_client_working_folders != old.download_client_working_folders
+            let base_changed = policy.download_client_working_folders
+                != old.download_client_working_folders
                 || policy.skip_free_space_check_when_importing
                     != old.skip_free_space_check_when_importing
                 || policy.minimum_free_space_mib != old.minimum_free_space_mib
                 || policy.use_hardlinks != old.use_hardlinks
                 || policy.import_extra_files != old.import_extra_files
-                || policy.extra_file_extensions != old.extra_file_extensions
-            {
+                || policy.extra_file_extensions != old.extra_file_extensions;
+            if base_changed {
                 import_policy::set(c, domain, &policy, true)
                     .await
                     .map_err(native_error)?;
+            }
+            if let Some((perms, chmod, chown, file_date)) = media_extras_update {
+                let sql = if base_changed {
+                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=? WHERE media_type=?"
+                } else {
+                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,revision=revision+1,locally_edited=1 WHERE media_type=?"
+                };
+                c.execute(
+                    sql,
+                    params![i64::from(perms), chmod, chown, file_date, app.media()],
+                )
+                .await?;
             }
         }
         Section::Metadata if !app.is_tv() => {

@@ -1,5 +1,7 @@
 //! Real loopback requests into the application routers. The host credential
 //! middleware is exercised separately by the installed-host tests.
+mod b2_contracts;
+mod cas_and_writes;
 mod discovery;
 mod exclusions;
 mod formats;

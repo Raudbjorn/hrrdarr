@@ -765,6 +765,7 @@ async fn check(tv: bool) -> Result<(), Error> {
 
 mod collections;
 mod covers;
+mod covers_and_images;
 mod credits;
 mod facts;
 mod failures;

@@ -283,6 +283,37 @@ fn host_view(app: &Application, revision: i64, interval: i64, retention: i64) ->
         "backupRevision":revision,"backupInterval":interval,"backupRetention":retention})
 }
 
+fn file_date_to_wire(tv: bool, stored: &str) -> &'static str {
+    match (tv, stored) {
+        (true, "local_air_date") => "localAirDate",
+        (true, "utc_air_date") => "utcAirDate",
+        (false, "cinemas") => "cinemas",
+        (false, "release") => "release",
+        _ => "none",
+    }
+}
+
+async fn read_media_extras(
+    tx: &libsql::Connection,
+    media: &str,
+) -> Result<(bool, String, String, String)> {
+    let row = tx
+        .query(
+            "SELECT set_permissions_linux,chmod_folder,chown_group,file_date FROM import_policies WHERE media_type=?",
+            [media],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(unavailable)?;
+    Ok((
+        row.get::<i64>(0)? != 0,
+        row.get::<String>(1)?,
+        row.get::<Option<String>>(2)?.unwrap_or_default(),
+        row.get::<String>(3)?,
+    ))
+}
+
 async fn settings(
     State(app): State<Application>,
     Extension(section): Extension<Section>,
@@ -365,6 +396,8 @@ async fn settings(
             let policy = crate::import_policy::read(&tx, app.domain)
                 .await
                 .map_err(|_| unavailable())?;
+            let (set_permissions_linux, chmod_folder, chown_group, file_date) =
+                read_media_extras(&tx, app.media()).await?;
             let revision = revision_policy::read(&tx, app.domain)
                 .await
                 .map_err(|_| unavailable())?;
@@ -380,7 +413,11 @@ async fn settings(
                 "recycleBinCleanupDays":recycle.cleanup_days,"skipFreeSpaceCheckWhenImporting":policy.skip_free_space_check_when_importing,
                 "copyUsingHardlinks":policy.use_hardlinks,
                 "importExtraFiles":policy.import_extra_files,"extraFileExtensions":policy.extra_file_extensions,
-                "minimumFreeSpaceWhenImporting":wire_id(policy.minimum_free_space_mib)?})
+                "minimumFreeSpaceWhenImporting":wire_id(policy.minimum_free_space_mib)?,
+                "setPermissionsLinux":set_permissions_linux,
+                "chmodFolder":chmod_folder,
+                "chownGroup":chown_group,
+                "fileDate":file_date_to_wire(app.is_tv(), &file_date)})
         }
         Section::Indexers => {
             let opts = crate::providers::indexer_options::read(&tx, app.domain)

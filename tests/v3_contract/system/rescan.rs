@@ -28,7 +28,8 @@ async fn targeted_rescans_keep_typed_history_and_cancel_only_between_attempts() 
         let endpoint = format!("{origin}/{app}/api/v3/command");
         let (_, other_name, other_field, _) = apps[1 - index];
         for invalid in [
-            json!({"name":name}),
+            // Selector-less RescanSeries/RescanMovie now admits a whole-library rescan batch
+            // (api.052/062), matching whole-library RefreshSeries/RefreshMovie in commands.rs.
             json!({"name":name,field:0}),
             json!({"name":name,field:[7]}),
             json!({"name":name,other_field:7}),

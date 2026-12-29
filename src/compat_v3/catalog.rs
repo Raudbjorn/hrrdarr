@@ -3,7 +3,41 @@ use crate::{
     languages::language_choices,
     qualities::{self, Definition},
 };
-use axum::extract::{Path, State};
+use axum::{
+    extract::{Path, State},
+    http::{
+        HeaderMap, HeaderValue,
+        header::{ETAG, IF_MATCH},
+    },
+};
+
+pub(super) fn entity_etag(
+    app: &Application,
+    kind: &str,
+    id: i32,
+    version: &str,
+) -> Result<HeaderValue> {
+    format!(r#""{}""#, ids::digest(&(app.media(), kind, id, version))?)
+        .parse()
+        .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE))
+}
+
+fn reject_if_match_on_create(headers: &HeaderMap) -> Result<()> {
+    if headers.contains_key(IF_MATCH) {
+        return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
+    }
+    Ok(())
+}
+
+fn check_if_match(headers: &HeaderMap, expected: &HeaderValue) -> Result<()> {
+    let mut values = headers.get_all(IF_MATCH).iter();
+    if let Some(value) = values.next()
+        && (values.next().is_some() || (value != "*" && value != expected))
+    {
+        return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
+    }
+    Ok(())
+}
 
 pub(super) fn language_item((id, name): (i32, &str)) -> Value {
     json!({"id":id,"name":name,"nameLower":name.to_lowercase()})
@@ -40,14 +74,19 @@ pub(super) async fn tags(State(app): State<Application>) -> Result {
         .collect::<Result<Vec<_>>>()?;
     Ok(Json(Value::Array(rows)))
 }
-pub(super) async fn tag(State(app): State<Application>, Path(raw): Path<String>) -> Result {
-    let id = i64::from(parse_id(&raw)?);
+pub(super) async fn tag(
+    State(app): State<Application>,
+    Path(raw): Path<String>,
+) -> Result<(HeaderMap, Json<Value>)> {
+    let id = parse_id(&raw)?;
     let tag = read_tags(&app)
         .await?
         .into_iter()
-        .find(|tag| tag.id == id)
+        .find(|tag| tag.id == i64::from(id))
         .ok_or_else(missing)?;
-    Ok(Json(tag_item(tag)?))
+    let mut headers = HeaderMap::new();
+    headers.insert(ETAG, entity_etag(&app, "tag", id, &tag.label)?);
+    Ok((headers, Json(tag_item(tag)?)))
 }
 
 async fn definitions(app: &Application) -> Result<Vec<Definition>> {
@@ -107,8 +146,10 @@ pub(super) struct TagInput {
 
 pub(super) async fn create_tag(
     State(app): State<Application>,
+    headers: HeaderMap,
     body: Input<TagInput>,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
+    reject_if_match_on_create(&headers)?;
     let body = input(body)?;
     if body.id.unwrap_or(0) != 0 {
         return Err(invalid());
@@ -125,34 +166,96 @@ pub(super) async fn create_tag(
             .map_err(Failure::native)?,
     )?;
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(json!({"id":id,"label":label}))))
+    let mut out_headers = HeaderMap::new();
+    out_headers.insert(ETAG, entity_etag(&app, "tag", id, &label)?);
+    Ok((
+        StatusCode::CREATED,
+        out_headers,
+        Json(json!({"id":id,"label":label})),
+    ))
 }
 pub(super) async fn update_tag(
     State(app): State<Application>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
     body: Input<TagInput>,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     let id = positive(&raw)?;
     let body = input(body)?;
     if body.id.is_some_and(|key| key != id) {
         return Err(invalid());
     }
-    let domain = axum::Extension(app.media().to_owned());
-    let Json(tag) = crate::tags::rename(
-        State(app.db),
-        domain,
-        Path(raw),
-        Ok(Json(crate::tags::Input { label: body.label })),
-    )
-    .await
-    .map_err(Failure::native)?;
-    Ok((StatusCode::ACCEPTED, Json(tag_item(tag)?)))
+    let new_label = crate::tags::label(&body.label).map_err(|_| invalid())?;
+    let c = app.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let current_label: String = tx
+        .query(
+            "SELECT label FROM tags WHERE id=? AND media_type=?",
+            libsql::params![i64::from(id), app.media()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get(0)?;
+    let expected = entity_etag(&app, "tag", id, &current_label)?;
+    check_if_match(&headers, &expected)?;
+    if new_label != current_label {
+        if tx
+            .query(
+                "SELECT 1 FROM tags WHERE media_type=? AND label=? AND id<>?",
+                libsql::params![app.media(), new_label.as_str(), i64::from(id)],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
+        {
+            return Err(Failure::because(
+                StatusCode::CONFLICT,
+                "tag_conflict",
+                "Tag label already exists",
+                Some("label"),
+            ));
+        }
+        tx.execute(
+            "UPDATE tags SET label=? WHERE id=? AND media_type=?",
+            libsql::params![new_label.as_str(), i64::from(id), app.media()],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    let mut out_headers = HeaderMap::new();
+    out_headers.insert(ETAG, entity_etag(&app, "tag", id, &new_label)?);
+    Ok((
+        StatusCode::ACCEPTED,
+        out_headers,
+        Json(json!({"id":id,"label":new_label})),
+    ))
 }
 pub(super) async fn delete_tag(
     State(app): State<Application>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> Result<StatusCode> {
-    positive(&raw)?;
+    let id = positive(&raw)?;
+    if headers.contains_key(IF_MATCH) {
+        let c = app.db.connect().await?;
+        let current_label: String = c
+            .query(
+                "SELECT label FROM tags WHERE id=? AND media_type=?",
+                libsql::params![i64::from(id), app.media()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(missing)?
+            .get(0)?;
+        let expected = entity_etag(&app, "tag", id, &current_label)?;
+        check_if_match(&headers, &expected)?;
+    }
     let domain = axum::Extension(app.media().to_owned());
     crate::tags::delete(State(app.db), domain, Path(raw))
         .await
@@ -183,6 +286,8 @@ pub(super) async fn profile_schema(State(app): State<Application>, raw: RawQuery
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ProfileInput {
     id: Option<i32>,
+    #[serde(default)]
+    revision: Option<String>,
     name: String,
     items: Vec<Node>,
     upgrade_allowed: bool,
@@ -311,14 +416,19 @@ pub(super) async fn save_profile(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
+    headers: HeaderMap,
     body: Input<ProfileInput>,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     no_parameters(raw)?;
     let id = path.map(|Path(raw)| positive(&raw)).transpose()?;
+    if id.is_none() {
+        reject_if_match_on_create(&headers)?;
+    }
     let request = input(body)?;
     if request.id.is_some_and(|value| value != id.unwrap_or(0)) {
         return Err(invalid());
     }
+    let supplied_revision = request.revision.clone();
     let c = app.db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
@@ -334,6 +444,16 @@ pub(super) async fn save_profile(
     };
     let mut profile = request.native(app.is_tv())?;
     if let Some(old) = old {
+        let expected = entity_etag(&app, "qualityprofile", wire_id(old.id)?, &old.revision)?;
+        check_if_match(&headers, &expected)?;
+        if supplied_revision
+            .as_deref()
+            .is_some_and(|rev| rev != old.revision)
+        {
+            return Err(Failure::conflict(
+                "The quality profile changed since it was read; reload it and try again",
+            ));
+        }
         profile.revision = Some(old.revision);
         // The movie wire model cannot round-trip native per-profile size limits.
         // A V3 replacement must not silently erase such a profile's hidden data.
@@ -359,15 +479,21 @@ pub(super) async fn save_profile(
     let stored = profiles::persist_on_connection(&tx, app.media(), id.map(i64::from), profile)
         .await
         .map_err(Failure::native)?;
-    let response =
-        library::profile::project_profiles(&tx, &app, Some(wire_id(stored.id)?), false).await?;
+    let stored_wire = wire_id(stored.id)?;
+    let response = library::profile::project_profiles(&tx, &app, Some(stored_wire), false).await?;
     tx.commit().await?;
+    let mut out_headers = HeaderMap::new();
+    out_headers.insert(
+        ETAG,
+        entity_etag(&app, "qualityprofile", stored_wire, &stored.revision)?,
+    );
     Ok((
         if id.is_some() {
             StatusCode::ACCEPTED
         } else {
             StatusCode::CREATED
         },
+        out_headers,
         response,
     ))
 }
@@ -376,10 +502,22 @@ pub(super) async fn delete_profile(
     State(app): State<Application>,
     Path(raw): Path<String>,
     query: RawQuery,
+    headers: HeaderMap,
 ) -> Result<StatusCode> {
     no_parameters(query)?;
-    positive(&raw)?;
-    profiles::delete_profile(&app.db, app.media(), &raw, None)
+    let id = positive(&raw)?;
+    let expected_revision = if headers.contains_key(IF_MATCH) {
+        let c = app.db.connect().await?;
+        let old = profiles::fetch(&c, app.media(), id.into())
+            .await
+            .map_err(Failure::native)?;
+        let expected = entity_etag(&app, "qualityprofile", id, &old.revision)?;
+        check_if_match(&headers, &expected)?;
+        Some(old.revision)
+    } else {
+        None
+    };
+    profiles::delete_profile(&app.db, app.media(), &raw, expected_revision.as_deref())
         .await
         .map_err(Failure::native)?;
     Ok(StatusCode::OK)

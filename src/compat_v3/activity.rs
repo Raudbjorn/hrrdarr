@@ -378,89 +378,77 @@ fn label(e: &Event, tv: bool) -> &'static str {
         Event::FileRenamed => "movieFileRenamed",
     }
 }
-// Sonarr binds `eventType` as an int array (repeated query keys); the scalar
-// since/series/movie endpoints take a single value. Values may also arrive
-// comma-separated. Extract them before Args collapses duplicate keys.
-fn take_event_types(query: Filters) -> Result<(Filters, Option<Vec<i64>>, usize)> {
+struct HistoryArrays {
+    event_types: Option<Vec<i64>>,
+    raw_event_type_count: usize,
+    languages: Option<Vec<i64>>,
+    qualities: Option<Vec<i64>>,
+}
+
+fn parse_int_list(raw: &str, out: &mut Vec<i64>) -> Result<usize> {
+    let mut added = 0;
+    for part in raw.split(',') {
+        added += 1;
+        let v: i64 = part.trim().parse().map_err(|_| bad())?;
+        if !(0..=i64::from(i32::MAX)).contains(&v) {
+            return Err(bad());
+        }
+        out.push(v);
+    }
+    if out.len() > 64 {
+        return Err(bad());
+    }
+    Ok(added)
+}
+
+fn finalize_int_list(mut values: Vec<i64>) -> Option<Vec<i64>> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    values.dedup();
+    Some(values)
+}
+
+// Sonarr/Radarr bind `eventType`, `languages` and `quality` as int arrays (repeated query keys
+// or comma-separated lists); scalar since/series/movie endpoints accept only a single `eventType`.
+// Extract them before Args collapses duplicate keys.
+fn take_history_arrays(query: Filters) -> Result<(Filters, HistoryArrays)> {
     let pairs = query.map_err(Failure::query)?.0;
     let mut rest = Vec::new();
     let mut types: Vec<i64> = Vec::new();
-    let mut raw_count = 0;
+    let mut languages: Vec<i64> = Vec::new();
+    let mut qualities: Vec<i64> = Vec::new();
+    let mut raw_event_type_count = 0;
     for (k, v) in pairs {
-        if k == "eventType" {
-            for part in v.split(',') {
-                raw_count += 1;
-                let t: i64 = part.trim().parse().map_err(|_| bad())?;
-                if !(0..=i64::from(i32::MAX)).contains(&t) {
-                    return Err(bad());
-                }
-                types.push(t);
+        match k.as_str() {
+            "eventType" => raw_event_type_count += parse_int_list(&v, &mut types)?,
+            "languages" => {
+                parse_int_list(&v, &mut languages)?;
             }
-        } else {
-            rest.push((k, v));
+            "quality" => {
+                parse_int_list(&v, &mut qualities)?;
+            }
+            _ => rest.push((k, v)),
         }
     }
-    if types.len() > 64 {
-        return Err(bad());
-    }
-    types.sort_unstable();
-    types.dedup();
-    let event_types = if types.is_empty() { None } else { Some(types) };
-    Ok((Ok(Query(rest)), event_types, raw_count))
+    Ok((
+        Ok(Query(rest)),
+        HistoryArrays {
+            event_types: finalize_int_list(types),
+            raw_event_type_count,
+            languages: finalize_int_list(languages),
+            qualities: finalize_int_list(qualities),
+        },
+    ))
 }
-async fn events(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
-    let (query, event_types, raw_event_type_count) = take_event_types(query)?;
-    let mut args = Args::new(query)?;
-    let embeds = args.embeds(&app)?;
-    let action = path.as_str().rsplit('/').next().ok_or_else(bad)?;
-    if action != "history" && raw_event_type_count > 1 {
-        return Err(bad());
-    }
-    let mut page = Page::new(&mut args, action != "history", "date")?;
-    page.sort_or(&["date"], "date");
-    let download = args.take("downloadId");
-    if let Some(id) = &download
-        && (action != "history"
-            || id.is_empty()
-            || id.len() > 256
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)))
-    {
-        return Err(bad());
-    }
-    let mut q = HistoryQuery {
-        media_type: Some(app.domain),
-        oldest_first: Some(page.asc),
-        ..HistoryQuery::default()
-    };
-    match action {
-        "since" => q.from = Some(args.take("date").ok_or_else(bad)?),
-        "series" => {
-            q.series_id = Some(args.required_id("seriesId")?);
-            q.season = args
-                .take("seasonNumber")
-                .map(|v| parse_id(&v).map(i64::from))
-                .transpose()?;
-        }
-        "movie" => q.movie_id = Some(args.required_id("movieId")?),
-        "history" if download.is_some() => {}
-        "history" if app.is_tv() => {
-            q.episode_id = args.id("episodeId")?;
-            q.series_id = args.id("seriesIds")?;
-        }
-        "history" => q.movie_id = args.id("movieIds")?,
-        _ => return Err(bad()),
-    }
-    args.finish()?;
-    q.limit = page.wanted() as u16;
-    q.offset = page.offset;
-    let data = history::read_page_with_receipts(app.db.clone(), q, event_types, download)
-        .await
-        .map_err(Failure::native)?;
-    let (total, found) = (data.total, data.items);
-    let mut items = vec![];
-    let facts = history_facts::Facts::load(&app, &found).await?;
+
+async fn render_history_chunk(
+    app: &Application,
+    found: Vec<HistoryEvent>,
+) -> Result<Vec<(String, Value)>> {
+    let mut items = Vec::with_capacity(found.len());
+    let facts = history_facts::Facts::load(app, &found).await?;
     for (index, event) in found.into_iter().enumerate() {
         let (key, media, mut record) = match &event {
             HistoryEvent::NativeImport(e) => (
@@ -497,7 +485,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
                 )
             }
         };
-        facts.fill(&app, index, &event, &mut record);
+        facts.fill(app, index, &event, &mut record);
         match media {
             MediaTarget::Movie(id) if !app.is_tv() => record["movieId"] = json!(wire_id(*id)?),
             MediaTarget::Episode(id) if app.is_tv() => {
@@ -508,7 +496,233 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         }
         items.push((key, record));
     }
-    page.render(&app, Resource::History, total, items, embeds)
+    Ok(items)
+}
+
+fn matches_history_filters(
+    record: &Value,
+    languages: Option<&[i64]>,
+    qualities: Option<&[i64]>,
+) -> bool {
+    if let Some(wanted) = qualities {
+        let Some(id) = record
+            .pointer("/quality/quality/id")
+            .and_then(Value::as_i64)
+        else {
+            return false;
+        };
+        if !wanted.contains(&id) {
+            return false;
+        }
+    }
+    if let Some(wanted) = languages {
+        let Some(langs) = record.get("languages").and_then(Value::as_array) else {
+            return false;
+        };
+        if !langs
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_i64))
+            .any(|id| wanted.contains(&id))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+async fn series_sort_titles(
+    app: &Application,
+    items: &[(String, Value)],
+) -> Result<BTreeMap<i64, String>> {
+    let mut out = BTreeMap::new();
+    let ids: Vec<i64> = items
+        .iter()
+        .filter_map(|(_, record)| record.get("seriesId").and_then(Value::as_i64))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let c = app.db.connect().await?;
+    for chunk in ids.chunks(NATIVE_PAGE) {
+        let (filter, values) = library::select("id", chunk.to_vec());
+        let mut rows = c
+            .query(
+                &format!("SELECT id,title FROM series WHERE {filter}"),
+                values,
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let title: String = row.get(1)?;
+            out.insert(row.get::<i64>(0)?, library::sort_title(&title));
+        }
+    }
+    Ok(out)
+}
+
+fn history_timestamp(record: &Value) -> Option<i64> {
+    let raw = record.get("date").and_then(Value::as_str)?;
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|t| {
+            t.timestamp_nanos_opt()
+                .unwrap_or(t.timestamp() * 1_000_000_000)
+        })
+        .ok()
+        .or_else(|| {
+            ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"]
+                .iter()
+                .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(raw, fmt).ok())
+                .map(|t| {
+                    let utc = t.and_utc();
+                    utc.timestamp_nanos_opt()
+                        .unwrap_or(utc.timestamp() * 1_000_000_000)
+                })
+        })
+}
+
+async fn events(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
+    let (query, arrays) = take_history_arrays(query)?;
+    let mut args = Args::new(query)?;
+    let embeds = args.embeds(&app)?;
+    let action = path.as_str().rsplit('/').next().ok_or_else(bad)?;
+    if action != "history"
+        && (arrays.raw_event_type_count > 1
+            || arrays.languages.is_some()
+            || arrays.qualities.is_some())
+    {
+        return Err(bad());
+    }
+    let mut page = Page::new(&mut args, action != "history", "date")?;
+    if app.is_tv() {
+        page.sort_or(&["date", "series.sortTitle"], "date");
+    } else {
+        page.sort_or(&["date"], "date");
+    }
+    let download = args.take("downloadId");
+    if let Some(id) = &download
+        && (action != "history"
+            || id.is_empty()
+            || id.len() > 256
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)))
+    {
+        return Err(bad());
+    }
+    let mut q = HistoryQuery {
+        media_type: Some(app.domain),
+        oldest_first: Some(page.asc),
+        ..HistoryQuery::default()
+    };
+    match action {
+        "since" => q.from = Some(args.take("date").ok_or_else(bad)?),
+        "series" => {
+            q.series_id = Some(args.required_id("seriesId")?);
+            q.season = args
+                .take("seasonNumber")
+                .map(|v| parse_id(&v).map(i64::from))
+                .transpose()?;
+        }
+        "movie" => q.movie_id = Some(args.required_id("movieId")?),
+        "history" if download.is_some() => {}
+        "history" if app.is_tv() => {
+            q.episode_id = args.id("episodeId")?;
+            q.series_id = args.id("seriesIds")?;
+        }
+        "history" => q.movie_id = args.id("movieIds")?,
+        _ => return Err(bad()),
+    }
+    args.finish()?;
+    if arrays.languages.is_none() && arrays.qualities.is_none() && page.sort == "date" {
+        q.limit = page.wanted() as u16;
+        q.offset = page.offset;
+        let data =
+            history::read_page_with_receipts(app.db.clone(), q, arrays.event_types, download)
+                .await
+                .map_err(Failure::native)?;
+        let items = render_history_chunk(&app, data.items).await?;
+        return page
+            .render(&app, Resource::History, data.total, items, embeds)
+            .await;
+    }
+
+    // Filtered or series-title-sorted reads evaluate enriched native + snapshot records across
+    // bounded pages so language/quality filters and sort order cover every history origin.
+    if page.sort == "series.sortTitle" {
+        q.oldest_first = Some(false);
+    }
+    const SCAN_CHUNK: u16 = 100;
+    let mut offset: u32 = 0;
+    let mut matched = Vec::new();
+    loop {
+        let mut chunk_q = q.clone();
+        chunk_q.limit = SCAN_CHUNK;
+        chunk_q.offset = offset;
+        let data = history::read_page_with_receipts(
+            app.db.clone(),
+            chunk_q,
+            arrays.event_types.clone(),
+            download.clone(),
+        )
+        .await
+        .map_err(Failure::native)?;
+        if data.total > MAX_ARRAY as i64 {
+            return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let fetched = data.items.len();
+        if fetched == 0 {
+            break;
+        }
+        let rendered = render_history_chunk(&app, data.items).await?;
+        for entry in rendered {
+            if matches_history_filters(
+                &entry.1,
+                arrays.languages.as_deref(),
+                arrays.qualities.as_deref(),
+            ) {
+                matched.push(entry);
+            }
+        }
+        offset = offset.saturating_add(fetched as u32);
+        if fetched < usize::from(SCAN_CHUNK) || i64::from(offset) >= data.total {
+            break;
+        }
+    }
+    if page.sort == "series.sortTitle" {
+        let titles = series_sort_titles(&app, &matched).await?;
+        let asc = page.asc;
+        matched.sort_by(|(ka, ra), (kb, rb)| {
+            let ta = ra
+                .get("seriesId")
+                .and_then(Value::as_i64)
+                .and_then(|id| titles.get(&id))
+                .map(String::as_str)
+                .unwrap_or("");
+            let tb = rb
+                .get("seriesId")
+                .and_then(Value::as_i64)
+                .and_then(|id| titles.get(&id))
+                .map(String::as_str)
+                .unwrap_or("");
+            let by_title = if asc { ta.cmp(tb) } else { tb.cmp(ta) };
+            by_title
+                .then_with(|| match (history_timestamp(rb), history_timestamp(ra)) {
+                    (Some(tb), Some(ta)) => tb.cmp(&ta),
+                    _ => {
+                        let da = ra.get("date").and_then(Value::as_str).unwrap_or("");
+                        let db = rb.get("date").and_then(Value::as_str).unwrap_or("");
+                        db.cmp(da)
+                    }
+                })
+                .then_with(|| ka.cmp(kb))
+        });
+    }
+    let total = matched.len() as i64;
+    let start = (page.offset as usize).min(matched.len());
+    let end = start.saturating_add(page.wanted()).min(matched.len());
+    let slice = matched.into_iter().skip(start).take(end - start).collect();
+    page.render(&app, Resource::History, total, slice, embeds)
         .await
 }
 async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
