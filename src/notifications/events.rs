@@ -1170,7 +1170,9 @@ pub async fn build(
                     body["addMethod"] = Value::Null;
                 } else {
                     body["deletedFiles"] = json!(deleted_files);
-                    body["movieFolderSize"] = json!(i(payload, "movie_folder_size").unwrap_or(0));
+                    if let Some(size) = i(payload, "movie_folder_size") {
+                        body["movieFolderSize"] = json!(size);
+                    }
                     env.push((
                         "radarr_movie_deletedfiles".into(),
                         pascal_bool(deleted_files).into(),
@@ -1342,12 +1344,13 @@ pub async fn build(
             let message = s(payload, "message").unwrap_or_default();
             let kind_type = s(payload, "type").unwrap_or_default();
             let wiki = s(payload, "wiki_url").unwrap_or_default();
-            let (event_type, key) = if restored {
-                ("HealthRestored", "restored")
+            let (event_type, script_type, key) = if restored {
+                ("HealthRestored", "HealthRestored", "restored")
             } else {
-                ("Health", "issue")
+                // JSON uses the reference name. Scripts keep the documented HealthIssue token.
+                ("Health", "HealthIssue", "issue")
             };
-            env = base_env(domain, event_type);
+            env = base_env(domain, script_type);
             env.push((format!("{p}_health_{key}_level"), level.into()));
             env.push((format!("{p}_health_{key}_message"), message.clone()));
             env.push((format!("{p}_health_{key}_type"), kind_type.clone()));

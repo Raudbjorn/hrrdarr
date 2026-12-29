@@ -1220,7 +1220,7 @@ async fn outbox_delivers_domain_events_with_tag_scope_and_idle_install_records_n
         .iter()
         .find(|c| c.json()["eventType"] == "EpisodeFileDelete")
         .expect("file delete");
-    assert_eq!(file_delete.json()["deleteReason"], "NoLinkedEpisodes");
+    assert_eq!(file_delete.json()["deleteReason"], "noLinkedEpisodes");
     assert_eq!(file_delete.target, "/all");
     // The episodes the file served, recorded when they were unlinked (0171).
     assert_eq!(
@@ -1708,7 +1708,7 @@ async fn system_health_event_uses_the_matching_scope() {
         "the delivery API reports the matched domain, not the event's system scope"
     );
     let env = std::fs::read_to_string(&out).unwrap();
-    assert!(env.contains("radarr_eventtype=Health"), "{env}");
+    assert!(env.contains("radarr_eventtype=HealthIssue"), "{env}");
     assert!(
         !env.contains("sonarr_"),
         "the TV scope did not ask for health events: {env}"
@@ -1897,7 +1897,7 @@ async fn file_delete_reason_ignores_aborted_deletion_journals() {
         .filter(|c| c.target == "/deletes")
         .map(|c| c.json()["deleteReason"].as_str().unwrap_or("").to_owned())
         .collect();
-    assert_eq!(reasons, ["MissingFromDisk", "Manual"]);
+    assert_eq!(reasons, ["missingFromDisk", "manual"]);
 }
 
 /// A rename commits to its own outbox; settling the command bridges it into the notification
@@ -1961,8 +1961,8 @@ async fn settled_renames_notify_once_per_owner_with_bounded_paths() {
     assert_eq!(
         show["renamedEpisodeFiles"],
         json!([
-            {"path":"/tv/show/A.mkv","previousPath":"/tv/show/a.mkv"},
-            {"path":"/tv/show/B.mkv","previousPath":"/tv/show/b.mkv"}
+            {"path":"/tv/show/A.mkv","relativePath":"A.mkv","previousPath":"/tv/show/a.mkv","previousRelativePath":"a.mkv","quality":null},
+            {"path":"/tv/show/B.mkv","relativePath":"B.mkv","previousPath":"/tv/show/b.mkv","previousRelativePath":"b.mkv","quality":null}
         ])
     );
 
@@ -2154,7 +2154,7 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
             .any(|c| c.target == "/api/v1/notification/radarr")
     );
     let env = std::fs::read_to_string(out).unwrap();
-    assert!(env.contains("radarr_eventtype=Health"), "{env}");
+    assert!(env.contains("radarr_eventtype=HealthIssue"), "{env}");
     assert!(!env.contains("sonarr_"), "{env}");
     *h.fake.fail_status.lock().unwrap() = 200;
     h.sql("UPDATE notification_deliveries SET next_attempt_at=0 WHERE state='pending';")

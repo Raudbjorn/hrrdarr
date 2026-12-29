@@ -20,6 +20,7 @@ fn webhook(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         headers: Vec::new(),
         body: Body::Json(m.json.clone()),
     };
+    let basic_auth_set = c.opt("username").is_some();
     for line in c.text("headers").lines() {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -29,6 +30,7 @@ fn webhook(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         if name.is_empty()
             || value.is_empty()
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || (basic_auth_set && name.eq_ignore_ascii_case("authorization"))
         {
             continue;
         }
@@ -175,8 +177,8 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::select("method", "Method", "POST", &["POST", "PUT"]),
                     Field::text("username", "Username"),
                     Field::secret("password", "Password"),
-                    Field::text("headers", "Custom headers").help(
-                        "One Name: value per line. Names are ASCII letters, digits and hyphens.",
+                    Field::secret("headers", "Custom headers").help(
+                        "One Name: value per line. Stored encrypted. A configured username replaces a custom Authorization header.",
                     ),
                 ]
             },
@@ -305,12 +307,9 @@ mod header_tests {
             SettingValue::Text("http://127.0.0.1/hook".into()),
         );
         settings.insert("username".into(), SettingValue::Text("user".into()));
-        settings.insert(
-            "headers".into(),
-            SettingValue::Text("X-Trace: abc\nBad header: no\n".into()),
-        );
         let mut secrets = BTreeMap::new();
         secrets.insert("password".into(), "secret".into());
+        secrets.insert("headers".into(), "X-Trace: abc\nAuthorization: Bearer no\n".into());
         let config = Config {
             settings: &settings,
             secrets: &secrets,
