@@ -111,6 +111,7 @@ hrrdarr uses hash routes (`#/...`, see `docs/frontend-routes.md`); paths may dif
 [i396]: https://github.com/Raudbjorn/hrrdarr/issues/396
 [i397]: https://github.com/Raudbjorn/hrrdarr/issues/397
 [i292]: https://github.com/Raudbjorn/hrrdarr/issues/292
+[i332]: https://github.com/Raudbjorn/hrrdarr/issues/332
 [i334]: https://github.com/Raudbjorn/hrrdarr/issues/334
 [i335]: https://github.com/Raudbjorn/hrrdarr/issues/335
 [i336]: https://github.com/Raudbjorn/hrrdarr/issues/336

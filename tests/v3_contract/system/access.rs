@@ -115,7 +115,8 @@ async fn access(tv: bool) -> Result<(), Error> {
                 );
                 assert_eq!(item["downloadPropersAndRepacks"], "preferAndUpgrade");
             }
-            "indexer" => assert_eq!(item["rssSyncInterval"], 0),
+            // Nothing is scheduled yet, and RSS is not turned off: this is what the first indexer gets.
+            "indexer" => assert_eq!(item["rssSyncInterval"], 15),
             "importlist" => assert_eq!(item["listSyncLevel"], "disabled"),
             "ui" => assert_eq!(item["uiLanguage"], 1),
             "host" => {
@@ -472,7 +473,38 @@ async fn rss_schedules(
             }
         }
     }
+    // A client that saves what it read changes nothing, also while an edit has a schedule switched off.
+    let media = if tv { "tv" } else { "movies" };
+    let c = db.connect().await?;
+    c.execute("UPDATE rss_schedules SET enabled=0,error_code='provider_changed' WHERE media_type=? AND enabled=1",[media]).await?;
+    let read = response(client, &url, 200).await;
+    assert_eq!(read["rssSyncInterval"], if tv { 5 } else { 10 });
+    let reply = client
+        .put(&url)
+        .header("content-type", "application/json")
+        .body(read.to_string())
+        .send()
+        .await?;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(response(client, &url, 200).await, read);
+    assert_eq!(c.execute("UPDATE rss_schedules SET enabled=1,error_code=NULL WHERE media_type=? AND error_code='provider_changed'",[media]).await?, 1);
+    let chosen: i64 = c
+        .query(
+            "SELECT count(*) FROM rss_sync_defaults WHERE media_type=?",
+            [media],
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(chosen, 0);
     for (minutes, status, expected) in [(15, 200, 15), (0, 200, 0), (15, 409, 0)] {
+        if minutes == 0 {
+            // An edit of the indexer switched its schedule off. The worker would renew it, although
+            // the user turns RSS sync off now.
+            db.connect().await?.execute("UPDATE rss_schedules SET enabled=0,error_code='provider_changed' WHERE media_type=? AND enabled=1",[if tv{"tv"}else{"movies"}]).await?;
+        }
         let reply = client
             .put(&url)
             .header("content-type", "application/json")
@@ -489,6 +521,18 @@ async fn rss_schedules(
             if tv { 10 } else { 5 }
         );
     }
+    let c = db.connect().await?;
+    let renewable: i64 = c
+        .query(
+            "SELECT count(*) FROM rss_schedules WHERE media_type=? AND error_code='provider_changed'",
+            [if tv { "tv" } else { "movies" }],
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(renewable, 0);
     Ok(())
 }
 
@@ -639,13 +683,13 @@ async fn settings_writes(
         400,
     )
     .await;
-    put(
-        client,
-        &format!("{api}/config/indexer/1"),
-        json!({"rssSyncInterval":15}),
-        409,
-    )
-    .await;
+    // Without a schedule, saving what was read is no choice, and a new interval has nothing to change.
+    let url = format!("{api}/config/indexer/1");
+    let read = response(client, &url, 200).await;
+    assert_eq!(read["rssSyncInterval"], 15);
+    put(client, &url, read.clone(), 200).await;
+    put(client, &url, json!({"rssSyncInterval":30}), 409).await;
+    assert_eq!(response(client, &url, 200).await, read);
     // A bare client router has no operator confirmation for the shared schedule.
     let host = format!("{api}/config/host/1");
     let before = response(client, &host, 200).await;

@@ -383,18 +383,6 @@ async fn settings(
                 "minimumFreeSpaceWhenImporting":wire_id(policy.minimum_free_space_mib)?})
         }
         Section::Indexers => {
-            // Per-indexer schedules can only be summarized by one V3 value
-            // when every enabled schedule uses the same whole-minute cadence.
-            let row = tx
-                .query(
-                    "SELECT min(interval_seconds),max(interval_seconds)
-                 FROM rss_schedules WHERE enabled=1 AND media_type=?",
-                    [app.media()],
-                )
-                .await?
-                .next()
-                .await?
-                .ok_or_else(unavailable)?;
             let opts = crate::providers::indexer_options::read(&tx, app.domain)
                 .await
                 .map_err(|_| unavailable())?;
@@ -408,16 +396,44 @@ async fn settings(
                     .map_err(|_| unavailable())?;
                 item["availabilityDelay"] = json!(delay.availability_delay_days.unwrap_or(0));
             }
-            match (row.get::<Option<i64>>(0)?, row.get::<Option<i64>>(1)?) {
-                (None, None) => item["rssSyncInterval"] = json!(0),
-                (Some(min), Some(max)) if min == max && min % 60 == 0 => {
-                    item["rssSyncInterval"] = json!(wire_id(min / 60)?)
-                }
-                _ => {}
+            if let Some(minutes) = rss_minutes(&tx, &app).await? {
+                item["rssSyncInterval"] = json!(minutes);
             }
             item
         }
     };
     tx.commit().await?;
     Ok(Json(item))
+}
+
+/// How often feeds are read, in minutes, or 0 when RSS sync is off. Per-indexer schedules can only be
+/// summarized by one V3 value when they all use the same whole-minute cadence.
+///
+/// Schedules that an edit switched off count until the worker renews them. Before the first schedule
+/// it is what new ones will get. Otherwise a client that saves what it read would turn RSS off.
+async fn rss_minutes(c: &libsql::Connection, app: &Application) -> Result<Option<i64>> {
+    let row = c
+        .query(
+            "SELECT min(interval_seconds) FILTER (WHERE enabled=1),max(interval_seconds) FILTER (WHERE enabled=1),
+                min(interval_seconds) FILTER (WHERE error_code='provider_changed'),max(interval_seconds) FILTER (WHERE error_code='provider_changed'),
+                count(*),(SELECT interval_seconds FROM rss_sync_defaults WHERE media_type=?1)
+             FROM rss_schedules WHERE media_type=?1",
+            [app.media()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(unavailable)?;
+    let (min, max) = match (row.get::<Option<i64>>(0)?, row.get::<Option<i64>>(2)?) {
+        (Some(min), _) => (min, row.get(1)?),
+        (None, Some(min)) => (min, row.get(3)?),
+        (None, None) if row.get::<i64>(4)? > 0 => (0, 0),
+        (None, None) => {
+            let next = row
+                .get::<Option<i64>>(5)?
+                .unwrap_or(crate::commands::rss::DEFAULT_INTERVAL_SECONDS);
+            (next, next)
+        }
+    };
+    Ok((min == max && min % 60 == 0).then_some(min / 60))
 }

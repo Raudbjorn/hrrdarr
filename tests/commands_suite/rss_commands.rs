@@ -2525,6 +2525,117 @@ async fn release_restriction_change_during_preparation_never_posts() {
     }
 }
 
+/// The RSS checkbox alone is enough (#332): the worker schedules the feed, an edit of either
+/// provider does not end that, and a paused schedule stays paused.
+#[tokio::test]
+async fn rss_indexers_are_scheduled_and_survive_edits() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-rss-default-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let peer = Arc::new(Remote::default());
+    let (remote_base, _remote) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(peer.clone()),
+    )
+    .await;
+    let (base, _server, client) = app(db.clone()).await;
+    let (indexer, download) = providers(&base, &remote_base).await;
+    let runtime = commands::start(db.clone(), client).await.unwrap();
+    // Both domains, matched on the indexer revision and whether the schedule runs.
+    let settled = async |revision: i64, enabled: [bool; 2]| {
+        tokio::time::timeout(hang(10), async {
+            loop {
+                let (_, rows) = request(&base, "GET", "/api/v1/rss/schedules", Value::Null).await;
+                let mut rows = rows.as_array().unwrap().clone();
+                rows.sort_by_key(|row| row["target"]["media_type"] == "tv");
+                if rows.len() == 2
+                    && (0..2).all(|n| {
+                        rows[n]["enabled"] == enabled[n]
+                            && (!enabled[n] || rows[n]["target"]["indexer_revision"] == revision)
+                    })
+                {
+                    return rows;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .expect("the schedules follow the indexer")
+    };
+    let first = indexer["revision"].as_i64().unwrap();
+    let rows = settled(first, [true, true]).await;
+    for (row, media) in rows.iter().zip(["movies", "tv"]) {
+        assert_eq!(row["target"]["media_type"], media);
+        assert_eq!(row["target"]["selection_kind"], "default");
+        assert_eq!(row["interval_seconds"], 900);
+    }
+    let edit = async |provider: &Value, name: &str| {
+        let path = format!("/api/v1/providers/{}", provider["id"].as_str().unwrap());
+        let (code, updated) = request(&base, "PUT", &path, json!({"revision":provider["revision"],"name":name,"enabled":true,"priority":1,"settings":provider["settings"]})).await;
+        assert_eq!(code, 200, "{updated}");
+        updated
+    };
+    let renamed = edit(&indexer, "Renamed feed").await;
+    let rows = settled(first + 1, [true, true]).await;
+    // Pause the movie schedule, then edit both providers.
+    let (code, paused) = request(&base, "POST", "/api/v1/rss/schedules", json!({"revision":rows[0]["revision"],"target":selection_target(&renamed,"movies",json!({"kind":"default"})),"interval_seconds":1800,"enabled":false})).await;
+    assert_eq!(code, 200, "{paused}");
+    edit(&renamed, "Renamed again").await;
+    edit(&download, "Renamed client").await;
+    let rows = settled(first + 2, [false, true]).await;
+    assert_eq!(rows[0]["error_code"], Value::Null, "{rows:?}");
+    assert_eq!(rows[0]["interval_seconds"], 1800);
+    assert!(
+        peer.indexer_requests.lock().unwrap().is_empty(),
+        "a new or renewed schedule waits for its interval"
+    );
+    // Choosing a client replaces the default schedule, so the feed is not read twice.
+    let (_, current) = request(
+        &base,
+        "GET",
+        &format!("/api/v1/providers/{}", indexer["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    let (_, taker) = request(
+        &base,
+        "GET",
+        &format!("/api/v1/providers/{}", download["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    // That also holds when the choice is saved first and turned on later.
+    let choice = selection_target(
+        &current,
+        "tv",
+        json!({"kind":"explicit","provider_id":taker["id"],"provider_revision":taker["revision"]}),
+    );
+    let (code, chosen) = request(
+        &base,
+        "POST",
+        "/api/v1/rss/schedules",
+        json!({"target":choice.clone(),"interval_seconds":1800,"enabled":false}),
+    )
+    .await;
+    assert_eq!(code, 200, "{chosen}");
+    let (code, chosen) = request(&base, "POST", "/api/v1/rss/schedules", json!({"revision":chosen["revision"],"target":choice,"interval_seconds":1800,"enabled":true})).await;
+    assert_eq!(code, 200, "{chosen}");
+    let rows = settled(first + 2, [false, true]).await;
+    assert_eq!(rows[1]["target"]["selection_kind"], "explicit");
+    // V3 turned RSS sync off: a schedule the worker adds afterwards starts paused.
+    let c = db.connect().await.unwrap();
+    c.execute_batch("INSERT INTO rss_sync_defaults(media_type,interval_seconds) VALUES('tv',0),('movies',3600); DELETE FROM rss_schedules;")
+        .await
+        .unwrap();
+    let rows = settled(first + 2, [true, false]).await;
+    assert_eq!(rows[0]["interval_seconds"], 3600);
+    assert_eq!(rows[1]["error_code"], Value::Null, "{rows:?}");
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn indexer_policy_rss_schedule_and_queued_revision_send_no_http() {
     for media in ["tv", "movies"] {
@@ -2553,7 +2664,11 @@ async fn indexer_policy_rss_schedule_and_queued_revision_send_no_http() {
         .await;
         assert_eq!(code, 200, "{schedule}");
         let mut settings = indexer["settings"].clone();
-        settings[media]["enable_rss"] = json!(false);
+        // Each media type of an indexer has a schedule of its own since #332. The other one would
+        // read the feed here, so it is off for the whole test.
+        for scope in ["tv", "movies"] {
+            settings[scope]["enable_rss"] = json!(false);
+        }
         let (code,updated)=request(&base,"PUT",&format!("/api/v1/providers/{}",indexer["id"].as_str().unwrap()),json!({"revision":indexer["revision"],"name":"RSS disabled","enabled":true,"priority":1,"settings":settings})).await;
         assert_eq!(code, 200, "{updated}");
         assert_eq!(request(&base,"POST","/api/v1/rss/schedules",json!({"revision":schedule["revision"],"target":target(&updated,&download,media),"interval_seconds":60,"enabled":true})).await.0,409);
@@ -2569,8 +2684,10 @@ async fn indexer_policy_rss_schedule_and_queued_revision_send_no_http() {
         tokio::time::timeout(hang(10), async {
             loop {
                 let (_, rows) = request(&base, "GET", "/api/v1/rss/schedules", Value::Null).await;
-                if rows[0]["enabled"] == false {
-                    assert_eq!(rows[0]["error_code"], "provider_changed");
+                let rows = rows.as_array().unwrap();
+                let row = rows.iter().find(|row| row["id"] == schedule["id"]).unwrap();
+                if row["enabled"] == false {
+                    assert_eq!(row["error_code"], "provider_changed");
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(30)).await;
@@ -2727,10 +2844,15 @@ async fn client_binding_fences_rss_admission_schedules_and_prepared_dispatch() {
             }
             bind_client(&base, &bound, media, &other).await;
             // Advance only the owned scheduler deadline; binding changes use the provider API.
+            // Reasoning: the worker now schedules every indexer with RSS on (#332), so the one
+            // that names the old client is picked by ID.
             db.connect()
                 .await
                 .unwrap()
-                .execute("UPDATE rss_schedules SET next_run_at=0", ())
+                .execute(
+                    "UPDATE rss_schedules SET next_run_at=0 WHERE id=?",
+                    [schedule["id"].as_str().unwrap()],
+                )
                 .await
                 .unwrap();
             if preparing {
@@ -2752,8 +2874,14 @@ async fn client_binding_fences_rss_admission_schedules_and_prepared_dispatch() {
                 loop {
                     let (_, schedules) =
                         request(&base, "GET", "/api/v1/rss/schedules", Value::Null).await;
-                    if schedules[0]["enabled"] == false {
-                        assert_eq!(schedules[0]["error_code"], "provider_changed");
+                    let own = schedules
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|row| row["id"] == schedule["id"])
+                        .unwrap();
+                    if own["enabled"] == false {
+                        assert_eq!(own["error_code"], "provider_changed");
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(30)).await;

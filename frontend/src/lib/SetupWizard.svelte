@@ -235,7 +235,11 @@
       const schedule = await saveRssSchedule({ interval_seconds: RSS_INTERVAL_SECONDS, enabled: true,
         target: { media_type: domain, indexer_id: saved.id, indexer_revision: saved.revision, client_selection: { kind: 'default' } } });
       if (!alive) return;
-      if (!schedule.ok) error = `${saved.name} was saved, but automatic checks for ${domainLabel(domain)} were not scheduled. ${schedule.error} Set them up under System → RSS.`;
+      if (schedule.ok) continue;
+      // The server adds the same schedule itself, and can be first.
+      const current = await listRssSchedules();
+      if (!alive) return;
+      if (!current.ok || !current.data.some(item => item.enabled && item.target.media_type === domain && item.target.indexer_id === saved.id)) error = `${saved.name} was saved, but automatic checks for ${domainLabel(domain)} were not scheduled. ${schedule.error} Set them up under System → RSS.`;
     }
     busy = '';
   }

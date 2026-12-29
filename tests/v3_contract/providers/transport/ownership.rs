@@ -80,8 +80,8 @@ impl Selection {
 }
 
 #[tokio::test]
-async fn sibling_schedules_and_failure_policies_pin_shared_transports_atomically()
--> Result<(), Error> {
+async fn sibling_failure_policies_pin_shared_transports_and_schedules_do_not() -> Result<(), Error>
+{
     let dir = Sandbox(std::env::temp_dir().join(format!("v3-ownership-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&dir.0)?;
     let db = Arc::new(Database::open_local(dir.0.join("db")).await?);
@@ -117,33 +117,6 @@ async fn sibling_schedules_and_failure_policies_pin_shared_transports_atomically
     ])).await;
     let native = format!("{origin}/api/v1/providers");
     let before = response(&http, &native, 200).await;
-    assert_eq!(
-        c.execute(
-            "INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,client_id,
-             client_revision,interval_seconds,enabled,next_run_at,created_at)
-         SELECT ?,'movies',i.id,i.revision,d.id,d.revision,300,1,900,100
-         FROM provider_scopes s JOIN providers i ON i.id=s.provider_id
-             JOIN providers d ON d.id=s.download_client_id WHERE s.media_type='movies'",
-            [uuid::Uuid::new_v4().to_string()],
-        )
-        .await?,
-        1
-    );
-    for selection in [&indexers, &clients] {
-        selection.check(&http, true).await?;
-        assert_eq!(response(&http, &native, 200).await, before);
-    }
-    // A provider revision change would invalidate the schedule via a trigger.
-    assert_eq!(
-        c.execute(
-            "DELETE FROM rss_schedules WHERE media_type='movies'
-        AND enabled=1 AND revision=1 AND next_run_at=900 AND error_code IS NULL",
-            ()
-        )
-        .await?,
-        1
-    );
-
     for (blocklist, retry) in [(1_i64, 0_i64), (0, 1)] {
         assert_eq!(
             c.execute(
@@ -180,7 +153,35 @@ async fn sibling_schedules_and_failure_policies_pin_shared_transports_atomically
         .await;
         assert_eq!(response(&http, &native, 200).await, before);
     }
+    // Reasoning: a sibling schedule used to refuse these too. Since #332 every RSS indexer has one, and
+    // the worker renews a schedule that an edit switched off, so it must not lock a shared provider.
+    assert_eq!(
+        c.execute(
+            "INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,client_id,
+             client_revision,interval_seconds,enabled,next_run_at,created_at)
+         SELECT ?,'movies',i.id,i.revision,d.id,d.revision,300,1,900,100
+         FROM provider_scopes s JOIN providers i ON i.id=s.provider_id
+             JOIN providers d ON d.id=s.download_client_id WHERE s.media_type='movies'",
+            [uuid::Uuid::new_v4().to_string()],
+        )
+        .await?,
+        1
+    );
     // Replay the same edits and deletes once all blockers have been removed.
     indexers.check(&http, false).await?;
-    clients.check(&http, false).await
+    clients.check(&http, false).await?;
+    // It keeps its time and carries the mark that the worker renews, not the one of a pause.
+    let mut rows = c
+        .query(
+            "SELECT media_type,enabled,error_code,next_run_at FROM rss_schedules",
+            (),
+        )
+        .await?;
+    let row = rows.next().await?.unwrap();
+    assert_eq!(row.get::<String>(0)?, "movies");
+    assert_eq!(row.get::<i64>(1)?, 0);
+    assert_eq!(row.get::<String>(2)?, "provider_changed");
+    assert_eq!(row.get::<i64>(3)?, 900);
+    assert!(rows.next().await?.is_none());
+    Ok(())
 }

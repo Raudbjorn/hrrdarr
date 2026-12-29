@@ -2184,6 +2184,8 @@ async fn save_schedule(
         if !valid_target(&tx,t,IndexerOperation::Rss).await?{return Err(Error(StatusCode::CONFLICT,"provider_changed"))}
         let prior=tx.query(&format!("SELECT {SCHEDULE_COLUMNS} FROM rss_schedules WHERE indexer_id=? AND client_id IS ? AND selection_kind=? AND media_type=?"),params![t.indexer_id.to_string(),t.client_id.map(|v|v.to_string()),t.selection_kind.text(),domain(t.media_type)]).await?.next().await?.map(schedule_row).transpose()?;
         let timestamp=now()?;
+        // Choosing a client replaces the default choice. Both would read the same feed.
+        if input.enabled && !matches!(t.selection_kind,SelectionKind::Default){tx.execute("DELETE FROM rss_schedules WHERE indexer_id=? AND media_type=? AND selection_kind='default'",params![t.indexer_id.to_string(),domain(t.media_type)]).await?;}
         let id=match prior {
             Some(prior)=>{
                 if input.revision!=Some(prior.revision)||prior.revision>=MAX_REVISION{return Err(conflict())}
@@ -2194,6 +2196,9 @@ async fn save_schedule(
                 let id=Uuid::new_v4();tx.execute("INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,client_id,client_revision,interval_seconds,enabled,next_run_at,created_at,selection_kind)VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),domain(t.media_type),t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,i64::from(input.interval_seconds),i64::from(input.enabled),timestamp+i64::from(input.interval_seconds),timestamp,t.selection_kind.text()]).await?;id
             }
         };
+        // Turning a schedule on ends an RSS sync that V3 turned off.
+        if input.enabled{tx.execute("DELETE FROM rss_sync_defaults WHERE media_type=? AND interval_seconds=0",[domain(t.media_type)]).await?;}
+        schedule_changed(&tx,t.media_type).await?;
         bounded(schedule_row(tx.query(&format!("SELECT {SCHEDULE_COLUMNS} FROM rss_schedules WHERE id=?"),[id.to_string()]).await?.next().await?.ok_or_else(bad)?)?)
     }.await;
     finish(tx, outcome).await
@@ -2211,18 +2216,109 @@ async fn delete_schedule(
     let q = q.map_err(|_| bad())?.0;
     let id = Uuid::parse_str(&id).map_err(|_| bad())?;
     let c = connection(&db).await?;
-    if c.execute(
-        "DELETE FROM rss_schedules WHERE id=? AND revision=?",
-        params![id.to_string(), q.revision],
-    )
-    .await?
-        != 1
-    {
-        return Err(conflict());
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        let media = tx
+            .query(
+                "DELETE FROM rss_schedules WHERE id=? AND revision=? RETURNING media_type",
+                params![id.to_string(), q.revision],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(conflict)?
+            .get::<String>(0)?;
+        schedule_changed(&tx, MediaDomain::parse(&media).map_err(|_| bad())?).await?;
+        Ok(StatusCode::NO_CONTENT)
     }
-    Ok(StatusCode::NO_CONTENT)
+    .await;
+    finish(tx, outcome).await
+}
+/// How often a feed is read when nobody chose an interval.
+pub(crate) const DEFAULT_INTERVAL_SECONDS: i64 = 15 * 60;
+/// Turning RSS on for an indexer is enough to have its feed read. Every such indexer gets a
+/// schedule once a client can take its releases, and a schedule that an edit switched off
+/// continues under the new revision. A paused schedule stays paused.
+async fn renew_schedules(c: &Connection, timestamp: i64) -> Result<()> {
+    let mut stale = Vec::new();
+    let mut rows = c
+        .query(
+            &format!(
+                "SELECT {SCHEDULE_COLUMNS},(SELECT revision FROM providers WHERE id=indexer_id),(SELECT revision FROM providers WHERE id=client_id)
+                 FROM rss_schedules r WHERE r.enabled=0 AND r.error_code='provider_changed'
+                 AND EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=r.indexer_id AND p.enabled=1 AND s.media_type=r.media_type AND s.enable_rss=1)"
+            ),
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let (indexer, client) = (row.get(14)?, row.get(15)?);
+        let mut schedule = schedule_row(row)?;
+        schedule.target.indexer_revision = indexer;
+        schedule.target.client_revision = client;
+        stale.push(schedule);
+    }
+    drop(rows);
+    for schedule in stale {
+        let target = schedule.target;
+        if schedule.revision >= MAX_REVISION
+            || !valid_target(c, target, IndexerOperation::Rss).await?
+        {
+            continue;
+        }
+        c.execute("UPDATE rss_schedules SET indexer_revision=?1,client_revision=?2,revision=revision+1,enabled=1,error_code=NULL,next_run_at=CASE WHEN next_run_at>?3 THEN next_run_at ELSE ?3+interval_seconds END WHERE id=?4",params![target.indexer_revision,target.client_revision,timestamp,schedule.id.to_string()]).await?;
+        schedule_changed(c, target.media_type).await?;
+    }
+    let mut missing = Vec::new();
+    let mut rows = c
+        .query(
+            "SELECT p.id,p.revision,s.media_type,(SELECT interval_seconds FROM rss_sync_defaults f WHERE f.media_type=s.media_type) FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+             JOIN provider_implementations i ON i.implementation=p.implementation AND i.kind='indexer'
+             WHERE p.enabled=1 AND s.enable_rss=1
+             AND NOT EXISTS(SELECT 1 FROM rss_schedules r WHERE r.indexer_id=p.id AND r.media_type=s.media_type)
+             AND EXISTS(SELECT 1 FROM providers d JOIN provider_scopes o ON o.provider_id=d.id AND o.media_type=s.media_type
+                 JOIN provider_implementations k ON k.implementation=d.implementation AND k.kind='download_client' AND k.protocol=i.protocol
+                 WHERE d.enabled=1)
+             ORDER BY p.id,s.media_type LIMIT max(0,64-(SELECT count(*) FROM rss_schedules))",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let interval = row
+            .get::<Option<i64>>(3)?
+            .unwrap_or(DEFAULT_INTERVAL_SECONDS);
+        let target = RssTarget {
+            media_type: if row.get::<String>(2)? == "tv" {
+                MediaDomain::Tv
+            } else {
+                MediaDomain::Movies
+            },
+            indexer_id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
+            indexer_revision: row.get(1)?,
+            client_id: None,
+            client_revision: None,
+            selection_kind: SelectionKind::Default,
+        };
+        missing.push((target, interval));
+    }
+    drop(rows);
+    for (target, interval) in missing {
+        if !valid_target(c, target, IndexerOperation::Rss).await? {
+            continue;
+        }
+        c.execute("INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,interval_seconds,enabled,next_run_at,created_at,selection_kind) VALUES(?1,?2,?3,?4,?5,?7,?6+?5,?6,'default')",params![Uuid::new_v4().to_string(),domain(target.media_type),target.indexer_id.to_string(),target.indexer_revision,if interval==0{DEFAULT_INTERVAL_SECONDS}else{interval},timestamp,i64::from(interval>0)]).await?;
+        schedule_changed(c, target.media_type).await?;
+    }
+    Ok(())
+}
+/// The RSS health check reads whether schedules are paused.
+async fn schedule_changed(c: &Connection, media: MediaDomain) -> Result<()> {
+    Ok(crate::health::indexer_configuration_changed(c, media).await?)
 }
 pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
+    renew_schedules(c, timestamp).await?;
     // Expiry only retires undispatched payloads; unknown attempts retain reconciliation identity.
     c.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='payload_expired',updated_at=max(updated_at,?) WHERE state IN ('selected','prepared') AND EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=rss_client_attempts.candidate_id AND r.active_attempt=rss_client_attempts.ordinal AND r.status IN ('pending','prepared') AND r.payload_expires_at<=?)",params![timestamp,timestamp]).await?;
     c.execute("UPDATE rss_candidates SET status='rejected',private_payload=NULL,error_code='payload_expired',not_before=NULL,updated_at=? WHERE status IN ('pending','prepared') AND payload_expires_at<=?",params![timestamp,timestamp]).await?;
