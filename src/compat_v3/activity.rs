@@ -807,9 +807,10 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
             record["statusMessages"] = json!([{"title":item.name,"messages":[reason]}]);
             record["errorMessage"] = json!(reason);
         } else if matches!(status, "warning" | "failed")
-            && let Some(code) = item
-                .diagnostic
-                .and_then(|d| json!(d).as_str().map(sentence))
+            && let Some(code) = item.message.clone().or_else(|| {
+                item.diagnostic
+                    .and_then(|d| json!(d).as_str().map(sentence))
+            })
         {
             record["errorMessage"] = json!(code);
         }

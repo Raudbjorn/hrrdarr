@@ -156,6 +156,7 @@ async fn jobs_inner(
             ),
             category: configured.category.clone(),
             diagnostic: (status == DownloadStatus::Failed).then_some(DownloadDiagnostic::Error),
+            message: None,
             status,
             progress: if completed {
                 1.0

@@ -136,6 +136,10 @@ pub struct DownloadItem {
     pub category: String,
     pub status: DownloadStatus,
     pub diagnostic: Option<DownloadDiagnostic>,
+    /// The client's own reason for a failure or warning, when it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<String>,
     pub progress: f64,
     pub size_bytes: u64,
     pub remaining_bytes: Option<u64>,
@@ -145,6 +149,37 @@ pub struct DownloadItem {
     pub ratio: f64,
     pub seeding_seconds: Option<u64>,
     pub completed: bool,
+}
+/// A listing holds up to 1,000 jobs in 1 MiB, so one reason may take only this much of it.
+const MESSAGE_BYTES: usize = 200;
+/// A client's failure text on one line, without addresses, because those can carry keys.
+pub(crate) fn client_message(raw: &str) -> Option<String> {
+    let words: Vec<_> = raw
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let lower = word.to_ascii_lowercase();
+            if word.contains("://")
+                || (word.contains('/') && word.contains('?'))
+                || lower.contains("key=")
+                || lower.contains("token=")
+            {
+                "(address)"
+            } else {
+                word
+            }
+        })
+        .collect();
+    let mut line = words.join(" ");
+    if line.len() > MESSAGE_BYTES {
+        let end = (0..=MESSAGE_BYTES)
+            .rev()
+            .find(|at| line.is_char_boundary(*at))
+            .unwrap_or(0);
+        line.truncate(end);
+        line.push('…');
+    }
+    (!line.is_empty()).then_some(line)
 }
 /// Remote paths and remote preferences are private protocol facts, never a filesystem authority.
 pub struct TorrentDetails {
@@ -1168,6 +1203,7 @@ impl<'a, 'b> Session<'a, 'b> {
             category: self.category(value)?,
             status,
             diagnostic,
+            message: None,
             progress: fraction(value, "progress", 1.0)?,
             size_bytes: number(value, "size")?,
             remaining_bytes: value

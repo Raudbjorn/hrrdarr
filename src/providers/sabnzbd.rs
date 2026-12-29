@@ -9,8 +9,8 @@ use super::{
     qbittorrent::{
         AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
         DownloadPage, DownloadQuery, DownloadStatus, QbitError, Reconciliation, RootSource,
-        SubmissionError, SubmissionIdentity, digest_hex, endpoint_locality, remote_root,
-        target_domain, validate_remote_path,
+        SubmissionError, SubmissionIdentity, client_message, digest_hex, endpoint_locality,
+        remote_root, target_domain, validate_remote_path,
     },
 };
 use crate::{api::MediaDomain, db::MediaTarget};
@@ -571,6 +571,7 @@ fn queue_item(
         category: category.clone(),
         status,
         diagnostic,
+        message: None,
         progress,
         size_bytes: size,
         remaining_bytes: Some(left),
@@ -602,9 +603,13 @@ fn history_item(api: &Api<'_, '_>, slot: &Value, domain: MediaDomain) -> Result<
         _ => None,
     }
     .ok_or(QbitError::InvalidResponse)?;
-    let failure = optional_text(slot, "fail_message", 4096)?
-        .trim()
-        .to_ascii_lowercase();
+    // Free text that can span lines. It must not make the whole listing unreadable.
+    let reason = match slot.get("fail_message") {
+        None | Some(Value::Null) => "",
+        Some(value) => value.as_str().ok_or(QbitError::InvalidResponse)?,
+    }
+    .trim();
+    let failure = reason.to_ascii_lowercase();
     let storage = optional_text(slot, "storage", 4096)?.to_owned();
     let (status, diagnostic, completed) = match state.as_str() {
         "completed" => (DownloadStatus::Completed, None, true),
@@ -657,6 +662,11 @@ fn history_item(api: &Api<'_, '_>, slot: &Value, domain: MediaDomain) -> Result<
         category: category.clone(),
         status,
         diagnostic,
+        message: if state == "failed" {
+            client_message(&api.redact(reason.to_owned()))
+        } else {
+            None
+        },
         progress: if completed || state != "failed" {
             1.0
         } else {

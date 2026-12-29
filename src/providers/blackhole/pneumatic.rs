@@ -84,6 +84,7 @@ impl OpenFolders {
                 category: self.paths.category.clone(),
                 status: DownloadStatus::Completed,
                 diagnostic: None,
+                message: None,
                 progress: 1.0,
                 size_bytes,
                 remaining_bytes: Some(0),

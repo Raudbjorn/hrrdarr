@@ -861,6 +861,7 @@ impl OpenFolders {
                 DownloadStatus::Queued
             },
             diagnostic: None,
+            message: None,
             progress: if settled { 1.0 } else { 0.0 },
             size_bytes: size,
             remaining_bytes: settled.then_some(0),

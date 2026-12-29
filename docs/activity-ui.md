@@ -47,6 +47,12 @@ shows the failed attempt time, reason and earlier observation time. It remains d
 retries and clears when a new snapshot arrives. Client-reported download progress is distinct
 from command progress; null associations are visibly unknown/unassociated.
 
+Each row says in words what the client reports, with the size, what is left and the time left.
+A failed job also shows the client's own reason, on one line of at most 200 bytes and with
+addresses removed. SABnzbd gives its failure message, NZBGet its failure code, and Transmission its
+local errors. Tracker messages are left out, because they can contain a passkey. Other clients give
+no reason. V3 clients get the same text as `errorMessage`.
+
 Schedules list all bounded persisted rows, including disabled and `provider_changed`
 errors, revision, next due and last accepted run. Selecting a schedule loads its
 provider directly even when outside the current provider page. The editor captures

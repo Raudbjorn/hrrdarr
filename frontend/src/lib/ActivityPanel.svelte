@@ -1,6 +1,7 @@
 <script lang="ts">
   import { refreshProblem, staleWarning } from './queue-refresh';
   import { formatSeconds } from './instant';
+  import { reason, statusLabel, transfer } from './download-status';
   import { onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import ClientActions from './ClientActions.svelte';
@@ -243,8 +244,8 @@
             <tr>
               <td>{item.download.name}<small>{item.download.hash}</small></td>
               <td>{item.download.domain} / {item.download.category}</td>
-              <td>{item.download.status}{item.download.diagnostic ? ` (${item.download.diagnostic})` : ''}</td>
-              <td>{Math.round(item.download.progress * 100)}%</td>
+              <td>{statusLabel(item.download)}{#if reason(item.download)}<small>{reason(item.download)}</small>{/if}</td>
+              <td>{transfer(item.download)}</td>
               <td>{item.association ? targetLabel(item.association,item.association_name) : 'Unknown / unassociated'}</td>
               <td>
                 {#if provider && canRefresh && snapshot.target.provider_id === provider.id && snapshot.target.media_type === media && snapshot.provider_revision === provider.revision}

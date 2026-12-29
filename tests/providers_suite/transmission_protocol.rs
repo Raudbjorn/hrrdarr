@@ -1128,6 +1128,14 @@ async fn status_mapping_isolation_details_and_controls() {
         ),
         (Some(42), 0.5, Some(524288), 2048)
     );
+    // Local errors keep their text. Tracker text can carry a passkey, so it stays out (#322).
+    assert_eq!(
+        by('1').message.as_deref(),
+        Some("No data found! Ensure your drives are connected")
+    );
+    for tracker in ['2', '3', '4'] {
+        assert_eq!(by(tracker).message, None);
+    }
     assert_eq!(state('b'), (&DownloadStatus::Queued, None, false));
     assert_eq!(
         state('c'),

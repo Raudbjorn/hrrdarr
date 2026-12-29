@@ -211,6 +211,7 @@ No list provider has been validated against a live service.
 [i396]: https://github.com/Raudbjorn/hrrdarr/issues/396
 [i397]: https://github.com/Raudbjorn/hrrdarr/issues/397
 [i292]: https://github.com/Raudbjorn/hrrdarr/issues/292
+[i322]: https://github.com/Raudbjorn/hrrdarr/issues/322
 [i329]: https://github.com/Raudbjorn/hrrdarr/issues/329
 [i332]: https://github.com/Raudbjorn/hrrdarr/issues/332
 [i334]: https://github.com/Raudbjorn/hrrdarr/issues/334
