@@ -1330,6 +1330,14 @@ async fn hand_to_scan(
     .await;
     finish(tx, outcome).await
 }
+/// Whether the title of a download left the library after its grab.
+async fn title_removed(c: &Connection, target: &ReleaseTarget) -> Result<bool> {
+    let (sql, id) = match target {
+        ReleaseTarget::Tv { series_id, .. } => ("SELECT 1 FROM series WHERE id=?", *series_id),
+        ReleaseTarget::Movies { movie_id } => ("SELECT 1 FROM movies WHERE id=?", *movie_id),
+    };
+    Ok(c.query(sql, [id]).await?.next().await?.is_none())
+}
 async fn preflight(
     db: &Arc<Database>,
     client: &crate::providers::RefreshClient,
@@ -1386,6 +1394,16 @@ async fn preflight(
     }
     if !details.item.completed {
         return Err(Error(StatusCode::CONFLICT, "download_not_complete"));
+    }
+    if title_removed(&c, &item.target).await? {
+        return blocked(
+            &c,
+            item,
+            "target_changed",
+            vec!["title_removed".into()],
+            None,
+        )
+        .await;
     }
     if several {
         return hand_to_scan(&c, item, &observed.host, observed.local_watch, &details).await;

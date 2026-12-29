@@ -790,13 +790,24 @@ async fn read(
     download: Option<String>,
 ) -> Result<Json<ApiPage<HistoryEvent>>> {
     let (predicate, values) = if receipts {
-        filter(
+        let (mut predicate, values) = filter(
             &HistoryQuery {
                 limit: q.limit.min(100),
                 ..q.clone()
             },
             download,
-        )?
+        )?;
+        // V3 records name a live series or movie, and upstream drops the history of removed ones.
+        predicate.push_str(if predicate.is_empty() {
+            " WHERE "
+        } else {
+            " AND "
+        });
+        predicate.push_str(
+            "(h.movie_id IS NULL OR EXISTS(SELECT 1 FROM movies WHERE id=h.movie_id))
+             AND (h.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes WHERE id=h.episode_id))",
+        );
+        (predicate, values)
     } else {
         filter(&q, download)?
     };

@@ -303,9 +303,21 @@ Send `DELETE` to `/api/v1/tv/series/{id}` or `/api/v1/movies/{id}` with
 `{"delete_files":false}`. The corresponding `/bulk` routes require
 `{"delete_files":false,"ids":[7,8]}` with 1 to 200 distinct positive IDs.
 A successful request returns 204. Omitting the deletion decision is invalid.
-A missing membership returns 404. Active work, retained history, protected
-mappings or other dependent records can return 409 `library_in_use`.
-The entire batch rolls back when any membership cannot be removed.
+A missing membership returns 404. Work that is still running for a title returns
+409 `library_in_use`, and the message names it: a refresh, rescan, rename, search,
+file deletion, grab or import. The entire batch rolls back when any membership
+cannot be removed.
+
+An import that stopped with an error halfway counts as running until a retry
+finishes it, because its files may be in both places.
+
+Finished work never holds a title. Its import, grab, scan and imported history
+stays, with the IDs of the removed title, which are never used again. Releases
+still waiting for a delay are cancelled, and blocklist entries of the title are
+removed. A download that finishes after its title was removed is not imported:
+it is blocked with `target_changed` and the reason `title_removed`.
+Importing the same Sonarr or Radarr backup again reports the removed title as a
+conflict instead of adding it back.
 
 This operation removes membership, local settings, tag associations, episode and
 file records. Media files and movie catalog metadata remain intact. Normal

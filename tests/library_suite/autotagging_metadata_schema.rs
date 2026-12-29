@@ -394,6 +394,30 @@ async fn upgrade_witness(
             )
             .replace("WHERE enabled=1 AND (", "WHERE (");
     }
+    // 0245 lets history outlive its title. Take exactly those references out of the older tables.
+    for object in result.iter_mut().flatten().filter(|s| {
+        [
+            "operations",
+            "import_history",
+            "snapshot_history_events",
+            "rss_candidate_episodes",
+            "rss_candidate_imports",
+        ]
+        .iter()
+        .any(|name| s.contains(&format!("CREATE TABLE {name} (")))
+    }) {
+        for reference in [
+            ",\\n FOREIGN KEY(episode_id,series_id) REFERENCES episodes(id,series_id) ON DELETE RESTRICT",
+            " REFERENCES episodes(id) ON DELETE RESTRICT",
+            " REFERENCES movies(id) ON DELETE RESTRICT",
+            " REFERENCES episode_files(id) ON DELETE RESTRICT",
+            " REFERENCES movie_files(id) ON DELETE RESTRICT",
+            " REFERENCES episodes(id)",
+            " REFERENCES movies(id)",
+        ] {
+            *object = object.replace(reference, "");
+        }
+    }
     // 0054 adds new producer objects (outside the actual44 object set), extends only
     // the exact capacity term above, and rebuilds processing / ownership guards.
     // Its dedicated migration tests exercise those changed guards; retain every

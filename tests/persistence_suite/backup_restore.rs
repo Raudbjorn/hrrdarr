@@ -1995,6 +1995,21 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0245 also drops references from eleven tables. Dropping them again changes nothing,
+            // so only the triggers have to go.
+            "history_outlives_titles" => "DROP TRIGGER operations_live_target;
+                DROP TRIGGER import_history_live_target;
+                DROP TRIGGER import_history_episodes_live_target;
+                DROP TRIGGER snapshot_history_events_live_target;
+                DROP TRIGGER downloaded_scan_children_live_target;
+                DROP TRIGGER downloaded_scan_children_live_target_update;
+                DROP TRIGGER downloaded_scan_child_episodes_live_target;
+                DROP TRIGGER downloaded_scan_coverage_live_target;
+                DROP TRIGGER scan_import_replacements_live_target;
+                DROP TRIGGER rss_candidates_live_target;
+                DROP TRIGGER rss_candidates_live_target_update;
+                DROP TRIGGER rss_candidate_episodes_live_target;
+                DROP TRIGGER rss_candidate_imports_live_target;",
             "administrator_sessions" => "DROP TABLE administrator_sessions;",
             // 0242 adds four columns and has five event triggers fill them.
             "event_subjects" => {

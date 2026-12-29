@@ -140,8 +140,9 @@ async fn owned_files(
     let mut rows = c
         .query(
             &format!(
-                "SELECT id,{owner},path FROM {table} WHERE {owner} IN ({}) ORDER BY id LIMIT {}",
+                "SELECT f.id,f.{owner},f.path FROM {table} f WHERE f.{owner} IN ({}) AND {} ORDER BY f.id LIMIT {}",
                 placeholders(selected.len()),
+                crate::media_files::active_file_sql(d.name()),
                 deletion::MAX_DELETE_IDS + 1
             ),
             libsql::params_from_iter(selected.iter().copied()),
@@ -209,11 +210,40 @@ async fn confirmed_remove(
 }
 
 fn dependency() -> Error {
-    Error(
-        StatusCode::CONFLICT,
-        "library_in_use",
-        "A command, journal, provenance or retained history still references this membership",
-    )
+    in_use("Something in the library still depends on this title. Reload and try again.")
+}
+
+fn in_use(message: &'static str) -> Error {
+    Error(StatusCode::CONFLICT, "library_in_use", message)
+}
+
+/// The first work still running for a guarded title, as the reason shown to the user.
+fn busy(kind: &str) -> Error {
+    in_use(match kind {
+        "refresh" => "This title is being refreshed. Wait for it to finish, then remove it.",
+        "rescan" => {
+            "The files of this title are being rescanned. Wait for it to finish, then remove it."
+        }
+        "rename" => {
+            "The files of this title are being renamed. Wait for it to finish, then remove it."
+        }
+        "move" => {
+            "The folder of this title is being moved. Wait for the move to finish or settle it, then remove the title."
+        }
+        "search" => {
+            "A search for this title is still running. Wait for it to finish or cancel it, then remove the title."
+        }
+        "delete" => {
+            "A file of this title is still being deleted. Wait for it to finish, then remove the title."
+        }
+        "grab" => {
+            "A release for this title is being sent to a download client. Wait for it to finish, then remove the title."
+        }
+        "import" => {
+            "An import for this title has not finished. Wait for it, or retry it if it stopped with an error, then remove the title."
+        }
+        _ => return dependency(),
+    })
 }
 
 fn storage(error: libsql::Error) -> Error {
@@ -285,35 +315,43 @@ async fn remove(c: &Connection, d: Domain, selected: &[i64]) -> Result<()> {
     } else {
         "s.requested_movie_id IN (SELECT owner_id FROM membership_removal_guard)"
     };
-    let extra = if d == Domain::Tv {
-        "SELECT 1 FROM snapshot_mappings WHERE destination_table='episodes' AND destination_id IN (SELECT id FROM episodes WHERE series_id IN (SELECT owner_id FROM membership_removal_guard))"
+    let import_target = if d == Domain::Tv {
+        "o.episode_id IN (SELECT id FROM episodes WHERE series_id IN (SELECT owner_id FROM membership_removal_guard))"
     } else {
-        "SELECT 1 FROM collection_search_requests WHERE movie_id IN (SELECT owner_id FROM membership_removal_guard)"
+        "o.movie_id IN (SELECT owner_id FROM membership_removal_guard)"
     };
-    // Commands can outlive their native target and have no FK. Also protect
-    // historical records whose owner FK would otherwise cascade silently.
+    // Records of finished work keep the IDs of what they were about and never hold a title.
+    // Only work that still needs the live rows does, and none of it is tied by a foreign key.
     let active = "('queued','running','retry_wait')";
-    let dependencies=format!("SELECT 1 FROM metadata_refresh_commands WHERE {owner} IN ({owners}) AND status IN {active}
-      UNION ALL SELECT 1 FROM rescan_commands WHERE {owner} IN ({owners}) AND status IN {active}
-      UNION ALL SELECT 1 FROM rename_command_targets t JOIN rename_commands r ON r.id=t.command_id WHERE t.{owner} IN ({owners}) AND r.status IN {active}
-      UNION ALL SELECT 1 FROM rename_items WHERE {owner} IN ({owners}) AND state='planned'
-      UNION ALL SELECT 1 FROM search_commands s WHERE s.media_type=?1 AND s.status IN {active} AND ({search})
-      UNION ALL SELECT 1 FROM file_deletions WHERE media_type=?1 AND owner_id IN ({owners}) AND phase NOT IN ('complete','aborted')
-      UNION ALL SELECT 1 FROM upgrade_recycles WHERE media_type=?1 AND owner_id IN ({owners}) AND phase IN ('admitted','copied')
-      UNION ALL SELECT 1 FROM blocklist_entries WHERE {owner} IN ({owners})
-      UNION ALL SELECT 1 FROM import_list_additions WHERE {owner} IN ({owners})
-      UNION ALL SELECT 1 FROM snapshot_mappings WHERE (destination_table='{table}' AND destination_id IN ({owners}))
-         OR (destination_table='{files}' AND destination_id IN (SELECT id FROM {files} WHERE {owner} IN ({owners})))
-      UNION ALL {extra} LIMIT 1");
-    if c.query(&dependencies, [media])
-        .await?
-        .next()
-        .await?
-        .is_some()
-    {
-        return Err(dependency());
+    let dependencies = format!(
+        "SELECT 'refresh' FROM metadata_refresh_commands WHERE {owner} IN ({owners}) AND status IN {active}
+      UNION ALL SELECT 'move' FROM moving_owners WHERE media_type=?1 AND owner_id IN ({owners})
+      UNION ALL SELECT 'rescan' FROM rescan_commands WHERE {owner} IN ({owners}) AND status IN {active}
+      UNION ALL SELECT 'rename' FROM rename_command_targets t JOIN rename_commands r ON r.id=t.command_id WHERE t.{owner} IN ({owners}) AND r.status IN {active}
+      UNION ALL SELECT 'rename' FROM rename_items WHERE {owner} IN ({owners}) AND state='planned'
+      UNION ALL SELECT 'search' FROM search_commands s WHERE s.media_type=?1 AND s.status IN {active} AND ({search})
+      UNION ALL SELECT 'delete' FROM file_deletions WHERE media_type=?1 AND owner_id IN ({owners}) AND phase NOT IN ('complete','aborted')
+      UNION ALL SELECT 'delete' FROM upgrade_recycles WHERE media_type=?1 AND owner_id IN ({owners}) AND phase IN ('admitted','copied')
+      UNION ALL SELECT 'grab' FROM rss_candidates WHERE media_type=?1 AND {owner} IN ({owners}) AND status IN ('prepared','submitting','reconciling')
+      UNION ALL SELECT 'import' FROM download_processing p JOIN rss_candidates r ON r.id=p.candidate_id WHERE r.media_type=?1 AND r.{owner} IN ({owners}) AND p.status IN ('checking','importing')
+      UNION ALL SELECT 'import' FROM downloaded_scan_reserved_children WHERE {owner} IN ({owners})
+      UNION ALL SELECT 'import' FROM operations o JOIN import_journal j ON j.operation_id=o.id WHERE j.phase NOT IN ('preview','complete') AND {import_target}
+      UNION ALL SELECT 'import' FROM operations o JOIN manual_import_commands m ON m.operation_id=o.id WHERE m.status IN {active} AND {import_target}
+      LIMIT 1"
+    );
+    if let Some(row) = c.query(&dependencies, [media]).await?.next().await? {
+        return Err(busy(&row.get::<String>(0)?));
     }
+    // A release waiting for its delay has not been sent anywhere. It goes with the title.
+    c.execute(
+        &format!("UPDATE rss_candidates SET status='cancelled',private_payload=NULL,not_before=NULL,error_code=NULL,updated_at=max(updated_at,unixepoch())
+          WHERE media_type=? AND status='pending' AND {owner} IN ({owners})"),
+        [media],
+    )
+    .await
+    .map_err(storage)?;
     let mut steps = vec![
+        format!("DELETE FROM blocklist_entries WHERE {owner} IN ({owners})"),
         format!("DELETE FROM library_settings WHERE {owner} IN ({owners})"),
         format!(
             "DELETE FROM file_metadata WHERE {ref_column} IN (SELECT id FROM {files} WHERE {owner} IN ({owners}))"
@@ -352,6 +390,10 @@ pub(crate) async fn retire_list_movie(c: &Connection, id: i64, generation: i64) 
         return Err(dependency());
     }
     c.execute("DELETE FROM import_list_additions WHERE movie_id=? AND search_requested=0 AND NOT EXISTS(SELECT 1 FROM import_list_search_requests r WHERE r.addition_id=import_list_additions.id)",[id]).await?;
+    // Unlike a removal the user asked for, an automatic one must not discard what is left.
+    if c.query("SELECT 1 FROM import_list_additions WHERE movie_id=?1 UNION ALL SELECT 1 FROM blocklist_entries WHERE movie_id=?1 LIMIT 1",[id]).await?.next().await?.is_some() {
+        return Err(dependency());
+    }
     // A file-removing retirement runs only after every claimed file was deleted. The flag tells
     // the movie-delete notification trigger (migration 0169) that this removal deleted the
     // files; it is raised only around this delete, so a manual removal while the effect is

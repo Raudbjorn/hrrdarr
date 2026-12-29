@@ -33,7 +33,8 @@ INSERT INTO library_settings(media_type,series_id,movie_id) VALUES('tv',7,NULL),
 INSERT INTO series(id,tvdb_id,title,path) VALUES(9,779,'Keep','/tv/Keep');
 INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(83,779,'Keep');
 INSERT INTO movies(id,metadata_id,path) VALUES(9,83,'/films/Keep');
-INSERT INTO operations(id,media_type,movie_id,source,mode,destination,status,message) VALUES('pending','movie',9,'input','copy','output','preview','test');
+CREATE TABLE holder(movie_id INTEGER NOT NULL REFERENCES movies(id));
+INSERT INTO holder VALUES(9);
 ").await?;
     let media = root.0.join("film.mkv");
     let tv_file = root.0.join("show.mkv");
@@ -91,7 +92,8 @@ INSERT INTO operations(id,media_type,movie_id,source,mode,destination,status,mes
         1
     );
     assert_eq!(count(&c, "SELECT count(*) FROM episodes").await, 2);
-    // The operation on movie 9 fails the final FK check. Earlier association
+    // Reasoning: an import that never started stopped a removal until #383, and this case used one.
+    // The holder of movie 9 fails the final FK check instead. Earlier association
     // deletions, notifications and guard rows must roll back for the whole batch.
     write(
         client.delete(format!("{native}/bulk")),
