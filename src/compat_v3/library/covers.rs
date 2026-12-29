@@ -1,28 +1,39 @@
 //! Serve local artwork companions, then the validated remote artwork cache when the process
-//! supplies one. The request never supplies a directory or provider URL.
+//! supplies one. Sized variants (`poster-250.jpg`, `poster-500.jpg`, `fanart-360.jpg`, etc.) are
+//! downscaled on demand under bounded memory and concurrency without upscaling.
 use super::*;
 use crate::root_folders::{BUDGET, OBSERVERS};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use std::{fs::File, io::Read, path::Path as DiskPath};
 
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
-/// Widths of the resized variants the pinned clients request (`poster-500.jpg`). No image
-/// library is available, so these names serve the original bytes.
+const MAX_DECODE_DIMENSION: u32 = 8192;
+const MAX_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
+/// Bounded concurrent image decode/resize jobs across both mounts.
+static RESIZERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 /// `h` is the first 20 lowercase hex digits of a SHA-256.
 const URL_HASH_DIGITS: usize = 20;
 /// `lastWrite` is a .NET tick count: at most 19 digits for any representable time.
 const MAX_LAST_WRITE_DIGITS: usize = 20;
-const RESIZED_WIDTHS: [&str; 6] = ["35", "70", "180", "250", "360", "500"];
+/// Target heights of resized cover variants requested by pinned Sonarr/Radarr clients
+/// (`banner-35.jpg`, `banner-70.jpg`, `fanart-180.jpg`, `poster-250.jpg`, `fanart-360.jpg`,
+/// `poster-500.jpg`).
+const RESIZED_HEIGHTS: [&str; 6] = ["35", "70", "180", "250", "360", "500"];
 
-/// `poster-500.jpg` names the same artwork as `poster.jpg`.
-fn original_name(filename: &str) -> String {
-    if let Some((stem, ext)) = filename.rsplit_once('.')
-        && let Some((cover, width)) = stem.rsplit_once('-')
-        && RESIZED_WIDTHS.contains(&width)
+/// Parse `poster-500.jpg` into `("poster.jpg", Some(500), "image/jpeg")`.
+fn parse_request(filename: &str) -> Result<(String, Option<u32>, &'static str)> {
+    let (stem, ext) = filename.rsplit_once('.').ok_or_else(missing)?;
+    let (cover, height) = if let Some((base, size)) = stem.rsplit_once('-')
+        && RESIZED_HEIGHTS.contains(&size)
     {
-        return format!("{cover}.{ext}");
-    }
-    filename.to_owned()
+        let h: u32 = size.parse().map_err(|_| missing())?;
+        (base, Some(h))
+    } else {
+        (stem, None)
+    };
+    let original = format!("{cover}.{ext}");
+    let mime = kind(&original)?;
+    Ok((original, height, mime))
 }
 
 fn kind(filename: &str) -> Result<&'static str> {
@@ -96,6 +107,67 @@ fn read_file(folder: &str, filename: &str, mime: &str) -> Result<Vec<u8>> {
     Ok(content)
 }
 
+fn encode_resized(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Result<Vec<u8>> {
+    let format = match mime {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/gif" => image::ImageFormat::Gif,
+        _ => return Err(missing()),
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|_| unavailable())?;
+    let source_format = reader.format();
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| unavailable())?;
+    if decoded.height() <= target_height {
+        if source_format == Some(format) {
+            return Ok(bytes);
+        }
+        let img = if format == image::ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgb8(decoded.to_rgb8())
+        } else {
+            decoded
+        };
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, format).map_err(|_| unavailable())?;
+        return Ok(out.into_inner());
+    }
+    // Sonarr/Radarr MediaCoverResizer targets the requested height while preserving aspect ratio.
+    let resized = decoded.resize(
+        MAX_DECODE_DIMENSION,
+        target_height,
+        image::imageops::FilterType::Triangle,
+    );
+    let img = if format == image::ImageFormat::Jpeg {
+        image::DynamicImage::ImageRgb8(resized.to_rgb8())
+    } else {
+        resized
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, format).map_err(|_| unavailable())?;
+    Ok(out.into_inner())
+}
+
+async fn resize_bytes(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Result<Vec<u8>> {
+    let permit = tokio::time::timeout(BUDGET, RESIZERS.acquire())
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    let job = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        encode_resized(bytes, target_height, mime)
+    });
+    tokio::time::timeout(BUDGET, job)
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?
+}
+
 pub(super) async fn read(
     State(app): State<Application>,
     Path((raw, filename)): Path<(String, String)>,
@@ -126,10 +198,13 @@ pub(super) async fn read(
     }
     selectors.finish()?;
     let id = positive(&raw)?;
-    let filename = original_name(&filename);
-    match (local(&app, id, &filename).await, artwork) {
+    let (original, target_height, mime) = parse_request(&filename)?;
+    match (
+        local(&app, id, &original, target_height, mime).await,
+        artwork,
+    ) {
         (Err(failure), Some(axum::Extension(service))) if failure.is(StatusCode::NOT_FOUND) => {
-            remote(&app, &service, id, &filename, &headers).await
+            remote(&app, &service, id, &original, target_height, mime, &headers).await
         }
         (result, _) => result,
     }
@@ -142,6 +217,8 @@ async fn remote(
     service: &crate::artwork::Service,
     id: i32,
     filename: &str,
+    target_height: Option<u32>,
+    mime: &'static str,
     headers: &axum::http::HeaderMap,
 ) -> Result<Response> {
     let cover = filename
@@ -149,16 +226,36 @@ async fn remote(
         .and_then(|(stem, _)| crate::artwork::CoverType::parse(stem))
         .filter(|cover| *cover != crate::artwork::CoverType::Headshot)
         .ok_or_else(missing)?;
-    service
+    let image = service
         .serve_title(app.domain, i64::from(id), cover)
         .await
-        .map(|image| image.respond(headers))
-        .map_err(Failure::native)
+        .map_err(Failure::native)?;
+    let Some(height) = target_height else {
+        return Ok(image.respond(headers));
+    };
+    let resized = resize_bytes(image.bytes, height, mime).await?;
+    let origin = match image.origin {
+        crate::artwork::Origin::Local => crate::artwork::Origin::Local,
+        crate::artwork::Origin::Remote { .. } => crate::artwork::Origin::Remote {
+            sha256: crate::db::sha256_hex(&resized),
+        },
+    };
+    Ok(crate::artwork::Image {
+        mime,
+        bytes: resized,
+        origin,
+    }
+    .respond(headers))
 }
 
-async fn local(app: &Application, id: i32, filename: &str) -> Result<Response> {
+async fn local(
+    app: &Application,
+    id: i32,
+    filename: &str,
+    target_height: Option<u32>,
+    mime: &'static str,
+) -> Result<Response> {
     let filename = filename.to_owned();
-    let mime = kind(&filename)?;
     if !app.db.permits_local_imports() {
         return Err(unavailable());
     }
@@ -185,6 +282,10 @@ async fn local(app: &Application, id: i32, filename: &str) -> Result<Response> {
         .await
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())??;
+    let bytes = match target_height {
+        Some(height) => resize_bytes(bytes, height, mime).await?,
+        None => bytes,
+    };
     Ok((
         [
             ("content-type", mime),

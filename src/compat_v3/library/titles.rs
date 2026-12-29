@@ -39,7 +39,7 @@ fn fold(title: &str) -> String {
 }
 
 /// The form lists are ordered by: lower case, without a leading article.
-fn sort(title: &str) -> String {
+pub(super) fn sort(title: &str) -> String {
     let folded = title.trim().to_lowercase();
     ["the ", "an ", "a "]
         .iter()

@@ -371,6 +371,125 @@ fn stats(s: &native::Statistics) -> Value {
     result
 }
 
+/// Canonical sort title (lower-case, leading article stripped) shared with V3 activity sorting.
+pub(in crate::v3) fn sort_title(title: &str) -> String {
+    titles::sort(title)
+}
+
+#[derive(Clone, Copy, Default)]
+struct MembershipOptions {
+    include_season_images: bool,
+    exclude_local_covers: bool,
+}
+
+fn cover_extension(remote_url: &str) -> &'static str {
+    let path = remote_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(remote_url)
+        .to_ascii_lowercase();
+    if path.ends_with(".png") {
+        "png"
+    } else if path.ends_with(".gif") {
+        "gif"
+    } else {
+        "jpg"
+    }
+}
+
+async fn load_artwork_sources(
+    tx: &Connection,
+    domain: MediaDomain,
+    owner_ids: &[i64],
+) -> Result<BTreeMap<i64, Vec<(String, String)>>> {
+    let mut out: BTreeMap<i64, Vec<(String, String)>> = BTreeMap::new();
+    let distinct: Vec<i64> = owner_ids
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if distinct.is_empty() {
+        return Ok(out);
+    }
+    let artwork_domain = match domain {
+        MediaDomain::Tv => "series",
+        MediaDomain::Movies => "movie",
+    };
+    let (filter, mut values) = select("owner_id", distinct);
+    values.insert(0, Sql::Text(artwork_domain.into()));
+    let mut rows = tx
+        .query(
+            &format!(
+                "SELECT owner_id,cover_type,remote_url FROM artwork_sources
+                 WHERE domain=? AND {filter} ORDER BY owner_id,cover_type"
+            ),
+            values,
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        out.entry(row.get::<i64>(0)?)
+            .or_default()
+            .push((row.get::<String>(1)?, row.get::<String>(2)?));
+    }
+    Ok(out)
+}
+
+async fn load_season_posters(
+    tx: &Connection,
+    series_ids: &[i64],
+) -> Result<BTreeMap<(i64, i64), String>> {
+    let mut out = BTreeMap::new();
+    if series_ids.is_empty() {
+        return Ok(out);
+    }
+    let (filter, values) = select("series_id", series_ids.to_vec());
+    let mut rows = tx
+        .query(
+            &format!(
+                "SELECT series_id,season,url FROM season_posters WHERE {filter} ORDER BY series_id,season"
+            ),
+            values,
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        out.insert(
+            (row.get::<i64>(0)?, row.get::<i64>(1)?),
+            row.get::<String>(2)?,
+        );
+    }
+    Ok(out)
+}
+
+fn build_images(
+    app: &Application,
+    wire: i32,
+    sources: Option<&Vec<(String, String)>>,
+    exclude_local_covers: bool,
+) -> Value {
+    let Some(sources) = sources else {
+        return Value::Array(vec![]);
+    };
+    let prefix = app.prefix();
+    let entries = sources
+        .iter()
+        .map(|(cover_type, remote_url)| {
+            let url = if !app.is_tv() && exclude_local_covers {
+                remote_url.clone()
+            } else {
+                let hash = crate::db::sha256_hex(remote_url.as_bytes());
+                let ext = cover_extension(remote_url);
+                format!(
+                    "{prefix}/api/v3/mediacover/{wire}/{cover_type}.{ext}?h={}",
+                    &hash[..20]
+                )
+            };
+            json!({"coverType": cover_type, "url": url, "remoteUrl": remote_url})
+        })
+        .collect();
+    Value::Array(entries)
+}
+
 async fn library(
     State(app): State<Application>,
     path: Option<Path<String>>,
@@ -378,12 +497,11 @@ async fn library(
 ) -> Result {
     let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
+    let mut options = MembershipOptions::default();
     if app.is_tv() {
-        // Season artwork is not stored, so either mode returns seasons without images.
-        q.boolean("includeSeasonImages")?;
+        options.include_season_images = q.boolean("includeSeasonImages")?;
     } else if id.is_none() {
-        // Local cover caching is absent. Neither mode exposes a local cover URL.
-        q.boolean("excludeLocalCovers")?;
+        options.exclude_local_covers = q.boolean("excludeLocalCovers")?;
     }
     let filter = if let Some(id) = id {
         select("r.id", vec![id.into()])
@@ -399,18 +517,26 @@ async fn library(
         }
     };
     q.finish()?;
-    membership_output(&app, filter, id).await
+    membership_output_with(&app, filter, id, options).await
 }
 pub(super) async fn membership_output(
     app: &Application,
     filter: (String, Vec<Sql>),
     id: Option<i32>,
 ) -> Result {
+    membership_output_with(app, filter, id, MembershipOptions::default()).await
+}
+async fn membership_output_with(
+    app: &Application,
+    filter: (String, Vec<Sql>),
+    id: Option<i32>,
+    options: MembershipOptions,
+) -> Result {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let mut output = Output::default();
     let mut pages = Pages::new();
-    while membership_page(&tx, app, &filter, &mut pages, &mut output).await? {}
+    while membership_page(&tx, app, &filter, options, &mut pages, &mut output).await? {}
     tx.commit().await?;
     output.finish(id)
 }
@@ -419,6 +545,7 @@ async fn membership_page(
     tx: &Connection,
     app: &Application,
     filter: &(String, Vec<Sql>),
+    options: MembershipOptions,
     pages: &mut Pages,
     output: &mut Output,
 ) -> Result<bool> {
@@ -441,7 +568,23 @@ async fn membership_page(
     let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
     let mut facts = titles::stored(tx, app.domain, ids.clone()).await?;
     let mut airings = if app.is_tv() {
-        titles::airings(tx, ids).await?
+        titles::airings(tx, ids.clone()).await?
+    } else {
+        BTreeMap::new()
+    };
+    let owner_ids: Vec<i64> = items
+        .iter()
+        .filter_map(|item| {
+            if app.is_tv() {
+                item.tvdb_id
+            } else {
+                item.tmdb_id
+            }
+        })
+        .collect();
+    let artwork = load_artwork_sources(tx, app.domain, &owner_ids).await?;
+    let season_posters = if app.is_tv() && options.include_season_images {
+        load_season_posters(tx, &ids).await?
     } else {
         BTreeMap::new()
     };
@@ -478,9 +621,32 @@ async fn membership_page(
             .into_iter()
             .map(wire_id)
             .collect::<Result<Vec<_>>>()?;
-        let mut row = json!({"id":wire_id(item.id)?,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":instant(s.added.clone()),"runtime":item.runtime});
+        let wire = wire_id(item.id)?;
+        let external = item.tvdb_id.or(item.tmdb_id);
+        let images = build_images(
+            app,
+            wire,
+            external.and_then(|key| artwork.get(&key)),
+            options.exclude_local_covers,
+        );
+        let mut row = json!({"id":wire,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":instant(s.added.clone()),"runtime":item.runtime,"images":images});
         let fields = if app.is_tv() {
-            let seasons=item.seasons.unwrap_or_default().into_iter().map(|season|json!({"seasonNumber":season.number,"monitored":season.monitored,"statistics":stats(&season.statistics)})).collect::<Vec<_>>();
+            let seasons = item
+                .seasons
+                .unwrap_or_default()
+                .into_iter()
+                .map(|season| {
+                    let mut entry = json!({"seasonNumber":season.number,"monitored":season.monitored,"statistics":stats(&season.statistics)});
+                    if options.include_season_images {
+                        let season_images = season_posters
+                            .get(&(item.id, season.number))
+                            .map(|url| vec![json!({"coverType":"poster","url":url,"remoteUrl":url})])
+                            .unwrap_or_default();
+                        entry["images"] = Value::Array(season_images);
+                    }
+                    entry
+                })
+                .collect::<Vec<_>>();
             // Sonarr always reports a boolean. An unset choice puts nothing in season folders.
             // Writing the reported value back is no change, so it stays unset.
             json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"seriesType":s.series_type,"seasonFolder":s.season_folder.unwrap_or(false),"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
@@ -515,7 +681,6 @@ async fn membership_page(
         titles::merge(&mut row, fields)?;
         let known = facts.remove(&item.id).ok_or_else(unavailable)?;
         titles::merge(&mut row, titles::facts(app.domain, &known)?)?;
-        let external = item.tvdb_id.or(item.tmdb_id);
         titles::merge(&mut row, titles::forms(app.domain, &item.title, external))?;
         if app.is_tv() {
             row["imdbId"] = json!(known.imdb_id);
@@ -700,6 +865,35 @@ fn quality(catalog: &[qualities::Definition], id: i64) -> Result<&qualities::Qua
         .map(|d| &d.quality)
         .ok_or_else(unavailable)
 }
+async fn file_scene_names(
+    tx: &Connection,
+    app: &Application,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, String>> {
+    let mut out = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let col = if app.is_tv() {
+        "episode_file_id"
+    } else {
+        "movie_file_id"
+    };
+    let (filter, mut values) = select(col, ids.to_vec());
+    values.insert(0, Sql::Text(app.media().into()));
+    let mut rows = tx
+        .query(
+            &format!(
+                "SELECT {col},scene_name FROM file_metadata WHERE media_type=? AND scene_name IS NOT NULL AND {filter}"
+            ),
+            values,
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        out.insert(row.get::<i64>(0)?, row.get::<String>(1)?);
+    }
+    Ok(out)
+}
 async fn file_records(
     tx: &Connection,
     app: &Application,
@@ -721,7 +915,15 @@ async fn file_records(
             }
         };
         let count = records.len();
-        file_output(app.domain, &catalog, records, &mut out)?;
+        let file_ids: Vec<i64> = records
+            .iter()
+            .map(|r| match r {
+                files::FileResource::Tv(tv) => tv.core.id,
+                files::FileResource::Movies(movie) => movie.core.id,
+            })
+            .collect();
+        let scenes = file_scene_names(tx, app, &file_ids).await?;
+        file_output(app.domain, &catalog, records, &scenes, &mut out)?;
         if !pages.advance(count) {
             break;
         }
@@ -732,6 +934,7 @@ fn file_output(
     domain: MediaDomain,
     catalog: &[qualities::Definition],
     records: Vec<files::FileResource>,
+    scenes: &BTreeMap<i64, String>,
     out: &mut Output,
 ) -> Result<()> {
     for record in records {
@@ -752,6 +955,9 @@ fn file_output(
         row["dateAdded"] = json!(instant(f.date_added));
         row["releaseGroup"] = json!(f.release_group);
         row["qualityCutoffNotMet"] = json!(f.quality_cutoff_not_met);
+        if let Some(scene) = scenes.get(&f.id) {
+            row["sceneName"] = json!(scene);
+        }
         if let Some(languages) = f.languages {
             row["languages"] = Value::Array(
                 languages

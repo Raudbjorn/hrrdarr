@@ -1,6 +1,7 @@
 //! Native command families share a domain-scoped V3 command namespace.
 mod batch;
 mod batches;
+mod extra;
 mod rescan;
 mod search;
 use super::*;
@@ -9,7 +10,7 @@ use crate::commands::{
     metadata::{self, MetadataCommand, MetadataRefreshTarget as Target},
 };
 use crate::v3::ids::{self, Resource};
-use axum::http::{HeaderName, header::LOCATION};
+use axum::http::header::LOCATION;
 use libsql::{Connection, TransactionBehavior, params};
 
 /// Native command errors carry only a code; the frequent refusals get a sentence people can use.
@@ -169,14 +170,15 @@ pub(in crate::v3) async fn start(
     if let Some(response) = batches::start(&app, &name, fields.clone(), client, checker).await {
         return response;
     }
+    if let Some(response) = extra::start(&app, &name, fields.clone(), operator).await {
+        return response;
+    }
     if name.eq_ignore_ascii_case(if app.is_tv() {
         "RescanSeries"
     } else {
         "RescanMovie"
     }) {
-        return rescan::start(&app, fields)
-            .await
-            .map(IntoResponse::into_response);
+        return rescan::start(&app, fields).await;
     }
     let (expected, _, key) = refresh_fields(&app);
     if !name.eq_ignore_ascii_case(expected) {
@@ -188,12 +190,16 @@ pub(in crate::v3) async fn start(
             Some("name"),
         ));
     }
-    // Without a title, or with an empty list, both applications refresh the whole library.
-    let everything = !fields.contains_key("seriesId")
+    // Without a title, or with an empty/null list or null seriesId, both applications refresh the whole library.
+    let single_absent = !app.is_tv() || fields.get("seriesId").is_none_or(Value::is_null);
+    let everything = single_absent
         && fields
             .get(key)
             .is_none_or(|ids| ids.is_null() || ids.as_array().is_some_and(Vec::is_empty));
     if everything {
+        if app.is_tv() {
+            fields.remove("seriesId");
+        }
         fields.remove(key);
         if !fields.is_empty() {
             return Err(Failure::unknown("field", fields.keys()));
@@ -400,6 +406,8 @@ pub(in crate::v3) async fn cancel(
         commands::compat::cancel(&tx, i64::from(id))
             .await
             .map_err(failure)?;
+        extra::cancel(&tx, &app, i64::from(id)).await?;
+        rescan::cancel_batch(&tx, &app, i64::from(id)).await?;
     } else if let Some(cmd) = rescan::lookup(&tx, &app, id).await? {
         rescan::cancel(&tx, &app, &cmd).await?;
     } else if let Some(group) = search::lookup(&tx, &app, id).await? {

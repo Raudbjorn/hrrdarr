@@ -247,6 +247,27 @@ pub(super) async fn save(
     body: Fields,
     admission: Admission,
 ) -> Result<axum::response::Response> {
+    let extra = extra::ExtraAdmission {
+        members: admission
+            .members
+            .into_iter()
+            .map(|m| extra::ExtraMember {
+                family: m.family.text(),
+                id: m.id,
+                owned: m.owned,
+            })
+            .collect(),
+        message: admission.message,
+    };
+    save_extra(tx, app, body, extra).await
+}
+
+pub(super) async fn save_extra(
+    tx: &Connection,
+    app: &Application,
+    body: Fields,
+    admission: extra::ExtraAdmission,
+) -> Result<axum::response::Response> {
     let now = commands::now().map_err(failure)?;
     tx.execute(
         "DELETE FROM v3_command_batches WHERE created_at<=?1 OR wire_id IN
@@ -271,7 +292,7 @@ pub(super) async fn save(
             params![
                 id,
                 position as i64,
-                member.family.text(),
+                member.family,
                 member.id.to_string(),
                 i64::from(member.owned)
             ],
@@ -323,7 +344,10 @@ impl Batch {
     }
     pub fn resource(&self, app: &Application) -> Result<Value> {
         let name = self.body["name"].as_str().unwrap_or_default();
-        let label = known(app, name).map_or(name, |(_, label, _)| label);
+        let label = known(app, name)
+            .map(|(_, label, _)| label)
+            .or_else(|| extra::label(name))
+            .unwrap_or(name);
         let status = self.status();
         let (state, mut result) = status_result(status);
         // Native history can be removed before the V3 command is.
@@ -362,6 +386,7 @@ pub(super) async fn read(c: &Connection, app: &Application, id: Option<i32>) -> 
     let mut states = compat::states(c, app.media(), id.map(i64::from))
         .await
         .map_err(failure)?;
+    extra::append_states(c, app.media(), id.map(i64::from), &mut states).await?;
     let mut rows = c
         .query(
             "SELECT wire_id,body_json,message,created_at FROM v3_command_batches
@@ -372,12 +397,21 @@ pub(super) async fn read(c: &Connection, app: &Application, id: Option<i32>) -> 
     let mut out = vec![];
     while let Some(row) = rows.next().await? {
         let wire = row.get::<i64>(0)?;
+        let mut body: Value =
+            serde_json::from_str(&row.get::<String>(1)?).map_err(|_| unavailable())?;
+        let mut members = states.remove(&wire).unwrap_or_default();
+        if let Some(rescan_members) = body
+            .as_object_mut()
+            .and_then(|map| map.remove(rescan::BATCH_MEMBERS_KEY))
+        {
+            rescan::load_batch_states(c, app, &rescan_members, &mut members).await?;
+        }
         out.push(Batch {
             id: wire_id(wire)?,
-            body: serde_json::from_str(&row.get::<String>(1)?).map_err(|_| unavailable())?,
+            body,
             message: row.get(2)?,
             created: row.get(3)?,
-            members: states.remove(&wire).unwrap_or_default(),
+            members,
         });
     }
     Ok(out)
