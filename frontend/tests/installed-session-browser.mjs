@@ -188,7 +188,8 @@ async function check(origin, operation, application) {
     assert.equal(await basic.count(), 0);
   }
   const [login] = await Promise.all([
-    page.waitForResponse(origin + (operation === 'restart' ? '/api/v1/auth/basic' : '/api/v1/auth/login')),
+    page.waitForResponse(reply => new URL(reply.url()).pathname ===
+      (operation === 'restart' ? '/api/v1/auth/basic' : '/api/v1/auth/login')),
     button('Sign in').click(),
   ]);
   const csrf = (await login.json()).csrf_token;
@@ -302,7 +303,8 @@ async function check(origin, operation, application) {
   }
   if (firstRun) {
     await checkInstalledRoutes(origin, clientKeys, inspect, (label) => { phase = label; }, page);
-    await checkInstalledBackups(page, origin, csrf);
+    // The second-tab check signed in again, so read the proof of the current session.
+    await checkInstalledBackups(page, origin, await page.evaluate(() => localStorage.getItem('hrrdarr.session-proof')));
   }
   phase = 'check native and prefixed application permissions';
   for (const name of apps) {
@@ -371,7 +373,10 @@ async function check(origin, operation, application) {
   if (firstRun) {
     phase = 'export both signed-in calendars without sharing a subscription URL';
     await page.goto(origin + '/#/calendar');
-    await page.getByText(/Live subscriptions are unavailable/).waitFor();
+    // Subscriptions exist (#458, installed-calendar-browser.mjs), but only after a key is pasted.
+    await button('Subscribe to TV calendar').click();
+    await field('Sonarr application key').waitFor();
+    assert.equal(await field('TV subscription link').count(), 0);
     assert.equal(await page.locator('a[href^="webcal:"]').count(), 0);
     for (const domain of ['TV', 'Movies']) {
       const [calendar] = await Promise.all([

@@ -595,7 +595,7 @@ async function readback(item) {
   await page.reload();
   await page.getByRole('list', { name: 'History events' })
     .getByRole('listitem')
-    .filter({ hasText: 'Native import' })
+    .filter({ hasText: 'File imported' })
     .getByText(join(item.destination, item.name), { exact: true })
     .waitFor();
   await page.goBack();

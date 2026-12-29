@@ -76,15 +76,18 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     const other = client(origin, keys.get(app.name === 'Sonarr' ? 'Radarr' : 'Sonarr'), inspect);
     step('check ' + app.name + ' installed route inventory');
     const expected = manifest(ledger, app);
+    // Editing by the ID in the body (#400) is absent from the pinned OpenAPI sets.
+    unique(expected, 'PUT /api/v3/' + (app.domain === 'TV' ? 'series' : 'movie'));
     const graph = await own(prefix + '/api/v3/system/routes');
     assert.equal(graph.status, 200);
     const advertised = routeGraph(graph.text, prefix);
     assert.deepEqual(await get(own, prefix + '/api/v3/system/routes/duplicate'), {});
     assert.deepEqual(await get(own, prefix + '/api'), { current: 'v3', deprecated: [] });
     assert.deepEqual(await get(own, prefix + '/ping'), { status: 'OK' });
+    // Ping is anonymous liveness, as in both references (#304), so a sibling key does not matter there.
     const siblingBase = [];
     for (const path of ['/api', '/ping']) siblingBase.push((await other(prefix + path)).status);
-    assert.deepEqual(siblingBase, [401, 401]);
+    assert.deepEqual(siblingBase, [401, 200]);
     assert.ok(advertised.delete('GET /api'));
     assert.ok(advertised.delete('GET /ping'));
     const feed = '/feed/v3/calendar/' + app.name + '.ics';
@@ -192,7 +195,8 @@ export async function checkInstalledFiles(origin, keys, inspect, item, imported)
   const matches = (await get(scoped, lookup)).filter((row) => row[id] === item.show[id]);
   assert.equal(matches.length, 1);
   assert.equal(matches[0].title, item.show.title);
-  assert.equal(matches[0].id, 0);
+  // The title is already in the library, and lookups say so by its ID (#400).
+  assert.equal(matches[0].id, item.id);
   const path = '/api/v1/' + item.category + '/files?' + (tv ? 'series_id=' : 'movie_ids=') + item.id;
   const page = await get(native, path);
   const files = await get(scoped, prefix + (tv ? 'episodefile?' : 'moviefile?') + owner + '=' + item.id);

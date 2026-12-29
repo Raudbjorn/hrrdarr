@@ -164,8 +164,8 @@ try {
   await page.getByRole('heading',{name:'File renamed: Harbor · S01E01 (TV)'}).waitFor();
   const filters=page.getByRole('form',{name:'History filters'});
   await filters.getByLabel('Library').selectOption('tv');
-  await filters.getByLabel('Event',{exact:true}).selectOption('source_snapshot');
-  await filters.getByLabel('Order',{exact:true}).selectOption('oldest');
+  await filters.getByRole('combobox',{name:'Event',exact:true}).selectOption('source_snapshot');
+  await filters.getByRole('combobox',{name:'Order',exact:true}).selectOption('oldest');
   await filters.getByLabel('Events per page').selectOption('25');
   await page.getByText('Saved History filters',{exact:true}).press('Enter');
   await page.getByLabel('History filter name',{exact:true}).fill('Oldest snapshots');
