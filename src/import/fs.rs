@@ -5,11 +5,12 @@ use ring::digest::{Context, SHA256};
 use rustix::fs::{self, AtFlags, Mode as Permissions, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Seek, Write},
     os::unix::fs::MetadataExt,
     path::{Component, Path},
-    sync::{Mutex, PoisonError},
+    sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,14 +20,26 @@ const TRANSFER_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// are not read, and its device, inode, size and modification time show whether it changed.
 pub(crate) const UNREAD_DIGEST: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
-/// More files than one import works on at a time.
-const KNOWN_DIGESTS: usize = 64;
+/// Bounded process-wide digest cache sized so concurrent imports and parallel unit tests do not
+/// evict active entries while keeping memory strictly bounded (~600 KiB).
+const KNOWN_DIGESTS: usize = 4096;
 /// The coarsest file timestamps in use (one tick at 100 Hz), doubled.
 const TIMESTAMP_GRAIN: Duration = Duration::from_millis(20);
+#[derive(Default)]
+struct DigestCache {
+    entries: HashMap<(u64, u64), (Identity, String, u64)>,
+    tick: u64,
+}
+impl DigestCache {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+}
 /// Digests of files this process has read to the end. An entry holds only while the file's whole
 /// identity, including its change time, stays the same. It is never persisted: an import resumed
 /// after a restart reads its files again.
-static DIGESTS: Mutex<Vec<(Identity, String)>> = Mutex::new(Vec::new());
+static DIGESTS: LazyLock<Mutex<DigestCache>> = LazyLock::new(|| Mutex::new(DigestCache::default()));
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Identity {
     dev: u64,
@@ -793,9 +806,19 @@ fn verify(file: &mut File, stage: &Stage) -> Result<()> {
     check(&digest_of(file)? == expected)
 }
 fn known(identity: &Identity) -> Option<String> {
-    let digests = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = digests.iter().rev().find(|(id, _)| id.unchanged(identity));
-    known.map(|(_, digest)| digest.clone())
+    let mut cache = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (identity.dev, identity.ino);
+    if !cache
+        .entries
+        .get(&key)
+        .is_some_and(|(id, _, _)| id.unchanged(identity))
+    {
+        return None;
+    }
+    let tick = cache.next_tick();
+    let entry = cache.entries.get_mut(&key)?;
+    entry.2 = tick;
+    Some(entry.1.clone())
 }
 /// Remembers the digest of an open file that had `identity` when its last byte was read.
 fn remember(file: &File, identity: &Identity, digest: &str) {
@@ -809,12 +832,18 @@ fn remember(file: &File, identity: &Identity, digest: &str) {
     if !Identity::read(file).is_ok_and(|now| identity.unchanged(&now)) {
         return;
     }
-    let mut digests = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
-    digests.retain(|(id, _)| !id.same(identity));
-    if digests.len() == KNOWN_DIGESTS {
-        digests.remove(0);
+    let mut cache = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (identity.dev, identity.ino);
+    if !cache.entries.contains_key(&key)
+        && cache.entries.len() >= KNOWN_DIGESTS
+        && let Some((&oldest, _)) = cache.entries.iter().min_by_key(|(_, (_, _, used))| *used)
+    {
+        cache.entries.remove(&oldest);
     }
-    digests.push((identity.clone(), digest.to_owned()));
+    let tick = cache.next_tick();
+    cache
+        .entries
+        .insert(key, (identity.clone(), digest.to_owned(), tick));
 }
 /// The SHA-256 of an open file. Reads it only if it changed since this process last read it.
 pub(crate) fn digest_of(file: &mut File) -> Result<String> {
@@ -850,8 +879,8 @@ fn relink(
 /// Forgets one file's digest, as a restart forgets all of them.
 #[cfg(test)]
 pub(super) fn forget_digest(dev: u64, ino: u64) {
-    let mut digests = DIGESTS.lock().unwrap();
-    digests.retain(|(id, _)| (id.dev, id.ino) != (dev, ino));
+    let mut cache = DIGESTS.lock().unwrap();
+    cache.entries.remove(&(dev, ino));
 }
 /// Bytes read from each file, by device and inode, so that tests notice an extra pass.
 #[cfg(test)]

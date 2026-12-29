@@ -5244,3 +5244,90 @@ async fn writer_options_keep_an_enabled_kodi_series_writers_episode_guide() -> R
     }
     Ok(())
 }
+
+/// Migration 0255 adds foundation tables, columns, and expanded V3 command batch families.
+#[tokio::test]
+async fn readiness_schema_0255_constraints_and_expanded_families() -> Result<(), Error> {
+    let sandbox = Sandbox::new();
+    let db = Database::open_local(sandbox.db()).await?;
+    let c = db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,tvmaze_id,title,path) VALUES(1,101,42,'Harbor','/tv/Harbor'),(2,102,NULL,'Other','/tv/Other');
+         INSERT INTO seasons(series_id,number) VALUES(1,1),(2,1);
+         INSERT INTO episode_files(id,series_id,path) VALUES(10,1,'/tv/Harbor/S01E01E02.mkv');
+         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES(1,1,1,1,'One',10),(2,1,1,2,'Two',10),(3,2,1,1,'Other',NULL);
+         INSERT INTO file_metadata(media_type,episode_file_id,scene_name) VALUES('tv',10,'Harbor.S01E01E02.1080p');
+         INSERT INTO series_scene_aliases(series_id,alias,normalized_alias,scene_season,source) VALUES(1,'The Harbor','the harbor',1,'xem');
+         INSERT INTO operations VALUES('op-multi','episode',1,NULL,'/dl/pack.mkv','copy','/tv/Harbor/S01E01E02.mkv','preview','');
+         INSERT INTO operation_episodes(operation_id,episode_id) VALUES('op-multi',1),('op-multi',2);
+         INSERT INTO import_journal(operation_id,plan_json,stage_json,phase) VALUES('op-multi','{}','{}','staging');
+         INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256) VALUES('op-multi','episode',1,10,'/dl/pack.mkv','/tv/Harbor/S01E01E02.mkv',10,printf('%064d',0));
+         INSERT INTO import_history_episodes(operation_id,episode_id,episode_file_id) VALUES('op-multi',1,10),('op-multi',2,10);
+         INSERT INTO series_file_delete_commands(id,series_id,priority,status,attempts,next_attempt_at,created_at,files_deleted) VALUES('11111111-1111-4111-8111-111111111111',1,0,'queued',0,100,100,0);",
+    )
+    .await?;
+    // Cross-series episode membership is rejected by operation_episodes_admit.
+    assert!(
+        c.execute(
+            "INSERT INTO operation_episodes(operation_id,episode_id) VALUES('op-multi',3)",
+            ()
+        )
+        .await
+        .is_err()
+    );
+    // Second active series_file_delete_command for the same series is rejected; unknown series is rejected.
+    for bad in [
+        "INSERT INTO series_file_delete_commands(id,series_id,priority,status,attempts,next_attempt_at,created_at,files_deleted) VALUES('22222222-2222-4222-8222-222222222222',1,0,'queued',0,100,100,0)",
+        "INSERT INTO series_file_delete_commands(id,series_id,priority,status,attempts,next_attempt_at,created_at,files_deleted) VALUES('33333333-3333-4333-8333-333333333333',999,0,'queued',0,100,100,0)",
+        "UPDATE import_policies SET set_permissions_linux=2 WHERE media_type='tv'",
+        "UPDATE import_policies SET file_date='invalid' WHERE media_type='tv'",
+        "UPDATE series SET tvmaze_id=0 WHERE id=1",
+        "UPDATE file_metadata SET scene_name='' WHERE episode_file_id=10",
+    ] {
+        assert!(c.execute(bad, ()).await.is_err(), "accepted {bad}");
+    }
+    // Expanded V3 command batch member families are accepted.
+    c.execute_batch(
+        "INSERT INTO v3_wire_ids(id,media_type,resource,identity_hash) VALUES(1,'tv','command',printf('%064d',1));
+         INSERT INTO v3_command_batches(wire_id,media_type,body_json,created_at) VALUES(1,'tv','{}',100);",
+    )
+    .await?;
+    for (pos, family) in [
+        "blocklist",
+        "recycle",
+        "housekeeping",
+        "scene",
+        "quality_reset",
+        "move",
+        "manual_import",
+        "series_file_delete",
+        "log_clear",
+        "update_install",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.execute(
+            "INSERT INTO v3_command_batch_members(wire_id,position,family,command_id,owned) VALUES(1,?,?,?,1)",
+            params![pos as i64, family, "11111111-1111-4111-8111-111111111111"],
+        )
+        .await?;
+    }
+    assert!(
+        c.execute(
+            "INSERT INTO v3_command_batch_members(wire_id,position,family,command_id,owned) VALUES(1,99,'unknown_family','11111111-1111-4111-8111-111111111111',1)",
+            (),
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM import_policies WHERE set_permissions_linux=0 AND chmod_folder='755' AND chown_group IS NULL AND file_date='none'"
+        )
+        .await,
+        2
+    );
+    Ok(())
+}

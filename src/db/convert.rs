@@ -313,6 +313,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "overview",
                 "rating",
                 "tmdb_id",
+                "tvmaze_id",
             ],
             // The file list and the automatic mark of a download's scan are recorded only by new scans.
             "downloaded_scan_commands" => &[
@@ -322,10 +323,16 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "prefer_hardlink",
             ],
             "import_policies" => &[
-                "use_hardlinks",
-                "import_extra_files",
+                "chmod_folder",
+                "chown_group",
                 "extra_file_extensions",
+                "file_date",
+                "import_extra_files",
+                "set_permissions_linux",
+                "use_hardlinks",
             ],
+            // 0255 adds editable scene_name; historical files leave it unknown.
+            "file_metadata" => &["scene_name"],
             // Early PR #32 databases have the older markers. Imports before 0236 and 0237 did not
             // read these settings.
             "snapshot_imports" => &["extra_files_version", "use_hardlinks_version"],
@@ -353,7 +360,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
             // 0252 adopts a download its client never confirmed only when asked.
-            "rss_candidates" => &["queue_grab_requested", "adopt_requested"],
+            // 0255 stores interactive grab overrides only for newly grabbed interactive candidates.
+            "rss_candidates" => &["adopt_requested", "override_json", "queue_grab_requested"],
             // 0249 records only consent given after it.
             "download_processing" => &["import_anyway"],
             "search_commands" => &["dispatch_completed_at"],

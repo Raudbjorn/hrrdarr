@@ -1994,7 +1994,63 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_client_edits;
         let previous_uncertain;
         let previous_event_subjects;
+        let previous_readiness;
         let undo = match name.as_str() {
+            // 0255 adds new tables, columns, widens four triggers and expands v3 batch families.
+            "readiness_schema" => {
+                let scan_src = include_str!("../../migrations/0054_downloaded_scan.sql");
+                let scan_start = scan_src
+                    .find("CREATE TRIGGER scan_history_member_admit ")
+                    .unwrap();
+                let scan_end = scan_start + scan_src[scan_start..].find("\nEND;").unwrap() + 5;
+                let tv_src = include_str!("../../migrations/0137_tv_search_groups.sql");
+                let tv_start = tv_src
+                    .find("CREATE TRIGGER tv_search_member_admit ")
+                    .unwrap();
+                let tv_end = tv_start + tv_src[tv_start..].find("END;").unwrap() + 4;
+                let admit_src = include_str!("../../migrations/0149_interactive_client.sql");
+                let admit_start = admit_src.find("DROP TRIGGER rss_candidate_admit;").unwrap();
+                let trans_src = include_str!("../../migrations/0252_uncertain_receipts.sql");
+                let trans_start = trans_src
+                    .find("DROP TRIGGER rss_candidate_transition;")
+                    .unwrap();
+                let trans_end = trans_start + trans_src[trans_start..].find("\nEND;").unwrap() + 5;
+                let batch_src = include_str!("../../migrations/0207_v3_command_batches.sql");
+                let batch_start = batch_src
+                    .find("CREATE TABLE v3_command_batch_members ")
+                    .unwrap();
+                previous_readiness = format!(
+                    "DROP TRIGGER scan_history_member_admit; {scan_trigger}
+                     DROP TRIGGER tv_search_member_admit; {tv_trigger}
+                     {admit_trigger}
+                     {trans_trigger}
+                     DROP TABLE series_file_delete_commands;
+                     DROP TABLE operation_episodes;
+                     DROP TABLE search_result_sources;
+                     DROP TABLE search_command_indexers;
+                     DROP TABLE tv_search_group_indexers;
+                     DROP TABLE series_scene_aliases;
+                     ALTER TABLE rss_candidates DROP COLUMN override_json;
+                     ALTER TABLE file_metadata DROP COLUMN scene_name;
+                     ALTER TABLE import_policies DROP COLUMN set_permissions_linux;
+                     ALTER TABLE import_policies DROP COLUMN chmod_folder;
+                     ALTER TABLE import_policies DROP COLUMN chown_group;
+                     ALTER TABLE import_policies DROP COLUMN file_date;
+                     ALTER TABLE series DROP COLUMN tvmaze_id;
+                     ALTER TABLE v3_command_batch_members RENAME TO v3_command_batch_members_expanded;
+                     {batch_table}
+                     INSERT INTO v3_command_batch_members(wire_id,position,family,command_id,owned)
+                      SELECT wire_id,position,family,command_id,owned FROM v3_command_batch_members_expanded
+                      WHERE family IN ('search','rss','downloads','rename','scan','list','backup','collections','health','pass','release');
+                     DROP TABLE v3_command_batch_members_expanded;",
+                    scan_trigger = &scan_src[scan_start..scan_end],
+                    tv_trigger = &tv_src[tv_start..tv_end],
+                    admit_trigger = &admit_src[admit_start..],
+                    trans_trigger = &trans_src[trans_start..trans_end],
+                    batch_table = &batch_src[batch_start..],
+                );
+                previous_readiness.as_str()
+            }
             "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.

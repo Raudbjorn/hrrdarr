@@ -174,7 +174,12 @@ async fn schema56_actual55_rollback_backup_reopen_and_constraints() -> Result<()
                 Value::Integer(1),
                 // 0237: extra files stay behind until someone asks for them.
                 Value::Integer(0),
-                Value::Text("srt".into())
+                Value::Text("srt".into()),
+                // 0255: Linux permissions stay off (folder default 755, no group) and file_date is none.
+                Value::Integer(0),
+                Value::Text("755".into()),
+                Value::Null,
+                Value::Text("none".into()),
             ]
         );
     }

@@ -17,6 +17,7 @@
 /api/v1/blocklist/clear-commands
 /api/v1/blocklist/clear-commands/{id}
 /api/v1/blocklist/clear-commands/{id}/cancel
+/api/v1/blocklist/failures/{receipt_id}
 /api/v1/blocklist/{application}/{fingerprint}/{source_id}
 /api/v1/commands
 /api/v1/commands/{id}
@@ -208,6 +209,7 @@
 /api/v1/rename/legacy-recovery
 /api/v1/rss/candidates
 /api/v1/rss/candidates/{id}
+/api/v1/rss/candidates/{id}/resolve
 /api/v1/rss/commands
 /api/v1/rss/commands/{id}
 /api/v1/rss/commands/{id}/cancel
@@ -324,6 +326,8 @@
 /api/v1/tv/search/groups/{id}
 /api/v1/tv/search/groups/{id}/cancel
 /api/v1/tv/series
+/api/v1/tv/series-file-delete-commands
+/api/v1/tv/series-file-delete-commands/{id}
 /api/v1/tv/series/bulk
 /api/v1/tv/series/editor
 /api/v1/tv/series/{id}

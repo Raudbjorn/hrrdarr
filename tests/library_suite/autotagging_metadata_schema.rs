@@ -383,6 +383,18 @@ async fn upgrade_witness(
             }
         }
     }
+    // 0255 appends nullable scene_name to file_metadata. Strip exactly its definition.
+    for object in result
+        .iter_mut()
+        .flatten()
+        .filter(|s| s.contains("CREATE TABLE file_metadata"))
+    {
+        for line in include_str!("../../migrations/0255_readiness_schema.sql").lines() {
+            if let Some((_, column)) = line.split_once("ALTER TABLE file_metadata ADD COLUMN ") {
+                *object = object.replace(&format!(", {}", column.trim_end_matches(';')), "");
+            }
+        }
+    }
     // 0243 lets an edit switch off only the schedules that run. Take exactly that condition out.
     for object in result.iter_mut().flatten().filter(|s| {
         s.contains("CREATE TRIGGER rss_provider_changed") || s.contains("CREATE TRIGGER rss_scope_")
@@ -647,6 +659,10 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     let predecessor_names = predecessor_names.join(",");
     drop(names);
     let mut upgrade_before = upgrade_witness(&c, &predecessor_names).await?;
+    // 0255 leaves scene_name NULL on pre-existing file_metadata rows.
+    for row in &mut upgrade_before[6] {
+        row.push_str("|Null");
+    }
     // 0176 marks retained commands as not refused for their size.
     for row in &mut upgrade_before[15] {
         row.push_str("|Integer(0)");

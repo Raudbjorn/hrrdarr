@@ -44,6 +44,7 @@ pub mod rescan;
 pub mod rss;
 pub mod scene_refresh;
 pub mod search;
+pub mod series_file_delete;
 pub mod tasks;
 mod worker;
 pub use worker::{
@@ -506,6 +507,7 @@ pub fn router(db: Arc<Database>) -> Router {
     let collection_refresh = collection_refresh::router(db.clone());
     let discovery_refresh = discovery_refresh::router(db.clone());
     let backup = backup::router(db.clone());
+    let series_file_delete = series_file_delete::router(db.clone());
     let rename = rename::router(db.clone()).merge(crate::rename::events::router(db.clone()));
     Router::new()
         .route("/api/v1/commands", get(list).post(create))
@@ -537,6 +539,7 @@ pub fn router(db: Arc<Database>) -> Router {
         .merge(collection_refresh)
         .merge(discovery_refresh)
         .merge(backup)
+        .merge(series_file_delete)
 }
 async fn create(
     State(db): State<Arc<Database>>,

@@ -191,9 +191,9 @@ async fn upgrade76_preserves_both_domains_unknowns_and_multiple_memberships() ->
             row.push_str("|Null");
         }
     }
-    // 0175 appends five series facts that stay unknown until the next catalog refresh.
+    // 0175 appends five series facts and 0255 appends tvmaze_id; all stay unknown until refresh.
     for row in &mut before[SERIES_ROWS] {
-        row.push_str(&"|Null".repeat(5));
+        row.push_str(&"|Null".repeat(6));
     }
     drop(c);
     drop(raw);
