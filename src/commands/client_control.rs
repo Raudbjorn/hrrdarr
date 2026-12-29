@@ -1,5 +1,5 @@
 //! Queue actions are authorized by a durable receipt and a specific refresh, never a supplied hash.
-use super::*;
+use super::{failures::GivenUp, *};
 use crate::db::MediaTarget;
 use crate::providers::{
     RefreshClient,
@@ -387,7 +387,15 @@ pub(crate) async fn block_tracked(
     if search {
         failures::reconsider(c, receipt).await?;
     }
-    failures::give_up(c, receipt, true, search).await
+    failures::give_up(
+        c,
+        receipt,
+        GivenUp::Removed {
+            blocklist: true,
+            search,
+        },
+    )
+    .await
 }
 
 /// The receipt's owner with its job in the latest listing of that client.
@@ -516,7 +524,7 @@ async fn given_up(c: &Connection, control: i64) -> Result<()> {
         return Ok(());
     };
     let (receipt, blocklist, search) = (row.get::<String>(0)?, row.get(1)?, row.get(2)?);
-    failures::give_up(c, &receipt, blocklist, search).await
+    failures::give_up(c, &receipt, GivenUp::Removed { blocklist, search }).await
 }
 
 /// A removal without a clear answer took effect when the job is gone from the next full listing.
@@ -524,8 +532,11 @@ pub(super) async fn settle_removals(
     c: &Connection,
     scope: RefreshTarget,
     revision: i64,
-    items: &[DownloadItem],
+    listing: &crate::providers::Listing,
 ) -> Result<()> {
+    if !listing.complete {
+        return Ok(());
+    }
     let mut rows = c
         .query(
             "SELECT k.id,r.observed_hash FROM client_controls k JOIN rss_candidates r ON r.id=k.candidate_id
@@ -541,7 +552,11 @@ pub(super) async fn settle_removals(
     let mut gone = vec![];
     while let Some(row) = rows.next().await? {
         let hash = row.get::<Option<String>>(1)?;
-        if !items.iter().any(|item| Some(&item.hash) == hash.as_ref()) {
+        if !listing
+            .items
+            .iter()
+            .any(|item| Some(&item.hash) == hash.as_ref())
+        {
             gone.push(row.get::<i64>(0)?);
         }
     }

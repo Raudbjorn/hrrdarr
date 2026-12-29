@@ -623,7 +623,7 @@ async fn retained_command(c: &Connection, id: Uuid) -> Result<Option<Command>> {
 async fn publish(
     db: &Database,
     command: Command,
-    result: std::result::Result<Vec<crate::providers::qbittorrent::DownloadItem>, RefreshError>,
+    result: std::result::Result<crate::providers::Listing, RefreshError>,
     grace_elapsed: bool,
 ) -> Result<()> {
     let c = connection(db).await?;
@@ -637,14 +637,15 @@ async fn publish(
         let result=if provider_current{result}else{Err(RefreshError{code:"provider_changed",retryable:false,retry_after_seconds:None,client_failure:false,definitely_not_submitted:false,client_retry_kind:crate::providers::ClientRetryKind::Other,client_retry_eligible:false})};
         let timestamp=now()?;
         match result {
-            Ok(items)=>{
-                let json=serde_json::to_string(&items).map_err(|_|bad())?;
+            Ok(listing)=>{
+                let items=&listing.items;
+                let json=serde_json::to_string(items).map_err(|_|bad())?;
                 if json.len()>MAX_BYTES||items.len()>1000||!snapshot_capacity(&tx,command.target).await?{
                     fail(&tx,&command,timestamp,RefreshError{code:"refresh_limit",retryable:false,retry_after_seconds:None,client_failure:false,definitely_not_submitted:false,client_retry_kind:crate::providers::ClientRetryKind::Other,client_retry_eligible:false}).await?;
                 }else{
                     tx.execute("UPDATE commands SET status='succeeded',completed_at=?,items_observed=? WHERE id=?",params![timestamp,items.len() as i64,command.id.to_string()]).await?;
                     tx.execute("INSERT INTO download_refresh_snapshots(provider_id,media_type,provider_revision,observed_at,command_id,items_json) VALUES(?,?,?,?,?,?) ON CONFLICT(provider_id,media_type) DO UPDATE SET provider_revision=excluded.provider_revision,observed_at=excluded.observed_at,command_id=excluded.command_id,items_json=excluded.items_json",params![command.target.provider_id.to_string(),domain(command.target.media_type),command.provider_revision,timestamp,command.id.to_string(),json]).await?;
-                    processing::observe(&tx,command.target,command.provider_revision,&items,timestamp).await?;
+                    processing::observe(&tx,command.target,command.provider_revision,&listing,timestamp).await?;
                     crate::providers::backoff::apply(&tx,&command.target.provider_id.to_string(),command.provider_revision,command.target.media_type,crate::providers::backoff::Observation::Success,timestamp,grace_elapsed).await.map_err(|_|Error(StatusCode::INTERNAL_SERVER_ERROR,"client_backoff_storage_error"))?;
                 }
             },
@@ -700,6 +701,12 @@ async fn fail(
 
 #[cfg(test)]
 mod tests {
+    fn nothing() -> crate::providers::Listing {
+        crate::providers::Listing {
+            items: vec![],
+            complete: true,
+        }
+    }
     use super::*;
     use serde_json::json;
 
@@ -856,7 +863,7 @@ mod tests {
         let id = first.id;
         // A marker write failure must also roll back the accepted snapshot and command finish.
         c.execute("CREATE TRIGGER fail_health_marker BEFORE UPDATE ON health_checks WHEN NEW.generation>OLD.generation BEGIN SELECT RAISE(ABORT,'fixture'); END",()).await.unwrap();
-        assert!(publish(&db, first, Ok(vec![]), true).await.is_err());
+        assert!(publish(&db, first, Ok(nothing()), true).await.is_err());
         assert!(matches!(
             read_command(&c, id).await.unwrap().status,
             CommandStatus::Running
@@ -872,9 +879,14 @@ mod tests {
         c.execute("DROP TRIGGER fail_health_marker", ())
             .await
             .unwrap();
-        publish(&db, read_command(&c, id).await.unwrap(), Ok(vec![]), true)
-            .await
-            .unwrap();
+        publish(
+            &db,
+            read_command(&c, id).await.unwrap(),
+            Ok(nothing()),
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(scalar(&c,"SELECT generation FROM health_checks WHERE scope='tv' AND check_key='download_client_communication'").await,1);
         assert_eq!(scalar(&c,"SELECT sum(generation) FROM health_checks WHERE scope='movies' OR check_key='completed_download_handling'").await,0);
         assert_eq!(
@@ -915,7 +927,7 @@ mod tests {
         )
         .await
         .unwrap();
-        publish(&db, stale, Ok(vec![]), true).await.unwrap();
+        publish(&db, stale, Ok(nothing()), true).await.unwrap();
         assert_eq!(
             scalar(&c, "SELECT sum(generation) FROM health_checks").await,
             2
@@ -1048,7 +1060,7 @@ mod tests {
         c.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,generation,compatibility_type) VALUES('tv','download_client_communication',1,1,9007199254740991,'DownloadClientCheck')",()).await.unwrap();
         let cmd = health_running_refresh(&c, provider, MediaDomain::Tv).await;
         let id = cmd.id;
-        publish(&db, cmd, Ok(vec![]), true).await.unwrap();
+        publish(&db, cmd, Ok(nothing()), true).await.unwrap();
         assert!(matches!(
             read_command(&c, id).await.unwrap().status,
             CommandStatus::Succeeded
@@ -1072,7 +1084,7 @@ mod tests {
         )
         .await
         .unwrap();
-        publish(&db, cancelled, Ok(vec![]), true).await.unwrap();
+        publish(&db, cancelled, Ok(nothing()), true).await.unwrap();
         assert_eq!(scalar(&c,"SELECT generation FROM health_checks WHERE scope='movies' AND check_key='download_client_communication'").await,0);
         assert_eq!(
             scalar(&c, "SELECT count(*) FROM download_refresh_snapshots").await,
@@ -1167,7 +1179,7 @@ mod tests {
             .unwrap()
             .unwrap();
         // The other race: HTTP completes before the cancellation tick and reaches publication.
-        publish(&db, running, Ok(vec![]), true).await.unwrap();
+        publish(&db, running, Ok(nothing()), true).await.unwrap();
         assert_eq!(
             c.query("SELECT count(*) FROM download_refresh_snapshots", ())
                 .await
@@ -1552,7 +1564,7 @@ mod tests {
             };
             assert_eq!(command.target.provider_id, provider);
             claimed.insert(domain(command.target.media_type));
-            publish(&db, command, Ok(vec![]), true).await.unwrap();
+            publish(&db, command, Ok(nothing()), true).await.unwrap();
         }
         assert_eq!(claimed, HashSet::from(["tv", "movies"]));
         assert_eq!(
@@ -1634,7 +1646,7 @@ mod tests {
             };
             assert_eq!(accepted.id, manual.id);
             assert_eq!(accepted.attempts, 1);
-            publish(&db, accepted, Ok(vec![]), true).await.unwrap();
+            publish(&db, accepted, Ok(nothing()), true).await.unwrap();
         }
         assert_eq!(
             scalar(&c, "SELECT count(*) FROM download_refresh_snapshots").await,
@@ -1681,7 +1693,7 @@ mod tests {
             panic!("eligible schedule starved behind blocked rows")
         };
         assert_eq!(eligible.target.provider_id, provider);
-        publish(&db, eligible, Ok(vec![]), true).await.unwrap();
+        publish(&db, eligible, Ok(nothing()), true).await.unwrap();
         // Only the completed client advances. All 64 blocked schedules stay untouched.
         assert_eq!(
             scalar(
@@ -1722,7 +1734,7 @@ mod tests {
         let command = health_running_refresh(&c, provider, MediaDomain::Tv).await;
         let id = command.id;
         c.execute("CREATE TRIGGER fail_snapshot BEFORE INSERT ON download_refresh_snapshots BEGIN SELECT RAISE(ABORT,'fixture'); END",()).await.unwrap();
-        assert!(publish(&db, command, Ok(vec![]), true).await.is_err());
+        assert!(publish(&db, command, Ok(nothing()), true).await.is_err());
         assert_eq!(
             scalar(&c, "SELECT escalation_level FROM download_client_status").await,
             3
@@ -1739,7 +1751,7 @@ mod tests {
         )
         .await
         .unwrap();
-        publish(&db, cancelled, Ok(vec![]), true).await.unwrap();
+        publish(&db, cancelled, Ok(nothing()), true).await.unwrap();
         assert_eq!(
             scalar(&c, "SELECT escalation_level FROM download_client_status").await,
             3
@@ -1930,7 +1942,9 @@ mod tests {
         )
         .await
         .unwrap();
-        publish(&db, old_attempt, Ok(vec![]), true).await.unwrap();
+        publish(&db, old_attempt, Ok(nothing()), true)
+            .await
+            .unwrap();
         assert_eq!(
             scalar(&c, "SELECT escalation_level FROM download_client_status").await,
             4

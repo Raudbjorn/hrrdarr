@@ -359,6 +359,11 @@ CREATE TABLE discovery_refresh_commands (
  CHECK((status IN ('queued','running'))=(completed_at IS NULL)),
  CHECK(error_code IS NULL OR status='failed')
 );
+CREATE TABLE download_absences (
+ candidate_id TEXT PRIMARY KEY REFERENCES rss_candidates(id) ON DELETE CASCADE,
+ missing_since INTEGER NOT NULL CHECK(missing_since BETWEEN 0 AND 9007199254740991),
+ refreshes INTEGER NOT NULL CHECK(refreshes BETWEEN 1 AND 9007199254740991)
+) STRICT;
 CREATE TABLE download_client_status (
  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -403,7 +408,7 @@ CREATE TABLE download_failures (
  command_id TEXT UNIQUE REFERENCES search_commands(id) ON DELETE SET NULL,
  recovery_action TEXT CHECK(recovery_action IN ('retry','release')),
  recovery_at INTEGER CHECK(recovery_at BETWEEN 0 AND 9007199254740991),
- recovery_policy_revision INTEGER CHECK(recovery_policy_revision BETWEEN 1 AND 9007199254740991), allowed_at INTEGER CHECK(allowed_at BETWEEN 0 AND 9007199254740991),
+ recovery_policy_revision INTEGER CHECK(recovery_policy_revision BETWEEN 1 AND 9007199254740991), allowed_at INTEGER CHECK(allowed_at BETWEEN 0 AND 9007199254740991), vanished INTEGER NOT NULL DEFAULT 0 CHECK(vanished IN (0,1)),
  CHECK((recovery_action IS NULL)=(recovery_at IS NULL)),
  CHECK((recovery_action IS 'release')=(replacement='released')),
  CHECK(recovery_action IS NOT 'retry' OR replacement='admitted'),
@@ -3519,10 +3524,17 @@ END;
 CREATE TRIGGER failed_receipt_no_import BEFORE INSERT ON download_processing
 WHEN EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=NEW.candidate_id)
 BEGIN SELECT RAISE(ABORT,'failed receipt cannot import'); END;
+CREATE TRIGGER failed_receipt_no_resume BEFORE UPDATE OF status ON download_processing
+WHEN NEW.status!='cancelled' AND EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT,'failed receipt cannot import'); END;
 CREATE TRIGGER failed_receipt_only BEFORE INSERT ON download_failures
 WHEN NOT EXISTS (SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND r.status='observed'
- AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id)
- AND NOT EXISTS (SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id))
+ AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status!='cancelled' AND NOT (p.status='blocked' AND p.scan_command_id IS NOT NULL))
+ AND NOT EXISTS (SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
+ -- A scan counts while it runs or while an import that it started has not finished.
+ AND NOT EXISTS (SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
+  OR EXISTS (SELECT 1 FROM downloaded_scan_children k JOIN import_journal j ON j.operation_id=k.operation_id
+   WHERE k.command_id=s.id AND j.phase NOT IN ('preview','complete')))))
 BEGIN SELECT RAISE(ABORT,'failure requires unprocessed observed receipt'); END;
 CREATE TRIGGER failure_search_recorded AFTER UPDATE OF command_id ON download_failures
 WHEN NEW.command_id IS NOT NULL

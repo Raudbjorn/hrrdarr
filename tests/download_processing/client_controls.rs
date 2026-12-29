@@ -883,3 +883,57 @@ async fn v3_clients_block_a_download_and_leave_it_in_the_client() {
         );
     }
 }
+
+// A download deleted in the client must not hold its title forever (#355).
+#[tokio::test]
+async fn downloads_that_vanish_from_the_client_release_their_titles() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    app.state.completed.store(0, Ordering::SeqCst);
+    let c = app.db.connect().await.unwrap();
+    // Ten minutes must pass as well, so that a client that is starting is not misread.
+    let age = "UPDATE download_absences SET missing_since=missing_since-600";
+    let client = app.download["id"].as_str().unwrap();
+    for (i, media) in MEDIA.into_iter().enumerate() {
+        let path = format!("/api/v1/download-processing/failures/{client}/{media}");
+        let jobs = app.state.items.lock().unwrap().clone();
+        let without = |jobs: &[Value]| {
+            let mut jobs = jobs.to_vec();
+            jobs.retain(|job| job["hash"] != HASHES[i]);
+            jobs
+        };
+        *app.state.items.lock().unwrap() = without(&jobs);
+        app.refresh(&worker, i).await;
+        c.execute(age, ()).await.unwrap();
+        app.refresh(&worker, i).await;
+        // It is back before the third listing, so the count starts again.
+        *app.state.items.lock().unwrap() = jobs.clone();
+        app.refresh(&worker, i).await;
+        *app.state.items.lock().unwrap() = without(&jobs);
+        for _ in 0..3 {
+            app.refresh(&worker, i).await;
+        }
+        assert_eq!(app.get(&path).await["total"], 0, "too early");
+        c.execute(age, ()).await.unwrap();
+        app.refresh(&worker, i).await;
+        let failures = app.get(&path).await;
+        assert_eq!(failures["total"], 1, "{failures}");
+        let failure = &failures["items"][0];
+        assert_eq!(failure["receipt_id"], receipts[i]);
+        for (key, value) in [("vanished", true), ("manual", false), ("allowed", true)] {
+            assert_eq!(failure[key], value, "{failure}");
+        }
+        assert_eq!(failure["replacement"], "released");
+        let blocked = app
+            .get(&format!("/api/v1/blocklist?media_type={media}"))
+            .await;
+        assert_eq!(blocked["total"], 0);
+        let mut left = c
+            .query("SELECT count(*) FROM download_absences", ())
+            .await
+            .unwrap();
+        let left: i64 = left.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(left, 0);
+    }
+}

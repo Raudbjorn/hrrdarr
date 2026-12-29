@@ -104,7 +104,7 @@
     {:else}
       <ul>
         {#each page.items as item (item.receipt_id)}
-          <li>{formatSeconds(item.failed_at)} &middot; {item.manual ? 'Marked manually' : 'Client failure'} &middot; {item.title} ({targetLabel(item.target, item.target_name)})
+          <li>{formatSeconds(item.failed_at)} &middot; {item.vanished ? 'No longer in the client' : item.manual ? 'Marked manually' : 'Client failure'} &middot; {item.title} ({targetLabel(item.target, item.target_name)})
             &middot; {item.allowed ? 'Allowed again' : item.blocklisted ? 'Title blocked' : 'Only this release blocked'} &middot; Replacement {item.replacement}
             {#if item.command_id}<code>{item.command_id}</code>{/if}
             {#if item.recovery_action && item.recovery_at !== null}

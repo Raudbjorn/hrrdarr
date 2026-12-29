@@ -1694,7 +1694,7 @@ impl RefreshClient {
         id: Uuid,
         revision: i64,
         domain: MediaDomain,
-    ) -> std::result::Result<Vec<qbittorrent::DownloadItem>, RefreshError> {
+    ) -> std::result::Result<Listing, RefreshError> {
         let context = &self.0;
         let (provider, credentials) = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1747,6 +1747,13 @@ impl RefreshClient {
             .map_err(|_| RefreshError::new("refresh_timeout", true))?
     }
 }
+/// The jobs of one client that belong to a media type.
+pub struct Listing {
+    pub items: Vec<qbittorrent::DownloadItem>,
+    /// Whether a job that is not listed is gone. A client that returns only its newest history
+    /// entries cannot tell once that page is full.
+    pub complete: bool,
+}
 /// Bounded scoped item observation for any configured download client.
 async fn refresh_items(
     provider_id: Uuid,
@@ -1754,16 +1761,16 @@ async fn refresh_items(
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
     domain: MediaDomain,
-) -> std::result::Result<Vec<qbittorrent::DownloadItem>, qbittorrent::QbitError> {
-    match settings {
+) -> std::result::Result<Listing, qbittorrent::QbitError> {
+    let items = match settings {
         ProviderSettings::NzbVortex { .. } => {
-            nzbvortex::refresh_pages(operation, settings, credentials, domain).await
+            return nzbvortex::refresh_listing(operation, settings, credentials, domain).await;
         }
         ProviderSettings::UsenetDownloadStation { .. } => {
             usenet_downloadstation::refresh_pages(operation, settings, credentials, domain).await
         }
         ProviderSettings::Sabnzbd { .. } => {
-            sabnzbd::refresh_pages(operation, settings, credentials, domain).await
+            return sabnzbd::refresh_listing(operation, settings, credentials, domain).await;
         }
         ProviderSettings::Nzbget { .. } => {
             nzbget::refresh_pages(operation, settings, credentials, domain).await
@@ -1778,7 +1785,11 @@ async fn refresh_items(
             transmission::refresh_pages(operation, settings, credentials, domain).await
         }
         _ => qbittorrent::refresh_pages(operation, settings, credentials, domain).await,
-    }
+    }?;
+    Ok(Listing {
+        items,
+        complete: true,
+    })
 }
 impl RefreshClient {
     /// SABnzbd reports only a completed job's final folder. The files beneath it are listed from

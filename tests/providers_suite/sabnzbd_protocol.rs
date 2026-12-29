@@ -1080,3 +1080,34 @@ fn settings_reject_shared_or_unsafe_categories() {
         .is_err()
     );
 }
+
+// A full history page can hide older jobs. SABnzbd counts deleted entries in it, and hrrdarr does
+// not list them, so the number of listed jobs says nothing about that.
+#[tokio::test]
+async fn a_full_history_page_is_not_a_complete_listing() {
+    let (f, url, task) = fixture().await;
+    let s = settings(url);
+    let credentials = key(KEY);
+    let client = HttpClient::new().unwrap();
+    for (entries, complete) in [(499, true), (500, false)] {
+        f.0.lock().unwrap().history = (0..entries)
+            .map(|i| {
+                let status = if i < 100 { "Deleted" } else { "Completed" };
+                history_slot(&format!("n{i}"), "Show", "tv", status, "/done", "")
+            })
+            .collect();
+        let listing = sabnzbd::refresh_listing(
+            &client.operation(Uuid::new_v4()).unwrap(),
+            &s,
+            Some(&credentials),
+            MediaDomain::Tv,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (listing.items.len(), listing.complete),
+            (entries - 100, complete)
+        );
+    }
+    task.abort();
+}

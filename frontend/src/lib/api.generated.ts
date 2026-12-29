@@ -569,7 +569,11 @@ export type DownloadFailure = { receipt_id: string, failed_at: number, manual: b
 /**
  * Searches may take this release again.
  */
-allowed: boolean, replacement: string, command_id: string | null, };
+allowed: boolean,
+/**
+ * The client stopped listing the job. Nothing says that it failed.
+ */
+vanished: boolean, replacement: string, command_id: string | null, };
 
 export type DownloadFailurePolicy = { provider_revision: number, revision: number | null, blocklist: boolean, retry: boolean, };
 

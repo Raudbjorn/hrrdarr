@@ -162,6 +162,18 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
             assert_eq!(job.storage.as_deref(), Some(storage));
             assert_eq!((job.own_folder, job.single_file), (own_folder, !own_folder));
         }
+        // A full page of finished jobs, whoever owns them, may hide an older one (#355). Active jobs
+        // do not count towards the page.
+        for (finished, active, complete) in [(29, 5, true), (30, 0, false)] {
+            let job = |id: u32, state: u32| json!({"id":100+id,"state":state,"uiTitle":"Foreign","nzbFilename":"Foreign.nzb"});
+            let mut rows: Vec<_> = (0..finished).map(|id| job(id, 20 + id % 5)).collect();
+            rows.extend((0..active).map(|id| job(50 + id, id)));
+            data.lock().unwrap()["nzbs"] = json!(rows);
+            let listing = vortex::refresh_listing(&op, &cfg, creds, domain)
+                .await
+                .unwrap();
+            assert_eq!((listing.items.len(), listing.complete), (0, complete));
+        }
         data.lock().unwrap()["nzbs"] = json!([task]);
         // Non-removal control actions are refused without touching the client.
         assert!(matches!(
