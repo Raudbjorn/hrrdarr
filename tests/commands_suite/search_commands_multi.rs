@@ -263,24 +263,48 @@ async fn multi_indexer_search_fans_out_ranks_across_indexers_and_falls_back_on_o
     for (tv, expected_winner) in [(true, &tv_1080), (false, &mv_1080)] {
         let target = json!({"media_type": if tv { "episode" } else { "movie" }, "id": 1});
         // 1) Interactive explicit multi-indexer list ranks 1080p from IdxB ahead of 720p from IdxA.
-        let (code, inter) = request(
-            &base,
-            "POST",
-            "/api/v1/search/commands",
-            json!({
-                "request_id": uuid::Uuid::new_v4(),
-                "mode": "interactive",
-                "target": target,
-                "indexers": [
-                    {"indexer_id": idx_a["id"], "indexer_revision": idx_a["revision"]},
-                    {"indexer_id": idx_b["id"], "indexer_revision": idx_b["revision"]}
-                ],
-                "client_selection": {"kind": "default"},
-                "priority": "high"
-            }),
-        )
-        .await;
+        let inter_req = uuid::Uuid::new_v4();
+        let inter_body = json!({
+            "request_id": inter_req,
+            "mode": "interactive",
+            "target": target,
+            "indexers": [
+                {"indexer_id": idx_a["id"], "indexer_revision": idx_a["revision"]},
+                {"indexer_id": idx_b["id"], "indexer_revision": idx_b["revision"]}
+            ],
+            "client_selection": {"kind": "default"},
+            "priority": "high"
+        });
+        let (code, inter) =
+            request(&base, "POST", "/api/v1/search/commands", inter_body.clone()).await;
         assert_eq!(code, 202, "{inter}");
+        // Replaying the multi-indexer request_id with identical indexers is 202; colliding
+        // with a single-indexer payload targeting primary IdxA must return 409 conflict.
+        assert_eq!(
+            request(&base, "POST", "/api/v1/search/commands", inter_body)
+                .await
+                .0,
+            202
+        );
+        assert_eq!(
+            request(
+                &base,
+                "POST",
+                "/api/v1/search/commands",
+                json!({
+                    "request_id": inter_req,
+                    "mode": "interactive",
+                    "target": target,
+                    "indexer_id": idx_a["id"],
+                    "indexer_revision": idx_a["revision"],
+                    "client_selection": {"kind": "default"},
+                    "priority": "high"
+                })
+            )
+            .await
+            .0,
+            409
+        );
         let inter_id = inter["id"].as_str().unwrap();
         assert_eq!(
             capacity_value(

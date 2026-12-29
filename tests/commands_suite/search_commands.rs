@@ -3285,3 +3285,169 @@ mod v3_releases;
 
 #[path = "search_commands_multi.rs"]
 mod multi_tests;
+
+#[tokio::test]
+async fn rejected_interactive_offers_yield_capacity_to_later_accepted_offers() {
+    let (_scratch, db, peer, base, _api, _remote, client, indexer, download) =
+        policy_fixture().await;
+    // Disallow 720p so feed offset 0 (720p) is rejected and precedes accepted offset 1 (1080p).
+    db.connect()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE quality_profile_items SET allowed=0 WHERE quality_id=5",
+            (),
+        )
+        .await
+        .unwrap();
+    let driver = capacity_driver(&db, client).await;
+    let sample = drive_search(&driver, &base, &indexer, &download, false, "interactive").await;
+    assert_eq!(sample["status"], "succeeded", "{sample}");
+    // Leave exactly one free search_offer_slot (1023 of 1024).
+    seed_search_offers(&db, 1023, 300).await;
+    let cmd = drive_search(&driver, &base, &indexer, &download, true, "interactive").await;
+    assert_eq!(cmd["status"], "succeeded", "{cmd}");
+    let results = offers(&base, &cmd["id"]).await;
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0]["decision"]["disposition"], "reject");
+    assert_eq!(results[1]["decision"]["disposition"], "accept");
+    let rejected_id = results[0]["id"].as_str().unwrap();
+    let accepted_id = results[1]["id"].as_str().unwrap();
+    assert_eq!(
+        capacity_value(
+            &db,
+            &format!("SELECT private_payload IS NULL FROM search_results WHERE id='{rejected_id}'")
+        )
+        .await,
+        1,
+        "optional rejected payload yields the last slot"
+    );
+    assert_eq!(
+        capacity_value(
+            &db,
+            &format!(
+                "SELECT private_payload IS NOT NULL FROM search_results WHERE id='{accepted_id}'"
+            )
+        )
+        .await,
+        1,
+        "mandatory accepted offer retains its payload"
+    );
+    let (code, candidate) = request(
+        &base,
+        "POST",
+        &format!("/api/v1/search/results/{accepted_id}/grab"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 202, "{candidate}");
+    drive_grab(&db, &driver).await;
+    assert_eq!(
+        command_row(&base, &cmd["id"]).await["selected_candidate_status"],
+        "observed"
+    );
+    assert_eq!(*peer.adds.lock().unwrap(), [hash(true, true)]);
+}
+
+#[tokio::test]
+async fn overridden_grab_revalidates_tags_and_target_identity_before_dispatch() {
+    let (_scratch, db, peer, base, _api, _remote, client, indexer, download) =
+        policy_fixture().await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE quality_profile_items SET allowed=0 WHERE quality_id=5;
+             INSERT INTO series(id,tvdb_id,title,path) VALUES(2,102,'Beacon','/owned-fictional-beacon');
+             INSERT INTO seasons(series_id,number) VALUES(2,1);
+             INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)
+               VALUES(2,2,1,1,'Beacon Pilot',45,'2020-01-01 00:00:00');
+             INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)
+               VALUES('tv',2,1,'standard',0);
+             INSERT INTO tags(id,media_type,label) VALUES(1,'tv','restricted');",
+        )
+        .await
+        .unwrap();
+    let driver = capacity_driver(&db, client).await;
+
+    // Case A: target override grabbed while untagged, then indexer gains a tag Series 2 lacks.
+    let cmd_a = drive_search(&driver, &base, &indexer, &download, true, "interactive").await;
+    let res_a = offers(&base, &cmd_a["id"]).await;
+    assert_eq!(res_a[0]["decision"]["disposition"], "reject");
+    let (code, cand_a) = request(
+        &base,
+        "POST",
+        &format!(
+            "/api/v1/search/results/{}/grab",
+            res_a[0]["id"].as_str().unwrap()
+        ),
+        json!({"target":{"media_type":"tv","series_id":2,"episode_ids":[2]},"quality_id":3}),
+    )
+    .await;
+    assert_eq!(code, 202, "{cand_a}");
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) VALUES('{}','tv',1);
+             UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL;",
+            indexer["id"].as_str().unwrap()
+        ))
+        .await
+        .unwrap();
+    assert!(driver.step().await.unwrap());
+    let (_, after_a) = request(
+        &base,
+        "GET",
+        &format!("/api/v1/rss/candidates/{}", cand_a["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(after_a["status"], "rejected", "{after_a}");
+    assert_eq!(after_a["error_code"], "target_changed", "{after_a}");
+
+    // Case B: quality-only override (`target` omitted), then captured series title mutates before dispatch.
+    db.connect()
+        .await
+        .unwrap()
+        .execute("DELETE FROM provider_scope_tags", ())
+        .await
+        .unwrap();
+    let cmd_b = drive_search(&driver, &base, &indexer, &download, true, "interactive").await;
+    let res_b = offers(&base, &cmd_b["id"]).await;
+    assert_eq!(res_b[0]["decision"]["disposition"], "reject");
+    let (code, cand_b) = request(
+        &base,
+        "POST",
+        &format!(
+            "/api/v1/search/results/{}/grab",
+            res_b[0]["id"].as_str().unwrap()
+        ),
+        json!({"quality_id":3}),
+    )
+    .await;
+    assert_eq!(code, 202, "{cand_b}");
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE series SET title='Renamed Before Dispatch' WHERE id=1;
+             UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL;",
+        )
+        .await
+        .unwrap();
+    assert!(driver.step().await.unwrap());
+    let (_, after_b) = request(
+        &base,
+        "GET",
+        &format!("/api/v1/rss/candidates/{}", cand_b["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(after_b["status"], "rejected", "{after_b}");
+    assert_eq!(after_b["error_code"], "target_changed", "{after_b}");
+    assert!(
+        peer.adds.lock().unwrap().is_empty(),
+        "neither invalidated override may submit"
+    );
+}

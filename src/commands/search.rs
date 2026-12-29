@@ -390,10 +390,40 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
                 .await?;
             if let Some(row) = row {
                 let candidate_indexer = uuid(row.get::<String>(0)?)?;
-                let has_override = row.get::<Option<String>>(1)?.is_some();
-                if has_override {
+                let override_raw = row.get::<Option<String>>(1)?;
+                if let Some(raw) = override_raw {
                     if mode != SearchMode::Interactive {
                         return Err(conflict());
+                    }
+                    let spec: InteractiveGrabOverride = serde_json::from_str(&raw)
+                        .map_err(|_| Error(StatusCode::CONFLICT, "target_changed"))?;
+                    let command = read(c, command_id).await?;
+                    multi::validate_grab_override(c, command.source.media_type, &spec)
+                        .await
+                        .map_err(|_| Error(StatusCode::CONFLICT, "target_changed"))?;
+                    let map_tag = |e: Error| {
+                        if e.1 == "tag_mismatch" {
+                            Error(StatusCode::CONFLICT, "target_changed")
+                        } else {
+                            e
+                        }
+                    };
+                    if let Some(overridden) = &spec.target {
+                        let target_ref = match overridden {
+                            crate::search::ReleaseTarget::Tv { episode_ids, .. } => {
+                                MediaTarget::Episode(episode_ids[0])
+                            }
+                            crate::search::ReleaseTarget::Movies { movie_id } => {
+                                MediaTarget::Movie(*movie_id)
+                            }
+                        };
+                        require_tags(c, candidate_indexer, &target_ref)
+                            .await
+                            .map_err(map_tag)?;
+                    } else {
+                        check_identity_for_indexer(c, &command, Some(candidate_indexer))
+                            .await
+                            .map_err(map_tag)?;
                     }
                     return Ok(SearchContext::InteractiveOverride(id));
                 }
@@ -848,6 +878,7 @@ pub(crate) async fn admit(
                 if existing.mode != input.mode
                     || existing.target != input.target
                     || !same_source(&existing, source)
+                    || multi::command_sources(&tx, &existing).await?.len() != 1
                     || existing.priority.number() != input.priority.number()
                 {
                     return Err(conflict());
@@ -2832,25 +2863,55 @@ async fn publish_fetched(
                 (None, None) => a.original_order.cmp(&b.original_order),
             });
         }
+        let mut remaining_mandatory_slots: i64 = rows_to_insert
+            .iter()
+            .filter(|r| r.mandatory_payload && r.payload.is_some())
+            .count() as i64;
+        let mut remaining_mandatory_bytes: i64 = rows_to_insert
+            .iter()
+            .filter(|r| r.mandatory_payload)
+            .filter_map(|r| r.payload.as_ref().map(|b| b.len() as i64))
+            .sum();
         let mut count = 0i64;
         for row in rows_to_insert {
             let mut payload = row.payload;
             if let Some(bytes) = &payload {
-                let full = tx
-                    .query(
-                        "SELECT (SELECT count(*) FROM search_offer_slots)>=1024 OR bytes+?>16777216 FROM release_payload_usage",
-                        [bytes.len() as i64],
-                    )
-                    .await?
-                    .next()
-                    .await?
-                    .ok_or_else(bad)?
-                    .get::<bool>(0)?;
-                if full {
-                    if row.mandatory_payload {
+                let len = bytes.len() as i64;
+                if row.mandatory_payload {
+                    let full = tx
+                        .query(
+                            "SELECT (SELECT count(*) FROM search_offer_slots)>=1024 OR bytes+?>16777216 FROM release_payload_usage",
+                            [len],
+                        )
+                        .await?
+                        .next()
+                        .await?
+                        .ok_or_else(bad)?
+                        .get::<bool>(0)?;
+                    if full {
                         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "candidate_limit"));
                     }
-                    payload = None;
+                    remaining_mandatory_slots -= 1;
+                    remaining_mandatory_bytes -= len;
+                } else {
+                    // Optional rejected interactive payloads persist only when both slot and
+                    // byte headroom remain after reserving capacity for remaining mandatory offers.
+                    let full = tx
+                        .query(
+                            "SELECT (SELECT count(*) FROM search_offer_slots)+?1>=1024 OR bytes+?2>16777216 FROM release_payload_usage",
+                            params![
+                                remaining_mandatory_slots,
+                                len.saturating_add(remaining_mandatory_bytes)
+                            ],
+                        )
+                        .await?
+                        .next()
+                        .await?
+                        .ok_or_else(bad)?
+                        .get::<bool>(0)?;
+                    if full {
+                        payload = None;
+                    }
                 }
             }
             tx.execute(
