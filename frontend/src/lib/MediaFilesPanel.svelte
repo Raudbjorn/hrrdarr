@@ -67,7 +67,7 @@
             : 'Finish or reconcile the retained file edit before changing its library owner.';
           return;
         }
-        ++epoch; clearTimeout(seriesDeleteTimer); owner = { ...next }; offset = 0; page = null; catalogs = null; selected = []; inspected = null;
+        ++epoch; clearTimeout(seriesDeleteTimer); ++seriesDeletePollGen; owner = { ...next }; offset = 0; page = null; catalogs = null; selected = []; inspected = null;
         loading = false; preparing = false; confirming = null; confirmingSeriesDelete = null; seriesDeleteCommand = null; seriesDeleteBusy = false; clearDraft(); error = ''; notice = ''; contextError = ''; seenDiscard = version;
         wasActive = shown; if (shown) void load(); return;
       }
@@ -269,12 +269,16 @@
   function cancelSeriesDelete() {
     if (!seriesDeleteBusy) { confirmingSeriesDelete = null; notice = 'Series file deletion cancelled; nothing was changed.'; }
   }
+  let seriesDeletePollGen = 0;
   async function pollSeriesDelete(commandId: string, captured: Owner, token: number) {
+    clearTimeout(seriesDeleteTimer);
+    const pollGen = ++seriesDeletePollGen;
     const result = await getSeriesFileDeleteCommand(commandId);
-    if (!current(token, captured)) return;
+    if (!current(token, captured) || pollGen !== seriesDeletePollGen) return;
     if (!result.ok) { error = `Could not check series file deletion status: ${result.error}`; return; }
     seriesDeleteCommand = result.data;
     if (['queued', 'running', 'retry_wait'].includes(result.data.status)) {
+      clearTimeout(seriesDeleteTimer);
       seriesDeleteTimer = setTimeout(() => { void pollSeriesDelete(commandId, captured, token); }, 1500);
       return;
     }
@@ -285,6 +289,7 @@
       await load();
       if (current(epoch, captured) && !error) notice = `Deleted ${result.data.files_deleted} series ${result.data.files_deleted === 1 ? 'file' : 'files'}. Series, seasons and episodes were kept.`;
     } else {
+      notice = '';
       error = `Series file deletion ${result.data.status}${result.data.error_code ? ` (${result.data.error_code})` : ''}.`;
     }
   }
@@ -297,6 +302,7 @@
       return;
     }
     const captured = { ...request.owner }, token = ++epoch;
+    clearTimeout(seriesDeleteTimer); ++seriesDeletePollGen;
     seriesDeleteBusy = true; error = ''; notice = '';
     const result = await createSeriesFileDeleteCommand({ series_id: captured.id, priority: 'normal' });
     if (!current(token, captured)) { seriesDeleteBusy = false; confirmingSeriesDelete = null; return; }
@@ -306,8 +312,9 @@
       return;
     }
     seriesDeleteCommand = result.data;
-    notice = `Series file deletion ${result.data.status} (command ${result.data.id}).`;
     if (['queued', 'running', 'retry_wait'].includes(result.data.status)) {
+      notice = `Series file deletion ${result.data.status} (command ${result.data.id}).`;
+      clearTimeout(seriesDeleteTimer);
       seriesDeleteTimer = setTimeout(() => { void pollSeriesDelete(result.data.id, captured, token); }, 1000);
     } else if (result.data.status === 'succeeded') {
       notice = `Deleted ${result.data.files_deleted} series ${result.data.files_deleted === 1 ? 'file' : 'files'}. Series, seasons and episodes were kept.`;
@@ -315,6 +322,9 @@
       ondeleted(captured);
       await load();
       if (current(epoch, captured) && !error) notice = `Deleted ${result.data.files_deleted} series ${result.data.files_deleted === 1 ? 'file' : 'files'}. Series, seasons and episodes were kept.`;
+    } else {
+      notice = '';
+      error = `Series file deletion ${result.data.status}${result.data.error_code ? ` (${result.data.error_code})` : ''}.`;
     }
   }
   function shownValue(files: MediaFileResource[], field: Field) {
@@ -341,7 +351,7 @@
     return catalogs?.qualities.find(choice => choice.value === file.quality!.quality_id)?.label ?? `Unrecognized quality ${file.quality.quality_id}`;
   }
   const languageLabel = (ids: number[] | null) => ids === null ? 'Unknown' : ids.length === 0 ? 'Known empty' : ids.map(id => catalogs?.languages.find(choice => choice.value === id)?.label ?? `Unrecognized language ${id}`).join(', ');
-  onDestroy(() => { alive = false; ++epoch; clearTimeout(seriesDeleteTimer); });
+  onDestroy(() => { alive = false; ++epoch; ++seriesDeletePollGen; clearTimeout(seriesDeleteTimer); });
 </script>
 
 <svelte:window onbeforeunload={event => { if (dirty || busy || uncertain || deleting) { event.preventDefault(); event.returnValue = ''; } }} />

@@ -46,7 +46,7 @@
   import SetupWizard from './lib/SetupWizard.svelte';
   import NotFound from './lib/NotFound.svelte';
   import { targetLabel as namedTarget } from './lib/target-label';
-  import { parseHash, hashFor, importRootHash, libraryHash, matchesTitleSlug, slugHash, titleSlug, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
+  import { parseHash, hashFor, importRootHash, libraryHash, matchesTitleSlug, permalinkHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
   import type { CollectionMovie, MovieCollection, QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
   import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, EPISODE_PAGE_SIZE, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
@@ -945,9 +945,8 @@
           disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
       {/if}
       {#if selected && !detailLoading}
-        {@const itemSlug = titleSlug(selected.title, domain === 'tv' ? selected.tvdb_id : selected.tmdb_id)}
         <h2>{selected.title}</h2>
-        <p class="path">{selected.path}{#if itemSlug}{' · '}<a href={slugHash(domain, itemSlug)}>Permalink</a>{/if}</p>
+        <p class="path">{selected.path}{' · '}<a href={permalinkHash(selected)}>Permalink</a></p>
         <p>{selected.statistics.file_count} associated {selected.statistics.file_count===1?'file':'files'} · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
         <div class="detail-tabs" role="tablist" aria-label="Title views">
           <button type="button" role="tab" aria-selected={detailTab === 'overview'} onclick={() => { detailTab = 'overview'; }}>Overview</button>

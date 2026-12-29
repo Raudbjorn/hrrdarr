@@ -27,6 +27,7 @@
   let entries = $state<ManualImportEntry[]>([]), observations = $state<Record<string,Observation>>({});
   let commands = $state<Record<string,CommandObservation>>({}), selected = $state<string[]>([]);
   let draftTarget = $state<MediaTarget|null>(null), draftOwner = $state<ManualImportOwner|null>(null), draftLabel = $state('');
+  let draftTargetHasFile = $state(false), draftEpisodes = $state<Episode[]>([]);
   let source = $state(''), destination = $state(''), mode = $state<Mode>('copy'), priority = $state<CommandPriority>('normal');
   let keptTarget = $state(''), busy = $state(false), checking = $state(false), ready = $state(false);
   let readError = $state('');
@@ -36,9 +37,16 @@
   let extraEpisodeIds = $state<number[]>([]), replaceExisting = $state(false);
   let catalogs = $state.raw<FileMetadataCatalogs|null>(null), catalogError = $state('');
   const draftDomain = $derived(draftTarget?.media_type === 'movie' ? 'movies' : 'tv');
-  const otherEpisodes = $derived(draftTarget?.media_type === 'episode' ? episodes.filter(e => e.id !== draftTarget!.id) : []);
+  const matchingEpisodes = $derived(
+    draftTarget?.media_type === 'episode' && draftOwner?.domain === 'tv'
+      ? (owner?.domain === 'tv' && owner.id === draftOwner.id
+          ? episodes.filter(e => e.series_id === draftOwner!.id)
+          : draftEpisodes)
+      : []
+  );
+  const otherEpisodes = $derived(draftTarget?.media_type === 'episode' ? matchingEpisodes.filter(e => e.id !== draftTarget!.id) : []);
   const selectedEpisodeIds = $derived(draftTarget?.media_type === 'episode' ? [draftTarget.id, ...extraEpisodeIds.filter(id => id !== draftTarget!.id)] : []);
-  const anySelectedHasFile = $derived(targetHasFile || extraEpisodeIds.some(id => episodes.find(e => e.id === id)?.has_file));
+  const anySelectedHasFile = $derived(draftTargetHasFile || extraEpisodeIds.some(id => matchingEpisodes.find(e => e.id === id)?.has_file));
   $effect(() => {
     if (!active || !draftTarget) return;
     const domain = draftDomain;
@@ -73,6 +81,14 @@
     if (ready && target && !busy && (!draftTarget || (!source && !destination && incomingKey!==draftKey))) captureTarget();
   });
   $effect(() => {
+    if (draftTarget && incomingKey === draftKey) draftTargetHasFile = targetHasFile;
+  });
+  $effect(() => {
+    if (draftTarget?.media_type === 'episode' && draftOwner?.domain === 'tv' && owner?.domain === 'tv' && owner.id === draftOwner.id) {
+      draftEpisodes = episodes.filter(e => e.series_id === draftOwner!.id);
+    }
+  });
+  $effect(() => {
     if (!ready) return;
     const visible = active;
     untrack(() => {
@@ -91,6 +107,8 @@
   function captureTarget() {
     if (!target || busy) return;
     draftTarget = {...target}; draftOwner = owner ? {...owner} : null; draftLabel = label;
+    draftTargetHasFile = targetHasFile;
+    draftEpisodes = target.media_type === 'episode' && owner?.domain === 'tv' ? episodes.filter(e => e.series_id === owner.id) : [];
     quality=''; languages=[]; extraEpisodeIds=[]; replaceExisting=false; source = ''; destination = ''; mode = 'copy'; keptTarget = '';
   }
   function discardAndChange() {
@@ -283,7 +301,7 @@
     const valid=validateManualImportOperation(created.data,response.data);
     if (!valid.ok || response.data.status!=='preview' || entries.some(e=>e.operationId===created.data.operationId)) {error=valid.ok?'Preview response did not identify a new unexecuted operation.':valid.error;schedule();return;}
     save([...entries,created.data]); acceptOperation(created.data,response.data,false,null);
-    selected=[...selected,created.data.operationId]; quality='';languages=[];extraEpisodeIds=[];replaceExisting=false;source='';destination='';mode='copy';draftTarget=null;keptTarget='';
+    selected=[...selected,created.data.operationId]; quality='';languages=[];extraEpisodeIds=[];replaceExisting=false;source='';destination='';mode='copy';draftTarget=null;draftTargetHasFile=false;draftEpisodes=[];keptTarget='';
     notice='Preview added. Review its captured paths and mode before authorizing execution or queueing.';
     await check();
   }
@@ -381,6 +399,15 @@
     if(!save(entries.filter(row=>row.operationId!==e.operationId),false))return;
     invalidate([e.operationId]);dropViews(e);
     selected=selected.filter(id=>id!==e.operationId);draftTarget={...e.request.target};draftOwner=e.owner;draftLabel=e.label;
+    const sameTarget=!!target && target.media_type===e.request.target.media_type && target.id===e.request.target.id;
+    const scopedEpisodes=e.request.target.media_type==='episode' && e.owner?.domain==='tv' && owner?.domain==='tv' && owner.id===e.owner.id
+      ? episodes.filter(ep=>ep.series_id===e.owner!.id) : [];
+    draftEpisodes=scopedEpisodes;
+    draftTargetHasFile=sameTarget
+      ? targetHasFile
+      : e.request.target.media_type==='episode'
+        ? (scopedEpisodes.find(ep=>ep.id===e.request.target.id)?.has_file ?? e.request.replace === true)
+        : e.request.replace === true;
     quality=e.request.quality_id?.toString() ?? '';languages=[...(e.request.languages ?? [])];
     extraEpisodeIds=(e.request.episode_ids ?? []).filter(id=>id!==e.request.target.id);
     replaceExisting=e.request.replace === true;

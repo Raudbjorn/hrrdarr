@@ -40,8 +40,11 @@ const state = {
   simklAuth: { state: 'none', method: 'device', server_time: 1000, session: null },
   malCompleted: [],
   listRuns: {
-    [simklId]: [{ id: runId, list_id: simklId, origin: 'manual', status: 'failed', error_code: 'interrupted', created_at: 100, started_at: 100, completed_at: 105, fetched: 12, added: 3, existing: 4, excluded: 0, unresolved: 0, failed: 0, error: 'interrupted' }],
+    [simklId]: [{ id: runId, list_id: simklId, origin: 'manual', status: 'failed', error_code: 'interrupted', created_at: 100, started_at: 100, completed_at: 105, fetched: true, items_fetched: 12, added: 3, existing: 4, excluded: 0, unresolved: 0, failed: 0, pending: 5, error: 'interrupted' }],
     [malId]: [],
+  },
+  listItems: {
+    [simklId]: [{ key: 'tv:81189', title: 'Breaking Bad', year: 2008, tvdb_id: 81189, tmdb_id: null, imdb_id: 'tt0903747', state: 'added', error_code: null, search_status: 'admitted', search_error_code: null, search_progress: 'admitted', search_targets_total: 2, search_targets_admitted: 2, search_commands_admitted: 2 }],
   },
   resumedRuns: [],
   cleanupState: {
@@ -127,10 +130,15 @@ await withMockApp('settings-providers', () => launchChromium(), ({ route, req, u
   if (pathname === '/api/v1/importlist/exclusions') return fulfillJson(route, emptyPage(50));
   const listRuns = pathname.match(/^\/api\/v1\/importlist\/([0-9a-f-]+)\/runs$/);
   if (listRuns && method === 'GET') return fulfillJson(route, { items: state.listRuns[listRuns[1]] ?? [] });
+  const listItems = pathname.match(/^\/api\/v1\/importlist\/([0-9a-f-]+)\/items$/);
+  if (listItems && method === 'GET') {
+    const items = state.listItems[listItems[1]] ?? [];
+    return fulfillJson(route, { items, total: items.length, limit: 25, offset: 0 });
+  }
   const listResume = pathname.match(/^\/api\/v1\/importlist\/([0-9a-f-]+)\/runs\/([0-9a-f-]+)\/resume$/);
   if (listResume && method === 'POST') {
     state.resumedRuns.push({ listId: listResume[1], runId: listResume[2] });
-    const updated = { id: listResume[2], list_id: listResume[1], origin: 'manual', status: 'succeeded', error_code: null, created_at: 100, started_at: 100, completed_at: 120, fetched: 12, added: 5, existing: 7, excluded: 0, unresolved: 0, failed: 0, error: null };
+    const updated = { id: listResume[2], list_id: listResume[1], origin: 'manual', status: 'succeeded', error_code: null, created_at: 100, started_at: 100, completed_at: 120, fetched: true, items_fetched: 12, added: 5, existing: 7, excluded: 0, unresolved: 0, failed: 0, pending: 0, error: null };
     state.listRuns[listResume[1]] = [updated];
     return fulfillJson(route, updated, 202);
   }
@@ -285,9 +293,12 @@ await withMockApp('settings-providers', () => launchChromium(), ({ route, req, u
   await lists.getByText('SIMKL-42', { exact: true }).waitFor();
   await lists.getByRole('button', { name: 'Check approval now', exact: true }).click();
   await lists.getByText('Connected with Simkl. Syncs now use this authorization.').waitFor();
-  // Resume interrupted sync run & verify search progress updates
+  // Resume interrupted sync run & verify resumed status + search progress readback
   await lists.getByRole('button', { name: 'Resume interrupted sync Simkl Watchlist', exact: true }).click();
+  await lists.getByRole('status', { name: 'Sync status Simkl Watchlist', exact: true }).filter({ hasText: 'fetched 12, added 5, already in library 7' }).waitFor();
   assert.equal(state.resumedRuns.length, 1);
+  await lists.getByRole('button', { name: 'Items Simkl Watchlist', exact: true }).click();
+  await lists.getByRole('group', { name: 'Items for Simkl Watchlist', exact: true }).getByText('Search submitted (2 of 2 targets, 2 searches queued). Check Activity for results.').waitFor();
   // Cleanup preview + explicit consent in both TV (Simkl) and Movies (MAL)
   for (const [listName, modeVal] of [['Simkl Watchlist', 'unmonitor'], ['MAL Movies', 'remove_keep_files']]) {
     await lists.getByRole('button', { name: `Cleanup ${listName}`, exact: true }).click();

@@ -242,7 +242,7 @@
       else if(found.kind==='not_applied'&&found.item)notice=`The notification name "${target.name}" is already in use. Your draft is kept; choose another name before saving.`;
       else notice=`No saved notification is named "${target.name}". Your draft is kept; review it and save again.`;
     }else if(target.kind==='update'){
-      if(found.kind==='not_applied'){editing=found.item;notice=`Saved notification "${target.name}" is unchanged. Your edits are kept; review them and save again.`;}
+      if(found.kind==='not_applied'){if(draft)editing=found.item;notice=draft?`Saved notification "${target.name}" is unchanged. Your edits are kept; review them and save again.`:`Saved notification "${target.name}" is unchanged. Review the saved notifications before editing again.`;}
       else notice=found.kind==='missing'?`Notification "${target.name}" no longer exists.`:`Notification "${found.item?.name??target.name}" has a newer saved revision. We can’t confirm your changes were saved.`;
     }else notice=found.kind==='applied'?`Notification "${target.name}" was deleted.`:`Notification "${target.name}" still exists; it was not deleted.`;
   }
@@ -370,9 +370,20 @@
       });
       if(!alive)return;
       if(!r.ok){
+        const message=`Stopped after ${updated} of ${selectedNotifications.length} notifications (${item.name}): ${r.error}`;
+        if(r.code==='notification_revision_conflict'){
+          const target:PendingWrite={kind:'update',id:item.id,revision:item.revision,name:item.name};
+          pending=target;write='conflict';error=message;
+          await load(target);
+          return;
+        }
+        if(uncertainFailure(r)){
+          pending={kind:'update',id:item.id,revision:item.revision,name:item.name};
+          write='uncertain';error=message;
+          return;
+        }
         write='idle';
-        error=`Stopped after ${updated} of ${selectedNotifications.length} notifications (${item.name}): ${r.error}`;
-        if(uncertainFailure(r))pending={kind:'update',id:item.id,revision:item.revision,name:item.name};
+        error=message;
         await load();
         return;
       }

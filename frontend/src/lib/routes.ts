@@ -186,14 +186,44 @@ export function slugHash(domain: MediaDomain, slug: string): string {
   return `#/${domain === 'tv' ? 'series' : 'movies'}/${slug}`;
 }
 
+/**
+ * Generates a Permalink hash that is guaranteed to round-trip cleanly through `parseHash`.
+ * Uses `#/series/:slug` or `#/movies/:slug` when it resolves back to `detail-slug` for the same domain
+ * (disambiguating numeric/reserved/scientific slugs such as "1917", "Scans", or external-ID fallbacks),
+ * otherwise falls back to the canonical numeric `libraryHash`.
+ */
+export function permalinkHash(
+  item: { id: number; media_type: MediaDomain; title: string; year?: number | null; tvdb_id?: number | null; tmdb_id?: number | null },
+): string {
+  const external = item.media_type === 'tv' ? item.tvdb_id : item.tmdb_id;
+  const base = titleSlug(item.title, external);
+  const prefix = item.media_type === 'tv' ? 'series' : 'movie';
+  const candidates = base
+    ? [base, ...(item.year != null ? [`${base}-${item.year}`] : []), `${prefix}-${base}`]
+    : [];
+  for (const slug of candidates) {
+    const hash = slugHash(item.media_type, slug);
+    const parsed = parseHash(hash);
+    if (parsed.kind === 'detail-slug' && parsed.domain === item.media_type && parsed.slug === slug) {
+      return hash;
+    }
+  }
+  return libraryHash(item.media_type, item.id);
+}
+
 export function matchesTitleSlug(
   item: { media_type: MediaDomain; title: string; year?: number | null; tvdb_id?: number | null; tmdb_id?: number | null },
   slug: string,
 ): boolean {
   const external = item.media_type === 'tv' ? item.tvdb_id : item.tmdb_id;
-  if (titleSlug(item.title, external) === slug) return true;
-  if (item.year != null && titleSlug(`${item.title} ${item.year}`, external) === slug) return true;
-  return external != null && String(external) === slug;
+  const base = titleSlug(item.title, external);
+  const prefix = item.media_type === 'tv' ? 'series' : 'movie';
+  if (base && (slug === base || slug === `${prefix}-${base}`)) return true;
+  if (item.year != null) {
+    const withYear = titleSlug(`${item.title} ${item.year}`, external);
+    if (withYear && (slug === withYear || slug === `${prefix}-${withYear}`)) return true;
+  }
+  return external != null && (String(external) === slug || `${prefix}-${external}` === slug);
 }
 
 export const importRootHash = (domain: MediaDomain, id: number) => `${hashFor('import-existing')}/${domain}/${id}`;

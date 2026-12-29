@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {parseHash,hashFor,scanHash,slugHash,titleSlug,matchesTitleSlug,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
+import {parseHash,hashFor,libraryHash,scanHash,slugHash,permalinkHash,titleSlug,matchesTitleSlug,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
 
 // Movie discovery is addressable independently of the current library.
 // System status is a directly addressable view, separate from health diagnostics.
@@ -171,4 +171,28 @@ test('slug routes parse series and movie slugs while keeping reserved and invali
   assert.equal(matchesTitleSlug({media_type:'tv',title:'Breaking Bad',year:2008,tvdb_id:81189},'breaking-bad'),true);
   assert.equal(matchesTitleSlug({media_type:'movies',title:'The Matrix',year:1999,tmdb_id:603},'the-matrix-1999'),true);
   assert.equal(matchesTitleSlug({media_type:'movies',title:'The Matrix',year:1999,tmdb_id:603},'dune'),false);
+});
+
+test('permalinkHash round-trips numeric, non-ASCII, and reserved titles without misrouting',()=>{
+  const cases=[
+    {item:{id:7,media_type:'movies',title:'1917',year:2019,tmdb_id:530915},expected:'#/movies/movie-1917',slug:'movie-1917'},
+    {item:{id:8,media_type:'movies',title:'300',year:2006,tmdb_id:1271},expected:'#/movies/movie-300',slug:'movie-300'},
+    {item:{id:9,media_type:'movies',title:'日本語',year:2021,tmdb_id:456},expected:'#/movies/movie-456',slug:'movie-456'},
+    {item:{id:10,media_type:'movies',title:'Scans',year:2020,tmdb_id:789},expected:'#/movies/scans-2020',slug:'scans-2020'},
+    {item:{id:11,media_type:'movies',title:'Scans',year:null,tmdb_id:790},expected:'#/movies/movie-scans',slug:'movie-scans'},
+    {item:{id:12,media_type:'tv',title:'Scans',year:null,tvdb_id:791},expected:'#/series/series-scans',slug:'series-scans'},
+    {item:{id:13,media_type:'movies',title:'1e2',year:null,tmdb_id:792},expected:'#/movies/movie-1e2',slug:'movie-1e2'},
+    {item:{id:1,media_type:'tv',title:'Breaking Bad',year:2008,tvdb_id:81189},expected:'#/series/breaking-bad',slug:'breaking-bad'},
+    {item:{id:2,media_type:'tv',title:'24',year:2001,tvdb_id:76290},expected:'#/series/24',slug:'24'},
+    {item:{id:3,media_type:'movies',title:'The Matrix',year:1999,tmdb_id:603},expected:'#/movies/the-matrix',slug:'the-matrix'},
+  ];
+  for(const {item,expected,slug} of cases){
+    const hash=permalinkHash(item);
+    assert.equal(hash,expected);
+    assert.deepEqual(parseHash(hash),{kind:'detail-slug',domain:item.media_type,slug});
+    assert.equal(matchesTitleSlug(item,slug),true);
+  }
+  const noIdNonAscii={id:14,media_type:'movies',title:'日本語',year:null,tmdb_id:null};
+  assert.equal(permalinkHash(noIdNonAscii),libraryHash('movies',14));
+  assert.deepEqual(parseHash(permalinkHash(noIdNonAscii)),{kind:'detail',domain:'movies',id:14});
 });
