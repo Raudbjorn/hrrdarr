@@ -622,7 +622,11 @@ async fn membership_page(
             .map(wire_id)
             .collect::<Result<Vec<_>>>()?;
         let wire = wire_id(item.id)?;
-        let external = item.tvdb_id.or(item.tmdb_id);
+        let external = if app.is_tv() {
+            item.tvdb_id
+        } else {
+            item.tmdb_id
+        };
         let images = build_images(
             app,
             wire,

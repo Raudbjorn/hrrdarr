@@ -42,8 +42,12 @@ async fn series_and_movie_images_array_and_resized_local_and_remote_covers() -> 
     )
     .await?;
     c.execute(
-        "INSERT INTO series(id,tvdb_id,title,year,path) VALUES(7,7001,'Signal',2022,?),(8,7002,'Empty',2023,?)",
-        libsql::params![show_dir.to_str().unwrap(), tv_root.join("Empty").to_str().unwrap()],
+        "INSERT INTO series(id,tvdb_id,tmdb_id,title,year,path) VALUES(7,7001,NULL,'Signal',2022,?),(8,7002,NULL,'Empty',2023,?),(9,NULL,7001,'TmdbCollision',2024,?)",
+        libsql::params![
+            show_dir.to_str().unwrap(),
+            tv_root.join("Empty").to_str().unwrap(),
+            tv_root.join("TmdbCollision").to_str().unwrap()
+        ],
     )
     .await?;
     c.execute_batch(
@@ -169,9 +173,23 @@ async fn series_and_movie_images_array_and_resized_local_and_remote_covers() -> 
     );
     assert_eq!(series_with_season["seasons"][1]["images"], json!([]));
 
-    // Title without artwork sources still exposes an empty `images` array.
-    let empty_series = response(&client, &format!("{host}/sonarr/api/v3/series/8"), 200).await;
+    // Title without artwork sources still exposes an empty `images` array, and a TV series with
+    // `tvdb_id = NULL` and `tmdb_id` matching another series's `tvdb_id` never borrows its artwork.
+    let all_series = response(&client, &format!("{host}/sonarr/api/v3/series"), 200).await;
+    let empty_series = all_series
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == 8)
+        .unwrap();
     assert_eq!(empty_series["images"], json!([]));
+    let collision_series = all_series
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == 9)
+        .unwrap();
+    assert_eq!(collision_series["images"], json!([]));
 
     // Round-trip PUT with populated `images` succeeds cleanly (READ_ONLY ignores `images`).
     let mut edited_series = series_no_season.clone();

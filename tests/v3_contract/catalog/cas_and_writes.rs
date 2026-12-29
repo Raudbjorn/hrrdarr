@@ -288,29 +288,37 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
             .get(0)?;
         assert_eq!(rev_after, rev_before + 1);
 
-        // Symbolic chmod + second valid fileDate + clearing chownGroup via "".
-        let symbolic = write(
+        // Numeric GID + second valid octal mode & fileDate, then clearing chownGroup via "".
+        let numeric_gid = write(
             client.put(&put),
             json!({
-                "chmodFolder": "u=rwx,g=rx,o=rx",
-                "chownGroup": "",
+                "chmodFolder": "750",
+                "chownGroup": "1000",
                 "fileDate": valid_dates[1]
             }),
             200,
         )
         .await;
-        assert_eq!(symbolic["chmodFolder"], "u=rwx,g=rx,o=rx");
-        assert_eq!(symbolic["chownGroup"], "");
-        assert_eq!(symbolic["fileDate"], valid_dates[1]);
+        assert_eq!(numeric_gid["chmodFolder"], "750");
+        assert_eq!(numeric_gid["chownGroup"], "1000");
+        assert_eq!(numeric_gid["fileDate"], valid_dates[1]);
 
-        // Cross-domain fileDate, bad chmodFolder, and unsafe chownGroup are rejected with 400.
+        let cleared_group = write(client.put(&put), json!({"chownGroup": ""}), 200).await;
+        assert_eq!(cleared_group["chownGroup"], "");
+
+        // Cross-domain fileDate, non-octal/symbolic chmodFolder, and unsafe chownGroup are rejected with 400.
         for bad in [
             json!({"fileDate": wrong_date}),
             json!({"fileDate": "bogus"}),
+            json!({"chmodFolder": "u=rwx,g=rx,o=rx"}),
             json!({"chmodFolder": "999"}),
             json!({"chmodFolder": "755;rm"}),
             json!({"chownGroup": "-bad"}),
             json!({"chownGroup": "bad/group"}),
+            json!({"chownGroup": "bad$group"}),
+            json!({"chownGroup": "bad;group"}),
+            json!({"chownGroup": "user@host"}),
+            json!({"chownGroup": "99999999999"}),
         ] {
             write(client.put(&put), bad, 400).await;
         }
@@ -388,7 +396,8 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
                 .is_none()
         );
 
-        // NUL byte or oversized sceneName rejected with 400.
+        // Whitespace-only, NUL byte, or oversized sceneName rejected with 400.
+        write(client.put(&f10), json!({"id":10,"sceneName":"   "}), 400).await;
         write(
             client.put(&f10),
             json!({"id":10,"sceneName":"bad\0name"}),

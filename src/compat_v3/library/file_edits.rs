@@ -11,7 +11,9 @@ fn parse_scene_name(value: Value) -> Result<Option<String>> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) if s.is_empty() => Ok(None),
-        Value::String(s) if s.len() <= 4096 && !s.contains('\0') => Ok(Some(s)),
+        Value::String(s) if s.len() <= 4096 && !s.contains('\0') && !s.trim().is_empty() => {
+            Ok(Some(s))
+        }
         _ => Err(invalid()),
     }
 }

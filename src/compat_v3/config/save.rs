@@ -134,46 +134,25 @@ pub(super) async fn update(
 }
 
 fn valid_chmod_folder(mode: &str) -> bool {
-    if mode.is_empty() || mode.len() > 64 || !mode.is_ascii() || mode.contains('\0') {
+    (3..=4).contains(&mode.len()) && mode.bytes().all(|b| matches!(b, b'0'..=b'7'))
+}
+
+fn valid_chown_group_name(s: &str) -> bool {
+    if s.is_empty() || s.len() > 256 || s.starts_with('-') {
         return false;
     }
-    if (3..=4).contains(&mode.len()) && mode.bytes().all(|b| matches!(b, b'0'..=b'7')) {
-        return true;
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<u32>().is_ok();
     }
-    // Accept POSIX symbolic chmod clauses (e.g. `u=rwx,g=rx,o=rx` or `a+rX`).
-    mode.split(',').all(|clause| {
-        let Some(op_idx) = clause.find(['+', '-', '=']) else {
-            return false;
-        };
-        let (who, rest) = clause.split_at(op_idx);
-        let perms = &rest[1..];
-        !perms.is_empty()
-            && who.bytes().all(|b| matches!(b, b'u' | b'g' | b'o' | b'a'))
-            && perms
-                .bytes()
-                .all(|b| matches!(b, b'r' | b'w' | b'x' | b'X' | b's' | b't'))
-    })
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
 fn validate_chown_group(value: Value) -> Result<Option<String>> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) if s.is_empty() => Ok(None),
-        Value::String(s) => {
-            if s.len() > 256
-                || s.starts_with('-')
-                || s.bytes().any(|b| {
-                    b == 0
-                        || b.is_ascii_control()
-                        || b.is_ascii_whitespace()
-                        || b == b'/'
-                        || b == b':'
-                })
-            {
-                return Err(invalid());
-            }
-            Ok(Some(s))
-        }
+        Value::String(s) if valid_chown_group_name(&s) => Ok(Some(s)),
         _ => Err(invalid()),
     }
 }
