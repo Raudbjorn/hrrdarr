@@ -175,9 +175,9 @@
   </details>
   <form onsubmit={apply} aria-label="History filters">
     <label>Library
-      <select bind:value={form.mediaType} onchange={chooseMedia}><option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option></select>
+      <select aria-label="Library" bind:value={form.mediaType} onchange={chooseMedia}><option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option></select>
     </label>
-    <label>Event<select value={shownEvent} onchange={event=>chooseEvent(event.currentTarget.value)}>
+    <label>Event<select aria-label="Event" value={shownEvent} onchange={event=>chooseEvent(event.currentTarget.value)}>
       <option value="">All events</option>
       {#each Object.entries(NATIVE_EVENT_LABELS) as [key,label] (key)}<option value={key}>{label}</option>{/each}
       <optgroup label="From Sonarr and Radarr backups">
@@ -186,20 +186,20 @@
       </optgroup>
     </select></label>
     {#if form.origin==='source_snapshot' && form.mediaType}
-      <label>Recorded quality<select bind:value={form.qualityId}><option value="">Any</option>{#each qualities as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
-      <label>Recorded language<select bind:value={form.languageId}><option value="">Any</option>{#each recordedLanguages as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
+      <label>Recorded quality<select aria-label="Recorded quality" bind:value={form.qualityId}><option value="">Any</option>{#each qualities as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
+      <label>Recorded language<select aria-label="Recorded language" bind:value={form.languageId}><option value="">Any</option>{#each recordedLanguages as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
     {/if}
     <TitlePicker {domains} chosen={title} onpick={chooseTitle} />
     {#if form.seriesId}
-      <label>Season<select bind:value={form.season} onchange={()=>{form.episodeId='';}}><option value="">All seasons</option>{#each seasons as season (season)}<option value={String(season)}>{season===0?'Specials':`Season ${season}`}</option>{/each}</select></label>
-      {#if form.season!==''}<label>Episode<select bind:value={form.episodeId}><option value="">All episodes</option>{#each episodes as episode (episode.id)}<option value={String(episode.id)}>{episodeCode(episode.season,episode.number)} {episode.title??''}</option>{/each}</select></label>{/if}
+      <label>Season<select aria-label="Season" bind:value={form.season} onchange={()=>{form.episodeId='';}}><option value="">All seasons</option>{#each seasons as season (season)}<option value={String(season)}>{season===0?'Specials':`Season ${season}`}</option>{/each}</select></label>
+      {#if form.season!==''}<label>Episode<select aria-label="Episode" bind:value={form.episodeId}><option value="">All episodes</option>{#each episodes as episode (episode.id)}<option value={String(episode.id)}>{episodeCode(episode.season,episode.number)} {episode.title??''}</option>{/each}</select></label>{/if}
     {/if}
     <label>From<input type="date" bind:value={form.from} max={form.to||undefined} /></label>
     <label>To<input type="date" bind:value={form.to} min={form.from||undefined} /></label>
-    <label>Order<select bind:value={form.order}>
+    <label>Order<select aria-label="Order" bind:value={form.order}>
       <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
     </select></label>
-    <label>Events per page<select bind:value={form.limit}>
+    <label>Events per page<select aria-label="Events per page" bind:value={form.limit}>
       <option value="">{HISTORY_DEFAULT_LIMIT}</option>{#each PAGE_SIZES.filter(size=>size!==HISTORY_DEFAULT_LIMIT) as size (size)}<option value={String(size)}>{size}</option>{/each}
     </select></label>
     {#if choiceError}<p role="alert">{choiceError}</p>{/if}
@@ -213,7 +213,7 @@
     {#if page.events.length}
       <fieldset disabled={loading}>
         <legend>Filter this history page</legend>
-        <label>Event type<select bind:value={eventType}><option value="">All events</option>
+        <label>Event type<select aria-label="Event type" bind:value={eventType}><option value="">All events</option>
           {#each types as type}<option value={type}>{type}</option>{/each}
         </select></label>
         <label>Recorded quality contains<input type="search" maxlength="80" bind:value={quality} /></label>

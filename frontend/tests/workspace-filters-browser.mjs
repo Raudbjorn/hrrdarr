@@ -67,7 +67,7 @@ try {
       return fulfill({...paginate(rows),
         observed_at:1,provider_revision:1,target:{provider_id:id,media_type}});
     }
-    if(path.endsWith('/tv/series'))return fulfill(list([]));
+    if(path.endsWith('/tv/series')||path.endsWith('/movies'))return fulfill(list([]));
     return route.fulfill({status:404,json:{}});
   });
   const narrow=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),page.url());
