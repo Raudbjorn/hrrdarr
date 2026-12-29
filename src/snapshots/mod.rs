@@ -1,9 +1,11 @@
 //! Import self-contained SQLite backup uploads; never open a source path or touch media.
 //! Supported source contracts: Sonarr 233; Radarr 206 (inline metadata), 242 (split).
 //! Raw records (including credentials) are retained privately, never activated or returned.
+mod autotagging;
 mod blocklist;
 mod collections;
 mod completed_download_handling;
+mod credits;
 mod custom_formats;
 mod delay_profiles;
 mod history;
@@ -264,12 +266,14 @@ async fn import_inner(
         Application::Radarr => readers::radarr(&source)?,
     };
     let collection_plan = collections::read(&source, app, &mut plan.unsupported)?;
+    let credits_plan = credits::read(&source, app, &mut plan.unsupported)?;
     let cdh_plan = completed_download_handling::read(&source, &mut plan.unsupported)?;
     let revision_policy_plan = revision_policy::read(&source, &mut plan.unsupported)?;
     let import_policy_plan = import_policy::read(&source, &mut plan.unsupported)?;
     let release_profile_plan = release_profiles::read(&source, app, &mut plan.unsupported).await?;
     let delay_plan = delay_profiles::read(&source, app, &mut plan.unsupported)?;
     let tag_plan = tags::read(&source, app, &mut plan.unsupported)?;
+    let autotag_plan = autotagging::read(&source, app, &mut plan.unsupported)?;
     let profile_plan = profiles::read(&source, app, &mut plan.unsupported).await?;
     let blocklist_plan = blocklist::read(&source, app, &mut plan.unsupported)?;
     let history_plan = history::read(&source, app, &mut plan.unsupported)?;
@@ -318,6 +322,8 @@ async fn import_inner(
         .await?;
         profiles::finish(&tx, prepared, &mut report).await?;
         tags::write(&tx, &tag_plan, &mut report).await?;
+        autotagging::write(&tx, &autotag_plan, &mut report).await?;
+        credits::write(&tx, &credits_plan, &mut report).await?;
         let collections_changed = collections::write(&tx, &collection_plan, &mut report).await?;
         // Owner paths have their own triggers. Only changed collection policy needs a second mark.
         if collections_changed

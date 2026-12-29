@@ -16,7 +16,10 @@ use axum::{
 };
 use libsql::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub const MAX_RULES: usize = 256;
 pub const MAX_SPECIFICATIONS: usize = 64;
@@ -525,6 +528,10 @@ pub struct Facts {
     pub network: Option<String>,
     pub studio: Option<String>,
     pub certification: Option<String>,
+    /// Regional movie certifications keyed by lowercase ISO 3166-1 alpha-2 country code.
+    pub regional_certifications: Option<BTreeMap<String, String>>,
+    /// Configured certification country (lowercase ISO 3166-1 alpha-2) for movies.
+    pub certification_country: Option<String>,
     pub original_country: Option<String>,
     pub year: Option<i64>,
     pub runtime: Option<i64>,
@@ -549,6 +556,41 @@ fn one_text(values: &[String], fact: &Option<String>) -> Option<bool> {
     let fact = fact.as_ref()?.to_lowercase();
     Some(values.iter().any(|v| v.to_lowercase() == fact))
 }
+/// Matches movie certification values against geographic regional ratings (or explicit scalar).
+/// A value prefixed with `CC:` (two ASCII country letters) tests that region's certification;
+/// an unprefixed value tests the configured country's certification. Unknown regions never match.
+fn match_certification(values: &[String], facts: &Facts) -> Option<bool> {
+    let mut any_known = false;
+    for value in values {
+        let candidate = if let Some((cc, rating)) = value.split_once(':')
+            && cc.len() == 2
+            && cc.bytes().all(|b| b.is_ascii_alphabetic())
+            && !rating.trim().is_empty()
+        {
+            let region = cc.to_ascii_lowercase();
+            let actual = match &facts.regional_certifications {
+                Some(map) => map.get(&region),
+                None if facts.certification_country.as_deref() == Some(region.as_str()) => {
+                    facts.certification.as_ref()
+                }
+                None => None,
+            };
+            actual.map(|a| a.eq_ignore_ascii_case(rating.trim()))
+        } else {
+            facts
+                .certification
+                .as_ref()
+                .map(|a| a.eq_ignore_ascii_case(value))
+        };
+        if let Some(matched) = candidate {
+            any_known = true;
+            if matched {
+                return Some(true);
+            }
+        }
+    }
+    any_known.then_some(false)
+}
 fn in_range(r: &Range, fact: Option<i64>) -> Option<bool> {
     let fact = fact?;
     Some(r.min.is_none_or(|m| fact >= m) && r.max.is_none_or(|m| fact <= m))
@@ -559,7 +601,7 @@ fn raw(condition: &Condition, facts: &Facts) -> Option<bool> {
         Condition::Genre(v) => any_text(&v.values, &facts.genres),
         Condition::Keyword(v) => any_text(&v.values, &facts.keywords),
         Condition::Network(v) => one_text(&v.values, &facts.network),
-        Condition::Certification(v) => one_text(&v.values, &facts.certification),
+        Condition::Certification(v) => match_certification(&v.values, facts),
         Condition::Studio(v) => one_text(&v.values, &facts.studio),
         Condition::OriginalCountry(v) => one_text(&v.values, &facts.original_country),
         Condition::SeriesType(v) => one_text(&v.values, &facts.series_type),
@@ -629,20 +671,22 @@ fn json_set(raw: Option<String>) -> Result<Option<Vec<String>>> {
 }
 async fn load_facts(c: &Connection, d: MediaDomain, id: i64) -> Result<Option<Facts>> {
     let sql = if d == MediaDomain::Tv {
-        "SELECT r.genres_json,NULL,r.network,NULL,r.original_country,r.year,r.runtime,r.path,r.original_language,s.quality_profile_id,s.series_type,r.status,NULL,r.monitored,NULL,NULL FROM series r LEFT JOIN library_settings s ON s.series_id=r.id AND s.media_type='tv' WHERE r.id=?"
+        "SELECT r.genres_json,NULL,r.network,NULL,r.original_country,r.year,r.runtime,r.path,r.original_language,s.quality_profile_id,s.series_type,r.status,NULL,r.monitored,NULL,NULL,NULL FROM series r LEFT JOIN library_settings s ON s.series_id=r.id AND s.media_type='tv' WHERE r.id=?"
     } else {
-        "SELECT m.genres_json,m.keywords_json,NULL,m.studio,NULL,m.year,m.runtime,r.path,m.original_language,s.quality_profile_id,NULL,m.status,s.minimum_availability,r.monitored,r.metadata_id,m.certification FROM movies r JOIN movie_metadata m ON m.id=r.metadata_id LEFT JOIN library_settings s ON s.movie_id=r.id AND s.media_type='movies' WHERE r.id=?"
+        "SELECT m.genres_json,m.keywords_json,NULL,m.studio,NULL,m.year,m.runtime,r.path,m.original_language,s.quality_profile_id,NULL,m.status,s.minimum_availability,r.monitored,r.metadata_id,m.certification,m.regional_certifications_json FROM movies r JOIN movie_metadata m ON m.id=r.metadata_id LEFT JOIN library_settings s ON s.movie_id=r.id AND s.media_type='movies' WHERE r.id=?"
     };
     let Some(row) = c.query(sql, [id]).await?.next().await? else {
         return Ok(None);
     };
     let path: String = row.get(7)?;
+    let scalar_certification: Option<String> = row.get(15)?;
+    let regional_raw: Option<String> = row.get(16)?;
     let mut facts = Facts {
         genres: json_set(row.get(0)?)?,
         keywords: json_set(row.get(1)?)?,
         network: row.get(2)?,
         studio: row.get(3)?,
-        certification: row.get(15)?,
+        certification: scalar_certification.clone(),
         original_country: row.get(4)?,
         year: row.get(5)?,
         runtime: row.get(6)?,
@@ -656,6 +700,36 @@ async fn load_facts(c: &Connection, d: MediaDomain, id: i64) -> Result<Option<Fa
     };
     let metadata_id: Option<i64> = row.get(14)?;
     drop(row);
+    if d == MediaDomain::Movies {
+        let country = c
+            .query(
+                "SELECT country FROM movie_certification_settings WHERE id=1",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .map(|r| r.get::<String>(0))
+            .transpose()?
+            .unwrap_or_else(|| "us".to_owned());
+        let regional: Option<BTreeMap<String, String>> = regional_raw
+            .map(|raw| {
+                serde_json::from_str::<BTreeMap<String, String>>(&raw)
+                    .map(|map| {
+                        map.into_iter()
+                            .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                            .collect()
+                    })
+                    .map_err(|_| storage_invariant())
+            })
+            .transpose()?;
+        if let Some(map) = &regional {
+            // Strict regional selection: never substitute another country's rating.
+            facts.certification = map.get(&country).cloned();
+        }
+        facts.regional_certifications = regional;
+        facts.certification_country = Some(country);
+    }
     if let Some(metadata_id) = metadata_id {
         let mut rows = c
             .query(
@@ -989,7 +1063,12 @@ async fn read(
         .map(Json)
         .ok_or_else(missing)
 }
-async fn write_rule(tx: &Connection, d: MediaDomain, id: i64, input: &Input) -> Result<()> {
+pub(crate) async fn write_rule(
+    tx: &Connection,
+    d: MediaDomain,
+    id: i64,
+    input: &Input,
+) -> Result<()> {
     let assigned = input.tag_ids.iter().copied().collect::<BTreeSet<_>>();
     let tested = input
         .specifications
@@ -1386,5 +1465,164 @@ mod tests {
         // Only movie metadata supplies a certification.
         assert!(movies.contains(&"certification"));
         assert!(!movies.contains(&"network") && !tv.contains(&"certification"));
+    }
+
+    #[test]
+    fn geographic_certification_selects_configured_country_and_explicit_region_prefix() {
+        let cert = |values: &[&str]| {
+            Condition::Certification(TextValues {
+                values: values.iter().map(|s| (*s).to_owned()).collect(),
+            })
+        };
+        let mut regional = BTreeMap::new();
+        regional.insert("us".into(), "PG-13".into());
+        regional.insert("gb".into(), "12A".into());
+        regional.insert("de".into(), "12".into());
+        let facts = Facts {
+            certification: Some("12A".into()),
+            regional_certifications: Some(regional),
+            certification_country: Some("gb".into()),
+            ..Facts::default()
+        };
+        // Unprefixed values match the configured country (GB = 12A), not US (PG-13).
+        assert!(rule_matches(
+            &rule(false, &[1], vec![(false, true, cert(&["12a"]))]),
+            &facts
+        ));
+        assert!(!rule_matches(
+            &rule(false, &[1], vec![(false, true, cert(&["PG-13"]))]),
+            &facts
+        ));
+        // Explicit CC:RATING tests the named region even when another country is configured.
+        assert!(rule_matches(
+            &rule(false, &[1], vec![(false, true, cert(&["US:PG-13"]))]),
+            &facts
+        ));
+        assert!(rule_matches(
+            &rule(false, &[1], vec![(false, true, cert(&["de:12"]))]),
+            &facts
+        ));
+        assert!(!rule_matches(
+            &rule(false, &[1], vec![(false, true, cert(&["DE:16"]))]),
+            &facts
+        ));
+        // A region absent from the movie's regional map is unknown and never matches, even negated.
+        for negate in [false, true] {
+            assert!(!rule_matches(
+                &rule(false, &[1], vec![(negate, true, cert(&["FR:U"]))]),
+                &facts
+            ));
+        }
+        // Scalar fallback when no regional map is stored matches only the configured country.
+        let scalar = Facts {
+            certification: Some("PG-13".into()),
+            regional_certifications: None,
+            certification_country: Some("us".into()),
+            ..Facts::default()
+        };
+        assert!(rule_matches(
+            &rule(false, &[1], vec![(false, true, cert(&["US:PG-13"]))]),
+            &scalar
+        ));
+        assert!(!rule_matches(
+            &rule(false, &[1], vec![(true, true, cert(&["GB:12A"]))]),
+            &scalar
+        ));
+    }
+
+    #[tokio::test]
+    async fn load_facts_and_apply_item_use_regional_certifications_strictly() {
+        let dir =
+            std::env::temp_dir().join(format!("hrrdarr-autotag-geo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Database::open_local(dir.join("db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO tags(id,media_type,label) VALUES (1,'movies','gb-12a'),(2,'movies','us-pg13'),(3,'movies','de-12');
+             INSERT INTO movie_metadata(id,tmdb_id,title,year,certification,regional_certifications_json)
+               VALUES (10,1010,'Regional Film',2024,'PG-13','{\"us\":\"PG-13\",\"gb\":\"12A\",\"de\":\"12\"}'),
+                      (11,1011,'Scalar Film',2024,'R',NULL);
+             INSERT INTO movies(id,metadata_id,path,monitored) VALUES (1,10,'/movies/Regional',1),(2,11,'/movies/Scalar',1);
+             INSERT INTO movie_certification_settings(id,country) VALUES (1,'gb')
+               ON CONFLICT(id) DO UPDATE SET country='gb';",
+        )
+        .await
+        .unwrap();
+        for (id, name, remove, tag, values) in [
+            (1, "Configured 12A", true, 1, vec!["12A".to_owned()]),
+            (2, "Configured PG-13", true, 2, vec!["PG-13".to_owned()]),
+            (3, "Explicit DE 12", true, 3, vec!["DE:12".to_owned()]),
+        ] {
+            c.execute(
+                "INSERT INTO autotagging_rules(id,media_type,name,remove_tags_automatically) VALUES (?1,'movies',?2,?3)",
+                params![id, name, i64::from(remove)],
+            )
+            .await
+            .unwrap();
+            let input = Input {
+                name: name.to_owned(),
+                remove_tags_automatically: remove,
+                tag_ids: vec![tag],
+                specifications: vec![SpecificationInput {
+                    name: "cert".into(),
+                    negate: false,
+                    required: true,
+                    condition: Condition::Certification(TextValues { values }),
+                }],
+            };
+            write_rule(&c, MediaDomain::Movies, id, &input)
+                .await
+                .unwrap();
+        }
+        // Under GB: plain "12A" and explicit "DE:12" match; plain "PG-13" does NOT cross-substitute.
+        let tx = c.transaction().await.unwrap();
+        assert!(apply_item(&tx, MediaDomain::Movies, 1).await.unwrap());
+        tx.commit().await.unwrap();
+        assert_eq!(
+            crate::tags::assigned(&c, MediaDomain::Movies, 1)
+                .await
+                .unwrap(),
+            vec![1, 3]
+        );
+        // Switching configured country to US flips plain selection to US without touching DE:12.
+        c.execute(
+            "UPDATE movie_certification_settings SET country='us' WHERE id=1",
+            (),
+        )
+        .await
+        .unwrap();
+        let tx = c.transaction().await.unwrap();
+        assert!(apply_item(&tx, MediaDomain::Movies, 1).await.unwrap());
+        tx.commit().await.unwrap();
+        assert_eq!(
+            crate::tags::assigned(&c, MediaDomain::Movies, 1)
+                .await
+                .unwrap(),
+            vec![2, 3]
+        );
+        // Switching to a region absent from the regional map leaves plain rating unknown (no fallback to scalar).
+        c.execute(
+            "UPDATE movie_certification_settings SET country='fr' WHERE id=1",
+            (),
+        )
+        .await
+        .unwrap();
+        let tx = c.transaction().await.unwrap();
+        assert!(apply_item(&tx, MediaDomain::Movies, 1).await.unwrap());
+        tx.commit().await.unwrap();
+        assert_eq!(
+            crate::tags::assigned(&c, MediaDomain::Movies, 1)
+                .await
+                .unwrap(),
+            vec![3]
+        );
+        // Movie without regional_certifications_json retains scalar certification fallback.
+        let scalar_facts = load_facts(&c, MediaDomain::Movies, 2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scalar_facts.certification.as_deref(), Some("R"));
+        assert!(scalar_facts.regional_certifications.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -24,6 +24,7 @@ pub(super) fn native_kind(implementation: &str) -> Option<&'static str> {
         "Sabnzbd" => "sabnzbd",
         "Transmission" => "transmission",
         "TriblerDownloadClient" => "tribler",
+        "UsenetDownloadStation" => "usenetdownloadstation",
         "UTorrent" => "utorrent",
         "Vuze" => "vuze",
         _ => return None,
@@ -72,7 +73,7 @@ fn client_url(
     let port = match kind {
         "aria2" => 6800,
         "deluge" => 8112,
-        "downloadstation" => 5000,
+        "downloadstation" | "usenetdownloadstation" => 5000,
         "flood" => 3000,
         "freebox" => 443,
         "hadouken" => 7070,
@@ -82,7 +83,7 @@ fn client_url(
         _ => 8080,
     };
     let host = match kind {
-        "downloadstation" => "127.0.0.1",
+        "downloadstation" | "usenetdownloadstation" => "127.0.0.1",
         "freebox" => "mafreebox.freebox.fr",
         _ => "localhost",
     };
@@ -103,7 +104,7 @@ fn client_url(
             };
             path
         }
-        "downloadstation" => "",
+        "downloadstation" | "usenetdownloadstation" => "",
         "freebox" => {
             used.push("apiUrl");
             if settings.contains_key("apiUrl") {
@@ -281,6 +282,7 @@ pub(super) fn read(
             kind,
             "deluge"
                 | "downloadstation"
+                | "usenetdownloadstation"
                 | "utorrent"
                 | "sabnzbd"
                 | "hadouken"
@@ -406,6 +408,35 @@ pub(super) fn read(
             };
             let (tv, movies) = scopes(tv, scope);
             ProviderSettings::Sabnzbd {
+                endpoint,
+                tv,
+                movies,
+            }
+        }
+        "usenetdownloadstation" => {
+            // Sonarr uses tvCategory/tvDirectory; Radarr DownloadStationSettings uses
+            // movieCategory/movieDirectory (and older exports may carry tvCategory/tvDirectory).
+            let (cat_key, dir_key) = if !tv
+                && (settings.contains_key("movieCategory")
+                    || settings.contains_key("movieDirectory"))
+            {
+                ("movieCategory", "movieDirectory")
+            } else {
+                ("tvCategory", "tvDirectory")
+            };
+            used.extend([cat_key, dir_key]);
+            let Some(category) = nonempty(string(settings, cat_key)?) else {
+                return Ok(None);
+            };
+            if string(settings, dir_key)?.is_some_and(|d| !d.is_empty()) {
+                return Ok(None);
+            }
+            let scope = UsenetScope {
+                category,
+                ..Default::default()
+            };
+            let (tv, movies) = scopes(tv, scope);
+            ProviderSettings::UsenetDownloadStation {
                 endpoint,
                 tv,
                 movies,

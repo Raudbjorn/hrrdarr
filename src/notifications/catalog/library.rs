@@ -4,11 +4,134 @@ use crate::{
     api::MediaDomain,
     notifications::{
         events::{EventKind, Message},
-        model::{Field, ImplementationKind},
+        model::{Field, ImplementationKind, SettingValue},
         transport::{Body, Method, Outgoing, SendError, Transport, basic_auth},
     },
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn is_windows_drive(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn valid_map_path(value: &str) -> bool {
+    let rest = if is_windows_drive(value) {
+        &value[3..]
+    } else if let Some(rest) = value.strip_prefix('/') {
+        rest
+    } else {
+        return false;
+    };
+    !value.is_empty()
+        && value.len() <= 512
+        && !value.chars().any(char::is_control)
+        && !rest
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+}
+
+pub(crate) fn validate_path_map(
+    settings: &BTreeMap<String, SettingValue>,
+) -> Result<(), &'static str> {
+    let secrets = BTreeMap::new();
+    let c = Config {
+        settings,
+        secrets: &secrets,
+    };
+    match (c.opt("map_from"), c.opt("map_to")) {
+        (None, None) => Ok(()),
+        (Some(from), Some(to)) if valid_map_path(from) && valid_map_path(to) => Ok(()),
+        (Some(_), None) | (None, Some(_)) => {
+            Err("Set both map_from and map_to to remap media server paths")
+        }
+        _ => Err("Path mappings must be absolute paths without traversal segments"),
+    }
+}
+
+fn strip_map_prefix<'a>(path: &'a str, from: &str) -> Option<&'a str> {
+    if is_windows_drive(from) {
+        if !is_windows_drive(path) || !path.as_bytes()[0].eq_ignore_ascii_case(&from.as_bytes()[0])
+        {
+            return None;
+        }
+        let from_rest = from[3..].trim_end_matches(['/', '\\']);
+        let path_rest = &path[3..];
+        if from_rest.is_empty() {
+            return Some(path_rest.trim_start_matches(['/', '\\']));
+        }
+        let norm_from: String = from_rest.replace('\\', "/");
+        let norm_path: String = path_rest.replace('\\', "/");
+        if norm_path.eq_ignore_ascii_case(&norm_from) {
+            return Some("");
+        }
+        if norm_path.len() > norm_from.len()
+            && norm_path.is_char_boundary(norm_from.len())
+            && norm_path[..norm_from.len()].eq_ignore_ascii_case(&norm_from)
+            && matches!(
+                path_rest.as_bytes().get(norm_from.len()),
+                Some(b'/' | b'\\')
+            )
+        {
+            return Some(&path_rest[norm_from.len() + 1..]);
+        }
+        return None;
+    }
+    let from_base = from.trim_end_matches('/');
+    if from_base.is_empty() {
+        // `map_from = "/"` matches every POSIX path.
+        return path.strip_prefix('/');
+    }
+    if path == from_base {
+        return Some("");
+    }
+    path.strip_prefix(from_base)
+        .and_then(|rest| rest.strip_prefix('/'))
+}
+
+fn join_mapped(to: &str, rest: &str) -> String {
+    let rest = rest.trim_start_matches(['/', '\\']);
+    if is_windows_drive(to) {
+        let sep = if to.contains('\\') || !to.contains('/') {
+            '\\'
+        } else {
+            '/'
+        };
+        let to_base = to.trim_end_matches(['/', '\\']);
+        let tail = rest.replace(['/', '\\'], &sep.to_string());
+        if to_base.len() == 2 {
+            // Drive root (e.g. `D:\` or `D:/`).
+            return format!("{to_base}{sep}{tail}");
+        }
+        if tail.is_empty() {
+            return to_base.to_owned();
+        }
+        return format!("{to_base}{sep}{tail}");
+    }
+    let to_base = to.trim_end_matches('/');
+    let tail = rest.replace('\\', "/");
+    if to_base.is_empty() {
+        return format!("/{tail}");
+    }
+    if tail.is_empty() {
+        return to_base.to_owned();
+    }
+    format!("{to_base}/{tail}")
+}
+
+fn remap_path(c: &Config<'_>, path: &str) -> String {
+    let (Some(from), Some(to)) = (c.opt("map_from"), c.opt("map_to")) else {
+        return path.to_owned();
+    };
+    match strip_map_prefix(path, from) {
+        Some(rest) => join_mapped(to, rest),
+        None => path.to_owned(),
+    }
+}
 
 fn join_path(base: &str, tail: &str) -> String {
     format!(
@@ -126,7 +249,7 @@ fn media_browser(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str>
             let updates: Vec<Value> = m
                 .paths
                 .iter()
-                .map(|p| json!({"Path":p,"UpdateType":update}))
+                .map(|p| json!({"Path":remap_path(c, p),"UpdateType":update}))
                 .collect();
             out.push(authed(Outgoing::post_json(
                 join_path(c.text("url"), "Library/Media/Updated"),
@@ -138,8 +261,58 @@ fn media_browser(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str>
 }
 
 fn parent(path: &str) -> &str {
+    if is_windows_drive(path) {
+        let trimmed = path.trim_end_matches(['/', '\\']);
+        if trimmed.len() <= 2 {
+            return &path[..3];
+        }
+        return match trimmed.rfind(['/', '\\']) {
+            Some(idx) if idx <= 2 => &path[..3],
+            Some(idx) => &trimmed[..idx],
+            None => &path[..3],
+        };
+    }
     path.rsplit_once('/')
         .map_or(path, |(dir, _)| if dir.is_empty() { "/" } else { dir })
+}
+
+fn plex_location_contains(root: &str, dir: &str, full_path: &str) -> bool {
+    if full_path
+        .split(['/', '\\'])
+        .any(|part| matches!(part, "." | ".."))
+        || root
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+    {
+        return false;
+    }
+    if is_windows_drive(root) && is_windows_drive(dir) {
+        if !root.as_bytes()[0].eq_ignore_ascii_case(&dir.as_bytes()[0]) {
+            return false;
+        }
+        let root_segs: Vec<&str> = root[3..]
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty())
+            .collect();
+        let dir_segs: Vec<&str> = dir[3..]
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty())
+            .collect();
+        return dir_segs.len() >= root_segs.len()
+            && root_segs
+                .iter()
+                .zip(&dir_segs)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b));
+    }
+    if !root.starts_with('/') || !dir.starts_with('/') {
+        return false;
+    }
+    let root = root.trim_end_matches('/');
+    root.is_empty()
+        || dir == root
+        || dir
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Plex flow: list library sections, then refresh each section whose location contains an event
@@ -157,7 +330,9 @@ pub async fn plex_requests(
         return Ok(vec![]);
     }
     let base = c.text("url").to_owned();
-    let token = c.text("auth_token").to_owned();
+    let Some(token) = c.opt("auth_token").map(str::to_owned) else {
+        return Err(SendError::InvalidRequest);
+    };
     let listing = transport
         .send_limited(
             &Outgoing::get(join_path(&base, "library/sections"))
@@ -195,7 +370,8 @@ pub async fn plex_requests(
             requests.insert(refresh);
             continue;
         }
-        for path in &m.paths {
+        for raw_path in &m.paths {
+            let path = remap_path(c, raw_path);
             let dir = if matches!(
                 m.kind,
                 EventKind::Import
@@ -203,23 +379,13 @@ pub async fn plex_requests(
                     | EventKind::FileDelete
                     | EventKind::Rename
             ) {
-                parent(path)
+                parent(&path)
             } else {
                 path.as_str()
             };
-            let inside = locations.iter().any(|root| {
-                if !root.starts_with('/')
-                    || !dir.starts_with('/')
-                    || path.split('/').any(|p| matches!(p, "." | ".."))
-                {
-                    return false;
-                }
-                let root = root.trim_end_matches('/');
-                dir == root
-                    || dir
-                        .strip_prefix(root)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            });
+            let inside = locations
+                .iter()
+                .any(|root| plex_location_contains(root, dir, &path));
             if inside {
                 let mut url = url::Url::parse(&refresh).map_err(|_| SendError::InvalidRequest)?;
                 url.query_pairs_mut().append_pair("path", dir);
@@ -272,6 +438,11 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::secret("api_key", "API key").required(),
                     Field::boolean("update_library", "Update library", true),
                     Field::boolean("notify", "Send admin notification", false),
+                    Field::text("map_from", "Map paths from").help(
+                        "Optional local library prefix to rewrite before notifying Emby/Jellyfin.",
+                    ),
+                    Field::text("map_to", "Map paths to")
+                        .help("Optional remote prefix as seen by Emby/Jellyfin."),
                 ]
             },
             build: Build::Http(media_browser),
@@ -279,17 +450,195 @@ pub fn implementations() -> Vec<Implementation> {
         Implementation {
             name: "plex",
             label: "Plex Media Server",
-            description: "Refresh matching Plex sections. Test reads the section list without refreshing any library.",
+            description: "Refresh matching Plex sections. Sign in with Plex.tv PIN authorization or paste a server token. Test reads the section list without refreshing any library.",
             kind: library,
             domains: BOTH,
             fields: || {
                 vec![
                     Field::url("url", "Server URL").required(),
-                    Field::secret("auth_token", "Auth token").required(),
+                    Field::secret("auth_token", "Auth token").help(
+                        "Optional static Plex token, used only while no Plex.tv account is connected.",
+                    ),
                     Field::boolean("update_library", "Update library", true),
+                    Field::text("map_from", "Map paths from")
+                        .help("Optional local library prefix to rewrite before matching Plex sections."),
+                    Field::text("map_to", "Map paths to")
+                        .help("Optional remote prefix as seen by Plex."),
                 ]
             },
             build: Build::Plex,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map_config(from: &str, to: &str) -> BTreeMap<String, SettingValue> {
+        BTreeMap::from([
+            ("map_from".into(), SettingValue::Text(from.into())),
+            ("map_to".into(), SettingValue::Text(to.into())),
+        ])
+    }
+
+    #[test]
+    fn remap_path_handles_posix_roots_and_windows_separators() {
+        let secrets = BTreeMap::new();
+        for (from, to, input, expected) in [
+            (
+                "/media",
+                "/mnt/nas",
+                "/media/movies/Film.mkv",
+                "/mnt/nas/movies/Film.mkv",
+            ),
+            ("/media/", "/mnt/nas/", "/media", "/mnt/nas"),
+            ("/", "/remote", "/", "/remote"),
+            (
+                "/",
+                "/remote",
+                "/movies/Film.mkv",
+                "/remote/movies/Film.mkv",
+            ),
+            ("/media", "/", "/media", "/"),
+            ("/media", "/", "/media/movies/Film.mkv", "/movies/Film.mkv"),
+            (
+                "/media",
+                "D:\\Media\\",
+                "/media/movies/Film.mkv",
+                "D:\\Media\\movies\\Film.mkv",
+            ),
+            ("/media/", "D:\\Media\\", "/media", "D:\\Media"),
+            (
+                "/media",
+                "D:\\",
+                "/media/movies/Film.mkv",
+                "D:\\movies\\Film.mkv",
+            ),
+            ("/media", "D:\\", "/media", "D:\\"),
+            (
+                "/media",
+                "D:/Media/",
+                "/media/movies/Film.mkv",
+                "D:/Media/movies/Film.mkv",
+            ),
+            (
+                "D:\\Media\\",
+                "/srv/media",
+                "d:\\media\\Movies\\Film.mkv",
+                "/srv/media/Movies/Film.mkv",
+            ),
+            // Non-matching sibling prefix stays untouched.
+            (
+                "/media",
+                "/mnt/nas",
+                "/media_other/Film.mkv",
+                "/media_other/Film.mkv",
+            ),
+        ] {
+            let settings = map_config(from, to);
+            assert!(validate_path_map(&settings).is_ok(), "{from} -> {to}");
+            let cfg = Config {
+                settings: &settings,
+                secrets: &secrets,
+            };
+            assert_eq!(
+                remap_path(&cfg, input),
+                expected,
+                "{from} -> {to} on {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn parent_and_plex_location_matching_handle_posix_and_windows_paths() {
+        assert_eq!(parent("/tv/Show/S01E01.mkv"), "/tv/Show");
+        assert_eq!(parent("/single.mkv"), "/");
+        assert_eq!(
+            parent("D:\\Media\\Movies\\Film\\Film.mkv"),
+            "D:\\Media\\Movies\\Film"
+        );
+        assert_eq!(parent("D:\\Film.mkv"), "D:\\");
+        assert_eq!(parent("D:/Media/Film/f.mkv"), "D:/Media/Film");
+
+        assert!(plex_location_contains(
+            "D:\\Media\\Movies",
+            "D:\\Media\\Movies\\Film",
+            "D:\\Media\\Movies\\Film\\Film.mkv"
+        ));
+        assert!(plex_location_contains(
+            "D:\\",
+            "D:\\Film",
+            "D:\\Film\\Film.mkv"
+        ));
+        assert!(!plex_location_contains(
+            "D:\\Media\\Movies",
+            "D:\\Media\\Movies2",
+            "D:\\Media\\Movies2\\Film.mkv"
+        ));
+        assert!(!plex_location_contains(
+            "C:\\Media\\Movies",
+            "D:\\Media\\Movies\\Film",
+            "D:\\Media\\Movies\\Film\\Film.mkv"
+        ));
+        assert!(!plex_location_contains(
+            "/movies",
+            "D:\\Media\\Movies\\Film",
+            "D:\\Media\\Movies\\Film\\Film.mkv"
+        ));
+        assert!(!plex_location_contains(
+            "D:\\Media\\Movies",
+            "D:\\Media\\Movies\\..\\Other",
+            "D:\\Media\\Movies\\..\\Other\\Film.mkv"
+        ));
+    }
+
+    #[tokio::test]
+    async fn plex_requests_refreshes_windows_mapped_sections_over_loopback() {
+        use axum::{Router, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/library/sections",
+            get(|| async {
+                json!({"MediaContainer":{"Directory":[
+                    {"key":"7","type":"movie","Location":[{"path":"D:\\Media\\Movies"}]},
+                    {"key":"8","type":"movie","Location":[{"path":"C:\\Other\\Movies"}]}
+                ]}})
+                .to_string()
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let settings = BTreeMap::from([
+            ("url".into(), SettingValue::Text(origin)),
+            ("update_library".into(), SettingValue::Bool(true)),
+            (
+                "map_from".into(),
+                SettingValue::Text("/media/movies".into()),
+            ),
+            (
+                "map_to".into(),
+                SettingValue::Text("D:\\Media\\Movies\\".into()),
+            ),
+        ]);
+        let secrets = BTreeMap::from([("auth_token".into(), "win-tok".into())]);
+        let cfg = Config {
+            settings: &settings,
+            secrets: &secrets,
+        };
+        let mut msg = crate::notifications::events::test_message(MediaDomain::Movies);
+        msg.kind = EventKind::Import;
+        msg.paths = vec!["/media/movies/Harbor/Harbor.mkv".into()];
+        let transport = Transport::new().unwrap();
+        let requests = plex_requests(&transport, &cfg, &msg).await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .url
+                .ends_with("/library/sections/7/refresh?path=D%3A%5CMedia%5CMovies%5CHarbor"),
+            "{}",
+            requests[0].url
+        );
+        server.abort();
+    }
 }

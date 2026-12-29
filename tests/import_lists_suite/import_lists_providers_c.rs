@@ -888,6 +888,118 @@ async fn a_named_tv_list_keeps_its_slug_years_and_identity_checks_after_a_token_
     }
 }
 
+#[tokio::test]
+async fn a_named_movie_list_keeps_its_slug_and_identity_checks_after_a_token_refresh() {
+    let auth = Auth::default();
+    let app = Router::new()
+        .route("/oauth/device/code", post(auth_device_code))
+        .route("/oauth/device/token", post(auth_device_token))
+        .route("/oauth/token", post(auth_refresh))
+        .with_state(auth.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let auth_base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let h = Harness::with_origins(vec![("https://auth.trakt.tv".into(), auth_base)]).await;
+    for i in 1..=2 {
+        h.meta.movie(
+            5000 + i,
+            &format!("Movie {i}"),
+            Some(2000 + i),
+            Some(&format!("tt{i:07}")),
+        );
+    }
+    let route = "/users/Jane%20Doe/lists/my%20films%2Bx/items/movies?page=1&limit=100";
+    h.feed.json(
+        route,
+        json!([
+            {"type": "movie", "movie": trakt_movie(1)},
+            {"type": "show", "show": trakt_show(3)},
+            {"type": "movie", "movie": trakt_movie(2)},
+            {"type": "episode", "episode": {"season": 1}}
+        ]),
+    );
+    let mut input = h.input(
+        "Named Movies",
+        "trakt",
+        "movies",
+        json!({"list_type": "user_list", "username": "Jane Doe", "list_slug": "my films+x"}),
+    );
+    input["secrets"] = json!({"client_id": TRAKT_ID});
+    let id = h.create(input).await;
+    let auth_path = format!("/api/v1/importlist/{id}/authorization");
+    assert_eq!(h.call("POST", &auth_path, Value::Null).await.0, 201);
+    h.sql(&format!(
+        "UPDATE import_list_oauth_sessions SET next_poll_at=0 WHERE list_id='{id}'"
+    ))
+    .await;
+    let (_, polled) = h
+        .call("POST", &format!("{auth_path}/poll"), Value::Null)
+        .await;
+    assert_eq!(polled["state"], "connected", "{polled}");
+
+    h.feed.clear();
+    let run = h.sync(&id).await;
+    assert_eq!(
+        (run["status"].as_str(), run["items_fetched"].as_i64()),
+        (Some("succeeded"), Some(2)),
+        "{run}"
+    );
+    assert_eq!(targets(&h), [route]);
+    assert_eq!(
+        h.feed.requests()[0].header("authorization"),
+        Some("Bearer ACCESS-TOKEN-SECRET-1")
+    );
+
+    // Expire token and verify single refresh rotation + private movie list access.
+    h.sql(&format!(
+        "UPDATE import_list_oauth_connections SET refresh_after=0,expires_at=strftime('%s','now')-1,revision=revision+1 WHERE list_id='{id}'"
+    ))
+    .await;
+    h.feed.clear();
+    let run = h.sync(&id).await;
+    assert_eq!(
+        (run["status"].as_str(), run["items_fetched"].as_i64()),
+        (Some("succeeded"), Some(2)),
+        "{run}"
+    );
+    let refreshes = auth.refreshes.lock().unwrap().clone();
+    assert_eq!(refreshes.len(), 1);
+    assert_eq!(refreshes[0]["refresh_token"], "REFRESH-TOKEN-SECRET-1");
+    assert_eq!(targets(&h), [route]);
+    assert_eq!(
+        h.feed.requests()[0].header("authorization"),
+        Some("Bearer ACCESS-TOKEN-SECRET-2")
+    );
+    let (_, items) = h
+        .call(
+            "GET",
+            &format!("/api/v1/importlist/{id}/items?limit=10"),
+            Value::Null,
+        )
+        .await;
+    let keys: Vec<&str> = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["tmdb:5001", "tmdb:5002"]);
+    let (_, list) = h
+        .call("GET", &format!("/api/v1/importlist/{id}"), Value::Null)
+        .await;
+    for marker in ["ACCESS-TOKEN-SECRET", "REFRESH-TOKEN-SECRET", TRAKT_ID] {
+        assert!(!list.to_string().contains(marker));
+        assert!(h.feed.requests().iter().all(|r| !r.target.contains(marker)));
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM import_lists WHERE instr(settings_json,'{marker}')>0"
+            ))
+            .await,
+            0
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // TMDb chart filters (lst.027)
 // ---------------------------------------------------------------------------------------------
@@ -1192,4 +1304,152 @@ async fn tmdb_company_and_keyword_lists_select_their_id_and_page_strictly() {
         );
         assert!(h.feed.requests().is_empty());
     }
+}
+
+#[tokio::test]
+async fn tmdb_company_filters_apply_to_company_and_chart_lists_and_validate_strictly() {
+    let h = Harness::new().await;
+    // Company list combining target_id + with_companies (deduplicated) + without_companies across 2 pages.
+    let p1 = "/3/discover/movie?with_companies=77%7C41077&without_companies=2%2C3&page=1&sort_by=popularity.desc";
+    let p2 = "/3/discover/movie?with_companies=77%7C41077&without_companies=2%2C3&page=2&sort_by=popularity.desc";
+    h.feed.json(p1, tmdb_page(1, 2, tmdb_results(1..=20)));
+    h.feed.json(p2, tmdb_page(2, 2, tmdb_results(21..=24)));
+    h.feed.clear();
+    let draft = tmdb(
+        &h,
+        json!({
+            "list_type": "company",
+            "target_id": 77,
+            "with_companies": "77|41077",
+            "without_companies": "2,3",
+            "limit": 100
+        }),
+    );
+    assert_eq!(count_of(&h, &draft).await, 24);
+    assert_eq!(targets(&h), [p1, p2]);
+
+    // Company list driven solely by with_companies (no target_id) + without_companies.
+    let standalone = "/3/discover/movie?with_companies=41077%2C19&without_companies=5&page=1&sort_by=popularity.desc";
+    h.feed
+        .json(standalone, tmdb_page(1, 1, tmdb_results(1..=4)));
+    h.feed.clear();
+    let standalone_draft = tmdb(
+        &h,
+        json!({
+            "list_type": "company",
+            "with_companies": "41077,19",
+            "without_companies": "5"
+        }),
+    );
+    assert_eq!(count_of(&h, &standalone_draft).await, 4);
+    assert_eq!(targets(&h), [standalone]);
+
+    // Chart list switches to discover when company filters are supplied.
+    let chart_route =
+        "/3/discover/movie?with_companies=41077&without_companies=2&page=1&sort_by=popularity.desc";
+    h.feed
+        .json(chart_route, tmdb_page(1, 1, tmdb_results(1..=6)));
+    h.feed.clear();
+    let chart_draft = tmdb(
+        &h,
+        json!({
+            "list_type": "popular",
+            "with_companies": "41077",
+            "without_companies": "2"
+        }),
+    );
+    assert_eq!(count_of(&h, &chart_draft).await, 6);
+    assert_eq!(targets(&h), [chart_route]);
+
+    // Company-only exclusions without target_id or with_companies are refused on company lists.
+    refused(
+        &h,
+        tmdb(
+            &h,
+            json!({"list_type": "company", "without_companies": "2"}),
+        ),
+        "company ID",
+    )
+    .await;
+
+    // Company filters are refused on non-company/non-chart list types and for invalid ID lists.
+    for (settings, needle) in [
+        (
+            json!({"list_type": "list", "target_id": 5, "with_companies": "41077"}),
+            "Company filters apply",
+        ),
+        (
+            json!({"list_type": "person", "target_id": 5, "without_companies": "2"}),
+            "Company filters apply",
+        ),
+        (
+            json!({"list_type": "keyword", "target_id": 5, "with_companies": "41077"}),
+            "Company filters apply",
+        ),
+        (
+            json!({"list_type": "company", "target_id": 5, "with_companies": "0"}),
+            "Company IDs",
+        ),
+        (
+            json!({"list_type": "company", "target_id": 5, "with_companies": "41,41"}),
+            "Company IDs",
+        ),
+        (
+            json!({"list_type": "company", "target_id": 5, "without_companies": "1,2|3"}),
+            "Company IDs",
+        ),
+        (
+            json!({"list_type": "popular", "without_companies": "041"}),
+            "Company IDs",
+        ),
+    ] {
+        refused(&h, tmdb(&h, settings), needle).await;
+    }
+
+    // Combined target_id + 50 distinct other with_companies IDs (51 total) is refused on save.
+    let fifty_other: String = (100..150)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    refused(
+        &h,
+        tmdb(
+            &h,
+            json!({"list_type": "company", "target_id": 77, "with_companies": fifty_other}),
+        ),
+        "at most 50",
+    )
+    .await;
+    // Overlapping target_id + 50 IDs including target_id (50 distinct total) is accepted.
+    let mut fifty_including_primary: Vec<String> = (100..149).map(|n| n.to_string()).collect();
+    fifty_including_primary.push("77".into());
+    let mut fifty_save = tmdb(
+        &h,
+        json!({
+            "list_type": "company",
+            "target_id": 77,
+            "with_companies": fifty_including_primary.join(",")
+        }),
+    );
+    fifty_save["name"] = json!("Fifty distinct companies");
+    assert_eq!(
+        h.call("POST", "/api/v1/importlist", fifty_save).await.0,
+        201
+    );
+
+    // Valid company filter configuration saves cleanly and preserves settings.
+    let mut save = tmdb(
+        &h,
+        json!({
+            "list_type": "company",
+            "target_id": 77,
+            "with_companies": "41077",
+            "without_companies": "2|3"
+        }),
+    );
+    save["name"] = json!("A24 filtered");
+    let (status, saved) = h.call("POST", "/api/v1/importlist", save).await;
+    assert_eq!(status, 201, "{saved}");
+    assert_eq!(saved["settings"]["with_companies"], "41077");
+    assert_eq!(saved["settings"]["without_companies"], "2|3");
 }

@@ -7,6 +7,7 @@ pub mod dispatcher;
 pub mod error;
 pub mod events;
 pub mod model;
+pub mod plex_auth;
 pub mod script;
 pub mod store;
 pub mod transport;

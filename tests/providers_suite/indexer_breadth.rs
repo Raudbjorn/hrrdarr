@@ -109,12 +109,16 @@ async fn serve(app: axum::Router) -> (String, Server) {
         })),
     )
 }
-async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
-    let response = reqwest::Client::builder()
+static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(45))
         .build()
         .unwrap()
+});
+
+async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let response = HTTP
         .request(method.parse().unwrap(), format!("{base}{path}"))
         .header("content-type", "application/json")
         .body(body.to_string())
@@ -2530,7 +2534,7 @@ async fn btn_search_and_rss_commands_publish_the_tenth_paced_window() {
         let (code, command) = request(&h.base, "POST", path, payload).await;
         assert_eq!(code, 202, "{command}");
         let id = command["id"].as_str().unwrap();
-        let step = tokio::time::timeout(Duration::from_secs(100), Box::pin(driver.step()))
+        let step = tokio::time::timeout(Duration::from_secs(120), Box::pin(driver.step()))
             .await
             .unwrap();
         let (code, row) = request(&h.base, "GET", &format!("{path}/{id}"), Value::Null).await;

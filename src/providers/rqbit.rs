@@ -339,25 +339,25 @@ impl Wire for RqbitWire<'_, '_> {
         Ok(())
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
-        if request.paused || request.first {
-            return Err(QbitError::UnsupportedFeature);
-        }
         let folder = format!("{}/{}/{}", self.root, request.label, request.hash);
         let (data, is_url) = match request.source {
             AddSource::Magnet(uri) => (uri.as_bytes().to_vec(), true),
             AddSource::Torrent { bytes, .. } => (bytes.clone(), false),
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         };
+        let mut query = vec![
+            ("output_folder".into(), folder.clone()),
+            ("overwrite".into(), "false".into()),
+            ("is_url".into(), is_url.to_string()),
+        ];
+        if request.paused {
+            query.push(("paused".into(), "true".into()));
+        }
+        if request.first {
+            query.push(("priority".into(), "first".into()));
+        }
         let result = self
-            .call(
-                "/torrents",
-                &[
-                    ("output_folder".into(), folder.clone()),
-                    ("overwrite".into(), "false".into()),
-                    ("is_url".into(), is_url.to_string()),
-                ],
-                HttpRequestBody::TorrentPost(data),
-            )
+            .call("/torrents", &query, HttpRequestBody::TorrentPost(data))
             .await?;
         if hash(&result["details"])? != request.hash || text(&result, "output_folder")? != folder {
             return Err(QbitError::MutationUnknown);

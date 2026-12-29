@@ -6,9 +6,9 @@ use super::{
     http::{HttpError, HttpOperation, HttpRequestBody},
     invalid,
     qbittorrent::{
-        AddOutcome, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem, DownloadPage,
-        DownloadQuery, DownloadStatus, QbitError, Reconciliation, SubmissionIdentity, digest_hex,
-        endpoint_locality, target_domain, validate_remote_path,
+        AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
+        DownloadPage, DownloadQuery, DownloadStatus, QbitError, Reconciliation, RootSource,
+        SubmissionIdentity, digest_hex, endpoint_locality, target_domain, validate_remote_path,
     },
     sabnzbd::{self, PreparedNzb, UsenetJob},
 };
@@ -16,7 +16,7 @@ use crate::{api::MediaDomain, db::MediaTarget};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, QbitError>;
 const MAX_JOBS: usize = 1000;
 const MAX_GROUPS: usize = 256;
@@ -214,15 +214,36 @@ impl<'o, 'a> Api<'o, 'a> {
         api.session = text(&response, "sessionId", 512)?.to_owned();
         Ok(api)
     }
-    async fn groups(&self) -> Result<BTreeSet<String>> {
+    async fn groups(&self) -> Result<BTreeMap<String, GroupRoot>> {
         let response = self.get("group").await?;
         let rows = field(&response, "groups")?
             .as_array()
             .filter(|v| v.len() <= MAX_GROUPS)
             .ok_or(QbitError::InvalidResponse)?;
-        let mut groups = BTreeSet::new();
+        let mut groups = BTreeMap::new();
         for row in rows {
-            if !groups.insert(text(row, "groupName", 256)?.to_lowercase()) {
+            let name = text(row, "groupName", 256)?.to_lowercase();
+            let raw_root = match field(row, "savePath")? {
+                Value::Null => field(row, "destinationPath")?,
+                other => other,
+            };
+            let output_root = match raw_root {
+                Value::Null => GroupRoot::Missing,
+                Value::String(s) if s.trim().is_empty() => GroupRoot::Missing,
+                Value::String(s) => {
+                    let trimmed = s.trim_end_matches(['/', '\\']);
+                    if !trimmed.is_empty()
+                        && validate_remote_path(trimmed).is_ok()
+                        && super::valid_remote_directory(trimmed)
+                    {
+                        GroupRoot::Valid(trimmed.to_owned())
+                    } else {
+                        GroupRoot::Invalid
+                    }
+                }
+                _ => GroupRoot::Invalid,
+            };
+            if groups.insert(name, output_root).is_some() {
                 return Err(QbitError::ScopeConflict);
             }
         }
@@ -357,7 +378,7 @@ pub async fn test_connection(
     };
     for (domain, scope) in [(MediaDomain::Tv, tv), (MediaDomain::Movies, movies)] {
         if let Some(scope) = scope {
-            if !groups.contains(&scope.category.to_lowercase()) {
+            if !groups.contains_key(&scope.category.to_lowercase()) {
                 return Err(QbitError::ScopeConflict);
             }
             domains.push(domain);
@@ -377,15 +398,58 @@ pub(crate) async fn client_status_snapshot(
     credentials: Option<&Credentials>,
     domain: MediaDomain,
 ) -> Result<ClientStatusSnapshot> {
-    sabnzbd::scope(settings, domain)?;
-    test_connection(op, settings, credentials).await?;
-    // The group response has no stable output root.
-    Ok(ClientStatusSnapshot::OutputMissing(
-        super::qbittorrent::StatusWithoutOutput::new(
-            endpoint_locality(settings.endpoint())?,
-            false,
-        ),
-    ))
+    let configured = sabnzbd::scope(settings, domain)?;
+    let locality = endpoint_locality(settings.endpoint())?;
+    let api = Api::connect(op, settings, credentials).await?;
+    let groups = api.groups().await?;
+    let ProviderSettings::NzbVortex { tv, movies, .. } = settings else {
+        return Err(QbitError::ScopeConflict);
+    };
+    for scope in tv.iter().chain(movies.iter()) {
+        if !groups.contains_key(&scope.category.to_lowercase()) {
+            return Err(QbitError::ScopeConflict);
+        }
+    }
+    api.queue().await?;
+    match groups.get(&configured.category.to_lowercase()) {
+        Some(GroupRoot::Valid(remote_root)) => Ok(ClientStatusSnapshot::Status(ClientStatus {
+            sorting_applies: Some(false),
+            domain,
+            remote_root: remote_root.clone(),
+            root_source: RootSource::Category,
+            locality,
+            removes_completed_downloads: false,
+        })),
+        Some(GroupRoot::Invalid) => Ok(ClientStatusSnapshot::OutputInvalid(
+            super::qbittorrent::StatusWithoutOutput::new(locality, false),
+        )),
+        Some(GroupRoot::Missing) | None => Ok(ClientStatusSnapshot::OutputMissing(
+            super::qbittorrent::StatusWithoutOutput::new(locality, false),
+        )),
+    }
+}
+
+enum GroupRoot {
+    Missing,
+    Valid(String),
+    Invalid,
+}
+
+/// Exposes group output-root discovery for loopback contract tests.
+pub async fn client_status_snapshot_for_tests(
+    op: &HttpOperation<'_>,
+    settings: &ProviderSettings,
+    credentials: Option<&Credentials>,
+    domain: MediaDomain,
+) -> Result<Option<(String, bool)>> {
+    match client_status_snapshot(op, settings, credentials, domain).await? {
+        ClientStatusSnapshot::Status(status) => Ok(Some((
+            status.remote_root,
+            status.root_source == RootSource::Category,
+        ))),
+        ClientStatusSnapshot::OutputMissing(_) => Ok(None),
+        ClientStatusSnapshot::OutputInvalid(_) => Err(QbitError::InvalidResponse),
+    }
 }
 
 pub async fn refresh_pages(
@@ -520,7 +584,11 @@ pub(super) async fn submit_inner(
     let (domain, token) = sabnzbd::validate_identity(prepared.identity(), settings)?;
     let scope = sabnzbd::scope(settings, domain)?;
     let api = Api::connect(op, settings, credentials).await?;
-    if !api.groups().await?.contains(&scope.category.to_lowercase()) {
+    if !api
+        .groups()
+        .await?
+        .contains_key(&scope.category.to_lowercase())
+    {
         return Err(QbitError::ScopeConflict);
     }
     let before = api.queue().await?;

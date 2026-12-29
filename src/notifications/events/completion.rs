@@ -5,7 +5,7 @@ use super::*;
 // The frozen event table already accepts import records. Version their
 // payload to distinguish the group from legacy per-file deliveries. Use
 // the same projection for fan-out, retries and the public delivery journal.
-pub(crate) const EVENT_KIND_SQL: &str = "CASE WHEN e.kind='import' AND e.scope='tv' AND json_extract(e.payload_json,'$.subtype')='scan_complete_v1' THEN 'import_complete' ELSE e.kind END";
+pub(crate) const EVENT_KIND_SQL: &str = "CASE WHEN e.kind='import' AND e.scope='tv' AND json_extract(e.payload_json,'$.subtype') IN ('scan_complete_v1','import_complete_v1') THEN 'import_complete' ELSE e.kind END";
 
 /// Called only by the winning terminal transition, in the same transaction.
 /// Match credited TV child members against their committed history, excluding
@@ -35,38 +35,167 @@ pub(crate) async fn settled_scan(c: &Connection, command: &str) -> Result<(), li
     Ok(())
 }
 
+/// Emit grouped TV `import_complete` events for committed non-scan episode import operations
+/// (manual import, direct import, or tracked download processing), grouped by `(series_id, season)`.
+/// Returns how many `import_complete` outbox rows were inserted.
+pub async fn record_tv_import_complete(
+    c: &Connection,
+    operation_ids: &[&str],
+) -> Result<usize, libsql::Error> {
+    if operation_ids.is_empty() || operation_ids.len() > 500 {
+        return Ok(0);
+    }
+    let subscribed: i64 = c
+        .query(
+            "SELECT EXISTS(SELECT 1 FROM notification_scopes s JOIN notifications n ON n.id=s.notification_id WHERE n.enabled=1 AND s.media_type='tv' AND s.on_import_complete=1)",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .map_or(Ok(0), |r| r.get(0))?;
+    if subscribed == 0 {
+        return Ok(0);
+    }
+    let unique_ops: Vec<&str> = operation_ids
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let encoded_ops =
+        serde_json::to_string(&unique_ops).map_err(|_| libsql::Error::InvalidColumnType)?;
+    let mut rows = c
+        .query(
+            "SELECT e.series_id,e.season,e.id,h.episode_file_id,h.operation_id,h.source
+             FROM import_history h
+             JOIN json_each(?1) op ON op.value=h.operation_id
+             JOIN episodes e ON e.id=h.episode_id OR EXISTS(SELECT 1 FROM import_history_episodes he WHERE he.operation_id=h.operation_id AND he.episode_id=e.id)
+             WHERE h.media_type='episode'
+             ORDER BY e.series_id,e.season,h.operation_id,e.number,e.id",
+            [encoded_ops],
+        )
+        .await?;
+    #[derive(Default)]
+    struct Group {
+        ops: std::collections::BTreeSet<String>,
+        episode_ids: std::collections::BTreeSet<i64>,
+        file_ids: std::collections::BTreeSet<i64>,
+        source_path: String,
+    }
+    let mut groups: std::collections::BTreeMap<(i64, i64), Group> =
+        std::collections::BTreeMap::new();
+    while let Some(r) = rows.next().await? {
+        let series_id: i64 = r.get(0)?;
+        let season: i64 = r.get(1)?;
+        let episode_id: i64 = r.get(2)?;
+        let file_id: i64 = r.get(3)?;
+        let op_id: String = r.get(4)?;
+        let source: String = r.get(5)?;
+        let entry = groups.entry((series_id, season)).or_default();
+        entry.ops.insert(op_id);
+        entry.episode_ids.insert(episode_id);
+        entry.file_ids.insert(file_id);
+        if entry.source_path.is_empty() {
+            entry.source_path = source;
+        }
+    }
+    drop(rows);
+    let mut inserted = 0;
+    for ((series_id, season), group) in groups {
+        // Respect the render() bound (1..=1000 distinct episodes) rather than writing an
+        // unrenderable outbox row.
+        if group.episode_ids.is_empty()
+            || group.episode_ids.len() > 1000
+            || group.file_ids.is_empty()
+        {
+            continue;
+        }
+        let op_list: Vec<String> = group.ops.into_iter().collect();
+        let payload = json!({
+            "subtype": "import_complete_v1",
+            "operation_ids": op_list,
+            "season": season,
+            "episode_count": group.episode_ids.len(),
+            "file_count": group.file_ids.len(),
+            "source_path": group.source_path,
+        });
+        c.execute(
+            "INSERT INTO notification_events(kind,scope,subject_id,payload_json,created_at) VALUES('import','tv',?,?,CAST(strftime('%s','now') AS INTEGER))",
+            params![series_id, payload.to_string()],
+        )
+        .await?;
+        inserted += 1;
+    }
+    Ok(inserted)
+}
+
 pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, BuildError> {
     let id = event.subject_id.ok_or(BuildError::Storage)?;
-    let command = s(&event.payload, "command_id").ok_or(BuildError::Storage)?;
+    let subtype = s(&event.payload, "subtype").ok_or(BuildError::Storage)?;
     let season = i(&event.payload, "season").ok_or(BuildError::Storage)?;
     let v = series(c, id, &event.payload).await?;
-    let mut rows=c.query(
-        "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,p.source_path
-         FROM downloaded_scan_child_episodes m
-         JOIN downloaded_scan_children x ON x.id=m.child_id AND x.command_id=m.command_id AND x.series_id=m.series_id
-         JOIN downloaded_scan_commands p ON p.id=x.command_id
-         JOIN episodes e ON e.id=m.episode_id AND e.series_id=m.series_id
-         JOIN import_history h ON h.operation_id=x.operation_id AND h.media_type='episode'
-         WHERE m.command_id=? AND m.series_id=? AND e.season=? AND x.disposition='imported'
-           AND (h.episode_id=e.id OR EXISTS(SELECT 1 FROM import_history_episodes he WHERE he.operation_id=h.operation_id AND he.episode_id=e.id))
-         ORDER BY e.number,e.id LIMIT 1001",
-        params![command,id,season]
-    ).await?;
+    let mut rows = if subtype == "scan_complete_v1" {
+        let command = s(&event.payload, "command_id").ok_or(BuildError::Storage)?;
+        c.query(
+            "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,p.source_path
+             FROM downloaded_scan_child_episodes m
+             JOIN downloaded_scan_children x ON x.id=m.child_id AND x.command_id=m.command_id AND x.series_id=m.series_id
+             JOIN downloaded_scan_commands p ON p.id=x.command_id
+             JOIN episodes e ON e.id=m.episode_id AND e.series_id=m.series_id
+             JOIN import_history h ON h.operation_id=x.operation_id AND h.media_type='episode'
+             WHERE m.command_id=? AND m.series_id=? AND e.season=? AND x.disposition='imported'
+               AND (h.episode_id=e.id OR EXISTS(SELECT 1 FROM import_history_episodes he WHERE he.operation_id=h.operation_id AND he.episode_id=e.id))
+             ORDER BY e.number,e.id LIMIT 1001",
+            params![command, id, season],
+        )
+        .await?
+    } else if subtype == "import_complete_v1" {
+        let op_ids = event
+            .payload
+            .get("operation_ids")
+            .and_then(Value::as_array)
+            .filter(|arr| !arr.is_empty() && arr.len() <= 500)
+            .ok_or(BuildError::Storage)?;
+        let encoded = serde_json::to_string(op_ids).map_err(|_| BuildError::Storage)?;
+        let source_path = s(&event.payload, "source_path").unwrap_or_default();
+        c.query(
+            "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,?4
+             FROM import_history h
+             JOIN json_each(?1) op ON op.value=h.operation_id
+             JOIN episodes e ON e.series_id=?2 AND e.season=?3
+               AND (h.episode_id=e.id OR EXISTS(SELECT 1 FROM import_history_episodes he WHERE he.operation_id=h.operation_id AND he.episode_id=e.id))
+             WHERE h.media_type='episode'
+             ORDER BY e.number,e.id,h.rowid DESC",
+            params![encoded, id, season, source_path],
+        )
+        .await?
+    } else {
+        return Err(BuildError::Storage);
+    };
     let mut eps = Vec::new();
+    let mut seen_eps = std::collections::BTreeSet::new();
     let mut ids = std::collections::BTreeSet::new();
     let mut files = Vec::new();
     let mut paths = Vec::new();
     let mut source = String::new();
+    let dedupe_episodes = subtype == "import_complete_v1";
     while let Some(r) = rows.next().await? {
-        eps.push(Episode {
-            id: r.get(0)?,
-            season: r.get(1)?,
-            number: r.get(2)?,
-            title: r.get(3)?,
-            air_date: r.get(4)?,
-            air_date_utc: None,
-            overview: None,
-        });
+        let ep_id: i64 = r.get(0)?;
+        if !dedupe_episodes || seen_eps.insert(ep_id) {
+            eps.push(Episode {
+                id: ep_id,
+                season: r.get(1)?,
+                number: r.get(2)?,
+                title: r.get(3)?,
+                air_date: r.get(4)?,
+                air_date_utc: None,
+                overview: None,
+            });
+            if eps.len() > 1000 {
+                return Err(BuildError::Storage);
+            }
+        }
         let file: i64 = r.get(5)?;
         if ids.insert(file) {
             let path: String = r.get(6)?;
@@ -140,4 +269,84 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         env,
         severity: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    #[tokio::test]
+    async fn record_tv_import_complete_deduplicates_shared_file_and_overlapping_episodes_for_render()
+     {
+        let dir =
+            std::env::temp_dir().join(format!("hrrdarr-complete-dedup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Database::open_local(dir.join("db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO notifications(id,name,implementation,enabled,settings_json,created_at,updated_at)
+               VALUES('22222222-2222-2222-2222-222222222222','Grouped','webhook',1,'{\"url\":\"http://127.0.0.1:9/h\",\"method\":\"POST\"}',1,1);
+             INSERT INTO notification_scopes(notification_id,media_type,on_import,on_import_complete)
+               VALUES('22222222-2222-2222-2222-222222222222','tv',0,1);
+             INSERT INTO series(id,tvdb_id,title,year,path) VALUES(1,902,'Bay Watch',2024,'/tv/Bay Watch');
+             INSERT INTO seasons(series_id,number) VALUES(1,1);
+             INSERT INTO episode_files(id,series_id,path) VALUES(10,1,'/tv/Bay Watch/S01E01E02.mkv');
+             INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES
+               (1,1,1,1,'First',10),(2,1,1,2,'Second',10);
+             INSERT INTO operations VALUES
+               ('op-a','episode',1,NULL,'/dl/a.mkv','copy','/tv/Bay Watch/S01E01E02.mkv','preview',''),
+               ('op-b','episode',1,NULL,'/dl/b.mkv','copy','/tv/Bay Watch/S01E01E02.mkv','preview','');
+             INSERT INTO operation_episodes(operation_id,episode_id) VALUES
+               ('op-a',1),('op-b',1),('op-b',2);
+             INSERT INTO import_journal(operation_id,plan_json,phase,stage_json) VALUES
+               ('op-a','{}','staging','{}'),('op-b','{}','staging','{}');
+             INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256) VALUES
+               ('op-a','episode',1,10,'/dl/a.mkv','/tv/Bay Watch/S01E01E02.mkv',100,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+               ('op-b','episode',1,10,'/dl/b.mkv','/tv/Bay Watch/S01E01E02.mkv',150,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+             INSERT INTO import_history_episodes(operation_id,episode_id,episode_file_id) VALUES
+               ('op-a',1,10),('op-b',1,10),('op-b',2,10);",
+        )
+        .await
+        .unwrap();
+
+        let inserted = record_tv_import_complete(&c, &["op-a", "op-b"])
+            .await
+            .unwrap();
+        assert_eq!(inserted, 1);
+        let row = c
+            .query(
+                "SELECT sequence,payload_json FROM notification_events WHERE kind='import' AND scope='tv' ORDER BY sequence DESC LIMIT 1",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        let sequence: i64 = row.get(0).unwrap();
+        let payload: Value = serde_json::from_str(&row.get::<String>(1).unwrap()).unwrap();
+        assert_eq!(payload["episode_count"], 2, "distinct episodes: {payload}");
+        assert_eq!(payload["file_count"], 1, "distinct file IDs: {payload}");
+
+        let msg = build(
+            &c,
+            &EventRow {
+                sequence,
+                kind: EventKind::ImportComplete,
+                scope: Scope::Domain(MediaDomain::Tv),
+                subject_id: Some(1),
+                payload,
+                tag_ids: None,
+            },
+            MediaDomain::Tv,
+        )
+        .await
+        .expect("overlapping ops on one file must render cleanly");
+        assert_eq!(msg.json["episodes"].as_array().unwrap().len(), 2);
+        assert_eq!(msg.json["episodeFiles"].as_array().unwrap().len(), 1);
+        assert_eq!(msg.text, "Bay Watch - 2 episode(s) imported in 1 file(s)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

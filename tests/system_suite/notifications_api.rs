@@ -18,6 +18,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod parity_breadth;
+mod plex_oauth;
+
 /// Fields of a read notification that only the server sets, so a client strips them before it
 /// writes the row back. `authorization` came with the Trakt account connection (#125), the script
 /// warning and held deliveries with #561.
@@ -34,6 +37,7 @@ const SERVER_FIELDS: [&str; 8] = [
 
 const KEY_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const FIXED_ORIGINS: &[&str] = &[
+    "https://plex.tv",
     "https://api.trakt.tv",
     "https://auth.trakt.tv",
     "https://api.x.com",
@@ -76,6 +80,67 @@ struct Fake {
     fail_status: Arc<Mutex<u16>>,
     trakt: Arc<Mutex<TraktFake>>,
     x: Arc<Mutex<XFake>>,
+    plex: Arc<Mutex<PlexFake>>,
+}
+
+#[derive(Default)]
+struct PlexFake {
+    pins: u32,
+    approved_token: Option<String>,
+    poll_status: u16,
+}
+
+fn plex_auth_handler(
+    fake: &Fake,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<axum::response::Response> {
+    if path == "/api/v2/pins" && *method == Method::POST {
+        if headers.get("x-plex-client-identifier").is_none()
+            || headers.get("x-plex-product").is_none()
+        {
+            return Some((StatusCode::BAD_REQUEST, "{}").into_response());
+        }
+        let mut p = fake.plex.lock().unwrap();
+        p.pins += 1;
+        let id = 9000 + p.pins;
+        let code = format!("PLX{}", p.pins);
+        return Some(
+            (
+                StatusCode::CREATED,
+                json!({"id": id, "code": code, "expiresIn": 1800, "authToken": null}).to_string(),
+            )
+                .into_response(),
+        );
+    }
+    if let Some(raw_id) = path.strip_prefix("/api/v2/pins/")
+        && *method == Method::GET
+        && raw_id.bytes().all(|b| b.is_ascii_digit())
+    {
+        let p = fake.plex.lock().unwrap();
+        let expected = format!("{}", 9000 + p.pins);
+        if raw_id != expected {
+            return Some((StatusCode::NOT_FOUND, "{}").into_response());
+        }
+        if p.poll_status != 0 && p.poll_status != 200 {
+            return Some((StatusCode::from_u16(p.poll_status).unwrap(), "{}").into_response());
+        }
+        return Some(
+            (
+                StatusCode::OK,
+                json!({
+                    "id": 9000 + p.pins,
+                    "code": format!("PLX{}", p.pins),
+                    "expiresIn": 1800,
+                    "authToken": p.approved_token
+                })
+                .to_string(),
+            )
+                .into_response(),
+        );
+    }
+    None
 }
 
 /// X's token endpoint. Every credential it issues carries `SECRET`.
@@ -296,6 +361,9 @@ async fn fake_handler(
     if let Some(response) = x_auth(&fake, uri.path(), &headers, &body) {
         return response;
     }
+    if let Some(response) = plex_auth_handler(&fake, &method, uri.path(), &headers) {
+        return response;
+    }
     let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
     let revoked = fake.trakt.lock().unwrap().revoked.clone();
     if revoked.is_some_and(|r| bearer == Some(&format!("Bearer {r}")[..])) {
@@ -396,7 +464,9 @@ async fn fake_handler(
             json!({"MediaContainer":{"Directory":[
                 {"key":"1","type":"show","Location":[{"path":"/tv"}]},
                 {"key":"2","type":"movie","Location":[{"path":"/movies"}]},
-                {"key":"3","type":"show","Location":[{"path":"/elsewhere"}]}
+                {"key":"3","type":"show","Location":[{"path":"/elsewhere"}]},
+                {"key":"5","type":"show","Location":[{"path":"/remote/tv"}]},
+                {"key":"6","type":"movie","Location":[{"path":"/remote/movies"}]}
             ]}})
             .to_string(),
         )
@@ -3934,10 +4004,12 @@ async fn trakt_device_authorization_is_paced_and_deliveries_use_the_connection()
         .filter(|i| !i["authorization"].is_null())
         .map(|i| (i["implementation"].clone(), i["authorization"].clone()))
         .collect();
-    // #125 part 3 gave X a redirect flow; Trakt's device method is unchanged.
+    // Reasoning: previously expected only `trakt` and `twitter`; `ntf.011` added Plex.tv PIN
+    // device authorization alongside Trakt (device) and X (redirect), sorted alphabetically.
     assert_eq!(
         methods,
         vec![
+            (json!("plex"), json!("device")),
             (json!("trakt"), json!("device")),
             (json!("twitter"), json!("redirect"))
         ]

@@ -337,10 +337,7 @@ impl ProviderSettings {
                         return Err(bad());
                     }
                     if let Self::Rqbit { download_root, .. } = self
-                        && (!rqbit::valid_root(download_root)
-                            || s.add_paused
-                            || s.recent_priority != TorrentQueuePriority::Last
-                            || s.older_priority != TorrentQueuePriority::Last)
+                        && !rqbit::valid_root(download_root)
                     {
                         return Err(bad());
                     }

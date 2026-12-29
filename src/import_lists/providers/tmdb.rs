@@ -41,8 +41,8 @@ const CERTIFICATIONS: &[(&str, &str)] = &[
 ];
 const GENRE_IDS_MAX: usize = 50;
 const VOTE_COUNT_MAX: i64 = 1_000_000_000;
-/// Settings that turn a chart list into a filtered discover query.
-const FILTERS: &[&str] = &[
+/// Chart-only discover filters.
+const CHART_ONLY_FILTERS: &[&str] = &[
     "vote_average_min",
     "vote_count_min",
     "certification",
@@ -50,6 +50,8 @@ const FILTERS: &[&str] = &[
     "without_genres",
     "original_language",
 ];
+/// Company discover filters supported on chart lists and company lists.
+const COMPANY_FILTERS: &[&str] = &["with_companies", "without_companies"];
 
 pub fn implementation() -> Implementation {
     Implementation {
@@ -134,6 +136,20 @@ fn fields() -> Vec<Field> {
         )
         .max_length(512),
         field(
+            "with_companies",
+            "Include company IDs",
+            FieldKind::Text,
+            "Chart and company lists: TMDb production company IDs separated by commas (all must match) or pipes (any may match).",
+        )
+        .max_length(512),
+        field(
+            "without_companies",
+            "Exclude company IDs",
+            FieldKind::Text,
+            "Chart and company lists: TMDb production company IDs separated by commas or pipes; movies from them are left out.",
+        )
+        .max_length(512),
+        field(
             "original_language",
             "Original language",
             FieldKind::Text,
@@ -157,12 +173,15 @@ fn text<'a>(settings: &'a BTreeMap<String, SettingValue>, key: &str) -> Option<&
         _ => None,
     }
 }
-fn filtered(settings: &BTreeMap<String, SettingValue>) -> bool {
-    FILTERS.iter().any(|key| match settings.get(*key) {
+fn has_any(settings: &BTreeMap<String, SettingValue>, keys: &[&str]) -> bool {
+    keys.iter().any(|key| match settings.get(*key) {
         Some(SettingValue::Text(t)) => !t.is_empty(),
         Some(_) => true,
         None => false,
     })
+}
+fn filtered(settings: &BTreeMap<String, SettingValue>) -> bool {
+    has_any(settings, CHART_ONLY_FILTERS) || has_any(settings, COMPANY_FILTERS)
 }
 /// `0` to `10` with at most one decimal and no leading zero (`6`, `6.5`, `10`, `0.5`).
 fn valid_vote_average(value: &str) -> bool {
@@ -176,8 +195,8 @@ fn valid_vote_average(value: &str) -> bool {
             .parse::<f64>()
             .is_ok_and(|n| (0.0..=10.0).contains(&n))
 }
-/// Positive genre ids joined by one kind of separator, `,` (all) or `|` (any), without repeats.
-fn valid_genre_ids(value: &str) -> bool {
+/// Positive TMDb IDs joined by one kind of separator, `,` (all) or `|` (any), without repeats.
+fn valid_tmdb_ids(value: &str) -> bool {
     let separator = if value.contains('|') { '|' } else { ',' };
     let mut seen = BTreeSet::new();
     value.split(separator).all(|id| {
@@ -194,19 +213,54 @@ fn valid_genre_ids(value: &str) -> bool {
 /// before every fetch.
 pub fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), &'static str> {
     let list_type = text(settings, "list_type").unwrap_or("popular");
-    if filtered(settings) && !CHARTS.contains(&list_type) {
+    if has_any(settings, CHART_ONLY_FILTERS) && !CHARTS.contains(&list_type) {
         return Err(
             "Rating, vote, certification, genre and language filters apply to popular, top_rated, now_playing and upcoming",
         );
+    }
+    if has_any(settings, COMPANY_FILTERS) && !CHARTS.contains(&list_type) && list_type != "company"
+    {
+        return Err(
+            "Company filters apply to popular, top_rated, now_playing, upcoming and company",
+        );
+    }
+    if list_type == "company"
+        && settings.get("target_id").is_none()
+        && text(settings, "with_companies").is_none()
+        && text(settings, "without_companies").is_some()
+    {
+        return Err("Company lists require a TMDb company ID or include company IDs");
     }
     if text(settings, "vote_average_min").is_some_and(|v| !valid_vote_average(v)) {
         return Err("Minimum rating must be from 0 to 10 with at most one decimal");
     }
     for key in ["with_genres", "without_genres"] {
-        if text(settings, key).is_some_and(|v| !valid_genre_ids(v)) {
+        if text(settings, key).is_some_and(|v| !valid_tmdb_ids(v)) {
             return Err(
                 "Genre IDs must be distinct positive TMDb IDs separated by commas or by pipes (at most 50)",
             );
+        }
+    }
+    for key in ["with_companies", "without_companies"] {
+        if text(settings, key).is_some_and(|v| !valid_tmdb_ids(v)) {
+            return Err(
+                "Company IDs must be distinct positive TMDb IDs separated by commas or by pipes (at most 50)",
+            );
+        }
+    }
+    if list_type == "company"
+        && let (Some(SettingValue::Int(primary)), Some(extra)) =
+            (settings.get("target_id"), text(settings, "with_companies"))
+    {
+        let sep = if extra.contains('|') { '|' } else { ',' };
+        let mut seen = BTreeSet::from([*primary]);
+        for part in extra.split(sep) {
+            if let Ok(id) = part.parse::<i64>() {
+                seen.insert(id);
+            }
+        }
+        if seen.len() > GENRE_IDS_MAX {
+            return Err("Company IDs (including target_id) must have at most 50 distinct TMDb IDs");
         }
     }
     if text(settings, "original_language")
@@ -251,11 +305,49 @@ fn chart_query(
     for (setting, param) in [
         ("with_genres", "with_genres"),
         ("without_genres", "without_genres"),
+        ("with_companies", "with_companies"),
+        ("without_companies", "without_companies"),
         ("original_language", "with_original_language"),
     ] {
         if let Some(value) = list.text(setting) {
             query.push_str(&format!("{param}={}&", encode(value)));
         }
+    }
+    Ok(query)
+}
+
+fn company_query(list: &ListRuntime) -> Result<String, FetchError> {
+    let primary = match list.int("target_id") {
+        Some(id) if (1..=MAX_SAFE).contains(&id) => Some(id),
+        Some(_) => return Err(FetchError::InvalidSettings),
+        None => None,
+    };
+    let extra = list.text("with_companies");
+    let include = match (primary, extra) {
+        (Some(id), None) => id.to_string(),
+        (None, Some(ids)) => ids.to_owned(),
+        (Some(id), Some(ids)) => {
+            let sep = if ids.contains('|') { '|' } else { ',' };
+            let mut parts = vec![id.to_string()];
+            let mut seen = BTreeSet::from([id]);
+            for part in ids.split(sep) {
+                let n = part
+                    .parse::<i64>()
+                    .map_err(|_| FetchError::InvalidSettings)?;
+                if seen.insert(n) {
+                    if seen.len() > GENRE_IDS_MAX {
+                        return Err(FetchError::InvalidSettings);
+                    }
+                    parts.push(part.to_owned());
+                }
+            }
+            parts.join(&sep.to_string())
+        }
+        (None, None) => return Err(FetchError::InvalidSettings),
+    };
+    let mut query = format!("with_companies={}&", encode(&include));
+    if let Some(excluded) = list.text("without_companies") {
+        query.push_str(&format!("without_companies={}&", encode(excluded)));
     }
     Ok(query)
 }
@@ -301,7 +393,7 @@ fn endpoint(list: &ListRuntime, list_type: &str, today: NaiveDate) -> Result<End
             discover: false,
         },
         "person" => discover(format!("with_cast={}&", target()?), "popularity.desc"),
-        "company" => discover(format!("with_companies={}&", target()?), "popularity.desc"),
+        "company" => discover(company_query(list)?, "popularity.desc"),
         "keyword" => discover(format!("with_keywords={}&", target()?), "popularity.desc"),
         _ => return Err(FetchError::InvalidSettings),
     })

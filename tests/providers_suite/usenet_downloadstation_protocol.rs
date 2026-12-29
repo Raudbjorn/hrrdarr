@@ -197,7 +197,9 @@ async fn scoped_nzb_removal_deletes_only_the_owned_task() {
         .unwrap();
     assert_eq!(items.len(), 1);
     let hash = items[0].hash.clone();
-    // Data deletion and pause/resume are refused, never silently downgraded.
+    // Reasoning: UsenetDownloadStation now supports `Control::Remove { delete_files: true }`
+    // when DSM advertises `SYNO.FileStation.Delete` v2+. This fixture omits FileStation.Delete,
+    // so data deletion is still refused cleanly without deleting the task, and pause/resume stay refused.
     assert!(matches!(
         dsm::control(
             &op,
@@ -210,6 +212,11 @@ async fn scoped_nzb_removal_deletes_only_the_owned_task() {
         .await,
         Err(QbitError::UnsupportedFeature)
     ));
+    assert_eq!(
+        state.lock().unwrap()["tasks"].as_array().unwrap().len(),
+        2,
+        "unsupported FileStation delete must not delete the task"
+    );
     assert!(matches!(
         dsm::control(&op, &settings, creds, &target, &hash, Control::Pause).await,
         Err(QbitError::UnsupportedFeature)
@@ -356,5 +363,231 @@ async fn nzb_removal_is_verified_by_task_id_not_by_the_reply() {
             assert!(matches!(error, QbitError::Rejected), "{case}: {error:?}");
         }
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn delete_data_removes_owned_nzb_and_private_folder_in_both_domains() {
+    use hrrdarr::providers::qbittorrent::{AddOutcome, Control};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let provider = Uuid::new_v4();
+    let settings = config(&endpoint, "movies");
+
+    let torrent_hash = "9".repeat(40);
+    let sibling_torrent = json!({
+        "id": "t-keep",
+        "type": "bt",
+        "title": "Sibling",
+        "status": "downloading",
+        "additional": {
+            "detail": {
+                "destination": format!("remote/tv/{torrent_hash}"),
+                "uri": format!("magnet:?xt=urn:btih:{torrent_hash}")
+            }
+        }
+    });
+    let state = Arc::new(Mutex::new(json!({
+        "file_delete_available": true,
+        "file_delete_code": 0,
+        "created_folders": [],
+        "deleted_paths": [],
+        "tasks": [sibling_torrent],
+        "next_id": 1
+    })));
+    let shared = state.clone();
+    let router = Router::new()
+        .route(
+            "/item.nzb",
+            axum::routing::get(|| async {
+                "<nzb><file><segments><segment>seg@example.invalid</segment></segments></file></nzb>"
+            }),
+        )
+        .fallback(post(move |body: Bytes| {
+            let shared = shared.clone();
+            async move {
+                let raw = String::from_utf8_lossy(&body);
+                if raw.contains("method=login") || raw.contains("SYNO.API.Auth") && !raw.contains("multipart") {
+                    let form: std::collections::HashMap<_, _> =
+                        url::form_urlencoded::parse(&body).into_owned().collect();
+                    let data = match form["method"].as_str() {
+                        "login" => json!({"sid": "dsm-sid"}),
+                        "logout" => json!({}),
+                        other => panic!("unexpected auth method {other}"),
+                    };
+                    return Json(json!({"success": true, "data": data}));
+                }
+                // Multipart NZB upload (`SYNO.DownloadStation.Task` create).
+                if raw.contains("filename=\"") {
+                    let mut s = shared.lock().unwrap();
+                    let dest = raw
+                        .split("name=\"destination\"\r\n\r\n")
+                        .nth(1)
+                        .and_then(|rest| rest.split("\r\n").next())
+                        .unwrap()
+                        .to_owned();
+                    let filename = raw
+                        .split("filename=\"")
+                        .nth(1)
+                        .and_then(|rest| rest.split('"').next())
+                        .unwrap()
+                        .to_owned();
+                    let id = s["next_id"].as_i64().unwrap();
+                    s["next_id"] = json!(id + 1);
+                    s["tasks"].as_array_mut().unwrap().push(json!({
+                        "id": format!("nzb-{id}"),
+                        "type": "NZB",
+                        "title": "Release",
+                        "size": "64",
+                        "status": "finished",
+                        "additional": {
+                            "detail": {"destination": dest, "uri": filename},
+                            "transfer": {"size_downloaded": "64"}
+                        }
+                    }));
+                    return Json(json!({"success": true, "data": {}}));
+                }
+                let form: std::collections::HashMap<_, _> =
+                    url::form_urlencoded::parse(&body).into_owned().collect();
+                let api = form.get("api").map(String::as_str).unwrap_or("");
+                let method = form.get("method").map(String::as_str).unwrap_or("");
+                let mut s = shared.lock().unwrap();
+                match (api, method) {
+                    ("SYNO.API.Info", "query") => {
+                        let mut info = json!({
+                            "SYNO.DownloadStation.Task": {"minVersion": 1, "maxVersion": 2, "path": "DownloadStation/task.cgi"},
+                            "SYNO.FileStation.CreateFolder": {"minVersion": 1, "maxVersion": 2, "path": "entry.cgi"}
+                        });
+                        if s["file_delete_available"] == true {
+                            info["SYNO.FileStation.Delete"] =
+                                json!({"minVersion": 1, "maxVersion": 2, "path": "entry.cgi"});
+                        }
+                        Json(json!({"success": true, "data": info}))
+                    }
+                    (_, "getinfo") => Json(json!({"success": true, "data": {"version_string": "DSM 7.2"}})),
+                    (_, "getconfig") => Json(json!({"success": true, "data": {"default_destination": "remote"}})),
+                    ("SYNO.FileStation.CreateFolder", "create") => {
+                        s["created_folders"].as_array_mut().unwrap().push(json!({
+                            "folder_path": form["folder_path"],
+                            "name": form["name"]
+                        }));
+                        Json(json!({"success": true, "data": {"folders": [{"path": format!("{}/{}", form["folder_path"], form["name"])}]}}))
+                    }
+                    ("SYNO.DownloadStation.Task", "list") => {
+                        let tasks = s["tasks"].clone();
+                        let total = tasks.as_array().unwrap().len();
+                        Json(json!({"success": true, "data": {"total": total, "tasks": tasks}}))
+                    }
+                    ("SYNO.DownloadStation.Task", "delete") => {
+                        let id = form["id"].clone();
+                        s["tasks"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|t| t["id"].as_str() != Some(id.as_str()));
+                        Json(json!({"success": true, "data": [{"id": id, "error": 0}]}))
+                    }
+                    ("SYNO.FileStation.Delete", "delete") => {
+                        assert_eq!(form.get("recursive").map(String::as_str), Some("true"));
+                        let path = form["path"].clone();
+                        s["deleted_paths"].as_array_mut().unwrap().push(json!(path));
+                        let code = s["file_delete_code"].as_i64().unwrap();
+                        if code == 0 {
+                            Json(json!({"success": true, "data": {}}))
+                        } else {
+                            Json(json!({"success": false, "error": {"code": code}}))
+                        }
+                    }
+                    _ => panic!("unexpected DSM call api={api} method={method}"),
+                }
+            }
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let credentials = Credentials::UsernamePassword {
+        username: "fixture".into(),
+        password: "PRIVATE-DSM-PASSWORD".into(),
+    };
+    let creds = Some(&credentials);
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(provider).unwrap();
+
+    // Test connection covers both TV and Movie domains.
+    assert_eq!(
+        dsm::test_connection(&op, &settings, creds)
+            .await
+            .unwrap()
+            .domains
+            .len(),
+        2
+    );
+
+    // Exercise submit, output resolution, and delete-data across BOTH TV and Movie domains.
+    for (tv, domain, folder, delete_code) in [
+        (true, MediaDomain::Tv, "tv", 0),
+        (false, MediaDomain::Movies, "movies", 408),
+    ] {
+        let make_target = || {
+            if tv {
+                MediaTarget::Episode(7)
+            } else {
+                MediaTarget::Movie(7)
+            }
+        };
+        state.lock().unwrap()["file_delete_code"] = json!(delete_code);
+        let prepared = sabnzbd::prepare(
+            provider,
+            &settings,
+            make_target(),
+            format!("{endpoint}/item.nzb"),
+            "Release",
+            false,
+        )
+        .unwrap();
+        let token = prepared.identity().hashes()[0].clone();
+        let outcome = sabnzbd::submit(&op, &settings, creds, prepared)
+            .await
+            .unwrap();
+        let AddOutcome::Observed { hash } = outcome else {
+            panic!("expected Observed, got {outcome:?}");
+        };
+        let page = dsm::refresh_pages(&op, &settings, creds, domain)
+            .await
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].hash, hash);
+        let target = make_target();
+        let job = dsm::job(&op, &settings, creds, &target, &hash)
+            .await
+            .unwrap();
+        assert_eq!(
+            job.storage.as_deref(),
+            Some(format!("/remote/{folder}/{token}/Release").as_str())
+        );
+
+        // Delete with data removes both the task and the exact private token folder.
+        // Code 408 (already absent) is treated as idempotent success.
+        dsm::control(
+            &op,
+            &settings,
+            creds,
+            &target,
+            &hash,
+            Control::Remove { delete_files: true },
+        )
+        .await
+        .unwrap();
+        let deleted = state.lock().unwrap()["deleted_paths"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            deleted.last().unwrap().as_str(),
+            Some(format!("/remote/{folder}/{token}").as_str())
+        );
+    }
+
+    // Sibling torrent was never touched by either TV or Movie data deletion.
+    let remaining = state.lock().unwrap()["tasks"].as_array().unwrap().clone();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], "t-keep");
     server.abort();
 }

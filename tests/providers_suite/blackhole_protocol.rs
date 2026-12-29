@@ -57,3 +57,68 @@ async fn isolated_directories_only_and_no_destructive_probe() {
     assert_eq!(std::fs::read(&foreign).unwrap(), b"must stay");
     assert_eq!(std::fs::read_dir(root.0.join("in/tv")).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn blackhole_query_enforces_pagination_and_domain_isolation_for_usenet_and_pneumatic() {
+    use hrrdarr::{api::MediaDomain, providers::qbittorrent::DownloadQuery};
+    let root =
+        Scratch(std::env::temp_dir().join(format!("blackhole-query-{}", uuid::Uuid::new_v4())));
+    for parent in ["in", "out"] {
+        for category in ["tv", "film"] {
+            let dir = root.0.join(parent).join(category);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let provider = uuid::Uuid::new_v4();
+    for kind in ["usenetblackhole", "pneumatic"] {
+        let settings: ProviderSettings = serde_json::from_value(json!({
+            "implementation": kind,
+            "handoff_folder": root.0.join("in"),
+            "watch_folder": root.0.join("out"),
+            "tv": {"category": "tv"},
+            "movies": {"category": "film"}
+        }))
+        .unwrap();
+        for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+            let page = blackhole::query(
+                provider,
+                &settings,
+                &DownloadQuery {
+                    domain,
+                    offset: 0,
+                    limit: 50,
+                    imported: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.domain, domain);
+            assert!(page.items.is_empty());
+            assert_eq!(page.next_offset, None);
+            // Invalid limits and `imported: true` are rejected cleanly without touching disk.
+            for bad in [
+                DownloadQuery {
+                    domain,
+                    offset: 0,
+                    limit: 0,
+                    imported: false,
+                },
+                DownloadQuery {
+                    domain,
+                    offset: 0,
+                    limit: 501,
+                    imported: false,
+                },
+                DownloadQuery {
+                    domain,
+                    offset: 0,
+                    limit: 10,
+                    imported: true,
+                },
+            ] {
+                assert!(blackhole::query(provider, &settings, &bad).await.is_err());
+            }
+        }
+    }
+}

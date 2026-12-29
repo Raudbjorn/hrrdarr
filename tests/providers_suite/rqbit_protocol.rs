@@ -265,11 +265,11 @@ async fn version_paths_and_removal_are_checked_for_both_domains() {
             true,
         ),
     ] {
+        // Reasoning: `add_paused`, `recent_priority`, and `older_priority` were previously
+        // rejected here before protocol-level initial pause/priority support was added to RQBit.
+        // Unsupported fields (`category: ".."`, `seed_ratio_percent`, `imported_category`) still fail.
         for (field, value) in [
             ("category", json!("..")),
-            ("add_paused", json!(true)),
-            ("recent_priority", json!("first")),
-            ("older_priority", json!("first")),
             ("seed_ratio_percent", json!(200)),
             ("imported_category", json!("done")),
         ] {
@@ -445,4 +445,206 @@ async fn unfinished_full_progress_never_imports_and_live_stats_preserve_units() 
     assert_eq!(page[0].remaining_bytes, Some(4));
     assert_eq!(page[0].eta_seconds, Some(12));
     assert_eq!(page[0].ratio, 0.25);
+}
+
+#[tokio::test]
+async fn initial_pause_and_priority_options_wire_cleanly_in_both_domains() {
+    use axum::{Json, Router, extract::State, http::Uri, routing::get};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Capture {
+        queries: Vec<String>,
+        torrents: Vec<Value>,
+    }
+    let cap = Arc::new(Mutex::new(Capture::default()));
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { Json(json!({"version": "8.1.1"})) }),
+        )
+        .route(
+            "/torrents",
+            get(|State(cap): State<Arc<Mutex<Capture>>>| async move {
+                Json(json!({"torrents": cap.lock().unwrap().torrents.clone()}))
+            })
+            .post(|State(cap): State<Arc<Mutex<Capture>>>, uri: Uri| async move {
+                let query = uri.query().unwrap_or("").to_owned();
+                let params: std::collections::HashMap<_, _> =
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .into_owned()
+                        .collect();
+                let folder = params.get("output_folder").cloned().unwrap_or_default();
+                let hash = folder.rsplit('/').next().unwrap_or("").to_owned();
+                let mut guard = cap.lock().unwrap();
+                guard.queries.push(query);
+                let id = guard.torrents.len() + 1;
+                guard.torrents.push(json!({
+                    "id": id,
+                    "info_hash": hash,
+                    "name": "Harbor",
+                    "output_folder": folder,
+                    "stats": {
+                        "state": if params.get("paused").map(String::as_str) == Some("true") { "paused" } else { "live" },
+                        "finished": false,
+                        "progress_bytes": 0,
+                        "total_bytes": 8,
+                        "uploaded_bytes": 0,
+                        "file_progress": [0]
+                    },
+                    "files": [{"name": "Harbor.mkv", "length": 8, "included": true}]
+                }));
+                Json(json!({"output_folder": folder, "details": {"info_hash": hash}}))
+            }),
+        )
+        .route(
+            "/torrents/{hash}",
+            get(
+                |State(cap): State<Arc<Mutex<Capture>>>,
+                 axum::extract::Path(hash): axum::extract::Path<String>| async move {
+                    let row = cap
+                        .lock()
+                        .unwrap()
+                        .torrents
+                        .iter()
+                        .find(|t| t["info_hash"] == hash)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    Json(row)
+                },
+            ),
+        )
+        .with_state(cap.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let cfg: ProviderSettings = serde_json::from_value(json!({
+        "implementation": "rqbit",
+        "endpoint": origin,
+        "download_root": "/remote",
+        "tv": {
+            "category": "series",
+            "add_paused": true,
+            "recent_priority": "first",
+            "older_priority": "last"
+        },
+        "movies": {
+            "category": "films",
+            "add_paused": false,
+            "recent_priority": "last",
+            "older_priority": "first"
+        }
+    }))
+    .unwrap();
+    let client = HttpClient::new().unwrap();
+    let op = client.operation(Uuid::new_v4()).unwrap();
+    assert_eq!(
+        test_connection(&op, &cfg, None)
+            .await
+            .unwrap()
+            .domains
+            .len(),
+        2
+    );
+
+    // TV recent: paused=true AND priority=first.
+    let tv_recent_hash = "1".repeat(40);
+    let tv_recent = prepare(
+        &op,
+        &cfg,
+        MediaTarget::Episode(7),
+        magnet(&tv_recent_hash),
+        true,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        submit(&op, &cfg, None, tv_recent).await.unwrap(),
+        AddOutcome::Observed {
+            hash: tv_recent_hash
+        }
+    );
+
+    // TV older: paused=true, priority omitted (older_priority = last).
+    let tv_older_hash = "2".repeat(40);
+    let tv_older = prepare(
+        &op,
+        &cfg,
+        MediaTarget::Episode(8),
+        magnet(&tv_older_hash),
+        false,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        submit(&op, &cfg, None, tv_older).await.unwrap(),
+        AddOutcome::Observed {
+            hash: tv_older_hash
+        }
+    );
+
+    // Movies recent: paused omitted, priority omitted (recent_priority = last).
+    let mv_recent_hash = "3".repeat(40);
+    let mv_recent = prepare(
+        &op,
+        &cfg,
+        MediaTarget::Movie(7),
+        magnet(&mv_recent_hash),
+        true,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        submit(&op, &cfg, None, mv_recent).await.unwrap(),
+        AddOutcome::Observed {
+            hash: mv_recent_hash
+        }
+    );
+
+    // Movies older: paused omitted, priority=first (older_priority = first).
+    let mv_older_hash = "4".repeat(40);
+    let mv_older = prepare(
+        &op,
+        &cfg,
+        MediaTarget::Movie(8),
+        magnet(&mv_older_hash),
+        false,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        submit(&op, &cfg, None, mv_older).await.unwrap(),
+        AddOutcome::Observed {
+            hash: mv_older_hash
+        }
+    );
+
+    let queries = cap.lock().unwrap().queries.clone();
+    assert_eq!(queries.len(), 4);
+    assert!(
+        queries[0].contains("paused=true") && queries[0].contains("priority=first"),
+        "{}",
+        queries[0]
+    );
+    assert!(
+        queries[1].contains("paused=true") && !queries[1].contains("priority="),
+        "{}",
+        queries[1]
+    );
+    assert!(
+        !queries[2].contains("paused=") && !queries[2].contains("priority="),
+        "{}",
+        queries[2]
+    );
+    assert!(
+        !queries[3].contains("paused=") && queries[3].contains("priority=first"),
+        "{}",
+        queries[3]
+    );
+    server.abort();
 }
