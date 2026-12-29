@@ -1984,6 +1984,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_health_scope;
         let previous_download_events;
         let previous_rss_triggers;
+        let previous_failure_exclusions;
         let previous_reconciliation;
         let previous_tracking;
         let previous_push;
@@ -1995,6 +1996,20 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0246 adds a column and an ownership trigger, widens a guard and relaxes a unique index.
+            "failure_exclusions" => {
+                let source = include_str!("../../migrations/0146_unissued_legacy_grab.sql");
+                let start = source.find("CREATE TRIGGER rss_hash_retained").unwrap();
+                let end = source[start..].find("END;").unwrap() + start + 4;
+                previous_failure_exclusions = format!(
+                    "DROP TRIGGER rss_observed_remote_owner; DROP INDEX rss_observed_remote_owned;
+                     CREATE UNIQUE INDEX rss_observed_remote_owned ON rss_candidates(client_id,observed_hash) WHERE observed_hash IS NOT NULL;
+                     DROP TRIGGER rss_hash_retained; {}
+                     ALTER TABLE download_failures DROP COLUMN allowed_at;",
+                    &source[start..end]
+                );
+                previous_failure_exclusions.as_str()
+            }
             // 0245 also drops references from eleven tables. Dropping them again changes nothing,
             // so only the triggers have to go.
             "history_outlives_titles" => "DROP TRIGGER operations_live_target;

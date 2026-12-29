@@ -403,7 +403,7 @@ CREATE TABLE download_failures (
  command_id TEXT UNIQUE REFERENCES search_commands(id) ON DELETE SET NULL,
  recovery_action TEXT CHECK(recovery_action IN ('retry','release')),
  recovery_at INTEGER CHECK(recovery_at BETWEEN 0 AND 9007199254740991),
- recovery_policy_revision INTEGER CHECK(recovery_policy_revision BETWEEN 1 AND 9007199254740991),
+ recovery_policy_revision INTEGER CHECK(recovery_policy_revision BETWEEN 1 AND 9007199254740991), allowed_at INTEGER CHECK(allowed_at BETWEEN 0 AND 9007199254740991),
  CHECK((recovery_action IS NULL)=(recovery_at IS NULL)),
  CHECK((recovery_action IS 'release')=(replacement='released')),
  CHECK(recovery_action IS NOT 'retry' OR replacement='admitted'),
@@ -2887,7 +2887,7 @@ CREATE INDEX rss_episode_claims ON rss_candidate_episodes(episode_id,candidate_i
 CREATE INDEX rss_hash_claims_candidate ON rss_hash_claims(candidate_id, client_id);
 CREATE INDEX rss_movie_claims ON rss_candidates(movie_id,id)
  WHERE status IN ('prepared','submitting','reconciling','observed','needs_attention');
-CREATE UNIQUE INDEX rss_observed_remote_owned ON rss_candidates(client_id,observed_hash) WHERE observed_hash IS NOT NULL;
+CREATE INDEX rss_observed_remote_owned ON rss_candidates(client_id,observed_hash) WHERE observed_hash IS NOT NULL;
 CREATE INDEX rss_payload_live ON rss_candidates(length(private_payload)) WHERE private_payload IS NOT NULL;
 CREATE INDEX rss_rejected_by_episode ON rss_rejected_matches(episode_id);
 CREATE INDEX rss_rejected_by_movie ON rss_rejected_matches(movie_id);
@@ -5508,6 +5508,11 @@ WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c JOIN rss_client_attempts a ON a.c
    AND c.selection_kind='legacy_fixed' AND c.status='rejected'
    AND c.error_code IN ('provider_changed','storage_error')
    AND json_extract(c.decision_reasons_json,'$[0]')='not_submitted')
+ -- A given-up download hands its job over when the same release is grabbed again.
+ AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=OLD.candidate_id
+   AND f.allowed_at IS NOT NULL)
+ -- So does one whose title was removed: a title that is added again is a new one.
+ AND NOT EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=OLD.candidate_id AND r.status='observed' AND NOT EXISTS(SELECT 1 FROM movies m WHERE m.id=r.movie_id) AND NOT EXISTS(SELECT 1 FROM series s WHERE s.id=r.series_id))
 BEGIN SELECT RAISE(ABORT,'uncertain or observed hash ownership must be retained'); END;
 CREATE TRIGGER rss_identity_closed BEFORE UPDATE OF status,submission_identity_json ON rss_candidates
 WHEN NEW.status='prepared' AND (
@@ -5537,6 +5542,10 @@ END;
 CREATE TRIGGER rss_movie_target_owned BEFORE UPDATE OF status ON rss_candidates
 WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidates owner WHERE owner.id!=NEW.id AND owner.movie_id=NEW.movie_id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
 BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
+CREATE TRIGGER rss_observed_remote_owner BEFORE UPDATE OF observed_hash ON rss_candidates
+WHEN NEW.observed_hash IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id
+ WHERE r.client_id=NEW.client_id AND r.observed_hash=NEW.observed_hash AND r.id!=NEW.id)
+BEGIN SELECT RAISE(ABORT,'remote download belongs to another receipt'); END;
 CREATE TRIGGER rss_provider_changed AFTER UPDATE ON providers BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE enabled=1 AND (indexer_id=OLD.id OR client_id=OLD.id);
 END;

@@ -372,6 +372,7 @@ test('metadata refresh keeps equal TV/movie IDs distinct and never retries uncer
 test('blocklist preserves composite identities, scoped filters and explicit no-retry removals', async()=>{
   const tv={application:'sonarr',fingerprint:'a'.repeat(64),source_id:1};
   const movie={application:'radarr',fingerprint:'b'.repeat(64),source_id:1};
+  const failed={receipt_id:'11111111-1111-4111-8111-111111111111'};
   const calls=[];
   await withFetch(async(path,options)=>{
     calls.push([path,options.method,options.body?JSON.parse(options.body):undefined]);
@@ -380,7 +381,12 @@ test('blocklist preserves composite identities, scoped filters and explicit no-r
     await listBlocklist({media_type:'tv',series_ids:'1,2',protocols:'torrent',sort:'source_title',sort_direction:'asc',offset:25});
     assert.deepEqual(await deleteBlocklistEntry(tv),{ok:true,data:undefined});
     assert.deepEqual(await deleteBlocklistEntries({ids:[tv,movie]}),{ok:true,data:undefined});
+    assert.deepEqual(await deleteBlocklistEntry(failed),{ok:true,data:undefined});
+    assert.equal((await deleteBlocklistEntries({ids:[failed,failed]})).ok,false);
+    assert.equal((await deleteBlocklistEntry({receipt_id:'../private'})).ok,false);
   });
+  assert.equal(calls.length,4);
+  assert.deepEqual(calls[3],[`/api/v1/blocklist/failures/${failed.receipt_id}`,'DELETE',undefined]);
   assert.equal(calls[0][0],'/api/v1/blocklist?limit=25&offset=25&media_type=tv&series_ids=1%2C2&protocols=torrent&sort=source_title&sort_direction=asc');
   assert.deepEqual(calls[1],[`/api/v1/blocklist/sonarr/${tv.fingerprint}/1`,'DELETE',undefined]);
   assert.deepEqual(calls[2],['/api/v1/blocklist/bulk','DELETE',{ids:[tv,movie]}]);

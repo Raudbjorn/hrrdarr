@@ -436,6 +436,7 @@ async fn mixed_client(imported: bool) -> MixedClient {
         ))
         .merge(hrrdarr::remote_paths::router(db.clone()))
         .merge(hrrdarr::naming::router(db.clone()))
+        .merge(hrrdarr::blocklist::router(db.clone()))
         .merge(hrrdarr::history::router(db.clone()));
     let (base, _api) = serve(router).await;
     let c = db.connect().await.unwrap();

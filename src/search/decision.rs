@@ -1278,7 +1278,7 @@ fn blocklist_query(column: &str) -> String {
         "SELECT 1 FROM blocklist_entries WHERE {column}=?1 AND source_title=?2
          UNION ALL SELECT 1 FROM rss_candidates r JOIN download_failures f ON f.candidate_id=r.id
          LEFT JOIN search_release_identities i ON i.candidate_id=r.id
-         WHERE r.{column}=?1 AND r.media_type=?3 AND
+         WHERE r.{column}=?1 AND r.media_type=?3 AND f.allowed_at IS NULL AND
            ((f.blocklisted=1 AND r.title=?2 AND (f.policy_revision IS NOT NULL OR r.indexer_id=?4)) OR
             (r.indexer_id=?4 AND coalesce(i.digest,r.fingerprint)=?5)) LIMIT 1"
     )
@@ -1297,9 +1297,9 @@ async fn a_default_title_block_applies_only_to_its_own_indexer() {
         "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
          CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
          CREATE TABLE search_release_identities(candidate_id,digest);
-         CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision);
+         CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision,allowed_at);
          INSERT INTO rss_candidates VALUES('c',NULL,1,'movies','hostile','failed','Film.2004.1080p');
-         INSERT INTO download_failures VALUES('c',1,NULL);",
+         INSERT INTO download_failures VALUES('c',1,NULL,NULL);",
     )
     .await
     .unwrap();
@@ -1337,7 +1337,7 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
         "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
          CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
          CREATE TABLE search_release_identities(candidate_id,digest);
-         CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision);",
+         CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision,allowed_at);",
     )
     .await
     .unwrap();
@@ -1347,7 +1347,7 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
     c.execute_batch(&format!(
         "INSERT INTO rss_candidates VALUES('c',NULL,1,'movies','indexer','{namespaced}','The.Final.Cut.2004.1080p.WEB-DL');
          INSERT INTO search_release_identities VALUES('c','{stable}');
-         INSERT INTO download_failures VALUES('c',0,NULL);"
+         INSERT INTO download_failures VALUES('c',0,NULL,NULL);"
     ))
     .await
     .unwrap();
@@ -1374,6 +1374,21 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
             "movie {movie} digest {digest} must not inherit the exclusion"
         );
     }
+    // The title clause and the release clause both end when the user allows the release again.
+    c.execute(
+        "UPDATE download_failures SET blocklisted=1,allowed_at=5",
+        (),
+    )
+    .await
+    .unwrap();
+    let mut rows = c
+        .query(
+            &sql,
+            params![1, title, "movies", "indexer", stable.as_str()],
+        )
+        .await
+        .unwrap();
+    assert!(rows.next().await.unwrap().is_none());
 }
 
 #[tokio::test]

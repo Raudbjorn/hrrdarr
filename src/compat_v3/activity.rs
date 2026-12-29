@@ -570,6 +570,16 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
             }
             _ => return Err(unavailable()),
         }
+        if let Some(failure) = &entry.failure {
+            row["message"] = json!(if failure.manual {
+                "Marked as failed"
+            } else {
+                "The download client reported a failure"
+            });
+            if let Some(indexer) = &failure.indexer {
+                row["indexer"] = json!(indexer);
+            }
+        }
         items.push((ids::digest(&entry.id)?, row));
     }
     page.render(&app, Resource::Blocklist, total, items, Embeds::default())

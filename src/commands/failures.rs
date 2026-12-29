@@ -561,6 +561,8 @@ pub struct DownloadFailure {
     target_name: Option<names::TargetName>,
     title: String,
     blocklisted: bool,
+    /// Searches may take this release again.
+    allowed: bool,
     replacement: String,
     command_id: Option<String>,
 }
@@ -590,14 +592,14 @@ pub(super) async fn list(
         let source="download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id LEFT JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.provider_revision=r.tracking_revision AND s.media_type=r.media_type WHERE r.client_id=? AND r.media_type=?";
         let total=tx.query(&format!("SELECT count(*) FROM {source}"),params![id.clone(),m.clone()]).await?.next().await?.ok_or_else(bad)?.get(0)?;
         let name=names::target_name_sql!("r.movie_id","=e.episode_id");
-        let mut rows=tx.query(&format!("SELECT f.candidate_id,f.failed_at,r.movie_id,e.episode_id,r.title,f.blocklisted,f.replacement,f.command_id,f.manual,r.tracking_revision,s.command_id,f.recovery_action,f.recovery_at,{name} FROM {source} ORDER BY f.failed_at DESC,f.candidate_id LIMIT ? OFFSET ?"),params![id,m,i64::from(LIMIT),i64::from(offset)]).await?;
+        let mut rows=tx.query(&format!("SELECT f.candidate_id,f.failed_at,r.movie_id,e.episode_id,r.title,f.blocklisted,f.replacement,f.command_id,f.manual,r.tracking_revision,s.command_id,f.recovery_action,f.recovery_at,f.allowed_at IS NOT NULL,{name} FROM {source} ORDER BY f.failed_at DESC,f.candidate_id LIMIT ? OFFSET ?"),params![id,m,i64::from(LIMIT),i64::from(offset)]).await?;
         let mut items=Vec::new();
         while let Some(row)=rows.next().await?{
             let target=match row.get::<Option<i64>>(2)?{
                 Some(id)=>MediaTarget::Movie(id),
                 None=>MediaTarget::Episode(row.get(3)?),
             };
-            items.push(DownloadFailure{receipt_id:row.get(0)?,failed_at:row.get(1)?,target,title:row.get(4)?,blocklisted:row.get(5)?,replacement:row.get(6)?,command_id:row.get(7)?,manual:row.get(8)?,provider_revision:row.get(9)?,snapshot_command_id:row.get(10)?,recovery_action:row.get(11)?,recovery_at:row.get(12)?,target_name:names::target(&row,13)?});
+            items.push(DownloadFailure{receipt_id:row.get(0)?,failed_at:row.get(1)?,target,title:row.get(4)?,blocklisted:row.get(5)?,replacement:row.get(6)?,command_id:row.get(7)?,manual:row.get(8)?,provider_revision:row.get(9)?,snapshot_command_id:row.get(10)?,recovery_action:row.get(11)?,recovery_at:row.get(12)?,allowed:row.get(13)?,target_name:names::target(&row,14)?});
         }
         bounded(ApiPage{items,total,offset,limit:LIMIT})
     }.await;

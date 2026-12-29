@@ -35,7 +35,7 @@
         return;
       }
       const actions = [
-        policy.data.blocklist ? 'Block this title.' : 'Leave the title unblocked.',
+        policy.data.blocklist ? 'Block this title.' : 'Block only this release from its indexer.',
         policy.data.retry ? 'Request an automatic replacement search.' : 'Do not search. Another release can still be downloaded later.'
       ];
       if (!window.confirm(`Mark ${item.download.name} (${targetLabel(item.association, item.association_name)}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`)) return;

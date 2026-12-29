@@ -352,6 +352,10 @@ async fn remove(c: &Connection, d: Domain, selected: &[i64]) -> Result<()> {
     .map_err(storage)?;
     let mut steps = vec![
         format!("DELETE FROM blocklist_entries WHERE {owner} IN ({owners})"),
+        // Their failed releases leave the blocklist too. The history of the downloads stays.
+        format!(
+            "UPDATE download_failures SET allowed_at=unixepoch() WHERE allowed_at IS NULL AND candidate_id IN (SELECT id FROM rss_candidates WHERE {owner} IN ({owners}))"
+        ),
         format!("DELETE FROM library_settings WHERE {owner} IN ({owners})"),
         format!(
             "DELETE FROM file_metadata WHERE {ref_column} IN (SELECT id FROM {files} WHERE {owner} IN ({owners}))"

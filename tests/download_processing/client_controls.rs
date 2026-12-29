@@ -377,6 +377,29 @@ async fn a_download_of_a_removed_title_is_blocked_with_that_reason() {
         assert_eq!(row["reasons"], reasons, "{row}");
         assert!(app.sources[i].join(NAMES[i]).is_file());
     }
+    // V3 lists them without a title, and only for clients that ask for such items.
+    use hrrdarr::{api::MediaDomain, v3};
+    let (base, _v3) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)),
+    )
+    .await;
+    for (i, (mount, title)) in [("sonarr", "seriesId"), ("radarr", "movieId")]
+        .into_iter()
+        .enumerate()
+    {
+        let path = format!("/{mount}/api/v3/queue/details");
+        let (code, queue) = request(&base, "GET", &path, Value::Null).await;
+        assert_eq!(code, 200, "{queue}");
+        let rows = queue.as_array().unwrap();
+        let row = rows.iter().find(|r| r["downloadId"] == HASHES[i]).unwrap();
+        assert!(row[title].is_null(), "{row}");
+    }
+    // The same job can belong to a title that is added again.
+    let c = app.db.connect().await.unwrap();
+    let freed = c.execute("DELETE FROM rss_hash_claims", ()).await.unwrap();
+    assert_eq!(freed, 2);
 }
 
 #[tokio::test]
@@ -458,11 +481,29 @@ async fn unfinished_torrents_can_be_marked_failed_blocked_and_replaced() {
         let failure = &app.get(&failures).await["items"][0];
         assert_eq!(failure["manual"], true);
         assert_eq!(failure["blocklisted"], i == 0);
+        let blocked = app
+            .get(&format!("/api/v1/blocklist?media_type={media}"))
+            .await;
+        assert_eq!(blocked["total"], 1, "{blocked}");
+        let entry = &blocked["items"][0];
+        assert_eq!(entry["id"], json!({"receipt_id":receipts[i]}));
+        assert_eq!(entry["origin"], "failed_download");
+        assert_eq!(
+            (&entry["failure"]["manual"], &entry["failure"]["scope"]),
+            (
+                &json!(true),
+                &json!(if i == 0 { "title" } else { "release" })
+            )
+        );
         if i == 0 {
             assert_eq!(failure["replacement"], "admitted", "{failure}");
         } else {
             // Without a replacement the movie stays reserved until the user releases it.
             assert_eq!(failure["replacement"], "disabled", "{failure}");
+            // Allowing the release again does not take that decision away.
+            let one = format!("/api/v1/blocklist/failures/{}", receipts[i]);
+            let (code, _) = request(&app.base, "DELETE", &one, Value::Null).await;
+            assert_eq!(code, 204);
             input["command_id"] = failure["snapshot_command_id"].clone();
             let (code, result) = request(
                 &app.base,
@@ -474,6 +515,22 @@ async fn unfinished_torrents_can_be_marked_failed_blocked_and_replaced() {
             assert_eq!(code, 200, "{result}");
         }
     }
+    let mut ids =
+        json!({"ids":receipts.iter().map(|id| json!({"receipt_id":id})).collect::<Vec<_>>()});
+    let (code, _) = request(&app.base, "DELETE", "/api/v1/blocklist/bulk", ids.clone()).await;
+    assert_eq!(code, 204);
+    assert_eq!(app.get("/api/v1/blocklist").await["total"], 0);
+    for (i, media) in MEDIA.into_iter().enumerate() {
+        let failures = format!("/api/v1/download-processing/failures/{client}/{media}");
+        let failure = &app.get(&failures).await["items"][0];
+        assert_eq!(
+            (&failure["receipt_id"], &failure["allowed"]),
+            (&json!(receipts[i]), &json!(true))
+        );
+    }
+    ids["ids"][0]["receipt_id"] = json!(uuid::Uuid::new_v4());
+    let (code, _) = request(&app.base, "DELETE", "/api/v1/blocklist/bulk", ids).await;
+    assert_eq!(code, 404);
     // A failed torrent that finishes later is still not imported, and nothing touched the client.
     app.state.completed.store(1, Ordering::SeqCst);
     for (i, receipt) in receipts.iter().enumerate() {
