@@ -1824,6 +1824,19 @@ async fn commit(
             MediaTarget::Episode(ep) => {
                 if facts.is_none() && !plan.manual_members.is_empty() {
                     plan.manual_members.clone()
+                } else if facts.is_none() {
+                    let op_eps = manual::operation_episode_members(&tx, opid).await?;
+                    if !op_eps.is_empty() {
+                        if !op_eps.contains(ep) {
+                            return Err(Error::conflict(
+                                "target_changed",
+                                "Operation anchor episode is missing from operation_episodes",
+                            ));
+                        }
+                        op_eps.into_iter().map(|id| (id, None)).collect()
+                    } else {
+                        vec![(*ep, old_id)]
+                    }
                 } else {
                     vec![(*ep, old_id)]
                 }

@@ -1075,3 +1075,156 @@ async fn manual_import_creates_missing_title_folder_and_applies_permissions_file
     let _ = server.await;
     Ok(())
 }
+
+/// Regression for V3 multi-episode `ManualImport` interoperability: a `Typed` preview (whose
+/// `plan.manual_members` is empty) followed by rows in `operation_episodes` must link every
+/// listed episode, record all `import_history_episodes` rows, pass post-commit `committed_members`
+/// verification to reach `complete`, and refuse execution if any listed episode already has a file
+/// (since `Typed` does not authorize replacement).
+#[tokio::test]
+async fn typed_preview_with_operation_episodes_executes_multi_episode_and_rejects_occupied_member()
+-> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let tv_root = scratch.0.join("tv/Show");
+    let incoming = scratch.0.join("incoming");
+    std::fs::create_dir_all(&tv_root)?;
+    std::fs::create_dir_all(&incoming)?;
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let c = db.connect().await?;
+    c.execute(
+        "INSERT INTO series(id,title,path) VALUES(1,'Show',?1)",
+        [tv_root.to_str().unwrap()],
+    )
+    .await?;
+    c.execute_batch("INSERT INTO seasons VALUES(1,1,1);")
+        .await?;
+    c.execute_batch(
+        "INSERT INTO episodes(id,series_id,season,number,title) VALUES
+            (1,1,1,1,'One'),(2,1,1,2,'Two'),(3,1,1,3,'Three'),(4,1,1,4,'Four');",
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let router = import::router(db.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    // 1) Happy path: Typed preview (no episode_ids in request) + operation_episodes rows for [1, 2].
+    let src = incoming.join("Show.S01E01E02.mkv");
+    std::fs::write(&src, b"v3-multi-ep-bytes")?;
+    let dst = tv_root.join("Show.S01E01E02.mkv");
+    let preview = import::preview(
+        db.clone(),
+        import::ImportInput::Typed(import::ManualImportRequest {
+            quality_id: None,
+            languages: None,
+            target: hrrdarr::db::MediaTarget::Episode(1),
+            source: src.to_str().unwrap().into(),
+            mode: import::Mode::Copy,
+            destination: dst.to_str().unwrap().into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let opid = preview.id.to_string();
+    c.execute(
+        "INSERT INTO operation_episodes(operation_id,episode_id) VALUES(?1,1),(?1,2)",
+        [opid.clone()],
+    )
+    .await?;
+    let (st, done) = request(
+        address,
+        "POST",
+        &format!("/api/v1/imports/{opid}/execute"),
+        "",
+    )
+    .await;
+    assert_eq!(st, 200, "{done}");
+    assert_eq!(done["status"], "complete");
+    assert_eq!(std::fs::read(&dst)?, b"v3-multi-ep-bytes");
+    let ep1_fid: i64 = c
+        .query("SELECT episode_file_id FROM episodes WHERE id=1", ())
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    let ep2_fid: i64 = c
+        .query("SELECT episode_file_id FROM episodes WHERE id=2", ())
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(ep1_fid, ep2_fid);
+    let hist_members: i64 = c
+        .query(
+            "SELECT count(*) FROM import_history_episodes WHERE operation_id=?1 AND episode_file_id=?2",
+            libsql::params![opid, ep1_fid],
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(hist_members, 2);
+
+    // 2) Occupied secondary member: Typed preview for unoccupied ep 3, plus operation_episodes [3, 2]
+    // where ep 2 already has a file -> execute must refuse with 409 replacement_unsupported and
+    // leave ep 3 unlinked and ep 2's file intact.
+    let src2 = incoming.join("Show.S01E03.mkv");
+    std::fs::write(&src2, b"must-not-replace")?;
+    let dst2 = tv_root.join("Show.S01E03.mkv");
+    let preview2 = import::preview(
+        db.clone(),
+        import::ImportInput::Typed(import::ManualImportRequest {
+            quality_id: None,
+            languages: None,
+            target: hrrdarr::db::MediaTarget::Episode(3),
+            source: src2.to_str().unwrap().into(),
+            mode: import::Mode::Copy,
+            destination: dst2.to_str().unwrap().into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let opid2 = preview2.id.to_string();
+    c.execute(
+        "INSERT INTO operation_episodes(operation_id,episode_id) VALUES(?1,3),(?1,2)",
+        [opid2.clone()],
+    )
+    .await?;
+    let (st, err) = request(
+        address,
+        "POST",
+        &format!("/api/v1/imports/{opid2}/execute"),
+        "",
+    )
+    .await;
+    assert_eq!(st, 409, "{err}");
+    assert_eq!(err["error"]["code"], "replacement_unsupported");
+    assert!(!dst2.exists());
+    assert!(
+        c.query("SELECT episode_file_id FROM episodes WHERE id=3", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<Option<i64>>(0)?
+            .is_none()
+    );
+    assert_eq!(
+        c.query("SELECT episode_file_id FROM episodes WHERE id=2", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?,
+        ep2_fid
+    );
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}

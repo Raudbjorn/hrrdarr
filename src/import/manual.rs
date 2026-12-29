@@ -327,6 +327,20 @@ pub(super) fn same_path_old(plan: &Plan) -> Option<&OldFile> {
         .find(|old| old.path == plan.destination)
 }
 
+pub(super) async fn operation_episode_members(c: &Connection, operation: &str) -> Result<Vec<i64>> {
+    let mut rows = c
+        .query(
+            "SELECT episode_id FROM operation_episodes WHERE operation_id=? ORDER BY episode_id",
+            [operation],
+        )
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(row.get::<i64>(0)?);
+    }
+    Ok(ids)
+}
+
 /// Structural recheck for manual imports with replacement or multi-episode membership.
 pub(super) async fn before(
     c: &Connection,
@@ -338,6 +352,44 @@ pub(super) async fn before(
         return owner(c, t).await;
     };
     if !is_manual_extended(&plan) {
+        if let MediaTarget::Episode(anchor) = t {
+            let op_eps = operation_episode_members(c, operation).await?;
+            if !op_eps.is_empty() {
+                let current = owned::ownership(c, t).await?;
+                if !op_eps.contains(anchor) {
+                    return Err(Error::conflict(
+                        "target_changed",
+                        "Operation anchor episode is missing from operation_episodes",
+                    ));
+                }
+                for ep_id in &op_eps {
+                    let row = c
+                        .query(
+                            "SELECT series_id,episode_file_id FROM episodes WHERE id=?",
+                            [*ep_id],
+                        )
+                        .await?
+                        .next()
+                        .await?
+                        .ok_or_else(|| {
+                            Error::conflict("target_changed", "Selected episode no longer exists")
+                        })?;
+                    if row.get::<i64>(0)? != current.0 {
+                        return Err(Error::conflict(
+                            "target_changed",
+                            "Selected episode belongs to another series",
+                        ));
+                    }
+                    if row.get::<Option<i64>>(1)?.is_some() {
+                        return Err(Error::conflict(
+                            "replacement_unsupported",
+                            "Target already has a file; replacement was not authorized",
+                        ));
+                    }
+                }
+                return Ok((current.0, current.1, current.2));
+            }
+        }
         return owner(c, t).await;
     }
     let current = owned::ownership(c, t).await?;

@@ -322,6 +322,7 @@ pub(crate) async fn scan(
                 }
             }
         }
+        let mut candidates = Vec::new();
         for meta_path in durable_metadata {
             let disk = DiskPath::new(&meta_path);
             let Ok(rel) = disk.strip_prefix(root) else {
@@ -333,46 +334,61 @@ pub(crate) async fn scan(
             if seen_rel.contains(&relative_path) {
                 continue;
             }
-            let Some(parent_dir) = disk.parent() else {
+            let Some(parent_dir) = disk.parent().map(DiskPath::to_path_buf) else {
                 continue;
             };
-            let Some(file_name) = disk.file_name().and_then(|n| n.to_str()) else {
+            let Some(file_name) = disk.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+            else {
                 continue;
             };
             let Some((_, extension)) = file_name.rsplit_once('.') else {
                 continue;
             };
-            // Verify via descriptor-relative non-symlink directory walk that the durable
-            // metadata file is still a regular file on disk beneath the movie folder.
-            let size = (|| -> Option<u64> {
-                let dir = crate::import::filesystem_directory(parent_dir).ok()?;
-                let fd: std::fs::File = rustix::fs::openat(
-                    &dir,
-                    file_name,
-                    rustix::fs::OFlags::RDONLY
-                        | rustix::fs::OFlags::NOFOLLOW
-                        | rustix::fs::OFlags::NONBLOCK
-                        | rustix::fs::OFlags::CLOEXEC,
-                    rustix::fs::Mode::empty(),
-                )
-                .ok()?
-                .into();
-                let meta = fd.metadata().ok()?;
-                meta.is_file().then_some(meta.len())
-            })();
-            let Some(size) = size else {
-                continue;
-            };
-            seen_rel.insert(relative_path.clone());
-            let lower = extension.to_ascii_lowercase();
-            let extra_kind = kind(&lower).unwrap_or(ExtraFileKind::Metadata);
-            items.push(ExtraFile {
-                kind: extra_kind,
-                relative_path,
-                extension: format!(".{extension}"),
-                language_tags: Vec::new(),
-                size: Some(size),
-            });
+            candidates.push((relative_path, extension.to_owned(), parent_dir, file_name));
+        }
+        if !candidates.is_empty() {
+            // Keep all descriptor-relative filesystem checks off the Tokio async executor.
+            let verified = tokio::task::spawn_blocking(move || {
+                let mut found = Vec::with_capacity(candidates.len());
+                for (relative_path, extension, parent_dir, file_name) in candidates {
+                    let size = (|| -> Option<u64> {
+                        let dir = crate::import::filesystem_directory(&parent_dir).ok()?;
+                        let fd: std::fs::File = rustix::fs::openat(
+                            &dir,
+                            file_name.as_str(),
+                            rustix::fs::OFlags::RDONLY
+                                | rustix::fs::OFlags::NOFOLLOW
+                                | rustix::fs::OFlags::NONBLOCK
+                                | rustix::fs::OFlags::CLOEXEC,
+                            rustix::fs::Mode::empty(),
+                        )
+                        .ok()?
+                        .into();
+                        let meta = fd.metadata().ok()?;
+                        meta.is_file().then_some(meta.len())
+                    })();
+                    if let Some(size) = size {
+                        found.push((relative_path, extension, size));
+                    }
+                }
+                found
+            })
+            .await
+            .map_err(|_| unavailable())?;
+            for (relative_path, extension, size) in verified {
+                if !seen_rel.insert(relative_path.clone()) {
+                    continue;
+                }
+                let lower = extension.to_ascii_lowercase();
+                let extra_kind = kind(&lower).unwrap_or(ExtraFileKind::Metadata);
+                items.push(ExtraFile {
+                    kind: extra_kind,
+                    relative_path,
+                    extension: format!(".{extension}"),
+                    language_tags: Vec::new(),
+                    size: Some(size),
+                });
+            }
         }
     }
     Ok(items)
