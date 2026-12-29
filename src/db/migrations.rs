@@ -757,4 +757,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "event_subjects",
         include_str!("../../migrations/0242_event_subjects.sql"),
     ),
+    (
+        "rss_schedule_renewal",
+        include_str!("../../migrations/0243_rss_schedule_renewal.sql"),
+    ),
 ];

@@ -321,8 +321,16 @@ async fn interrupted_receipt_reconciles_only_the_published_inode_and_bytes_after
             .execute("DROP TRIGGER lose_handoff_ack", ())
             .await
             .unwrap();
-        assert!(worker.driver.step().await.unwrap());
-        let result = worker.post("release-push", &push, 200).await;
+        // Reasoning: was one step. The indexer's automatic RSS schedule also makes a health check
+        // due. A check queued in the same second can run first.
+        let mut result = Value::Null;
+        for _ in 0..5 {
+            assert!(worker.driver.step().await.unwrap());
+            result = worker.post("release-push", &push, 200).await;
+            if result["status"] != "reconciling" {
+                break;
+            }
+        }
         assert_eq!(result["id"], receipt);
         // Reasoning: was presence_unconfirmed. The claim binds this receipt to the exact inode
         // and bytes it published, so finding them confirms the handoff.

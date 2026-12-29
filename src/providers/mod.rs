@@ -309,7 +309,8 @@ impl Context {
     }
 
     /// A revision bump fences work in both domains (0059). Cached observations
-    /// expire normally and refresh policies reconcile, but pinned work must survive.
+    /// expire normally, refresh policies reconcile and the worker renews RSS schedules, but pinned
+    /// work must survive.
     async fn guard_mounted_write(&self, tx: &Connection, id: &str, deleting: bool) -> Result<()> {
         let Some((media, _)) = self.mounted_scopes() else {
             return Ok(());
@@ -319,7 +320,6 @@ impl Context {
                 NOT EXISTS (SELECT 1 FROM provider_scopes WHERE provider_id=?1 AND media_type=?2)
                 OR (?3 AND EXISTS (SELECT 1 FROM provider_scopes WHERE download_client_id=?1 AND media_type=?2))
                 OR (?3 AND EXISTS (SELECT 1 FROM release_profile_indexers WHERE provider_id=?1 AND media_type=?2))
-                OR EXISTS (SELECT 1 FROM rss_schedules WHERE (indexer_id=?1 OR client_id=?1) AND media_type<>?2)
                 OR EXISTS (SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type<>?2)
                 OR EXISTS (SELECT 1 FROM download_failure_policies f JOIN providers p ON p.id=f.provider_id
                            WHERE p.id=?1 AND f.media_type<>?2 AND f.provider_revision=p.revision AND (f.blocklist OR f.retry))
@@ -2882,7 +2882,8 @@ impl HealthConfigurationChanges {
             .into_iter()
             .enumerate()
         {
-            if self.indexers[i] {
+            // A feed that no client can serve is a finding about the indexer.
+            if self.indexers[i] || self.clients[i] {
                 crate::health::indexer_configuration_changed(c, domain)
                     .await
                     .map_err(recorded)?;

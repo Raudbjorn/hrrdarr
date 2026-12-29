@@ -76,11 +76,26 @@ pub(super) async fn evaluate_status(
 
 /// Counts use the same eligibility predicate as command admission: master enable,
 /// native implementation and the domain scope's per-operation flag.
-const COUNTS: &str = "SELECT count(*),COALESCE(sum(s.enable_rss),0),COALESCE(sum(s.enable_automatic_search),0),COALESCE(sum(s.enable_interactive_search),0),
+///
+/// `unread` holds the feeds with RSS on that nothing reads: no schedule is on, and the worker is not
+/// about to renew one after an edit or to add the first one.
+const COUNTS: &str = "WITH unread AS (SELECT p.id,s.media_type,1 AS unread FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+    JOIN provider_implementations i ON i.implementation=p.implementation AND i.kind='indexer'
+    WHERE p.enabled=1 AND s.enable_rss=1
+    AND NOT EXISTS(SELECT 1 FROM rss_schedules r WHERE r.indexer_id=p.id AND r.media_type=s.media_type AND (r.enabled=1 OR (r.error_code='provider_changed'
+        AND (r.selection_kind!='legacy_fixed' OR s.download_client_id IS NULL OR s.download_client_id=r.client_id)
+        AND (r.client_id IS NULL OR EXISTS(SELECT 1 FROM providers d JOIN provider_scopes o ON o.provider_id=d.id AND o.media_type=r.media_type WHERE d.id=r.client_id AND d.enabled=1)))))
+    AND (EXISTS(SELECT 1 FROM rss_schedules r WHERE r.indexer_id=p.id AND r.media_type=s.media_type) OR (SELECT count(*) FROM rss_schedules)>=64
+        OR NOT EXISTS(SELECT 1 FROM providers d JOIN provider_scopes o ON o.provider_id=d.id AND o.media_type=s.media_type
+            JOIN provider_implementations k ON k.implementation=d.implementation AND k.kind='download_client' AND k.protocol=i.protocol WHERE d.enabled=1)))
+    SELECT count(*),COALESCE(sum(s.enable_rss),0),COALESCE(sum(s.enable_automatic_search),0),COALESCE(sum(s.enable_interactive_search),0),
     count(CASE WHEN s.enable_rss=1 AND b.disabled_until>?2 THEN 1 END),
-    count(CASE WHEN s.enable_automatic_search=1 AND b.disabled_until>?2 THEN 1 END)
+    count(CASE WHEN s.enable_automatic_search=1 AND b.disabled_until>?2 THEN 1 END),
+    count(CASE WHEN u.unread=1 AND EXISTS(SELECT 1 FROM rss_schedules r WHERE r.indexer_id=p.id AND r.media_type=s.media_type AND r.error_code IS NOT 'provider_changed') THEN 1 END),
+    count(u.unread)
     FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
     LEFT JOIN indexer_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision
+    LEFT JOIN unread u ON u.id=p.id AND u.media_type=s.media_type
     WHERE p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='indexer') AND s.media_type=?1";
 
 pub(super) async fn evaluate(
@@ -123,6 +138,8 @@ pub(super) async fn evaluate_at(
     let (total, rss, automatic, interactive) = (total?, rss?, automatic?, interactive?);
     let blocked_rss = row.get::<i64>(4).map_err(|_| "storage_error")?;
     let blocked_automatic = row.get::<i64>(5).map_err(|_| "storage_error")?;
+    let paused_rss = row.get::<i64>(6).map_err(|_| "storage_error")?;
+    let unread_rss = row.get::<i64>(7).map_err(|_| "storage_error")?;
     drop(row);
     tx.commit().await.map_err(|_| "storage_error")?;
     if [total, rss, automatic, interactive]
@@ -168,6 +185,18 @@ pub(super) async fn evaluate_at(
             HealthSeverity::Warning,
             "indexer_rss_backoff",
             "All RSS indexers are in backoff. Check the providers or wait for retry.",
+            "no-indexers-available-with-rss-sync-enabled",
+        ),
+        "indexer_rss" if paused_rss > 0 => (
+            HealthSeverity::Warning,
+            "indexer_rss_paused",
+            "The RSS schedule of at least one indexer is paused, so its new releases are not seen. Turn the schedule on under System → RSS, or turn RSS off for that indexer.",
+            "no-indexers-available-with-rss-sync-enabled",
+        ),
+        "indexer_rss" if unread_rss > 0 => (
+            HealthSeverity::Warning,
+            "indexer_rss_unread",
+            "At least one indexer has RSS on, but its feed is not read, so its new releases are not seen. Enable a download client that takes its releases for this library, and check the client of its schedule under System → RSS. hrrdarr keeps at most 64 schedules.",
             "no-indexers-available-with-rss-sync-enabled",
         ),
         _ => return Ok(None),
@@ -219,11 +248,32 @@ mod tests {
             Some("indexers_none_enabled")
         );
         feed(&c, 1, 1).await;
-        assert_eq!(issue(&db, "indexer_rss").await, None);
+        // No client can take what the feed offers, so the worker gives it no schedule.
+        assert_eq!(
+            issue(&db, "indexer_rss").await.as_deref(),
+            Some("indexer_rss_unread")
+        );
         assert_eq!(
             issue(&db, "indexer_search").await.as_deref(),
             Some("indexer_automatic_search_unavailable")
         );
+        // A paused schedule means the feed is not read, although the indexer has RSS on.
+        c.execute("INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,interval_seconds,enabled,next_run_at,created_at,selection_kind) SELECT ?,'tv',id,revision,900,0,1,1,'default' FROM providers", [uuid::Uuid::new_v4().to_string()])
+            .await
+            .unwrap();
+        assert_eq!(
+            issue(&db, "indexer_rss").await.as_deref(),
+            Some("indexer_rss_paused")
+        );
+        // An edit switched it off. The worker renews a schedule that needs no fixed client.
+        c.execute("UPDATE rss_schedules SET error_code='provider_changed'", ())
+            .await
+            .unwrap();
+        assert_eq!(issue(&db, "indexer_rss").await, None);
+        c.execute("UPDATE rss_schedules SET enabled=1,error_code=NULL", ())
+            .await
+            .unwrap();
+        assert_eq!(issue(&db, "indexer_rss").await, None);
         c.execute("UPDATE provider_scopes SET enable_rss=0", ())
             .await
             .unwrap();

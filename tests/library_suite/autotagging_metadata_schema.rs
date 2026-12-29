@@ -383,6 +383,17 @@ async fn upgrade_witness(
             }
         }
     }
+    // 0243 lets an edit switch off only the schedules that run. Take exactly that condition out.
+    for object in result.iter_mut().flatten().filter(|s| {
+        s.contains("CREATE TRIGGER rss_provider_changed") || s.contains("CREATE TRIGGER rss_scope_")
+    }) {
+        *object = object
+            .replace(
+                "WHERE enabled=1 AND (indexer_id=OLD.id OR client_id=OLD.id);",
+                "WHERE indexer_id=OLD.id OR client_id=OLD.id;",
+            )
+            .replace("WHERE enabled=1 AND (", "WHERE (");
+    }
     // 0054 adds new producer objects (outside the actual44 object set), extends only
     // the exact capacity term above, and rebuilds processing / ownership guards.
     // Its dedicated migration tests exercise those changed guards; retain every

@@ -914,10 +914,14 @@ async fn client_preferences_are_scoped_validated_retained_and_marked_atomically(
         &before,
         &generations(&c).await,
         // Reasoning: the client change marks its own client checks in both domains it served, plus only
-        // the binding check of the domain where an indexer references it (movies).
+        // the binding check of the domain where an indexer references it (movies). Since #332 it also
+        // marks the other indexer checks, because a feed that no client serves is an indexer finding.
         &[
             client_keys(&["tv", "movies"]),
-            vec![("movies", "indexer_download_client")],
+            indexer_keys(&["tv", "movies"])
+                .into_iter()
+                .filter(|key| *key != ("tv", "indexer_download_client"))
+                .collect(),
         ]
         .concat(),
     );
@@ -953,9 +957,14 @@ async fn client_preferences_are_scoped_validated_retained_and_marked_atomically(
         &before,
         &generations(&c).await,
         // Reasoning: the client had only TV left (client checks for tv), yet the movies reference to it still
-        // exists, so the binding check in movies is marked once.
+        // exists, so the binding check in movies is marked once. The other TV indexer checks follow the
+        // client, as above.
         &[
             client_keys(&["tv"]),
+            indexer_keys(&["tv"])
+                .into_iter()
+                .filter(|key| *key != ("tv", "indexer_download_client"))
+                .collect(),
             vec![("movies", "indexer_download_client")],
         ]
         .concat(),

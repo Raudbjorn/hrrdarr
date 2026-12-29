@@ -1983,6 +1983,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_retired_paths;
         let previous_health_scope;
         let previous_download_events;
+        let previous_rss_triggers;
         let previous_reconciliation;
         let previous_tracking;
         let previous_push;
@@ -2115,6 +2116,24 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 &previous_tracking
             }
             "collection_movie_refresh" => "DROP TABLE collection_movie_refreshes;",
+            // 0243 adds one table and replaces the four 0059 triggers, which are restored verbatim.
+            "rss_schedule_renewal" => {
+                let source = include_str!("../../migrations/0059_download_client_registry.sql");
+                previous_rss_triggers = [
+                    "rss_provider_changed",
+                    "rss_scope_insert",
+                    "rss_scope_update",
+                    "rss_scope_delete",
+                ]
+                .map(|name| {
+                    let start = source.find(&format!("CREATE TRIGGER {name} ")).unwrap();
+                    let end = start + source[start..].find("\nEND;").unwrap() + 5;
+                    format!("DROP TRIGGER {name}; {}", &source[start..end])
+                })
+                .join("\n")
+                    + " DROP TABLE rss_sync_defaults;";
+                &previous_rss_triggers
+            }
             "indexer_seed_criteria" => "DROP TABLE indexer_seed_criteria;",
             "collection_first_refresh" => "DROP INDEX collection_first_refresh;
                 ALTER TABLE movie_collections DROP COLUMN refresh_failed;

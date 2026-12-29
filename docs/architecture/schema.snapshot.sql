@@ -2260,6 +2260,10 @@ CREATE TABLE rss_schedules (
  CHECK((client_id IS NULL)=(client_revision IS NULL)),
  CHECK((selection_kind='default' AND client_id IS NULL) OR (selection_kind!='default' AND client_id IS NOT NULL))
 );
+CREATE TABLE rss_sync_defaults(
+ media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
+ interval_seconds INTEGER NOT NULL CHECK(typeof(interval_seconds)='integer' AND (interval_seconds=0 OR interval_seconds BETWEEN 60 AND 86400))
+) WITHOUT ROWID;
 CREATE TABLE same_path_replacements (
  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
  protocol_version INTEGER NOT NULL DEFAULT 1 CHECK(typeof(protocol_version)='integer' AND protocol_version=1),
@@ -5481,7 +5485,7 @@ CREATE TRIGGER rss_movie_target_owned BEFORE UPDATE OF status ON rss_candidates
 WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidates owner WHERE owner.id!=NEW.id AND owner.movie_id=NEW.movie_id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
 BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
 CREATE TRIGGER rss_provider_changed AFTER UPDATE ON providers BEGIN
- UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE indexer_id=OLD.id OR client_id=OLD.id;
+ UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE enabled=1 AND (indexer_id=OLD.id OR client_id=OLD.id);
 END;
 CREATE TRIGGER rss_rejected_match_admit BEFORE INSERT ON rss_rejected_matches BEGIN
     SELECT CASE WHEN NOT EXISTS (
@@ -5516,13 +5520,13 @@ CREATE TRIGGER rss_schedules_update BEFORE UPDATE ON rss_schedules BEGIN
  SELECT CASE WHEN (NEW.enabled=1 OR NEW.indexer_revision IS NOT OLD.indexer_revision OR NEW.client_revision IS NOT OLD.client_revision) AND NOT (EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.indexer_id AND p.revision=NEW.indexer_revision AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)) AND (NEW.selection_kind='default' OR EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.client_id AND p.revision=NEW.client_revision AND p.implementation IN (SELECT c.implementation FROM provider_implementations c JOIN provider_implementations i ON i.protocol=c.protocol JOIN providers x ON x.implementation=i.implementation WHERE c.kind='download_client' AND x.id=NEW.indexer_id) AND s.media_type=NEW.media_type AND (NEW.enabled=0 OR p.enabled=1)))) THEN RAISE(ABORT,'invalid RSS schedule provider scope or revision') END;
 END;
 CREATE TRIGGER rss_scope_delete AFTER DELETE ON provider_scopes BEGIN
- UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE (indexer_id=OLD.provider_id OR client_id=OLD.provider_id) AND media_type=OLD.media_type;
+ UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE enabled=1 AND (indexer_id=OLD.provider_id OR client_id=OLD.provider_id) AND media_type=OLD.media_type;
 END;
 CREATE TRIGGER rss_scope_insert AFTER INSERT ON provider_scopes BEGIN
- UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE (indexer_id=NEW.provider_id OR client_id=NEW.provider_id) AND media_type=NEW.media_type;
+ UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE enabled=1 AND (indexer_id=NEW.provider_id OR client_id=NEW.provider_id) AND media_type=NEW.media_type;
 END;
 CREATE TRIGGER rss_scope_update AFTER UPDATE ON provider_scopes BEGIN
- UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE (indexer_id=NEW.provider_id OR client_id=NEW.provider_id) AND media_type=NEW.media_type;
+ UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE enabled=1 AND (indexer_id=NEW.provider_id OR client_id=NEW.provider_id) AND media_type=NEW.media_type;
 END;
 CREATE TRIGGER rss_selected_episode_delete BEFORE DELETE ON rss_candidate_episodes
 WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id AND selection_round>0)

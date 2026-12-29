@@ -1763,6 +1763,12 @@ async fn indexer_capability_gaps_are_reported_per_domain_from_eligible_scopes() 
     .await
     .unwrap();
     assert!(reason(HealthScope::Tv, "indexer_search").await.is_none());
+    // Reasoning: since #332 a feed that no client can serve is reported. The client has no TV yet.
+    assert_eq!(
+        reason(HealthScope::Tv, "indexer_rss").await.unwrap().1,
+        "indexer_rss_unread"
+    );
+    client_scope(&c, "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "tv").await;
     assert!(reason(HealthScope::Tv, "indexer_rss").await.is_none());
     // Unknown keys and non-library scopes are check failures, never a healthy result.
     assert!(
@@ -1959,6 +1965,17 @@ async fn backoff_provider(c: &Connection) -> String {
     }
     id
 }
+/// A client for the indexers' releases. Without one, `indexer_rss` reports a feed that nothing reads.
+async fn torrent_client(c: &Connection) {
+    let id = Uuid::new_v4().to_string();
+    c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent','Client fixture',1,1,1,1,'http://127.0.0.1:1/')",[id.as_str()]).await.unwrap();
+    for media in ["tv", "movies"] {
+        client_scope(c, &id, media).await;
+    }
+}
+async fn client_scope(c: &Connection, id: &str, media: &str) {
+    c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?1,'qbittorrent',?2,?2,0,0,'started','default',0,0,0)",params![id,media]).await.unwrap();
+}
 async fn backoff_fact(c: &Connection, id: &str, media: &str, initial: i64, until: i64) {
     c.execute("INSERT INTO indexer_status(provider_id,media_type,config_revision,failure_count,initial_failure_at,last_failure_at,disabled_until,next_health_at) VALUES(?,?,1,3,?,?,?,?)",params![id,media,initial,initial,until,until.min(initial+21600)]).await.unwrap();
 }
@@ -2103,6 +2120,7 @@ async fn backoff_result(db: &Database, identity: &HealthIdentity, at: i64) -> Op
 #[tokio::test]
 async fn operation_backoff_uses_only_eligible_sources_per_domain() {
     let (_scratch, db, c) = fixture_all().await;
+    torrent_client(&c).await;
     let first = backoff_provider(&c).await;
     let second = backoff_provider(&c).await;
     for (scope, media) in [(HealthScope::Tv, "tv"), (HealthScope::Movies, "movies")] {
@@ -2147,6 +2165,7 @@ async fn indexer_backoff_boundaries_invalidate_once_and_restore_after_cancel_res
     )
     .await
     .unwrap();
+    torrent_client(&c).await;
     let provider = backoff_provider(&c).await;
     for media in ["tv", "movies"] {
         backoff_fact(&c, &provider, media, 100, 30000).await;

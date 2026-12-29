@@ -706,6 +706,7 @@
               <label>TV categories<input bind:value={tvCategories} placeholder="5000" /></label>
               <label>Anime categories<input bind:value={animeCategories} placeholder="5070" /></label>
               <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_rss} />TV RSS</label>
+              {#if tvOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 15 minutes unless you change that under <a href={hashFor('rss')}>System → RSS</a>.</p>{/if}
               <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_automatic_search} />TV automatic search</label>
               <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_interactive_search} />TV interactive search</label>
               <label class="check"><input type="checkbox" bind:checked={standardAnime} />TV search anime by season and episode</label>
@@ -717,6 +718,7 @@
             {:else}
               <label>Movie categories<input bind:value={movieCategories} required placeholder="2000" /></label>
               <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_rss} />Movie RSS</label>
+              {#if movieOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 15 minutes unless you change that under <a href={hashFor('rss')}>System → RSS</a>.</p>{/if}
               <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_automatic_search} />Movie automatic search</label>
               <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_interactive_search} />Movie interactive search</label>
               <label class="check"><input type="checkbox" bind:checked={removeYear} />Remove the year from movie title searches</label>

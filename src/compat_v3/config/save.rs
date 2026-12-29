@@ -354,7 +354,8 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     .await
                     .map_err(native_error)?;
             }
-            // Only active schedules participate. Never bind, reactivate or replace a provider.
+            // Only active schedules participate, with those that an edit switched off and the worker
+            // renews. A paused one stays paused. Never bind, reactivate or replace a provider.
             let Some(raw) = v.remove("rssSyncInterval") else {
                 return Ok(());
             };
@@ -362,14 +363,23 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 .as_i64()
                 .filter(|n| (0..=1440).contains(n))
                 .ok_or_else(invalid)?;
+            // Clients send back every value they read. Only a new one is a choice.
+            if super::rss_minutes(c, app).await? == Some(minutes) {
+                return Ok(());
+            }
             let seconds = minutes * 60;
             let t = crate::commands::now().map_err(|_| unavailable())?;
-            let changed=c.execute("UPDATE rss_schedules SET enabled=(?1>0),interval_seconds=CASE WHEN ?1=0 THEN interval_seconds ELSE ?1 END,next_run_at=CASE WHEN ?1=0 OR interval_seconds=?1 THEN next_run_at ELSE ?2+?1 END,revision=revision+1 WHERE media_type=?3 AND enabled=1",params![seconds,t,app.media()]).await?;
+            let changed=c.execute("UPDATE rss_schedules SET enabled=CASE WHEN ?1=0 THEN 0 ELSE enabled END,error_code=CASE WHEN ?1=0 AND error_code='provider_changed' THEN NULL ELSE error_code END,interval_seconds=CASE WHEN ?1=0 THEN interval_seconds ELSE ?1 END,next_run_at=CASE WHEN ?1=0 OR interval_seconds=?1 THEN next_run_at ELSE ?2+?1 END,revision=revision+1 WHERE media_type=?3 AND (enabled=1 OR error_code='provider_changed')",params![seconds,t,app.media()]).await?;
             if changed == 0 && minutes > 0 {
                 return Err(Failure::conflict(
                     "No RSS schedule is active to change; set one up in hrrdarr first",
                 ));
             }
+            // Schedules that the worker adds later follow the same choice.
+            c.execute("INSERT INTO rss_sync_defaults(media_type,interval_seconds) VALUES(?,?) ON CONFLICT(media_type) DO UPDATE SET interval_seconds=excluded.interval_seconds",params![app.media(),seconds]).await?;
+            crate::health::indexer_configuration_changed(c, domain)
+                .await
+                .map_err(native_error)?;
         }
         _ => return Err(invalid()),
     }
