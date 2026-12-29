@@ -20,7 +20,8 @@
   const identity=(value:HealthIdentity)=>`${value.scope}:${value.check_key}`;
   const scopeNames:Record<HealthScope,string>={all:'All checks',tv:'TV',movies:'Movies',system:'System'};
   function checkName(key:HealthIdentity) {
-    const label=key.check_key.replaceAll('_',' ').replace(/\brss\b/g,'RSS');
+    // It covers import folders as well as client path mappings.
+    const label=key.check_key==='remote_path_mapping'?'download and import folders':key.check_key.replaceAll('_',' ').replace(/\brss\b/g,'RSS');
     return `${scopeNames[key.scope]} · ${label}`;
   }
   let issuesOnly=$state(true), displayedIssuesOnly=$state(true);

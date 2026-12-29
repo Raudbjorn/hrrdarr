@@ -405,10 +405,12 @@ snapshot as the journal and receipt readers:
   measured `hc021_*_prepare` cause (0058 partial `downloaded_scan_prepare_refused` index), mapped
   with the same closed cause table as receipt prepare markers (`path_permission_denied`,
   `path_import_unavailable`, ...). The refusal and the Health invalidation share one transaction;
-  ordinary refusals (`scan_decision_changed`, naming, ...) are not path evidence. The evidence stays
-  current until a LATER request for the same domain and source publishes a new inventory (0058
-  `downloaded_scan_source_request` index); that publication invalidates Health in its own
-  transaction. Repairing the path alone never clears it.
+  ordinary refusals (`scan_decision_changed`, naming, ...) are not path evidence. A folder refusal
+  stays current while the folder cannot be used: each check opens it, or the folder above a missing
+  title folder, and tests write access. A later import of the same target clears any refusal. So
+  does a later request for the same domain and source that publishes an inventory (0058
+  `downloaded_scan_source_request` index), except that an inventory without files does not clear a
+  folder refusal.
 - **Scan-owned journals.** The journal reader still sees scan operations through the no-RSS
   branch, but a journal with `scan_import_facts` must be the exact linked child of a same-domain
   scan (and not RSS-linked); malformed ownership is unknown, never healthy.
