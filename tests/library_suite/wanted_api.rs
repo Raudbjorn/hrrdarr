@@ -2747,3 +2747,198 @@ async fn held_titles_name_their_download_and_are_never_searched() {
         );
     }
 }
+
+#[tokio::test]
+async fn wanted_search_and_v3_commands_support_multi_indexer_and_tagged_indexer_union() {
+    let app = app().await;
+    seed(&app).await;
+    let c = app.db.connect().await.unwrap();
+    // Make series 3 episode 9 aired with known runtime so two distinct series (1 & 3) are missing.
+    // Make movie 4 monitored so two distinct movies (1 & 4) are missing.
+    c.execute_batch(
+        "UPDATE series SET runtime=30 WHERE id=3;
+         UPDATE movies SET monitored=1 WHERE id=4;
+         UPDATE movie_metadata SET digital_release='2018-06-01 00:00:00' WHERE id=5;
+         INSERT INTO tags(id,media_type,label) VALUES
+            (1,'tv','tag-a'),(2,'tv','tag-b'),
+            (3,'movies','tag-a'),(4,'movies','tag-b');
+         INSERT INTO series_tags(series_id,tag_id) VALUES(1,1),(3,2);
+         INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,3),(4,4),(5,3);",
+    )
+    .await
+    .unwrap();
+
+    // Register 3 indexers (Tag 1, Tag 2, Untagged) + 1 download client.
+    let add_provider = |name: &str, settings: Value, priority: i64| {
+        let base = app.base.clone();
+        let name = name.to_owned();
+        async move {
+            let (status, value) = request(
+                &base,
+                "POST",
+                "/api/v1/providers",
+                Some(json!({
+                    "name": name,
+                    "enabled": true,
+                    "priority": priority,
+                    "settings": settings
+                })),
+            )
+            .await;
+            assert_eq!(status, 201, "{value}");
+            value
+        }
+    };
+    let torznab = json!({
+        "implementation": "torznab",
+        "endpoint": app.remote,
+        "tv": {"categories": [5030], "anime_categories": []},
+        "movies": {"categories": [2030]}
+    });
+    let idx_tag_a = add_provider("Idx Tag A", torznab.clone(), 1).await;
+    let idx_tag_b = add_provider("Idx Tag B", torznab.clone(), 2).await;
+    let idx_global = add_provider("Idx Global", torznab, 3).await;
+    let _client = add_provider(
+        "Owned qBit",
+        json!({
+            "implementation": "qbittorrent",
+            "endpoint": app.remote,
+            "tv": {"category": "tv", "imported_category": null, "recent_priority": 0, "older_priority": 0},
+            "movies": {"category": "movies", "imported_category": null, "recent_priority": 0, "older_priority": 0}
+        }),
+        1,
+    )
+    .await;
+    c.execute_batch(&format!(
+        "INSERT INTO provider_scope_tags(provider_id,media_type,tag_id) VALUES
+            ('{}','tv',1),('{}','movies',3),
+            ('{}','tv',2),('{}','movies',4);",
+        idx_tag_a["id"].as_str().unwrap(),
+        idx_tag_a["id"].as_str().unwrap(),
+        idx_tag_b["id"].as_str().unwrap(),
+        idx_tag_b["id"].as_str().unwrap(),
+    ))
+    .await
+    .unwrap();
+
+    // Native multi-indexer Wanted search (omitted `indexer_id`/`indexer_revision`) applies the
+    // tagged-indexer union per target: tag-a targets get [Idx Tag A, Idx Global], tag-b targets
+    // get [Idx Tag B, Idx Global].
+    for (media, target_a, target_b) in [("tv", 1i64, 9i64), ("movies", 1i64, 4i64)] {
+        let req_id = uuid::Uuid::new_v4().to_string();
+        let body = json!({
+            "request_id": req_id,
+            "kind": "missing",
+            "selection": {"kind": "ids", "ids": [target_a, target_b]},
+            "priority": "normal"
+        });
+        let path = format!("/api/v1/{media}/wanted/search");
+        let (status, receipt) = request(&app.base, "POST", &path, Some(body.clone())).await;
+        assert_eq!(status, 202, "{media}: {receipt}");
+        assert_eq!(receipt["admitted"], 2, "{media}: {receipt}");
+
+        // Replay with same request_id + body succeeds idempotently; changed body conflicts 409.
+        let (status, replay) = request(&app.base, "POST", &path, Some(body.clone())).await;
+        assert_eq!(status, 202, "{replay}");
+        assert_eq!(replay["commands"], receipt["commands"]);
+        let mut mutated = body;
+        mutated["selection"] = json!({"kind": "ids", "ids": [target_a]});
+        assert_eq!(
+            request(&app.base, "POST", &path, Some(mutated)).await.0,
+            409
+        );
+
+        let cmds = receipt["commands"].as_array().unwrap();
+        for (target_id, expected_tagged) in [
+            (target_a, idx_tag_a["id"].as_str().unwrap()),
+            (target_b, idx_tag_b["id"].as_str().unwrap()),
+        ] {
+            let cmd = cmds
+                .iter()
+                .find(|entry| entry["target"]["id"].as_i64() == Some(target_id))
+                .expect("target admitted");
+            let cmd_id = cmd["command_id"].as_str().unwrap();
+            let mut rows = c
+                .query(
+                    "SELECT indexer_id FROM search_command_indexers WHERE command_id=? ORDER BY position",
+                    [cmd_id],
+                )
+                .await
+                .unwrap();
+            let mut indexers = Vec::new();
+            while let Some(r) = rows.next().await.unwrap() {
+                indexers.push(r.get::<String>(0).unwrap());
+            }
+            assert_eq!(
+                indexers,
+                vec![
+                    expected_tagged.to_owned(),
+                    idx_global["id"].as_str().unwrap().to_owned()
+                ],
+                "{media} target {target_id} gets tagged + global indexer union"
+            );
+        }
+        c.execute(
+            "UPDATE search_commands SET status='cancelled',completed_at=unixepoch() WHERE status='queued'",
+            (),
+        )
+        .await
+        .unwrap();
+    }
+
+    // V3 search commands (`EpisodeSearch`, `MoviesSearch`, `MissingEpisodeSearch`,
+    // `CutoffUnmetEpisodeSearch`, `MissingMoviesSearch`, `CutoffUnmetMoviesSearch`) fan out
+    // across all compatible indexers via `search_command_indexers`.
+    use hrrdarr::{api::MediaDomain, v3};
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies))
+            .layer(axum::Extension(app.client.clone())),
+    )
+    .await;
+    for (mount, body) in [
+        (
+            "sonarr",
+            json!({"name": "EpisodeSearch", "episodeIds": [1]}),
+        ),
+        ("radarr", json!({"name": "MoviesSearch", "movieIds": [1]})),
+        (
+            "sonarr",
+            json!({"name": "MissingEpisodeSearch", "seriesId": 1}),
+        ),
+        (
+            "sonarr",
+            json!({"name": "CutoffUnmetEpisodeSearch", "seriesId": 1}),
+        ),
+        ("radarr", json!({"name": "MissingMoviesSearch"})),
+        ("radarr", json!({"name": "CutoffUnmetMoviesSearch"})),
+    ] {
+        let (status, row) = request(
+            &wire,
+            "POST",
+            &format!("/{mount}/api/v3/command"),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, 201, "{body}: {row}");
+        let mut rows = c
+            .query(
+                "SELECT count(*) FROM search_command_indexers WHERE command_id IN (SELECT id FROM search_commands WHERE status='queued')",
+                (),
+            )
+            .await
+            .unwrap();
+        let count = rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap();
+        assert!(
+            count >= 2,
+            "{body} must populate search_command_indexers with all compatible indexers (got {count})"
+        );
+        c.execute(
+            "UPDATE search_commands SET status='cancelled',completed_at=unixepoch() WHERE status='queued'",
+            (),
+        )
+        .await
+        .unwrap();
+    }
+}

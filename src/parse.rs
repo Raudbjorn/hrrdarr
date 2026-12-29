@@ -1,17 +1,17 @@
-//! Read-only "how would this release title parse and match" diagnostic. No writes, ever.
+//! Read-only "how would this release title or path parse and match" diagnostic. No writes,
+//! no filesystem access, ever.
 //!
-//! Requirements shape only, read for a single `GET` action per domain from
-//! `Sonarr.Api.V3/Parse/ParseController.cs` and `Radarr.Api.V3/Parse/ParseController.cs`
-//! (both under `.do-not-commit/`, git-ignored, not committed). This module is an
-//! independent implementation: it calls the same `crate::search::parser::parse`/`normalize`
-//! primitives the real decision engine (`src/search/decision.rs`) and downloaded-file
-//! matcher (`src/search/downloaded.rs`) already use, but its own matching/disambiguation
-//! logic and response DTOs are original, not a port. See docs/parse-api.md for the
-//! deliberate simplifications versus `decision.rs`.
-use crate::db::Database;
-use crate::search::{
-    downloaded::{absolute_candidates, daily_candidates},
-    parser::{self, Numbering, ParsedRelease},
+//! Calls the same `crate::search::parser::parse`/`normalize`, `crate::metadata::scene`
+//! alias catalog, `crate::search::downloaded` episode resolvers, and `crate::custom_formats`
+//! scorer that the real decision engine uses.
+use crate::{
+    api::MediaDomain,
+    db::Database,
+    metadata::scene,
+    search::{
+        downloaded::{absolute_candidates, daily_candidates},
+        parser::{self, Numbering, ParsedRelease},
+    },
 };
 use axum::{
     Json, Router,
@@ -26,6 +26,8 @@ use std::{collections::HashMap, sync::Arc};
 
 const SCAN_LIMIT: i64 = 10_000;
 const EPISODE_LIMIT: i64 = 1_000;
+const ALIAS_LIMIT: i64 = 50_000;
+const MAX_PATH_BYTES: usize = 4096;
 
 #[derive(Debug)]
 struct Error(StatusCode, &'static str, &'static str);
@@ -71,17 +73,40 @@ fn scan_limit() -> Error {
 #[derive(Debug, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct ParseQuery {
-    pub title: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub path: Option<String>,
 }
-fn title_param(query: std::result::Result<Query<ParseQuery>, QueryRejection>) -> Result<String> {
-    let title = query
-        .map_err(|_| bad("Query must include a title parameter"))?
-        .0
-        .title;
-    if title.is_empty() {
-        return Err(bad("title must not be empty"));
+
+enum ParseInput {
+    Title(String),
+    Path(String),
+}
+
+fn parse_input(
+    query: std::result::Result<Query<ParseQuery>, QueryRejection>,
+) -> Result<ParseInput> {
+    let q = query
+        .map_err(|_| bad("Query must include either a title or path parameter"))?
+        .0;
+    match (q.title, q.path) {
+        (Some(title), None) => {
+            if title.is_empty() {
+                return Err(bad("title must not be empty"));
+            }
+            Ok(ParseInput::Title(title))
+        }
+        (None, Some(path)) => {
+            if path.trim().is_empty() {
+                return Err(bad("path must not be empty"));
+            }
+            Ok(ParseInput::Path(path))
+        }
+        _ => Err(bad("Query must include exactly one of title or path")),
     }
-    Ok(title)
 }
 
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
@@ -95,12 +120,20 @@ pub struct MatchedEpisode {
     pub season: i64,
     pub number: i64,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+pub struct MatchedCustomFormat {
+    pub id: i64,
+    pub name: String,
+    pub score: i64,
+}
 #[derive(Debug, Serialize, ts_rs::TS)]
 pub struct TvParseResult {
     pub title: String,
     pub parsed: Option<ParsedRelease>,
     pub series: Option<MatchedSeries>,
     pub episodes: Vec<MatchedEpisode>,
+    pub custom_formats: Vec<MatchedCustomFormat>,
+    pub custom_format_score: i64,
 }
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 pub struct MatchedMovie {
@@ -113,6 +146,205 @@ pub struct MovieParseResult {
     pub title: String,
     pub parsed: Option<ParsedRelease>,
     pub movie: Option<MatchedMovie>,
+    pub custom_formats: Vec<MatchedCustomFormat>,
+    pub custom_format_score: i64,
+}
+
+struct ParsedPathContext {
+    effective_title: String,
+    filename: Option<String>,
+    parsed: ParsedRelease,
+}
+
+fn strip_media_extension(leaf: &str) -> &str {
+    match leaf.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "mkv"
+                        | "mp4"
+                        | "avi"
+                        | "m4v"
+                        | "mov"
+                        | "ts"
+                        | "webm"
+                        | "wmv"
+                        | "flv"
+                        | "mpg"
+                        | "mpeg"
+                        | "m2ts"
+                        | "iso"
+                        | "nfo"
+                        | "srt"
+                ) =>
+        {
+            stem
+        }
+        _ => leaf,
+    }
+}
+
+fn is_season_folder(segment: &str) -> Option<i64> {
+    let lower = segment.trim().to_ascii_lowercase();
+    if lower == "specials" {
+        return Some(0);
+    }
+    let digits = lower.strip_prefix("season").map(str::trim).or_else(|| {
+        lower
+            .strip_prefix('s')
+            .filter(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
+    })?;
+    if !digits.is_empty() && digits.len() <= 4 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return digits.parse::<i64>().ok();
+    }
+    None
+}
+
+fn enrich_from_parent(parsed: &mut ParsedRelease, parent: &ParsedRelease) {
+    if parsed.quality_name.is_none() {
+        parsed.quality_name.clone_from(&parent.quality_name);
+    }
+    if parsed.edition.is_none() {
+        parsed.edition.clone_from(&parent.edition);
+    }
+    if !parsed.revision_marker && parent.revision_marker {
+        parsed.revision.clone_from(&parent.revision);
+        parsed.revision_marker = true;
+    }
+    if parsed.video_codec.is_none() {
+        parsed.video_codec.clone_from(&parent.video_codec);
+    }
+    if parsed.audio_codec.is_none() {
+        parsed.audio_codec.clone_from(&parent.audio_codec);
+    }
+    for lang in &parent.languages {
+        if !parsed.languages.contains(lang) {
+            parsed.languages.push(lang.clone());
+        }
+    }
+}
+
+/// Pure string path parser combining filename and parent/grandparent directory context.
+/// Never touches the filesystem; rejects traversal (`..`), NUL/control bytes, or oversized paths.
+fn parse_path_string(raw: &str, tv: bool) -> Option<ParsedPathContext> {
+    if raw.len() > MAX_PATH_BYTES || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let segments: Vec<&str> = raw
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if segments.is_empty() || segments.contains(&"..") {
+        return None;
+    }
+    let leaf = *segments.last()?;
+    let parents = &segments[..segments.len() - 1];
+    let stem = strip_media_extension(leaf);
+    let parent = parents.last().copied();
+    let grandparent = parents
+        .len()
+        .checked_sub(2)
+        .and_then(|idx| parents.get(idx).copied());
+
+    // 1. Direct filename stem parse; enrich missing technical facts from release parent folder.
+    if let Ok(mut parsed) = parser::parse(stem, tv) {
+        if let Some(dir) = parent
+            && let Ok(parent_parsed) = parser::parse_downloaded(dir, tv)
+            && (parser::names_release(dir, tv)
+                || parser::adds_release_facts(dir, Some(&parsed.title), tv))
+        {
+            enrich_from_parent(&mut parsed, &parent_parsed.parsed);
+        }
+        return Some(ParsedPathContext {
+            effective_title: stem.to_owned(),
+            filename: Some(leaf.to_owned()),
+            parsed,
+        });
+    }
+
+    if tv {
+        // 2a. Filename carries numbering without series title (e.g. `/tv/Harbor/Season 1/S01E02.1080p.mkv`).
+        let series_folder = match (parent, grandparent) {
+            (Some(p), Some(gp)) if is_season_folder(p).is_some() => Some(gp),
+            (Some(p), _) if is_season_folder(p).is_none() => Some(p),
+            _ => None,
+        };
+        if let Some(folder) = series_folder {
+            let folder_title = parser::parse_downloaded(folder, true)
+                .ok()
+                .map(|p| p.parsed.title)
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| folder.to_owned());
+            let combined = format!("{folder_title} {stem}");
+            if let Ok(mut parsed) = parser::parse(&combined, true) {
+                if let Some(dir) = parent
+                    && let Ok(parent_parsed) = parser::parse_downloaded(dir, true)
+                    && (parser::names_release(dir, true)
+                        || parser::adds_release_facts(dir, Some(&parsed.title), true))
+                {
+                    enrich_from_parent(&mut parsed, &parent_parsed.parsed);
+                }
+                return Some(ParsedPathContext {
+                    effective_title: combined,
+                    filename: Some(leaf.to_owned()),
+                    parsed,
+                });
+            }
+            // Season folder + episode-only filename (e.g. `/tv/Harbor/Season 1/E02.1080p.WEB-DL.mkv`).
+            if let Some(season) = parent.and_then(is_season_folder) {
+                let with_season = format!("{folder_title} S{season:02} {stem}");
+                if let Ok(parsed) = parser::parse(&with_season, true) {
+                    return Some(ParsedPathContext {
+                        effective_title: with_season,
+                        filename: Some(leaf.to_owned()),
+                        parsed,
+                    });
+                }
+            }
+        }
+        // 2b. Obfuscated filename inside a release folder (`/downloads/Harbor.S01E02.1080p.WEB-DL-GRP/abc.mkv`).
+        if let Some(dir) = parent
+            && let Ok(parsed) = parser::parse(dir, true)
+        {
+            return Some(ParsedPathContext {
+                effective_title: dir.to_owned(),
+                filename: Some(leaf.to_owned()),
+                parsed,
+            });
+        }
+    } else if let Some(dir) = parent {
+        // 2c. Movie folder carries title + year (`/movies/Harbor (1982)/Harbor.1080p.BluRay.mkv`
+        // or `/downloads/Harbor.1982.1080p.BluRay-GRP/movie.mkv`).
+        if let Ok(mut dir_parsed) = parser::parse(dir, false) {
+            if let Ok(file_parsed) = parser::parse_downloaded(stem, false) {
+                let mut merged = file_parsed.parsed;
+                if merged.title.is_empty()
+                    || parser::normalize(&merged.title) != parser::normalize(&dir_parsed.title)
+                {
+                    enrich_from_parent(&mut dir_parsed, &merged);
+                    return Some(ParsedPathContext {
+                        effective_title: dir.to_owned(),
+                        filename: Some(leaf.to_owned()),
+                        parsed: dir_parsed,
+                    });
+                }
+                merged.year = merged.year.or(dir_parsed.year);
+                enrich_from_parent(&mut merged, &dir_parsed);
+                return Some(ParsedPathContext {
+                    effective_title: format!("{dir} {stem}"),
+                    filename: Some(leaf.to_owned()),
+                    parsed: merged,
+                });
+            }
+            return Some(ParsedPathContext {
+                effective_title: dir.to_owned(),
+                filename: Some(leaf.to_owned()),
+                parsed: dir_parsed,
+            });
+        }
+    }
+    None
 }
 
 /// The titles of one domain by their normalized form. Loading reads the whole bounded title
@@ -120,7 +352,9 @@ pub struct MovieParseResult {
 pub(crate) struct Titles {
     conn: crate::db::PooledConnection,
     series: HashMap<String, Vec<MatchedSeries>>,
-    movies: HashMap<String, Vec<MatchedMovie>>,
+    series_aliases: HashMap<String, Vec<(MatchedSeries, i64, Option<i64>)>>,
+    movies: HashMap<String, Vec<(MatchedMovie, Option<i64>)>>,
+    movie_aliases: HashMap<String, Vec<(MatchedMovie, Option<i64>)>>,
 }
 impl Titles {
     pub(crate) async fn load(db: &Database, tv: bool) -> std::result::Result<Self, Response> {
@@ -132,13 +366,17 @@ impl Titles {
         let mut titles = Self {
             conn: db.connect().await?,
             series: HashMap::new(),
+            series_aliases: HashMap::new(),
             movies: HashMap::new(),
+            movie_aliases: HashMap::new(),
         };
         let sql = if tv {
             "SELECT id,title FROM series ORDER BY id LIMIT 10001"
         } else {
-            "SELECT m.id,d.title,d.year FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id ORDER BY m.id LIMIT 10001"
+            "SELECT m.id,d.title,d.year,d.secondary_year,d.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id ORDER BY m.id LIMIT 10001"
         };
+        let mut series_by_id: HashMap<i64, MatchedSeries> = HashMap::new();
+        let mut movies_by_meta: HashMap<i64, Vec<(MatchedMovie, Option<i64>)>> = HashMap::new();
         let mut rows = titles.conn.query(sql, ()).await?;
         let mut scanned = 0i64;
         while let Some(row) = rows.next().await? {
@@ -149,65 +387,317 @@ impl Titles {
             let (id, title) = (row.get(0)?, row.get::<String>(1)?);
             let key = parser::normalize(&title);
             if tv {
-                let entry = titles.series.entry(key).or_default();
-                entry.push(MatchedSeries { id, title });
+                let matched = MatchedSeries { id, title };
+                series_by_id.insert(id, matched.clone());
+                titles.series.entry(key).or_default().push(matched);
             } else {
                 let year = row.get(2)?;
-                let entry = titles.movies.entry(key).or_default();
-                entry.push(MatchedMovie { id, title, year });
+                let secondary_year = row.get(3)?;
+                let metadata_id: i64 = row.get(4)?;
+                let matched = MatchedMovie { id, title, year };
+                titles
+                    .movies
+                    .entry(key)
+                    .or_default()
+                    .push((matched.clone(), secondary_year));
+                movies_by_meta
+                    .entry(metadata_id)
+                    .or_default()
+                    .push((matched, secondary_year));
+            }
+        }
+        drop(rows);
+        if tv {
+            let mut aliases = titles
+                .conn
+                .query(
+                    "SELECT series_id,normalized_alias,scene_season FROM series_scene_aliases ORDER BY id LIMIT ?",
+                    [ALIAS_LIMIT + 1],
+                )
+                .await?;
+            let mut alias_scanned = 0i64;
+            while let Some(row) = aliases.next().await? {
+                alias_scanned += 1;
+                if alias_scanned > ALIAS_LIMIT {
+                    return Err(scan_limit());
+                }
+                let series_id: i64 = row.get(0)?;
+                let normalized: String = row.get(1)?;
+                let scene_season: Option<i64> = row.get(2)?;
+                if let Some(series) = series_by_id.get(&series_id) {
+                    titles.series_aliases.entry(normalized).or_default().push((
+                        series.clone(),
+                        series_id,
+                        scene_season,
+                    ));
+                }
+            }
+        } else {
+            let mut aliases = titles
+                .conn
+                .query(
+                    "SELECT metadata_id,title FROM movie_alternative_titles ORDER BY metadata_id,title LIMIT ?",
+                    [ALIAS_LIMIT + 1],
+                )
+                .await?;
+            let mut alias_scanned = 0i64;
+            while let Some(row) = aliases.next().await? {
+                alias_scanned += 1;
+                if alias_scanned > ALIAS_LIMIT {
+                    return Err(scan_limit());
+                }
+                let metadata_id: i64 = row.get(0)?;
+                let alt_title: String = row.get(1)?;
+                let key = parser::normalize(&alt_title);
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(list) = movies_by_meta.get(&metadata_id) {
+                    let bucket = titles.movie_aliases.entry(key).or_default();
+                    for item in list {
+                        if !bucket.iter().any(|(m, _)| m.id == item.0.id) {
+                            bucket.push(item.clone());
+                        }
+                    }
+                }
             }
         }
         Ok(titles)
     }
-    /// Returns `None`, never an arbitrary pick, when zero or more than one series shares the
-    /// normalized title (no alias/alternate-title data exists to disambiguate further; see
-    /// docs/parse-api.md).
+
+    /// Matches primary `series.title` first, then `series_scene_aliases` (respecting `scene_season`).
+    /// Never picks arbitrarily when multiple distinct series match.
     fn match_series(&self, parsed: &ParsedRelease) -> Option<MatchedSeries> {
-        match self
-            .series
-            .get(&parser::normalize(&parsed.title))?
-            .as_slice()
-        {
-            [only] => Some(only.clone()),
-            _ => None,
+        let key = parser::normalize(&parsed.title);
+        if let Some(primary) = self.series.get(&key) {
+            return match primary.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            };
         }
+        let release_season = match &parsed.numbering {
+            Some(Numbering::Episodes { season, .. } | Numbering::Season { season }) => {
+                Some(*season)
+            }
+            _ => None,
+        };
+        let entries = self.series_aliases.get(&key)?;
+        scene::select_alias_match(entries, release_season)
     }
-    /// A single title match is returned regardless of year (a deliberate simplification versus
-    /// `search::decision`'s stricter `year`/`secondary_year` check on every candidate, see
-    /// docs/parse-api.md). When more than one title matches, `parsed.year` (always present on a
-    /// successful movie parse) disambiguates only if it selects exactly one of them; otherwise
-    /// the match stays ambiguous and `None` is returned rather than an arbitrary pick.
-    fn match_movie(&self, parsed: &ParsedRelease) -> Option<MatchedMovie> {
-        let matches = self.movies.get(&parser::normalize(&parsed.title))?;
-        if let [only] = matches.as_slice() {
+
+    fn disambiguate_movies(
+        matches: &[(MatchedMovie, Option<i64>)],
+        parsed_year: Option<i64>,
+    ) -> Option<MatchedMovie> {
+        if let [(only, _)] = matches {
             return Some(only.clone());
         }
-        let mut by_year = matches.iter().filter(|movie| movie.year == parsed.year);
+        let mut by_year = matches
+            .iter()
+            .filter(|(movie, secondary)| movie.year == parsed_year || *secondary == parsed_year);
         let first = by_year.next()?;
-        by_year.next().is_none().then(|| first.clone())
+        by_year.next().is_none().then(|| first.0.clone())
     }
-    async fn parse_tv(&self, title: String, parsed: ParsedRelease) -> Result<TvParseResult> {
+
+    fn match_movie(&self, parsed: &ParsedRelease) -> Option<MatchedMovie> {
+        let key = parser::normalize(&parsed.title);
+        if let Some(matches) = self.movies.get(&key) {
+            return Self::disambiguate_movies(matches, parsed.year);
+        }
+        let aliases = self.movie_aliases.get(&key)?;
+        Self::disambiguate_movies(aliases, parsed.year)
+    }
+
+    async fn score_custom_formats(
+        &self,
+        media: MediaDomain,
+        effective_title: &str,
+        filename: Option<&str>,
+        parsed: &ParsedRelease,
+        matched_id: Option<i64>,
+    ) -> Result<(Vec<MatchedCustomFormat>, i64)> {
+        let tv = matches!(media, MediaDomain::Tv);
+        let formats = match crate::custom_formats::catalog(&self.conn, media).await {
+            Ok(list) => list,
+            Err(_) => return Ok((Vec::new(), 0)),
+        };
+        if formats.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let mut evidence = crate::custom_formats::parsed(effective_title, parsed, tv, None);
+        if let Some(name) = filename {
+            evidence.filename = Some(name.to_owned());
+        }
+        let parsed_langs = parser::parse_language_ids(
+            effective_title,
+            parsed.technical_start.unwrap_or(effective_title.len()),
+            tv,
+        );
+        if !parsed_langs.is_empty() {
+            let langs = evidence.languages.get_or_insert_with(Vec::new);
+            for id in parsed_langs {
+                if !langs.contains(&id) {
+                    langs.push(id);
+                }
+            }
+        }
+        crate::custom_formats::populate_quality(
+            &self.conn,
+            &mut evidence,
+            parsed.quality_name.as_deref(),
+            tv,
+        )
+        .await?;
+        let (profile_id, original_language) = match matched_id {
+            Some(id) if tv => {
+                let row = self
+                    .conn
+                    .query(
+                        "SELECT l.quality_profile_id,s.original_language FROM series s
+                         LEFT JOIN library_settings l ON l.series_id=s.id AND l.media_type='tv'
+                         WHERE s.id=?",
+                        [id],
+                    )
+                    .await?
+                    .next()
+                    .await?;
+                match row {
+                    Some(r) => (r.get::<Option<i64>>(0)?, r.get::<Option<i64>>(1)?),
+                    None => (None, None),
+                }
+            }
+            Some(id) => {
+                let row = self
+                    .conn
+                    .query(
+                        "SELECT l.quality_profile_id,d.original_language FROM movies m
+                         JOIN movie_metadata d ON d.id=m.metadata_id
+                         LEFT JOIN library_settings l ON l.movie_id=m.id AND l.media_type='movies'
+                         WHERE m.id=?",
+                        [id],
+                    )
+                    .await?
+                    .next()
+                    .await?;
+                match row {
+                    Some(r) => (r.get::<Option<i64>>(0)?, r.get::<Option<i64>>(1)?),
+                    None => (None, None),
+                }
+            }
+            None => (None, None),
+        };
+        if !tv {
+            crate::custom_formats::assume_original(&mut evidence.languages, original_language);
+        }
+        let format_items = if let Some(pid) = profile_id {
+            crate::quality_profiles::fetch(&self.conn, crate::search::domain(media), pid)
+                .await
+                .ok()
+                .and_then(|p| p.policy)
+                .map(|p| p.format_items)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let format_scores: HashMap<i64, i64> = format_items
+            .iter()
+            .map(|item| (item.format_id, i64::from(item.score)))
+            .collect();
+        let scored = crate::custom_formats::score(
+            &formats,
+            media,
+            evidence,
+            original_language,
+            format_items,
+            false,
+        )
+        .await?;
+        let matched_formats = scored
+            .format_ids
+            .iter()
+            .filter_map(|id| {
+                formats
+                    .iter()
+                    .find(|f| f.id == *id)
+                    .map(|f| MatchedCustomFormat {
+                        id: f.id,
+                        name: f.definition.name.clone(),
+                        score: format_scores.get(&f.id).copied().unwrap_or(0),
+                    })
+            })
+            .collect();
+        Ok((matched_formats, scored.score))
+    }
+
+    async fn parse_tv_context(
+        &self,
+        title: String,
+        effective_title: &str,
+        filename: Option<&str>,
+        parsed: ParsedRelease,
+    ) -> Result<TvParseResult> {
         let series = self.match_series(&parsed);
         let mut episodes = Vec::new();
         if let (Some(matched), Some(numbering)) = (&series, &parsed.numbering) {
             episodes = match_episodes(&self.conn, matched.id, numbering).await?;
         }
+        let (custom_formats, custom_format_score) = self
+            .score_custom_formats(
+                MediaDomain::Tv,
+                effective_title,
+                filename,
+                &parsed,
+                series.as_ref().map(|s| s.id),
+            )
+            .await?;
         Ok(TvParseResult {
             title,
             parsed: Some(parsed),
             series,
             episodes,
+            custom_formats,
+            custom_format_score,
         })
     }
+
+    async fn parse_movie_context(
+        &self,
+        title: String,
+        effective_title: &str,
+        filename: Option<&str>,
+        parsed: ParsedRelease,
+    ) -> Result<MovieParseResult> {
+        let movie = self.match_movie(&parsed);
+        let (custom_formats, custom_format_score) = self
+            .score_custom_formats(
+                MediaDomain::Movies,
+                effective_title,
+                filename,
+                &parsed,
+                movie.as_ref().map(|m| m.id),
+            )
+            .await?;
+        Ok(MovieParseResult {
+            title,
+            parsed: Some(parsed),
+            movie,
+            custom_formats,
+            custom_format_score,
+        })
+    }
+
     pub(crate) async fn tv(&self, title: String) -> std::result::Result<TvParseResult, Response> {
         match parser::parse(&title, true) {
-            Ok(parsed) => self
-                .parse_tv(title, parsed)
-                .await
-                .map_err(IntoResponse::into_response),
+            Ok(parsed) => {
+                let effective = title.clone();
+                self.parse_tv_context(title, &effective, None, parsed)
+                    .await
+                    .map_err(IntoResponse::into_response)
+            }
             Err(_) => Ok(TvParseResult::unparsed(title)),
         }
     }
+
     pub(crate) fn movie(&self, title: String) -> MovieParseResult {
         let parsed = parser::parse(&title, false).ok();
         let movie = parsed.as_ref().and_then(|parsed| self.match_movie(parsed));
@@ -215,6 +705,8 @@ impl Titles {
             title,
             parsed,
             movie,
+            custom_formats: Vec::new(),
+            custom_format_score: 0,
         }
     }
 }
@@ -225,6 +717,19 @@ impl TvParseResult {
             parsed: None,
             series: None,
             episodes: Vec::new(),
+            custom_formats: Vec::new(),
+            custom_format_score: 0,
+        }
+    }
+}
+impl MovieParseResult {
+    fn unparsed(title: String) -> Self {
+        Self {
+            title,
+            parsed: None,
+            movie: None,
+            custom_formats: Vec::new(),
+            custom_format_score: 0,
         }
     }
 }
@@ -251,8 +756,6 @@ async fn match_episodes(
             row.get::<Option<String>>(0)?,
             row.get::<Option<i64>>(1)? == Some(1),
         ),
-        // Without a configured type the decision engine resolves no daily release and
-        // reads the ordinary coordinates; this diagnostic does the same.
         None => (None, false),
     };
     let (season, wanted) = match numbering {
@@ -315,14 +818,11 @@ async fn match_episodes(
             });
         }
     }
-    // An unverified override authorizes no grab decision, so it resolves nothing here.
     if unverified {
         return Ok(Vec::new());
     }
     Ok(result)
 }
-/// Rows of one series for resolved episode IDs, in ID order. `json_each` keeps the
-/// statement static; the bound is the same per-series episode cap as the scan above.
 async fn episodes_by_id(
     conn: &Connection,
     series_id: i64,
@@ -364,31 +864,63 @@ async fn parse_tv(
     State(ctx): State<Context>,
     query: std::result::Result<Query<ParseQuery>, QueryRejection>,
 ) -> Result<Json<TvParseResult>> {
-    let title = title_param(query)?;
-    // A title that does not parse needs no library read.
-    Ok(Json(match parser::parse(&title, true) {
-        Ok(parsed) => {
-            Titles::read(&ctx.db, true)
-                .await?
-                .parse_tv(title, parsed)
-                .await?
-        }
-        Err(_) => TvParseResult::unparsed(title),
-    }))
+    match parse_input(query)? {
+        ParseInput::Title(title) => Ok(Json(match parser::parse(&title, true) {
+            Ok(parsed) => {
+                let effective = title.clone();
+                Titles::read(&ctx.db, true)
+                    .await?
+                    .parse_tv_context(title, &effective, None, parsed)
+                    .await?
+            }
+            Err(_) => TvParseResult::unparsed(title),
+        })),
+        ParseInput::Path(path) => Ok(Json(match parse_path_string(&path, true) {
+            Some(parsed_path) => {
+                Titles::read(&ctx.db, true)
+                    .await?
+                    .parse_tv_context(
+                        path,
+                        &parsed_path.effective_title,
+                        parsed_path.filename.as_deref(),
+                        parsed_path.parsed,
+                    )
+                    .await?
+            }
+            None => TvParseResult::unparsed(path),
+        })),
+    }
 }
 async fn parse_movies(
     State(ctx): State<Context>,
     query: std::result::Result<Query<ParseQuery>, QueryRejection>,
 ) -> Result<Json<MovieParseResult>> {
-    let title = title_param(query)?;
-    Ok(Json(match parser::parse(&title, false) {
-        Ok(_) => Titles::read(&ctx.db, false).await?.movie(title),
-        Err(_) => MovieParseResult {
-            title,
-            parsed: None,
-            movie: None,
-        },
-    }))
+    match parse_input(query)? {
+        ParseInput::Title(title) => Ok(Json(match parser::parse(&title, false) {
+            Ok(parsed) => {
+                let effective = title.clone();
+                Titles::read(&ctx.db, false)
+                    .await?
+                    .parse_movie_context(title, &effective, None, parsed)
+                    .await?
+            }
+            Err(_) => MovieParseResult::unparsed(title),
+        })),
+        ParseInput::Path(path) => Ok(Json(match parse_path_string(&path, false) {
+            Some(parsed_path) => {
+                Titles::read(&ctx.db, false)
+                    .await?
+                    .parse_movie_context(
+                        path,
+                        &parsed_path.effective_title,
+                        parsed_path.filename.as_deref(),
+                        parsed_path.parsed,
+                    )
+                    .await?
+            }
+            None => MovieParseResult::unparsed(path),
+        })),
+    }
 }
 
 #[cfg(test)]
@@ -415,21 +947,28 @@ mod tests {
         let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());
         (sandbox, Context { db })
     }
+    fn q_title(title: &str) -> Q<ParseQuery> {
+        Q(ParseQuery {
+            title: Some(title.into()),
+            path: None,
+        })
+    }
+    fn q_path(path: &str) -> Q<ParseQuery> {
+        Q(ParseQuery {
+            title: None,
+            path: Some(path.into()),
+        })
+    }
 
     #[tokio::test]
     async fn tv_parse_matches_series_and_episode() {
         let (_s, ctx) = ctx().await;
         let c = ctx.db.connect().await.unwrap();
         c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'Harbor','/tv/harbor');INSERT INTO seasons(series_id,number) VALUES(1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,2,'Two');").await.unwrap();
-        let result = parse_tv(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.S01E02.1080p.WEB-DL".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let result = parse_tv(State(ctx), Ok(q_title("Harbor.S01E02.1080p.WEB-DL")))
+            .await
+            .unwrap()
+            .0;
         assert!(result.parsed.is_some());
         let series = result.series.unwrap();
         assert_eq!(series.id, 1);
@@ -441,17 +980,78 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tv_parse_succeeds_with_no_library_match() {
+    async fn tv_parse_matches_scene_aliases_and_path_mode() {
         let (_s, ctx) = ctx().await;
-        let result = parse_tv(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.S01E02.1080p.WEB-DL".into(),
-            })),
+        let c = ctx.db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO series(id,title,path) VALUES(1,'Harbor','/tv/harbor'),(2,'Beacon','/tv/beacon');
+             INSERT INTO seasons(series_id,number) VALUES(1,1),(1,2),(2,1);
+             INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,2,'Two'),(2,1,2,3,'Three'),(3,2,1,1,'One');
+             INSERT INTO series_scene_aliases(series_id,alias,normalized_alias,scene_season,source) VALUES
+                (1,'Harbor Alt','harboralt',-1,'xem'),
+                (1,'Shared Name','sharedname',2,'xem'),
+                (2,'Shared Name','sharedname',1,'xem');",
+        )
+        .await
+        .unwrap();
+        let alt = parse_tv(
+            State(ctx.clone()),
+            Ok(q_title("Harbor.Alt.S01E02.1080p.WEB-DL")),
         )
         .await
         .unwrap()
         .0;
+        assert_eq!(alt.series.unwrap().id, 1);
+        assert_eq!(alt.episodes[0].id, 1);
+
+        let s2 = parse_tv(
+            State(ctx.clone()),
+            Ok(q_title("Shared.Name.S02E03.1080p.WEB-DL")),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(s2.series.unwrap().id, 1);
+        assert_eq!(s2.episodes[0].id, 2);
+
+        let s1 = parse_tv(
+            State(ctx.clone()),
+            Ok(q_title("Shared.Name.S01E01.1080p.WEB-DL")),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(s1.series.unwrap().id, 2);
+        assert_eq!(s1.episodes[0].id, 3);
+
+        let path_match = parse_tv(
+            State(ctx.clone()),
+            Ok(q_path("/tv/Harbor/Season 01/S01E02.1080p.WEB-DL.x265.mkv")),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(path_match.series.unwrap().id, 1);
+        assert_eq!(path_match.episodes[0].id, 1);
+        assert_eq!(
+            path_match.parsed.as_ref().unwrap().video_codec.as_deref(),
+            Some("x265")
+        );
+
+        let traversal = parse_tv(State(ctx), Ok(q_path("/tv/../Harbor/S01E02.mkv")))
+            .await
+            .unwrap()
+            .0;
+        assert!(traversal.parsed.is_none());
+    }
+
+    #[tokio::test]
+    async fn tv_parse_succeeds_with_no_library_match() {
+        let (_s, ctx) = ctx().await;
+        let result = parse_tv(State(ctx), Ok(q_title("Harbor.S01E02.1080p.WEB-DL")))
+            .await
+            .unwrap()
+            .0;
         assert!(result.parsed.is_some());
         assert!(result.series.is_none());
         assert!(result.episodes.is_empty());
@@ -466,15 +1066,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let result = parse_tv(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.S01E02.1080p.WEB-DL".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let result = parse_tv(State(ctx), Ok(q_title("Harbor.S01E02.1080p.WEB-DL")))
+            .await
+            .unwrap()
+            .0;
         assert!(result.series.is_none(), "must not pick either arbitrarily");
         assert!(result.episodes.is_empty());
     }
@@ -485,17 +1080,11 @@ mod tests {
         let c = ctx.db.connect().await.unwrap();
         c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'Harbor','/tv/harbor');INSERT INTO seasons(series_id,number) VALUES(1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,23,'Twenty Three');").await.unwrap();
         let resolve = async |title: &str| {
-            parse_tv(
-                State(ctx.clone()),
-                Ok(Q(ParseQuery {
-                    title: title.into(),
-                })),
-            )
-            .await
-            .unwrap()
-            .0
+            parse_tv(State(ctx.clone()), Ok(q_title(title)))
+                .await
+                .unwrap()
+                .0
         };
-        // No configured type, air date or absolute number: nothing can resolve.
         for title in ["Harbor.2026.09.24.720p.HDTV", "Harbor - 023 1080p WEB-DL"] {
             let result = resolve(title).await;
             assert!(result.parsed.is_some(), "{title}");
@@ -506,7 +1095,6 @@ mod tests {
         let daily = resolve("Harbor.2026.09.24.720p.HDTV").await;
         assert_eq!(daily.episodes.len(), 1);
         assert_eq!(daily.episodes[0].id, 1);
-        // A standard series resolves no daily release, exactly like a grab decision.
         c.execute("UPDATE library_settings SET series_type='standard'", ())
             .await
             .unwrap();
@@ -532,14 +1120,12 @@ mod tests {
             assert_eq!(result.episodes.len(), 1, "{title}");
             assert_eq!(result.episodes[0].id, 1, "{title}");
         }
-        // Scene coordinates replace the ordinary ones instead of extending them.
         assert!(
             resolve("Harbor.S01E23.1080p.WEB-DL")
                 .await
                 .episodes
                 .is_empty()
         );
-        // An unverified override resolves nothing, here or in a grab decision.
         c.execute("UPDATE episodes SET unverified_scene_numbering=1", ())
             .await
             .unwrap();
@@ -551,15 +1137,10 @@ mod tests {
     #[tokio::test]
     async fn tv_parse_failure_returns_title_only() {
         let (_s, ctx) = ctx().await;
-        let result = parse_tv(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor 1080p WEB-DL".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let result = parse_tv(State(ctx), Ok(q_title("Harbor 1080p WEB-DL")))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(result.title, "Harbor 1080p WEB-DL");
         assert!(result.parsed.is_none());
         assert!(result.series.is_none());
@@ -569,14 +1150,7 @@ mod tests {
     #[tokio::test]
     async fn tv_empty_title_is_a_clean_400() {
         let (_s, ctx) = ctx().await;
-        let err = parse_tv(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: String::new(),
-            })),
-        )
-        .await
-        .unwrap_err();
+        let err = parse_tv(State(ctx), Ok(q_title(""))).await.unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 
@@ -585,15 +1159,10 @@ mod tests {
         let (_s, ctx) = ctx().await;
         let c = ctx.db.connect().await.unwrap();
         c.execute_batch("INSERT INTO movie_metadata(id,title,year) VALUES(1,'Harbor',1982);INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor');").await.unwrap();
-        let result = parse_movies(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.1982.1080p.Bluray".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let result = parse_movies(State(ctx), Ok(q_title("Harbor.1982.1080p.Bluray")))
+            .await
+            .unwrap()
+            .0;
         assert!(result.parsed.is_some());
         let movie = result.movie.unwrap();
         assert_eq!(movie.id, 1);
@@ -603,15 +1172,10 @@ mod tests {
     #[tokio::test]
     async fn movie_parse_succeeds_with_no_library_match() {
         let (_s, ctx) = ctx().await;
-        let result = parse_movies(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.1982.1080p.Bluray".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let result = parse_movies(State(ctx), Ok(q_title("Harbor.1982.1080p.Bluray")))
+            .await
+            .unwrap()
+            .0;
         assert!(result.parsed.is_some());
         assert!(result.movie.is_none());
     }
@@ -621,36 +1185,23 @@ mod tests {
         let (_s, ctx) = ctx().await;
         let c = ctx.db.connect().await.unwrap();
         c.execute_batch("INSERT INTO movie_metadata(id,title,year) VALUES(1,'Harbor',1982),(2,'Harbor',2011);INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor-1982'),(2,2,'/movies/harbor-2011');").await.unwrap();
-        let old = parse_movies(
-            State(ctx.clone()),
-            Ok(Q(ParseQuery {
-                title: "Harbor.1982.1080p.Bluray".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let old = parse_movies(State(ctx.clone()), Ok(q_title("Harbor.1982.1080p.Bluray")))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(old.movie.unwrap().id, 1);
         let new = parse_movies(
             State(ctx.clone()),
-            Ok(Q(ParseQuery {
-                title: "Harbor.2011.Extended.2160p.WEB-DL".into(),
-            })),
+            Ok(q_title("Harbor.2011.Extended.2160p.WEB-DL")),
         )
         .await
         .unwrap()
         .0;
         assert_eq!(new.movie.unwrap().id, 2);
-        // A parsed year matching neither candidate stays an unresolved (not arbitrary) match.
-        let neither = parse_movies(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.1999.1080p.Bluray".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let neither = parse_movies(State(ctx), Ok(q_title("Harbor.1999.1080p.Bluray")))
+            .await
+            .unwrap()
+            .0;
         assert!(neither.movie.is_none());
     }
 
@@ -659,15 +1210,10 @@ mod tests {
         let (_s, ctx) = ctx().await;
         let c = ctx.db.connect().await.unwrap();
         c.execute_batch("INSERT INTO movie_metadata(id,title,year) VALUES(1,'Harbor',1982),(2,'Harbor',1982);INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor-a'),(2,2,'/movies/harbor-b');").await.unwrap();
-        let result = parse_movies(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.1982.1080p.Bluray".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let result = parse_movies(State(ctx), Ok(q_title("Harbor.1982.1080p.Bluray")))
+            .await
+            .unwrap()
+            .0;
         assert!(
             result.movie.is_none(),
             "must not pick either duplicate arbitrarily"
@@ -677,15 +1223,10 @@ mod tests {
     #[tokio::test]
     async fn movie_parse_failure_returns_title_only() {
         let (_s, ctx) = ctx().await;
-        let result = parse_movies(
-            State(ctx),
-            Ok(Q(ParseQuery {
-                title: "Harbor.S01E02.1080p.WEB-DL".into(),
-            })),
-        )
-        .await
-        .unwrap()
-        .0;
+        let result = parse_movies(State(ctx), Ok(q_title("Harbor.S01E02.1080p.WEB-DL")))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(result.title, "Harbor.S01E02.1080p.WEB-DL");
         assert!(result.parsed.is_none());
         assert!(result.movie.is_none());
@@ -694,22 +1235,32 @@ mod tests {
     #[tokio::test]
     async fn movie_empty_title_is_a_clean_400() {
         let (_s, ctx) = ctx().await;
-        let err = parse_movies(
-            State(ctx),
+        let err = parse_movies(State(ctx), Ok(q_title(""))).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn missing_or_both_query_params_are_clean_400() {
+        let (_s, ctx) = ctx().await;
+        let err = parse_tv(
+            State(ctx.clone()),
             Ok(Q(ParseQuery {
-                title: String::new(),
+                title: None,
+                path: None,
             })),
         )
         .await
         .unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn missing_title_query_param_is_a_clean_400() {
-        let (_s, ctx) = ctx().await;
-        let rejection = Q::<ParseQuery>::try_from_uri(&"/x".parse().unwrap()).unwrap_err();
-        let err = parse_tv(State(ctx), Err(rejection)).await.unwrap_err();
+        let err = parse_tv(
+            State(ctx),
+            Ok(Q(ParseQuery {
+                title: Some("a".into()),
+                path: Some("/a.mkv".into()),
+            })),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 
@@ -720,15 +1271,10 @@ mod tests {
             "x".repeat(2000),
             format!("Harbor.S01E02.1080p.WEB-DL{}", '\u{0}'),
         ] {
-            let result = parse_tv(
-                State(ctx.clone()),
-                Ok(Q(ParseQuery {
-                    title: title.clone(),
-                })),
-            )
-            .await
-            .unwrap()
-            .0;
+            let result = parse_tv(State(ctx.clone()), Ok(q_title(&title)))
+                .await
+                .unwrap()
+                .0;
             assert_eq!(result.title, title);
             assert!(result.parsed.is_none(), "{title:?}");
             assert!(result.series.is_none());

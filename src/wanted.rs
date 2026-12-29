@@ -293,9 +293,15 @@ pub struct WantedSearchInput {
     pub request_id: Uuid,
     pub kind: WantedKind,
     pub selection: WantedSelection,
-    pub indexer_id: Uuid,
-    pub indexer_revision: i64,
-    pub client_selection: ClientSelection,
+    #[serde(default)]
+    #[ts(optional)]
+    pub indexer_id: Option<Uuid>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub indexer_revision: Option<i64>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub client_selection: Option<ClientSelection>,
     pub priority: CommandPriority,
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -1224,7 +1230,7 @@ pub(crate) struct TvScope {
 async fn scoped_targets(
     c: &Connection,
     scope: TvScope,
-    indexer: Uuid,
+    indexer: Option<Uuid>,
     now: i64,
     member: Option<i64>,
     grouped: bool,
@@ -1250,21 +1256,41 @@ async fn scoped_targets(
         }
         _ => "se.monitored=1",
     };
+    let indexer_filter = match indexer {
+        Some(_) => {
+            "(NOT EXISTS(SELECT 1 FROM provider_scope_tags pt WHERE pt.provider_id=?3 AND pt.media_type='tv')
+            OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
+                WHERE pt.provider_id=?3 AND pt.media_type='tv' AND st.series_id=s.id))"
+        }
+        None => {
+            "EXISTS(SELECT 1 FROM providers p JOIN provider_scopes ps ON ps.provider_id=p.id
+              JOIN provider_implementations pi ON pi.implementation=p.implementation
+              WHERE p.enabled=1 AND pi.kind='indexer' AND ps.media_type='tv' AND ps.enable_automatic_search=1
+                AND (NOT EXISTS(SELECT 1 FROM provider_scope_tags pt WHERE pt.provider_id=p.id AND pt.media_type='tv')
+                  OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
+                    WHERE pt.provider_id=p.id AND pt.media_type='tv' AND st.series_id=s.id)))"
+        }
+    };
     // During dispatch a newly prepared candidate may be this very command's.
     // The submission path independently checks all conflicting owners under its writer.
     let held = held_sql(filter.media, "e.id");
-    let sql=format!("{ranks} SELECT e.id,?4 IS NULL AND {held} {from}
+    let sql = format!(
+        "{ranks} SELECT e.id,?4 IS NULL AND {held} {from}
         WHERE s.id=?1 AND (?2 IS NULL OR e.season=?2) AND s.monitored=1 AND {monitoring} AND e.monitored=1
           AND {TV_AIRED_END}<={now} AND {membership}
-          AND (NOT EXISTS(SELECT 1 FROM provider_scope_tags pt WHERE pt.provider_id=?3 AND pt.media_type='tv')
-            OR EXISTS(SELECT 1 FROM provider_scope_tags pt JOIN series_tags st ON st.tag_id=pt.tag_id
-                WHERE pt.provider_id=?3 AND pt.media_type='tv' AND st.series_id=s.id))
+          AND {indexer_filter}
           AND (?4 IS NULL OR e.id=?4)
-        {order}");
+        {order}"
+    );
     let mut rows = c
         .query(
             &sql,
-            params![scope.series_id, scope.season, indexer.to_string(), member],
+            params![
+                scope.series_id,
+                scope.season,
+                indexer.map(|id| id.to_string()),
+                member
+            ],
         )
         .await?;
     let mut captured = Captured {
@@ -1292,7 +1318,8 @@ pub(crate) async fn group_targets(
     indexer: Uuid,
     now: i64,
 ) -> std::result::Result<Captured, commands::Error> {
-    scoped_targets(c, scope, indexer, now, None, true)
+    let filter_indexer = (!indexer.is_nil()).then_some(indexer);
+    scoped_targets(c, scope, filter_indexer, now, None, true)
         .await
         .map_err(|e| commands::Error(e.0, e.1))
 }
@@ -1351,13 +1378,36 @@ pub(crate) async fn scope_still_eligible(
     let indexer = Uuid::parse_str(&row.get::<String>(3)?)
         .map_err(|_| command_error("invalid_command_request"))?;
     let id = row.get::<i64>(4)?;
-    Ok(
-        !scoped_targets(c, scope, indexer, now, Some(id), row.get::<i64>(5)? != 0)
+    let grouped = row.get::<i64>(5)? != 0;
+    drop(row);
+    let mut indexers = Vec::new();
+    let mut sci_rows = c
+        .query(
+            "SELECT indexer_id FROM search_command_indexers WHERE command_id=? ORDER BY position LIMIT 129",
+            [command.to_string()],
+        )
+        .await?;
+    while let Some(r) = sci_rows.next().await? {
+        indexers.push(
+            Uuid::parse_str(&r.get::<String>(0)?)
+                .map_err(|_| command_error("invalid_command_request"))?,
+        );
+    }
+    drop(sci_rows);
+    if indexers.is_empty() {
+        indexers.push(indexer);
+    }
+    for idx in indexers {
+        if !scoped_targets(c, scope, Some(idx), now, Some(id), grouped)
             .await
             .map_err(|e| commands::Error(e.0, e.1))?
             .ids
-            .is_empty(),
-    )
+            .is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Explicit selections are admitted oldest-searched-first too, without the held ones: any release
@@ -1415,9 +1465,19 @@ async fn search(
             }
         })?
         .0;
-    if !(1..=MAX_SAFE_ID).contains(&input.indexer_revision) {
-        return Err(command_error("invalid_command_request"));
-    }
+    let explicit_indexer = match (input.indexer_id, input.indexer_revision) {
+        (Some(id), Some(rev)) => {
+            if !(1..=MAX_SAFE_ID).contains(&rev) {
+                return Err(command_error("invalid_command_request"));
+            }
+            let selection = input
+                .client_selection
+                .ok_or_else(|| command_error("invalid_command_request"))?;
+            Some((id, rev, selection))
+        }
+        (None, None) => None,
+        _ => return Err(command_error("invalid_command_request")),
+    };
     let mut scope = None;
     let (selection, skip_active, filter) = match &input.selection {
         WantedSelection::Series { series_id } | WantedSelection::Season { series_id, .. } => {
@@ -1474,21 +1534,6 @@ async fn search(
             )
         }
     };
-    // Canonical body: serde_json maps serialize with sorted keys, IDs are sorted and unique.
-    let canonical = serde_json::json!({
-        "version": 1,
-        "media_type": media,
-        "kind": input.kind,
-        "selection": selection,
-        "indexer_id": input.indexer_id,
-        "indexer_revision": input.indexer_revision,
-        "client_selection": input.client_selection,
-        "priority": input.priority,
-    });
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(
-        ring::digest::digest(&ring::digest::SHA256, canonical.to_string().as_bytes()).as_ref(),
-    );
     let explicit: Vec<i64> = match &input.selection {
         WantedSelection::Ids { ids } => ids
             .iter()
@@ -1498,36 +1543,94 @@ async fn search(
             .collect(),
         _ => Vec::new(),
     };
-    let source = commands::rss::RssTargetInput {
-        media_type: media,
-        indexer_id: input.indexer_id,
-        indexer_revision: input.indexer_revision,
-        client_selection: Some(input.client_selection),
-        client_id: None,
-        client_revision: None,
+    let admission = if let Some((indexer_id, indexer_revision, client_selection)) = explicit_indexer
+    {
+        // Canonical body: preserve exact legacy digest for explicit single-indexer calls.
+        let canonical = serde_json::json!({
+            "version": 1,
+            "media_type": media,
+            "kind": input.kind,
+            "selection": selection,
+            "indexer_id": indexer_id,
+            "indexer_revision": indexer_revision,
+            "client_selection": client_selection,
+            "priority": input.priority,
+        });
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(
+            ring::digest::digest(&ring::digest::SHA256, canonical.to_string().as_bytes()).as_ref(),
+        );
+        let source = commands::rss::RssTargetInput {
+            media_type: media,
+            indexer_id,
+            indexer_revision,
+            client_selection: Some(client_selection),
+            client_id: None,
+            client_revision: None,
+        };
+        commands::search::admit_wanted_scoped(
+            &ctx.db,
+            &ctx.client,
+            input.request_id,
+            digest,
+            source,
+            input.priority,
+            skip_active,
+            scope,
+            async move |c: &Connection, now: i64| match (scope, filter) {
+                (Some(scope), _) => scoped_targets(c, scope, Some(indexer_id), now, None, false)
+                    .await
+                    .map_err(|e| commands::Error(e.0, e.1)),
+                (_, None) => order_explicit(c, media, &explicit)
+                    .await
+                    .map_err(|error| commands::Error(error.0, error.1)),
+                (_, Some(filter)) => capture(c, filter, now)
+                    .await
+                    .map_err(|error| commands::Error(error.0, error.1)),
+            },
+        )
+        .await?
+    } else {
+        let client_selection = input
+            .client_selection
+            .unwrap_or(ClientSelection::Default {});
+        let canonical = serde_json::json!({
+            "version": 2,
+            "media_type": media,
+            "kind": input.kind,
+            "selection": selection,
+            "indexer_mode": "all",
+            "client_selection": client_selection,
+            "priority": input.priority,
+        });
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(
+            ring::digest::digest(&ring::digest::SHA256, canonical.to_string().as_bytes()).as_ref(),
+        );
+        commands::search::admit_wanted_multi(
+            &ctx.db,
+            &ctx.client,
+            input.request_id,
+            digest,
+            media,
+            client_selection,
+            input.priority,
+            skip_active,
+            scope,
+            async move |c: &Connection, now: i64| match (scope, filter) {
+                (Some(scope), _) => scoped_targets(c, scope, None, now, None, false)
+                    .await
+                    .map_err(|e| commands::Error(e.0, e.1)),
+                (_, None) => order_explicit(c, media, &explicit)
+                    .await
+                    .map_err(|error| commands::Error(error.0, error.1)),
+                (_, Some(filter)) => capture(c, filter, now)
+                    .await
+                    .map_err(|error| commands::Error(error.0, error.1)),
+            },
+        )
+        .await?
     };
-    let admission = commands::search::admit_wanted_scoped(
-        &ctx.db,
-        &ctx.client,
-        input.request_id,
-        digest,
-        source,
-        input.priority,
-        skip_active,
-        scope,
-        async move |c: &Connection, now: i64| match (scope, filter) {
-            (Some(scope), _) => scoped_targets(c, scope, input.indexer_id, now, None, false)
-                .await
-                .map_err(|e| commands::Error(e.0, e.1)),
-            (_, None) => order_explicit(c, media, &explicit)
-                .await
-                .map_err(|error| commands::Error(error.0, error.1)),
-            (_, Some(filter)) => capture(c, filter, now)
-                .await
-                .map_err(|error| commands::Error(error.0, error.1)),
-        },
-    )
-    .await?;
     let commands = admission
         .children
         .into_iter()

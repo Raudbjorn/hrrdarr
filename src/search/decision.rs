@@ -68,6 +68,51 @@ pub(crate) async fn evaluate_with_pending(
     oldest_pending_publication: Option<i64>,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<ReleaseDecision> {
+    if let SearchContext::InteractiveOverride(candidate_id) = context {
+        let Some(row) = c
+            .query(
+                "SELECT override_json FROM rss_candidates WHERE id=?",
+                [candidate_id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+        else {
+            return Ok(ReleaseDecision::reject("no_library_match"));
+        };
+        let Some(raw) = row.get::<Option<String>>(0)? else {
+            return Box::pin(evaluate_with_pending(
+                c,
+                media,
+                indexer,
+                release,
+                SearchContext::UserSearch,
+                now,
+                oldest_pending_publication,
+                operation,
+            ))
+            .await;
+        };
+        let spec: InteractiveGrabOverride =
+            serde_json::from_str(&raw).map_err(|_| SearchError("invalid_stored_target"))?;
+        if spec.is_empty() {
+            return Box::pin(evaluate_with_pending(
+                c,
+                media,
+                indexer,
+                release,
+                SearchContext::UserSearch,
+                now,
+                oldest_pending_publication,
+                operation,
+            ))
+            .await;
+        }
+        return Box::pin(evaluate_with_override(
+            c, media, indexer, release, &spec, now, operation,
+        ))
+        .await;
+    }
     let tv = matches!(media, MediaDomain::Tv);
     let title = release.metadata.title.as_deref().unwrap_or("");
     let mut parsed = match parser::parse(title, tv) {
@@ -115,6 +160,18 @@ pub(crate) async fn evaluate_with_pending(
         if tvmaze_id.is_some() || tvrage_id.is_some() || tmdb_id.is_some() {
             return Ok(ReleaseDecision::reject("tv_identity_unsupported"));
         }
+        let release_season = match parsed.numbering.as_ref() {
+            Some(
+                parser::Numbering::Episodes { season, .. } | parser::Numbering::Season { season },
+            ) => Some(*season),
+            _ => None,
+        };
+        let alias_series_ids = if tvdb_id.is_none() {
+            crate::metadata::scene::lookup_series_ids_by_alias(c, &parsed.title, release_season)
+                .await?
+        } else {
+            Vec::new()
+        };
         let mut scanned = 0;
         let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
         while let Some(r) = rows.next().await? {
@@ -128,6 +185,7 @@ pub(crate) async fn evaluate_with_pending(
             }
             if tvdb_id.is_none()
                 && parser::normalize(&r.get::<String>(1)?) != parser::normalize(&parsed.title)
+                && !alias_series_ids.contains(&id)
             {
                 continue;
             }
@@ -409,6 +467,18 @@ pub(crate) async fn evaluate_with_pending(
     }
 
     let mut evidence = crate::custom_formats::release(release, &parsed, tv);
+    if crate::custom_formats::indexer_languages(&release.metadata, tv).is_empty() {
+        let parsed_langs =
+            parser::parse_language_ids(title, parsed.technical_start.unwrap_or(title.len()), tv);
+        if !parsed_langs.is_empty() {
+            let langs = evidence.languages.get_or_insert_with(Vec::new);
+            for id in parsed_langs {
+                if !langs.contains(&id) {
+                    langs.push(id);
+                }
+            }
+        }
+    }
     crate::providers::indexer_options::read(c, media)
         .await
         .map_err(|_| SearchError("release_storage_error"))?
@@ -469,6 +539,359 @@ pub(crate) async fn evaluate_with_pending(
     };
     // Ordinary search fingerprints include the request UUID. Compare the stable
     // GUID/locator digest to avoid resubmitting a failed release under a new UUID.
+    let digest = crate::api::sha256_hex(
+        release
+            .guid
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&release.download_url)
+            .as_bytes(),
+    );
+    if c.query(
+        &blocklist_query(column),
+        params![
+            id,
+            title,
+            if tv { "tv" } else { "movies" },
+            indexer.to_string(),
+            digest
+        ],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
+    {
+        result.deny("blocklisted_release")
+    }
+    Ok(result)
+}
+
+async fn load_override_candidate(
+    c: &Connection,
+    media: MediaDomain,
+    target: &ReleaseTarget,
+) -> Result<Option<Candidate>> {
+    match (media, target) {
+        (
+            MediaDomain::Tv,
+            ReleaseTarget::Tv {
+                series_id,
+                episode_ids,
+            },
+        ) => {
+            if episode_ids.is_empty() || episode_ids.len() > 256 {
+                return Ok(None);
+            }
+            let Some(s) = c
+                .query(
+                    "SELECT s.monitored,l.quality_profile_id,s.original_language
+                     FROM series s LEFT JOIN library_settings l ON l.series_id=s.id AND l.media_type='tv'
+                     WHERE s.id=?",
+                    [*series_id],
+                )
+                .await?
+                .next()
+                .await?
+            else {
+                return Ok(None);
+            };
+            let series_monitored = s.get::<i64>(0)? == 1;
+            let profile = s.get::<Option<i64>>(1)?;
+            let language = s.get::<Option<i64>>(2)?;
+            drop(s);
+            let mut ids = Vec::new();
+            let mut air_dates = Vec::new();
+            let mut files = Vec::new();
+            let mut runtime = Some(0i64);
+            let mut monitored = series_monitored;
+            let body = serde_json::to_string(episode_ids)
+                .map_err(|_| SearchError("invalid_stored_target"))?;
+            let mut rows = c
+                .query(
+                    "SELECT e.id,e.monitored,e.runtime,e.episode_file_id,e.air_date_utc
+                     FROM episodes e JOIN json_each(?1) j ON e.id=j.value
+                     WHERE e.series_id=?2 ORDER BY e.id",
+                    params![body, *series_id],
+                )
+                .await?;
+            while let Some(e) = rows.next().await? {
+                ids.push(e.get::<i64>(0)?);
+                monitored &= e.get::<i64>(1)? == 1;
+                runtime = runtime
+                    .zip(e.get::<Option<i64>>(2)?)
+                    .and_then(|(a, b)| a.checked_add(b));
+                files.push(e.get::<Option<i64>>(3)?);
+                air_dates.push(
+                    e.get::<Option<String>>(4)?
+                        .as_deref()
+                        .and_then(super::restrictions::stored_instant),
+                );
+            }
+            if ids.len() != episode_ids.len() {
+                return Ok(None);
+            }
+            Ok(Some(Candidate {
+                target: ReleaseTarget::Tv {
+                    series_id: *series_id,
+                    episode_ids: ids,
+                },
+                profile,
+                runtime,
+                minimum: None,
+                status: None,
+                cinema: None,
+                digital: None,
+                physical: None,
+                language,
+                monitored,
+                files,
+                air_dates,
+            }))
+        }
+        (MediaDomain::Movies, ReleaseTarget::Movies { movie_id }) => {
+            let Some(r) = c
+                .query(
+                    "SELECT m.id,m.monitored,l.quality_profile_id,l.minimum_availability,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.original_language,f.id
+                     FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id
+                     LEFT JOIN library_settings l ON l.movie_id=m.id
+                     LEFT JOIN movie_files f ON f.movie_id=m.id WHERE m.id=?",
+                    [*movie_id],
+                )
+                .await?
+                .next()
+                .await?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(Candidate {
+                target: ReleaseTarget::Movies {
+                    movie_id: r.get(0)?,
+                },
+                profile: r.get(2)?,
+                runtime: r.get(4)?,
+                minimum: r.get(3)?,
+                status: r.get(5)?,
+                cinema: r.get(6)?,
+                digital: r.get(7)?,
+                physical: r.get(8)?,
+                language: r.get(9)?,
+                monitored: r.get::<i64>(1)? == 1,
+                files: vec![r.get(10)?],
+                air_dates: Vec::new(),
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Evaluates an interactive search release with user-supplied target, quality, and/or language
+/// overrides. Runs full safety and profile checks under explicit `UserSearch` semantics.
+pub(crate) async fn evaluate_with_override(
+    c: &Connection,
+    media: MediaDomain,
+    indexer: uuid::Uuid,
+    release: &Release,
+    spec: &InteractiveGrabOverride,
+    now: i64,
+    operation: &mut crate::release_profile_terms::OperationEvidence,
+) -> Result<ReleaseDecision> {
+    if spec.is_empty() {
+        return Box::pin(evaluate_with_pending(
+            c,
+            media,
+            indexer,
+            release,
+            SearchContext::UserSearch,
+            now,
+            None,
+            operation,
+        ))
+        .await;
+    }
+    let tv = matches!(media, MediaDomain::Tv);
+    let title = release.metadata.title.as_deref().unwrap_or("");
+    let overridden_quality_name = match spec.quality_id {
+        Some(qid) => {
+            let Some(row) = c
+                .query(
+                    "SELECT name FROM quality_definitions WHERE media_type=? AND quality_id=?",
+                    params![domain(media), qid],
+                )
+                .await?
+                .next()
+                .await?
+            else {
+                return Ok(ReleaseDecision::reject("quality_unknown"));
+            };
+            Some(row.get::<String>(0)?)
+        }
+        None => None,
+    };
+    let mut parsed = match parser::parse(title, tv) {
+        Ok(p) => p,
+        Err(code) => {
+            if spec.target.is_none() {
+                return Ok(ReleaseDecision::reject(code));
+            }
+            if let Ok(dl) = parser::parse_downloaded(title, tv) {
+                dl.parsed
+            } else {
+                parser::ParsedRelease {
+                    title: title.to_owned(),
+                    year: None,
+                    numbering: None,
+                    quality_name: None,
+                    edition: None,
+                    revision: Some(crate::media_files::FileRevision {
+                        version: 1,
+                        real: 0,
+                        is_repack: false,
+                    }),
+                    revision_marker: false,
+                    technical_start: Some(0),
+                    video_codec: None,
+                    audio_codec: None,
+                    languages: Vec::new(),
+                }
+            }
+        }
+    };
+    if let Some(name) = overridden_quality_name {
+        parsed.quality_name = Some(name);
+    }
+    let candidate = if let Some(overridden_target) = &spec.target {
+        let Some(cand) = load_override_candidate(c, media, overridden_target).await? else {
+            return Ok(ReleaseDecision::reject("no_library_match"));
+        };
+        cand
+    } else {
+        // No target override: resolve target through the standard pipeline first.
+        let base = Box::pin(evaluate_with_pending(
+            c,
+            media,
+            indexer,
+            release,
+            SearchContext::UserSearch,
+            now,
+            None,
+            operation,
+        ))
+        .await?;
+        let Some(target) = base.target else {
+            return Ok(base);
+        };
+        let Some(cand) = load_override_candidate(c, media, &target).await? else {
+            return Ok(ReleaseDecision::reject("no_library_match"));
+        };
+        cand
+    };
+    let mut result = ReleaseDecision {
+        target: Some(candidate.target.clone()),
+        disposition: Disposition::Accept,
+        reasons: Vec::new(),
+        not_before: None,
+        quality_id: None,
+        parsed: Some(parsed.clone()),
+        indexer_flags: None,
+        preference: None,
+        custom_formats: None,
+        held_by: None,
+    };
+    if candidate.status.as_deref() == Some("deleted") {
+        result.deny("movie_deleted")
+    }
+    super::restrictions::apply(
+        c,
+        media,
+        indexer,
+        release,
+        &candidate.target,
+        &candidate.air_dates,
+        matches!(parsed.numbering, Some(parser::Numbering::Season { .. })),
+        now,
+        &mut result,
+        operation,
+    )
+    .await?;
+    if release.facts.nuked == Some(true) {
+        result.deny("nuked_release")
+    }
+    let mut evidence = crate::custom_formats::release(release, &parsed, tv);
+    if let Some(langs) = &spec.languages {
+        evidence.languages = Some(langs.clone());
+    } else if crate::custom_formats::indexer_languages(&release.metadata, tv).is_empty() {
+        let parsed_langs =
+            parser::parse_language_ids(title, parsed.technical_start.unwrap_or(title.len()), tv);
+        if !parsed_langs.is_empty() {
+            let langs = evidence.languages.get_or_insert_with(Vec::new);
+            for id in parsed_langs {
+                if !langs.contains(&id) {
+                    langs.push(id);
+                }
+            }
+        }
+    }
+    crate::providers::indexer_options::read(c, media)
+        .await
+        .map_err(|_| SearchError("release_storage_error"))?
+        .apply(media, release, now, &mut result);
+    if let Some(row) = c
+        .query(
+            "SELECT minimum_seeders,required_flags FROM indexer_release_options WHERE provider_id=? AND media_type=?",
+            params![indexer.to_string(), domain(media)],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        if let Some((minimum, actual)) = row.get::<Option<i64>>(0)?.zip(release.metadata.seeders)
+            && i64::from(actual) < minimum
+        {
+            result.deny("not_enough_seeders");
+        }
+        let required: Vec<u32> = serde_json::from_str(&row.get::<String>(1)?)
+            .map_err(|_| SearchError("invalid_indexer_flags"))?;
+        if !required.is_empty()
+            && !required
+                .iter()
+                .any(|&flag| evidence.indexer_flags.unwrap_or_default() & i64::from(flag) != 0)
+        {
+            result.deny("required_indexer_flags");
+        }
+    }
+    crate::custom_formats::populate_quality(c, &mut evidence, parsed.quality_name.as_deref(), tv)
+        .await?;
+    let quality = apply_quality(
+        c,
+        media,
+        candidate.profile,
+        &candidate.files,
+        candidate.runtime,
+        release.metadata.size_bytes,
+        &parsed,
+        &evidence,
+        candidate.language,
+        None,
+        SearchContext::UserSearch,
+        now,
+        &mut result,
+    )
+    .await?;
+    let delay = super::delay::select(c, media, &candidate.target).await?;
+    super::delay::apply(
+        &delay,
+        release,
+        SearchContext::UserSearch,
+        now,
+        None,
+        quality,
+        &mut result,
+    );
+    let (column, id) = match &candidate.target {
+        ReleaseTarget::Tv { series_id, .. } => ("series_id", *series_id),
+        ReleaseTarget::Movies { movie_id } => ("movie_id", *movie_id),
+    };
     let digest = crate::api::sha256_hex(
         release
             .guid

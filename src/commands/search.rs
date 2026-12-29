@@ -1,10 +1,11 @@
 //! Durable targeted searches retain private offers separately from authorized submissions.
 use super::*;
 pub(crate) mod groups;
+mod multi;
 use crate::{
     db::MediaTarget,
     providers::{ClientSelection, RefreshClient, indexer},
-    search::{Disposition, ReleaseDecision, SearchContext},
+    search::{Disposition, InteractiveGrabOverride, ReleaseDecision, SearchContext},
 };
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +80,12 @@ pub struct SearchCommand {
 pub struct SearchResult {
     pub id: Uuid,
     pub command_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub indexer_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub indexer_name: Option<String>,
     pub metadata: indexer::ReleaseMetadata,
     pub decision: ReleaseDecision,
     pub expires_at: i64,
@@ -261,6 +268,13 @@ async fn require_tags(c: &Connection, indexer: Uuid, target: &MediaTarget) -> Re
     Ok(())
 }
 async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
+    check_identity_for_indexer(c, command, None).await
+}
+async fn check_identity_for_indexer(
+    c: &Connection,
+    command: &SearchCommand,
+    indexer_override: Option<Uuid>,
+) -> Result<()> {
     let stored = c
         .query(
             "SELECT captured_target_json,
@@ -280,7 +294,28 @@ async fn check_identity(c: &Connection, command: &SearchCommand) -> Result<()> {
         .ok_or_else(bad)?;
     // Policy and Wanted eligibility can stop dispatch, but cannot revoke an observed receipt.
     if command.selected_candidate_status.as_deref() != Some("observed") {
-        require_tags(c, command.source.indexer_id, &command.target).await?;
+        if let Some(indexer) = indexer_override {
+            require_tags(c, indexer, &command.target).await?;
+        } else {
+            let sources = multi::command_sources(c, command).await?;
+            if sources.len() <= 1 {
+                require_tags(c, command.source.indexer_id, &command.target).await?;
+            } else {
+                let mut any_match = false;
+                for src in &sources {
+                    if require_tags(c, src.indexer_id, &command.target)
+                        .await
+                        .is_ok()
+                    {
+                        any_match = true;
+                        break;
+                    }
+                }
+                if !any_match {
+                    return Err(Error(StatusCode::CONFLICT, "tag_mismatch"));
+                }
+            }
+        }
         if !stored.get::<bool>(1)? {
             return Err(Error(StatusCode::CONFLICT, "provider_changed"));
         }
@@ -342,7 +377,60 @@ pub(crate) async fn authority(c: &Connection, id: Uuid) -> Result<SearchContext>
             }
             Ok(SearchContext::Rss)
         }
-        CandidateOrigin::Search { command_id, .. } => {
+        CandidateOrigin::Search {
+            command_id, mode, ..
+        } => {
+            let row = c
+                .query(
+                    "SELECT indexer_id,override_json FROM rss_candidates WHERE id=?",
+                    [id.to_string()],
+                )
+                .await?
+                .next()
+                .await?;
+            if let Some(row) = row {
+                let candidate_indexer = uuid(row.get::<String>(0)?)?;
+                let override_raw = row.get::<Option<String>>(1)?;
+                if let Some(raw) = override_raw {
+                    if mode != SearchMode::Interactive {
+                        return Err(conflict());
+                    }
+                    let spec: InteractiveGrabOverride = serde_json::from_str(&raw)
+                        .map_err(|_| Error(StatusCode::CONFLICT, "target_changed"))?;
+                    let command = read(c, command_id).await?;
+                    multi::validate_grab_override(c, command.source.media_type, &spec)
+                        .await
+                        .map_err(|_| Error(StatusCode::CONFLICT, "target_changed"))?;
+                    let map_tag = |e: Error| {
+                        if e.1 == "tag_mismatch" {
+                            Error(StatusCode::CONFLICT, "target_changed")
+                        } else {
+                            e
+                        }
+                    };
+                    if let Some(overridden) = &spec.target {
+                        let target_ref = match overridden {
+                            crate::search::ReleaseTarget::Tv { episode_ids, .. } => {
+                                MediaTarget::Episode(episode_ids[0])
+                            }
+                            crate::search::ReleaseTarget::Movies { movie_id } => {
+                                MediaTarget::Movie(*movie_id)
+                            }
+                        };
+                        require_tags(c, candidate_indexer, &target_ref)
+                            .await
+                            .map_err(map_tag)?;
+                    } else {
+                        check_identity_for_indexer(c, &command, Some(candidate_indexer))
+                            .await
+                            .map_err(map_tag)?;
+                    }
+                    return Ok(SearchContext::InteractiveOverride(id));
+                }
+                let command = read(c, command_id).await?;
+                check_identity_for_indexer(c, &command, Some(candidate_indexer)).await?;
+                return decision_context(c, command_id).await;
+            }
             let command = read(c, command_id).await?;
             check_identity(c, &command).await?;
             decision_context(c, command_id).await
@@ -414,17 +502,27 @@ fn decision_error(error: crate::search::SearchError, invalid: &'static str) -> E
         Error(StatusCode::CONFLICT, invalid)
     }
 }
+#[cfg(test)]
 async fn evaluate(
     c: &Connection,
     command: &SearchCommand,
     release: &indexer::Release,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<ReleaseDecision> {
+    evaluate_for_source(c, command, command.source, release, operation).await
+}
+async fn evaluate_for_source(
+    c: &Connection,
+    command: &SearchCommand,
+    source: rss::RssTarget,
+    release: &indexer::Release,
+    operation: &mut crate::release_profile_terms::OperationEvidence,
+) -> Result<ReleaseDecision> {
     let context = decision_context(c, command.id).await?;
     let mut decision = crate::search::evaluate_with_evidence(
         c,
-        command.source.media_type,
-        command.source.indexer_id,
+        source.media_type,
+        source.indexer_id,
         release,
         context,
         now()?,
@@ -435,14 +533,14 @@ async fn evaluate(
     // Capture only the public bitmask before rejected or expired offers lose private facts.
     decision.indexer_flags = Some(crate::custom_formats::release_flags(
         release,
-        command.source.media_type == MediaDomain::Tv,
+        source.media_type == MediaDomain::Tv,
     ));
     if !matches_target(&command.target, &decision.target) {
         decision.deny("requested_target_mismatch")
     }
     // Torrent indexers must supply torrent facts; usenet releases are dispatched to usenet clients.
     if release.facts.torrent.is_none()
-        && rss::indexer_protocol(c, command.source.indexer_id).await?
+        && rss::indexer_protocol(c, source.indexer_id).await?
             != Some(crate::providers::Protocol::Usenet)
     {
         decision.deny("unsupported_protocol")
@@ -452,14 +550,8 @@ async fn evaluate(
         .map_err(|e| decision_error(e, "invalid_release"))?;
     // The command names one episode, but a pack also covers others that may have failed more often.
     if let Some(target) = &decision.target
-        && super::failures::replacement_exhausted(
-            c,
-            command.id,
-            command.source.indexer_id,
-            target,
-            now()?,
-        )
-        .await?
+        && super::failures::replacement_exhausted(c, command.id, source.indexer_id, target, now()?)
+            .await?
     {
         decision.deny("failed_download_limit");
     }
@@ -468,34 +560,71 @@ async fn evaluate(
     }
     Ok(decision)
 }
-fn envelope(id: Uuid, command: &SearchCommand) -> String {
-    if matches!(
-        command.source.selection_kind,
-        rss::SelectionKind::LegacyFixed
-    ) {
+async fn evaluate_with_override_for_source(
+    c: &Connection,
+    command: &SearchCommand,
+    source: rss::RssTarget,
+    release: &indexer::Release,
+    spec: &InteractiveGrabOverride,
+    operation: &mut crate::release_profile_terms::OperationEvidence,
+) -> Result<ReleaseDecision> {
+    let mut decision = crate::search::evaluate_with_override(
+        c,
+        source.media_type,
+        source.indexer_id,
+        release,
+        spec,
+        now()?,
+        operation,
+    )
+    .await
+    .map_err(|e| decision_error(e, "invalid_release"))?;
+    decision.indexer_flags = Some(crate::custom_formats::release_flags(
+        release,
+        source.media_type == MediaDomain::Tv,
+    ));
+    if spec.target.is_none() && !matches_target(&command.target, &decision.target) {
+        decision.deny("requested_target_mismatch")
+    }
+    if release.facts.torrent.is_none()
+        && rss::indexer_protocol(c, source.indexer_id).await?
+            != Some(crate::providers::Protocol::Usenet)
+    {
+        decision.deny("unsupported_protocol")
+    }
+    crate::search::deny_held(c, &mut decision)
+        .await
+        .map_err(|e| decision_error(e, "invalid_release"))?;
+    if let Some(target) = &decision.target
+        && super::failures::replacement_exhausted(c, command.id, source.indexer_id, target, now()?)
+            .await?
+    {
+        decision.deny("failed_download_limit");
+    }
+    decision.not_before = None;
+    Ok(decision)
+}
+fn envelope_for_source(id: Uuid, command: &SearchCommand, source: rss::RssTarget) -> String {
+    if matches!(source.selection_kind, rss::SelectionKind::LegacyFixed) {
         format!(
             "search-result/{}/{}/{}/{}/{}/{}/{}",
             id,
             command.id,
-            command.source.indexer_id,
-            command.source.indexer_revision,
-            command
-                .source
-                .client_id
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-            command.source.client_revision.unwrap_or_default(),
-            domain(command.source.media_type)
+            source.indexer_id,
+            source.indexer_revision,
+            source.client_id.map(|v| v.to_string()).unwrap_or_default(),
+            source.client_revision.unwrap_or_default(),
+            domain(source.media_type)
         )
     } else {
         format!(
             "search-result-v2/{}/{}/{}/{}/{}/{}",
             id,
             command.id,
-            command.source.indexer_id,
-            command.source.indexer_revision,
-            domain(command.source.media_type),
-            command.source.selection_kind.text()
+            source.indexer_id,
+            source.indexer_revision,
+            domain(source.media_type),
+            source.selection_kind.text()
         )
     }
 }
@@ -522,14 +651,202 @@ async fn deadline(request: axum::extract::Request, next: axum::middleware::Next)
         Err(_) => Error(StatusCode::SERVICE_UNAVAILABLE, "search_request_timeout").into_response(),
     }
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateCommandPayload {
+    request_id: Uuid,
+    mode: SearchMode,
+    target: MediaTarget,
+    #[serde(default, deserialize_with = "super::present")]
+    indexer_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "super::present")]
+    indexer_revision: Option<i64>,
+    #[serde(default, deserialize_with = "super::present")]
+    indexers: Option<Vec<multi::IndexerRef>>,
+    #[serde(default, deserialize_with = "super::present")]
+    client_selection: Option<crate::providers::ClientSelection>,
+    #[serde(default, deserialize_with = "super::present")]
+    client_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "super::present")]
+    client_revision: Option<i64>,
+    priority: CommandPriority,
+}
+
 async fn create(
     State(s): State<Context>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
-    input: std::result::Result<Json<SearchCommandInput>, JsonRejection>,
+    input: std::result::Result<Json<CreateCommandPayload>, JsonRejection>,
 ) -> Result<(StatusCode, Json<SearchCommand>)> {
     q.map_err(|_| bad())?;
     let input = input.map_err(|_| bad())?.0;
-    admit(s, input, None).await
+    match (input.indexer_id, input.indexer_revision, input.indexers) {
+        (Some(indexer_id), Some(indexer_revision), None) => {
+            admit(
+                s,
+                SearchCommandInput {
+                    request_id: input.request_id,
+                    mode: input.mode,
+                    target: input.target,
+                    indexer_id,
+                    indexer_revision,
+                    client_selection: input.client_selection,
+                    client_id: input.client_id,
+                    client_revision: input.client_revision,
+                    priority: input.priority,
+                },
+                None,
+            )
+            .await
+        }
+        (None, None, explicit_list) => {
+            admit_multi(
+                s,
+                input.request_id,
+                input.mode,
+                input.target,
+                explicit_list,
+                input.client_selection,
+                input.client_id,
+                input.client_revision,
+                input.priority,
+            )
+            .await
+        }
+        _ => Err(bad()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_multi(
+    s: Context,
+    request_id: Uuid,
+    mode: SearchMode,
+    target: MediaTarget,
+    explicit_list: Option<Vec<multi::IndexerRef>>,
+    client_selection: Option<ClientSelection>,
+    client_id: Option<Uuid>,
+    client_revision: Option<i64>,
+    priority: CommandPriority,
+) -> Result<(StatusCode, Json<SearchCommand>)> {
+    let (media, episode, movie) = target_parts(&target);
+    let id = episode.or(movie).ok_or_else(bad)?;
+    if !(1..=MAX_REVISION).contains(&id) {
+        return Err(bad());
+    }
+    let selection = match (client_selection, client_id, client_revision) {
+        (None, None, None) => (rss::SelectionKind::Default, None, None),
+        (Some(ClientSelection::Default {}), None, None) => {
+            (rss::SelectionKind::Default, None, None)
+        }
+        (
+            Some(ClientSelection::Explicit {
+                provider_id,
+                provider_revision,
+            }),
+            None,
+            None,
+        ) if (1..=MAX_REVISION).contains(&provider_revision) => (
+            rss::SelectionKind::Explicit,
+            Some(provider_id),
+            Some(provider_revision),
+        ),
+        (None, Some(cid), Some(crev)) if (1..=MAX_REVISION).contains(&crev) => {
+            (rss::SelectionKind::LegacyFixed, Some(cid), Some(crev))
+        }
+        _ => return Err(bad()),
+    };
+    let validated_list = if let Some(list) = explicit_list {
+        if list.is_empty() || list.len() > 128 {
+            return Err(bad());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for item in &list {
+            if !(1..=MAX_REVISION).contains(&item.indexer_revision) || !seen.insert(item.indexer_id)
+            {
+                return Err(bad());
+            }
+        }
+        Some(list)
+    } else {
+        None
+    };
+    let c = connection(&s.db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        // Check idempotent replay before live preflight/backoff so receipt readback survives
+        // provider edits or outages, matching single-indexer `admit`.
+        match read(&tx, request_id).await {
+            Ok(existing) => {
+                if existing.mode != mode
+                    || existing.target != target
+                    || existing.source.selection_kind != selection.0
+                    || existing.source.client_id != selection.1
+                    || existing.source.client_revision != selection.2
+                    || existing.priority.number() != priority.number()
+                {
+                    return Err(conflict());
+                }
+                if let Some(list) = &validated_list {
+                    let existing_sources = multi::command_sources(&tx, &existing).await?;
+                    if existing_sources.len() != list.len()
+                        || !existing_sources.iter().zip(list).all(|(a, b)| {
+                            a.indexer_id == b.indexer_id && a.indexer_revision == b.indexer_revision
+                        })
+                    {
+                        return Err(conflict());
+                    }
+                }
+                return bounded(existing);
+            }
+            Err(Error(StatusCode::NOT_FOUND, "search_command_not_found")) => (),
+            Err(e) => return Err(e),
+        }
+        let timestamp = now()?;
+        let sources = if let Some(list) = validated_list {
+            let mut out = Vec::with_capacity(list.len());
+            for item in list {
+                let src = rss::RssTarget {
+                    media_type: media,
+                    indexer_id: item.indexer_id,
+                    indexer_revision: item.indexer_revision,
+                    selection_kind: selection.0,
+                    client_id: selection.1,
+                    client_revision: selection.2,
+                };
+                preflight(&tx, &s.client, src, mode).await?;
+                require_tags(&tx, src.indexer_id, &target).await?;
+                out.push(src);
+            }
+            out
+        } else {
+            multi::usable_for_target(
+                &tx,
+                &s.client,
+                mode,
+                &target,
+                selection.0,
+                selection.1,
+                selection.2,
+                timestamp,
+            )
+            .await?
+        };
+        let primary = sources[0];
+        let captured = identity(&tx, &target).await?;
+        if command_capacity(&tx).await? >= MAX_COMMANDS {
+            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+        }
+        insert(
+            &tx, request_id, mode, &target, &captured, primary, priority, timestamp,
+        )
+        .await?;
+        multi::insert_command_indexers(&tx, request_id, &sources).await?;
+        bounded(read(&tx, request_id).await?)
+    }
+    .await;
+    Ok((StatusCode::ACCEPTED, finish(tx, outcome).await?))
 }
 
 pub(crate) async fn admit(
@@ -561,6 +878,7 @@ pub(crate) async fn admit(
                 if existing.mode != input.mode
                     || existing.target != input.target
                     || !same_source(&existing, source)
+                    || multi::command_sources(&tx, &existing).await?.len() != 1
                     || existing.priority.number() != input.priority.number()
                 {
                     return Err(conflict());
@@ -1329,6 +1647,206 @@ where
     finish(tx, outcome).await
 }
 
+/// Multi-indexer Wanted admission when callers omit an explicit indexer: resolves all
+/// compatible enabled indexers per target (honoring tags, backoff and client selection).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_wanted_multi<F>(
+    db: &Database,
+    client: &RefreshClient,
+    request_id: Uuid,
+    digest: [u8; 32],
+    media: MediaDomain,
+    client_selection: ClientSelection,
+    priority: CommandPriority,
+    skip_active: bool,
+    scope: Option<crate::wanted::TvScope>,
+    select: F,
+) -> Result<WantedAdmission>
+where
+    F: AsyncFnOnce(&Connection, i64) -> Result<crate::wanted::Captured>,
+{
+    let (selection_kind, client_id, client_revision) = match client_selection {
+        ClientSelection::Default {} => (rss::SelectionKind::Default, None, None),
+        ClientSelection::Explicit {
+            provider_id,
+            provider_revision,
+        } => {
+            if !(1..=MAX_REVISION).contains(&provider_revision) {
+                return Err(bad());
+            }
+            (
+                rss::SelectionKind::Explicit,
+                Some(provider_id),
+                Some(provider_revision),
+            )
+        }
+    };
+    let mode = SearchMode::Automatic;
+    let c = connection(db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        let timestamp = now()?;
+        if let Some(replay) = wanted_receipt(&tx, request_id, &digest, media, timestamp).await? {
+            return Ok(replay);
+        }
+        sweep_wanted_receipts(&tx, timestamp, WANTED_RECEIPT_SWEEP).await?;
+        tx.execute(
+            "DELETE FROM wanted_search_receipts WHERE request_id=? AND expires_at<=?",
+            params![request_id.to_string(), timestamp],
+        )
+        .await?;
+        let crate::wanted::Captured {
+            mut ids,
+            held,
+            total: list_total,
+        } = select(&*tx, timestamp).await?;
+        let mut seen = std::collections::BTreeSet::new();
+        ids.retain(|id| seen.insert(*id));
+        if ids.len() > MAX_WANTED_TARGETS {
+            return Err(Error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "wanted_search_target_limit",
+            ));
+        }
+        if ids.iter().any(|id| !(1..=MAX_REVISION).contains(id)) {
+            return Err(bad());
+        }
+        let matched = ids.len();
+        if skip_active {
+            let column = match media {
+                MediaDomain::Tv => "requested_episode_id",
+                MediaDomain::Movies => "requested_movie_id",
+            };
+            let mut rows = tx
+                .query(
+                    &format!("SELECT DISTINCT {column} FROM search_commands WHERE media_type=? AND status IN ('queued','running','retry_wait') AND {column} IS NOT NULL LIMIT ?"),
+                    params![domain(media), MAX_COMMANDS + 1],
+                )
+                .await?;
+            let mut active = std::collections::BTreeSet::new();
+            while let Some(row) = rows.next().await? {
+                active.insert(row.get::<i64>(0)?);
+            }
+            ids.retain(|id| !active.contains(id));
+        }
+        let skipped = matched - ids.len();
+        let free = (MAX_COMMANDS - command_capacity(&tx).await?).max(0) as usize;
+        if ids.len() > free {
+            if list_total.is_none() || free == 0 {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+            }
+            ids.truncate(free);
+        }
+        let matched = skipped + ids.len();
+        let deferred = list_total.unwrap_or(matched as u32) - matched as u32;
+        let live = tx
+            .query(
+                "SELECT count(*),coalesce(sum(admitted),0) FROM wanted_search_receipts WHERE expires_at>?",
+                [timestamp],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(bad)?;
+        if live.get::<i64>(0)? >= WANTED_RECEIPT_MAX
+            || live.get::<i64>(1)? + ids.len() as i64 > WANTED_RECEIPT_MAX_TARGETS
+        {
+            return Err(Error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "wanted_receipt_capacity",
+            ));
+        }
+        let mut children = Vec::with_capacity(ids.len());
+        for (ordinal, id) in ids.iter().enumerate() {
+            let target = match media {
+                MediaDomain::Tv => MediaTarget::Episode(*id),
+                MediaDomain::Movies => MediaTarget::Movie(*id),
+            };
+            let sources = multi::usable_for_target(
+                &tx,
+                client,
+                mode,
+                &target,
+                selection_kind,
+                client_id,
+                client_revision,
+                timestamp,
+            )
+            .await?;
+            let captured = identity(&tx, &target).await?;
+            let ordinal = u16::try_from(ordinal).map_err(|_| bad())?;
+            let command_id = ordered_child_id(request_id, &digest, media, *id, ordinal);
+            insert(
+                &tx,
+                command_id,
+                mode,
+                &target,
+                &captured,
+                sources[0],
+                priority,
+                timestamp,
+            )
+            .await?;
+            multi::insert_command_indexers(&tx, command_id, &sources).await?;
+            if let Some(scope) = scope {
+                tx.execute(
+                    "INSERT INTO wanted_tv_scopes(command_id,series_id,season,kind) VALUES(?,?,?,?)",
+                    params![
+                        command_id.to_string(),
+                        scope.series_id,
+                        scope.season,
+                        match scope.kind {
+                            crate::wanted::WantedKind::Missing => "missing",
+                            crate::wanted::WantedKind::Cutoff => "cutoff",
+                        }
+                    ],
+                )
+                .await?;
+            }
+            children.push(WantedChild { target, command_id });
+        }
+        tx.execute(
+            "INSERT INTO wanted_search_receipts(request_id,media_type,digest,matched,skipped_active,admitted,created_at,expires_at,deferred,skipped_held)VALUES(?,?,?,?,?,?,?,?,?,?)",
+            params![
+                request_id.to_string(),
+                domain(media),
+                digest.to_vec(),
+                matched as i64,
+                (matched - ids.len()) as i64,
+                ids.len() as i64,
+                timestamp,
+                timestamp + WANTED_RECEIPT_SECONDS,
+                i64::from(deferred),
+                i64::from(held)
+            ],
+        )
+        .await?;
+        for child in &children {
+            tx.execute(
+                "INSERT INTO wanted_search_receipt_targets(request_id,target_id,command_id)VALUES(?,?,?)",
+                params![
+                    request_id.to_string(),
+                    target_id(&child.target),
+                    child.command_id.to_string()
+                ],
+            )
+            .await?;
+        }
+        Ok(WantedAdmission {
+            replayed: false,
+            matched: Some(matched as u32),
+            skipped_active: Some(skipped as u32),
+            skipped_held: Some(held),
+            deferred,
+            children,
+        })
+    }
+    .await;
+    finish(tx, outcome).await
+}
+
 #[cfg(test)]
 mod wanted_child_tests {
     use super::*;
@@ -1486,6 +2004,8 @@ fn result_row(r: libsql::Row) -> Result<SearchResult> {
     Ok(SearchResult {
         id: uuid(r.get(0)?)?,
         command_id: uuid(r.get(1)?)?,
+        indexer_id: r.get::<Option<String>>(6)?.map(uuid).transpose()?,
+        indexer_name: r.get(7)?,
         metadata: serde_json::from_str(&r.get::<String>(2)?).map_err(|_| bad())?,
         decision: serde_json::from_str(&r.get::<String>(3)?).map_err(|_| bad())?,
         expires_at: r.get(4)?,
@@ -1511,18 +2031,54 @@ pub(crate) async fn results(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::ReadOnly)
         .await?;
-    let outcome=async{read(&tx,id).await?;let total=tx.query("SELECT count(*) FROM search_results WHERE command_id=?",[id.to_string()]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?;let mut rows=tx.query("SELECT id,command_id,metadata_json,decision_json,expires_at,selected_candidate_id FROM search_results WHERE command_id=? ORDER BY ordinal,id LIMIT ? OFFSET ?",params![id.to_string(),i64::from(q.limit),i64::from(q.offset)]).await?;let mut items=Vec::new();while let Some(r)=rows.next().await?{items.push(result_row(r)?)}bounded(ApiPage{items,total,limit:q.limit,offset:q.offset})}.await;
+    let outcome = async {
+        read(&tx, id).await?;
+        let total = tx
+            .query(
+                "SELECT count(*) FROM search_results WHERE command_id=?",
+                [id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(bad)?
+            .get::<i64>(0)?;
+        let mut rows = tx
+            .query(
+                "SELECT r.id,r.command_id,r.metadata_json,r.decision_json,r.expires_at,r.selected_candidate_id,
+                    coalesce(srs.indexer_id,c.indexer_id),
+                    (SELECT name FROM providers WHERE id=coalesce(srs.indexer_id,c.indexer_id))
+                 FROM search_results r
+                 JOIN search_commands c ON c.id=r.command_id
+                 LEFT JOIN search_result_sources srs ON srs.result_id=r.id
+                 WHERE r.command_id=? ORDER BY r.ordinal,r.id LIMIT ? OFFSET ?",
+                params![id.to_string(), i64::from(q.limit), i64::from(q.offset)],
+            )
+            .await?;
+        let mut items = Vec::new();
+        while let Some(r) = rows.next().await? {
+            items.push(result_row(r)?);
+        }
+        bounded(ApiPage {
+            items,
+            total,
+            limit: q.limit,
+            offset: q.offset,
+        })
+    }
+    .await;
     finish(tx, outcome).await
 }
 async fn grab(
     State(s): State<Context>,
     Path(id): Path<String>,
     q: std::result::Result<Query<Empty>, QueryRejection>,
-    body: std::result::Result<Json<Empty>, JsonRejection>,
+    body: std::result::Result<Json<InteractiveGrabOverride>, JsonRejection>,
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
     q.map_err(|_| bad())?;
-    let _ = body.map_err(|_| bad())?;
-    grab_with_client(s, uuid(id)?, None).await
+    let input = body.map_err(|_| bad())?.0;
+    let override_spec = (!input.is_empty()).then_some(input);
+    grab_with_options(s, uuid(id)?, None, override_spec).await
 }
 
 pub(crate) async fn grab_with_client(
@@ -1530,15 +2086,64 @@ pub(crate) async fn grab_with_client(
     id: Uuid,
     selection: Option<ClientSelection>,
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
+    grab_with_options(s, id, selection, None).await
+}
+
+async fn grab_with_options(
+    s: Context,
+    id: Uuid,
+    selection: Option<ClientSelection>,
+    override_spec: Option<InteractiveGrabOverride>,
+) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
+    let normalized_override = match &override_spec {
+        Some(spec) => multi::canonical_override(spec)?,
+        None => None,
+    };
     let c = connection(&s.db).await?;
     let mut operation = crate::search::operation_evidence(&s.db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
-    if let Some(row)=c.query("SELECT command_id,private_payload FROM search_results WHERE id=? AND selected_candidate_id IS NULL",[id.to_string()]).await?.next().await? {
-        if let Some(payload)=row.get::<Option<Vec<u8>>>(1)? {
-            let command=read(&c,uuid(row.get::<String>(0)?)?).await?;
-            let mut bytes=s.client.open_release(&envelope(id,&command),&payload).map_err(|e|Error(StatusCode::CONFLICT,e.code))?;
-            let release=indexer::decode_private(&bytes);bytes.fill(0);let release=release.map_err(|_|Error(StatusCode::CONFLICT,"invalid_release"))?;
-            evaluate(&c,&command,&release, &mut operation).await?;
+    if let Some(row) = c
+        .query(
+            "SELECT command_id,private_payload FROM search_results WHERE id=? AND selected_candidate_id IS NULL",
+            [id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        if let Some(payload) = row.get::<Option<Vec<u8>>>(1)? {
+            let command = read(&c, uuid(row.get::<String>(0)?)?).await?;
+            let result_src = multi::result_source(&c, &command, id).await?;
+            if let Some((spec, _)) = &normalized_override {
+                multi::validate_grab_override(&c, command.source.media_type, spec).await?;
+            }
+            let mut bytes = s
+                .client
+                .open_release(&envelope_for_source(id, &command, result_src), &payload)
+                .map_err(|e| Error(StatusCode::CONFLICT, e.code))?;
+            let release = indexer::decode_private(&bytes);
+            bytes.fill(0);
+            let release = release.map_err(|_| Error(StatusCode::CONFLICT, "invalid_release"))?;
+            if let Some((spec, _)) = &normalized_override {
+                Box::pin(evaluate_with_override_for_source(
+                    &c,
+                    &command,
+                    result_src,
+                    &release,
+                    spec,
+                    &mut operation,
+                ))
+                .await?;
+            } else {
+                Box::pin(evaluate_for_source(
+                    &c,
+                    &command,
+                    result_src,
+                    &release,
+                    &mut operation,
+                ))
+                .await?;
+            }
         }
     }
     let tx = c
@@ -1559,7 +2164,8 @@ pub(crate) async fn grab_with_client(
         if command.mode != SearchMode::Interactive {
             return Err(conflict());
         }
-        let mut source = command.source;
+        let result_src = multi::result_source(&tx, &command, id).await?;
+        let mut source = result_src;
         if let Some(intent) = selection {
             if source.selection_kind != rss::SelectionKind::Default {
                 return Err(conflict());
@@ -1574,8 +2180,18 @@ pub(crate) async fn grab_with_client(
             }
             .normalize()?;
         }
-        let id = select(&tx, &s.client, &command, source, id, &mut operation).await?;
-        let candidate = rss::public_candidate(&tx, id).await?;
+        let candidate_id = Box::pin(select(
+            &tx,
+            &s.client,
+            &command,
+            result_src,
+            source,
+            id,
+            normalized_override.as_ref(),
+            &mut operation,
+        ))
+        .await?;
+        let candidate = rss::public_candidate(&tx, candidate_id).await?;
         // Replays may observe a later provider revision, but cannot change the selected client.
         if selection.is_some()
             && (candidate.source.selection_kind != source.selection_kind
@@ -1601,18 +2217,48 @@ fn rejected(only_held: bool) -> Error {
         },
     )
 }
+#[allow(clippy::too_many_arguments)]
 async fn select(
     c: &Connection,
     client: &RefreshClient,
     command: &SearchCommand,
+    result_src: rss::RssTarget,
     source: rss::RssTarget,
     id: Uuid,
+    override_spec: Option<&(InteractiveGrabOverride, String)>,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<Uuid> {
-    let row=c.query("SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title,json_extract(decision_json,'$.reasons') IS '[\"target_conflict\"]' FROM search_results WHERE id=? AND command_id=?",params![id.to_string(),command.id.to_string()]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_result_not_found"))?;
+    let row = c
+        .query(
+            "SELECT selected_candidate_id,expires_at,private_payload,fingerprint,title,json_extract(decision_json,'$.reasons') IS '[\"target_conflict\"]' FROM search_results WHERE id=? AND command_id=?",
+            params![id.to_string(), command.id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::NOT_FOUND, "search_result_not_found"))?;
     // Receipt readback survives expiry and mutable provider/library policy changes.
     if let Some(existing) = row.get::<Option<String>>(0)? {
-        return uuid(existing);
+        let existing_id = uuid(existing)?;
+        let stored_override: Option<String> = c
+            .query(
+                "SELECT override_json FROM rss_candidates WHERE id=?",
+                [existing_id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+            .and_then(|r| r.get::<Option<String>>(0).ok())
+            .flatten();
+        let stored_parsed = stored_override
+            .as_deref()
+            .map(|raw| serde_json::from_str::<InteractiveGrabOverride>(raw).map_err(|_| bad()))
+            .transpose()?;
+        let requested_parsed = override_spec.map(|(spec, _)| spec);
+        if stored_parsed.as_ref() != requested_parsed {
+            return Err(conflict());
+        }
+        return Ok(existing_id);
     }
     if row.get::<i64>(1)? <= now()? {
         return Err(Error(StatusCode::CONFLICT, "result_expired"));
@@ -1637,15 +2283,37 @@ async fn select(
     if !rss::valid_target(c, source, command.mode.operation()).await? {
         return Err(Error(StatusCode::CONFLICT, "provider_changed"));
     }
-    check_identity(c, command).await?;
+    if let Some((spec, _)) = override_spec {
+        multi::validate_grab_override(c, source.media_type, spec).await?;
+        if let Some(overridden) = &spec.target {
+            let target_ref = match overridden {
+                crate::search::ReleaseTarget::Tv { episode_ids, .. } => {
+                    MediaTarget::Episode(episode_ids[0])
+                }
+                crate::search::ReleaseTarget::Movies { movie_id } => MediaTarget::Movie(*movie_id),
+            };
+            require_tags(c, source.indexer_id, &target_ref).await?;
+        } else {
+            check_identity_for_indexer(c, command, Some(source.indexer_id)).await?;
+        }
+    } else {
+        check_identity_for_indexer(c, command, Some(source.indexer_id)).await?;
+    }
     let mut bytes = client
-        .open_release(&envelope(id, command), &payload)
+        .open_release(&envelope_for_source(id, command, result_src), &payload)
         .map_err(|e| Error(StatusCode::CONFLICT, e.code))?;
     let release =
         indexer::decode_private(&bytes).map_err(|_| Error(StatusCode::CONFLICT, "invalid_release"));
     bytes.fill(0);
     let release = release?;
-    let decision = evaluate(c, command, &release, operation).await?;
+    let decision = if let Some((spec, _)) = override_spec {
+        Box::pin(evaluate_with_override_for_source(
+            c, command, source, &release, spec, operation,
+        ))
+        .await?
+    } else {
+        Box::pin(evaluate_for_source(c, command, source, &release, operation)).await?
+    };
     if !matches!(decision.disposition, Disposition::Accept)
         && !(decision.disposition == Disposition::Delay
             && decision_context(c, command.id).await? == SearchContext::Rss)
@@ -1673,10 +2341,32 @@ async fn select(
         } => (Some(series_id), None, episode_ids),
         crate::search::ReleaseTarget::Movies { movie_id } => (None, Some(movie_id), Vec::new()),
     };
+    let override_json = override_spec.map(|(_, json)| json.as_str());
     let timestamp = now()?;
     expire_payloads(c).await?;
     rss::check_dispatch_capacity(c, sealed.len() as i64 - payload.len() as i64).await?;
-    c.execute("INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending','[]',?,?,?)",params![candidate_id.to_string(),id.to_string(),domain(source.media_type),source.indexer_id.to_string(),source.indexer_revision,source.client_id.map(|v|v.to_string()),source.client_revision,fingerprint,title,sealed,series,movie,timestamp,timestamp,source.selection_kind.text()]).await?;
+    c.execute(
+        "INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind,override_json)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending','[]',?,?,?,?)",
+        params![
+            candidate_id.to_string(),
+            id.to_string(),
+            domain(source.media_type),
+            source.indexer_id.to_string(),
+            source.indexer_revision,
+            source.client_id.map(|v| v.to_string()),
+            source.client_revision,
+            fingerprint,
+            title,
+            sealed,
+            series,
+            movie,
+            timestamp,
+            timestamp,
+            source.selection_kind.text(),
+            override_json
+        ],
+    )
+    .await?;
     c.execute(
         "INSERT INTO search_release_identities(candidate_id,digest) VALUES(?,?)",
         params![candidate_id.to_string(), stable_digest],
@@ -1727,36 +2417,56 @@ pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Resul
     c.execute("UPDATE search_commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'",params![timestamp,timestamp,code]).await?;
     Ok(())
 }
-async fn fetch(
-    db: &Database,
+struct FetchedRelease {
+    source: rss::RssTarget,
+    encoded: Vec<u8>,
+}
+
+async fn fetch_request_pages(
+    c: &Connection,
     client: &RefreshClient,
     command: &SearchCommand,
+    src: rss::RssTarget,
+    season_pack: bool,
     issued: &std::sync::atomic::AtomicBool,
-    progress: worker::FetchProgress,
-) -> Result<Vec<Vec<u8>>> {
-    let c = connection(db).await?;
-    check_identity(&c, command).await?;
-    if !rss::valid_target(&c, command.source, command.mode.operation()).await? {
-        return Err(Error(StatusCode::CONFLICT, "provider_changed"));
-    }
+    progress: &worker::FetchProgress,
+    releases: &mut Vec<FetchedRelease>,
+    bytes_total: &mut usize,
+) -> Result<()> {
     let mut query_index = 0;
     let mut offset = 0;
-    let mut releases = Vec::new();
-    let mut bytes_total = 0usize;
     for page_number in 0..worker::MAX_FETCH_PAGES {
-        let (mut request, _) =
-            crate::search::target_request(&c, &command.target, offset, query_index, 100)
+        let mut request = if season_pack {
+            let MediaTarget::Episode(ep_id) = command.target else {
+                return Ok(());
+            };
+            let Some((req, _)) =
+                crate::search::season_target_request(c, ep_id, offset, query_index, 100)
+                    .await
+                    .map_err(|e| decision_error(e, "invalid_search_target"))?
+            else {
+                return Ok(());
+            };
+            req
+        } else {
+            crate::search::target_request(c, &command.target, offset, query_index, 100)
                 .await
-                .map_err(|e| decision_error(e, "invalid_search_target"))?;
+                .map_err(|e| decision_error(e, "invalid_search_target"))?
+                .0
+        };
         // Reserve one query for the primary title. Optional aliases must not
         // force the command to discard ten otherwise complete pages.
-        if let crate::providers::indexer::IndexerSearch::Movie { aliases, .. } = &mut request {
-            aliases.truncate(worker::MAX_FETCH_PAGES as usize - 1);
+        match &mut request {
+            crate::providers::indexer::IndexerSearch::Movie { aliases, .. }
+            | crate::providers::indexer::IndexerSearch::Tv { aliases, .. } => {
+                aliases.truncate(worker::MAX_FETCH_PAGES as usize - 1);
+            }
+            crate::providers::indexer::IndexerSearch::Rss { .. } => {}
         }
         let page = match client
             .raw_search_observed(
-                &command.source.indexer_id.to_string(),
-                command.source.indexer_revision,
+                &src.indexer_id.to_string(),
+                src.indexer_revision,
                 command.mode.operation(),
                 &request,
                 issued,
@@ -1766,7 +2476,11 @@ async fn fetch(
             Ok(p) => p,
             Err(e) => {
                 if let Some(seconds) = e.retry_after_seconds {
-                    c.execute("UPDATE search_commands SET next_attempt_at=? WHERE id=? AND status='running'",params![now()?+i64::from(seconds.clamp(1,86400)),command.id.to_string()]).await?;
+                    c.execute(
+                        "UPDATE search_commands SET next_attempt_at=? WHERE id=? AND status='running'",
+                        params![now()? + i64::from(seconds.clamp(1, 86400)), command.id.to_string()],
+                    )
+                    .await?;
                 }
                 return Err(Error(StatusCode::BAD_GATEWAY, e.code));
             }
@@ -1780,14 +2494,17 @@ async fn fetch(
         for release in page.items {
             let encoded = indexer::encode_private(release)
                 .map_err(|_| Error(StatusCode::BAD_GATEWAY, "invalid_release"))?;
-            bytes_total += encoded.len();
-            if bytes_total > 4 * 1024 * 1024 {
+            *bytes_total += encoded.len();
+            if *bytes_total > 4 * 1024 * 1024 {
                 return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_limit"));
             }
-            releases.push(encoded);
+            releases.push(FetchedRelease {
+                source: src,
+                encoded,
+            });
         }
         let Some(next) = page.next_query else {
-            return Ok(releases);
+            return Ok(());
         };
         if page_number + 1 == worker::MAX_FETCH_PAGES
             || next.query_index < query_index
@@ -1803,53 +2520,454 @@ async fn fetch(
     }
     Err(Error(StatusCode::BAD_GATEWAY, "search_limit"))
 }
+
+async fn fetch(
+    db: &Database,
+    client: &RefreshClient,
+    command: &SearchCommand,
+    issued: &std::sync::atomic::AtomicBool,
+    progress: worker::FetchProgress,
+) -> Result<Vec<FetchedRelease>> {
+    let c = connection(db).await?;
+    check_identity(&c, command).await?;
+    let sources = multi::command_sources(&c, command).await?;
+    let want_season_pack = multi::should_fetch_season_pack(&c, command).await?;
+    let mut releases = Vec::new();
+    let mut bytes_total = 0usize;
+    if sources.len() <= 1 {
+        let src = sources[0];
+        if !rss::valid_target(&c, src, command.mode.operation()).await? {
+            return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+        }
+        if want_season_pack {
+            // Best-effort season-pack fetch; if the indexer does not support season queries,
+            // fall through to the single-episode query without aborting the command.
+            let _ = Box::pin(fetch_request_pages(
+                &c,
+                client,
+                command,
+                src,
+                true,
+                issued,
+                &progress,
+                &mut releases,
+                &mut bytes_total,
+            ))
+            .await;
+        }
+        Box::pin(fetch_request_pages(
+            &c,
+            client,
+            command,
+            src,
+            false,
+            issued,
+            &progress,
+            &mut releases,
+            &mut bytes_total,
+        ))
+        .await?;
+        return Ok(releases);
+    }
+
+    let mut any_valid = false;
+    let mut any_ok = false;
+    let mut last_error: Option<Error> = None;
+    let timestamp = now()?;
+    for src in sources {
+        if !rss::valid_target(&c, src, command.mode.operation()).await? {
+            continue;
+        }
+        if require_tags(&c, src.indexer_id, &command.target)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        if c.query(
+            "SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type=?4
+             AND config_revision=?2 AND disabled_until>?3",
+            params![
+                src.indexer_id.to_string(),
+                src.indexer_revision,
+                timestamp,
+                domain(src.media_type)
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+        {
+            last_error = Some(Error(StatusCode::BAD_GATEWAY, "provider_unavailable"));
+            continue;
+        }
+        any_valid = true;
+        if want_season_pack {
+            let _ = Box::pin(fetch_request_pages(
+                &c,
+                client,
+                command,
+                src,
+                true,
+                issued,
+                &progress,
+                &mut releases,
+                &mut bytes_total,
+            ))
+            .await;
+        }
+        match Box::pin(fetch_request_pages(
+            &c,
+            client,
+            command,
+            src,
+            false,
+            issued,
+            &progress,
+            &mut releases,
+            &mut bytes_total,
+        ))
+        .await
+        {
+            Ok(()) => any_ok = true,
+            Err(e) => last_error = Some(e),
+        }
+    }
+    if any_ok {
+        return Ok(releases);
+    }
+    if !any_valid {
+        return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+    }
+    Err(last_error.unwrap_or(Error(StatusCode::BAD_GATEWAY, "provider_unavailable")))
+}
+
+#[cfg(test)]
+fn envelope(id: Uuid, command: &SearchCommand) -> String {
+    envelope_for_source(id, command, command.source)
+}
+
+#[cfg(test)]
 async fn publish(
     db: &Database,
     client: &RefreshClient,
     command: &SearchCommand,
     releases: Vec<Vec<u8>>,
 ) -> Result<()> {
+    let items = releases
+        .into_iter()
+        .map(|encoded| FetchedRelease {
+            source: command.source,
+            encoded,
+        })
+        .collect();
+    publish_fetched(db, client, command, items).await
+}
+
+async fn publish_fetched(
+    db: &Database,
+    client: &RefreshClient,
+    command: &SearchCommand,
+    releases: Vec<FetchedRelease>,
+) -> Result<()> {
     let c = connection(db).await?;
     let mut operation = crate::search::operation_evidence(db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
     // Prepare bounded CPU decisions before taking the writer; exact-input cache hits guard inside.
-    for bytes in &releases {
-        let release = indexer::decode_private(bytes)
+    for item in &releases {
+        let release = indexer::decode_private(&item.encoded)
             .map_err(|_| Error(StatusCode::BAD_GATEWAY, "invalid_release"))?;
-        evaluate(&c, command, &release, &mut operation).await?;
+        Box::pin(evaluate_for_source(
+            &c,
+            command,
+            item.source,
+            &release,
+            &mut operation,
+        ))
+        .await?;
     }
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let outcome=async{
- if !matches!(read(&tx,command.id).await?.status,CommandStatus::Running){return Ok(())}
- if !rss::valid_target(&tx,command.source, command.mode.operation()).await?{return Err(Error(StatusCode::CONFLICT,"provider_changed"))}check_identity(&tx,command).await?;
- let background=decision_context(&tx,command.id).await? == SearchContext::Rss;
- expire_payloads(&tx).await?;
- let timestamp=now()?;let mut seen=std::collections::BTreeSet::new();let mut best:Option<(crate::search::revision::ReleasePreference,String,Uuid)>=None;let mut count=0;
- for mut bytes in releases {
- let release=indexer::decode_private(&bytes);bytes.fill(0);let release=release.map_err(|_|Error(StatusCode::BAD_GATEWAY,"invalid_release"))?;
- let identity=release.guid.as_deref().filter(|s|!s.is_empty()).unwrap_or(&release.download_url);
- let fingerprint=rss::digest(format!("user_search/{}/{}/{}",command.id,serde_json::to_string(&command.target).map_err(|_|bad())?,identity).as_bytes());if !seen.insert(fingerprint.clone()){continue}
- let mut decision=evaluate(&tx,command,&release, &mut operation).await?;let id=Uuid::new_v4();
- let title=release.metadata.title.clone().filter(|s|!s.is_empty()).unwrap_or_else(||"(untitled release)".into());if title.len()>1024{return Err(Error(StatusCode::BAD_GATEWAY,"invalid_release"))}
- let metadata=serde_json::to_string(&release.metadata).map_err(|_|bad())?;
- let payload=if matches!(decision.disposition,Disposition::Accept)||(background&&decision.disposition==Disposition::Delay){
- let preference=crate::search::revision::release_preference(&tx,command.source.media_type,&release,&decision).await.map_err(|error|decision_error(error,"invalid_release"))?;
- decision.preference=Some((preference,fingerprint.clone()));
- if best.as_ref().is_none_or(|(prior,f,_)|preference>*prior||(preference==*prior&&fingerprint<*f)){best=Some((preference,fingerprint.clone(),id));}
- let mut bytes=indexer::encode_private(release).map_err(|_|Error(StatusCode::BAD_GATEWAY,"invalid_release"))?;let payload=client.seal_release(&envelope(id,command),&bytes);bytes.fill(0);Some(payload.map_err(|e|Error(StatusCode::SERVICE_UNAVAILABLE,e.code))?)
- }else{None};
- if let Some(bytes)=&payload && tx.query("SELECT (SELECT count(*) FROM search_offer_slots)>=1024 OR bytes+?>16777216 FROM release_payload_usage",[bytes.len() as i64]).await?.next().await?.ok_or_else(bad)?.get::<bool>(0)? {return Err(Error(StatusCode::TOO_MANY_REQUESTS,"candidate_limit"))}
- let decision_json=serde_json::to_string(&decision).map_err(|_|bad())?;
- tx.execute("INSERT INTO search_results(id,command_id,ordinal,fingerprint,title,metadata_json,decision_json,private_payload,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),command.id.to_string(),count,fingerprint,title,metadata,decision_json,payload,timestamp,timestamp+1800]).await?;count+=1;
- }
- tx.execute("UPDATE search_commands SET fetched=?,fetch_complete=1 WHERE id=?",params![count,command.id.to_string()]).await?;
- if command.mode==SearchMode::Automatic {
- if let Some((_,_,id))=best{select(&tx,client,command,command.source,id, &mut operation).await?;}else{tx.execute("UPDATE search_commands SET status='failed',completed_at=?,error_code='no_eligible_release' WHERE id=?",params![timestamp,command.id.to_string()]).await?;return Ok(())}
- }
- tx.execute("UPDATE search_commands SET status='succeeded',completed_at=?,error_code=NULL WHERE id=?",params![timestamp,command.id.to_string()]).await?;Ok(())
- }.await;
+    let outcome = async {
+        if !matches!(read(&tx, command.id).await?.status, CommandStatus::Running) {
+            return Ok(());
+        }
+        let sources = multi::command_sources(&tx, command).await?;
+        let mut any_valid = false;
+        for src in &sources {
+            if rss::valid_target(&tx, *src, command.mode.operation()).await? {
+                any_valid = true;
+                break;
+            }
+        }
+        if !any_valid {
+            return Err(Error(StatusCode::CONFLICT, "provider_changed"));
+        }
+        check_identity(&tx, command).await?;
+        let background = decision_context(&tx, command.id).await? == SearchContext::Rss;
+        let prefer_pack = multi::is_multi_episode_group_season(&tx, command).await?;
+        let multi_source = sources.len() > 1;
+        expire_payloads(&tx).await?;
+        let timestamp = now()?;
+        let mut seen = std::collections::BTreeSet::new();
+        type AutoRank = (
+            (usize, i64, i64, i64),
+            bool,
+            bool,
+            u32,
+            u32,
+            i64,
+        );
+        let mut best: Option<(AutoRank, String, Uuid, rss::RssTarget)> = None;
+        struct PendingRow {
+            id: Uuid,
+            source: rss::RssTarget,
+            fingerprint: String,
+            title: String,
+            metadata: String,
+            decision_json: String,
+            payload: Option<Vec<u8>>,
+            mandatory_payload: bool,
+            rank: Option<(crate::search::revision::ReleasePreference, String)>,
+            original_order: usize,
+        }
+        let mut rows_to_insert = Vec::with_capacity(releases.len());
+        let target_json = serde_json::to_string(&command.target).map_err(|_| bad())?;
+        for (original_order, mut item) in releases.into_iter().enumerate() {
+            let src = item.source;
+            let release = indexer::decode_private(&item.encoded);
+            item.encoded.fill(0);
+            let release = release.map_err(|_| Error(StatusCode::BAD_GATEWAY, "invalid_release"))?;
+            let identity_key = release
+                .guid
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&release.download_url);
+            let fingerprint = if src.indexer_id == command.source.indexer_id {
+                rss::digest(
+                    format!("user_search/{}/{target_json}/{identity_key}", command.id).as_bytes(),
+                )
+            } else {
+                rss::digest(
+                    format!(
+                        "user_search/{}/{}/{target_json}/{identity_key}",
+                        command.id, src.indexer_id
+                    )
+                    .as_bytes(),
+                )
+            };
+            if !seen.insert(fingerprint.clone()) {
+                continue;
+            }
+            let mut decision = Box::pin(evaluate_for_source(
+                &tx,
+                command,
+                src,
+                &release,
+                &mut operation,
+            ))
+            .await?;
+            let id = Uuid::new_v4();
+            let title = release
+                .metadata
+                .title
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "(untitled release)".into());
+            if title.len() > 1024 {
+                return Err(Error(StatusCode::BAD_GATEWAY, "invalid_release"));
+            }
+            let metadata = serde_json::to_string(&release.metadata).map_err(|_| bad())?;
+            let accepted = matches!(decision.disposition, Disposition::Accept)
+                || (background && decision.disposition == Disposition::Delay);
+            let mut rank = None;
+            let (payload, mandatory_payload) = if accepted {
+                let preference = crate::search::revision::release_preference(
+                    &tx,
+                    src.media_type,
+                    &release,
+                    &decision,
+                )
+                .await
+                .map_err(|error| decision_error(error, "invalid_release"))?;
+                decision.preference = Some((preference, fingerprint.clone()));
+                rank = Some((preference, fingerprint.clone()));
+                let is_pack = prefer_pack
+                    && matches!(
+                        decision.parsed.as_ref().and_then(|p| p.numbering.as_ref()),
+                        Some(crate::search::parser::Numbering::Season { .. })
+                    )
+                    && matches!(
+                        &decision.target,
+                        Some(crate::search::ReleaseTarget::Tv { episode_ids, .. })
+                            if episode_ids.len() >= 2
+                    );
+                let auto_rank: AutoRank = (
+                    preference.0,
+                    is_pack,
+                    preference.1,
+                    preference.2,
+                    preference.3,
+                    preference.4,
+                );
+                if best
+                    .as_ref()
+                    .is_none_or(|(prior, f, _, _)| auto_rank > *prior || (auto_rank == *prior && fingerprint < *f))
+                {
+                    best = Some((auto_rank, fingerprint.clone(), id, src));
+                }
+                let mut bytes = indexer::encode_private(release)
+                    .map_err(|_| Error(StatusCode::BAD_GATEWAY, "invalid_release"))?;
+                let sealed = client.seal_release(&envelope_for_source(id, command, src), &bytes);
+                bytes.fill(0);
+                (
+                    Some(sealed.map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.code))?),
+                    true,
+                )
+            } else if command.mode == SearchMode::Interactive
+                && (release.facts.torrent.is_some()
+                    || rss::indexer_protocol(&tx, src.indexer_id).await?
+                        == Some(crate::providers::Protocol::Usenet))
+            {
+                // Retain rejected interactive offers when capacity allows so interactive
+                // match overrides (`override_json`) can grab them cleanly.
+                let mut bytes = indexer::encode_private(release)
+                    .map_err(|_| Error(StatusCode::BAD_GATEWAY, "invalid_release"))?;
+                let sealed = client.seal_release(&envelope_for_source(id, command, src), &bytes);
+                bytes.fill(0);
+                (sealed.ok(), false)
+            } else {
+                (None, false)
+            };
+            let decision_json = serde_json::to_string(&decision).map_err(|_| bad())?;
+            rows_to_insert.push(PendingRow {
+                id,
+                source: src,
+                fingerprint,
+                title,
+                metadata,
+                decision_json,
+                payload,
+                mandatory_payload,
+                rank,
+                original_order,
+            });
+        }
+        if command.mode == SearchMode::Interactive && multi_source {
+            rows_to_insert.sort_by(|a, b| match (&a.rank, &b.rank) {
+                (Some((pa, fa)), Some((pb, fb))) => pb.cmp(pa).then_with(|| fa.cmp(fb)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.original_order.cmp(&b.original_order),
+            });
+        }
+        let mut remaining_mandatory_slots: i64 = rows_to_insert
+            .iter()
+            .filter(|r| r.mandatory_payload && r.payload.is_some())
+            .count() as i64;
+        let mut remaining_mandatory_bytes: i64 = rows_to_insert
+            .iter()
+            .filter(|r| r.mandatory_payload)
+            .filter_map(|r| r.payload.as_ref().map(|b| b.len() as i64))
+            .sum();
+        let mut count = 0i64;
+        for row in rows_to_insert {
+            let mut payload = row.payload;
+            if let Some(bytes) = &payload {
+                let len = bytes.len() as i64;
+                if row.mandatory_payload {
+                    let full = tx
+                        .query(
+                            "SELECT (SELECT count(*) FROM search_offer_slots)>=1024 OR bytes+?>16777216 FROM release_payload_usage",
+                            [len],
+                        )
+                        .await?
+                        .next()
+                        .await?
+                        .ok_or_else(bad)?
+                        .get::<bool>(0)?;
+                    if full {
+                        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "candidate_limit"));
+                    }
+                    remaining_mandatory_slots -= 1;
+                    remaining_mandatory_bytes -= len;
+                } else {
+                    // Optional rejected interactive payloads persist only when both slot and
+                    // byte headroom remain after reserving capacity for remaining mandatory offers.
+                    let full = tx
+                        .query(
+                            "SELECT (SELECT count(*) FROM search_offer_slots)+?1>=1024 OR bytes+?2>16777216 FROM release_payload_usage",
+                            params![
+                                remaining_mandatory_slots,
+                                len.saturating_add(remaining_mandatory_bytes)
+                            ],
+                        )
+                        .await?
+                        .next()
+                        .await?
+                        .ok_or_else(bad)?
+                        .get::<bool>(0)?;
+                    if full {
+                        payload = None;
+                    }
+                }
+            }
+            tx.execute(
+                "INSERT INTO search_results(id,command_id,ordinal,fingerprint,title,metadata_json,decision_json,private_payload,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?,?,?)",
+                params![
+                    row.id.to_string(),
+                    command.id.to_string(),
+                    count,
+                    row.fingerprint,
+                    row.title,
+                    row.metadata,
+                    row.decision_json,
+                    payload,
+                    timestamp,
+                    timestamp + 1800
+                ],
+            )
+            .await?;
+            multi::record_result_source(&tx, row.id, row.source).await?;
+            count += 1;
+        }
+        tx.execute(
+            "UPDATE search_commands SET fetched=?,fetch_complete=1 WHERE id=?",
+            params![count, command.id.to_string()],
+        )
+        .await?;
+        if command.mode == SearchMode::Automatic {
+            if let Some((_, _, id, src)) = best {
+                Box::pin(select(
+                    &tx,
+                    client,
+                    command,
+                    src,
+                    src,
+                    id,
+                    None,
+                    &mut operation,
+                ))
+                .await?;
+            } else {
+                tx.execute(
+                    "UPDATE search_commands SET status='failed',completed_at=?,error_code='no_eligible_release' WHERE id=?",
+                    params![timestamp, command.id.to_string()],
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+        tx.execute(
+            "UPDATE search_commands SET status='succeeded',completed_at=?,error_code=NULL WHERE id=?",
+            params![timestamp, command.id.to_string()],
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
     finish(tx, outcome).await
 }
 /// Native last-search producer. The dispatch phase is over once `fetch` returned or hit the
@@ -1892,10 +3010,37 @@ pub(super) async fn run(
     client: &RefreshClient,
     command: SearchCommand,
 ) -> Result<()> {
-    let issued = std::sync::atomic::AtomicBool::new(false);
-    let fetched =
-        worker::with_fetch_deadline(|progress| fetch(db, client, &command, &issued, progress))
+    // If a sibling member of the same SeasonSearch/SeriesSearch group already grabbed a
+    // season pack covering this episode, settle cleanly without duplicate indexer requests.
+    {
+        let c = connection(db).await?;
+        if multi::covered_by_group_pack(&c, &command).await? {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let settled = async {
+                let timestamp = now()?;
+                tx.execute(
+                    "UPDATE search_commands SET fetched=0,fetch_complete=1 WHERE id=? AND status='running'",
+                    [command.id.to_string()],
+                )
+                .await?;
+                tx.execute(
+                    "UPDATE search_commands SET status='succeeded',completed_at=?,error_code=NULL WHERE id=? AND status='running'",
+                    params![timestamp, command.id.to_string()],
+                )
+                .await?;
+                Ok(())
+            }
             .await;
+            return finish(tx, settled).await;
+        }
+    }
+    let issued = std::sync::atomic::AtomicBool::new(false);
+    let fetched = worker::with_fetch_deadline(|progress| {
+        Box::pin(fetch(db, client, &command, &issued, progress))
+    })
+    .await;
     // Pre-dispatch refusals (identity, provider revision/policy, backoff) issued nothing.
     let recorded = if issued.load(std::sync::atomic::Ordering::SeqCst) {
         record_dispatch(db, &command).await.map(|recorded| {
@@ -1911,7 +3056,7 @@ pub(super) async fn run(
     let outcome = match (recorded, fetched) {
         // The fact could not be stored with the command's progress: a retryable storage failure.
         (Err(e), _) => Err(e),
-        (Ok(()), Ok(releases)) => publish(db, client, &command, releases).await,
+        (Ok(()), Ok(releases)) => Box::pin(publish_fetched(db, client, &command, releases)).await,
         (Ok(()), Err(e)) => Err(e),
     };
     if let Err(Error(_, code)) = outcome {

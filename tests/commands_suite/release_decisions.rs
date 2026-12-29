@@ -2465,3 +2465,184 @@ async fn tv_numbering_corpus_keeps_scene_identity_pack_policy_and_movie_ownershi
         0
     );
 }
+
+#[tokio::test]
+async fn tv_scene_aliases_and_extended_tokens_drive_release_decisions() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-scene-alias-dec-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("test.db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let provider = fixture_indexer(&c).await;
+    c.execute_batch(
+        "UPDATE quality_definitions SET min_size=0;
+         INSERT INTO quality_profiles VALUES(1,'tv','UHD'),(2,'movies','French UHD');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES
+            (1,'tv',3,0,1),(1,'tv',18,1,1),
+            (2,'movies',3,0,1),(2,'movies',19,1,1);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES
+            (1,'tv',1,18,0,0,1,NULL),
+            (2,'movies',1,19,0,0,1,2);
+         INSERT INTO series(id,tvdb_id,title,path) VALUES
+            (1,101,'Harbor','/synthetic/harbor'),
+            (2,102,'Beacon','/synthetic/beacon');
+         INSERT INTO seasons(series_id,number) VALUES(1,1),(1,2),(2,2);
+         INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES
+            (1,1,1,1,'S1E1',45,'2020-01-01 00:00:00'),
+            (2,1,1,2,'S1E2',45,'2020-01-08 00:00:00'),
+            (4,1,2,1,'Harbor S2E1',45,'2020-02-01 00:00:00'),
+            (3,2,2,1,'Beacon S2E1',45,'2020-02-01 00:00:00');
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES
+            ('tv',1,1,'standard',0),('tv',2,1,'standard',0);
+         INSERT INTO series_scene_aliases(series_id,alias,normalized_alias,scene_season,source) VALUES
+            (1,'The Harbour','theharbour',-1,'xem'),
+            (1,'Shared Title','sharedtitle',1,'xem'),
+            (2,'Shared Title','sharedtitle',2,'xem'),
+            (1,'Colliding Alias','collidingalias',-1,'xem'),
+            (2,'Colliding Alias','collidingalias',-1,'xem');
+         INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,digital_release)
+            VALUES(1,201,'Harbor',2026,100,'2020-01-01 00:00:00');
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/synthetic/movie');
+         INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)
+            VALUES('movies',1,2,'released');
+         INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);",
+    )
+    .await
+    .unwrap();
+
+    const NOW: i64 = 1_790_253_000;
+    // Global TV scene alias + Complete Season pack + extended codec/language tokens.
+    let pack = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        provider,
+        &release(
+            "The.Harbour.Complete.Season.1.2160p.UHD.WEB-DL.H.265.EAC3.VOSTFR-GRP",
+            true,
+        ),
+        SearchContext::Rss,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pack.disposition, Disposition::Accept, "{pack:?}");
+    assert_eq!(
+        pack.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1, 2]
+        })
+    );
+    let parsed_pack = pack.parsed.unwrap();
+    assert_eq!(parsed_pack.quality_name.as_deref(), Some("WEBDL-2160p"));
+    assert_eq!(parsed_pack.video_codec.as_deref(), Some("H.265"));
+    assert_eq!(parsed_pack.audio_codec.as_deref(), Some("EAC3"));
+    assert_eq!(parsed_pack.languages, vec!["French"]);
+
+    // Season-scoped scene alias disambiguates between Series 1 (season 1) and Series 2 (season 2).
+    let s1 = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        provider,
+        &release("Shared.Title.S01E01.1080p.WEB-DL", true),
+        SearchContext::UserSearch,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        s1.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1]
+        }),
+        "{s1:?}"
+    );
+    let s2 = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        provider,
+        &release("Shared.Title.S02E01.1080p.WEB-DL", true),
+        SearchContext::UserSearch,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        s2.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 2,
+            episode_ids: vec![3]
+        }),
+        "{s2:?}"
+    );
+
+    // Unscoped alias shared by two series stays cleanly ambiguous rather than guessing.
+    let ambig = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        provider,
+        &release("Colliding.Alias.S02E01.1080p.WEB-DL", true),
+        SearchContext::Rss,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ambig.disposition, Disposition::Reject);
+    assert_eq!(ambig.reasons, ["ambiguous_library_match"]);
+
+    // Movie requiring French language accepts TRUEFRENCH parsed purely from release title
+    // alongside UHD BluRay 2160p + Criterion Collection edition + x265 + TrueHD Atmos,
+    // while rejecting an English-only release.
+    let french_movie = search::evaluate(
+        &c,
+        MediaDomain::Movies,
+        provider,
+        &release(
+            "Harbor.2026.Criterion.Collection.2160p.UHD.BluRay.x265.TrueHD.Atmos.TRUEFRENCH-GRP",
+            false,
+        ),
+        SearchContext::Rss,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        french_movie.disposition,
+        Disposition::Accept,
+        "{french_movie:?}"
+    );
+    assert_eq!(
+        french_movie.target,
+        Some(ReleaseTarget::Movies { movie_id: 1 })
+    );
+    let parsed_mv = french_movie.parsed.unwrap();
+    assert_eq!(parsed_mv.edition.as_deref(), Some("Criterion Collection"));
+    assert_eq!(parsed_mv.quality_name.as_deref(), Some("Bluray-2160p"));
+    assert_eq!(parsed_mv.video_codec.as_deref(), Some("x265"));
+    assert_eq!(parsed_mv.audio_codec.as_deref(), Some("TrueHD Atmos"));
+    assert_eq!(parsed_mv.languages, vec!["French"]);
+
+    let english_only = search::evaluate(
+        &c,
+        MediaDomain::Movies,
+        provider,
+        &release("Harbor.2026.2160p.UHD.BluRay.x265.ENGLISH-GRP", false),
+        SearchContext::Rss,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(english_only.disposition, Disposition::Reject);
+    assert!(
+        english_only
+            .reasons
+            .iter()
+            .any(|r| r == "language_not_wanted"),
+        "{english_only:?}"
+    );
+}
