@@ -104,17 +104,33 @@ export type BlocklistClearName = "clear_blocklist";
 
 export type BlocklistClearTarget = { media_type: MediaDomain, };
 
-export type BlocklistEntry = { id: BlocklistIdentity, origin: BlocklistOrigin, target: BlocklistTarget, occurred_at: string, published_at: string | null, source_title: string, protocol: BlocklistProtocol | null, size_bytes: number | null, quality: FileQuality | null, languages: Array<number> | null, };
+export type BlocklistEntry = { id: BlocklistIdentity, origin: BlocklistOrigin, target: BlocklistTarget, occurred_at: string, published_at: string | null, source_title: string, protocol: BlocklistProtocol | null, size_bytes: number | null, quality: FileQuality | null, languages: Array<number> | null,
+/**
+ * Only for downloads that failed here.
+ */
+failure: BlocklistFailure | null, };
 
-export type BlocklistIdentity = { application: SnapshotApplication, fingerprint: string, source_id: number, };
+export type BlocklistFailure = {
+/**
+ * The user marked it, rather than the download client reporting it.
+ */
+manual: boolean, scope: BlocklistScope, indexer: string | null, };
 
-export type BlocklistOrigin = "source_snapshot";
+export type BlocklistFailureIdentity = { receipt_id: string, };
+
+export type BlocklistIdentity = BlocklistSnapshotIdentity | BlocklistFailureIdentity;
+
+export type BlocklistOrigin = "source_snapshot" | "failed_download";
 
 export type BlocklistProtocol = "unknown" | "usenet" | "torrent";
 
 export type BlocklistQuery = { media_type?: MediaDomain, series_ids?: string, movie_ids?: string, protocols?: string, sort?: BlocklistSort, sort_direction?: BlocklistSortDirection, limit?: number, offset?: number, };
 
 export type BlocklistRemoval = { ids: Array<BlocklistIdentity>, };
+
+export type BlocklistScope = "title" | "title_from_indexer" | "release";
+
+export type BlocklistSnapshotIdentity = { application: SnapshotApplication, fingerprint: string, source_id: number, };
 
 export type BlocklistSort = "date" | "source_title";
 
@@ -541,7 +557,11 @@ export type DownloadContentLayout = "default" | "original" | "subfolder";
 
 export type DownloadDiagnostic = "error" | "missing_files" | "stalled" | "metadata" | "dht_disabled" | "unknown_state" | "verifying" | "repairing" | "extracting" | "moving" | "post_processing" | "disk_full";
 
-export type DownloadFailure = { receipt_id: string, failed_at: number, manual: boolean, provider_revision: number, snapshot_command_id: string | null, recovery_action: string | null, recovery_at: number | null, target: MediaTarget, target_name: TargetName | null, title: string, blocklisted: boolean, replacement: string, command_id: string | null, };
+export type DownloadFailure = { receipt_id: string, failed_at: number, manual: boolean, provider_revision: number, snapshot_command_id: string | null, recovery_action: string | null, recovery_at: number | null, target: MediaTarget, target_name: TargetName | null, title: string, blocklisted: boolean,
+/**
+ * Searches may take this release again.
+ */
+allowed: boolean, replacement: string, command_id: string | null, };
 
 export type DownloadFailurePolicy = { provider_revision: number, revision: number | null, blocklist: boolean, retry: boolean, };
 

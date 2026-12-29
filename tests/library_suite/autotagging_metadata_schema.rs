@@ -418,6 +418,13 @@ async fn upgrade_witness(
             *object = object.replace(reference, "");
         }
     }
+    // 0246 replaces the uniqueness of this index with a guard, so that an allowed release can return.
+    for object in result.iter_mut().flatten() {
+        *object = object.replace(
+            "CREATE UNIQUE INDEX rss_observed_remote_owned",
+            "CREATE INDEX rss_observed_remote_owned",
+        );
+    }
     // 0054 adds new producer objects (outside the actual44 object set), extends only
     // the exact capacity term above, and rebuilds processing / ownership guards.
     // Its dedicated migration tests exercise those changed guards; retain every

@@ -3,7 +3,7 @@
 use super::*;
 use crate::snapshots::Application as Source;
 use axum::extract::Path;
-use blocklist::BlocklistIdentity;
+use blocklist::{BlocklistFailureIdentity, BlocklistIdentity, BlocklistSnapshotIdentity};
 use std::collections::BTreeSet;
 
 #[derive(serde::Deserialize)]
@@ -64,11 +64,11 @@ async fn remove(app: &Application, requested: Vec<i32>) -> Result<StatusCode> {
         if seen > MAX_IDENTITIES {
             return Err(unavailable());
         }
-        let identity = BlocklistIdentity {
+        let identity = BlocklistIdentity::Snapshot(BlocklistSnapshotIdentity {
             application,
             fingerprint: row.get(0)?,
             source_id: row.get(1)?,
-        };
+        });
         if keys.remove(&ids::digest(&identity)?) {
             ids.push(identity);
             if keys.is_empty() {
@@ -77,6 +77,26 @@ async fn remove(app: &Application, requested: Vec<i32>) -> Result<StatusCode> {
         }
     }
     drop(rows);
+    if !keys.is_empty() {
+        let mut rows = c
+            .query(
+                "SELECT f.candidate_id FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id
+                 WHERE r.media_type=? ORDER BY f.failed_at DESC",
+                [app.media()],
+            )
+            .await?;
+        // The blocklist also lists old failures, so this reads until every ID is found.
+        while !keys.is_empty()
+            && let Some(row) = rows.next().await?
+        {
+            let receipt_id =
+                uuid::Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
+            let identity = BlocklistIdentity::Failure(BlocklistFailureIdentity { receipt_id });
+            if keys.remove(&ids::digest(&identity)?) {
+                ids.push(identity);
+            }
+        }
+    }
     drop(c);
     if !keys.is_empty() {
         return Err(missing());

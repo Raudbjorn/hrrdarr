@@ -219,6 +219,7 @@ pub(super) async fn run(db: &Database, command: BlocklistClearCommand) -> Result
         // No page/selection snapshot: purge the chosen domain as it exists at execution.
         // Existing DELETE triggers retain provenance tombstones and remove episode memberships.
         let removed=tx.execute("DELETE FROM blocklist_entries WHERE media_type=?",[domain(command.target.media_type)]).await?;
+        let removed=removed+crate::blocklist::allow(&tx,Some(domain(command.target.media_type)),None).await?;
         let removed=i64::try_from(removed).ok().filter(|n|*n<=MAX_REVISION).ok_or(Error(StatusCode::INTERNAL_SERVER_ERROR,"command_storage_error"))?;
         tx.execute("UPDATE blocklist_clear_commands SET status='succeeded',completed_at=?,records_removed=? WHERE id=?",params![now()?,removed,command.id.to_string()]).await?;
         Ok(Some(read(&tx,command.id).await?))

@@ -769,4 +769,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "history_outlives_titles",
         include_str!("../../migrations/0245_history_outlives_titles.sql"),
     ),
+    (
+        "failure_exclusions",
+        include_str!("../../migrations/0246_failure_exclusions.sql"),
+    ),
 ];

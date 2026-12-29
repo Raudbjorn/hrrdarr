@@ -184,6 +184,38 @@ async fn failed_history_requires_a_current_owned_receipt() {
         assert_eq!(page["queued_ids"], expected);
     }
     assert_eq!(count(&app.db,"SELECT count(*) FROM download_failures WHERE manual=1 AND replacement!='disabled' AND blocklisted=1").await,2);
+    // Failed releases are on the blocklist of their own application, and removing one there
+    // lets searches take it again (#329).
+    for (mount, other, key) in [
+        ("sonarr", "radarr", "seriesId"),
+        ("radarr", "sonarr", "movieId"),
+    ] {
+        let path = format!("/{mount}/api/v3/blocklist");
+        let (code, page) = request(&base, "GET", &path, Value::Null).await;
+        assert_eq!((code, &page["totalRecords"]), (200, &json!(1)), "{page}");
+        let record = &page["records"][0];
+        assert!(record[key].is_number(), "{record}");
+        assert_eq!(record["message"], "Marked as failed");
+        assert!(record["indexer"].is_string(), "{record}");
+        let foreign = format!("/{other}/api/v3/blocklist/{}", record["id"]);
+        assert_eq!(request(&base, "DELETE", &foreign, Value::Null).await.0, 404);
+        let own = format!("{path}/{}", record["id"]);
+        for _ in 0..2 {
+            // Upstream answers a deletion with an empty body.
+            let url = format!("{base}{own}");
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .delete(url)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+        let (_, page) = request(&base, "GET", &path, Value::Null).await;
+        assert_eq!(page["totalRecords"], 0);
+    }
 }
 
 #[tokio::test]

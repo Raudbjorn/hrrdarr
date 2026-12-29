@@ -1,8 +1,13 @@
-# Imported blocklist management
+# Blocklist
 
-The snapshot list and its clear command leave [native failed-release exclusions](download-processing.md#failed-downloads) intact.
+Searches and RSS skip every release on the blocklist. It has two kinds of entry:
 
-Supported Sonarr and Radarr snapshot Blocklist records become typed, removable local records. This is a real snapshot-to-API management workflow, not an automatic failure producer or release-decision policy. Raw source rows remain private archives.
+- **Failed downloads.** A [failed download](download-processing.md#failed-downloads) adds its release. With **Blocklist title** on, every release with that title is skipped for the series or movie. With it off, only that release from its indexer is skipped.
+- **Imported records** from Sonarr and Radarr snapshots.
+
+Removing an entry allows the release again. Clearing a domain removes both kinds. The failure stays in the failure history, marked as allowed, and its target and download are unchanged.
+
+Supported Sonarr and Radarr snapshot Blocklist records become typed, removable local records. Raw source rows remain private archives.
 
 ## API
 
@@ -10,11 +15,12 @@ Supported Sonarr and Radarr snapshot Blocklist records become typed, removable l
 | --- | --- |
 | GET `/api/v1/blocklist` | `BlocklistQuery` → `ApiPage<BlocklistEntry>` |
 | DELETE `/api/v1/blocklist/{application}/{fingerprint}/{source_id}` | Remove one source identity; 204 |
+| DELETE `/api/v1/blocklist/failures/{receipt_id}` | Allow one failed release again; 204 |
 | DELETE `/api/v1/blocklist/bulk` | `BlocklistRemoval` (`ids` array); atomic removal; 204 |
 
-`BlocklistIdentity` contains the source application (`sonarr` or `radarr`), the 64-character lowercase snapshot SHA-256 fingerprint, and a positive JSON-safe source ID. It is stable across identical reuploads. The identity is neither a library integer nor a native download receipt.
+`BlocklistIdentity` is either `{receipt_id}` for a failed download or a snapshot identity. A snapshot identity contains the source application (`sonarr` or `radarr`), the 64-character lowercase snapshot SHA-256 fingerprint, and a positive JSON-safe source ID. It is stable across identical reuploads. The identity is neither a library integer nor a native download receipt.
 
-Every response entry has `origin: "source_snapshot"`. Its target is either `{media_type:"tv", series_id, episode_ids:[...]}` or `{media_type:"movies", movie_id}`. TV episodes are a sorted, validated set belonging to that series; an empty set retains the source's series-level record. Movies are never represented as episodes. Current library IDs may collide across domains without selecting the wrong target.
+An entry has `origin` `source_snapshot` or `failed_download`. A failed download also has `failure`: `manual`, `scope` (`title`, `title_from_indexer` or `release`) and the indexer name. The V3 `blocklist` routes list and remove both kinds. Its target is either `{media_type:"tv", series_id, episode_ids:[...]}` or `{media_type:"movies", movie_id}`. TV episodes are a sorted, validated set belonging to that series; an empty set retains the source's series-level record. Movies are never represented as episodes. Current library IDs may collide across domains without selecting the wrong target.
 
 Public facts are `occurred_at`, nullable `published_at`, `source_title`, nullable `protocol`, nullable `size_bytes`, nullable validated `quality`, and nullable `languages`. Timestamps are RFC3339 UTC. Protocol values are `unknown`, `usenet`, and `torrent`; null means the source supplied no protocol. Private Message, Source, Indexer and raw dictionaries are not exposed. Unsupported facts remain archived and are reported; no public values or dynamic custom-format results are invented.
 
@@ -66,4 +72,4 @@ Library target deletion removes the whole active entry while preserving its tomb
 
 `tests/blocklist_api.rs` imports synthetic Sonarr 233, Radarr 206 and Radarr 242 backups through an owned HTTP endpoint. It covers dry runs, source/private-field boundaries, equal TV/movie IDs, TV episode sets, protocol and multi-target validation, stable pagination, sorting, invalid requests, atomic unknown-ID bulk rejection, idempotent individual/bulk deletion, reopen, and accepted identical reuploads that preserve removals. Schema/importer tests cover migration, relational integrity, archive reporting, backfill and target deletion.
 
-No live service or production library was used. Automatic failed-download production, release rejection/enforcement, download retry and dynamic custom-format calculation remain incomplete. Reference indexer/library-title/quality/language sorts and richer resource projections remain incomplete. The native API does not claim V3 wire compatibility or full Blocklist/Slice 2 parity. New state is the three migration-0022 tables/indexes and bounded migration-0023 clear-command history; no dependency is added.
+No live service or production library was used. Size, quality and languages of failed downloads are not listed, and the client's own failure text is not stored. Dynamic custom-format calculation remains incomplete. Reference indexer/library-title/quality/language sorts and richer resource projections remain incomplete. The native API does not claim V3 wire compatibility or full Blocklist/Slice 2 parity. New state is the three migration-0022 tables/indexes and bounded migration-0023 clear-command history; no dependency is added.

@@ -1,4 +1,5 @@
-//! Imported blocklist facts and explicit removals. No automatic download policy is implied.
+//! Releases that searches skip: records imported from Sonarr and Radarr, and downloads that failed
+//! here. Removing an entry makes the release available again.
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
     db::Database,
@@ -17,6 +18,7 @@ use axum::{
 use libsql::{Connection, TransactionBehavior, Value, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use uuid::Uuid;
 const MAX_ID: i64 = 9007199254740991;
 const MAX_BYTES: usize = 1024 * 1024;
 #[derive(Debug)]
@@ -58,14 +60,26 @@ fn application(app: Application) -> &'static str {
         Application::Radarr => "radarr",
     }
 }
+/// An imported record, or the download that failed here.
+#[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
+#[serde(untagged)]
+pub enum BlocklistIdentity {
+    Snapshot(BlocklistSnapshotIdentity),
+    Failure(BlocklistFailureIdentity),
+}
 #[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
-pub struct BlocklistIdentity {
+pub struct BlocklistFailureIdentity {
+    pub receipt_id: Uuid,
+}
+#[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct BlocklistSnapshotIdentity {
     pub application: Application,
     pub fingerprint: String,
     pub source_id: i64,
 }
-impl BlocklistIdentity {
+impl BlocklistSnapshotIdentity {
     fn validate(&self) -> Result<()> {
         if !(1..=MAX_ID).contains(&self.source_id)
             || self.fingerprint.len() != 64
@@ -101,6 +115,26 @@ pub enum BlocklistProtocol {
 #[serde(rename_all = "snake_case")]
 pub enum BlocklistOrigin {
     SourceSnapshot,
+    FailedDownload,
+}
+/// What a failed download keeps searches from taking.
+#[derive(Clone, Copy, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum BlocklistScope {
+    /// Every release with this title, from any indexer.
+    Title,
+    /// Every release with this title from the indexer it came from. Only a saved failure policy
+    /// blocks the title at the others.
+    TitleFromIndexer,
+    /// Only this release from the indexer it came from.
+    Release,
+}
+#[derive(Serialize, ts_rs::TS)]
+pub struct BlocklistFailure {
+    /// The user marked it, rather than the download client reporting it.
+    pub manual: bool,
+    pub scope: BlocklistScope,
+    pub indexer: Option<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct BlocklistEntry {
@@ -114,6 +148,8 @@ pub struct BlocklistEntry {
     pub size_bytes: Option<i64>,
     pub quality: Option<crate::media_files::FileQuality>,
     pub languages: Option<Vec<i64>>,
+    /// Only for downloads that failed here.
+    pub failure: Option<BlocklistFailure>,
 }
 #[derive(Clone, Copy, Default, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -168,6 +204,10 @@ pub fn router(db: Arc<Database>) -> Router {
         .route(
             "/api/v1/blocklist/{application}/{fingerprint}/{source_id}",
             delete(remove_one),
+        )
+        .route(
+            "/api/v1/blocklist/failures/{receipt_id}",
+            delete(remove_failure),
         )
         .layer(DefaultBodyLimit::max(32 * 1024))
         .with_state(db)
@@ -258,14 +298,77 @@ fn timestamp(raw: String) -> Result<String> {
     }
     Ok(value.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
 }
-const COLUMNS: &str = "application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,published_at,source_title,protocol,size,quality_id,quality_revision_json,languages_json";
+/// Identities, filters and sort keys of both kinds of entry. A failure keeps its receipt in
+/// `fingerprint`. The casts give both halves the same affinity, which lets a page read imported
+/// records in index order instead of sorting all of them.
+const SOURCE: &str = "(SELECT application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol FROM blocklist_entries
+ UNION ALL SELECT CAST('native' AS TEXT),r.id,CAST(0 AS INTEGER),r.media_type,r.series_id,r.movie_id,CAST(datetime(f.failed_at,'unixepoch') AS TEXT),r.title,
+  CAST((SELECT CASE i.protocol WHEN 'usenet' THEN 1 ELSE 2 END FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=r.client_id) AS INTEGER)
+ FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id WHERE f.allowed_at IS NULL)";
+
+async fn failure(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
+    let receipt = row.get::<String>(1)?;
+    let target = match row.get::<String>(3)?.as_str() {
+        "tv" => {
+            let mut episodes = c
+                .query(
+                    "SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=? ORDER BY episode_id LIMIT 10001",
+                    [receipt.as_str()],
+                )
+                .await?;
+            let mut episode_ids = vec![];
+            while let Some(row) = episodes.next().await? {
+                if episode_ids.len() == 10000 {
+                    return Err(limit());
+                }
+                episode_ids.push(positive(row.get(0)?)?)
+            }
+            BlocklistTarget::Tv {
+                series_id: positive(row.get(4)?)?,
+                episode_ids,
+            }
+        }
+        "movies" => BlocklistTarget::Movies {
+            movie_id: positive(row.get(5)?)?,
+        },
+        _ => return Err(storage()),
+    };
+    Ok(BlocklistEntry {
+        id: BlocklistIdentity::Failure(BlocklistFailureIdentity {
+            receipt_id: Uuid::parse_str(&receipt).map_err(|_| storage())?,
+        }),
+        origin: BlocklistOrigin::FailedDownload,
+        target,
+        occurred_at: timestamp(row.get(6)?)?,
+        published_at: None,
+        source_title: row.get(8)?,
+        protocol: row.get::<Option<i64>>(9)?.map(|value| match value {
+            1 => BlocklistProtocol::Usenet,
+            _ => BlocklistProtocol::Torrent,
+        }),
+        size_bytes: None,
+        quality: None,
+        languages: None,
+        failure: Some(BlocklistFailure {
+            manual: row.get::<i64>(14)? == 1,
+            scope: match row.get::<i64>(15)? {
+                0 => BlocklistScope::Release,
+                1 => BlocklistScope::TitleFromIndexer,
+                _ => BlocklistScope::Title,
+            },
+            indexer: row.get(16)?,
+        }),
+    })
+}
+
 async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
     let app = match row.get::<String>(0)?.as_str() {
+        "native" => return failure(c, row).await,
         "sonarr" => Application::Sonarr,
         "radarr" => Application::Radarr,
         _ => return Err(storage()),
     };
-    let id = BlocklistIdentity {
+    let id = BlocklistSnapshotIdentity {
         application: app,
         fingerprint: row.get(1)?,
         source_id: row.get(2)?,
@@ -310,7 +413,7 @@ async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
         _ => return Err(storage()),
     };
     Ok(BlocklistEntry {
-        id,
+        id: BlocklistIdentity::Snapshot(id),
         origin: BlocklistOrigin::SourceSnapshot,
         target,
         occurred_at: timestamp(row.get(6)?)?,
@@ -323,6 +426,7 @@ async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
             .get::<Option<String>>(13)?
             .map(|s| serde_json::from_str(&s).map_err(|_| storage()))
             .transpose()?,
+        failure: None,
     })
 }
 pub(crate) fn page_sql(
@@ -339,13 +443,17 @@ pub(crate) fn page_sql(
         BlocklistSortDirection::Desc => "DESC",
     };
     // Sort/page compact identities before loading quality, languages and episode sets.
-    let columns = COLUMNS
-        .split(',')
-        .map(|column| format!("e.{column}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let order = |column: &str| {
+        format!("ORDER BY {column} {direction},application,fingerprint,source_id DESC")
+    };
+    let (page, output) = (order(column), order("sort_key"));
     format!(
-        "WITH selected AS (SELECT application,fingerprint,source_id,{column} FROM blocklist_entries {predicate} ORDER BY {column} {direction},application,fingerprint,source_id DESC LIMIT ? OFFSET ?) SELECT {columns} FROM selected s JOIN blocklist_entries e USING(application,fingerprint,source_id) ORDER BY s.{column} {direction},s.application,s.fingerprint,s.source_id DESC"
+        "WITH selected AS (SELECT application,fingerprint,source_id,{column} AS sort_key,occurred_at,protocol FROM {SOURCE} {predicate} {page} LIMIT ? OFFSET ?)
+         SELECT e.application AS application,e.fingerprint AS fingerprint,e.source_id AS source_id,e.media_type,e.series_id,e.movie_id,e.occurred_at,e.published_at,e.source_title,e.protocol,e.size,e.quality_id,e.quality_revision_json,e.languages_json,NULL,NULL,NULL,s.sort_key AS sort_key
+         FROM selected s CROSS JOIN blocklist_entries e ON e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
+         UNION ALL SELECT s.application,s.fingerprint,s.source_id,r.media_type,r.series_id,r.movie_id,s.occurred_at,NULL,r.title,s.protocol,NULL,NULL,NULL,NULL,f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key
+         FROM selected s CROSS JOIN download_failures f ON f.candidate_id=s.fingerprint CROSS JOIN rss_candidates r ON r.id=f.candidate_id WHERE s.application='native'
+         {output}"
     )
 }
 /// Bytes one V3 page may hold before it is rendered.
@@ -386,7 +494,7 @@ async fn read(
             .await?;
         let total = tx
             .query(
-                &format!("SELECT count(*) FROM blocklist_entries {predicate}"),
+                &format!("SELECT count(*) FROM {SOURCE} {predicate}"),
                 values.clone(),
             )
             .await?
@@ -451,11 +559,37 @@ async fn remove_one(
     }
     remove(
         &db,
-        vec![BlocklistIdentity {
+        vec![BlocklistIdentity::Snapshot(BlocklistSnapshotIdentity {
             application,
             fingerprint,
             source_id: source_id.parse().map_err(|_| bad())?,
-        }],
+        })],
+    )
+    .await
+}
+async fn remove_failure(
+    State(db): State<Arc<Database>>,
+    Path(receipt_id): Path<String>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+) -> Result<StatusCode> {
+    q.map_err(|_| bad())?;
+    let receipt_id = Uuid::parse_str(&receipt_id).map_err(|_| bad())?;
+    let id = BlocklistIdentity::Failure(BlocklistFailureIdentity { receipt_id });
+    remove(&db, vec![id]).await
+}
+/// Let searches take the failed releases of one domain again, or one release. The failure itself
+/// stays as it is: it still counts towards the daily limit, and the user can still ask for a
+/// replacement. It does not hold its title.
+pub(crate) async fn allow(
+    c: &Connection,
+    media: Option<&str>,
+    receipt: Option<&str>,
+) -> libsql::Result<u64> {
+    c.execute(
+        "UPDATE download_failures SET allowed_at=unixepoch()
+         WHERE allowed_at IS NULL AND (?2 IS NULL OR candidate_id=?2)
+         AND (?1 IS NULL OR candidate_id IN (SELECT id FROM rss_candidates WHERE media_type=?1))",
+        params![media, receipt],
     )
     .await
 }
@@ -482,7 +616,18 @@ async fn remove(db: &Database, ids: Vec<BlocklistIdentity>) -> Result<StatusCode
         return Err(bad());
     }
     let mut unique = BTreeSet::new();
+    let (mut snapshots, mut failures) = (vec![], BTreeSet::new());
     for id in &ids {
+        match id {
+            BlocklistIdentity::Snapshot(id) => snapshots.push(id),
+            BlocklistIdentity::Failure(id) => {
+                if !failures.insert(id.receipt_id.to_string()) {
+                    return Err(bad());
+                }
+            }
+        }
+    }
+    for id in &snapshots {
         id.validate()?;
         if !unique.insert((application(id.application), &id.fingerprint, id.source_id)) {
             return Err(bad());
@@ -491,12 +636,16 @@ async fn remove(db: &Database, ids: Vec<BlocklistIdentity>) -> Result<StatusCode
     tokio::time::timeout(Duration::from_secs(5),async{
         let c=db.connect().await.map_err(|_|storage())?;let tx=c.transaction_with_behavior(TransactionBehavior::Immediate).await?;
         let outcome=async{
+            let mut removed=0;
+            for id in &failures {
+                if tx.query("SELECT 1 FROM download_failures WHERE candidate_id=?",[id.as_str()]).await?.next().await?.is_none(){return Err(Error(StatusCode::NOT_FOUND,"blocklist_not_found"))}
+                removed+=allow(&tx,None,Some(id)).await?;
+            }
             let mut active=vec![];
-            for id in &ids {
+            for id in snapshots {
                 let row=tx.query("SELECT removed_at FROM snapshot_blocklist WHERE application=? AND fingerprint=? AND source_id=?",params![application(id.application),id.fingerprint.clone(),id.source_id]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"blocklist_not_found"))?;
                 if row.get::<Option<String>>(0)?.is_none(){active.push(id)}
             }
-            let mut removed=0;
             for id in active {
                 let changed=tx.execute("DELETE FROM blocklist_entries WHERE application=? AND fingerprint=? AND source_id=?",params![application(id.application),id.fingerprint.clone(),id.source_id]).await?;
                 if changed!=1{return Err(Error(StatusCode::CONFLICT,"blocklist_state_conflict"))}removed+=1;
